@@ -142,17 +142,13 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     for side, source in (("gold", gold.replace("[gold]", "")), ("gate", gate)):
         path = directory / f"{side}_pads.ys"
         path.write_text("\n".join(reads) + "\n" + source + "\n" + power_ports + "\n"
-            + f"hierarchy -check -top {top}\nproc\nflatten\nclean\n"
+            + f"hierarchy -check -top {top}\nproc\nflatten\n"
             + f"write_json {_word(directory / (side + '.before-normalization.json'))}\n"
             + f"select -set terminals {top}/i:* {top}/o:* %u\n"
             + "\n".join(f"expose -evert {top}/t:{master}"
                          for master in sorted(pads["types"])) + "\n"
             + f"select -set pad_terminals {top}/i:* {top}/o:* %i @terminals %d\n"
             + "delete -output @terminals\ndelete -input @pad_terminals\n"
-            + "setattr -set eqy_cut 1 t:$*ff* t:$*FF* %u t:$*latch* %u t:$*LATCH* %u %x:+[Q,QN,CLK,C] %a i:* %a %u w:* %i\n"
-            + ("select -set eqy_boolean t:$and t:$or t:$xor t:$xnor t:$not t:$logic_* t:$reduce_* t:$eq t:$ne\n"
-               "setattr -set eqy_context 1 @eqy_boolean r:Y_WIDTH=1 %i t:$mux r:WIDTH=1 %i %u %co %a w:* %i\n"
-               if side == "gold" else "")
             + f"write_json {_word(core / (side + '.json'))}\n"
             + f"write_verilog -noattr {_word(core / (side + '.v'))}\n")
         completed = commands.run(["yosys", "-s", path])
@@ -207,17 +203,20 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                                "delete -output " + " ".join(package_outputs)])
         if disconnected:
             projection.append("delete -port " + " ".join(disconnected))
-        if projection:
-            path = directory / f"{side}_core.ys"
-            path.write_text(f"read_json {_word(core / (side + '.json'))}\n"
-                + "\n".join(projection) + "\n"
-                + f"hierarchy -top {top}\nclean\n"
-                + f"write_json {_word(core / (side + '.json'))}\n"
-                + f"write_verilog -noattr {_word(core / (side + '.v'))}\n")
-            completed = commands.run(["yosys", "-s", path])
-            reports.append(path)
-            if completed is None or completed.returncode:
-                return None, None, reports, "Pad-free core elaboration did not complete."
+        path = directory / f"{side}_core.ys"
+        path.write_text(f"read_json {_word(core / (side + '.json'))}\n"
+            + "\n".join(projection) + "\n"
+            + f"hierarchy -top {top}\nclean\n"
+            + "setattr -set eqy_cut 1 t:$*ff* t:$*FF* %u t:$*latch* %u t:$*LATCH* %u %x:+[Q,QN,CLK,C] %a i:* %a %u w:* %i\n"
+            + ("select -set eqy_boolean t:$and t:$or t:$xor t:$xnor t:$not t:$logic_* t:$reduce_* t:$eq t:$ne\n"
+               "setattr -set eqy_context 1 @eqy_boolean r:Y_WIDTH=1 %i t:$mux r:WIDTH=1 %i %u %co %a w:* %i\n"
+               if side == "gold" else "")
+            + f"write_json {_word(core / (side + '.json'))}\n"
+            + f"write_verilog -noattr {_word(core / (side + '.v'))}\n")
+        completed = commands.run(["yosys", "-s", path])
+        reports.append(path)
+        if completed is None or completed.returncode:
+            return None, None, reports, "Pad-free core elaboration did not complete."
 
     gold = views["gold"]
     driven = {bit for cell in gold["cells"].values() if cell["type"] not in pads["types"]
@@ -229,8 +228,11 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                  if cell["port_directions"].get(pin) != "input" for bit in bits)
     core_ports = {side: json.loads((core / f"{side}.json").read_text())["modules"][top]["ports"]
                   for side in views}
+    interfaces = [{name: (port["direction"], len(port["bits"])) for name, port in ports.items()}
+                  for ports in core_ports.values()]
     proved_inputs = {f"pad:{name}:{pin}:{index}" for name, cell in gold["cells"].items()
-        if cell["type"] in pads["types"] for pin, bits in cell["connections"].items()
+        if interfaces[0] == interfaces[1] and cell["type"] in pads["types"]
+        for pin, bits in cell["connections"].items()
         if cell["port_directions"].get(pin) == "input"
         and all(ports.get(f"{name}.{pin}", {}).get("direction") == "output"
                 for ports in core_ports.values())
