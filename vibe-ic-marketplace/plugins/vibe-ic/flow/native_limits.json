@@ -4255,13 +4255,33 @@
     "post_route_timing_repair": {
       "kind": "librelane",
       "imports": [
-        "librelane_plugins.librelane_plugin_vibeic.postroute_repair"
+        "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
       ],
       "steps": [
-        "Vibeic.PostRouteRepair",
+        "Vibeic.RCXBeforeRepair",
+        "Vibeic.PostRouteSizing",
+        "OpenROAD.DetailedPlacement",
+        "OpenROAD.GlobalRouting",
+        "OpenROAD.RepairDesignPostGRT",
+        "OpenROAD.ResizerTimingPostGRT",
+        "OpenROAD.DetailedRouting",
+        "OpenROAD.FillInsertion",
         "OpenROAD.RCX",
         "OpenROAD.STAPostPNR"
-      ]
+      ],
+      "skip_when_unchanged": {
+        "metric": "vibeic__postroute__changed",
+        "steps": [
+          "OpenROAD.DetailedPlacement",
+          "OpenROAD.GlobalRouting",
+          "OpenROAD.RepairDesignPostGRT",
+          "OpenROAD.ResizerTimingPostGRT",
+          "OpenROAD.DetailedRouting",
+          "OpenROAD.FillInsertion",
+          "OpenROAD.RCX"
+        ]
+      },
+      "restore_input_on_failure": true
     },
     "candidate_ir_drop": {
       "kind": "profiles",
@@ -4469,6 +4489,24 @@
     "design_safety_case": {
       "kind": "adapter",
       "adapter": "safety_case"
+    },
+    "routing_and_cell_filler": {
+      "kind": "librelane",
+      "resize_pdn": true,
+      "steps": [
+        "OpenROAD.GlobalRouting",
+        "OpenROAD.CheckAntennas",
+        "OpenROAD.RepairDesignPostGRT",
+        "Odb.DiodesOnPorts",
+        "Odb.HeuristicDiodeInsertion",
+        "OpenROAD.RepairAntennas",
+        "OpenROAD.ResizerTimingPostGRT",
+        "OpenROAD.STAMidPNR",
+        "OpenROAD.DetailedRouting",
+        "Odb.RemoveRoutingObstructions",
+        "OpenROAD.FillInsertion",
+        "Odb.CellFrequencyTables"
+      ]
     }
   },
   "report_check_readers": {
