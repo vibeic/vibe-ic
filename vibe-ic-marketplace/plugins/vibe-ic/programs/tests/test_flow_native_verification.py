@@ -1158,6 +1158,34 @@ def test_pad_boundary_removes_logical_package_outputs_and_keeps_core_outputs(tmp
         assert not any(cell["type"] in {"INPAD", "OUTPAD"} for cell in module["cells"].values())
 
 
+@pytest.mark.parametrize("different", [False, True])
+def test_chip_eqy_keeps_packed_boolean_bits_separate_from_state_cuts(tmp_path, different):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    reset_docs(tmp_path)
+    gold, gate, pads, cells = [tmp_path / name for name in ("gold.v", "gate.v", "pads.v", "cells.lib")]
+    pads.write_text("(* blackbox *) module INPAD(inout PAD,output Y);endmodule\n"
+        "(* blackbox *) module OUTPAD(input A,inout PAD);endmodule\n")
+    cells.write_text("library(neutral) {}\n")
+    wrapper = ("module unit(input clk,rst_n,data,output [1:0] result);wire ic,ir,id;wire [1:0] oq;\n"
+        "INPAD pc(.PAD(clk),.Y(ic));INPAD pr(.PAD(rst_n),.Y(ir));\n"
+        "INPAD pd(.PAD(data),.Y(id));\nOUTPAD po0(.A(oq[0]),.PAD(result[0]));\n"
+        "OUTPAD po1(.A(oq[1]),.PAD(result[1]));\n")
+    gold.write_text(wrapper + "core u_core(ic,ir,id,oq);endmodule\n"
+        "module core(input clk,rst_n,data,output [1:0] result);reg state;\n"
+        "assign result={state,rst_n & data};\n"
+        "always @(posedge clk)if(!rst_n)state<=0;else state<=result[0];endmodule\n")
+    gate.write_text(wrapper + "reg \\u_core.state ;wire [1:0] \\u_core.result ;\n"
+        "assign \\u_core.result =oq;assign oq={\\u_core.state ,ir & id};\n"
+        f"always @(posedge ic)\\u_core.state <={'~' if different else ''}oq[0];endmodule\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(cells)]}, "PAD_VERILOG_MODELS": [str(pads)], "USE_SLANG": True}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    rows = {row["name"]: row["status"] for row in result["native_steps"]}
+    assert rows["Yosys.EQY.Core"] == ("FAIL" if different else "PASS"), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is not different, result
+
+
 @pytest.mark.parametrize("change", ["none", "core", "package", "control"])
 def test_chip_eqy_proves_optimized_core_outputs_at_every_pad_terminal(tmp_path, change):
     if not shutil.which("eqy"):
