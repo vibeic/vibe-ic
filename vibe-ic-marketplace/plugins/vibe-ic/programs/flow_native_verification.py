@@ -149,10 +149,6 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                          for master in sorted(pads["types"])) + "\n"
             + f"select -set pad_terminals {top}/i:* {top}/o:* %i @terminals %d\n"
             + "delete -output @terminals\ndelete -input @pad_terminals\n"
-            + "setattr -set eqy_cut 1 t:$*ff* t:$*FF* %u t:$*latch* %u t:$*LATCH* %u %x:+[Q,QN,CLK,C] %a i:* %a %u w:* %i\n"
-            + ("select -set eqy_boolean t:$and t:$or t:$xor t:$xnor t:$not t:$logic_* t:$reduce_* t:$eq t:$ne\n"
-               "setattr -set eqy_context 1 @eqy_boolean r:Y_WIDTH=1 %i t:$mux r:WIDTH=1 %i %u %co %a w:* %i\n"
-               if side == "gold" else "")
             + f"write_json {_word(core / (side + '.json'))}\n"
             + f"write_verilog -noattr {_word(core / (side + '.v'))}\n")
         completed = commands.run(["yosys", "-s", path])
@@ -207,17 +203,36 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                                "delete -output " + " ".join(package_outputs)])
         if disconnected:
             projection.append("delete -port " + " ".join(disconnected))
-        if projection:
-            path = directory / f"{side}_core.ys"
-            path.write_text(f"read_json {_word(core / (side + '.json'))}\n"
-                + "\n".join(projection) + "\n"
-                + f"hierarchy -top {top}\nclean\n"
-                + f"write_json {_word(core / (side + '.json'))}\n"
-                + f"write_verilog -noattr {_word(core / (side + '.v'))}\n")
-            completed = commands.run(["yosys", "-s", path])
-            reports.append(path)
-            if completed is None or completed.returncode:
-                return None, None, reports, "Pad-free core elaboration did not complete."
+        path = directory / f"{side}_core.ys"
+        path.write_text(f"read_json {_word(core / (side + '.json'))}\n"
+            + "\n".join(projection) + "\n"
+            + f"hierarchy -top {top}\nclean\n"
+            + f"write_json {_word(core / (side + '.json'))}\n"
+            + f"write_verilog -noattr {_word(core / (side + '.v'))}\n")
+        completed = commands.run(["yosys", "-s", path])
+        reports.append(path)
+        if completed is None or completed.returncode:
+            return None, None, reports, "Pad-free core elaboration did not complete."
+
+    gold = views["gold"]
+    driven = {bit for cell in gold["cells"].values() if cell["type"] not in pads["types"]
+              for pin, bits in cell["connections"].items()
+              if cell["port_directions"].get(pin) == "output" for bit in bits}
+    fixed = {bit for port in gold["ports"].values() for bit in port["bits"]}
+    fixed.update(bit for cell in gold["cells"].values() if cell["type"] in pads["types"]
+                 for pin, bits in cell["connections"].items()
+                 if cell["port_directions"].get(pin) != "input" for bit in bits)
+    core_ports = {side: json.loads((core / f"{side}.json").read_text())["modules"][top]["ports"]
+                  for side in views}
+    interfaces = [{name: (port["direction"], len(port["bits"])) for name, port in ports.items()}
+                  for ports in core_ports.values()]
+    proved_inputs = {f"pad:{name}:{pin}:{index}" for name, cell in gold["cells"].items()
+        if interfaces[0] == interfaces[1] and cell["type"] in pads["types"]
+        for pin, bits in cell["connections"].items()
+        if cell["port_directions"].get(pin) == "input"
+        and all(ports.get(f"{name}.{pin}", {}).get("direction") == "output"
+                for ports in core_ports.values())
+        for index, bit in enumerate(bits) if type(bit) is int and bit in driven and bit not in fixed}
 
     def wrapper(module):
         instances = {name: cell for name, cell in module["cells"].items()
@@ -242,6 +257,8 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                 if pin in isolated[name]:
                     continue
                 for index, bit in enumerate(bits):
+                    if f"pad:{name}:{pin}:{index}" in proved_inputs:
+                        continue
                     nets.setdefault(bit, []).append(f"pad:{name}:{pin}:{index}")
         return {"instances": {name: {"type": cell["type"], "parameters": cell["parameters"],
                                   "port_directions": {pin: direction for pin, direction in cell["port_directions"].items()
@@ -256,8 +273,9 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     differences = [key for key in signatures["gold"] if signatures["gold"][key] != signatures["gate"][key]]
     report = directory / "wrapper.json"
     report.write_text(json.dumps({"views": signatures, "differences": differences, "isolated_inout_ports": isolated,
+        "core_proved_inputs": sorted(proved_inputs),
         "scope": "Pad instances, types and terminal connectivity, excluding isolated inout networks absent from gold. "
-                 "Core-side behavior is proved by pad-free EQY."},
+                 "Core-driven pad inputs remain outputs of pad-free EQY, which proves their values and aliases."},
         indent=2) + "\n")
     reports.append(report)
     if boundary:
@@ -287,6 +305,18 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     for side in ("gold", "gate"):
         bits = {}
         module = json.loads((core / (side + '.json')).read_text())["modules"][top]
+        cut_bits = {bit for port in module["ports"].values()
+                    if port["direction"] in {"input", "inout"} for bit in port["bits"]}
+        context_bits = set()
+        for cell in module["cells"].values():
+            kind, connections = cell["type"], cell["connections"]
+            if any(fnmatch.fnmatchcase(kind, pattern)
+                   for pattern in ("$*ff*", "$*FF*", "$*latch*", "$*LATCH*")):
+                cut_bits.update(bit for pin, values in connections.items()
+                                if pin in {"Q", "QN", "CLK", "C"} for bit in values)
+            if (kind in {"$and", "$or", "$xor", "$xnor", "$not", "$eq", "$ne", "$mux"}
+                    or kind.startswith(("$logic_", "$reduce_"))) and len(connections.get("Y", [])) == 1:
+                context_bits.update(connections["Y"])
         for name, wire in module["netnames"].items():
             if wire.get("hide_name"):
                 continue
@@ -297,9 +327,9 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                 index = wire.get("offset", 0) + (width - 1 - index if wire.get("upto") else index)
                 point = f"{name}[{index}]" if width > 1 else name
                 bits.setdefault(bit, set()).add(point)
-                if wire.get("attributes", {}).get("eqy_cut"):
+                if bit in cut_bits:
                     cuts.add(point)
-                if side == "gold" and wire.get("attributes", {}).get("eqy_context"):
+                if side == "gold" and bit in context_bits:
                     context.add(point)
         aliases.append(list(bits.values()))
     # Restore Boolean qualifier relationships without importing state or datapaths.
