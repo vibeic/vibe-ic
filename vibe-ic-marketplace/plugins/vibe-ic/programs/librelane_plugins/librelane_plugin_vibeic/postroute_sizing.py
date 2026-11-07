@@ -1,8 +1,9 @@
 """Routed-parasitic sizing followed by the flow's ordinary native routing steps."""
 from decimal import Decimal
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
+from librelane.common import Path as NativePath
 from librelane.config import Variable
 from librelane.state import DesignFormat
 from librelane.steps import Step
@@ -35,6 +36,11 @@ class PostRouteSizing(ResizerStep):
         var for var in PostRouteRepair.config_vars if var.name in _SIZING_VARS
     ] + [
         Variable(
+            "VIBEIC_PRR_SETUP_SPEFS", Optional[Dict[str, NativePath]],
+            "Setup-only parasitics keyed by exact STA corner, including native "
+            "SI-window SPEFs. Used for sizing; reroute and RCX refresh routed views.",
+        ),
+        Variable(
             "VIBEIC_PRR_RECOVER_POWER_PCT", Optional[Decimal],
             "Native repair_timing -recover_power percentage, called separately "
             "before ordinary setup/hold repair. Unset disables recovery; native "
@@ -64,6 +70,8 @@ class PostRouteSizing(ResizerStep):
     def run(self, state_in, **kwargs):
         kwargs, env = self.extract_env(kwargs)
         env["VIBEIC_ROUTED_SPEFS"] = self.value_to_tcl(state_in[DesignFormat.SPEF])
+        env["VIBEIC_ROUTED_SETUP_SPEFS"] = self.value_to_tcl(
+            self.config["VIBEIC_PRR_SETUP_SPEFS"] or {})
         views, metrics = super().run(state_in, env=env, **kwargs)
         if metrics.get("vibeic__postroute__changed") == 0:
             # Keep the input's fillers, wires and extracted parasitics together.
