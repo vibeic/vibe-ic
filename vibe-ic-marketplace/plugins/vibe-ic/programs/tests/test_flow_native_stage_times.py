@@ -48,9 +48,10 @@ def test_ordinary_synthesis_keeps_native_strategy_without_search(tmp_path, monke
     assert chain.owner.config["SYNTH_STRATEGY"] == "AREA 0"
 
 
+@pytest.mark.parametrize("setup_override", [False, True])
 @pytest.mark.parametrize("missing_corner", [False, True])
 @pytest.mark.parametrize("change", ["none", "master", "position", "pin", "port"])
-def test_routed_sizing_reads_corners_then_releases_only_signal_wires(tmp_path, missing_corner, change):
+def test_routed_sizing_reads_corners_then_releases_only_signal_wires(tmp_path, missing_corner, change, setup_override):
     changed = change != "none"
     tclsh = shutil.which("tclsh")
     if tclsh is None:
@@ -128,8 +129,11 @@ set ::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT) 5
 set ::env(VIBEIC_PRR_HOLD_MAX_BUFFER_PCT) 5
 set ::env(VIBEIC_PRR_SETUP_SEQUENCE) default
 set ::env(VIBEIC_ROUTED_SPEFS) {min_* min.spef nom_* nom.spef max_* max.spef}
+set ::env(VIBEIC_ROUTED_SETUP_SPEFS) {}
 '''
     prefix += f"set ::edited 0\nset ::change {change}\n"
+    if setup_override:
+        prefix += "set ::env(VIBEIC_ROUTED_SETUP_SPEFS) {max_slow si-setup.spef}\n"
     if missing_corner:
         prefix += "set ::env(VIBEIC_ROUTED_SPEFS) {nom_* nom.spef}\n"
     runner = tmp_path / "run.tcl"
@@ -143,9 +147,17 @@ set ::env(VIBEIC_ROUTED_SPEFS) {min_* min.spef nom_* nom.spef max_* max.spef}
     else:
         assert result.returncode == 0, result.stderr
         lines = result.stdout.splitlines()
-        assert lines[:5] == ["REMOVE_FILL", "SPEF -corner min_fast min.spef",
-                             "SPEF -corner nom_typ nom.spef", "SPEF -corner max_slow max.spef",
-                             "ESTIMATE -detailed_routing"]
+        expected = ["REMOVE_FILL"]
+        for corner, spef in [("min_fast", "min.spef"), ("nom_typ", "nom.spef"), ("max_slow", "max.spef")]:
+            if setup_override:
+                expected += [f"SPEF -corner {corner} -max -coupling_reduction_factor 2 {spef}",
+                             f"SPEF -corner {corner} -min -coupling_reduction_factor 0 {spef}"]
+            else:
+                expected.append(f"SPEF -corner {corner} {spef}")
+        expected.append("ESTIMATE -detailed_routing")
+        if setup_override:
+            expected.append("SPEF -corner max_slow -max si-setup.spef")
+        assert lines[:len(expected)] == expected
         calls = [line for line in lines if line.startswith("CALL ")]
         assert len(calls) == 4
         assert calls[0] == calls[3] == "CALL repair_design -verbose"

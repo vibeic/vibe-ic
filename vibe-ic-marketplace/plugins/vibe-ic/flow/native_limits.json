@@ -1418,13 +1418,8 @@
     },
     "candidate_signal_integrity": {
       "ic or hard_ip": {
-        "kind": "librelane",
-        "steps": [
-          "VibeIC.SignalIntegrity"
-        ],
-        "imports": [
-          "flow_ic_checks"
-        ]
+        "kind": "native_report",
+        "from": "post_route_timing_repair"
       },
       "analog_physical and not digital_physical": {
         "kind": "adapter",
@@ -4255,7 +4250,8 @@
     "post_route_timing_repair": {
       "kind": "librelane",
       "imports": [
-        "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
+        "librelane_plugins.librelane_plugin_vibeic.postroute_sizing",
+        "librelane_plugins.librelane_plugin_vibeic.postroute_si"
       ],
       "steps": [
         "Vibeic.RCXBeforeRepair",
@@ -4267,7 +4263,8 @@
         "OpenROAD.DetailedRouting",
         "OpenROAD.FillInsertion",
         "OpenROAD.RCX",
-        "OpenROAD.STAPostPNR"
+        "OpenROAD.STAPostPNR",
+        "Vibeic.PostRouteSIClosure"
       ],
       "skip_when_unchanged": {
         "metric": "vibeic__postroute__changed",
