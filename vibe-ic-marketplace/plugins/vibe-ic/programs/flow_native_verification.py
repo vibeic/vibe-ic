@@ -207,10 +207,6 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
         path.write_text(f"read_json {_word(core / (side + '.json'))}\n"
             + "\n".join(projection) + "\n"
             + f"hierarchy -top {top}\nclean\n"
-            + "setattr -set eqy_cut 1 t:$*ff* t:$*FF* %u t:$*latch* %u t:$*LATCH* %u %x:+[Q,QN,CLK,C] %a i:* %a %u w:* %i\n"
-            + ("select -set eqy_boolean t:$and t:$or t:$xor t:$xnor t:$not t:$logic_* t:$reduce_* t:$eq t:$ne\n"
-               "setattr -set eqy_context 1 @eqy_boolean r:Y_WIDTH=1 %i t:$mux r:WIDTH=1 %i %u %co %a w:* %i\n"
-               if side == "gold" else "")
             + f"write_json {_word(core / (side + '.json'))}\n"
             + f"write_verilog -noattr {_word(core / (side + '.v'))}\n")
         completed = commands.run(["yosys", "-s", path])
@@ -309,6 +305,18 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     for side in ("gold", "gate"):
         bits = {}
         module = json.loads((core / (side + '.json')).read_text())["modules"][top]
+        cut_bits = {bit for port in module["ports"].values()
+                    if port["direction"] in {"input", "inout"} for bit in port["bits"]}
+        context_bits = set()
+        for cell in module["cells"].values():
+            kind, connections = cell["type"], cell["connections"]
+            if any(fnmatch.fnmatchcase(kind, pattern)
+                   for pattern in ("$*ff*", "$*FF*", "$*latch*", "$*LATCH*")):
+                cut_bits.update(bit for pin, values in connections.items()
+                                if pin in {"Q", "QN", "CLK", "C"} for bit in values)
+            if (kind in {"$and", "$or", "$xor", "$xnor", "$not", "$eq", "$ne", "$mux"}
+                    or kind.startswith(("$logic_", "$reduce_"))) and len(connections.get("Y", [])) == 1:
+                context_bits.update(connections["Y"])
         for name, wire in module["netnames"].items():
             if wire.get("hide_name"):
                 continue
@@ -319,9 +327,9 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                 index = wire.get("offset", 0) + (width - 1 - index if wire.get("upto") else index)
                 point = f"{name}[{index}]" if width > 1 else name
                 bits.setdefault(bit, set()).add(point)
-                if wire.get("attributes", {}).get("eqy_cut"):
+                if bit in cut_bits:
                     cuts.add(point)
-                if side == "gold" and wire.get("attributes", {}).get("eqy_context"):
+                if side == "gold" and bit in context_bits:
                     context.add(point)
         aliases.append(list(bits.values()))
     # Restore Boolean qualifier relationships without importing state or datapaths.
