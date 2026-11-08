@@ -3746,6 +3746,28 @@ mapped-graph evidence, and `skills/spec-review/SKILL.md` for conflicting input.
 These judgment steps do not authorize historical-solution lookup or changing a
 current requirement to match a scoring result.
 
+### Skill: every path that crosses a pad needs a stated timing budget
+
+A clock that enters through a pad, or a signal path from an input port to a
+register or an output port, can be constrained only by what the design documents
+say about it. When they say nothing, the chip SDC has nothing to constrain.
+Either the domain stays unconstrained, or the stock 20 % input and output
+delays apply.
+
+Measured 2026-11-07/08:
+- PWM4: 25 registers clocked from the `spi_sclk` and `spi_cs_n` pads, with
+  documents that state only the 25 MHz core clock and "SPI mode 0". Static
+  timing could not constrain them.
+- SHA256: a combinational `address` to `read_data` path through two sky130
+  gpiov2 pads used 17.66 ns of a 25.9 ns period on stock IO delays and pad
+  delay alone, and failed only there. Every register path met.
+
+In Phase 1, for every pad-crossing domain or path, record either the interface
+timing (SCLK rate and setup/hold, or input and output delay with external load)
+or a decision to sample synchronously in the core clock domain or to register
+the port. Never invent a period or exclude a pin to pass. A missing budget is a
+Phase-1 gap to raise with the user.
+
 ### Skill: flow signoff judgment — applicability, references and fixes the expert owns
 
 **When to apply:** deciding whether an optional flow row applies, choosing the

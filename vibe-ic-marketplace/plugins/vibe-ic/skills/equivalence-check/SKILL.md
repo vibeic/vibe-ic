@@ -82,3 +82,13 @@ Cone-of-logic equivalence checking with SAT / BDD back-ends is the industry stan
 
 - Mismatch → `/rtl-repair` or `/eco-plan`
 - Re-run after fix → re-invoke this skill
+
+## Captured rule — size EQY scratch before launching a CPU-class design
+
+EQY partitions a CPU-class design into many small proofs, and each one keeps its
+own copy of the work. Measured on Ibex chip runs (2026-11-07): 198 GB and
+168 GB of partition files in two runs on one host, and 768 GB in one run on
+another, against 400 GB planned. A full disk stops every job on that host, and
+the later copy-back error hides the cause. Before launching, check free space
+with `df` on the run directory itself, which is often a data disk, not `/`, and
+plan about 800 GB for an Ibex-class chip.
