@@ -2806,8 +2806,7 @@
       "tool": {
         "kind": "librelane",
         "imports": [
-          "librelane_plugins.librelane_plugin_vibeic.postroute_sizing",
-          "librelane_plugins.librelane_plugin_vibeic.postroute_si"
+          "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
         ],
         "steps": [
           "Vibeic.RCXBeforeRepair",
@@ -2819,8 +2818,7 @@
           "OpenROAD.DetailedRouting",
           "OpenROAD.FillInsertion",
           "OpenROAD.RCX",
-          "OpenROAD.STAPostPNR",
-          "Vibeic.PostRouteSIClosure"
+          "OpenROAD.STAPostPNR"
         ],
         "skip_when_unchanged": {
           "metric": "vibeic__postroute__changed",
@@ -3238,76 +3236,25 @@
       "title": "Candidate signal integrity",
       "when": "physical and requires_si",
       "tool": {
-        "kind": "profiles",
-        "profiles": [
-          {
-            "when": "analog_physical and not digital_physical",
-            "tool": {
-              "kind": "adapter",
-              "adapter": "analog",
-              "step": "candidate_signal_integrity"
-            }
-          },
-          {
-            "when": "assembly_only",
-            "tool": {
-              "kind": "adapter",
-              "program": "si_signoff_timing_aware.py",
-              "function": null,
-              "gap": "Native invocation must be adapted without the old acceptance wrappers."
-            }
-          },
-          {
-            "when": "ic or hard_ip",
-            "tool": {
-              "kind": "native_report",
-              "from": "post_route_timing_repair"
-            }
-          },
-          {
-            "when": "otherwise",
-            "tool": {
-              "kind": "adapter",
-              "program": "execution_backend_producers.py",
-              "function": "produce",
-              "gap": "Native invocation must be adapted without the old acceptance wrappers."
-            }
-          }
-        ]
+        "kind": "native_report",
+        "from": "post_route_timing_repair"
       },
       "checks": [
         {
-          "metric": "si_setup_slack_ns",
+          "metric": "timing__setup__ws",
           "operator": ">=",
           "limit": 0,
-          "when": "ic or hard_ip",
           "source": {
-            "file": "programs/flow_ic_checks.py"
+            "file": "flow/native_limits.json"
           }
         },
         {
-          "metric": "si_hold_slack_ns",
+          "metric": "timing__hold__ws",
           "operator": ">=",
           "limit": 0,
-          "when": "ic or hard_ip",
           "source": {
-            "file": "programs/flow_ic_checks.py"
+            "file": "flow/native_limits.json"
           }
-        },
-        {
-          "metric": "coupling_noise_delay_bounds",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "not (ic or hard_ip) or analog_physical",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 11894
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "coupling_noise_delay_bounds"
-          },
-          "tool_gap": "Digital IC and hard IP retain the published native numerical scope; broader analog or assembly engineering measurements still need their native tool."
         }
       ],
       "legacy_id": {

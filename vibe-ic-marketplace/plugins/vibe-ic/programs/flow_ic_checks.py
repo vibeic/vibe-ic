@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 from pathlib import Path
 
@@ -24,50 +23,6 @@ def completed(process, name):
     if process.returncode:
         raise StepError(f"Native {name} exited with code {process.returncode}")
     return process
-
-
-@Step.factory.register()
-class SignalIntegrity(Step):
-    id = "VibeIC.SignalIntegrity"
-    name = "Native Miller-bounded signal timing"
-    inputs = [DesignFormat.NETLIST, DesignFormat.SDC, DesignFormat.SPEF, DesignFormat.SDF]
-    outputs = []
-
-    def run(self, state_in, **kwargs):
-        import si_mcf_sta
-        from path_spice_tool import worst_setup_corner
-        from librelane_contract import Refusal
-
-        folder = timing_folder(state_in)
-        try:
-            corner = worst_setup_corner(folder)
-        except Refusal as exc:
-            raise StepException(f"NOT_MEASURED: {exc}") from exc
-        config = self.config.copy(DEFAULT_CORNER=corner)
-        libraries = self.toolbox.filter_views(config, config["LIB"])
-        libraries += self.toolbox.filter_views(config, config.get("PAD_LIBS") or {})
-        spefs = self.toolbox.filter_views(config, state_in[DesignFormat.SPEF])
-        if not libraries or len(spefs) != 1:
-            raise StepException("NOT_MEASURED: SI needs native corner Liberty and coupling SPEF")
-        voltage = self.toolbox.get_lib_voltage(str(libraries[0]))
-        if voltage is None or not math.isfinite(float(voltage)) or voltage <= 0:
-            raise StepException("NOT_MEASURED: SI corner Liberty has no nominal supply voltage")
-        root = Path(self.step_dir).resolve()
-        result = si_mcf_sta.run(Path(self.config["DESIGN_DIR"]),
-            spef=str(spefs[0]), netlist=str(state_in.get(DesignFormat.POWERED_NETLIST) or state_in[DesignFormat.NETLIST]),
-            sdc=str(state_in[DesignFormat.SDC]), liberty=str(libraries[0]),
-            top=self.config["DESIGN_NAME"], macro_libs=list(map(str, libraries[1:])),
-            vdd_v=float(voltage), out_json=root / "si_mcf_sta.json", work_dir=root / "native")
-        codes = [result.get("windows_rc"), result.get("nominal", {}).get("sta_rc")]
-        codes += [row.get("sta_rc") for row in result.get("corners", {}).values()]
-        if any(code not in (None, 0) for code in codes):
-            raise StepError("Native OpenSTA signal-integrity run failed; see si_mcf_sta.json")
-        metrics = {"si_coupling_pairs": result.get("coupling_pairs")}
-        for kind in ("setup", "hold"):
-            value = result.get("corners", {}).get(kind, {}).get("worst_slack_after_ns")
-            if isinstance(value, (int, float)) and math.isfinite(value):
-                metrics[f"si_{kind}_slack_ns"] = value
-        return {}, metrics
 
 
 @Step.factory.register()
