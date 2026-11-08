@@ -161,3 +161,62 @@ END {layer}
         assert values["PDN_VOFFSET"] == 7
     finally:
         odb.dbDatabase.destroy(database)
+
+
+@pytest.mark.parametrize('view', ['LIB', 'PAD_LIBS', 'EXTRA_LIBS', 'MACROS'])
+def test_multivoltage_total_does_not_become_single_rail_current(tmp_path, view):
+    core = tmp_path / 'core.lib'
+    core.write_text('library (core) { nom_voltage : 1.8; }')
+    io = tmp_path / 'io.lib'
+    io.write_text('''library (io) {
+ nom_voltage : 1.8;
+ voltage_map("core_supply", 1.8);
+ voltage_map("io_supply", 3.3);
+ voltage_map("ground", 0);
+}
+''')
+    native = {'LIB': {'nom_*': [str(core)]}, 'VDD_NETS': ['core_supply'], 'GND_NETS': ['ground']}
+    if view == 'LIB':
+        native['LIB']['nom_*'].append(str(io))
+    elif view == 'MACROS':
+        native['MACROS'] = {'io': {'lib': {'nom_*': [str(io)]}}}
+    elif view == 'EXTRA_LIBS':
+        native[view] = [str(io)]
+    else:
+        native[view] = {'nom_*': [str(io)]}
+    current, samples = estimated_current(native, {'power__total__corner:nom_corner': 9.0})
+    assert current is None, (current, samples)
+    assert samples[-1]['current_a'] is None
+    assert samples[-1]['supply_voltages_v'] == [1.8, 3.3]
+
+
+def test_ground_voltage_map_preserves_a_single_supply_estimate(tmp_path):
+    lib = tmp_path / 'single.lib'
+    lib.write_text('''library (single) {
+ nom_voltage : 1.8;
+ voltage_map("supply", 1.8);
+ voltage_map("ground", 0);
+}
+''')
+    native = {'LIB': {'nom_*': [str(lib)]}, 'VDD_NETS': ['supply'], 'GND_NETS': ['ground']}
+    current, _ = estimated_current(native, {'power__total__corner:nom_corner': .018})
+    assert current == pytest.approx(.01)
+
+
+def test_post_cts_multivoltage_power_retains_native_grid_and_explains_scope(tmp_path):
+    lib = tmp_path / 'mixed.lib'
+    lib.write_text('''library (mixed) {
+ nom_voltage : 1.8;
+ voltage_map("core", 1.8);
+ voltage_map("io", 3.3);
+}
+''')
+    native = {'LIB': {'nom_*': [str(lib)]}, 'DEFAULT_CORNER': 'nom_corner',
+              'VDD_NETS': ['core'], 'GND_NETS': ['ground']}
+    assert current_settings(tmp_path, native, metrics={'power__total__corner:nom_corner': 9.0}) == {}
+    report = json.loads((tmp_path / 'work/flow/chip/pdn_sizing.json').read_text())
+    assert report['estimated_current_a'] is None
+    assert report['settings'] == {}
+    assert report['corners'][0]['power_w'] == 9.0
+    assert report['corners'][0]['current_a'] is None
+    assert 'aggregate' in report['model'].lower()
