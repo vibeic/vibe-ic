@@ -86,3 +86,24 @@ the corresponding report type; they do not override the run's native paths.
 ## Output
 
 Append findings to `<project>/reports/phase3_verify.md`. For each selected row, record its current position/name, native report and value, original limit, AI finding, and any FAIL or `NOT_MEASURED` obligation. Keep a measured PASS distinct from deferred or unmeasured work.
+
+## Captured rule — Split full functional GLS from chip timing
+
+Run the complete existing suite on the routed netlist with compiled zero-delay
+simulation. When native pad models require unsupported switch primitives and
+the PDK supplies no compatible functional view, export the routed core through
+the declared preparation's pad connections. Keep native chip models on Icarus
+for fixed documented transactions and a walking check of every signal pad path.
+Repeated-message stress stays complete in the compiled arm. Both arms must pass.
+Unlaunched or undecided checks stay NOT_MEASURED, and coverage limits stay intact.
+Only restrict VPI visibility when the bench's DUT access is limited to port
+values; retain full visibility for other access patterns.
+
+One retained chip row failed after 61,753.1 seconds. The split row preserved FAIL
+in 100.9 seconds with 126 native SDF errors; its pad checks passed 77/77 paths.
+The complete professional suite passed 6/6 on the routed core in 272.0 seconds
+including preparation and compilation, and all six HDL benches passed in a
+separate 184.6-second replay. The corresponding IP prototype passed all six
+tests and 2,951,777 cycles in 196.4 seconds plus 30.2 seconds compilation.
+These single retained trials establish component execution and faster rejection,
+not a healthy chip timing PASS.

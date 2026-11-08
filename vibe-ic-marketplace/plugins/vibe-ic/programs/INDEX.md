@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 677
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 677)
+- **Total programs (excluding helpers / shims):** 678
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 678)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 676 |
+| `any` | 677 |
 
 ## Alphabetical listing
 
@@ -318,6 +318,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `general_precheck` | any | — | the tape-out precheck for a design with NO operator. |
 | `general_synth` | any | — | GENERAL (§4.05-audited) deterministic STRUCTURAL solvers for the RTLLM doc->RTL designs whose function is a STANDARD, fully-specified har... |
 | `gf_synth` | any | — | a DETERMINISTIC solver for the CVDP Galois-field / carry-less multiplication family. |
+| `gls_workload` | any | — | gls_workload |
 | `graycode_parity_synth` | any | — | a DETERMINISTIC solver for the CVDP gray-code and parity families. |
 | `gshare_predictor_synth` | any | — | A gshare predictor DECOMPOSES into structural parts, each of which a fully-stated prompt determines blind: |
 | `hamming_synth` | any | — | a DETERMINISTIC solver for the CVDP Hamming / ECC family. |
@@ -729,7 +730,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (676 programs)
+### `any` (677 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -1023,6 +1024,7 @@ _(no programs in this group)_
 - `general_precheck` — the tape-out precheck for a design with NO operator.
 - `general_synth` — GENERAL (§4.05-audited) deterministic STRUCTURAL solvers for the RTLLM doc->RTL designs whose function is a STANDARD, fully-specified har...
 - `gf_synth` — a DETERMINISTIC solver for the CVDP Galois-field / carry-less multiplication family.
+- `gls_workload` — gls_workload
 - `graycode_parity_synth` — a DETERMINISTIC solver for the CVDP gray-code and parity families.
 - `gshare_predictor_synth` — A gshare predictor DECOMPOSES into structural parts, each of which a fully-stated prompt determines blind:
 - `hamming_synth` — a DETERMINISTIC solver for the CVDP Hamming / ECC family.

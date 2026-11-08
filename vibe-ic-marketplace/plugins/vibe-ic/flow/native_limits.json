@@ -4077,7 +4077,9 @@
             "line": 2751
           }
         }
-      ]
+      ],
+      "stop_on_failure": true,
+      "functional_simulator": "verilator"
     },
     "final_sdf_gate_level_replay": {
       "kind": "adapter",
@@ -4104,7 +4106,9 @@
           }
         }
       ],
-      "corners": "all"
+      "corners": "all",
+      "stop_on_failure": true,
+      "functional_simulator": "verilator"
     },
     "analog_block_signoff": {
       "kind": "adapter",
