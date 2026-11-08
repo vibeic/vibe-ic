@@ -277,6 +277,54 @@ def test_build_results_no_tasks_is_skipped_condition():
 
 
 # ── emitters ───────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("emitter", ["invariant", "basic", "silicon", "slang"])
+@pytest.mark.parametrize("different", [False, True])
+def test_generated_sby_survives_project_relocation(tmp_path, emitter, different):
+    if not shutil.which("sby"):
+        pytest.skip("Native SymbiYosys is required")
+    project = tmp_path / "ip"
+    rtl, formal = project / "phase2/stage1/rtl", project / "phase2/stage1/formal"
+    rtl.mkdir(parents=True)
+    formal.mkdir(parents=True)
+    header = rtl / "view_defs.svh"
+    header.write_text("`define VIEW_WIDTH 3\n")
+    design = rtl / "unit.sv"
+    increment = 2 if different else 1
+    design.write_text('`include "view_defs.svh"\n'
+        "module unit(input clk,reset,output reg [`VIEW_WIDTH-1:0] result);\n"
+        "always @(posedge clk) if(reset || result==3) result<=0;\n"
+        f"else result<=result+{increment};endmodule\n")
+    harness = formal / "formal_unit.sv"
+    harness.write_text("module formal_unit(input clk);reg reset=1;wire [2:0] result;\n"
+        "unit dut(clk,reset,result);always @(posedge clk) begin reset<=0;\n"
+        "if(!reset)assert(result<4);end endmodule\n")
+    if emitter == "invariant":
+        text = FPR.emit_invariant_sby([str(design)], str(harness), "formal_unit", [], [],
+                                     include_files=[str(header)])
+    else:
+        options = {"dut_simdef": ""} if emitter == "silicon" else {}
+        if emitter == "slang":
+            options["frontend"] = "read_slang"
+        text = FPR.emit_sby([str(design)], str(harness), "formal_unit",
+                            include_files=[str(header)], **options)
+    harness.with_suffix(".sby").write_text(text)
+    relocated = tmp_path / "project"
+    project.rename(relocated)
+    deck = relocated / "phase2/stage1/formal/formal_unit.sby"
+    for task in FPR.parse_sby_config(text):
+        proof = tmp_path / ("proof_" + task)
+        result = subprocess.run(["sby", "-f", "-d", str(proof), str(deck), task],
+            cwd=deck.parent, capture_output=True, text=True, timeout=30)
+        assert result.returncode == (2 if different else 0), result.stdout + result.stderr
+        assert (proof / "status").read_text().split()[0] == ("FAIL" if different else "PASS")
+    files = text.split("[files]", 1)[1].splitlines()
+    assert all(not Path(line).is_absolute() for line in files if line.strip())
+    script = text.split("[script]", 1)[1].split("[files]", 1)[0]
+    assert str(project) not in script
+    assert "unit.sv" in script and "formal_unit.sv" in script and "view_defs.svh" not in script
+
+
 def test_emit_sby_shape():
     s = FPR.emit_sby(["a.v", "b.v"], "formal_top.sv", "formal_top",
                      safety_depth=15, bmc_depth=8)
