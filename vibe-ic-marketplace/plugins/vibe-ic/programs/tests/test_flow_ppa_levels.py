@@ -267,3 +267,25 @@ def test_observed_native_violation_cannot_win_despite_a_passing_summary(tmp_path
     candidate["violation_metrics"]["magic__drc_error__count"] = None
     result = compare_native(reference, candidate, objective_weights(tmp_path))
     assert result["score"] is None and not result["eligible"]
+
+
+@pytest.mark.parametrize("key,value", [("VIBEIC_PRR_SETUP_MARGIN", 0.5),
+                                       ("VIBEIC_PRR_HOLD_MARGIN", 0.1)])
+def test_per_design_routed_margin_survives_config_filtering(tmp_path, monkeypatch, key, value):
+    from flow_config import native_defaults, implementation_setting
+    import flow_clock_geometry
+
+    class Config(dict):
+        def copy(self, **changes):
+            return Config({**self, **changes})
+
+    monkeypatch.setattr(flow_clock_geometry, "cts_settings", lambda config: {})
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps({"fields": {
+        "constraint_declarations": [{"kind": "flow_setting", "token": key, "value": value}]}}))
+    assert implementation_setting(key)
+    configured = native_defaults(Config(DESIGN_DIR=str(tmp_path), PDK="process"))
+    assert configured[key] == value
+    other = native_defaults(Config(PDK="process"))
+    assert key not in other

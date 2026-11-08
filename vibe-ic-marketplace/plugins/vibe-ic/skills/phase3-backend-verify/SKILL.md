@@ -150,3 +150,19 @@ functional arm. The original error limit is still zero. Parser tests: 5 PASS
 locally; packet narrow suite had 109 PASS plus one newly added test's malformed
 single-line fixture failure; correcting the fixture's instance line boundary
 passes all 5 new tests without changing implementation behavior.
+
+Routed timing-repair margins are per-design optimization settings, not signoff
+limits or global headroom defaults. Preserve `PostRouteSizing`'s shipped defaults.
+Allow an explicitly selected `VIBEIC_PRR_SETUP_MARGIN` / `VIBEIC_PRR_HOLD_MARGIN`
+to survive document/native-config filtering just like the other PPA settings.
+For the v1.40.54 SHA256 routed State, the original native setup/hold slacks were
+-0.25775649011418533 / -0.03923617097834743 ns. Selecting 0.5 / 0.1 ns margins
+in that design's `work/flow/native_overrides.json`, then native routed sizing,
+rerouting, RCX and nine-corner STA measured +0.25528735403758707 /
++0.0747262273210573 ns (cpu_queue `sha256-per-design-routed-margins-oai`). The
+original candidate SI checks remain >= 0 ns; both pass. Narrow tests: 14 passed,
+1 skipped (the existing external-tool prerequisite). The replay harness failed
+only when it tried to write into an uncreated SI report directory after STA;
+`repair.json` and native STA reports completed, and the ordinary SI comparator
+on those emitted Decimal metrics passes. This is not final electrical closure:
+slew/cap/fanout and layout checks still require their own native results.
