@@ -1165,7 +1165,8 @@
         "limit": 0,
         "source": {
           "file": "flow/native_limits.json"
-        }
+        },
+        "when": "(ic or hard_ip) and digital_physical"
       },
       {
         "metric": "timing__hold__ws",
@@ -1173,7 +1174,8 @@
         "limit": 0,
         "source": {
           "file": "flow/native_limits.json"
-        }
+        },
+        "when": "(ic or hard_ip) and digital_physical"
       }
     ],
     "post_layout_spice_correlation": [
@@ -1412,6 +1414,17 @@
         "imports": [
           "flow_spare_cells"
         ]
+      }
+    },
+    "candidate_signal_integrity": {
+      "ic or hard_ip": {
+        "kind": "native_report",
+        "from": "post_route_timing_repair"
+      },
+      "analog_physical and not digital_physical": {
+        "kind": "adapter",
+        "adapter": "analog",
+        "step": "candidate_signal_integrity"
       }
     },
     "post_layout_spice_correlation": {
@@ -3246,8 +3259,9 @@
       },
       {
         "old_name": "coupling_noise_delay_bounds",
-        "class": "P",
-        "reason": "Owner adopts stock OpenROAD routed-SPEF STA; no separate crosstalk-delay engine or Miller-factor bound."
+        "class": "T",
+        "reason": "Digital IC and hard IP retain the published native numerical scope; broader analog or assembly engineering measurements still need their native tool.",
+        "when": "not (ic or hard_ip) or analog_physical"
       }
     ],
     "candidate_timing_closure": [
@@ -4487,10 +4501,6 @@
         "OpenROAD.FillInsertion",
         "Odb.CellFrequencyTables"
       ]
-    },
-    "candidate_signal_integrity": {
-      "kind": "native_report",
-      "from": "post_route_timing_repair"
     }
   },
   "report_check_readers": {

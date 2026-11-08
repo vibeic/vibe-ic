@@ -3236,8 +3236,42 @@
       "title": "Candidate signal integrity",
       "when": "physical and requires_si",
       "tool": {
-        "kind": "native_report",
-        "from": "post_route_timing_repair"
+        "kind": "profiles",
+        "profiles": [
+          {
+            "when": "analog_physical and not digital_physical",
+            "tool": {
+              "kind": "adapter",
+              "adapter": "analog",
+              "step": "candidate_signal_integrity"
+            }
+          },
+          {
+            "when": "assembly_only",
+            "tool": {
+              "kind": "adapter",
+              "program": "si_signoff_timing_aware.py",
+              "function": null,
+              "gap": "Native invocation must be adapted without the old acceptance wrappers."
+            }
+          },
+          {
+            "when": "ic or hard_ip",
+            "tool": {
+              "kind": "native_report",
+              "from": "post_route_timing_repair"
+            }
+          },
+          {
+            "when": "otherwise",
+            "tool": {
+              "kind": "adapter",
+              "program": "execution_backend_producers.py",
+              "function": "produce",
+              "gap": "Native invocation must be adapted without the old acceptance wrappers."
+            }
+          }
+        ]
       },
       "checks": [
         {
@@ -3246,7 +3280,8 @@
           "limit": 0,
           "source": {
             "file": "flow/native_limits.json"
-          }
+          },
+          "when": "(ic or hard_ip) and digital_physical"
         },
         {
           "metric": "timing__hold__ws",
@@ -3254,7 +3289,23 @@
           "limit": 0,
           "source": {
             "file": "flow/native_limits.json"
-          }
+          },
+          "when": "(ic or hard_ip) and digital_physical"
+        },
+        {
+          "metric": "coupling_noise_delay_bounds",
+          "operator": "within_declared_bounds",
+          "limit": null,
+          "when": "not (ic or hard_ip) or analog_physical",
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 11894
+          },
+          "limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "coupling_noise_delay_bounds"
+          },
+          "tool_gap": "Digital IC and hard IP retain the published native numerical scope; broader analog or assembly engineering measurements still need their native tool."
         }
       ],
       "legacy_id": {
