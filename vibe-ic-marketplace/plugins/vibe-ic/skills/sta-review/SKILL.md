@@ -178,9 +178,9 @@ claiming signoff.
 Read the native `summary.rpt` column "Reg to Reg Paths" next to "Worst Slack"
 before touching the core. When every register-to-register path meets and only
 the overall worst slack fails, the violators start or end at a port. Port paths
-are set by the chip SDC (input/output delay, output load) and by the pad cells,
-not by core logic depth, so deeper synthesis or placement effort will not move
-them.
+include the chip SDC (input/output delay, output load), pad cells and the core
+data segment. Classify those contributions before choosing a physical or RTL
+repair.
 
 Measured on the SHA256 chip (sky130, 25.9 ns, nine corners, 2026-11-08):
 register-to-register setup +0.0158 ns and hold +0.0308 ns in all nine corners,
@@ -194,8 +194,30 @@ plus 20 % output delay is 10.36 ns. Pad IN costs 2.36 ns and pad OUT 4.94 ns
 into 1.2 pF. That is 17.66 ns of 25.9 ns before any core cell switches.
 
 In the same corner, read the design-rule counts. Max slew 5,131 and max cap 179
-in `max_ss` against 73 slew in the ff corners mean design repair did not cover
-the slow corner. Check the repair scope first. Never pass by changing IO delays,
+in `max_ss` against 73 slew in the ff corners do not establish repair scope.
+The repair logs subsequently confirmed all nine corners were loaded. Check
+the native configuration and loaded libraries. Never pass by changing IO delays,
 loads or limits: they are documented or stock values. Close it with repair over
 every sign-off corner, or in the design: register the port, or have the design
 documents declare the interface budget.
+
+## Captured rule — preserve routed SPEF through native setup and hold repair
+
+Initialize detailed-route parasitic estimation before reading routed SPEFs.
+Run native `repair_design`, then `repair_timing -setup`, then `-hold`, keeping
+native buffer-removal moves available. Recheck the rerouted, re-extracted State.
+
+Measured together on one sky130 routed State at 25.9 ns with nine corners and
+image 0.4.75: these changes moved setup/hold from -0.207178/-0.031304 ns to
++0.011912/+0.047841 ns, with route DRC and antenna zero. The input-port hold
+path measured -0.031304 ns before hold repair and +0.189559 ns afterward,
+before rerouting. IO delays, loads and zero-slack limits stayed unchanged.
+This was a routed-State replay, not a fresh full-chain proof or an isolation
+of each individual change.
+
+Timing closure did not close DRV. The final `max_ss` report retained 5,042 slew
+pin violations: 66 on PAD nets, 8 on pad core-facing nets and 4,968 on core
+nets. Cap retained 179: 166 on two AMUX ring nets, 10 on pad core-facing nets
+and 3 on clock nets. Design repair loaded all nine corners. Join native
+violating pins to netlist nets before attributing residual DRV to pads or
+missing corners; retain the native failures.

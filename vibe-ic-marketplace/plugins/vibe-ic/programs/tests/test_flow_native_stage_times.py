@@ -143,14 +143,15 @@ set ::env(VIBEIC_ROUTED_SPEFS) {min_* min.spef nom_* nom.spef max_* max.spef}
     else:
         assert result.returncode == 0, result.stderr
         lines = result.stdout.splitlines()
-        assert lines[:5] == ["REMOVE_FILL", "SPEF -corner min_fast min.spef",
-                             "SPEF -corner nom_typ nom.spef", "SPEF -corner max_slow max.spef",
-                             "ESTIMATE -detailed_routing"]
+        assert lines[:5] == ["REMOVE_FILL", "ESTIMATE -detailed_routing",
+                             "SPEF -corner min_fast min.spef", "SPEF -corner nom_typ nom.spef",
+                             "SPEF -corner max_slow max.spef"]
         calls = [line for line in lines if line.startswith("CALL ")]
-        assert len(calls) == 4
-        assert calls[0] == calls[3] == "CALL repair_design -verbose"
+        assert len(calls) == 3
+        assert calls[0] == "CALL repair_design -verbose"
         assert calls[1].startswith("CALL repair_timing -setup ")
         assert calls[2].startswith("CALL repair_timing -hold ")
+        assert all("-skip_buffer_removal" not in call for call in calls)
         assert [line for line in lines if line.startswith("DESTROY ")] == (
             ["DESTROY signal-wire"] if changed else [])
         assert f"METRIC vibeic__postroute__changed {int(changed)}" in lines
