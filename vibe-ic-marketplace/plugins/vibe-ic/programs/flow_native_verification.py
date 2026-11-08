@@ -696,7 +696,21 @@ def gls(project, directory, tool, commands, *, state, config):
     signal_netlist, physical, projection_reports = gls_signal_netlist(
         directory, netlist, text, used, closure, config, commands)
     signal_text = signal_netlist.read_text()
-    model_text = "\n".join(Path(path).read_text() for path in closure["files"])
+    model_sources = {path: Path(path).read_text() for path in closure["files"]}
+    model_text = "\n".join(model_sources.values())
+    if not compiled_simulator:
+        bound_sdfs = {}
+        for corner, path in sdfs.items():
+            source = Path(path).read_text()
+            bound = native.bind_sdf_model_scopes(source, model_sources)
+            if bound != source:
+                output = directory / "sdf" / corner / Path(path).name
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text(bound)
+                bound_sdfs[corner] = str(output)
+            else:
+                bound_sdfs[corner] = path
+        sdfs = bound_sdfs
     stubs = native.missing_empty_cell_stubs(signal_text, used, model_text)
     unresolved = sorted(set(closure["unresolved"]) - set(stubs))
     if unresolved or closure["clashes"]:
