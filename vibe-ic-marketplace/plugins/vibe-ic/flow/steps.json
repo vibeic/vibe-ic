@@ -3465,7 +3465,9 @@
               "line": 2751
             }
           }
-        ]
+        ],
+        "stop_on_failure": true,
+        "functional_simulator": "verilator"
       },
       "checks": [
         {
@@ -4754,7 +4756,9 @@
             }
           }
         ],
-        "corners": "all"
+        "corners": "all",
+        "stop_on_failure": true,
+        "functional_simulator": "verilator"
       },
       "checks": [
         {

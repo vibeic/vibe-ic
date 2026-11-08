@@ -642,11 +642,15 @@ def gls_signal_netlist(directory, netlist, text, used, closure, config, commands
 
 
 def gls(project, directory, tool, commands, *, state, config):
+    if tool.get("functional_simulator") == "verilator":
+        from gls_workload import run
+        return run(project, directory, tool, commands, state=state, config=config)
     import sdf_gate_sim as native
     from _sim_results_bridge import parse_junit
     from flow_native_adapters import testbenches
 
     project, directory = Path(project), Path(directory)
+    compiled_simulator = tool.get("simulator") == "verilator"
     top = config.get("DESIGN_NAME")
     netlist = state.get("nl") if state is not None else None
     sdfs = state.get("sdf") if state is not None else None
@@ -677,7 +681,8 @@ def gls(project, directory, tool, commands, *, state, config):
         benches = [reused["path"]] if reused else []
     if not benches or any(not path.is_file() for path in benches):
         return commands.result(detail="GLS needs the existing functional self-checking testbench suite.")
-    executables = ["iverilog", "vvp"] + (["cocotb-config", "make"] if any(p.suffix == ".py" for p in benches) else [])
+    executables = (["verilator"] if compiled_simulator else ["iverilog", "vvp"]) + (
+        ["cocotb-config", "make"] if any(p.suffix == ".py" for p in benches) else [])
     absent = [name for name in executables if not shutil.which(name)]
     if absent:
         return commands.result(detail="GLS executables are unavailable: " + ", ".join(absent))
@@ -732,9 +737,10 @@ def gls(project, directory, tool, commands, *, state, config):
             return lambda: (row, reports, commands)
         clock_unmeasured = False
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
-        flags = shlex.split(native._IVERILOG_FLAGS)
+        flags = (["-Wno-fatal", "--threads", str(tool.get("simulation_threads", 4))]
+                 if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
         for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in models)]):
-            flags.extend(["-I", parent])
+            flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
         if bench.suffix == ".py":
             from _specrtl_common import parse_rtl_ports
             _, ports = parse_rtl_ports(text, top)
@@ -743,20 +749,23 @@ def gls(project, directory, tool, commands, *, state, config):
                 return lambda: (row, reports, commands)
             shim = work / "annotation.v"
             declarations = []
+            from gls_workload import interface_only
+            interface = compiled_simulator and interface_only(bench, {port.name for port in ports})
             for port in ports:
                 kind = {"input": "reg", "output": "wire", "inout": "tri"}[port.direction]
                 width = f"[{port.width - 1}:0] " if port.width > 1 else ""
-                declarations.append(f"{kind} {width}{port.name};")
+                visible = " /* verilator public_flat_rw */" if interface else ""
+                declarations.append(f"{kind} {width}{port.name}{visible};")
             connections = ",".join(f".{port.name}({port.name})" for port in ports)
             wrapper = ("module flow_sdf_tb;\n" + "\n".join(declarations)
                        + f"\n{top} dut({connections});\nendmodule\n")
-            shim.write_text(native.inject_sdf_annotation(wrapper, "flow_sdf_tb", "dut", str(sdf),
-                                                        runtime=True))
+            shim.write_text(wrapper if compiled_simulator else native.inject_sdf_annotation(
+                wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True))
             makefile = work / "simulation.mk"
             sources = " ".join(shlex.quote(path).replace("$", "$$") for path in [*models, str(shim)])
             compile_flags = " ".join(shlex.quote(flag).replace("$", "$$") for flag in flags)
             module = shlex.quote(bench.stem).replace("$", "$$")
-            if sdc:
+            if sdc and not compiled_simulator:
                 try:
                     clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
                 except (OSError, ValueError) as exc:
@@ -786,19 +795,25 @@ def gls(project, directory, tool, commands, *, state, config):
                     module = entry.stem
                     row["clock"] = clocks
                     reports.append(entry)
-            makefile.write_text("SIM = icarus\nTOPLEVEL_LANG = verilog\n"
+            simulator = "verilator" if compiled_simulator else "icarus"
+            if compiled_simulator:
+                compile_flags += " --no-timing"
+            makefile.write_text(f"SIM = {simulator}\nTOPLEVEL_LANG = verilog\n"
                 f"VERILOG_SOURCES = {sources}\nCOCOTB_TOPLEVEL = flow_sdf_tb\n"
                 f"COCOTB_TEST_MODULES = {module}\n"
                 f"COMPILE_ARGS += {compile_flags}\n"
-                "COCOTB_PLUSARGS += -sdf-info "
-                + shlex.quote(f"+FLOW_SDF={sdf}").replace("$", "$$")
-                + f" +FLOW_SDF_MTM={mtm_spec}\nSIM_BUILD = build\nCOCOTB_RESULTS_FILE = results.xml\n"
+                + ("" if compiled_simulator else "COCOTB_PLUSARGS += -sdf-info "
+                   + shlex.quote(f"+FLOW_SDF={sdf}").replace("$", "$$")
+                   + f" +FLOW_SDF_MTM={mtm_spec}\n")
+                + "SIM_BUILD = build\nCOCOTB_RESULTS_FILE = results.xml\n"
                 f"export PYTHONPATH := {str(work).replace('$', '$$')}:{str(bench.parent).replace('$', '$$')}:$(PYTHONPATH)\n"
-                "include $(shell cocotb-config --makefiles)/Makefile.sim\n")
+                "include $(shell cocotb-config --makefiles)/Makefile.sim\n"
+                + ("COMPILE_ARGS := $(filter-out --public-flat-rw,$(COMPILE_ARGS))\n" if interface else ""))
             def simulate():
                 def build_python():
-                    built = commands.run(["make", "-f", makefile, "-j8", "build/sim.vvp"], cwd=work)
-                    return built, work / "build/sim.vvp", shim
+                    binary = "build/Vtop" if compiled_simulator else "build/sim.vvp"
+                    built = commands.run(["make", "-f", makefile, "-j4", binary], cwd=work)
+                    return built, work / binary, shim
                 built, binary, compiled_shim = compile_once(
                     ("python", shim.read_text(), tuple(flags), tuple(models)), build_python)
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
@@ -808,10 +823,10 @@ def gls(project, directory, tool, commands, *, state, config):
                 clock_unmeasured = (completed is not None and "COCOTB_CLOCK_UNBOUND:" in
                                     completed.stdout + completed.stderr)
                 summary = parse_junit(work / "results.xml")
-                functional = (summary if summary and summary["tests"] > 0 and not summary["skipped"] else None)
-                failures = functional["failures"] + functional["errors"] if functional else None
-                passed = functional["passed"] if functional else None
-                total = functional["tests"] if functional else None
+                verdict = (summary if summary and summary["tests"] > 0 and not summary["skipped"] else None)
+                failures = verdict["failures"] + verdict["errors"] if verdict else None
+                passed = verdict["passed"] if verdict else None
+                total = verdict["tests"] if verdict else None
                 reports.extend([shim, makefile, work / "results.xml"])
                 return completed, clock_unmeasured, failures, passed, total
         else:
@@ -928,9 +943,12 @@ def gls(project, directory, tool, commands, *, state, config):
                 if memory_files:
                     row["memory_files"] = memory_files
                 instance = native._tb_dut_instance(tb_text, top)
-                if sdc and instance and not (plan or generated):
+                if sdc and instance and not (plan or generated) and not compiled_simulator:
                     clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
-                    tb_text, row["clock"] = native.bind_bench_clock(tb_text, instance, clocks)
+                    if str(bench) == tool.get("pad_path_testbench"):
+                        row["clock"] = {**clocks, "drive": "directed pad-path values, one SDC period per observation"}
+                    else:
+                        tb_text, row["clock"] = native.bind_bench_clock(tb_text, instance, clocks)
                 if instance and not (plan or generated) and binding and binding.get("input_ports"):
                     tb_text, row["input_driver_bridges"] = native.bridge_inout_inputs(
                         tb_text, top, instance, binding["input_ports"], signal_text)
@@ -941,24 +959,31 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["detail"] = "The testbench does not instantiate the native netlist top."
                 return lambda: (row, reports, commands)
             injected = work / "annotated_tb.v"
-            injected.write_text(native.inject_sdf_annotation(tb_text, module[1], instance, str(sdf),
-                                                            runtime=True))
+            injected.write_text(tb_text if compiled_simulator else native.inject_sdf_annotation(
+                tb_text, module[1], instance, str(sdf), runtime=True))
             def simulate():
                 def build_hdl():
-                    binary = work / "sim.vvp"
-                    built = commands.run(["iverilog", *flags, "-s", module[1], "-o", binary,
-                                          injected, *models], cwd=work)
+                    if compiled_simulator:
+                        binary = work / "build/sim_gls"
+                        built = commands.run(["verilator", "--binary", "--timing", "-j", "4",
+                            *flags, "-DUNIT_DELAY=", "--Mdir", work / "build", "-o", "sim_gls",
+                            "--top-module", module[1], injected, *models], cwd=work)
+                    else:
+                        binary = work / "sim.vvp"
+                        built = commands.run(["iverilog", *flags, "-s", module[1], "-o", binary,
+                                              injected, *models], cwd=work)
                     return built, binary
                 built, binary = compile_once(
                     ("hdl", injected.read_text(), tuple(flags), tuple(models)), build_hdl)
                 reports.append(injected)
-                completed = (commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
-                                          f"+FLOW_SDF_MTM={mtm_spec}"], cwd=work)
+                invocation = ([binary] if compiled_simulator else ["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
+                                                           f"+FLOW_SDF_MTM={mtm_spec}"])
+                completed = (commands.run(invocation, cwd=work)
                              if built is not None and not built.returncode else built)
                 transcript = completed.stdout + completed.stderr if completed is not None else ""
-                functional = native.parse_l10_case_stdout(transcript)
-                passed, total = functional["passed"], functional["total"]
-                failures = total - passed if functional["verdict"] else None
+                verdict = native.parse_l10_case_stdout(transcript)
+                passed, total = verdict["passed"], verdict["total"]
+                failures = total - passed if verdict["verdict"] else None
                 return completed, False, failures, passed, total
         def execute_case():
             completed, clock_unmeasured, failures, passed, total = simulate()
@@ -969,34 +994,60 @@ def gls(project, directory, tool, commands, *, state, config):
             applied = len(native._SDF_APPLIED_RE.findall(transcript))
             errors = len(native._SDF_ERROR_RE.findall(transcript))
             status = ("FAIL" if completed.returncode or errors or failures else
-                      "PASS" if applied and failures == 0 and not clock_unmeasured else "NOT_MEASURED")
-            detail = ("Icarus reported no applied SDF delay records. " if not applied else "")
+                      "PASS" if (applied or compiled_simulator) and failures == 0 and not clock_unmeasured else "NOT_MEASURED")
+            detail = ("Icarus reported no applied SDF delay records. " if not applied and not compiled_simulator else "")
             if clock_unmeasured:
                 detail += "The Python suite has no supported setting for every native SDC clock. "
             if failures is None:
                 detail += "No native self-check or complete JUnit functional verdict was produced. "
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
-                       passed=passed, failures=failures, sdf_delays_applied=applied, sdf_errors=errors,
-                       detail=detail + "Icarus does not implement SDF timing checks; setup/hold remain STA checks.")
+                       passed=passed, failures=failures,
+                       detail=detail + ("Compiled functional replay; SDF is checked by the separate Icarus arm."
+                           if compiled_simulator else "Icarus does not implement SDF timing checks; setup/hold remain STA checks."))
+            if compiled_simulator:
+                row["simulation_mode"] = "zero_delay"
+            else:
+                row.update(sdf_delays_applied=applied, sdf_errors=errors)
             return row, reports, commands
         return execute_case
-    tasks = [prepare_case(corner, sdf, bench, index) for index, (corner, sdf, bench) in enumerate(
-        (corner, sdf, bench) for corner, sdf in sdfs.items() for bench in benches)]
-    with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
-        for row, case_reports, case_commands in pool.map(lambda task: task(), tasks):
-            rows.append(row)
-            reports.extend(case_reports)
-            commands.records.extend(case_commands.records)
-            commands.seconds += case_commands.seconds
+    cases = list(enumerate((corner, sdf, bench) for corner, sdf in sdfs.items() for bench in benches))
+    stop_on_failure = tool.get("stop_on_failure", False)
+    probe = next((bench for bench in benches if bench.suffix != ".py"), None)
+    first = [case for case in cases if case[1][2] == probe] if stop_on_failure and probe else []
+    batches = [first, [case for case in cases if case not in first]] if first else [cases]
+    failed = False
+    for batch in batches:
+        if not batch:
+            continue
+        if failed:
+            rows.extend({"corner": corner, "testbench": str(bench), "status": "NOT_MEASURED",
+                         "ran": False, "exit_code": None,
+                         "detail": "Not launched after a completed native GLS failure; suite coverage is incomplete."}
+                        for _, (corner, _, bench) in batch)
+            continue
+        tasks = [prepare_case(corner, sdf, bench, index) for index, (corner, sdf, bench) in batch]
+        with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
+            for row, case_reports, case_commands in pool.map(lambda task: task(), tasks):
+                rows.append(row)
+                reports.extend(case_reports)
+                commands.records.extend(case_commands.records)
+                commands.seconds += case_commands.seconds
+        failed = stop_on_failure and any(row["status"] == "FAIL" for row in rows)
+    order = {(corner, str(bench)): index for index, (corner, _, bench) in cases}
+    rows.sort(key=lambda row: order[(row["corner"], row["testbench"])])
+    incomplete = any(not row["ran"] for row in rows)
     summary = directory / "gls.json"
     summary.write_text(json.dumps({"runs": rows, "cell_models": closure,
         "physical_only_types_omitted": physical,
         "selected_corners": selected, "unmeasured_corners": unmeasured,
+        "suite_fully_launched": not incomplete, "stop_on_failure": stop_on_failure,
         "corner_selection": "explicit tool selection" if requested is not None else "direct owner single-SDF default"},
         indent=2) + "\n")
     metrics = {"sdf_delays_applied": sum(row.get("sdf_delays_applied", 0) for row in rows),
-               "sdf_annotation_errors": sum(row.get("sdf_errors", 0) for row in rows)} if any(row["ran"] for row in rows) else {}
-    if rows and all(row["status"] in {"PASS", "FAIL"} for row in rows):
+               "sdf_annotation_errors": sum(row.get("sdf_errors", 0) for row in rows)} if (
+                   any(row["ran"] for row in rows) and not compiled_simulator) else {}
+    if rows and ((failed and incomplete)
+                 or all(row["status"] in {"PASS", "FAIL"} for row in rows)):
         failures = sum((row.get("failures") or 0) + row.get("sdf_errors", 0)
                        + int(bool(row["exit_code"]) and not row.get("failures")) for row in rows)
         metrics.update(dict.fromkeys({"gls_failures", "final_gls_function_timing_errors",
@@ -1004,6 +1055,10 @@ def gls(project, directory, tool, commands, *, state, config):
     result = commands.result(metrics, [*reports, summary],
         f"Selected GLS corners: {selected}; other native SDF corners unmeasured: {unmeasured}. "
         f"Signal simulation omits physical-only cell types: {physical}. "
-        "The full existing suite is replayed; no timing annotation means NOT_MEASURED.")
-    result["native_steps"] = [{"name": "Icarus.GLS", **row} for row in rows]
+        + ("Observed failure counts cover completed runs only; remaining suite coverage is NOT_MEASURED. "
+         if incomplete else "The full existing suite is replayed. ")
+        + "No timing annotation means NOT_MEASURED.")
+    result["native_steps"] = [{"name": "Verilator.GLS" if compiled_simulator else "Icarus.GLS", **row} for row in rows]
+    if compiled_simulator:
+        result["detail"] = "Full existing functional suite on the compiled native netlist; no SDF timing verdict."
     return result

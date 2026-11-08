@@ -1494,6 +1494,59 @@ def gls_fixture(project, *, different=False, annotated=True, cocotb=False):
     return state, config
 
 
+@pytest.mark.parametrize("failure", ["functional", "sdf"])
+def test_gls_known_native_failure_does_not_launch_bulk_functional_replay(tmp_path, failure):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config")):
+        pytest.skip("Native Icarus and cocotb are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, different=failure == "functional")
+    if failure == "sdf":
+        sdf = Path(state["sdf"]["nom_tt"])
+        sdf.write_text(sdf.read_text().replace("IOPATH a y", "IOPATH missing y"))
+    sentinel = tmp_path / "bulk_was_executed"
+    bench = project / "phase2/stage1/sim/tb_bulk.py"
+    bench.write_text("import cocotb\nfrom pathlib import Path\nfrom cocotb.triggers import Timer\n"
+        "@cocotb.test()\nasync def bulk(dut):\n"
+        f"    Path({str(sentinel)!r}).write_text('executed')\n"
+        "    dut.a.value=0\n    await Timer(5,unit='ns')\n    assert int(dut.y.value)==1\n")
+    result = gls(project, directory, {"stop_on_failure": True, "functional_simulator": "verilator"},
+                 Commands(directory), state=state, config=config)
+    assert any(row["status"] == "FAIL" for row in result["native_steps"]), result
+    assert not sentinel.exists(), "Bulk replay ran after a complete native failing check"
+    assert any(not row["ran"] and row["status"] == "NOT_MEASURED"
+               for row in result["native_steps"]), result
+    assert result["metrics"]["gls_failures"] > 0
+    from flow_engine import ToolResult, evaluate
+    assert evaluate(ToolResult(**result), []) == "FAIL"
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+def test_gls_probe_pass_or_unmeasured_keeps_full_suite_and_corners(tmp_path, annotated):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config")):
+        pytest.skip("Native Icarus and cocotb are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, annotated=annotated)
+    sdf = state["sdf"]["nom_tt"]
+    state["sdf"] = {corner: sdf for corner in ("nom_tt", "min_ff", "max_ss")}
+    bench = project / "phase2/stage1/sim/tb_python.py"
+    bench.write_text("import cocotb\nfrom cocotb.triggers import Timer\n"
+        "@cocotb.test()\nasync def original_check(dut):\n"
+        "    dut.a.value=0\n    await Timer(5,unit='ns')\n"
+        "    dut.a.value=1\n    await Timer(5,unit='ns')\n    assert int(dut.y.value)==1\n")
+    result = gls(project, directory, {"corners": "all", "stop_on_failure": True},
+                 Commands(directory), state=state, config=config)
+    assert len(result["native_steps"]) == 6, result
+    assert all(row["ran"] for row in result["native_steps"]), result
+    assert {row["status"] for row in result["native_steps"]} == (
+        {"PASS"} if annotated else {"NOT_MEASURED"}), result
+    if annotated:
+        assert result["metrics"]["gls_failures"] == 0
+    else:
+        assert "gls_failures" not in result["metrics"]
+
+
 @pytest.mark.parametrize("different,annotated,expected", [
     (False, True, "PASS"), (True, True, "FAIL"), (False, False, "NOT_MEASURED"),
 ])
