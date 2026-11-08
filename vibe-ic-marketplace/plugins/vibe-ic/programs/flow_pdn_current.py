@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import re
 
+from _pad_ring import parse_liberty_supply_view
 from em_current_density_check import parse_lef_jmax
 
 
@@ -33,13 +34,25 @@ def estimated_current(config, metrics):
             continue
         corner = key.split("__corner:", 1)[1]
         voltages = set()
-        for library in matching(config["LIB"], corner):
+        libraries = matching(config["LIB"], corner)
+        libraries += matching(config.get("PAD_LIBS") or {}, corner)
+        libraries += paths(config.get("EXTRA_LIBS"))
+        for macro in (config.get("MACROS") or {}).values():
+            views = macro.get("lib") if isinstance(macro, dict) else macro.lib
+            libraries += matching(views or {}, corner)
+        for library in dict.fromkeys(libraries):
             opener = gzip.open if library.suffix == ".gz" else open
             with opener(library, "rt") as stream:
-                match = re.search(r"\bnom_voltage\s*:\s*([-+0-9.eE]+)", stream.read())
+                text = stream.read()
+            match = re.search(r"\bnom_voltage\s*:\s*([-+0-9.eE]+)", text)
             if match:
                 voltages.add(float(match[1]))
+            supply = parse_liberty_supply_view(text)
+            voltages.update(value for value in supply["voltage_map"].values() if value != 0)
         if len(voltages) != 1:
+            samples.append({"corner": corner, "power_w": power, "voltage_v": None,
+                            "current_a": None, "supply_voltages_v": sorted(voltages),
+                            "reason": "Aggregate native power has no unique characterized supply voltage."})
             return None, samples
         voltage = voltages.pop()
         if voltage <= 0 or not math.isfinite(voltage) or not math.isfinite(float(power)) or power < 0:
@@ -144,6 +157,13 @@ def current_settings(project, config, parallel_length_um=0, *, metrics=None):
             config[f"{supply}_NETS"] = [config[f"{supply}_PIN"]]
     current, samples = estimated_current(config, metrics)
     if not pre_layout and current is None:
+        output = project / "work/flow/chip/pdn_sizing.json"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps({"estimated_current_a": None, "corners": samples,
+            "requested_widths_um": {}, "settings": {}, "parallel_length_um": parallel_length_um,
+            "model": "Aggregate native power does not establish a single-rail current. "
+                     "The existing native grid is retained; native connectivity, DRC and final EM determine adequacy."
+            }, indent=2) + "\n")
         return {}
     lefs = matching(config["TECH_LEFS"], config["DEFAULT_CORNER"])
     if len(lefs) != 1:
@@ -165,7 +185,9 @@ def current_settings(project, config, parallel_length_um=0, *, metrics=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps({"estimated_current_a": current, "corners": samples,
         "requested_widths_um": widths, "settings": settings, "parallel_length_um": parallel_length_um,
-        "model": ("Every conductor is sized for the full pre-layout estimated supply current. "
+        "model": ("Aggregate native power does not establish a single-rail current. "
+                  "Widths follow native or declared settings; " if current is None else
+                  "Every conductor is sized for the full pre-layout estimated supply current. "
                   "This estimate omits routed loading and physical clock-tree changes. "
                   "Widths and native spacing/pitch/offset geometry are resolved before floorplan; "
                   if pre_layout else
