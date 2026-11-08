@@ -895,7 +895,7 @@ def emit_sby(rtl_files: List[str], harness_file: str, top: str,
     `aigsmt none` avoids
     the SMT witness-replay step (only an external SMT solver could satisfy it)
     so ABC's own engines produce the verdict standalone."""
-    reads = " ".join([harness_file] + list(rtl_files))
+    reads = " ".join(Path(source).name for source in [harness_file, *rtl_files])
     # v1.15.67 — THE FRONTEND SPLIT, closed. `read_verilog -sv` is yosys's own
     # SystemVerilog frontend and it rejects a package import in the MODULE
     # HEADER (`module m import p::*; #(...)`), which is how the OpenTitan
@@ -932,8 +932,8 @@ def emit_sby(rtl_files: List[str], harness_file: str, top: str,
         # read with `-formal` and the proof task's defines. FORMAL is never
         # defined for the DUT, so an `ifdef FORMAL` arm the chip never builds
         # cannot be what is proved.
-        _safety_read = f"read_verilog -formal -sv {safety_defs} {harness_file}"
-        _bmc_read = f"read_verilog -formal -sv {bmc_defs} {harness_file}"
+        _safety_read = f"read_verilog -formal -sv {safety_defs} {Path(harness_file).name}"
+        _bmc_read = f"read_verilog -formal -sv {bmc_defs} {Path(harness_file).name}"
     else:
         _safety_read = f"read_verilog -formal -sv {safety_defs} {reads}"
         _bmc_read = f"read_verilog -formal -sv {bmc_defs} {reads}"
@@ -963,7 +963,7 @@ def emit_sby(rtl_files: List[str], harness_file: str, top: str,
     # Headers are STAGED but never READ: `[files]` puts them in sby's `src/` so
     # a `` `include `` resolves; `read_verilog` must not be handed a macro body.
     srcs = list(rtl_files) + [harness_file] + list(include_files or [])
-    files_block = "\n".join(srcs)
+    files_block = "\n".join(os.path.relpath(source, Path(harness_file).parent) for source in srcs)
     # R-0915-144 — OBSERVERS: DUT state made visible the way the engine binds
     # it (see `formal_harness_gen.OBSERVE_PRAGMA`). The design is flattened
     # and each observer is `connect -nomap -set` to the flattened net, AFTER
@@ -981,7 +981,7 @@ def emit_sby(rtl_files: List[str], harness_file: str, top: str,
     if dut_simdef is not None and frontend != "read_slang":
         import _chip_synth_read as _csr
         dut_lines = "\n".join(_csr.chip_read_lines(
-            [Path(f) for f in rtl_files], dut_simdef)) + "\n"
+            [Path(f) for f in rtl_files], dut_simdef, path=lambda source: source.name)) + "\n"
     if observers or dut_lines:
         _b = [f"hierarchy -top {model_top}", "proc", "flatten"]
         if dut_lines:
@@ -1152,10 +1152,10 @@ def emit_invariant_sby(rtl_files: List[str], harness_file: str, top: str,
         tasks = [{"name": "prove", "mode": "prove", "depth": None,
                   "defines": ""},
                  {"name": "bmc", "mode": "bmc", "depth": None, "defines": ""}]
-    reads = " ".join([harness_file] + list(rtl_files))
+    reads = " ".join(Path(source).name for source in [harness_file, *rtl_files])
     # See emit_sby: staged into sby's src/ for `` `include ``, never read.
     srcs = list(rtl_files) + [harness_file] + list(include_files or [])
-    files_block = "\n".join(srcs)
+    files_block = "\n".join(os.path.relpath(source, Path(harness_file).parent) for source in srcs)
     chparam_lines = [f"chparam -set {n} {v} {top}" for n, v in chparams]
     connect_lines = [f"connect -nomap -set {lhs} {rhs}" for lhs, rhs in connects]
 
