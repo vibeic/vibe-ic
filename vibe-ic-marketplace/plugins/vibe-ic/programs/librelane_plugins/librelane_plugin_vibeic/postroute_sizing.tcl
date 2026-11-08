@@ -5,6 +5,7 @@ source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
 set_propagated_clock [all_clocks]
 set_dont_touch_objects
 remove_fillers
+estimate_parasitics -detailed_routing
 
 foreach corner [lln::get_corner_names] {
     set matched 0
@@ -17,7 +18,6 @@ foreach corner [lln::get_corner_names] {
     }
     if {!$matched} {error "No routed SPEF for corner $corner"}
 }
-estimate_parasitics -detailed_routing
 
 set sizing_args [list]
 append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_AREA -limit_sizing_area
@@ -59,7 +59,7 @@ if {[info exists ::env(VIBEIC_PRR_RECOVER_POWER_PCT)]} {
     append_if_exists_argument power_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
     log_cmd repair_timing {*}$power_args
 }
-set setup_args [list -setup -verbose -skip_buffer_removal \
+set setup_args [list -setup -verbose \
     -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
     -max_buffer_percent $::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT)]
 if {$::env(VIBEIC_PRR_SETUP_SEQUENCE) ne "default"} {
@@ -69,13 +69,12 @@ append_if_exists_argument setup_args VIBEIC_PRR_SETUP_REPAIR_TNS_PCT -repair_tns
 append_if_exists_argument setup_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
 log_cmd repair_timing {*}$setup_args
 
-set hold_args [list -hold -verbose -skip_buffer_removal \
+set hold_args [list -hold -verbose \
     -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
     -hold_margin $::env(VIBEIC_PRR_HOLD_MARGIN) \
     -max_buffer_percent $::env(VIBEIC_PRR_HOLD_MAX_BUFFER_PCT)]
 append_if_exists_argument hold_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
 log_cmd repair_timing {*}$hold_args
-log_cmd repair_design {*}$rd_args
 
 set changed [expr {$before_sizing ne [vic_sizing_state]}]
 utl::metric_integer vibeic__postroute__changed $changed
