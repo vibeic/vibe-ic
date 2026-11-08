@@ -107,3 +107,21 @@ separate 184.6-second replay. The corresponding IP prototype passed all six
 tests and 2,951,777 cycles in 196.4 seconds plus 30.2 seconds compilation.
 These single retained trials establish component execution and faster rejection,
 not a healthy chip timing PASS.
+
+## Captured rule
+
+A physical pad Liberty master can be a simulation-only transparent wrapper:
+Sky130 `sky130_ef_io__gpiov2_pad` has no specify block and instantiates the
+pin-for-pin native `sky130_fd_io__top_gpiov2` as `gpiov2_base`. Bind the SDF
+CELLTYPE/INSTANCE to that declared child scope. Preserve the original DIVIDER,
+all conditional OUT/OE_N/PAD paths, unconditional INP_DIS paths, timing checks,
+and every delay tuple; top-level INTERCONNECT endpoints stay at wrapper ports.
+Do not synthesize specify arcs or turn conditional paths into unconditional ones.
+On the original SHA256 v1.40.54 State, cpu_queue job `sha256-pad-sdf-bind-oai`
+replayed both GLS rows: candidate SDF errors 2464 -> 0 (407862 applied records),
+final nine-corner SDF errors 22638 -> 0 (3670758 applied records). Directed pad
+checks passed 77/77 in every selected corner. This exposed, rather than waived,
+5 candidate / 45 final functional transaction failures; full Verilator coverage
+remained unmeasured. Annotation closure alone is not GLS PASS. The same packet's
+broad unit selection was 402 PASS / 6 FAIL, all six in unrelated formal source
+path assertions; do not describe that broad selection as green.
