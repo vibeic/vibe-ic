@@ -125,3 +125,28 @@ checks passed 77/77 in every selected corner. This exposed, rather than waived,
 remained unmeasured. Annotation closure alone is not GLS PASS. The same packet's
 broad unit selection was 402 PASS / 6 FAIL, all six in unrelated formal source
 path assertions; do not describe that broad selection as green.
+
+## Captured rule
+
+For a physical chip GLS replay, bind the **external boundary environment** as
+well as the testbench clock period to the native SDC. An RTL bench that changes
+bus controls immediately after an external posedge does not implement an SDC
+`set_input_delay 5.18`: the controls can race the propagated internal clock.
+Do not change any cell/SDF arc, expected value, transaction, timeout or clock
+period. Apply the declared uniform input arrival on the existing pad-driver
+bridge (never on the clock), and observe the existing read capture at the SDC
+`T - output_delay - uncertainty` deadline. Leave nonuniform/unsupported
+constraints unguessed.
+
+On the v1.40.54 SHA256 State, native tracing showed the initially valid one-hot
+FSM become `0000` at INIT with the zero-offset RTL stimulus. Changing output
+sampling alone from 1 ns to the SDC 20.47 ns deadline still failed 5 candidate /
+45 final transactions. Binding the original SDC 5.18 ns external input arrival
+as well closed those failures: cpu_queue `sha256-gls-sdc-boundary-oai` measured
+candidate/final `gls_failures` **5/45 -> 0/0**, SDF annotation errors **0/0**,
+with **407862/3670758** applied native delay records unchanged. Candidate:
+6 Icarus + 7 Verilator PASS; final: 54 Icarus + 7 Verilator PASS, no unmeasured
+functional arm. The original error limit is still zero. Parser tests: 5 PASS
+locally; packet narrow suite had 109 PASS plus one newly added test's malformed
+single-line fixture failure; correcting the fixture's instance line boundary
+passes all 5 new tests without changing implementation behavior.

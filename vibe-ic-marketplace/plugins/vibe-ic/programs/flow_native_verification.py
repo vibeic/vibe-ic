@@ -853,6 +853,7 @@ def gls(project, directory, tool, commands, *, state, config):
             generated = (sample.get("topology") == "serial_parallel"
                          and project / sample.get("tb", "") == bench)
             binding = None
+            input_delays = {}
             try:
                 if (module and not (plan or generated) and not native._tb_dut_instance(tb_text, top)
                         and ((project / native.CHIP_TOP_RECORD_REL).is_file()
@@ -963,9 +964,13 @@ def gls(project, directory, tool, commands, *, state, config):
                         row["clock"] = {**clocks, "drive": "directed pad-path values, one SDC period per observation"}
                     else:
                         tb_text, row["clock"] = native.bind_bench_clock(tb_text, instance, clocks)
+                        input_delays = native.bench_input_delays(tb_text, clocks, Path(sdc).read_text())
+                        row["input_arrivals"] = input_delays
+                        tb_text, row["output_samples"] = native.bind_bench_output_samples(
+                            tb_text, instance, clocks, Path(sdc).read_text())
                 if instance and not (plan or generated) and binding and binding.get("input_ports"):
                     tb_text, row["input_driver_bridges"] = native.bridge_inout_inputs(
-                        tb_text, top, instance, binding["input_ports"], signal_text)
+                        tb_text, top, instance, binding["input_ports"], signal_text, input_delays)
             except (OSError, ValueError, KeyError) as exc:
                 row["detail"] = str(exc)
                 return lambda: (row, reports, commands)

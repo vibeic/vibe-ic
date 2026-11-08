@@ -2015,7 +2015,8 @@ def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
 
 
 def bridge_inout_inputs(tb_text: str, dut_module: str, dut_instance: str,
-                        inputs: Dict[str, int], netlist_text: str
+                        inputs: Dict[str, int], netlist_text: str,
+                        input_delays: Optional[Dict[str, str]] = None
                         ) -> Tuple[str, Dict[str, str]]:
     """Drive a physical inout pad from an existing functional input stimulus."""
     from _specrtl_common import parse_rtl_ports
@@ -2043,7 +2044,8 @@ def bridge_inout_inputs(tb_text: str, dut_module: str, dut_instance: str,
             index += 1
             wire = f"flow_input_{index}"
         dimensions = f"[{width - 1}:0] " if width > 1 else ""
-        declarations.append(f"wire {dimensions}{wire};\nassign {wire} = {connection[2].strip()};")
+        delay = f"#({input_delays[port]}) " if input_delays and port in input_delays else ""
+        declarations.append(f"wire {dimensions}{wire};\nassign {delay}{wire} = {connection[2].strip()};")
         connections = pattern.sub(lambda match: match[1] + wire + match[3], connections, count=1)
         bridges[port] = wire
     if not bridges:
@@ -2051,6 +2053,82 @@ def bridge_inout_inputs(tb_text: str, dut_module: str, dut_instance: str,
     return (tb_text[:instance.start()] + "\n".join(declarations) + "\n"
             + tb_text[instance.start():instance.start(3)] + connections
             + tb_text[instance.end(3):]), bridges
+
+
+def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, str]:
+    """Bind the external driver bridge to declared SDC input arrival offsets.
+
+    The delay is the boundary environment, not an added cell/net delay. Never
+    delay the clock itself, nor guess an arrival for a nonuniform min/max bus.
+    """
+    ts = _TB_TIMESCALE_RE.search(tb_text)
+    if ts is None or len(clocks['clocks_s']) != 1:
+        return {}
+    unit = float(ts[1]) * _UNIT_S[ts[2]]
+    delays = {}
+    for line in sdc_text.splitlines():
+        delay = re.match(r"\s*set_input_delay\s+([0-9.eE+-]+)\s+", line)
+        ports = re.search(r"\[get_ports\s+\{([^}]+)\}\]", line)
+        if delay and ports:
+            for port in ports[1].split():
+                delays.setdefault(re.sub(r"\[\d+\]$", "", port), set()).add(float(delay[1]))
+    return {port: format(next(iter(values)) * clocks['unit_s'] / unit, '.12g')
+            for port, values in delays.items()
+            if port not in clocks['clocks_s'] and len(values) == 1 and min(values) >= 0}
+
+
+def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
+                              sdc_text: str) -> Tuple[str, dict]:
+    """Observe existing clocked output captures at their SDC output deadline.
+
+    An RTL bench's `@(posedge clk); #1 word = output;` can sample a physical
+    chip before its propagated clock even reaches the core. Bind that existing
+    observation to T - output_delay - uncertainty, without changing transactions,
+    expected values, timeouts or the declared clock period. No cell delay changes.
+    """
+    ts = _TB_TIMESCALE_RE.search(tb_text)
+    inst = next((m for m in _INSTANCE_STMT_RE.finditer(tb_text)
+                 if m[2].lstrip("\\") == dut_instance), None)
+    if ts is None or inst is None:
+        return tb_text, {}
+    unit = float(ts[1]) * _UNIT_S[ts[2]]
+    connections = dict(_CONN_RE.findall(inst[3]))
+    # The native write_sdc emits each constrained scalar/vector bit explicitly.
+    delays = {}
+    for line in sdc_text.splitlines():
+        delay = re.match(r"\s*set_output_delay\s+([0-9.eE+-]+)\s+", line)
+        ports = re.search(r"\[get_ports\s+\{([^}]+)\}\]", line)
+        if delay and ports:
+            for port in ports[1].split():
+                delays.setdefault(re.sub(r"\[\d+\]$", "", port), set()).add(float(delay[1]))
+    uncertainties = [float(m[1]) for m in re.finditer(
+        r"(?m)^\s*set_clock_uncertainty\s+([0-9.eE+-]+)\s+", sdc_text)]
+    # Leave unsupported multi-clock/nonuniform constraints to the existing bench.
+    if len(clocks['clocks_s']) != 1 or len(set(uncertainties)) != 1:
+        return tb_text, {}
+    clock_port, period = next(iter(clocks['clocks_s'].items()))
+    clock = connections.get(clock_port)
+    if not clock:
+        return tb_text, {}
+    edits, observations = [], {}
+    for port, values in delays.items():
+        signal = connections.get(port)
+        if len(values) != 1 or not signal or not re.fullmatch(r"[A-Za-z_][\w$]*", signal):
+            continue
+        deadline = (period - (next(iter(values)) + uncertainties[0]) * clocks['unit_s']) / unit
+        if deadline <= 0:
+            continue
+        pattern = re.compile(r"(@\(\s*posedge\s+" + re.escape(clock) +
+            r"\s*\)\s*;\s*#)([0-9.]+)(\s+[A-Za-z_][\w$]*\s*=\s*" +
+            re.escape(signal) + r"\s*;)")
+        for match in pattern.finditer(tb_text):
+            value = f"{deadline:.9f}".rstrip('0').rstrip('.')
+            edits.append((match.start(2), match.end(2), value))
+            observations[port] = {'sample_offset': value, 'bench_default': match[2],
+                                  'basis': 'SDC T - output_delay - clock_uncertainty'}
+    for a, b, value in sorted(edits, reverse=True):
+        tb_text = tb_text[:a] + value + tb_text[b:]
+    return tb_text, observations
 
 
 def bind_memory_files(tb_text: str, bench: Path) -> Tuple[str, Dict[str, str]]:
