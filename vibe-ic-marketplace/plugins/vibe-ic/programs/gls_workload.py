@@ -133,28 +133,48 @@ def routed_core(project, directory, state, config, commands):
     return core_verilog, binding['from'], paths, report
 
 
-def pad_path_test(directory, top, paths, period_ns):
+def pad_path_test(directory, top, paths, period_ns, chip_ports):
+    import sdf_gate_sim as native
+
     def hierarchy(instance, pin):
         return 'dut.\\' + instance + ' .' + pin
 
-    body = ['`timescale 1ns/1ps', 'module flow_pad_paths;', f'{top} dut();',
-            'integer checked=0;', 'initial begin']
-    for path in paths:
-        if path['direction'] == 'input':
-            body.append(f"force {hierarchy(path['instance'], path['terminal'])}=1'b0;")
+    inputs = {native._net_bit(path['port'])[0] for path in paths if path['direction'] == 'input'}
+    signals, drivers, declarations, connections = {}, {}, [], []
+    for index, (name, port) in enumerate(chip_ports.items()):
+        width, offset = len(port['bits']), port.get('offset', 0)
+        bounds = (offset, offset + width - 1) if port.get('upto') else (offset + width - 1, offset)
+        size = f'[{bounds[0]}:{bounds[1]}] ' if width > 1 else ''
+        signal = signals[name] = f'flow_port_{index}'
+        declarations.append(f'wire {size}{signal};')
+        connections.append(f'.\\{name} ({signal})')
+        if name in inputs:
+            driver = drivers[name] = f'flow_drive_{index}'
+            declarations.extend([f'reg {size}{driver};', f'assign {signal}={driver};'])
+
+    def port_bit(path, driving=False):
+        name, index = native._net_bit(path['port'])
+        base = drivers[name] if driving else signals[name]
+        return base + (f'[{index}]' if len(chip_ports[name]['bits']) > 1 else '')
+
+    body = ['`timescale 1ns/1ps', 'module flow_pad_paths;', *declarations,
+            f'{top} dut(' + ','.join(connections) + ');', 'integer checked=0;', 'initial begin']
+    body.extend(f"{driver}='0;" for driver in drivers.values())
     body.append(f'#{period_ns};')
     for path in paths:
-        source, target = ((path['terminal'], path['core_pin']) if path['direction'] == 'input'
-                          else (path['core_pin'], path['terminal']))
+        source = (port_bit(path, driving=True) if path['direction'] == 'input'
+                  else hierarchy(path['instance'], path['core_pin']))
+        target = (hierarchy(path['instance'], path['core_pin']) if path['direction'] == 'input'
+                  else port_bit(path))
         for value in (0, 1):
-            body.extend([f"force {hierarchy(path['instance'], source)}=1'b{value};",
-                         f'#{period_ns};',
-                         f"if ({hierarchy(path['instance'], target)} !== 1'b{value}) begin",
-                         '$display("ORACLE_TB_DONE pass=0/1");',
-                         f'$fatal(1,"Pad path mismatch: {path["instance"]}.{target}"); end'])
+            drive = '' if path['direction'] == 'input' else 'force '
+            message = json.dumps(f"Pad path mismatch: {path['port']}")
+            body.extend([f"{drive}{source}=1'b{value};", f'#{period_ns};',
+                         f"if ({target} !== 1'b{value}) begin",
+                         '$display("ORACLE_TB_DONE pass=0/1");', f'$fatal(1,{message}); end'])
         body.append('checked=checked+1;')
         if path['direction'] == 'output':
-            body.append(f"release {hierarchy(path['instance'], source)};")
+            body.append(f'release {source};')
     body.extend([f'$display("PAD_PATHS_CHECKED %0d/{len(paths)}",checked);',
                  '$display("ORACLE_TB_DONE pass=1/1"); $finish;', 'end', 'endmodule'])
     path = Path(directory) / 'flow_pad_paths.v'
@@ -207,7 +227,8 @@ def run(project, directory, tool, commands, *, state, config):
             if not clocks['clocks_s']:
                 raise ValueError('The native chip pad-path test has no declared SDC clock.')
             period = format(max(Decimal(str(value)) for value in clocks['clocks_s'].values()) / Decimal('1e-9'), 'f')
-            pad_test = pad_path_test(directory, config['DESIGN_NAME'], paths, period)
+            chip_ports = json.loads((directory / 'routed_chip.json').read_text())['modules'][config['DESIGN_NAME']]['ports']
+            pad_test = pad_path_test(directory, config['DESIGN_NAME'], paths, period, chip_ports)
             timing = [pad_test, *timing]
     except (OSError, ValueError, KeyError) as exc:
         return commands.result(reports=reports, detail=str(exc))

@@ -123,25 +123,26 @@ def test_routed_core_uses_native_pad_connections(tmp_path, wrong):
         assert netlist.is_file() and report.is_file()
 
 
-@pytest.mark.parametrize('broken', [False, True])
+@pytest.mark.parametrize('broken', ['none', 'pad', 'connection'])
 def test_native_pad_path_probe_drives_inputs_and_observes_outputs(tmp_path, broken):
     if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
         pytest.skip('Native Icarus is required')
     directory = tmp_path / 'run'
     directory.mkdir()
-    paths = [{'instance': 'pa', 'direction': 'input', 'core_pin': 'IN', 'terminal': 'PAD'},
-             {'instance': 'py', 'direction': 'output', 'core_pin': 'OUT', 'terminal': 'PAD'}]
-    bench = pad_path_test(directory, 'chip', paths, '5')
+    paths = [{'instance': 'pa', 'port': 'a', 'direction': 'input', 'core_pin': 'IN', 'terminal': 'PAD'},
+             {'instance': 'py', 'port': 'y', 'direction': 'output', 'core_pin': 'OUT', 'terminal': 'PAD'}]
+    bench = pad_path_test(directory, 'chip', paths, '5', {'a': {'bits': [2]}, 'y': {'bits': [3]}})
     model = directory / 'model.v'
-    model.write_text('module chip;wire a,y;input_pad pa(a);output_pad py(y);endmodule\n'
-        'module input_pad(inout PAD);wire IN;assign IN=' + ('~PAD' if broken else 'PAD') + ';endmodule\n'
+    connection = 'wrong' if broken == 'connection' else 'a'
+    model.write_text(f'module chip(inout a,y);wire wrong;input_pad pa({connection});output_pad py(y);endmodule\n'
+        'module input_pad(inout PAD);wire IN;assign IN=' + ('~PAD' if broken == 'pad' else 'PAD') + ';endmodule\n'
         'module output_pad(inout PAD);wire OUT;assign PAD=OUT;endmodule\n')
     commands = Commands(directory)
     built = commands.run(['iverilog', '-g2012', '-s', 'flow_pad_paths', '-o', directory / 'sim', bench, model])
     assert built.returncode == 0, built.stderr
     run = commands.run(['vvp', directory / 'sim'])
-    assert bool(run.returncode) is broken
-    assert ('PAD_PATHS_CHECKED 2/2' in run.stdout) is not broken
+    assert bool(run.returncode) == (broken != 'none')
+    assert ('PAD_PATHS_CHECKED 2/2' in run.stdout) == (broken == 'none')
 
 
 def test_compiled_skipped_tests_remain_unmeasured(tmp_path):

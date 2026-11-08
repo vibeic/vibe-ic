@@ -100,7 +100,7 @@ Only restrict VPI visibility when the bench's DUT access is limited to port
 values; retain full visibility for other access patterns.
 
 One retained chip row failed after 61,753.1 seconds. The split row preserved FAIL
-in 125.8 seconds with 127 native SDF errors; its pad checks passed 77/77 paths.
+in 100.9 seconds with 126 native SDF errors; its pad checks passed 77/77 paths.
 The complete professional suite passed 6/6 on the routed core in 272.0 seconds
 including preparation and compilation, and all six HDL benches passed in a
 separate 184.6-second replay. The corresponding IP prototype passed all six
