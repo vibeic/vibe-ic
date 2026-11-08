@@ -172,3 +172,30 @@ setup WNS, hold WNS, TNS and DRV values against the original limits. A corner
 name alone does not prove which library was read. Report absent corner or
 library measurements as `NOT_MEASURED`, and review every tool result before
 claiming signoff.
+
+## Captured rule — split register paths from port paths before repairing
+
+Read the native `summary.rpt` column "Reg to Reg Paths" next to "Worst Slack"
+before touching the core. When every register-to-register path meets and only
+the overall worst slack fails, the violators start or end at a port. Port paths
+are set by the chip SDC (input/output delay, output load) and by the pad cells,
+not by core logic depth, so deeper synthesis or placement effort will not move
+them.
+
+Measured on the SHA256 chip (sky130, 25.9 ns, nine corners, 2026-11-08):
+register-to-register setup +0.0158 ns and hold +0.0308 ns in all nine corners,
+while the overall result was setup -0.207 ns (`address[2]` to `read_data[0]`,
+combinational input to output) and hold -0.031 ns (`write_data[25]` to a
+flip-flop), both only in `max_ss_100C_1v60`.
+
+Do the budget arithmetic for a combinational input-to-output path through two
+`sky130_ef_io__gpiov2_pad` cells at the slow corner. The stock 20 % input delay
+plus 20 % output delay is 10.36 ns. Pad IN costs 2.36 ns and pad OUT 4.94 ns
+into 1.2 pF. That is 17.66 ns of 25.9 ns before any core cell switches.
+
+In the same corner, read the design-rule counts. Max slew 5,131 and max cap 179
+in `max_ss` against 73 slew in the ff corners mean design repair did not cover
+the slow corner. Check the repair scope first. Never pass by changing IO delays,
+loads or limits: they are documented or stock values. Close it with repair over
+every sign-off corner, or in the design: register the port, or have the design
+documents declare the interface budget.

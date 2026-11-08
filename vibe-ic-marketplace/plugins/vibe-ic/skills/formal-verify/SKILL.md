@@ -269,3 +269,16 @@ References:
 - CEX → `/rtl-repair`
 - Uncovered states → `/coverage-closure`
 - New SVA needed → `/assertion-gen`
+
+## Captured rule — a SymbiYosys deck must be relocatable
+
+List `[files]` relative to the `.sby` and read the basenames that SymbiYosys
+copies into its `src/` directory. An absolute container path such as
+`/work/ip/phase2/stage1/rtl/spm.v` breaks every copy of the project that is
+mounted elsewhere. Measured 2026-11-08: the PPA spool mounted the SPM project at
+`/work/project`, and all 48 SPM Level 2 trials (IC and IP) ended
+`formal_verification` NOT_MEASURED ("native formal model is absent") and failed
+signoff. After the fix the IP trials returned 44/44 PASS.
+`formal_property_run.emit_sby` and `emit_invariant_sby` write relocatable decks
+from v1.40.51. An existing `.sby` is used as is, so regenerate a deck written by
+an older version or by hand before reusing the project.
