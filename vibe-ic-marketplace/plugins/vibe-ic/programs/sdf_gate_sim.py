@@ -2459,6 +2459,61 @@ def classify_sdf_errors(transcript: str, *, compile_log: str, sdf_text: str,
             "unexplained_samples": unexplained[:5]}
 
 
+def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str]) -> str:
+    """Bind physical-cell timing to a PDK's transparent simulation wrapper.
+
+    Some PDK physical masters contain only a pin-for-pin instance of the
+    original timing model. Their Liberty arcs belong on that child, not on
+    the wrapper (which has no specify block). Change only CELLTYPE/INSTANCE;
+    conditional/unconditional paths, timing checks and delay values stay native.
+    Top-level INTERCONNECT endpoints still name the physical wrapper ports.
+    """
+    modules: Dict[str, List[str]] = {}
+    for text in models.values():
+        for match in re.finditer(r"\bmodule\s+([A-Za-z_][\w$]*)\b(.*?)\bendmodule\b",
+                                 strip_comments(text), re.S):
+            modules.setdefault(match[1], []).append(match[2])
+    wrappers = {}
+    for name, bodies in modules.items():
+        targets = set()
+        for body in bodies:
+            if re.search(r"\b(specify|assign|always|initial|tran|tranif0|tranif1)\b", body):
+                break
+            instances = _instances(body)
+            if len(instances) != 1:
+                break
+            instance, (master, connections) = next(iter(instances.items()))
+            # No renamed pins, constants, combinational logic or positional pins.
+            if not connections or any(pin != expr.strip() for pin, expr in connections.items()):
+                break
+            if master not in modules or not any(re.search(r"\bspecify\b", b)
+                                                for b in modules[master]):
+                break
+            # Apart from its single child this must be declarations only.
+            remainder = _INSTANCE_STMT_RE.sub("", body)
+            remainder = re.sub(r"`[^\n]*", "", remainder)
+            remainder = remainder[remainder.find(";") + 1:]
+            remainder = re.sub(r"\b(?:input|output|inout|wire)\b[^;]*;", "", remainder)
+            if remainder.strip():
+                break
+            targets.add((master, instance))
+        else:
+            if len(targets) == 1:
+                wrappers[name] = targets.pop()
+    divider = _SDF_DIVIDER_RE.search(sdf_text)
+    separator = divider[1] if divider else "/"
+    header = re.compile(r'(\(CELL\s+\(CELLTYPE\s+")([^"]+)("\)\s+\(INSTANCE\s+)([^()\s]+)(\))')
+
+    def bind(match):
+        target = wrappers.get(match[2])
+        if target is None:
+            return match[0]
+        master, instance = target
+        return match[1] + master + match[3] + match[4] + separator + instance + match[5]
+
+    return header.sub(bind, sdf_text)
+
+
 def _module_defs(path: Path) -> Dict[str, bool]:
     """{module/primitive name: has behaviour} for one Verilog model file."""
     try:
