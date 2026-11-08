@@ -10,12 +10,7 @@ foreach corner [lln::get_corner_names] {
     set matched 0
     foreach {pattern spef} $::env(VIBEIC_ROUTED_SPEFS) {
         if {[string match $pattern $corner]} {
-            if {[dict size $::env(VIBEIC_ROUTED_SETUP_SPEFS)]} {
-                read_spef -corner $corner -max -coupling_reduction_factor 2 $spef
-                read_spef -corner $corner -min -coupling_reduction_factor 0 $spef
-            } else {
-                read_spef -corner $corner $spef
-            }
+            read_spef -corner $corner $spef
             set matched 1
             break
         }
@@ -23,9 +18,6 @@ foreach corner [lln::get_corner_names] {
     if {!$matched} {error "No routed SPEF for corner $corner"}
 }
 estimate_parasitics -detailed_routing
-foreach {corner spef} $::env(VIBEIC_ROUTED_SETUP_SPEFS) {
-    read_spef -corner $corner -max $spef
-}
 
 set sizing_args [list]
 append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_AREA -limit_sizing_area

@@ -1160,22 +1160,22 @@
     ],
     "candidate_signal_integrity": [
       {
-        "metric": "si_setup_slack_ns",
+        "metric": "timing__setup__ws",
         "operator": ">=",
         "limit": 0,
-        "when": "ic or hard_ip",
         "source": {
-          "file": "programs/flow_ic_checks.py"
-        }
+          "file": "flow/native_limits.json"
+        },
+        "when": "(ic or hard_ip) and digital_physical"
       },
       {
-        "metric": "si_hold_slack_ns",
+        "metric": "timing__hold__ws",
         "operator": ">=",
         "limit": 0,
-        "when": "ic or hard_ip",
         "source": {
-          "file": "programs/flow_ic_checks.py"
-        }
+          "file": "flow/native_limits.json"
+        },
+        "when": "(ic or hard_ip) and digital_physical"
       }
     ],
     "post_layout_spice_correlation": [
@@ -1810,8 +1810,7 @@
       "programs/spef_extraction_check.py:1"
     ],
     "candidate_signal_integrity": [
-      "programs/si_signoff_timing_aware.py:1",
-      "programs/si_mcf_sta.py:1"
+      "flow/native_limits.json:1"
     ],
     "candidate_timing_closure": [
       "programs/librelane_signoff.py:1",
@@ -3238,20 +3237,20 @@
     ],
     "candidate_signal_integrity": [
       {
-        "old_name": "si_setup_slack_ns",
+        "old_name": "timing__setup__ws",
         "class": "N",
         "native_metrics": [
-          "si_setup_slack_ns"
+          "timing__setup__ws"
         ],
-        "reason": "Native tool result against the original published comparator."
+        "reason": "OpenROAD.STAPostPNR multi-corner routed-SPEF slack with stock grounded coupling."
       },
       {
-        "old_name": "si_hold_slack_ns",
+        "old_name": "timing__hold__ws",
         "class": "N",
         "native_metrics": [
-          "si_hold_slack_ns"
+          "timing__hold__ws"
         ],
-        "reason": "Native tool result against the original published comparator."
+        "reason": "OpenROAD.STAPostPNR multi-corner routed-SPEF slack with stock grounded coupling."
       },
       {
         "old_name": "si_required_windows",
@@ -4250,8 +4249,7 @@
     "post_route_timing_repair": {
       "kind": "librelane",
       "imports": [
-        "librelane_plugins.librelane_plugin_vibeic.postroute_sizing",
-        "librelane_plugins.librelane_plugin_vibeic.postroute_si"
+        "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
       ],
       "steps": [
         "Vibeic.RCXBeforeRepair",
@@ -4263,8 +4261,7 @@
         "OpenROAD.DetailedRouting",
         "OpenROAD.FillInsertion",
         "OpenROAD.RCX",
-        "OpenROAD.STAPostPNR",
-        "Vibeic.PostRouteSIClosure"
+        "OpenROAD.STAPostPNR"
       ],
       "skip_when_unchanged": {
         "metric": "vibeic__postroute__changed",

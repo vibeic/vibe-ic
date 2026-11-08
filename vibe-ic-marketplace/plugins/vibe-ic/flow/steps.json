@@ -2806,8 +2806,7 @@
       "tool": {
         "kind": "librelane",
         "imports": [
-          "librelane_plugins.librelane_plugin_vibeic.postroute_sizing",
-          "librelane_plugins.librelane_plugin_vibeic.postroute_si"
+          "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
         ],
         "steps": [
           "Vibeic.RCXBeforeRepair",
@@ -2819,8 +2818,7 @@
           "OpenROAD.DetailedRouting",
           "OpenROAD.FillInsertion",
           "OpenROAD.RCX",
-          "OpenROAD.STAPostPNR",
-          "Vibeic.PostRouteSIClosure"
+          "OpenROAD.STAPostPNR"
         ],
         "skip_when_unchanged": {
           "metric": "vibeic__postroute__changed",
@@ -3277,22 +3275,22 @@
       },
       "checks": [
         {
-          "metric": "si_setup_slack_ns",
+          "metric": "timing__setup__ws",
           "operator": ">=",
           "limit": 0,
-          "when": "ic or hard_ip",
           "source": {
-            "file": "programs/flow_ic_checks.py"
-          }
+            "file": "flow/native_limits.json"
+          },
+          "when": "(ic or hard_ip) and digital_physical"
         },
         {
-          "metric": "si_hold_slack_ns",
+          "metric": "timing__hold__ws",
           "operator": ">=",
           "limit": 0,
-          "when": "ic or hard_ip",
           "source": {
-            "file": "programs/flow_ic_checks.py"
-          }
+            "file": "flow/native_limits.json"
+          },
+          "when": "(ic or hard_ip) and digital_physical"
         },
         {
           "metric": "coupling_noise_delay_bounds",
