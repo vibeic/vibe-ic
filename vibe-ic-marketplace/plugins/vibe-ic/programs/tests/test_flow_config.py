@@ -791,3 +791,26 @@ def test_scalar_native_clock_target_uses_the_fastest_declared_clock(project, ove
     config = build_config(project, route="ip")
     assert config["CLOCK_PORT"] == ["slow_clock", "clk"]
     assert config["CLOCK_PERIOD"] == 20
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("35-45%(依 SRAM 佔比浮動;Plugin 自選範圍)", 35),
+    ("30–40% (densities slightly lower)", 30),
+    ("35.5% — 45%", 35.5),
+])
+def test_core_utilization_range_selects_document_authorized_roomy_endpoint(project, value, expected):
+    declarations(project, [
+        {"kind": "flow_setting", "token": "FP_CORE_UTIL", "value": value, "scope": "SKY130"},
+        {"kind": "flow_setting", "token": "FP_CORE_UTIL", "value": "30-40%", "scope": "GF180MCU"},
+        {"kind": "flow_setting", "token": "MAX_TRANSITION_CONSTRAINT", "value": "0.5-0.75%"},
+    ])
+    config = build_config(project, route="ip")
+    assert config["FP_CORE_UTIL"] == expected
+    assert "MAX_TRANSITION_CONSTRAINT" not in config
+
+
+@pytest.mark.parametrize("value", ["45-35%", "0-45%", "35-101%"])
+def test_invalid_core_utilization_range_is_not_silently_discarded(project, value):
+    declarations(project, [{"kind": "flow_setting", "token": "FP_CORE_UTIL", "value": value}])
+    with pytest.raises(ValueError, match="Invalid FP_CORE_UTIL range"):
+        build_config(project)
