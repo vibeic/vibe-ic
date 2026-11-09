@@ -38,3 +38,26 @@ def test_native_activity_reads_worst_measured_em_value_only():
     measured={'name':'em','native_metrics':{'em_worst_utilization_pct':664.63},'native_steps':[]}
     assert native_activity([measured])['em_worst_utilization_pct']==664.63
     assert 'em_worst_utilization_pct' not in native_activity([{'native_metrics':{}}])
+
+
+def test_existing_level_two_budget_contains_native_electrical_combinations(tmp_path):
+    from flow_ppa_variants import native_candidates
+    candidates=native_candidates(tmp_path,{},context(tmp_path),level=2,
+        activity={'steps':['OpenROAD.GeneratePDN','Vibeic.PostRouteSizing'],
+                  'em_worst_utilization_pct':664.63})
+    assert candidates[0]==('reference',{}) and len(candidates)<=24
+    coupled=[settings for name,settings in candidates if name.startswith('electrical_')]
+    assert len(coupled)==6
+    assert {item['VIBEIC_PRR_SLEW_MARGIN_PCT'] for item in coupled}=={20,40}
+    assert all('MAX_TRANSITION_CONSTRAINT' not in item and 'em_violations' not in item for item in coupled)
+
+
+def test_capacity_proposals_never_override_document_pinned_geometry(tmp_path):
+    import json
+    from flow_ppa_variants import native_candidates
+    docs=tmp_path/'phase1/generated_docs';docs.mkdir(parents=True)
+    (docs/'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields':{
+        'constraint_declarations':[{'kind':'flow_setting','token':'PDN_VWIDTH','value':1.6}]}}))
+    candidates=native_candidates(tmp_path,{},context(tmp_path),level=2,
+        activity={'steps':['OpenROAD.GeneratePDN'],'em_worst_utilization_pct':664.63})
+    assert all('PDN_VWIDTH' not in settings for _,settings in candidates)
