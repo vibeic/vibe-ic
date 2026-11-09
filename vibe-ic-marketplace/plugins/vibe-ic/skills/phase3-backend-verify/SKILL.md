@@ -329,3 +329,22 @@ chain. The macro row still fails on later child setup timing (**-0.438153 ns**),
 SDF annotation (**99** candidate errors), and final electrical analysis;
 child functional simulation/activity remain unmeasured. Do not describe this
 input-preparation repair as whole-macro or parent signoff closure.
+
+## Captured rule
+
+A sequential UDP's asynchronous level rows and edge rows update the same
+state. If a simulator lowers the former to combinational blocking assignments
+and the latter to NBA writes, repair that lowering in the simulator; do not
+suppress BLKANDNBLK or replace the PDK models. PWM4 native compiled GLS on
+image 0.4.76 produced four BLKANDNBLK errors and no JUnit verdict in
+`pwm4-ic-compiled-core-native-i0476-oai`. The repair is submitted for fork
+review at https://github.com/vibeic/verilator/pull/2 (branch
+`fix/udp-async-nba-output`, head `0acd73e7a`, base `806bddcf3`); the author
+has not merged it. `pwm4-verilator-udp-configured-tests-i0476-oai` built with
+`--enable-ccwarn` and passed all 22 native UDP regressions, 0 failed/skipped.
+`pwm4-ic-udp-functional-runtime-i0476-oai` used that built compiler on the
+retained routed core: both the retained bench and document-derived expert
+reference passed, 2/2 JUnit tests, GLS failures 0. The split workload's separate
+Icarus SDF arm and full stock-image chain still require their own proof after
+the fork gatekeeper integrates the fix. No native limits or diagnostic gates
+were changed.
