@@ -299,3 +299,11 @@ Native focused config/CTS/PPA tests before rebase: 140 passed / 1 skipped
 baseline, 141 passed / 1 skipped changed. Evidence:
 `subservient-{ic,ip}-cts-characterization-v14065-i0476-oai-20261109`, native
 reports preserved in `reports/native-steps.tar.gz`.
+
+Leader-review cleanup on v1.40.66 removes the obsolete spacing helper, its
+import/call, and tests' helper monkeypatches rather than retaining a no-op.
+Generated configuration tests cover both absent and explicitly selected CTS
+spacing. Native narrow tests (`subservient-cts-cleanup-v14066-unit-i0476-oai`):
+baseline 146 passed / 1 skipped; cleanup 148 passed / 1 skipped. No new design
+chain was requested or run for this behavior-preserving cleanup. The IC
+output-path document gap and negative setup slack above remain unresolved.

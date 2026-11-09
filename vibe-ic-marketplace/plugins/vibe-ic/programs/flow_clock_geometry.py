@@ -49,17 +49,6 @@ def _buffer_input_caps(text, excluded):
     return values
 
 
-def cts_settings(config):
-    """Leave buffer spacing to native slew/capacitance characterization.
-
-    A buffer's physical height is not an electrical spacing budget. Supplying
-    that height as -distance_between_buffers selects TritonCTS's forced-spacing
-    mode and bypasses its ordinary characterized wire-segment selection.
-    Explicit spacing is already present in config and remains authoritative.
-    """
-    return {}
-
-
 def clock_settings(config):
     if (config.get("PNR_SDC_FILE") or config.get("SIGNOFF_SDC_FILE")
             or float(config.get("CTS_CLK_MAX_WIRE_LENGTH") or 0) != 0):
