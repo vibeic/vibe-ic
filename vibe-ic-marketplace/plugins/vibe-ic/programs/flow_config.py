@@ -99,6 +99,15 @@ def native_excluded_cells(config):
     return list(dict.fromkeys(excluded))
 
 
+def native_cts_defaults(config):
+    if not str(config.get("PDK", "")).lower().startswith("gf180mcu"):
+        return {}
+    # OpenROAD's automatic sink clustering picks diameter 0, one leaf buffer per flop.
+    defaults = {"CTS_SINK_CLUSTERING_SIZE": 20, "CTS_SINK_CLUSTERING_MAX_DIAMETER": 50,
+                "CTS_DISTANCE_BETWEEN_BUFFERS": 100}
+    return {key: value for key, value in defaults.items() if not config.get(key)}
+
+
 def create_native_flow(kind, config, **kwargs):
     """Compile the stock flow with the variables of our routed sizing step."""
     from librelane.flows import Flow
@@ -114,7 +123,7 @@ def create_native_flow(kind, config, **kwargs):
 
 def native_defaults(config):
     """Apply platform defaults, then the project's explicit native overrides."""
-    changes = {"EXTRA_EXCLUDED_CELLS": native_excluded_cells(config)}
+    changes = {"EXTRA_EXCLUDED_CELLS": native_excluded_cells(config), **native_cts_defaults(config)}
     caps = [value for value in (config.get("MAX_CAPACITANCE_CONSTRAINT"),
                                config.get("CTS_MAX_CAP") or None) if value is not None]
     slews = [value for value in (config.get("MAX_TRANSITION_CONSTRAINT"),
