@@ -245,3 +245,19 @@ TIMINGCHECK capability warning remains visible. This is a simulator reproducer
 repair, NOT proof that SHA256's original 1824-error candidate GLS row or either
 complete chain passes. Keep their original results until native replay on a
 released image measures them; only the fork gatekeeper merges tool changes.
+
+## Captured rule
+
+For timed cocotb replay, bind the constant actually passed to the imported
+`cocotb.clock.Clock` constructor to the native SDC period, including its literal
+time unit. Do not infer support from a constant's spelling or silently accept
+an unbound driver. PWM4's documented reference uses `Clock(dut.clk, CLOCK_NS,
+unit="ns")`; the previous binder recognized only custom HALF_NS drivers and
+reported its timed Python arm NOT_MEASURED even at the documented 40 ns.
+`pwm4-cocotb-constant-before-i0476-oai` measured 2 native positive regressions
+FAIL (3 ns / 3 us left unbound instead of 25 ns) and 2 shadowed negatives PASS.
+`pwm4-cocotb-constant-after-i0476-oai` passed 39 tests in 124.37 s; both unit
+variants measured 25000 ps, native Icarus GLS PASS, and source benches remained
+byte-identical. Shadowed constants and clockless suites remain NOT_MEASURED;
+existing manual-clock, pad-path and compiled-functional negatives still pass.
+Full PWM4 chain proof is separate from these measured narrow tests.

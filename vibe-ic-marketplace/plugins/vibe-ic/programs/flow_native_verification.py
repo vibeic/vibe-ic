@@ -806,6 +806,7 @@ def gls(project, directory, tool, commands, *, state, config):
                     periods = {name: format(Decimal(str(value)) / Decimal("1e-9"), "f")
                                for name, value in clocks["clocks_s"].items()}
                     manual_clock = native.manual_cocotb_clock(bench, periods)
+                    clock_settings = native.cocotb_clock_settings(bench, periods)
                     entry = work / "flow_clocked_suite.py"
                     entry.write_text("from decimal import Decimal\nfrom importlib import import_module\n"
                         f"suite = import_module({bench.stem!r})\nperiods = {periods!r}\n"
@@ -819,7 +820,13 @@ def gls(project, directory, tool, commands, *, state, config):
                         "    suite.HALF_NS = float(Decimal(periods[clock]) / 2)\n"
                         "    print(f'COCOTB_CLOCK_NS {clock}={periods[clock]}', flush=True)\n"
                         "else:\n    clock = None\n"
-                        "if set(periods) != ({clock} if clock else set()):\n"
+                        "bound = {clock} if clock else set()\n"
+                        f"for pin, setting in {clock_settings!r}.items():\n"
+                        "    value = Decimal(periods[pin]) * Decimal('1e-9') / Decimal(setting['unit_s'])\n"
+                        "    setattr(suite, setting['constant'], float(value))\n"
+                        "    bound.add(pin)\n"
+                        "    print(f'COCOTB_CLOCK_NS {pin}={periods[pin]}', flush=True)\n"
+                        "if set(periods) != bound:\n"
                         "    print('COCOTB_CLOCK_UNBOUND: suite has no supported clock setting', flush=True)\n"
                         "globals().update({name: value for name, value in vars(suite).items()\n"
                         "                  if not name.startswith('__')})\n")
