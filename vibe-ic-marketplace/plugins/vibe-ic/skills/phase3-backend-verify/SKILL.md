@@ -199,3 +199,8 @@ Icarus + 5 Verilator PASS at final. Applied delays remain 11304 / 99942 and
 annotation errors remain zero. The focused packet suite reports 114 PASS /
 303 deselected; the complete workload test file separately reports 23 PASS.
 This is a two-row repair, not an unexecuted full-flow/adoption PASS claim.
+SHA256 control: cpu_queue `sha256-gls-functional-views-oai` replayed the same
+two rows on its retained native State; both stay PASS (6 Icarus + 7 Verilator
+candidate, 54 Icarus + 7 Verilator final). Applied records remain
+407862 / 3670758, annotation and GLS errors remain zero; focused tests are
+114 PASS / 303 deselected. Neither replay has a newly failed row.
