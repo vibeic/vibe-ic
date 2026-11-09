@@ -380,3 +380,40 @@ used. Evidence: `subservient-ip-final-gls-producer-launch-i0476-oai`,
 `subservient-ip-minss-producer-launch-trace-i0476-oai`, and
 `subservient-producer-reset-launch-unit-i0476-oai`. Automatic producer helpers
 and their native-SDC call sites are the program-level capture.
+
+## Captured rule
+
+### SDF routes through continuous output assignments must retain bit identity
+
+When a native INTERCONNECT from a scalar cell output to a vector output bit
+reports `Could not find/insert intermodpath`, inspect the compiled route before
+changing the SDF or cell model. An explicit continuous assignment can retain a
+Z-preserving `BUFZ` before the vector concatenation. That assignment is part of
+the valid route, not a logic gate or an absent endpoint. Icarus must traverse it
+while retaining the node and its strength conversion; do not remove the record,
+mask its error, replace the tie model, or count it as an applied delay.
+
+Program capture is **Icarus fork PR https://github.com/vibeic/iverilog/pull/21**,
+commit `d32f49f`, not a plugin waiver. The native regression checks independent
+2/3/4 ns delays on 0/1/X/Z transitions plus constant outputs. Before it failed
+with six rejected records and an undelayed edge; after it passed. The complete
+native VVP suite passes **1103/1103**, with optional waveform backends enabled.
+Evidence: `caravel-iverilog-output-alias-artifact-i0476-oai` (exit 0).
+
+Paired actual Caravel wrapper replay, unchanged routed netlists/SDF and original
+limits, base image **0.4.76**, stock tool before and fork-built tool after:
+`caravel-parent-iverilog-output-alias-native-i0476-oai`:
+- Candidate: annotation errors **111→0**, applied delays **7432→7543**,
+  `gls_failures` **111→0**. Icarus **3/3** and Verilator **3/3** tests PASS.
+- Final: annotation errors **999→0**, applied delays **66888→67887**,
+  `final_gls_function_timing_errors` **999→0**. All nine Icarus corners
+  **3/3** tests each and the Verilator **3/3** suite PASS.
+- Original requirements remain annotation/function errors **0** and applied
+  delays **>0**. Both rows FAIL→PASS, NEW_FAILED=[] in this two-row comparison.
+
+The exact increase in applied records is evidence that the missing paths were
+annotated, not discarded. These are native narrow proofs using the fixed fork;
+they do not claim that an unmodified old image or the complete design chain
+passes. Tool deployment remains with the fork gatekeeper; the author does not
+merge the PR. Child functional/activity and final electrical DRVs still need
+independent closure.
