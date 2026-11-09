@@ -17,6 +17,7 @@ from _prose_polarity import is_denied
 
 
 RECOVERY = "VIBEIC_PRR_RECOVER_POWER_PCT"
+SLEW_REPAIR = "VIBEIC_PRR_SLEW_MARGIN_PCT"
 SAMPLE_SEED = 42
 MAX_UTIL = ("PL_RESIZER_SETUP_MAX_UTIL_PCT", "PL_RESIZER_HOLD_MAX_UTIL_PCT",
             "VIBEIC_PRR_MAX_UTIL_PCT")
@@ -26,7 +27,7 @@ L2_SETTINGS = {"GPL_CELL_PADDING", "DPL_CELL_PADDING", "PL_TARGET_DENSITY_PCT",
                "GRT_LAYER_ADJUSTMENTS", "CTS_SINK_CLUSTERING_SIZE",
                "CTS_SINK_CLUSTERING_MAX_DIAMETER", "PL_RESIZER_SETUP_REPAIR_TNS_PCT",
                "GRT_RESIZER_SETUP_REPAIR_TNS_PCT", "GRT_RESIZER_SETUP_MAX_UTIL_PCT",
-               "GRT_RESIZER_HOLD_MAX_UTIL_PCT"}
+               "GRT_RESIZER_HOLD_MAX_UTIL_PCT", SLEW_REPAIR}
 
 
 def selected_level(project: Path, requested: int | None = None) -> tuple[int, str]:
@@ -115,6 +116,10 @@ def level_two_axes(resolved, activity):
                 {prefix + "_RESIZER_SETUP_REPAIR_TNS_PCT": 50},
                 {prefix + "_RESIZER_SETUP_MAX_UTIL_PCT": 80,
                  prefix + "_RESIZER_HOLD_MAX_UTIL_PCT": 80}]
+    if "Vibeic.PostRouteSizing" in active:
+        axes["routed_slew"] = [None, *[{SLEW_REPAIR: margin} for margin in (20, 40)]]
+    else:
+        skipped["routed slew"] = "Reference has no executed native PostRouteSizing"
     if activity.get("cts_preclustering") is True:
         limit = resolved.get("MAX_FANOUT_CONSTRAINT")
         sizes = sorted({min(size, int(Decimal(str(limit)))) if limit else size for size in (2, 4, 8)})
@@ -169,6 +174,10 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
                   "sizing": [None, SIZING]}
         extra, _ = level_two_axes(resolved, activity or {})
         values.update(extra)
+        # Keep both native electrical-repair probes inside the existing L2
+        # budget instead of relying on a sampled multi-axis combination.
+        proposals.extend((f"routed_slew_{i}", setting)
+                         for i, setting in enumerate(extra.get("routed_slew", [])[1:], 1))
         # Remove document-pinned axes before constructing the Cartesian grid.
         # Keep distinct effective settings, including native padding/route aliases.
         reference_settings = {**resolved, **base}

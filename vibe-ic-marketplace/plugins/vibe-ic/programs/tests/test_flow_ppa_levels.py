@@ -285,3 +285,32 @@ def test_per_design_routed_margin_survives_config_filtering(tmp_path, key, value
     assert configured[key] == value
     other = native_defaults(Config(PDK="process"))
     assert key not in other
+
+
+def test_native_level_two_search_includes_both_routed_slew_repairs(tmp_path):
+    from flow_ppa_variants import native_candidates, level_two_axes, SLEW_REPAIR, L2_SETTINGS
+    activity={'steps':['Vibeic.PostRouteSizing']}
+    axes, _=level_two_axes({},activity)
+    assert axes['routed_slew']==[None,{SLEW_REPAIR:20},{SLEW_REPAIR:40}]
+    assert SLEW_REPAIR in L2_SETTINGS
+    candidates=native_candidates(tmp_path,{}, {},level=2,activity=activity)
+    assert candidates[0]==('reference',{})
+    assert len(candidates)<=24
+    assert ("routed_slew_1",{SLEW_REPAIR:20}) in candidates
+    assert ("routed_slew_2",{SLEW_REPAIR:40}) in candidates
+    assert all('MAX_TRANSITION_CONSTRAINT' not in choice for _,choice in candidates)
+
+
+def test_routed_slew_search_is_only_offered_when_native_repair_ran():
+    from flow_ppa_variants import level_two_axes
+    assert 'routed_slew' not in level_two_axes({}, {'steps':[]})[0]
+
+
+def test_routed_slew_search_preserves_document_pinned_margin(tmp_path):
+    from flow_ppa_variants import native_candidates, SLEW_REPAIR
+    docs=tmp_path/'phase1/generated_docs';docs.mkdir(parents=True)
+    (docs/'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields':{
+        'constraint_declarations':[{'kind':'flow_setting','token':SLEW_REPAIR,'value':30}]}}))
+    candidates=native_candidates(tmp_path,{SLEW_REPAIR:30},{SLEW_REPAIR:30},level=2,
+        activity={'steps':['Vibeic.PostRouteSizing']})
+    assert all(SLEW_REPAIR not in choice for _,choice in candidates)
