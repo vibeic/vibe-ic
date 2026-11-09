@@ -849,3 +849,38 @@ def test_authored_native_slew_repair_margin_reaches_configuration(project):
         "top_module": "unit", "VIBEIC_PRR_SLEW_MARGIN_PCT": 40}))
     assert implementation_setting("VIBEIC_PRR_SLEW_MARGIN_PCT")
     assert build_config(project, route="ip")["VIBEIC_PRR_SLEW_MARGIN_PCT"] == 40
+
+
+def test_routed_repair_reserves_existing_native_budget():
+    from flow_config import routed_repair_headroom
+    config = {"CLOCK_PERIOD": 25, "TIME_DERATING_CONSTRAINT": 5,
+              "GRT_RESIZER_SETUP_SLACK_MARGIN": Decimal('.2'),
+              "GRT_RESIZER_HOLD_SLACK_MARGIN": Decimal('.2')}
+    assert routed_repair_headroom(config) == {
+        "VIBEIC_PRR_SETUP_MARGIN": Decimal('1.25'),
+        "VIBEIC_PRR_HOLD_MARGIN": Decimal('.2')}
+    assert config['CLOCK_PERIOD'] == 25 and config['TIME_DERATING_CONSTRAINT'] == 5
+
+
+def test_routed_repair_preserves_authored_native_targets(tmp_path):
+    from librelane.config import Config
+    from flow_config import native_defaults
+    override = tmp_path / 'work/flow/native_overrides.json'
+    override.parent.mkdir(parents=True)
+    override.write_text(json.dumps({'VIBEIC_PRR_SETUP_MARGIN': 0,
+                                    'VIBEIC_PRR_HOLD_MARGIN': .35}))
+    config = Config({'DESIGN_DIR': str(tmp_path), 'CLOCK_PERIOD': 25,
+                     'TIME_DERATING_CONSTRAINT': 5,
+                     'VIBEIC_PRR_SETUP_MARGIN': 0, 'VIBEIC_PRR_HOLD_MARGIN': 0})
+    actual = native_defaults(config)
+    assert actual['VIBEIC_PRR_SETUP_MARGIN'] == 0
+    assert actual['VIBEIC_PRR_HOLD_MARGIN'] == .35
+    assert actual['CLOCK_PERIOD'] == 25 and actual['TIME_DERATING_CONSTRAINT'] == 5
+
+
+@pytest.mark.parametrize('config', [{}, {'CLOCK_PERIOD': 25},
+    {'CLOCK_PERIOD': 0, 'TIME_DERATING_CONSTRAINT': 5},
+    {'CLOCK_PERIOD': 25, 'TIME_DERATING_CONSTRAINT': 'nan'}])
+def test_no_routed_margin_without_a_finite_native_budget(config):
+    from flow_config import routed_repair_headroom
+    assert routed_repair_headroom(config) == {}

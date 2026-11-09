@@ -417,3 +417,34 @@ they do not claim that an unmodified old image or the complete design chain
 passes. Tool deployment remains with the fork gatekeeper; the author does not
 merge the PR. Child functional/activity and final electrical DRVs still need
 independent closure.
+
+### Routed sizing needs headroom for legalization and rerouting
+
+Do not use a zero-slack optimization target when the native routed sizing step
+is followed by legalization, global routing, timing repair and detailed routing.
+Keep every signoff scene, input/output delay, derate and acceptance limit. For
+an unspecified routed sizing target, reuse the existing design derating budget
+(`CLOCK_PERIOD * TIME_DERATING_CONSTRAINT / 100`) or the native GRT setup
+margin, whichever is larger; retain the native GRT hold margin. Project-native
+and document-authored routed targets, including explicit zero, still override
+these defaults. This is implementation headroom, not a relaxed timing check.
+
+Measured Caravel child, image 0.4.76, base main v1.40.79: the native sizing log
+reached +0.431 ns setup slack before subsequent routing, but signoff on the
+resulting extracted route had setup **-0.630002734 ns** and hold
+**-0.067879038 ns**. Native routed optimization targets were 0/0 ns. With the
+existing 25 ns period and 5% derating budget, the default setup target becomes
+**1.25 ns** and the existing GRT hold target **0.2 ns**. Fresh native child
+implementation through candidate SI then measured setup **+0.643368044 ns**
+and hold **+0.157165840 ns**, both against unchanged **0 ns** limits:
+`candidate_signal_integrity` FAIL→PASS, **129 tests passed**, NEW_FAILED=[].
+Evidence: `caravel-routed-headroom-native-v14079-i0476-oai` versus
+`caravel-child-timing-native-v14077-i0476-oai` (same relevant native flow).
+This is automatic program capture in `flow_config.native_defaults`.
+
+Do not infer whole signoff closure: max-slew violations remained **579**
+(before 586), max-cap violations **13** (before 14), and fanout violations **7**.
+Native GLS and missing child functional activity still require separate work.
+The earlier CTS-scene experiment was rejected: selecting the measured slow
+scene changed setup only to -0.621924 ns and hold to -0.045779 ns; it did not
+pass and no scene-selection change is included in this fix.
