@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from flow_native_adapters import Commands, formal
-from flow_native_verification import eqy, eqy_partitions, gls, reset_boundary, xor
+from flow_native_verification import GLS_ARMS, eqy, eqy_partitions, gls, reset_boundary, xor
 
 
 @pytest.mark.parametrize("clock,set_level,reset_level", [
@@ -1551,22 +1551,30 @@ def test_gls_probe_pass_or_unmeasured_keeps_full_suite_and_corners(tmp_path, ann
     (False, True, "PASS"), (True, True, "FAIL"), (False, False, "NOT_MEASURED"),
 ])
 @pytest.mark.parametrize("cocotb", [False, True])
-def test_native_gls_annotations_and_function(tmp_path, different, annotated, expected, cocotb):
-    if not shutil.which("iverilog") or not shutil.which("vvp"):
-        pytest.skip("Native Icarus is required")
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_native_gls_annotations_and_function(tmp_path, different, annotated, expected, cocotb, arm):
+    role = GLS_ARMS[arm]
+    if not all(shutil.which(name) for name in role.executables):
+        pytest.skip(f"Native {arm} is required")
+    if not role.owns_timing and not annotated:
+        expected = "PASS"
     if cocotb and not shutil.which("cocotb-config"):
         pytest.skip("Native cocotb is required")
     project, directory = tmp_path / "project", tmp_path / "run"
     directory.mkdir()
     state, config = gls_fixture(project, different=different, annotated=annotated, cocotb=cocotb)
-    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
     assert result["native_steps"][0]["status"] == expected, result
     if expected == "NOT_MEASURED":
         assert "gls_failures" not in result["metrics"]
     else:
         assert result["metrics"]["gls_failures"] == int(different), result
         assert result["metrics"]["final_gls_function_timing_errors"] == int(different), result
-        assert result["metrics"]["sdf_delays_applied"] > 0, result
+        if role.owns_timing:
+            assert result["metrics"]["sdf_delays_applied"] > 0, result
+    if not role.owns_timing:
+        assert "sdf_delays_applied" not in result["metrics"]
+        assert "sdf_annotation_errors" not in result["metrics"]
     assert not (directory / "result.json").exists()
 
 
@@ -2212,26 +2220,43 @@ def timed_arithmetic_fixture(project, *, physical=False, different=False, scenar
     return state, config, bench
 
 
-@pytest.mark.parametrize("physical", [False, True])
+@pytest.mark.parametrize("arm,physical", [
+    (arm, physical) for arm, role in GLS_ARMS.items()
+    for physical in ([False, True] if role.owns_timing else [False])
+])
 @pytest.mark.parametrize("scenario", [False, True])
 @pytest.mark.parametrize("different", [False, True])
-def test_gls_regenerates_arithmetic_at_native_output_deadline(tmp_path, physical, scenario, different):
-    if not shutil.which("iverilog") or not shutil.which("vvp"):
-        pytest.skip("Native Icarus is required")
+def test_gls_regenerates_arithmetic_at_native_output_deadline(tmp_path, monkeypatch, physical, scenario, different, arm):
+    role = GLS_ARMS[arm]
+    if not all(shutil.which(name) for name in role.executables):
+        pytest.skip(f"Native {arm} is required")
     project, directory = tmp_path / "project", tmp_path / "run"
     directory.mkdir()
     state, config, bench = timed_arithmetic_fixture(project, physical=physical,
                                                    scenario=scenario, different=different)
+    if not role.owns_timing:
+        import sdf_gate_sim as native
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("Functional GLS must not consume STA observation views")
+
+        monkeypatch.setattr(native, "_postlayout_output_deadline", forbidden)
+        monkeypatch.setattr(native, "_bound_arithmetic_case", forbidden)
     original = bench.read_bytes()
-    result = gls(project, directory, {"testbenches": [str(bench)]}, Commands(directory), state=state, config=config)
+    result = gls(project, directory, {"simulator": arm, "testbenches": [str(bench)]}, Commands(directory), state=state, config=config)
     row = result["native_steps"][0]
     assert row["status"] == ("FAIL" if different else "PASS"), result
-    assert row["observation"]["sample_offset_ns"] == 19
-    assert row["sdf_errors"] == 0, result
-    assert row["sdf_delays_applied"] > 0
+    if role.owns_timing:
+        assert row["observation"]["sample_offset_ns"] == 19
+        assert row["sdf_errors"] == 0, result
+        assert row["sdf_delays_applied"] > 0
+    else:
+        assert "observation" not in row
+        assert "sdf_delays_applied" not in result["metrics"]
+        assert "sdf_annotation_errors" not in result["metrics"]
     assert (result["metrics"]["gls_failures"] > 0) == different
     assert bench.read_bytes() == original
-    if scenario:
+    if scenario and role.owns_timing:
         import arith_oracle_tb_gen as arithmetic
         original_plan = arithmetic._scenario_header(bench)
         replay = arithmetic._scenario_header(directory / "corner_1/annotated_tb.v")

@@ -3817,3 +3817,14 @@ about spending, external or irreversible actions and host security.
     ideal quantization residual before any 128-point run is trusted.
   - An input offset consumes full-scale headroom and raises distortion. Fix the
     offset before resizing for resolution.
+
+## Captured rule
+
+When a verification step has several engines, each engine declares its role in
+one data table, and tests exercise every input kind on every declared engine.
+Do not infer timing ownership from the compiler or bench kind. Measured GLS
+example: SHA256's plain bench passed, but SPM's generated scenario and
+serial_parallel benches sent Verilator's routed-core functional arm into the
+chip/STA observation path (Steps 75/96 NOT_MEASURED in v1.40.57). Icarus owns
+chip SDF/STA timing; Verilator owns zero-delay functional coverage. Both must
+pass, with the same checks, limits and transaction populations.
