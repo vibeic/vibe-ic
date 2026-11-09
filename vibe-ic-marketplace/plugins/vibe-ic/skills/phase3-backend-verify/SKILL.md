@@ -290,3 +290,42 @@ waived. Evidence: `subservient-ip-gls-boundaries-v14067-i0476-oai`,
 `subservient-ip-final-gls-boundaries-v14067-i0476-oai`,
 `subservient-ic-gls-escaped-control-v14067-i0476-oai`, and
 `subservient-gls-boundaries-final-unit-i0476-oai`.
+
+### Derive child pin sets and SDC names from the native parent binding
+
+A parameterized child must be physically prepared against its parent-bound
+native interface, not its standalone default width. Preserve every supplied
+pin pattern and its edge. Place missing bits on the edge of the numerically
+highest already-placed bit of their bus; for a new bus or scalar, use the last
+declared edge. Preserve reverse-edge directives. Supply pins remain owned by
+the PDN, not signal IO placement. Run the native IO placer on the derived file;
+do not relax missing-pin diagnostics or drop interface bits.
+
+Where a supplied child SDC still queries a parent port name, map only static
+`get_ports` objects using unambiguous equal-width whole-port connections from
+the native elaborated parent hierarchy (the design's own L8 binding). Never
+infer aliases through slices, casts, internal nets or ambiguous connections.
+Retain every timing value, exception, clock, load and original limit. Stage
+the same derived SDC into Phase 1 and native implementation. Child-authored
+`work/flow/native_overrides.json` remains an independent design input; parent
+configuration must not leak into the child.
+
+Historical narrow measurements on Caravel/image 0.4.76: the L8 BITS=32 binding
+and supplied 16-bit pin order yielded 48 missing pins, reduced to 0 by complete
+pin placement; placement and CTS changed FAIL→PASS. The wrapper `user_irq` to
+child `irq` alias reduced OpenSTA missing-port diagnostics from 6 to 0 over
+three corners, with unconstrained paths/endpoints remaining 0 against limit 0.
+These measurements motivated the general preparation code; hand-run per-design
+recipes are not a valid fresh-chain fix and have been removed. The general
+code is exercised with a neutral WIDTH=4 tile, including native `dir::` glob
+preprocessing, preserved original edge placements and SDC values, and rejected
+ambiguous/sliced aliases. Fresh from-documents packet
+`caravel-ip-fromdocs-v14063-childinputs-glob-i0476-oai` on v1.40.63 plus this
+fix ran without manual preparation: native missing-pin diagnostics **48→0**,
+SDC invalid diagnostics **6→0** (limit **0**), placement/clock planning/CTS and
+pre-layout timing **PASS**. All **16** targeted tests passed. Parent result was
+**38 PASS / 7 FAIL / 0 NOT_MEASURED**, NEW_FAILED=[] relative to the provided
+chain. The macro row still fails on later child setup timing (**-0.438153 ns**),
+SDF annotation (**99** candidate errors), and final electrical analysis;
+child functional simulation/activity remain unmeasured. Do not describe this
+input-preparation repair as whole-macro or parent signoff closure.

@@ -202,3 +202,37 @@ def test_child_phase1_reads_its_supplied_sdc_without_rewriting_it(tmp_path, sdc_
     assert "parent_only" in copies[0].read_text()
     assert all((child / s["file"]).is_file() and s["line"] in {1, 2, 4, 5}
                for name in ("a", "z") for s in ports[name]["timing_class_sources"])
+
+
+def test_child_authored_native_config_survives_fresh_workspace(tmp_path):
+    from types import SimpleNamespace
+    import flow_macro_views as macros
+
+    source = project(tmp_path)
+    root = tmp_path / "work/flow/children/compute_tile"
+    authored = root / "work/flow/native_overrides.json"
+    authored.parent.mkdir(parents=True)
+    pins = root / "pins.cfg"
+    pins.write_text("#N\na\n#S\nz\n")
+    authored.write_text(json.dumps({"FP_PIN_ORDER_CFG": str(pins)}))
+    parent = tmp_path / "work/flow/native_overrides.json"
+    parent.write_text(json.dumps({"FP_PIN_ORDER_CFG": "parent-must-not-leak.cfg"}))
+    raw = json.loads((source / "child.json").read_text())
+    raw["FP_PIN_ORDER_CFG"] = str(source / "obsolete.cfg")
+    observed = []
+
+    def observe(argv):
+        child = Path(argv[2])
+        native = json.loads((child / "work/flow/native_overrides.json").read_text())
+        observed.append(native["FP_PIN_ORDER_CFG"])
+        assert Path(native["FP_PIN_ORDER_CFG"]).read_text() == pins.read_text()
+        # Observe input staging, not a fabricated EDA result.
+        return subprocess.CompletedProcess(argv, 9, "", "staging observed")
+
+    for _ in range(2):
+        _, summary, code = macros._child(tmp_path, "compute_tile", source / "child.json",
+                                        raw, "sky130A", SimpleNamespace(run=observe))
+        assert summary == {} and code == 9
+    assert observed == [str(pins), str(pins)]
+    assert json.loads(authored.read_text()) == {"FP_PIN_ORDER_CFG": str(pins)}
+    assert json.loads(parent.read_text())["FP_PIN_ORDER_CFG"] == "parent-must-not-leak.cfg"
