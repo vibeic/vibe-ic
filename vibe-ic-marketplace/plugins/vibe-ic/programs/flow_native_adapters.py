@@ -482,7 +482,7 @@ def formal(project, directory, tool, commands):
 
     authored = {}
     from flow_config import design_parameters
-    from formal_property_run import bind_sby_parameters
+    from formal_property_run import bind_sby_parameters, rebind_sby_project_paths
     parameters = design_parameters(project)
     declared_top = _resolve_top([], tool.get("top"), project)
     configured = tool.get("properties", [])
@@ -591,17 +591,23 @@ def formal(project, directory, tool, commands):
         return assertions
 
     for index, source in enumerate(paths):
-        model_text = _model_texts(source, source.parent, None)
-        _ensure_expert_observers_bound(source, source.parent,
-                                      harness_text=model_text)
         native_source = source
-        body = bind_sby_parameters(source.read_text(), parameters)
+        rebound = rebind_sby_project_paths(source.read_text(), project)
+        if rebound != source.read_text():
+            native_source = directory / f"native_input_{index + 1}.sby"
+            native_source.write_text(rebound)
+            reports.append(native_source)
+        model_text = _model_texts(native_source, source.parent, None)
+        _ensure_expert_observers_bound(native_source, source.parent,
+                                      harness_text=model_text)
+        body = bind_sby_parameters(native_source.read_text(), parameters)
         if "$global_clock" in model_text and not re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+", body):
             body = body.replace("[options]\n", "[options]\nmulticlock on\n", 1)
-        if body != source.read_text():
+        if body != native_source.read_text():
             native_source = directory / f"native_input_{index + 1}.sby"
             native_source.write_text(body)
-            reports.append(native_source)
+            if native_source not in reports:
+                reports.append(native_source)
         listing = commands.run(["sby", "--dumptasks", native_source], cwd=source.parent)
         if listing is None:
             return commands.result(reports=reports, detail="SymbiYosys is unavailable.")
