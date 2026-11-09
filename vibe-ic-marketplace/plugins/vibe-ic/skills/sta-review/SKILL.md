@@ -327,3 +327,31 @@ passed, 1 unchanged skip. The authored choice is retained in
 `docs/research/subservient-native-implementation/slew.json`; native evidence is
 `subservient-ip-native-slew-repair-i0476-oai` and
 `subservient-native-slew-margin-unit-i0476-oai`.
+
+## Captured rule
+
+### SHA256: retain floating extracted RC networks when `*CONN` is empty
+
+If native OpenRCX emits `*D_NET`, an empty `*CONN`, then real `*CAP`/`*RES`
+records, do not delete that network, rewrite SPEF, invent pin connections, or
+call a parser abort a timing/power PASS. A floating extracted network can still
+contain real resistance/capacitance. The native reader must retain those
+components and continue parsing the next network without treating the empty
+connection list as a terminal.
+
+OpenSTA fork PR #25 (`38ad897`, base `7ffe5da`) extends the connection-list
+production from one-or-more to zero-or-more. Measured cpu_queue
+`sha256-spef-empty-conn-retained0476-oai`, image 0.4.76: identical **233** native
+parasitics/power module tests, **1 FAIL -> 0 FAIL**, `NEW_FAILED=[]`; all existing
+goldens remain unchanged. The new C++ control already passes with omitted
+`*CONN`; the explicit-empty variant fails on base and passes after the repair.
+Both assert two retained orphan nodes, **2/3 fF** capacitances, one **17 ohm**
+resistor, no terminal on either orphan node, and the subsequent connected
+network's **24.2 ohm** resistor.
+
+`sha256-spef-empty-conn-state0476-oai` replays the unchanged gated SHA256
+extraction: **nine parser-failed STA corners -> nine measured reports**. Those
+reports expose residual hold violations and **TT 5.275317 mW**, still FAIL at
+the original **<5 mW** bound. This is a parser repair, not SHA256 power/timing,
+physical-connectivity, or final-adoption closure. Fork gatekeeper review and a
+released image containing the repair remain required.
