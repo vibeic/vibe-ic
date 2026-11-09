@@ -73,3 +73,15 @@ Power integrity references: Tan & Roy "On-Chip Power Delivery and Management". C
 - PDN changes → `/flow-orchestrate` to re-run PDN + route
 - Timing impact of sizing changes → `/sta-review`
 - Decap placement → `/placement-optimize`
+
+## Captured rule
+
+An EM via-array bottleneck is not repaired by IR drop alone. Subservient's native
+Classic reference had only low IR drop but514 EM violations /664.63% utilization
+at the original100% limit. A wider landing alone still failed313/390.73%; retain
+that failure. Derive denser template-grid proposals from measured native EM,
+then let original native EM/DRC/routing/timing decide. Include native CTS/slew
+choices when clock power/fanout remains a constraint; do not waive fanout1 just
+because33 earlier rows PASS. The program-derived eligible complete candidate
+measured EM0/69.98%, DRC/LVS0 and44/44 native rows PASS on image0.4.76. The actual
+proposer/selector (not a hand setting or this lesson) captures the recovery.
