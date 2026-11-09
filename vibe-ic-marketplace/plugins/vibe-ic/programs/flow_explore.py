@@ -52,9 +52,13 @@ def native_activity(rows):
     activity = {"steps": sorted({call["name"] for call in calls}), "cts_preclustering": None}
     em = []
     for row in rows:
-        value = row.get("native_metrics", {}).get("em_worst_utilization_pct")
+        measured = row.get("native_metrics", {})
+        value = measured.get("em_worst_utilization_pct")
         if isinstance(value, (int, float)) and math.isfinite(value):
             em.append(value)
+        fanout = measured.get("design__max_fanout_violation__count")
+        if isinstance(fanout, (int, float)) and math.isfinite(fanout):
+            activity["fanout_violations"] = fanout
     if em:
         activity["em_worst_utilization_pct"] = max(em)
     for call in calls:

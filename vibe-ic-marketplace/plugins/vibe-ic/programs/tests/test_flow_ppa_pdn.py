@@ -61,3 +61,22 @@ def test_capacity_proposals_never_override_document_pinned_geometry(tmp_path):
     candidates=native_candidates(tmp_path,{},context(tmp_path),level=2,
         activity={'steps':['OpenROAD.GeneratePDN'],'em_worst_utilization_pct':664.63})
     assert all('PDN_VWIDTH' not in settings for _,settings in candidates)
+
+
+def test_native_fanout_counter_is_not_waived_by_electrical_repair_search(tmp_path):
+    from flow_ppa_variants import native_candidates
+    candidates=native_candidates(tmp_path,{},context(tmp_path),level=2,
+        activity={'steps':['OpenROAD.GeneratePDN','Vibeic.PostRouteSizing'],
+                  'em_worst_utilization_pct':664.63,'fanout_violations':1,
+                  'cts_preclustering':True})
+    coupled=[settings for name,settings in candidates if name.startswith('electrical_')]
+    assert len(candidates)==24 and len(coupled)==12
+    assert {item['CTS_SINK_CLUSTERING_SIZE'] for item in coupled}=={2,8}
+    assert all('MAX_FANOUT_CONSTRAINT' not in item for item in coupled)
+
+
+def test_native_activity_uses_final_fanout_not_an_earlier_repaired_count():
+    from flow_explore import native_activity
+    rows=[{'native_metrics':{'design__max_fanout_violation__count':10}},
+          {'native_metrics':{'design__max_fanout_violation__count':0}}]
+    assert native_activity(rows)['fanout_violations']==0

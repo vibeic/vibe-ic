@@ -188,9 +188,14 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
         proposals.extend((f"pdn_capacity_{i}", setting) for i, setting in enumerate(pdn, 1))
         # Geometry and electrical repair affect each other. These are ordinary
         # measured native trials, never an acceptance shortcut or a retry loop.
-        proposals.extend((f"electrical_{i}_{j}", {**grid, **margin})
+        clocks = [None]
+        cts = extra.get("cts", [])[1:]
+        if (activity or {}).get("fanout_violations", 0) > 0 and cts:
+            clocks = [cts[0], cts[-1]] if cts[0] != cts[-1] else [cts[0]]
+        proposals.extend((f"electrical_{i}_{j}_{k}", {**grid, **margin, **(clock or {})})
                          for i, grid in enumerate(pdn, 1)
-                         for j, margin in enumerate(extra.get("routed_slew", [])[1:], 1))
+                         for j, margin in enumerate(extra.get("routed_slew", [])[1:], 1)
+                         for k, clock in enumerate(clocks, 1))
         # Remove document-pinned axes before constructing the Cartesian grid.
         # Keep distinct effective settings, including native padding/route aliases.
         reference_settings = {**resolved, **base}
