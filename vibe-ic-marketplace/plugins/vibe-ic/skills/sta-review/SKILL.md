@@ -221,3 +221,30 @@ nets. Cap retained 179: 166 on two AMUX ring nets, 10 on pad core-facing nets
 and 3 on clock nets. Design repair loaded all nine corners. Join native
 violating pins to netlist nets before attributing residual DRV to pads or
 missing corners; retain the native failures.
+
+## Captured rule
+
+Do not interpret a merged diagnostic as a changed native power model. On
+SHA256's original routed State, cpu_queue
+`sha256-power-stock-native-complete0476-oai` ran released 0.4.76 STAPostPNR
+across nine corners: TT min/nom/max each remained **41.623584926 mW** against
+the unchanged strict **<5 mW** limit. Native Liberty marks the shared AMUX
+pins `signal_voltage_type : "analog"`; a functionless analog connection is
+not an implicit digital toggle generator.
+
+Fork repair https://github.com/vibeic/OpenSTA/pull/23 preserves that Liberty
+attribute and leaves such unannotated pins unknown. In cpu_queue
+`sha256-power-analog-compile0476-oai`, compiled baseline/patched OpenSTA on
+the same SHA256 State gave TT **41.623584926 -> 0.001230405587 mW**;
+SS **36.502283067 -> 0.148756459 mW**; FF
+**104.360230267 -> 0.009407562 mW**. All non-power STA metrics were unchanged.
+No chip activity annotation or original limit was changed. Minimal floating
+analog activity changed **3.86100e6/s propagated -> 0/s unknown**; an explicit
+annotation and a genuinely driven analog connection retained **3.86100e6/s**.
+Two existing power regression outputs matched their goldens byte-for-byte.
+
+These are source-repair measurements, not a released-image full-chain PASS.
+Unknown analog activity does not mean physically zero power, and both reports
+still have zero core dynamic power, which must be investigated independently
+before claiming actual operating-power closure. Do not carry the repaired
+TT number into another State or replace a fresh native FAIL with it.
