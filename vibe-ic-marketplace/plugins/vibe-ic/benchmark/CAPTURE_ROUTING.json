@@ -622,6 +622,14 @@
       ],
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
+    "phase3.post_layout_spice_correlation": {
+      "description": "Native extracted-path SPICE versus STA correlation, including the tool-owned launch stimulus and unchanged Liberty-grid tolerance.",
+      "bucket_A_program": "programs/path_spice_tool.py",
+      "bucket_A_related": [
+        "programs/flow_ic_checks.py"
+      ],
+      "bucket_B_skill_file": "skills/sta-review/SKILL.md"
+    },
     "phase3.gate_level_simulation": {
       "description": "Candidate and final native GLS scheduling, model binding and observed SDF/functional results with unchanged limits.",
       "bucket_A_program": "programs/flow_native_verification.py",
