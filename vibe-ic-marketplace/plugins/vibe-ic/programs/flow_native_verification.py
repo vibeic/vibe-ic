@@ -994,9 +994,16 @@ def gls(project, directory, tool, commands, *, state, config):
                         row["input_arrivals"] = input_delays
                         tb_text, row["output_samples"] = native.bind_bench_output_samples(
                             tb_text, instance, clocks, Path(sdc).read_text())
-                if instance and not (plan or generated) and binding and binding.get("input_ports"):
-                    tb_text, row["input_driver_bridges"] = native.bridge_inout_inputs(
-                        tb_text, top, instance, binding["input_ports"], signal_text, input_delays)
+                if instance and not (plan or generated) and arm.owns_timing:
+                    from _specrtl_common import parse_rtl_ports
+                    _, ports = parse_rtl_ports(signal_text, top)
+                    driver_inputs = (binding["input_ports"] if binding and binding.get("input_ports") else
+                        {port.name: port.width for port in ports
+                         if port.direction == "input" and port.name in input_delays})
+                    tb_text, row["input_driver_bridges"] = native.bridge_bench_inputs(
+                        tb_text, top, instance, driver_inputs, signal_text, input_delays)
+                    tb_text, row["unobserved_output_connections"] = native.connect_unobserved_outputs(
+                        tb_text, top, instance, signal_text)
             except (OSError, ValueError, KeyError) as exc:
                 row["detail"] = str(exc)
                 return lambda: (row, reports, commands)

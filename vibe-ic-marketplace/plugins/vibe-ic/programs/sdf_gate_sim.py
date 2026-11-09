@@ -2014,27 +2014,27 @@ def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
                   "ports": {p: port_map[p] for p in sorted(connected)}}
 
 
-def bridge_inout_inputs(tb_text: str, dut_module: str, dut_instance: str,
+def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
                         inputs: Dict[str, int], netlist_text: str,
                         input_delays: Optional[Dict[str, str]] = None
                         ) -> Tuple[str, Dict[str, str]]:
-    """Drive a physical inout pad from an existing functional input stimulus."""
+    """Drive a native input boundary from its existing functional stimulus."""
     from _specrtl_common import parse_rtl_ports
 
     _, ports = parse_rtl_ports(netlist_text, dut_module)
-    physical = {port.name: port for port in ports if port.direction == "inout"}
+    physical = {port.name: port for port in ports if port.direction in {"input", "inout"}}
     instance = next((match for match in _INSTANCE_STMT_RE.finditer(tb_text)
                      if match[1] == dut_module and match[2].lstrip("\\") == dut_instance), None)
     if instance is None:
-        raise ValueError(f"No native DUT instance {dut_instance!r} for input pad bridging.")
+        raise ValueError(f"No native DUT instance {dut_instance!r} for input boundary bridging.")
     connections = instance[3]
     declarations, bridges = [], {}
     for port, width in inputs.items():
         if port not in physical:
             continue
         if type(width) is not int or width < 1 or physical[port].width != width:
-            raise ValueError(f"The native input pad width is unresolved or inconsistent for {port!r}.")
-        pattern = re.compile(r"(\.\s*" + re.escape(port) + r"\s*\()([^()]*)(\))")
+            raise ValueError(f"The native input boundary width is unresolved or inconsistent for {port!r}.")
+        pattern = re.compile(r"(\.\s*\\?" + re.escape(port) + r"\s*\()([^()]*)(\))")
         connection = pattern.search(connections)
         if connection is None:
             continue
@@ -2053,6 +2053,51 @@ def bridge_inout_inputs(tb_text: str, dut_module: str, dut_instance: str,
     return (tb_text[:instance.start()] + "\n".join(declarations) + "\n"
             + tb_text[instance.start():instance.start(3)] + connections
             + tb_text[instance.end(3):]), bridges
+
+
+def connect_unobserved_outputs(tb_text: str, dut_module: str, dut_instance: str,
+                               netlist_text: str) -> Tuple[str, Dict[str, str]]:
+    """Keep unused native output nets present for complete SDF INTERCONNECTs.
+
+    These wires neither drive the design nor add functional expectations.
+    No SDF record or annotation diagnostic is removed.
+    """
+    from _specrtl_common import parse_rtl_ports
+    _, ports = parse_rtl_ports(netlist_text, dut_module)
+    instance = next((match for match in _INSTANCE_STMT_RE.finditer(tb_text)
+                     if match[1] == dut_module and match[2].lstrip("\\") == dut_instance), None)
+    if instance is None:
+        raise ValueError(f"No native DUT instance {dut_instance!r} for output connections.")
+    connections = instance[3]
+    if connections.strip() and not connections.lstrip().startswith("."):
+        return tb_text, {}  # A positional instance is not rewritten as mixed syntax.
+    declarations, sinks = [], {}
+    for port in ports:
+        if port.direction != "output":
+            continue
+        pattern = re.compile(r"(\.\s*\\?" + re.escape(port.name) + r"\s*\()([^()]*)(\))")
+        connection = pattern.search(connections)
+        if connection is not None and connection[2].strip():
+            continue
+        if type(port.width) is not int or port.width < 1:
+            raise ValueError(f"The native output width is unresolved for {port.name!r}.")
+        index = len(sinks)
+        wire = f"flow_unobserved_{index}"
+        while re.search(r"\b" + wire + r"\b", tb_text) or wire in sinks.values():
+            index += 1
+            wire = f"flow_unobserved_{index}"
+        dimensions = f"[{port.width - 1}:0] " if port.width > 1 else ""
+        declarations.append(f"wire {dimensions}{wire};")
+        if connection is not None:
+            connections = pattern.sub(lambda match: match[1] + wire + match[3], connections, count=1)
+        else:
+            connections = connections.rstrip() + (", " if connections.strip() else "") + f".{port.name}({wire})"
+        sinks[port.name] = wire
+    if not sinks:
+        return tb_text, sinks
+    return (tb_text[:instance.start()] + "\n".join(declarations) + "\n"
+            + tb_text[instance.start():instance.start(3)] + connections
+            + tb_text[instance.end(3):]), sinks
 
 
 def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, str]:

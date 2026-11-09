@@ -261,3 +261,32 @@ variants measured 25000 ps, native Icarus GLS PASS, and source benches remained
 byte-identical. Shadowed constants and clockless suites remain NOT_MEASURED;
 existing manual-clock, pad-path and compiled-functional negatives still pass.
 Full PWM4 chain proof is separate from these measured narrow tests.
+
+## Captured rule
+
+A hard-macro GLS boundary needs its original SDC input arrival times just as a
+pad boundary does. Recording `input_arrivals` without driving that delay models
+a different SRAM environment: new synchronous read data can reach delayed
+internal clocks in the wrong cycle. Insert the declared delay on the existing
+bench driver, never on native cells/SDF and never on the clock. Retain unobserved
+native outputs with undriven bench wires so Icarus can annotate their original
+INTERCONNECT records. Preserve existing named/escaped connections; do not mix
+named and positional syntax or remove SDF errors.
+
+Subservient IP, image 0.4.76, original 10 ns clock / 2 ns SDC input arrivals:
+candidate GLS went from 5 failures (3 functional + 2 missing output intermodpaths)
+to 0; applied delays 6060 -> 24256 across four Icarus cases, annotation errors
+2 -> 0, and all four Verilator cases passed. Native final nine-corner replay
+improved 45 -> 5 failures with zero annotation errors: the CPU program still
+fails 0/5 in min_ss_100C_1v60, while the other eight program probes pass 5/5.
+Existing stop-on-failure leaves the remaining final suite unmeasured; this is
+not final replay closure. IC control still reports its original 912 annotation
+errors (7743 applied records), not a repaired simulator claim.
+
+Native boundary/workload tests: baseline 29 passed, changed 33 passed. Broader
+native verification tests retained the same six pre-existing formal-path
+assertion failures (418 -> 421 passed); no original tests or failures were
+waived. Evidence: `subservient-ip-gls-boundaries-v14067-i0476-oai`,
+`subservient-ip-final-gls-boundaries-v14067-i0476-oai`,
+`subservient-ic-gls-escaped-control-v14067-i0476-oai`, and
+`subservient-gls-boundaries-final-unit-i0476-oai`.
