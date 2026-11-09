@@ -5,6 +5,8 @@ and connects their final State to the supplied MACROS configuration. A child's
 native failure is returned unchanged; missing inputs or outputs are NOT_MEASURED.
 Authored child RTL and hooks use the normal project layout under
 work/flow/children/<name>/; each run_* receives fresh copies of those inputs.
+Child-specific work/flow/native_overrides.json in that workspace is applied to
+the supplied child configuration, just as for the parent public run.
 A supplied expert_reference_tb.py may also sit beside the child's config.
 """
 from __future__ import annotations
@@ -169,7 +171,7 @@ def handover(state, definition):
         definition[kind] = consumed
 
 
-def _child(project, name, config, raw, pdk, commands, library=None, parameters=None):
+def _child(project, name, config, raw, pdk, commands, library=None, parameters=None, port_aliases=None):
     from librelane.flows import Flow
     from flow_native_adapters import testbenches
     from flow_config import resolve_rtl_inputs
@@ -184,18 +186,14 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
     if docs.is_dir():
         shutil.copytree(docs, child / "input/docs")
     resolved = resolve_config(config, raw, pdk, library)
+    # A child is an independently authored design, including its physical
+    # configuration. Do not silently throw away its prepared pin order, PDN,
+    # or other native design inputs when creating the fresh public workspace.
+    authored_config = root / "work/flow/native_overrides.json"
+    if authored_config.is_file():
+        resolved.update(json.loads(authored_config.read_text()))
     native = Flow.factory.get("Classic")(resolved, design_dir=str(config.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
-    supplied_sdc = {p for p in paths(resolved) if p.suffix.lower() == ".sdc"}
-    staged_sdc = set()
-    for key, value in native.items():
-        for index, source in enumerate(paths(value)):
-            if source not in supplied_sdc or source in staged_sdc or not source.is_file():
-                continue
-            target = child / "input/docs/supplied_constraints" / f"{key.lower()}_{index}.sdc"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-            staged_sdc.add(source)
     # The child workspace owns authored inputs; every public run stays fresh.
     supplied = paths(resolved.get("VERILOG_FILES"))
     sources = (resolve_rtl_inputs(root)[0] if (root / "phase2/stage1/rtl").is_dir()
@@ -209,8 +207,8 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
         candidate = [f"{key}={value}" for key, value in parameters.items() if key not in explicit]
         selected = native.copy(VERILOG_FILES=list(map(str, sources)),
             VERILOG_INCLUDE_DIRS=list(map(str, include_dirs)), SYNTH_PARAMETERS=candidate + supplied_parameters)
-        actual = instance_parameters(native_hierarchy(selected, child / "parameter_resolution", commands),
-                                     [name], top=name)[name]
+        hierarchy = native_hierarchy(selected, child / "parameter_resolution", commands)
+        actual = instance_parameters(hierarchy, [name], top=name)[name]
         if set(actual) != set(parameters):
             raise FileNotFoundError(f"Child {name}: parent hierarchy did not resolve child parameters "
                                    f"{sorted(set(actual) - set(parameters))}")
@@ -222,6 +220,21 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
             raise FileNotFoundError(f"Child {name}: native child parameter values {actual} cannot implement "
                                    f"the parent's resolved bindings {parameters}")
         resolved["SYNTH_PARAMETERS"] = [f"{key}={value}" for key, value in parameters.items()]
+        from child_input_prepare import prepare
+        prepare(resolved, hierarchy, name, child / "prepared_inputs", port_aliases)
+    # Phase 1 and every native step must see the same derived child inputs.
+    native = Flow.factory.get("Classic")(resolved, design_dir=str(config.parent),
+        pdk_root=os.environ.get("PDK_ROOT")).config
+    supplied_sdc = {p for p in paths(resolved) if p.suffix.lower() == ".sdc"}
+    staged_sdc = set()
+    for key, value in native.items():
+        for index, source in enumerate(paths(value)):
+            if source not in supplied_sdc or source in staged_sdc or not source.is_file():
+                continue
+            target = child / "input/docs/supplied_constraints" / f"{key.lower()}_{index}.sdc"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            staged_sdc.add(source)
     for source in sources:
         rtl = child / "input/rtl" / source.name
         rtl.parent.mkdir(parents=True, exist_ok=True)
@@ -337,14 +350,16 @@ def produce(project, directory, commands, route):
         *include_dirs, *(path.parent for path in paths(parent.get("VERILOG_FILES")))])))
     parent_native = Flow.factory.get("Classic")(parent, design_dir=str(wrapper_path.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
-    parameters = instance_parameters(native_hierarchy(parent_native, directory / "parent_parameters", commands),
-                                     [macro["name"] for macro in declared], top=top)
+    hierarchy = native_hierarchy(parent_native, directory / "parent_parameters", commands)
+    parameters = instance_parameters(hierarchy, [macro["name"] for macro in declared], top=top)
+    from child_input_prepare import port_bindings
     reports.append(directory / "parent_parameters/hierarchy.json")
     for macro in declared:
         name = macro["name"]
         definition = wrapper.get("MACROS", {}).get(name)
         child, summary, code = _child(project, name, *configs[name], pdk, commands,
-                                     library=wrapper.get("STD_CELL_LIBRARY"), parameters=parameters[name])
+                                     library=wrapper.get("STD_CELL_LIBRARY"), parameters=parameters[name],
+                                     port_aliases=port_bindings(hierarchy, top, name))
         if (child / "reports/flow_engine.json").is_file():
             reports.append(str(child / "reports/flow_engine.json"))
         native_steps.extend(run for row in summary.get("steps", [])
