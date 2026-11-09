@@ -632,6 +632,41 @@ def _emit_retention_oracle(case: dict, dut: str, inputs, outputs, inouts,
     return "\n".join(lines) + "\n"
 
 
+def bind_gls_retention_startup(tb_text: str, producer_text: str, clock: dict,
+                               input_delays: dict) -> tuple[str, dict]:
+    """Launch only this producer's initial reset release on the SDC clock.
+
+    Keep both measured reset windows and the in-flight assertion untouched.
+    One additional asserted setup edge follows the idle retention window;
+    deassertion is nonblocking, so the existing input driver places it at the
+    declared SDC arrival before the first active program cycle.
+    """
+    if not any(line.startswith(RETENTION_HEADER) for line in producer_text.splitlines()):
+        return tb_text, {}
+    signals = {entry.get("signal") for entry in clock.get("clocks", []) if entry.get("signal")}
+    if len(signals) != 1:
+        return tb_text, {}
+    pattern = re.compile(r"(?P<before>\bobserve_reset\s*\(\s*0\s*\)\s*;\s*)"
+                         r"(?P<reset>[A-Za-z_$]\w*)\s*=\s*(?P<off>1'b[01])\s*;\s*"
+                         r"(?P<after>pending_found\s*=\s*0\s*;)")
+    matches = list(pattern.finditer(tb_text))
+    if len(matches) != 1:
+        return tb_text, {}
+    match = matches[0]
+    ports = re.findall(r"\.\s*\\?([A-Za-z_$]\w*)\s*\(\s*" + re.escape(match['reset'])
+                       + r"\s*\)", tb_text)
+    if not any(port in input_delays for port in ports):
+        return tb_text, {}
+    signal = next(iter(signals))
+    replacement = (match['before'] + f"@(posedge {signal});\n    " + match['reset']
+                   + " <= " + match['off'] + "; " + match['after'])
+    return (tb_text[:match.start()] + replacement + tb_text[match.end():],
+            {"producer": "reset_invariant_oracle_tb_gen", "clock": signal,
+             "reset": match['reset'], "initialization_only": True,
+             "added_asserted_setup_edges": 1,
+             "pin_arrival": {port: input_delays[port] for port in ports if port in input_delays}})
+
+
 def retention_measurement(transcript: str, memory: dict) -> dict:
     """Decode actual bytes; missing pending transition/edge zero is not retention."""
     depth = memory["depth"]
