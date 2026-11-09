@@ -282,3 +282,24 @@ signoff. After the fix the IP trials returned 44/44 PASS.
 `formal_property_run.emit_sby` and `emit_invariant_sby` write relocatable decks
 from v1.40.51. An existing `.sby` is used as is, so regenerate a deck written by
 an older version or by hand before reusing the project.
+
+### Retained SBY decks must bind the active project's sources
+
+A copied project's authored `.sby` can still name its creator's absolute
+`phase2/`, `phase3/` or `input/` paths. `sby --dumptasks` can succeed even when
+all proof tasks then fail while copying those files. Read the native traceback;
+that is an input-binding failure, not a proof or a counterexample.
+
+Rebind only a creator root established by a `[files]` entry whose complete
+project-relative suffix exists inside the active project. Use the same root
+mapping for frontend/include references. Never choose a file by basename,
+substitute an unrelated same-named module, or rewrite properties, assumptions,
+engines, depth or timeouts to make relocation pass. Keep the original deck and
+the actual rebound native input in the ordinary reports.
+
+On AES/image 0.4.76 this restored the supplied `security_shadow` prove/BMC and
+both native reachability covers from missing-file errors to PASS at depth 40
+and the original 300-second task limits. Other supplied AES decks still hit
+unsupported temporal-SVA frontend constructs. Keep those tasks unmeasured;
+never disable assertions or claim whole-AES/security closure from a successful
+shadow-register proof.
