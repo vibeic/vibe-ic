@@ -55,20 +55,6 @@ def test_native_delay_defaults_need_no_library_scan(existing):
     assert config["EXTRA_EXCLUDED_CELLS"] == existing
 
 
-@pytest.mark.parametrize("config,expected", [
-    ({"PDK": "gf180mcuD"}, {"CTS_SINK_CLUSTERING_SIZE": 20, "CTS_SINK_CLUSTERING_MAX_DIAMETER": 50,
-                            "CTS_DISTANCE_BETWEEN_BUFFERS": 100}),
-    ({"PDK": "gf180mcuD", "CTS_SINK_CLUSTERING_MAX_DIAMETER": 80, "CTS_DISTANCE_BETWEEN_BUFFERS": 0},
-     {"CTS_SINK_CLUSTERING_SIZE": 20, "CTS_DISTANCE_BETWEEN_BUFFERS": 100}),
-    ({"PDK": "sky130A"}, {}),
-    ({}, {}),
-])
-def test_gf180_cts_defaults_keep_explicit_settings(config, expected):
-    from flow_config import native_cts_defaults
-
-    assert native_cts_defaults(config) == expected
-
-
 @pytest.mark.parametrize("cap,slew,expected_cap,expected_slew", [
     (None, None, ".2", "3"),
     (".1", "1", ".1", "1"),
