@@ -1113,6 +1113,50 @@ def parse_harness_pragmas(text: str) -> dict:
             "is_invariant": is_inv}
 
 
+def rebind_sby_project_paths(body: str, project: Path) -> str:
+    """Rebind retained project source paths, never by an ambiguous basename.
+
+    Only a [files] entry whose full project-relative suffix exists in the
+    active project establishes a creator-root mapping. Apply it to the same
+    project's input/phase2/phase3 references, including frontend include paths.
+    Proof options, properties and source bytes are not rewritten.
+    """
+    import shlex
+
+    project = project.resolve()
+    roots = set()
+    in_files = False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_files = stripped == "[files]"
+            continue
+        if not in_files:
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            continue  # Let the native parser report malformed input.
+        if not words or not Path(words[-1]).is_absolute():
+            continue
+        reference = words[-1]
+        for directory in ("phase2", "phase3", "input"):
+            marker = "/" + directory + "/"
+            if marker not in reference:
+                continue
+            creator, relative = reference.split(marker, 1)
+            candidate = (project / directory / relative).resolve()
+            if candidate.is_relative_to(project) and candidate.is_file() and creator != str(project):
+                roots.add(creator)
+    for creator in sorted(roots, key=len, reverse=True):
+        for directory in ("phase2", "phase3", "input"):
+            old = creator + "/" + directory + "/"
+            # Do not replace an embedded suffix of some other absolute path.
+            pattern = r"(?:(?<![\w./-])|(?<=-I))" + re.escape(old)
+            body = re.sub(pattern, lambda _: str(project / directory) + "/", body)
+    return body
+
+
 def bind_sby_parameters(body: str, parameters: dict[str, str]) -> str:
     """Apply the selected design constants through the SBY native frontend."""
     if not parameters:
