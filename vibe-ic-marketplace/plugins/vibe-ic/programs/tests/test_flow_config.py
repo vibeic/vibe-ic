@@ -814,3 +814,29 @@ def test_invalid_core_utilization_range_is_not_silently_discarded(project, value
     declarations(project, [{"kind": "flow_setting", "token": "FP_CORE_UTIL", "value": value}])
     with pytest.raises(ValueError, match="Invalid FP_CORE_UTIL range"):
         build_config(project)
+
+
+@pytest.mark.parametrize("distance", [None, 125])
+def test_cts_spacing_is_only_generated_for_an_explicit_implementation_choice(project, distance):
+    from flow_config import native_defaults
+
+    class Config(dict):
+        def copy(self, **changes):
+            return Config({**self, **changes})
+
+    declaration = {"top_module": "unit"}
+    if distance is not None:
+        declaration["CTS_DISTANCE_BETWEEN_BUFFERS"] = distance
+    (project / "plugin_output").mkdir(exist_ok=True)
+    (project / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    generated = build_config(project, route="ip")
+    # Supply platform characterization inputs; they must not inject spacing.
+    generated.update(MAX_FANOUT_CONSTRAINT=10, CTS_CLK_BUFFERS=["native__clock_*"],
+                     TECH_LEFS={"*": "not-needed.lef"}, CELL_LEFS=["not-needed-cells.lef"])
+    configured = native_defaults(Config(generated))
+    if distance is None:
+        assert "CTS_DISTANCE_BETWEEN_BUFFERS" not in generated
+        assert "CTS_DISTANCE_BETWEEN_BUFFERS" not in configured
+    else:
+        assert generated["CTS_DISTANCE_BETWEEN_BUFFERS"] == distance
+        assert configured["CTS_DISTANCE_BETWEEN_BUFFERS"] == distance

@@ -274,3 +274,36 @@ change, library edit, waiver or limit adjustment was used. Native TT group
 power is **14.30617 mW Clock**, **16.48368 mW Macro**, **2.566122 mW Sequential**,
 and **0.2634334 mW Combinational**; actual design power reduction is still
 needed, not merely a new acceptance summary.
+
+## Captured rule
+
+Do not infer `CTS_DISTANCE_BETWEEN_BUFFERS` from cell height. The explicit
+TritonCTS `-distance_between_buffers` mode is a different construction policy
+from ordinary slew/capacitance characterization; a legal physical segment
+length is not an electrical buffer-spacing budget. Preserve native automatic
+spacing unless the implementation explicitly requests a distance. Do not
+change max slew/capacitance, clock period, uncertainty, or I/O delay to make
+a timing row pass.
+
+Subservient on image 0.4.76, main v1.40.65 (document-authorized 35% utilization):
+removing the injected 13.6 um forced distance changed Chip routed setup from
+−5.38684845 ns to −2.67480268 ns and hold from −0.04831780 ns to +0.10409396 ns.
+Chip candidate SI remains FAIL on its original setup >= 0 limit; no closure
+claim is justified. Classic candidate SI now PASSes: setup +0.58434148 ns,
+hold +0.10575452 ns (previously +0.26383874 ns / −0.01205236 ns). Bounded
+chains: Chip 28 PASS / 1 FAIL; Classic 27 PASS / 0 FAIL. No new failed rows
+relative to the utilization-corrected baseline. Before the utilization fix,
+the same CTS change exposed compact-core placement/padding failures: fix the
+earlier floorplan root cause, do not hide those failures or accept a fallback.
+Native focused config/CTS/PPA tests before rebase: 140 passed / 1 skipped
+baseline, 141 passed / 1 skipped changed. Evidence:
+`subservient-{ic,ip}-cts-characterization-v14065-i0476-oai-20261109`, native
+reports preserved in `reports/native-steps.tar.gz`.
+
+Leader-review cleanup on v1.40.66 removes the obsolete spacing helper, its
+import/call, and tests' helper monkeypatches rather than retaining a no-op.
+Generated configuration tests cover both absent and explicitly selected CTS
+spacing. Native narrow tests (`subservient-cts-cleanup-v14066-unit-i0476-oai`):
+baseline 146 passed / 1 skipped; cleanup 148 passed / 1 skipped. No new design
+chain was requested or run for this behavior-preserving cleanup. The IC
+output-path document gap and negative setup slack above remain unresolved.
