@@ -248,3 +248,29 @@ Unknown analog activity does not mean physically zero power, and both reports
 still have zero core dynamic power, which must be investigated independently
 before claiming actual operating-power closure. Do not carry the repaired
 TT number into another State or replace a fresh native FAIL with it.
+
+A low native power total is not closure if a disabled bidirectional driver
+has erased incoming activity. Probe the actual input-pad and core-clock
+pins before interpreting it. On SHA256's routed State, released 0.4.76
+reports **41.623584926 mW TT**. OpenSTA analog-source repair #23 alone drops
+that to **0.001230405587 mW**, but the real pad PAD/IN and core flop CLK/Q
+all remain at **0 transitions/s**. Do not adopt that as operating power.
+
+Dependent native repair https://github.com/vibeic/OpenSTA/pull/24 preserves
+load-side activity when a three-state driver is disabled, does not charge
+that disabled driver's external switching to the chip, seeds clock roots,
+and retains generated-clock waveforms. cpu_queue
+`sha256-bidir-clock-waveform0476-oai` built both sources in image 0.4.76 and
+replayed the same SHA256 State across nine corners: combined TT
+**33.619578928 mW**, SS **27.256652713 mW**, FF **73.854938149 mW**. TT still
+**FAILs the original <5 mW**. All non-power STA metrics were unchanged.
+
+Actual pad PAD/IN and core flop CLK now have **7.72201e7 transitions/s**;
+flop Q has **4.06224e4/s**. Three existing native power regressions remain
+byte-identical to their goldens, including generated-clock **duty 0.250**.
+An intermediate clock experiment produced duty 0.500 and was rejected,
+not used to change the baseline. No chip activity override, clock-period
+change, library edit, waiver or limit adjustment was used. Native TT group
+power is **14.30617 mW Clock**, **16.48368 mW Macro**, **2.566122 mW Sequential**,
+and **0.2634334 mW Combinational**; actual design power reduction is still
+needed, not merely a new acceptance summary.
