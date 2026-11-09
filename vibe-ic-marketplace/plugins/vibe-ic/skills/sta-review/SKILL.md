@@ -376,3 +376,26 @@ margin or acceptance limit changes. Focused native PPA tests: 14 -> 17 passed,
 Subservient all-PASS PPA winner is still required; no adoption is claimed while
 an original electrical/functional row fails. The automatic proposer and the
 unchanged native-only selector are the program-level capture.
+
+## Captured rule
+
+Clock-to-Q path SPICE must precondition the launch register before capturing
+the requested transition. An asynchronous clear/preset is not a reason to omit
+warmup when the native exported side-input assignments prove that control
+inactive. Keep complex/unknown controls unsupported rather than guessing;
+do not force Q or change the chosen path, PDK models, or correlation tolerance.
+The program repair is https://github.com/vibeic/OpenSTA/pull/26, branch
+`fix/spice-async-sequential-warmup`, head `8949df9f`, base `7ffe5dae` (fork
+review/merge belongs to the gatekeeper, not the author).
+
+Measured PWM4, image 0.4.76: `pwm4-ic-spice-and-pin-native-v14072-i0476-oai`
+reported NOT_MEASURED on all three original worst-corner paths because the
+endpoint never transitioned. `pwm4-ic-spice-async-warmup-after-i0476-oai`
+reported the same native row PASS, correlation errors 0, 3/3 CORRELATED.
+STA/SPICE delays were 15.846740/14.893308 ns, 15.757048/14.804521 ns, and
+15.955847/14.911439 ns. Absolute percentage errors 6.0166%, 6.0451%, 6.5456%
+are below their unchanged native tolerances 13.5726%, 13.6498%, 13.4798%.
+`pwm4-opensta-async-spice-headers-i0476-oai` measured two failing async warmup
+controls before the repair and all 20 native SPICE regressions passing after.
+This capture is program-level: the actual fix is in the tool fork; this plugin
+branch records the routing and measured reusable experience only.
