@@ -92,3 +92,36 @@ another, against 400 GB planned. A full disk stops every job on that host, and
 the later copy-back error hides the cause. Before launching, check free space
 with `df` on the run directory itself, which is often a data disk, not `/`, and
 plan about 800 GB for an Ibex-class chip.
+
+## Captured rule
+
+### SHA256: model instantiated ICG clock edges with native `clk2fflogic`
+
+A reset-aware gated implementation cannot be compared as if each surviving
+clock were the same implicit single SAT edge. Detect **instantiated** ICG
+masters from their existing synthesis Liberty clock-input/output pin roles;
+when present, select native Yosys `clk2fflogic` instead of `async2sync` in the
+shared EQY preparation. Keep the reset replay, operands, aliases, partitions,
+assertions, strategy depths, timeouts and original zero-unproved limit intact.
+An unused ICG in the library, or an ordinary clock-marked buffer, must not
+change preparation. Do not rewrite gate-netlist topology or disable a failing
+partition to obtain equivalence.
+
+Program capture: `flow_native_verification.eqy_clock_gates` uses the existing
+Liberty pin-role reader (including compressed libraries), and `eqy` records
+the selected native clock model and actual ICG masters. cpu_queue
+`sha256-eqy-native-edge-model0476-oai`, image 0.4.76, replays unchanged SHA256
+operands: **288 disproved partitions -> 0 unproved**, **all 1623 partitions
+PASS including 59 gold-X partitions**, native wrapper comparison **0
+mismatches**; **451.735 s** native tools. Native `eqy` still decides every
+partition and still owns the verdict.
+
+`sha256-eqy-clockmodel-negative-control0476-oai`: **4/4 PASS**, including an
+edge-mode positive proof and an intentionally wrong data function that must
+produce native **FAIL**, not merely a checker/tool error. Matched existing
+regressions: **389 PASS / 6 pre-existing FAIL** at both base and repair; all six
+are unrelated formal-source-path expectation cases, not suppressed or changed.
+The combined repair run is **393 PASS / the same 6 FAIL**. `NEW_FAILED=[]` in
+the measured regression population. This repairs the gated candidate's native
+LEC row, not its residual power budget or full-chip physical signoff. Do not
+adopt a gated physical point merely because this equivalence step passes.

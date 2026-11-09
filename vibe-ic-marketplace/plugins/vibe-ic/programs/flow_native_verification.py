@@ -349,6 +349,24 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     return reset_script(prepared, boundary), len(differences), reports, "Pads are black boxes on both sides."
 
 
+def eqy_clock_gates(used, libraries):
+    """Select the native edge-aware model only for instantiated Liberty ICGs."""
+    from _cdc_netlist import liberty_pin_roles
+    import gzip
+
+    found = set()
+    for path in map(Path, libraries):
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt") as stream:
+            roles = liberty_pin_roles(stream.read())
+        for master in used.intersection(roles):
+            pins = roles[master].values()
+            if (any(pin["clock_gate_clock_pin"] and pin["direction"] == "input" for pin in pins)
+                    and any(pin["clock_gate_out_pin"] and pin["direction"] == "output" for pin in pins)):
+                found.add(master)
+    return sorted(found)
+
+
 def eqy(project, directory, tool, commands, *, state, config):
     from librelane_eqy import eqy_script
     from flow_config import design_parameters
@@ -459,6 +477,12 @@ def eqy(project, directory, tool, commands, *, state, config):
             return commands.result(reports=wrapper_reports, detail=wrapper_detail)
     else:
         source = reset_script(source, reset_boundary(project))
+    clock_gates = eqy_clock_gates(used, liberty)
+    if clock_gates:
+        # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
+        # engines cannot compare them to an ungated enable FF. The native
+        # generic clock-edge model preserves both latch and FF behavior.
+        source = source.replace("async2sync\n", "clk2fflogic\n")
     script.write_text(source)
     completed = commands.run(["eqy", "-j", "8", "-f", "-d", directory / "scratch", script])
     if completed is None:
@@ -482,7 +506,9 @@ def eqy(project, directory, tool, commands, *, state, config):
         wrapper_detail += f" Native wrapper views disagree in {wrapper_count} connection/instance field(s)."
     result = commands.result(metrics, [script, *reports, *wrapper_reports], (detail + " " + wrapper_detail).strip())
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
-                               "exit_code": completed.returncode, "status": status}]
+                               "exit_code": completed.returncode, "status": status,
+        "clock_model": "clk2fflogic" if clock_gates else "async2sync",
+        "clock_gates": clock_gates}]
     if wrapper_count is not None:
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,
             "exit_code": 0, "status": "FAIL" if wrapper_count else "PASS"})
