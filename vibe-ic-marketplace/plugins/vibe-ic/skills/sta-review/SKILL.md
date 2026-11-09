@@ -307,3 +307,23 @@ spacing. Native narrow tests (`subservient-cts-cleanup-v14066-unit-i0476-oai`):
 baseline 146 passed / 1 skipped; cleanup 148 passed / 1 skipped. No new design
 chain was requested or run for this behavior-preserving cleanup. The IC
 output-path document gap and negative setup slack above remain unresolved.
+
+## Captured rule
+
+Do not silently filter a design author's supported native repair actuator.
+`VIBEIC_PRR_SLEW_MARGIN_PCT` is an implementation optimization target, not the
+original signoff max-transition limit. Make it available in the same existing
+configuration path as native setup/hold margins; keep signoff at the original
+0.75 ns in all corners and retain electrical/functional regressions explicitly.
+
+Subservient IP on v1.40.69/image 0.4.76, authored native slew margin 40%:
+final SS slew counts 138/66/192 -> 0/0/0; final electrical row FAIL -> PASS,
+setup +1.467326746 ns / hold +0.014141966 ns. Candidate GLS still PASSes. Final
+GLS remains FAIL (5 -> 15 functional failures against the boundary-corrected
+baseline), and EM remains FAIL (514 violations, 664.63% -> 678.78% utilization).
+Do not call tighter slew closure full signoff, suppress the functional failure,
+or weaken the original limits. Native configuration/PPA tests: 124 -> 125
+passed, 1 unchanged skip. The authored choice is retained in
+`docs/research/subservient-native-implementation/slew.json`; native evidence is
+`subservient-ip-native-slew-repair-i0476-oai` and
+`subservient-native-slew-margin-unit-i0476-oai`.

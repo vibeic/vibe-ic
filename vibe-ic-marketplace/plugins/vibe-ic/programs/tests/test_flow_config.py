@@ -840,3 +840,12 @@ def test_cts_spacing_is_only_generated_for_an_explicit_implementation_choice(pro
     else:
         assert generated["CTS_DISTANCE_BETWEEN_BUFFERS"] == distance
         assert configured["CTS_DISTANCE_BETWEEN_BUFFERS"] == distance
+
+
+def test_authored_native_slew_repair_margin_reaches_configuration(project):
+    from flow_config import implementation_setting
+    (project / "plugin_output").mkdir(exist_ok=True)
+    (project / "plugin_output/declaration.json").write_text(json.dumps({
+        "top_module": "unit", "VIBEIC_PRR_SLEW_MARGIN_PCT": 40}))
+    assert implementation_setting("VIBEIC_PRR_SLEW_MARGIN_PCT")
+    assert build_config(project, route="ip")["VIBEIC_PRR_SLEW_MARGIN_PCT"] == 40
