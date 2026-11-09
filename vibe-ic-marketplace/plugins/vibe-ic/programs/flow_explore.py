@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -37,6 +38,9 @@ METRICS = {
 }
 
 
+from flow_ppa_pdn import CONTEXT as PDN_CONTEXT, SETTINGS as PDN_SETTINGS
+
+
 def variants(project, *, level=1, resolved=None, activity=None):
     original = _load(project / OVERRIDES)
     return native_candidates(project, original, resolved or {}, level=level, activity=activity)
@@ -46,6 +50,13 @@ def native_activity(rows):
     calls = [call for row in rows for call in row.get("native_steps", [])
              if call.get("ran") and call.get("exit_code") == 0]
     activity = {"steps": sorted({call["name"] for call in calls}), "cts_preclustering": None}
+    em = []
+    for row in rows:
+        value = row.get("native_metrics", {}).get("em_worst_utilization_pct")
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            em.append(value)
+    if em:
+        activity["em_worst_utilization_pct"] = max(em)
     for call in calls:
         if call["name"] != "OpenROAD.CTS":
             continue
@@ -95,7 +106,7 @@ def run_variant(project, output, variant, cores, flow_args, ppa_level=0):
                     settings.update({key: config[key] for key in (
                         "CLOCK_PERIOD", "PDK", "STD_CELL_LIBRARY", "STA_CORNERS",
                         "EXTRA_EXCLUDED_CELLS", "MAX_FANOUT_CONSTRAINT",
-                        RECOVERY, *MAX_UTIL, *SIZING, *L2_SETTINGS)
+                        RECOVERY, *MAX_UTIL, *SIZING, *L2_SETTINGS, *PDN_CONTEXT, *PDN_SETTINGS)
                         if key in config})
         row.update(exit_code=completed.returncode,
             rows=[{"name": step["name"], "status": step["status"]} for step in rows],
