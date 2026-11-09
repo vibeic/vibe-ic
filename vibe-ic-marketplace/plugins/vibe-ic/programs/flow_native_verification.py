@@ -992,6 +992,12 @@ def gls(project, directory, tool, commands, *, state, config):
                         tb_text, row["clock"] = native.bind_bench_clock(tb_text, instance, clocks)
                         input_delays = native.bench_input_delays(tb_text, clocks, Path(sdc).read_text())
                         row["input_arrivals"] = input_delays
+                        from cpu_datapath_program import bind_gls_reset_launch
+                        tb_text, row["reset_launch"] = bind_gls_reset_launch(
+                            tb_text, bench.read_text(), input_delays)
+                        from reset_invariant_oracle_tb_gen import bind_gls_retention_startup
+                        tb_text, row["retention_startup"] = bind_gls_retention_startup(
+                            tb_text, bench.read_text(), row["clock"], input_delays)
                         tb_text, row["output_samples"] = native.bind_bench_output_samples(
                             tb_text, instance, clocks, Path(sdc).read_text())
                 if instance and not (plan or generated) and arm.owns_timing:

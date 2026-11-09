@@ -348,3 +348,35 @@ reference passed, 2/2 JUnit tests, GLS failures 0. The split workload's separate
 Icarus SDF arm and full stock-image chain still require their own proof after
 the fork gatekeeper integrates the fix. No native limits or diagnostic gates
 were changed.
+
+## Captured rule
+
+Bind generated CPU-case startup reset launch to the native SDC reference edge;
+do not add a rising-edge input arrival to an unrelated falling-edge release.
+The case producer owns initialization stimulus, not the checker. Launch the CPU
+program's startup release nonblocking after its already-counted rising edge.
+For the generated retention case, retain both original measured windows and
+in-flight reset assertion exactly, hold reset for one additional unmeasured
+setup edge, then launch only initial deassertion nonblocking. The existing native
+input driver supplies the original arrival delay. Do not initialize RF state,
+change memory contents, extend program/retention budgets or suppress Xs.
+
+Measured Subservient IP, image 0.4.76, original 10 ns clock / 2 ns input arrival:
+min_ss startup previously advanced bsel at 107.073 ns but pending at 117.101 ns,
+skipping the byte-zero tag. RF rdata0[1] first went known-to-X at 127.052 ns;
+regzero staying X was a consequence, not permission to initialize it. The paired
+nom_ss control aligned bsel/pending at 117.102/117.132 ns. With the owned startup
+launch, the pin reset release is 97 ns rather than 102 ns, bsel/pending align at
+107.073/107.101 ns, the first byte is captured at 127.091 ns, and regzero resolves
+normally. RAM preload and expected program words are unchanged.
+
+Native final GLS: 5 functional failures -> 0, all 36 Icarus cases across nine
+corners and all four Verilator cases PASS; 218304 delays applied, 0 annotation
+errors. The min_ss four-case control also PASSes (24256 applied delays). Native
+boundary/workload tests: 33 -> 38 passed. A blanket clock-resampling experiment
+was rejected because it added an extra active-operation latency and produced
+9 reset-retention failures; neither that source nor a moved checker window is
+used. Evidence: `subservient-ip-final-gls-producer-launch-i0476-oai`,
+`subservient-ip-minss-producer-launch-trace-i0476-oai`, and
+`subservient-producer-reset-launch-unit-i0476-oai`. Automatic producer helpers
+and their native-SDC call sites are the program-level capture.
