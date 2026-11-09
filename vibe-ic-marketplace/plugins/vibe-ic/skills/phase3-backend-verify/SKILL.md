@@ -204,3 +204,30 @@ two rows on its retained native State; both stay PASS (6 Icarus + 7 Verilator
 candidate, 54 Icarus + 7 Verilator final). Applied records remain
 407862 / 3670758, annotation and GLS errors remain zero; focused tests are
 114 PASS / 303 deselected. Neither replay has a newly failed row.
+
+## Captured rule
+
+### SHA256: preserve selected-bit predicate text in the simulator, not the SDF
+
+When native GPIO SDF cannot bind conditional paths, reduce a real CELL record
+with the unchanged installed PDK model, and inspect native `-sdf-warn` output.
+Zero SDF ERROR lines alone do not demonstrate annotation: unsupported predicate
+text may leave paths **skipped**. Repair the simulator's predicate representation;
+never replace conditional paths with unconditional ones or edit native delays.
+
+Icarus master `0d9012941` had lost constant bit-select rendering during source
+identity integration. Its existing `sdf_cond_bit_select` waveform test was also
+unregistered. Fork PR vibeic/iverilog#20 (`40e0d54b2`) restores declared-index
+text only for one-bit equality operands; the existing unsupported bare-select
+fallback/ifnone/reject contracts and goldens remain unchanged. It registers the
+existing regression and a bitwise-AND counterpart, both checking actual edges
+at **103/205/307/411 ps** on ascending and nonzero-based packed ranges.
+
+Measured cpu_queue `sha256-iverilog-bitcondition-regression0476-oai`, image
+0.4.76: identical 112 native tests, base **2 FAIL**, repair **0 FAIL**,
+`NEW_FAILED=[]`. A real single-pad CELL emitted **24 skipped conditional-path
+warnings** with the released tool and **0** with the rebuilt repair. The known
+TIMINGCHECK capability warning remains visible. This is a simulator reproducer
+repair, NOT proof that SHA256's original 1824-error candidate GLS row or either
+complete chain passes. Keep their original results until native replay on a
+released image measures them; only the fork gatekeeper merges tool changes.
