@@ -123,3 +123,18 @@ def test_clock_wire_budget_requires_known_native_capacitance_units(native):
     path = Path(native["LIB"]["*slow"][0])
     path.write_text(path.read_text().replace("(1,pf)", "(1,unknown)"))
     assert clock_settings(native) == {}
+
+
+def test_cts_does_not_infer_electrical_buffer_spacing_from_cell_geometry():
+    from flow_clock_geometry import cts_settings
+    # No LEF/library inspection should replace native CTS auto-characterization
+    # with a forced buffer interval based on physical height.
+    config = {"MAX_FANOUT_CONSTRAINT": 10,
+              "CTS_CLK_BUFFERS": ["native__clock_*"],
+              "CTS_DISTANCE_BETWEEN_BUFFERS": None,
+              "TECH_LEFS": {"*": "not-needed.lef"},
+              "CELL_LEFS": ["not-needed-cells.lef"]}
+    assert cts_settings(config) == {}
+    config["CTS_DISTANCE_BETWEEN_BUFFERS"] = 125
+    assert cts_settings(config) == {}
+    assert config["CTS_DISTANCE_BETWEEN_BUFFERS"] == 125
