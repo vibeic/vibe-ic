@@ -112,9 +112,33 @@ def create_native_flow(kind, config, **kwargs):
     return NativeFlow(config, **kwargs)
 
 
+def routed_repair_headroom(config):
+    """Reserve the design's existing derating budget across post-repair routing.
+
+    Routed sizing is followed by legalization and rerouting, so a zero-slack
+    optimization target is not a closure margin. Reuse the native GRT margins
+    and the already configured period/derating budget as optimization targets;
+    do not change clocks, derates, signoff scenes or acceptance limits.
+    Project-native overrides are applied after these defaults.
+    """
+    period = config.get("CLOCK_PERIOD")
+    derating = config.get("TIME_DERATING_CONSTRAINT")
+    if period is None or derating is None:
+        return {}
+    period, derating = Decimal(str(period)), Decimal(str(derating))
+    if not period.is_finite() or not derating.is_finite() or period <= 0 or derating < 0:
+        return {}
+    setup = max(Decimal(str(config.get("GRT_RESIZER_SETUP_SLACK_MARGIN") or 0)),
+                period * derating / 100)
+    hold = Decimal(str(config.get("GRT_RESIZER_HOLD_SLACK_MARGIN") or 0))
+    return {"VIBEIC_PRR_SETUP_MARGIN": config.get("VIBEIC_PRR_SETUP_MARGIN") or setup,
+            "VIBEIC_PRR_HOLD_MARGIN": config.get("VIBEIC_PRR_HOLD_MARGIN") or hold}
+
+
 def native_defaults(config):
     """Apply platform defaults, then the project's explicit native overrides."""
-    changes = {"EXTRA_EXCLUDED_CELLS": native_excluded_cells(config)}
+    changes = {"EXTRA_EXCLUDED_CELLS": native_excluded_cells(config),
+               **routed_repair_headroom(config)}
     caps = [value for value in (config.get("MAX_CAPACITANCE_CONSTRAINT"),
                                config.get("CTS_MAX_CAP") or None) if value is not None]
     slews = [value for value in (config.get("MAX_TRANSITION_CONSTRAINT"),
