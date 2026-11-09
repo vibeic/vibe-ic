@@ -204,3 +204,19 @@ two rows on its retained native State; both stay PASS (6 Icarus + 7 Verilator
 candidate, 54 Icarus + 7 Verilator final). Applied records remain
 407862 / 3670758, annotation and GLS errors remain zero; focused tests are
 114 PASS / 303 deselected. Neither replay has a newly failed row.
+
+## Captured rule
+
+Select a GLS chip-pad extraction from the active native configuration, not
+merely from a retained `work/flow/chip/preparation.json`. A Classic hard macro
+may share a project history with a Chip run; retained wrapper inputs cannot
+change its selected DUT. PWM4 IP v1.40.59/image 0.4.76 had candidate/final GLS
+NOT_MEASURED: native routed `chip_top` was compared against retained
+`chip_top_chip`. The narrow native-simulator reproduction
+`pwm4-ip-retained-chip-before-i0476-oai` failed 1 test with no `gls_failures`
+measurement. After matching the prepared chip's DESIGN_NAME to the selected
+native DESIGN_NAME, `pwm4-ip-native-top-unit-i0476-oai` passed 24 tests in
+82.77 s; the retained-input reproduction measures GLS failures 0 and both
+Icarus and Verilator PASS. Chip pad-path/bad-connectivity and functional
+negative cases remain tested. This is a subject-binding repair, not a waiver
+or a limit change; full PWM4 path proof is still required.
