@@ -284,6 +284,7 @@ _SOURCE_LIST_CAP = 8
 #: comment above for why this is a refusal list rather than an allow list.
 _NOT_AN_ADDRESS_HEADING = re.compile(
     r"^(?:value|values|code|codes|encoding|encodings|enum|enums|"
+    r"opcode|opcodes|op\s+code|operation\s+code|command\s+code|"
     r"reset|reset\s+value|default|default\s+value)$", re.IGNORECASE)
 
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
