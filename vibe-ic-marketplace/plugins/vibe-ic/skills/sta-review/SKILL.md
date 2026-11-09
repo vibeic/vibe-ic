@@ -355,3 +355,24 @@ reports expose residual hold violations and **TT 5.275317 mW**, still FAIL at
 the original **<5 mW** bound. This is a parser repair, not SHA256 power/timing,
 physical-connectivity, or final-adoption closure. Fork gatekeeper review and a
 released image containing the repair remain required.
+
+## Captured rule
+
+An implementation setting accepted by configuration is not an automatic fix if
+a fresh design never selects it. Offer native `VIBEIC_PRR_SLEW_MARGIN_PCT` values
+20 and 40 as ordinary Level-2 proposals when the reference actually executed
+`Vibeic.PostRouteSizing`. Keep reference-first ordering, the existing 24-run
+budget, pinned document settings, and the original all-PASS/native-violation
+eligibility in `flow_explore`; do not adopt an otherwise failing trial or feed
+a hand-authored margin file into a proof chain.
+
+Subservient's earlier native 40% actuator qualification changed original final
+SS slew counts 138/66/192 to 0/0/0 at the unchanged 0.75 ns bound, but was not an
+automatic fresh-chain selection and retained EM/GLS failures. The program now
+proposes both isolated native margin moves inside the existing search budget;
+it also records this setting in resolved candidate configuration. No default
+margin or acceptance limit changes. Focused native PPA tests: 14 -> 17 passed,
+1 unchanged skip (`subservient-native-slew-search-unit-i0476-oai`). A complete
+Subservient all-PASS PPA winner is still required; no adoption is claimed while
+an original electrical/functional row fails. The automatic proposer and the
+unchanged native-only selector are the program-level capture.
