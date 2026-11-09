@@ -141,3 +141,24 @@ change. No unused reserve instance may disappear, and its keep attributes must
 remain intact. A consumed spare must be named in the intended ECO. Restore any
 unintentionally removed spare before rerunning the native tools. See
 `design-for-eco` for the design intent.
+
+## Captured rule
+
+Treat a document-authorized `FP_CORE_UTIL` percentage range as an implementation
+choice, not an unparseable scalar: choose its lower (roomier) endpoint while
+retaining the original range and all electrical/physical acceptance limits.
+Do not generalize this selection to timing, power, or DRC limits. Keep scalar,
+PDK-scoped, and explicit implementation overrides authoritative.
+
+Measured on Subservient SKY130A, LibreLane Classic, image 0.4.76: ignoring the
+35–45% document range selected the native default; post-CTS legalization rose
+from 94.3% to 106.1% after 459 hold buffers and failed DPL-0038. Selecting the
+authorized 35% made post-CTS repair PASS, with native instance utilization
+0.741263, setup slack +5.46794 ns and hold slack +0.281741 ns. Routed repair
+also completed; candidate SI still FAILed its unchanged zero-slack limit
+(hold −0.01205236 ns, setup +0.26383874 ns). This is not full-chain closure.
+The bounded Chip control remained 28 PASS / 1 FAIL with identical routed
+setup −5.38684845 ns and hold −0.04831780 ns. Native config tests: baseline
+102 passed; changed 108 passed, no failures. Evidence packets:
+`subservient-{ic,ip}-core-util-range-i0476-oai-20261109` and
+`subservient-core-util-range-unit-i0476-oai`.
