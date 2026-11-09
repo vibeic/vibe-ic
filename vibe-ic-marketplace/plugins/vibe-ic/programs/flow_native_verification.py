@@ -891,7 +891,10 @@ def gls(project, directory, tool, commands, *, state, config):
                         module = native._TB_MODULE_RE.search(tb_text)
                         row["generated_testbench"] = str(rebound)
                         reports.append(rebound)
-                if module and (plan or generated):
+                # Verilator replays the original functional suite on the routed
+                # core. Only the Icarus SDF arm owns STA-bound observation and
+                # chip timing views; those cannot describe the extracted core.
+                if module and (plan or generated) and not compiled_simulator:
                     from _specrtl_common import parse_rtl_ports
                     _, ports = parse_rtl_ports(text, top)
                     inout_ports = {port.name for port in ports if port.direction == "inout"}
