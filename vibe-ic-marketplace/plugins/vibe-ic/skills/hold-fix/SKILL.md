@@ -170,3 +170,51 @@ change. No unused reserve instance may disappear, and its keep attributes must
 remain intact. A consumed spare must be named in the intended ECO. Restore any
 unintentionally removed spare before rerunning the native tools. See
 `design-for-eco` for the design intent.
+
+## Captured rule: CTS sink clustering must run
+
+Before repairing a clock electrical or congestion failure, read the CTS log.
+If `Total number of sinks after clustering` equals the sink count, or the best
+solution is `max clustering size of 1 and max clustering diameter of 0`, then
+clustering did not run. Each register gets its own leaf buffer and the trunk
+drives all of them. Do not compensate with `CTS_DISTANCE_BETWEEN_BUFFERS`
+(see `sta-review`), a cluster size or diameter, or new slew or capacitance
+limits.
+
+The cause is in OpenROAD and affects every PDK. `TechChar::initCharacterization`
+reads the sink buffer input capacitance only when it also reads max slew and
+max cap from liberty. `native_defaults` sets `CTS_MAX_CAP` and `CTS_MAX_SLEW`
+from the document limits, so LibreLane passes both to
+`configure_cts_characterization`. The capacitance therefore stays 0, and the
+cluster bound (10 times that capacitance) is 0. The fix is in the OpenROAD
+fork (vibeic/OpenROAD#81). Until an image includes it, keep the affected rows
+FAIL and leave the plugin defaults unchanged.
+
+Clustering alone does not keep a clock tree net under max cap. The H-tree
+accepts an unbuffered segment while the path wirelength stays below
+`Resizer::findMaxWireLength`, which is a delay length (8309.5 um on GF180
+PWM4), and the slew stays below the limit. It never adds up the capacitance
+of the unbuffered subtree. `CTS_CLK_MAX_WIRE_LENGTH` only reaches
+`repair_clock_nets`, and `RepairDesign::repairClkNets` repairs only nets
+driven by SDC clock source pins, so it cannot split a CTS tree net. Do not
+lower it to chase a max cap violation on `clkbuf_*`. That is a CTS tool
+defect, not a design or plugin setting.
+
+Evidence from image 0.4.76 (OpenROAD 5333153b):
+- Nangate45, 300 sinks, CLKBUF_X3 liberty limits given explicitly: the bound
+  is 0 and CTS builds 300 leaf buffers. The same script without the limits
+  has a bound of 1.421e-14 F and builds 24 leaf buffers of at most 13 sinks.
+- GF180 PWM4: 416 sinks stay 416 after clustering. The root buffer net
+  `clkbuf_0__core_port_0` is 0.2144 pF at nom tt (0.2349 pF worst corner)
+  against 0.2 pF. With the limits left to liberty, 42 clusters (diameter
+  102 um) and 51 clock buffers. The same net then rises to 0.2684 pF (0.2801
+  pF worst), and `final_electrical_analysis` still has one max cap violation
+  in each of the nine corners, while slew and fanout clear. Forcing size and
+  diameter with the document limits gives 0.2122 to 0.2828 pF at the worst
+  corner. `CTS_CLK_MAX_WIRE_LENGTH` at 1014.745 um or 300 um leaves the net
+  at 0.2144 pF.
+- Sky130 AES IP: 2131 sinks stay 2131 and CTS builds 2456 clock buffers.
+  Routing then fails with GRT-0116 (met2 usage 99.61%). In a diagnostic
+  replay with the limits left to liberty, the bound is set, 2131 sinks become
+  138 clusters, CTS builds 162 clock buffers, and every row from floorplan
+  through antenna checks passes.
