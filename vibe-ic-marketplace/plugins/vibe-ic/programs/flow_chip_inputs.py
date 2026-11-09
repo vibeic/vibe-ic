@@ -706,6 +706,26 @@ def _sdc(project: Path, config: dict, ports: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _check_input_edge(project: Path, chosen: dict, library: dict) -> None:
+    from _drv_row_class import _liberty_limits
+    from sdc_environment import _design_input_transition
+    declared = _design_input_transition(project)
+    if not declared:
+        return
+    edge = float(declared[0])
+    receivers = sorted({(entry["master"], entry["terminal"]) for entry in chosen.values()
+                        if entry.get("direction") == "input" and not entry.get("is_supply_pad")})
+    for path in library["libs"]:
+        limits = _liberty_limits(path.read_text())
+        for master, terminal in receivers:
+            limit = limits["cells"].get(master, {}).get(terminal, {}).get("max_slew")
+            if limit is None:
+                limit = limits["defaults"]["max_slew"]
+            if limit is not None and edge > limit:
+                raise ValueError(f"Documented input transition {edge:g} ns ({declared[1]}) exceeds "
+                                 f"max_transition {limit:g} ns of {master}/{terminal} in {path}")
+
+
 def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dict[str, Any]:
     """Return a native Chip config, with all generated inputs under work/flow/chip."""
     project = Path(project).resolve()
@@ -720,6 +740,7 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     chosen, ordered, supplies, power, ground, placement = _ring(project, native, ports, library)
     if slot is not None:
         chosen, ordered = _slot_pads(project, chosen, ordered, slot)
+    _check_input_edge(project, chosen, library)
     from flow_pdn_current import current_settings
     native.update(VDD_NETS=[power], GND_NETS=[ground])
     die, _, _ = _floorplan(native, chosen, ordered, library, area, placement)

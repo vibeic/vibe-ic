@@ -54,7 +54,9 @@ Payload format: a 16-bit unsigned register value, high byte first, following the
 
 All sequential state, including the SPI receiver, is clocked by `clk`. Two-stage input synchronizers sample SCLK, CS and MOSI before edge detection. Neither SCLK nor CS is a register clock. The external SPI master runs at at most 1 MHz, with SCLK high and low each at least 500 ns. MOSI setup and hold relative to a rising SCLK edge are each at least 200 ns. CS must be low at least 500 ns before the first rising SCLK edge, remain low at least 500 ns after the last falling edge, and remain high at least 500 ns between transactions. MOSI stays stable through the final hold interval. A valid frame reaches the pending configuration within eight system clock cycles after CS rises. The SPI pins are asynchronous inputs sampled in the system domain; this is not a phase-related generated SPI clock.
 
-For chip timing, the external source has a 10 ns transition on `rst_n`, `spi_sclk`, `spi_cs_n` and `spi_mosi`. This is a design interface assumption. Reset assertion lasts at least two system clock periods. Reset release occurs with CS high and SCLK low, at least 200 ns before any SPI transaction. Reset release is stable at least 10 ns before and after a rising system clock edge.
+For chip timing, the external source has a 0.8 ns transition on `rst_n`, `spi_sclk`, `spi_cs_n` and `spi_mosi`. This is a design interface assumption. Reset assertion lasts at least two system clock periods. Reset release occurs with CS high and SCLK low, at least 200 ns before any SPI transaction. Reset release is stable at least 10 ns before and after a rising system clock edge.
+
+Revised 2026-11-10: the GF180 I/O input cells are characterized to a 1 ns maximum input transition; the board must drive these pins within that range (0.8 ns leaves margin). SPI timing is unaffected: the pins are synchronized asynchronous inputs at <=1 MHz.
 
 ## PWM and reset behaviour
 

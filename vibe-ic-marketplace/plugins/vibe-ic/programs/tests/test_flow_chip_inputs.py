@@ -353,6 +353,7 @@ END IO_SITE
 """)
     lib = _write(tmp_path / "pads.lib", """library (fixture) {
  time_unit : "1ns";
+ capacitive_load_unit (1, pf);
  default_max_transition : 1;
  lu_table_template (input_edge) {
   variable_1 : input_net_transition;
@@ -976,6 +977,23 @@ proc get_libs args {
     if declared:
         assert edges[0][2] == "PORTS"
         assert float(edges[0][1]) == pytest.approx(float(declared))
+
+
+@pytest.mark.parametrize("declared,pin_limit,flagged", [
+    ("0.8", None, False), ("1", None, False), ("10", None, True), ("0.8", "0.5", True)])
+def test_documented_edge_is_checked_against_receiving_pad_limit(inputs, declared, pin_limit, flagged):
+    project, config, native, _, _ = inputs
+    if pin_limit:
+        liberty = Path(native["PAD_LIBS"]["*"][0])
+        receiver = " cell (fixture_io__input) {\n  pin (PAD) {\n"
+        liberty.write_text(liberty.read_text().replace(
+            receiver, receiver + f"   max_transition : {pin_limit};\n"))
+    _write(project / "input/docs/L9_edges.md", f"| set_input_transition | {declared} |\n")
+    if flagged:
+        with pytest.raises(ValueError, match="fixture_io__input/PAD"):
+            chip.prepare(project, config)
+    else:
+        assert "set_input_transition" in Path(chip.prepare(project, config)["PNR_SDC_FILE"]).read_text()
 
 
 def test_undeclared_edge_does_not_require_pad_characterization_coverage(inputs):
