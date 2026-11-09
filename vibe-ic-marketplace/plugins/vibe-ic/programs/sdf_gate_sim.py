@@ -2222,6 +2222,55 @@ def declared_sdc_clocks(sdc: Path, sdf_texts: List[str]) -> Dict[str, object]:
                          for port, period in clocks.items()}}
 
 
+def cocotb_clock_settings(bench: Path, periods: Dict[str, str]) -> Dict[str, dict]:
+    """Recognize module constants actually passed to cocotb.clock.Clock.
+
+    Only unshadowed module constants and literal time units are bindable;
+    a similarly named variable elsewhere does not establish a clock driver.
+    """
+    import ast
+
+    tree = ast.parse(bench.read_text())
+    aliases = {alias.asname or alias.name for node in tree.body
+               if isinstance(node, ast.ImportFrom) and node.module == "cocotb.clock"
+               for alias in node.names if alias.name == "Clock"}
+    constants = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Constant)
+                and type(node.value.value) in (int, float)):
+            constants[node.targets[0].id] = node.targets[0]
+    bound = {}
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        if not (isinstance(call.func, ast.Name) and call.func.id in aliases
+                and len(call.args) >= 2 and isinstance(call.args[0], ast.Attribute)
+                and isinstance(call.args[1], ast.Name)):
+            continue
+        pin, constant = call.args[0], call.args[1].id
+        unit = next((option.value.value for option in call.keywords
+                     if option.arg in {"unit", "units"}
+                     and isinstance(option.value, ast.Constant)), None)
+        if (pin.attr not in periods or constant not in constants or unit not in _UNIT_S
+                or not (isinstance(pin.value, ast.Name) and pin.value.id == "dut")):
+            continue
+        # A local assignment/argument, another module write, or rebinding the
+        # imported constructor means this module setting cannot bind the call.
+        if any((isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                and node.id in {constant, call.func.id} and node is not constants[constant])
+               or (isinstance(node, ast.arg) and node.arg in {constant, call.func.id})
+               for node in ast.walk(tree)):
+            continue
+        bound[pin.attr] = {"constant": constant, "unit_s": str(_UNIT_S[unit])}
+    # One module setting cannot supply incompatible periods for two clocks.
+    for pin, setting in list(bound.items()):
+        if any(other != pin and entry["constant"] == setting["constant"]
+               and (periods[other], entry["unit_s"]) != (periods[pin], setting["unit_s"])
+               for other, entry in bound.items()):
+            return {}
+    return bound
+
+
 def manual_cocotb_clock(bench: Path, periods: Dict[str, str]) -> Optional[str]:
     """Find one manual pin driver using the suite's HALF_NS setting in ns."""
     import ast
