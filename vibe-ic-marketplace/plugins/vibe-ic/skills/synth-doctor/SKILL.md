@@ -170,3 +170,42 @@ correct RTL is not rewritten merely to satisfy an invalid structural proxy.
 **Why not Bucket A:** existing native tools generate and inspect graphs;
 choosing the applicable representation and proving a lower bound require the
 current input's circuit model. No benchmark-specific structural oracle is added.
+
+## Captured rule
+
+### SHA256: request native reset-aware clock gating, then prove the design point
+
+A `clockgate` minimum alone does not mean a resettable bank was gated. Read the
+native Yosys cell census: SHA256 still had **1065 `$_SDFFE_*` FFs** after an
+ordinary clockgate arm. Native `-gate_srst` folds reset-over-enable as
+`CE | SRST`; use that native option, not a handwritten clock expression or
+plugin-side netlist edit. If explicit ICG mappings are absent, let native Yosys
+qualify the ICG from the synthesis Liberty; do not treat an unmapped no-op as a
+gated arm. Native `-max_net_size` can bound the fanout each ICG hands to CTS.
+
+Program capture: LibreLane fork PR #50 (`66ca870`, base `03d6469`) exposes
+`SYNTH_CLOCKGATE_SYNC_RESET` (default false) and
+`SYNTH_CLOCKGATE_MAX_WIDTH` (default unset), plus native Liberty qualification
+when a requested arm has no explicit ICG names. No-gating defaults, activity,
+original signoff bounds and explicit mapping precedence remain unchanged.
+Native full fork suite: **252 PASS / 5 new-test FAIL -> 257 PASS / 0 FAIL**,
+with **5 existing skips** on both. A follow-up native test file is **13/13
+PASS**, including four **1000-cycle** exact waveform comparisons (explicit vs
+Liberty-qualified ICGs, unlimited vs maximum-8 bank size). Mixed synchronous
+reset priority, asynchronous reset and negative-edge banks retain their
+behavior; 32 FFs use 3 ICGs or 4 ICGs respectively. The native automatic chooser
+must reject a smaller unqualified decoy. No previous golden/assertion was
+loosened. Jobs: `sha256-librelane-native-clockgate-base0476-oai`,
+`sha256-librelane-clockgate-reset-initialized0476-oai`, and
+`sha256-librelane-native-icg-qualification0476-oai`, image 0.4.76.
+
+SHA256 native synthesis at minimum width 8 changes **512 FF / 16 ICG -> 1568
+FF / 19 ICG** with reset-aware gating. A bounded routed candidate meets the
+original nine-corner setup/hold limits at **+0.098435 / +0.127717 ns**, but
+**TT 7.092685 mW still FAILs <5mW**. A receiver/repair candidate reaches
+**+0.420757 / +0.074131 ns** and **TT 5.327472 mW**, also still FAIL. A lower
+**4.838773 mW** report came after native sizing/routing failures and is NOT an
+accepted power closure. More importantly, native EQY disproves **288
+partitions** on a gated candidate with the existing single-clock preparation.
+Do not adopt any such candidate or count a newly closed design step until the
+checker-native clock model/equivalence proof and all original gates pass.
