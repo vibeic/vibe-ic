@@ -107,15 +107,13 @@ def test_cts_axes_require_an_executed_solution_and_keep_the_fanout_cap(tmp_path)
     assert explorer.native_activity(rows)["cts_preclustering"] is None
 
 
-def test_document_custom_step_setting_survives_native_flow_config_filtering(tmp_path, monkeypatch):
+def test_document_custom_step_setting_survives_native_flow_config_filtering(tmp_path):
     from flow_config import native_defaults
-    import flow_clock_geometry
 
     class Config(dict):
         def copy(self, **changes):
             return Config({**self, **changes})
 
-    monkeypatch.setattr(flow_clock_geometry, "cts_settings", lambda config: {})
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
     (docs / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps({"fields": {
@@ -271,15 +269,13 @@ def test_observed_native_violation_cannot_win_despite_a_passing_summary(tmp_path
 
 @pytest.mark.parametrize("key,value", [("VIBEIC_PRR_SETUP_MARGIN", 0.5),
                                        ("VIBEIC_PRR_HOLD_MARGIN", 0.1)])
-def test_per_design_routed_margin_survives_config_filtering(tmp_path, monkeypatch, key, value):
+def test_per_design_routed_margin_survives_config_filtering(tmp_path, key, value):
     from flow_config import native_defaults, implementation_setting
-    import flow_clock_geometry
 
     class Config(dict):
         def copy(self, **changes):
             return Config({**self, **changes})
 
-    monkeypatch.setattr(flow_clock_geometry, "cts_settings", lambda config: {})
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
     (docs / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps({"fields": {

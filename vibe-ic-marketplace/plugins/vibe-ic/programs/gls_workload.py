@@ -214,7 +214,12 @@ def run(project, directory, tool, commands, *, state, config):
     reports, paths, pad_test = [], [], None
     try:
         timing = directed_benches(project, benches)
-        if (project / 'work/flow/chip/preparation.json').is_file():
+        chip = project / 'work/flow/chip'
+        # Retained chip inputs do not make a Classic hard macro a pad wrapper.
+        # The selected native config owns the simulation subject.
+        if ((chip / 'preparation.json').is_file()
+                and json.loads((chip / 'config.json').read_text())['DESIGN_NAME']
+                == config['DESIGN_NAME']):
             core, top, paths, report = routed_core(project, directory, state, config, commands)
             reports.extend([core, report])
             functional_state['nl'] = str(core)

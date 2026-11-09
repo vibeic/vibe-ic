@@ -274,3 +274,84 @@ change, library edit, waiver or limit adjustment was used. Native TT group
 power is **14.30617 mW Clock**, **16.48368 mW Macro**, **2.566122 mW Sequential**,
 and **0.2634334 mW Combinational**; actual design power reduction is still
 needed, not merely a new acceptance summary.
+
+## Captured rule
+
+Do not infer `CTS_DISTANCE_BETWEEN_BUFFERS` from cell height. The explicit
+TritonCTS `-distance_between_buffers` mode is a different construction policy
+from ordinary slew/capacitance characterization; a legal physical segment
+length is not an electrical buffer-spacing budget. Preserve native automatic
+spacing unless the implementation explicitly requests a distance. Do not
+change max slew/capacitance, clock period, uncertainty, or I/O delay to make
+a timing row pass.
+
+Subservient on image 0.4.76, main v1.40.65 (document-authorized 35% utilization):
+removing the injected 13.6 um forced distance changed Chip routed setup from
+−5.38684845 ns to −2.67480268 ns and hold from −0.04831780 ns to +0.10409396 ns.
+Chip candidate SI remains FAIL on its original setup >= 0 limit; no closure
+claim is justified. Classic candidate SI now PASSes: setup +0.58434148 ns,
+hold +0.10575452 ns (previously +0.26383874 ns / −0.01205236 ns). Bounded
+chains: Chip 28 PASS / 1 FAIL; Classic 27 PASS / 0 FAIL. No new failed rows
+relative to the utilization-corrected baseline. Before the utilization fix,
+the same CTS change exposed compact-core placement/padding failures: fix the
+earlier floorplan root cause, do not hide those failures or accept a fallback.
+Native focused config/CTS/PPA tests before rebase: 140 passed / 1 skipped
+baseline, 141 passed / 1 skipped changed. Evidence:
+`subservient-{ic,ip}-cts-characterization-v14065-i0476-oai-20261109`, native
+reports preserved in `reports/native-steps.tar.gz`.
+
+Leader-review cleanup on v1.40.66 removes the obsolete spacing helper, its
+import/call, and tests' helper monkeypatches rather than retaining a no-op.
+Generated configuration tests cover both absent and explicitly selected CTS
+spacing. Native narrow tests (`subservient-cts-cleanup-v14066-unit-i0476-oai`):
+baseline 146 passed / 1 skipped; cleanup 148 passed / 1 skipped. No new design
+chain was requested or run for this behavior-preserving cleanup. The IC
+output-path document gap and negative setup slack above remain unresolved.
+
+## Captured rule
+
+Do not silently filter a design author's supported native repair actuator.
+`VIBEIC_PRR_SLEW_MARGIN_PCT` is an implementation optimization target, not the
+original signoff max-transition limit. Make it available in the same existing
+configuration path as native setup/hold margins; keep signoff at the original
+0.75 ns in all corners and retain electrical/functional regressions explicitly.
+
+Subservient IP on v1.40.69/image 0.4.76, authored native slew margin 40%:
+final SS slew counts 138/66/192 -> 0/0/0; final electrical row FAIL -> PASS,
+setup +1.467326746 ns / hold +0.014141966 ns. Candidate GLS still PASSes. Final
+GLS remains FAIL (5 -> 15 functional failures against the boundary-corrected
+baseline), and EM remains FAIL (514 violations, 664.63% -> 678.78% utilization).
+Do not call tighter slew closure full signoff, suppress the functional failure,
+or weaken the original limits. Native configuration/PPA tests: 124 -> 125
+passed, 1 unchanged skip. The authored choice is retained in
+`docs/research/subservient-native-implementation/slew.json`; native evidence is
+`subservient-ip-native-slew-repair-i0476-oai` and
+`subservient-native-slew-margin-unit-i0476-oai`.
+
+## Captured rule
+
+### SHA256: retain floating extracted RC networks when `*CONN` is empty
+
+If native OpenRCX emits `*D_NET`, an empty `*CONN`, then real `*CAP`/`*RES`
+records, do not delete that network, rewrite SPEF, invent pin connections, or
+call a parser abort a timing/power PASS. A floating extracted network can still
+contain real resistance/capacitance. The native reader must retain those
+components and continue parsing the next network without treating the empty
+connection list as a terminal.
+
+OpenSTA fork PR #25 (`38ad897`, base `7ffe5da`) extends the connection-list
+production from one-or-more to zero-or-more. Measured cpu_queue
+`sha256-spef-empty-conn-retained0476-oai`, image 0.4.76: identical **233** native
+parasitics/power module tests, **1 FAIL -> 0 FAIL**, `NEW_FAILED=[]`; all existing
+goldens remain unchanged. The new C++ control already passes with omitted
+`*CONN`; the explicit-empty variant fails on base and passes after the repair.
+Both assert two retained orphan nodes, **2/3 fF** capacitances, one **17 ohm**
+resistor, no terminal on either orphan node, and the subsequent connected
+network's **24.2 ohm** resistor.
+
+`sha256-spef-empty-conn-state0476-oai` replays the unchanged gated SHA256
+extraction: **nine parser-failed STA corners -> nine measured reports**. Those
+reports expose residual hold violations and **TT 5.275317 mW**, still FAIL at
+the original **<5 mW** bound. This is a parser repair, not SHA256 power/timing,
+physical-connectivity, or final-adoption closure. Fork gatekeeper review and a
+released image containing the repair remain required.

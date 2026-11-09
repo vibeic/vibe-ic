@@ -791,3 +791,61 @@ def test_scalar_native_clock_target_uses_the_fastest_declared_clock(project, ove
     config = build_config(project, route="ip")
     assert config["CLOCK_PORT"] == ["slow_clock", "clk"]
     assert config["CLOCK_PERIOD"] == 20
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("35-45%(依 SRAM 佔比浮動;Plugin 自選範圍)", 35),
+    ("30–40% (densities slightly lower)", 30),
+    ("35.5% — 45%", 35.5),
+])
+def test_core_utilization_range_selects_document_authorized_roomy_endpoint(project, value, expected):
+    declarations(project, [
+        {"kind": "flow_setting", "token": "FP_CORE_UTIL", "value": value, "scope": "SKY130"},
+        {"kind": "flow_setting", "token": "FP_CORE_UTIL", "value": "30-40%", "scope": "GF180MCU"},
+        {"kind": "flow_setting", "token": "MAX_TRANSITION_CONSTRAINT", "value": "0.5-0.75%"},
+    ])
+    config = build_config(project, route="ip")
+    assert config["FP_CORE_UTIL"] == expected
+    assert "MAX_TRANSITION_CONSTRAINT" not in config
+
+
+@pytest.mark.parametrize("value", ["45-35%", "0-45%", "35-101%"])
+def test_invalid_core_utilization_range_is_not_silently_discarded(project, value):
+    declarations(project, [{"kind": "flow_setting", "token": "FP_CORE_UTIL", "value": value}])
+    with pytest.raises(ValueError, match="Invalid FP_CORE_UTIL range"):
+        build_config(project)
+
+
+@pytest.mark.parametrize("distance", [None, 125])
+def test_cts_spacing_is_only_generated_for_an_explicit_implementation_choice(project, distance):
+    from flow_config import native_defaults
+
+    class Config(dict):
+        def copy(self, **changes):
+            return Config({**self, **changes})
+
+    declaration = {"top_module": "unit"}
+    if distance is not None:
+        declaration["CTS_DISTANCE_BETWEEN_BUFFERS"] = distance
+    (project / "plugin_output").mkdir(exist_ok=True)
+    (project / "plugin_output/declaration.json").write_text(json.dumps(declaration))
+    generated = build_config(project, route="ip")
+    # Supply platform characterization inputs; they must not inject spacing.
+    generated.update(MAX_FANOUT_CONSTRAINT=10, CTS_CLK_BUFFERS=["native__clock_*"],
+                     TECH_LEFS={"*": "not-needed.lef"}, CELL_LEFS=["not-needed-cells.lef"])
+    configured = native_defaults(Config(generated))
+    if distance is None:
+        assert "CTS_DISTANCE_BETWEEN_BUFFERS" not in generated
+        assert "CTS_DISTANCE_BETWEEN_BUFFERS" not in configured
+    else:
+        assert generated["CTS_DISTANCE_BETWEEN_BUFFERS"] == distance
+        assert configured["CTS_DISTANCE_BETWEEN_BUFFERS"] == distance
+
+
+def test_authored_native_slew_repair_margin_reaches_configuration(project):
+    from flow_config import implementation_setting
+    (project / "plugin_output").mkdir(exist_ok=True)
+    (project / "plugin_output/declaration.json").write_text(json.dumps({
+        "top_module": "unit", "VIBEIC_PRR_SLEW_MARGIN_PCT": 40}))
+    assert implementation_setting("VIBEIC_PRR_SLEW_MARGIN_PCT")
+    assert build_config(project, route="ip")["VIBEIC_PRR_SLEW_MARGIN_PCT"] == 40

@@ -67,6 +67,7 @@ PPA_SETTINGS = {
     "VIBEIC_PRR_MAX_UTIL_PCT", "VIBEIC_PRR_LIMIT_SIZING_AREA",
     "VIBEIC_PRR_LIMIT_SIZING_LEAKAGE",
     "VIBEIC_PRR_SETUP_MARGIN", "VIBEIC_PRR_HOLD_MARGIN",
+    "VIBEIC_PRR_SLEW_MARGIN_PCT",
     "GPL_CELL_PADDING", "DPL_CELL_PADDING", "PL_TIMING_DRIVEN",
     "PL_ROUTABILITY_DRIVEN", "GRT_ADJUSTMENT", "GRT_LAYER_ADJUSTMENTS",
     "CTS_SINK_CLUSTERING_SIZE", "CTS_SINK_CLUSTERING_MAX_DIAMETER",
@@ -113,8 +114,6 @@ def create_native_flow(kind, config, **kwargs):
 
 def native_defaults(config):
     """Apply platform defaults, then the project's explicit native overrides."""
-    from flow_clock_geometry import cts_settings
-
     changes = {"EXTRA_EXCLUDED_CELLS": native_excluded_cells(config)}
     caps = [value for value in (config.get("MAX_CAPACITANCE_CONSTRAINT"),
                                config.get("CTS_MAX_CAP") or None) if value is not None]
@@ -123,7 +122,6 @@ def native_defaults(config):
     # Zero requests native auto; CTS resets both axes when either is unspecified.
     if caps and slews:
         changes.update(CTS_MAX_CAP=min(caps), CTS_MAX_SLEW=min(slews))
-    changes.update(cts_settings(config))
     if config.get("DESIGN_DIR"):
         project = Path(config["DESIGN_DIR"])
         changes.update(_load(project / "work/flow/native_overrides.json"))
@@ -206,6 +204,25 @@ def _value(value: Any) -> Any:
     return int(number) if number.is_integer() else number
 
 
+def _core_utilization(value: Any) -> Any:
+    """Choose the roomy endpoint of a document-authorized utilization range.
+
+    This is a floorplan implementation choice, not a timing/DRC limit. Keep
+    ordinary scalar/default settings unchanged and do not interpret ranges
+    for any other native setting.
+    """
+    if isinstance(value, str):
+        match = re.fullmatch(
+            r"\s*(\d+(?:\.\d+)?)\s*%?\s*[-–—]\s*"
+            r"(\d+(?:\.\d+)?)\s*%\s*(?:\([^\n]*\)|（[^\n]*）)?\s*", value)
+        if match:
+            low, high = map(float, match.groups())
+            if not 0 < low <= high <= 100:
+                raise ValueError(f"Invalid FP_CORE_UTIL range: {value}")
+            return int(low) if low.is_integer() else low
+    return _value(value)
+
+
 def _settings(fields: dict, pdk: str) -> dict:
     chosen: dict[str, tuple[int, Any]] = {}
     for row in fields.get("constraint_declarations", []):
@@ -225,7 +242,7 @@ def _settings(fields: dict, pdk: str) -> dict:
                 text = str(value).strip()
                 value = json.loads(text) if text.startswith("[") else [text]
         else:
-            value = (str(value).strip() if value is not None else None) if key == "SYNTH_STRATEGY" else _value(value)
+            value = (str(value).strip() if value is not None else None) if key == "SYNTH_STRATEGY" else (_core_utilization(value) if key == "FP_CORE_UTIL" else _value(value))
         if value is None:
             continue
         if token == "PL_TARGET_DENSITY":

@@ -187,3 +187,20 @@ def test_compiled_generated_suite_does_not_consume_sta_views(tmp_path, monkeypat
     assert result['metrics']['gls_failures'] == int(different)
     assert 'sdf_delays_applied' not in result['metrics']
     assert bench.read_bytes() == original
+
+
+def test_classic_native_top_ignores_retained_other_chip_inputs(tmp_path):
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp', 'verilator', 'make')):
+        pytest.skip('Native simulators are required')
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    chip = project / 'work/flow/chip'
+    chip.mkdir(parents=True)
+    (chip / 'config.json').write_text(json.dumps({'DESIGN_NAME': 'retained_chip'}))
+    (chip / 'preparation.json').write_text(json.dumps({'pads': {'old': {}}}))
+    result = gls(project, directory, {'functional_simulator': 'verilator'},
+                 Commands(directory), state=state, config=config)
+    assert result['metrics']['gls_failures'] == 0, result
+    assert {row['name'] for row in result['native_steps']} == {'Icarus.GLS', 'Verilator.GLS'}
+    assert all(row['status'] == 'PASS' for row in result['native_steps']), result

@@ -207,6 +207,90 @@ candidate, 54 Icarus + 7 Verilator final). Applied records remain
 
 ## Captured rule
 
+Select a GLS chip-pad extraction from the active native configuration, not
+merely from a retained `work/flow/chip/preparation.json`. A Classic hard macro
+may share a project history with a Chip run; retained wrapper inputs cannot
+change its selected DUT. PWM4 IP v1.40.59/image 0.4.76 had candidate/final GLS
+NOT_MEASURED: native routed `chip_top` was compared against retained
+`chip_top_chip`. The narrow native-simulator reproduction
+`pwm4-ip-retained-chip-before-i0476-oai` failed 1 test with no `gls_failures`
+measurement. After matching the prepared chip's DESIGN_NAME to the selected
+native DESIGN_NAME, `pwm4-ip-native-top-unit-i0476-oai` passed 24 tests in
+82.77 s; the retained-input reproduction measures GLS failures 0 and both
+Icarus and Verilator PASS. Chip pad-path/bad-connectivity and functional
+negative cases remain tested. This is a subject-binding repair, not a waiver
+or a limit change; full PWM4 path proof is still required.
+
+### SHA256: preserve selected-bit predicate text in the simulator, not the SDF
+
+When native GPIO SDF cannot bind conditional paths, reduce a real CELL record
+with the unchanged installed PDK model, and inspect native `-sdf-warn` output.
+Zero SDF ERROR lines alone do not demonstrate annotation: unsupported predicate
+text may leave paths **skipped**. Repair the simulator's predicate representation;
+never replace conditional paths with unconditional ones or edit native delays.
+
+Icarus master `0d9012941` had lost constant bit-select rendering during source
+identity integration. Its existing `sdf_cond_bit_select` waveform test was also
+unregistered. Fork PR vibeic/iverilog#20 (`40e0d54b2`) restores declared-index
+text only for one-bit equality operands; the existing unsupported bare-select
+fallback/ifnone/reject contracts and goldens remain unchanged. It registers the
+existing regression and a bitwise-AND counterpart, both checking actual edges
+at **103/205/307/411 ps** on ascending and nonzero-based packed ranges.
+
+Measured cpu_queue `sha256-iverilog-bitcondition-regression0476-oai`, image
+0.4.76: identical 112 native tests, base **2 FAIL**, repair **0 FAIL**,
+`NEW_FAILED=[]`. A real single-pad CELL emitted **24 skipped conditional-path
+warnings** with the released tool and **0** with the rebuilt repair. The known
+TIMINGCHECK capability warning remains visible. This is a simulator reproducer
+repair, NOT proof that SHA256's original 1824-error candidate GLS row or either
+complete chain passes. Keep their original results until native replay on a
+released image measures them; only the fork gatekeeper merges tool changes.
+
+## Captured rule
+
+For timed cocotb replay, bind the constant actually passed to the imported
+`cocotb.clock.Clock` constructor to the native SDC period, including its literal
+time unit. Do not infer support from a constant's spelling or silently accept
+an unbound driver. PWM4's documented reference uses `Clock(dut.clk, CLOCK_NS,
+unit="ns")`; the previous binder recognized only custom HALF_NS drivers and
+reported its timed Python arm NOT_MEASURED even at the documented 40 ns.
+`pwm4-cocotb-constant-before-i0476-oai` measured 2 native positive regressions
+FAIL (3 ns / 3 us left unbound instead of 25 ns) and 2 shadowed negatives PASS.
+`pwm4-cocotb-constant-after-i0476-oai` passed 39 tests in 124.37 s; both unit
+variants measured 25000 ps, native Icarus GLS PASS, and source benches remained
+byte-identical. Shadowed constants and clockless suites remain NOT_MEASURED;
+existing manual-clock, pad-path and compiled-functional negatives still pass.
+Full PWM4 chain proof is separate from these measured narrow tests.
+
+## Captured rule
+
+A hard-macro GLS boundary needs its original SDC input arrival times just as a
+pad boundary does. Recording `input_arrivals` without driving that delay models
+a different SRAM environment: new synchronous read data can reach delayed
+internal clocks in the wrong cycle. Insert the declared delay on the existing
+bench driver, never on native cells/SDF and never on the clock. Retain unobserved
+native outputs with undriven bench wires so Icarus can annotate their original
+INTERCONNECT records. Preserve existing named/escaped connections; do not mix
+named and positional syntax or remove SDF errors.
+
+Subservient IP, image 0.4.76, original 10 ns clock / 2 ns SDC input arrivals:
+candidate GLS went from 5 failures (3 functional + 2 missing output intermodpaths)
+to 0; applied delays 6060 -> 24256 across four Icarus cases, annotation errors
+2 -> 0, and all four Verilator cases passed. Native final nine-corner replay
+improved 45 -> 5 failures with zero annotation errors: the CPU program still
+fails 0/5 in min_ss_100C_1v60, while the other eight program probes pass 5/5.
+Existing stop-on-failure leaves the remaining final suite unmeasured; this is
+not final replay closure. IC control still reports its original 912 annotation
+errors (7743 applied records), not a repaired simulator claim.
+
+Native boundary/workload tests: baseline 29 passed, changed 33 passed. Broader
+native verification tests retained the same six pre-existing formal-path
+assertion failures (418 -> 421 passed); no original tests or failures were
+waived. Evidence: `subservient-ip-gls-boundaries-v14067-i0476-oai`,
+`subservient-ip-final-gls-boundaries-v14067-i0476-oai`,
+`subservient-ic-gls-escaped-control-v14067-i0476-oai`, and
+`subservient-gls-boundaries-final-unit-i0476-oai`.
+
 ### Derive child pin sets and SDC names from the native parent binding
 
 A parameterized child must be physically prepared against its parent-bound

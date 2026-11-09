@@ -2014,27 +2014,27 @@ def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
                   "ports": {p: port_map[p] for p in sorted(connected)}}
 
 
-def bridge_inout_inputs(tb_text: str, dut_module: str, dut_instance: str,
+def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
                         inputs: Dict[str, int], netlist_text: str,
                         input_delays: Optional[Dict[str, str]] = None
                         ) -> Tuple[str, Dict[str, str]]:
-    """Drive a physical inout pad from an existing functional input stimulus."""
+    """Drive a native input boundary from its existing functional stimulus."""
     from _specrtl_common import parse_rtl_ports
 
     _, ports = parse_rtl_ports(netlist_text, dut_module)
-    physical = {port.name: port for port in ports if port.direction == "inout"}
+    physical = {port.name: port for port in ports if port.direction in {"input", "inout"}}
     instance = next((match for match in _INSTANCE_STMT_RE.finditer(tb_text)
                      if match[1] == dut_module and match[2].lstrip("\\") == dut_instance), None)
     if instance is None:
-        raise ValueError(f"No native DUT instance {dut_instance!r} for input pad bridging.")
+        raise ValueError(f"No native DUT instance {dut_instance!r} for input boundary bridging.")
     connections = instance[3]
     declarations, bridges = [], {}
     for port, width in inputs.items():
         if port not in physical:
             continue
         if type(width) is not int or width < 1 or physical[port].width != width:
-            raise ValueError(f"The native input pad width is unresolved or inconsistent for {port!r}.")
-        pattern = re.compile(r"(\.\s*" + re.escape(port) + r"\s*\()([^()]*)(\))")
+            raise ValueError(f"The native input boundary width is unresolved or inconsistent for {port!r}.")
+        pattern = re.compile(r"(\.\s*\\?" + re.escape(port) + r"\s*\()([^()]*)(\))")
         connection = pattern.search(connections)
         if connection is None:
             continue
@@ -2053,6 +2053,51 @@ def bridge_inout_inputs(tb_text: str, dut_module: str, dut_instance: str,
     return (tb_text[:instance.start()] + "\n".join(declarations) + "\n"
             + tb_text[instance.start():instance.start(3)] + connections
             + tb_text[instance.end(3):]), bridges
+
+
+def connect_unobserved_outputs(tb_text: str, dut_module: str, dut_instance: str,
+                               netlist_text: str) -> Tuple[str, Dict[str, str]]:
+    """Keep unused native output nets present for complete SDF INTERCONNECTs.
+
+    These wires neither drive the design nor add functional expectations.
+    No SDF record or annotation diagnostic is removed.
+    """
+    from _specrtl_common import parse_rtl_ports
+    _, ports = parse_rtl_ports(netlist_text, dut_module)
+    instance = next((match for match in _INSTANCE_STMT_RE.finditer(tb_text)
+                     if match[1] == dut_module and match[2].lstrip("\\") == dut_instance), None)
+    if instance is None:
+        raise ValueError(f"No native DUT instance {dut_instance!r} for output connections.")
+    connections = instance[3]
+    if connections.strip() and not connections.lstrip().startswith("."):
+        return tb_text, {}  # A positional instance is not rewritten as mixed syntax.
+    declarations, sinks = [], {}
+    for port in ports:
+        if port.direction != "output":
+            continue
+        pattern = re.compile(r"(\.\s*\\?" + re.escape(port.name) + r"\s*\()([^()]*)(\))")
+        connection = pattern.search(connections)
+        if connection is not None and connection[2].strip():
+            continue
+        if type(port.width) is not int or port.width < 1:
+            raise ValueError(f"The native output width is unresolved for {port.name!r}.")
+        index = len(sinks)
+        wire = f"flow_unobserved_{index}"
+        while re.search(r"\b" + wire + r"\b", tb_text) or wire in sinks.values():
+            index += 1
+            wire = f"flow_unobserved_{index}"
+        dimensions = f"[{port.width - 1}:0] " if port.width > 1 else ""
+        declarations.append(f"wire {dimensions}{wire};")
+        if connection is not None:
+            connections = pattern.sub(lambda match: match[1] + wire + match[3], connections, count=1)
+        else:
+            connections = connections.rstrip() + (", " if connections.strip() else "") + f".{port.name}({wire})"
+        sinks[port.name] = wire
+    if not sinks:
+        return tb_text, sinks
+    return (tb_text[:instance.start()] + "\n".join(declarations) + "\n"
+            + tb_text[instance.start():instance.start(3)] + connections
+            + tb_text[instance.end(3):]), sinks
 
 
 def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, str]:
@@ -2220,6 +2265,55 @@ def declared_sdc_clocks(sdc: Path, sdf_texts: List[str]) -> Dict[str, object]:
     return {"sdc": str(sdc), "unit_s": unit_s, "unit_source": unit_source,
             "clocks_s": {port: float(Decimal(str(period)) * Decimal(str(unit_s)))
                          for port, period in clocks.items()}}
+
+
+def cocotb_clock_settings(bench: Path, periods: Dict[str, str]) -> Dict[str, dict]:
+    """Recognize module constants actually passed to cocotb.clock.Clock.
+
+    Only unshadowed module constants and literal time units are bindable;
+    a similarly named variable elsewhere does not establish a clock driver.
+    """
+    import ast
+
+    tree = ast.parse(bench.read_text())
+    aliases = {alias.asname or alias.name for node in tree.body
+               if isinstance(node, ast.ImportFrom) and node.module == "cocotb.clock"
+               for alias in node.names if alias.name == "Clock"}
+    constants = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Constant)
+                and type(node.value.value) in (int, float)):
+            constants[node.targets[0].id] = node.targets[0]
+    bound = {}
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        if not (isinstance(call.func, ast.Name) and call.func.id in aliases
+                and len(call.args) >= 2 and isinstance(call.args[0], ast.Attribute)
+                and isinstance(call.args[1], ast.Name)):
+            continue
+        pin, constant = call.args[0], call.args[1].id
+        unit = next((option.value.value for option in call.keywords
+                     if option.arg in {"unit", "units"}
+                     and isinstance(option.value, ast.Constant)), None)
+        if (pin.attr not in periods or constant not in constants or unit not in _UNIT_S
+                or not (isinstance(pin.value, ast.Name) and pin.value.id == "dut")):
+            continue
+        # A local assignment/argument, another module write, or rebinding the
+        # imported constructor means this module setting cannot bind the call.
+        if any((isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                and node.id in {constant, call.func.id} and node is not constants[constant])
+               or (isinstance(node, ast.arg) and node.arg in {constant, call.func.id})
+               for node in ast.walk(tree)):
+            continue
+        bound[pin.attr] = {"constant": constant, "unit_s": str(_UNIT_S[unit])}
+    # One module setting cannot supply incompatible periods for two clocks.
+    for pin, setting in list(bound.items()):
+        if any(other != pin and entry["constant"] == setting["constant"]
+               and (periods[other], entry["unit_s"]) != (periods[pin], setting["unit_s"])
+               for other, entry in bound.items()):
+            return {}
+    return bound
 
 
 def manual_cocotb_clock(bench: Path, periods: Dict[str, str]) -> Optional[str]:
