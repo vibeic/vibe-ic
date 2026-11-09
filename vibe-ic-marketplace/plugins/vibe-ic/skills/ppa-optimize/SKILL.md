@@ -126,3 +126,34 @@ figures in the table above:
 Read the requested PPA values from the actual native synthesis, timing, power or physical reports. Name the design scope, corner, units and source paths; an absent measurement remains NOT_MEASURED.
 
 Serialize with `programs/_ppa/canonical_json.py` and nothing else.
+
+## Captured rule
+
+Native electrical closure belongs in the existing bounded PPA proposer, not in
+hand-fed margin/grid files. For a template-owned Classic grid with measured EM
+overload, derive grid-density scale from the native utilization ratio (next
+power of two), snap pitches/landing widths to the actual PDK manufacturing grid,
+and retain native spacing/supply ownership. Keep custom and pad-connected grids
+unchanged. Pair native grid/slew proposals with existing native CTS options when
+the reference still reports fanout violations; never raise that fanout limit or
+ignore the clock counter. All original native limits and all-PASS/zero-violation
+eligibility, document pins, seed and the 24-trial budget remain unchanged.
+
+Subservient IP, image 0.4.76: fresh main v1.40.75 was 40 PASS / 4 FAIL (EM514,
+664.63% worst utilization; final SS slew138/66/192; dependent aggregation). Native
+program-generated proposals qualified one zero-counter candidate. Its 33 fresh
+rows plus 11 ordinary remaining rows on the same unchanged worker project give
+44 PASS / 0 FAIL / 0 NOT_MEASURED, native signoff/compliance counts0: EM0/69.98%,
+slew/cap/fanout/route/antenna0, setup+1.671524300ns, hold+0.022734537ns, Magic and
+KLayout DRC0, LVS0, final GLS0. The unchanged native comparison marks it eligible.
+This is complete candidate qualification, not yet a fresh-main full PPA proof.
+
+The generated settings came from native context: overload scale8, PDK-grid
+pitches19.2/19.15um, unchanged1.6um landing width, native slew probe40 and existing
+CTS8/100 option. No hand file feeds the chain. Other measured proposals remain
+ineligible (including a step-PASS candidate with native fanout1); do not adopt a
+partial success. Evidence: `subservient-native-electrical-spool-prepare-i0476-oai`
+and its 12 existing worker packets, plus
+`subservient-electrical-1-2-2-remaining-native-i0476-oai`. Automatic context reading,
+native proposal generation and the existing original-limit selector are the
+program-level capture. Remove the obsolete one-off slew JSON instructions.

@@ -1,23 +1,38 @@
-# Subservient native slew implementation choice
+# Subservient native electrical exploration
 
-Merge `slew.json` into the produced project's `plugin_output/declaration.json`
-before physical implementation. It selects native OpenROAD `repair_design
--slew_margin 40`: a tighter optimization target, not a relaxed acceptance bound.
-The original max-transition limit remains 0.75 ns in every corner.
+Do not feed a hand-picked margin/geometry file into a proof chain. The plugin's
+existing Level-2 PPA proposer now uses actual native EM overload, the resolved
+PDK grid and existing native CTS/slew domains. Original native results decide
+eligibility; the original all-PASS, zero-violation rule is unchanged.
 
-The configuration bridge previously filtered out this already-supported native
-actuator variable. This branch makes the authored choice available to the
-native step without changing defaults for other designs.
+- Native EM overload determines a power-of-two grid-density scale, rounded to
+  the PDK manufacturing grid, with unchanged or doubled vertical landing width.
+- Native fanout violations pair those grid proposals with existing CTS domain
+  endpoints; no fanout limit is raised or clock-net violation ignored.
+- Native slew margins 20/40 are optimization probes, not signoff limits.
+- Document-pinned settings and custom/pad-connected grids retain ownership.
+- Reference-first ordering, seed and original 24-trial budget remain unchanged.
 
-Native v1.40.69 IP qualification on image 0.4.76:
-- SS-corner final slew violations 138/66/192 -> 0/0/0.
-- Final electrical row FAIL -> PASS; setup +1.467326746 ns, hold +0.014141966 ns.
-- EM remains FAIL: 514 violations; utilization 664.63% -> 678.78% (more native
-  cell power); original 0-violation/100% limits are unchanged.
-- Final GLS remains FAIL: 5 -> 15 functional failures relative to the landed
-  boundary-corrected baseline; annotation errors remain 0. This is a disclosed
-  regression within an already-failing row, not claimed as full-chain closure.
-- Native config/PPA tests: baseline 124 PASS / 1 SKIP; changed 125 PASS / 1 SKIP.
+On image 0.4.76, the Leader's fresh main v1.40.75 IP reference has 40 PASS / 4 FAIL:
+EM 514 / 664.63%, final SS slew 138/66/192, and dependent signoff rows. The
+program-generated `electrical_1_2_2` candidate completed 33 fresh-from-documents
+rows plus 11 ordinary remaining native rows on its unchanged current state:
+**44 PASS / 0 FAIL / 0 NOT_MEASURED**, with original signoff/compliance counts 0.
+EM is 0 / 69.98%; slew/cap/fanout/route/antenna counters are 0; setup
++1.671524300 ns / hold +0.022734537 ns; Magic/KLayout DRC and LVS 0; final GLS 0.
+The existing native PPA comparison also marks the complete candidate eligible.
+This is a complete native candidate qualification, not yet a fresh-main
+all-candidate PPA proof. Do not claim both delivery paths pass.
 
-Evidence: `subservient-ip-native-slew-repair-i0476-oai`,
-`subservient-native-slew-margin-unit-i0476-oai`.
+The normal unbounded full public entry invokes existing default Level-2
+exploration. An explicitly bounded `--from`/`--to` window intentionally stays a
+single native window; that existing policy is not changed here. For a fresh
+full automatic-selection proof, use the normal full entry from unchanged
+original documents, without seeding hand or prior selected overrides.
+
+Evidence: `subservient-native-pdn-proposals-qual-i0476-oai` (initial native
+capacity qualification), `subservient-native-electrical-spool-prepare-i0476-oai`
+and its 12 existing PPA worker jobs, and
+`subservient-electrical-1-2-2-remaining-native-i0476-oai` (ordinary continuation).
+All non-passing alternatives remain ineligible and retained; no test, checker,
+limit, baseline or waiver was modified.
