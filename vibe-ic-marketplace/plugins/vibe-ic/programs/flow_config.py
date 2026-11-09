@@ -206,6 +206,25 @@ def _value(value: Any) -> Any:
     return int(number) if number.is_integer() else number
 
 
+def _core_utilization(value: Any) -> Any:
+    """Choose the roomy endpoint of a document-authorized utilization range.
+
+    This is a floorplan implementation choice, not a timing/DRC limit. Keep
+    ordinary scalar/default settings unchanged and do not interpret ranges
+    for any other native setting.
+    """
+    if isinstance(value, str):
+        match = re.fullmatch(
+            r"\s*(\d+(?:\.\d+)?)\s*%?\s*[-–—]\s*"
+            r"(\d+(?:\.\d+)?)\s*%\s*(?:\([^\n]*\)|（[^\n]*）)?\s*", value)
+        if match:
+            low, high = map(float, match.groups())
+            if not 0 < low <= high <= 100:
+                raise ValueError(f"Invalid FP_CORE_UTIL range: {value}")
+            return int(low) if low.is_integer() else low
+    return _value(value)
+
+
 def _settings(fields: dict, pdk: str) -> dict:
     chosen: dict[str, tuple[int, Any]] = {}
     for row in fields.get("constraint_declarations", []):
@@ -225,7 +244,7 @@ def _settings(fields: dict, pdk: str) -> dict:
                 text = str(value).strip()
                 value = json.loads(text) if text.startswith("[") else [text]
         else:
-            value = (str(value).strip() if value is not None else None) if key == "SYNTH_STRATEGY" else _value(value)
+            value = (str(value).strip() if value is not None else None) if key == "SYNTH_STRATEGY" else (_core_utilization(value) if key == "FP_CORE_UTIL" else _value(value))
         if value is None:
             continue
         if token == "PL_TARGET_DENSITY":
