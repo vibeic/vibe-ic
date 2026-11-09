@@ -166,3 +166,41 @@ only when it tried to write into an uncreated SI report directory after STA;
 `repair.json` and native STA reports completed, and the ordinary SI comparator
 on those emitted Decimal metrics passes. This is not final electrical closure:
 slew/cap/fanout and layout checks still require their own native results.
+
+## Captured rule: functional GLS is not an STA timed-view consumer
+
+Keep the v1.40.54 split explicit: Verilator runs the **complete original
+functional suite** on the routed core (zero delay); Icarus runs the directed
+SDF replay on the native physical chip, including pad paths and all requested
+corners. Both arms must pass. Generated arithmetic scenario/serial-oracle
+metadata must not send the compiled arm through STA-bound bench regeneration.
+Its existing operands, reset/state checks, assertions, transaction population,
+clock schedule and timeout remain those of the original functional bench.
+
+On SPM gf180mcuD, v1.40.57's `_postlayout_output_deadline` correctly compared
+resolved `nl`, `sdc` and the complete `sdf` path set against the selected native
+STAPostPNR `state_out.json`. The split's functional `nl` was `routed_core.v`,
+not that State's `spm_chip.nl.v`; the generated arithmetic preparation therefore
+incorrectly rejected all five Verilator cases with
+`POSTLAYOUT_OBSERVATION_UNMEASURED: GLS and STA do not use the same timed views`.
+The Icarus arm already passed (6 candidate / 54 final runs), applying
+11304 / 99942 SDF records with zero annotation errors. Do not loosen the view
+identity check, substitute a chip STA deadline for a zero-delay core, or accept
+a successful timing arm as coverage for an unmeasured functional arm. Restrict
+STA observation preparation to the timed Icarus path, leaving its SDC/SDF,
+scene provenance, deadline checks and original zero-error limits unchanged.
+Native unit coverage must also inject a functional mismatch and prove that it
+still fails with either scenario or serial-parallel generated-bench metadata.
+
+Native proof: cpu_queue `spm-gls-functional-views-oai` (image 0.4.75) replayed
+only Steps 75 and 96 from the retained SPM State. Both originally NOT_MEASURED
+rows now have zero GLS errors: 6 Icarus + 5 Verilator PASS at candidate, 54
+Icarus + 5 Verilator PASS at final. Applied delays remain 11304 / 99942 and
+annotation errors remain zero. The focused packet suite reports 114 PASS /
+303 deselected; the complete workload test file separately reports 23 PASS.
+This is a two-row repair, not an unexecuted full-flow/adoption PASS claim.
+SHA256 control: cpu_queue `sha256-gls-functional-views-oai` replayed the same
+two rows on its retained native State; both stay PASS (6 Icarus + 7 Verilator
+candidate, 54 Icarus + 7 Verilator final). Applied records remain
+407862 / 3670758, annotation and GLS errors remain zero; focused tests are
+114 PASS / 303 deselected. Neither replay has a newly failed row.

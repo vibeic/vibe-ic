@@ -156,3 +156,34 @@ def test_compiled_skipped_tests_remain_unmeasured(tmp_path):
     result = gls(project, directory, {'simulator': 'verilator'}, Commands(directory), state=state, config=config)
     assert result['native_steps'][0]['status'] == 'NOT_MEASURED', result
     assert 'gls_failures' not in result['metrics']
+
+
+@pytest.mark.parametrize('metadata', ['scenario', 'serial_parallel'])
+@pytest.mark.parametrize('different', [False, True])
+def test_compiled_generated_suite_does_not_consume_sta_views(tmp_path, monkeypatch, metadata, different):
+    """Generated arithmetic metadata must not turn functional GLS into STA replay."""
+    if not all(shutil.which(name) for name in ('verilator', 'make')):
+        pytest.skip('Native Verilator is required')
+    import arith_oracle_tb_gen as arithmetic
+    import sdf_gate_sim as native
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project, different=different)
+    bench = next((project / 'phase2/stage1/sim').glob('*.v'))
+    if metadata == 'scenario':
+        monkeypatch.setattr(arithmetic, '_scenario_header', lambda path: {'spec': {}})
+    else:
+        (bench.parent / 'arith_oracle_manifest.json').write_text(json.dumps({
+            'topology': 'serial_parallel', 'tb': str(bench.relative_to(project))}))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Functional GLS must not consume STA observation views')
+    monkeypatch.setattr(native, '_postlayout_output_deadline', forbidden)
+    monkeypatch.setattr(native, '_bound_arithmetic_case', forbidden)
+    original = bench.read_bytes()
+    result = gls(project, directory, {'simulator': 'verilator'}, Commands(directory),
+                 state=state, config=config)
+    assert [row['status'] for row in result['native_steps']] == ['FAIL' if different else 'PASS'], result
+    assert result['metrics']['gls_failures'] == int(different)
+    assert 'sdf_delays_applied' not in result['metrics']
+    assert bench.read_bytes() == original
