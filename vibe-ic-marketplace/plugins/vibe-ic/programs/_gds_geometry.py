@@ -465,8 +465,10 @@ def outside_frame(layout: Layout, cell: str,
     def note(label: Dict[str, Any], item):
         nonlocal count
         rest.append(item)
-        if (item[0] < frame[0] or item[1] < frame[1]
-                or item[2] > frame[2] or item[3] > frame[3]):
+        # Half a database unit: a rotated reference lands on the grid only to
+        # floating-point accuracy.
+        if (item[0] < frame[0] - 0.5 or item[1] < frame[1] - 0.5
+                or item[2] > frame[2] + 0.5 or item[3] > frame[3] + 0.5):
             count += 1
             if len(outside) < limit:
                 outside.append({**label, 'bbox_dbu': list(item)})

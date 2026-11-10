@@ -963,3 +963,11 @@ def test_the_flow_precheck_entry_measures_the_die_on_the_seal_frame(tmp_path, mo
     assert size['detail']['measured']['die_frame_um'] == [0.0, 0.0, 100.0, 80.0]
     assert size['detail']['measured']['outside_die_frame_count'] == (1 if stray else 0)
     assert result['verdict'] == ('FAIL' if stray else 'PASS')
+
+
+def test_outside_frame_ignores_rotation_rounding_but_not_one_database_unit(tmp_path):
+    layout = GEOM.read_layout(write_gds(tmp_path / 'r.gds', {
+        'pad': {'boundaries': [(68, 20, _rect(0, 0, 1000, 1000))]},
+        'chip': {'srefs': [('pad', 0, 0)]}}))
+    assert GEOM.outside_frame(layout, 'chip', (2.9e-11, 0, 1000, 1000))['outside_count'] == 0
+    assert GEOM.outside_frame(layout, 'chip', (1, 0, 1000, 1000))['outside_count'] == 1
