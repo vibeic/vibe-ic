@@ -303,3 +303,37 @@ and the original 300-second task limits. Other supplied AES decks still hit
 unsupported temporal-SVA frontend constructs. Keep those tasks unmeasured;
 never disable assertions or claim whole-AES/security closure from a successful
 shadow-register proof.
+
+### A read_slang retry must read the standard SVA macro bodies
+
+When `read_verilog` and sv2v cannot read a deck, the native runner retries with
+`read_slang --single-unit --no-synthesis-define --ignore-timing -DFORMAL`.
+`--ignore-timing` matches `read_verilog`, which also ignores delays (OpenTitan's
+`ASSERT_INIT_NET` waits `#1ps` in an `initial` block). A deck that passes
+`-DYOSYS` makes vendor headers pick the bodies written for `read_verilog`:
+OpenTitan's `prim_assert` then turns every concurrent property into an
+immediate assert, and slang rejects it as soon as the property is temporal.
+The runner first retries with the deck's own defines
+(`slang_frontend.sby`). If that gives no model and the deck defined YOSYS, it
+retries once more without only that define (`slang_frontend_standard.sby`) so
+the standard concurrent bodies are read. Both decks stay in the reports.
+Never remove assertions, rewrite properties or change engines, depth or
+timeouts to get a model.
+
+Standard bodies only help if the frontend can lower temporal properties. On
+AES/image 0.4.76 the shipped sv-elab rejects them (`encountered unsupported SVA
+feature`: 4 on the selector deck, 6 on the register deck). With the fork's
+temporal lowering (vibeic/sv-elab PR #5, not yet in the image), measured
+2026-11-10 at the deck engines, depth 40 and 300-second limits:
+- shadow: 56 assert/8 assume/24 cover, prove and BMC PASS (as before);
+- selectors: 13/0/2, prove and BMC PASS;
+- registers: 65/1/6, prove and BMC FAIL. 63 of 65 asserts proved; the two
+  failures are `u_prim_reg_we_check.u_prim_onehot_check.AssertConnected_A`,
+  whose trigger is only driven by an alert check that this register harness
+  does not instantiate. That is a genuine verdict of the supplied harness,
+  not a lowering error. Report it; do not waive or remove it;
+- core: still NOT_MEASURED (`$isunknown` in `ASSERT_KNOWN`, and enum
+  `.next()` in `prim_sparse_fsm_flop`).
+A false temporal control property is refuted by both prove and BMC. Keep
+FAIL and NOT_MEASURED verdicts as they are; never claim whole-AES closure
+from the selector or shadow proofs.
