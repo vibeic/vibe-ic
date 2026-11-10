@@ -29,6 +29,17 @@ def container_cpus() -> int:
     return cpus
 
 
+def _without_yosys_define(arguments):
+    """Read arguments without `-DYOSYS`/`-D YOSYS[=value]`.
+
+    `read_verilog` defines YOSYS itself, and vendor headers use it to pick
+    macro bodies for that parser: OpenTitan's prim_assert turns concurrent
+    properties into immediate asserts, which slang rejects once the property
+    is temporal. A read_slang retry can read the standard bodies instead.
+    """
+    return re.sub(r"(?<!\S)-D[ \t]*YOSYS(?:=\S*)?(?:[ \t]+|$)", "", arguments).rstrip()
+
+
 class Commands:
     def __init__(self, directory):
         self.directory = directory
@@ -38,6 +49,8 @@ class Commands:
     def run(self, argv, cwd=None, *, input_text=None):
         started = time.perf_counter()
         argv = list(map(str, argv))
+        if Path(argv[0]).name == "sby" and "--yosys" not in argv:
+            argv[1:1] = ["--yosys", shutil.which("yosys") or "yosys"]
         log = self.directory / f"command_{len(self.records) + 1}.log"
         input_stream = tempfile.TemporaryFile() if input_text is not None else None
         try:
@@ -676,23 +689,35 @@ def formal(project, directory, tool, commands):
                 missing_include = converted is not None and "Could not find file" in converted.stdout + converted.stderr
                 if len(reads) == 1 and not missing_include and not (output / "model/design.il").is_file():
                     top_match = re.search(r"(?m)^(?:prep|hierarchy)\b[^\n]*[ \t]-top[ \t]+(\S+)", original_body)
-                    native_read = "read_slang --single-unit --no-synthesis-define -DFORMAL "
+                    # Delays are ignored as read_verilog ignores them (OpenTitan's
+                    # ASSERT_INIT_NET waits #1ps in an initial block).
+                    native_read = "read_slang --single-unit --no-synthesis-define --ignore-timing -DFORMAL "
                     if top_match:
                         native_read += "--top " + top_match[1] + " "
-                    native_read += "-I " + _word(config.parent / "src") + " " + reads[0][1]
-                    native_read += ("\nsetundef -undriven -anyseq a:anyseq>0"
-                                    "\nsetundef -anyseq a:anyseq>0 %ci1 t:$buf %i"
-                                    "\nsetundef -undriven -anyconst a:anyconst>0"
-                                    "\nsetundef -anyconst a:anyconst>0 %ci1 t:$buf %i")
-                    retry = config.parent / "slang_frontend.sby"
-                    retry.write_text(original_body[:reads[0].start()] + native_read + original_body[reads[0].end():])
-                    destination = config.parent / "slang_frontend"
-                    retry_index = len(commands.records)
-                    alternate = commands.run(["sby", "-f", "-d", destination, retry], cwd=source.parent)
-                    if alternate is not None:
+                    native_read += "-I " + _word(config.parent / "src") + " "
+                    free_inputs = ("\nsetundef -undriven -anyseq a:anyseq>0"
+                                   "\nsetundef -anyseq a:anyseq>0 %ci1 t:$buf %i"
+                                   "\nsetundef -undriven -anyconst a:anyconst>0"
+                                   "\nsetundef -anyconst a:anyconst>0 %ci1 t:$buf %i")
+                    # The deck's own defines first; if they select YOSYS macro
+                    # bodies that slang cannot elaborate, the standard bodies once.
+                    attempts = [("slang_frontend", reads[0][1])]
+                    if _without_yosys_define(reads[0][1]) != reads[0][1].rstrip():
+                        attempts.append(("slang_frontend_standard", _without_yosys_define(reads[0][1])))
+                    for name, arguments in attempts:
+                        retry = config.parent / f"{name}.sby"
+                        retry.write_text(original_body[:reads[0].start()] + native_read + arguments
+                                         + free_inputs + original_body[reads[0].end():])
+                        destination = config.parent / name
+                        retry_index = len(commands.records)
+                        alternate = commands.run(["sby", "-f", "-d", destination, retry], cwd=source.parent)
+                        if alternate is None:
+                            break
                         frontend_failures.update(range(first_read, retry_index))
                         reports.extend([retry, output / "status"])
                         output, completed = destination, alternate
+                        if (output / "model/design.il").is_file():
+                            break
                 if not (output / "model/design.il").is_file():
                     errors = [line for line in (completed.stdout + completed.stderr).splitlines()
                               if "ERROR:" in line or "error:" in line or "Source line " in line]
