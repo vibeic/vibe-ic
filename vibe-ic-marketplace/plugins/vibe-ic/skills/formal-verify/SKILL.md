@@ -414,3 +414,19 @@ Retain every DUT assertion, engine and bound. Cover a request after reset releas
 followed by the asserted response, and refute a broken post-reset response under
 the same startup condition. A source assumption and a passing safety proof alone
 do not establish that the operational antecedent is reachable.
+
+## Captured rule — close a timed-out obligation on its native sequential cone
+
+When a multi-output proof times out, retain its original tasks and property IDs.
+An additional native SBY task can select one original assertion, check that the
+selection contains exactly one cell, remove the other assertion/cover sinks and
+let the tool prune unused logic. Preserve the selected statement, hardware,
+initial state, free inputs, clocks, assumptions, engines, bounds and timeout.
+Check the native assertion ID and assumption count after elaboration. A missing
+selection is an error, never an empty proof.
+
+Record a scoped PASS for that ID while all other unresolved IDs stay UNKNOWN.
+A failed original task must still fail the consumer even when the scoped task
+passes. Do not promote the result to the complete core or IC. If helper
+invariants are needed, add them as assertions that the same engines prove on
+the same model; never convert them into assumptions or use an unproved helper.
