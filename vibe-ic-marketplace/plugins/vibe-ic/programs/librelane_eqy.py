@@ -23,8 +23,7 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
                *, synthesis: Optional[dict] = None, views: Optional[Path] = None,
                liberty_files: Optional[list[Path]] = None,
                model_verilog: Optional[list[Path]] = None,
-               timeout: Optional[int] = None,
-               group_all: bool = True, parameters=None) -> str:
+               timeout: Optional[int] = None, parameters=None) -> str:
     from flow_config import native_parameters, parameter_args
     parameters = native_parameters(synthesis or {}) if parameters is None else parameters
     from lec_run import (fsm_encfile_beside_netlist, fsm_signal_names,
@@ -79,10 +78,9 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
         observable_matchpoint_names(top).rstrip(), "",
         "[match *]", "gold-nomatch /^_[0-9]+_$/",
         "gate-nomatch /^_[0-9]+_$/", "",
-        *(["[collect *]", "group *", ""] if group_all else []),
-        "[partition *]", "amend *", "",
         "[strategy sat]", "use sat", "depth 5", *budget, "",
-        "[strategy pdr]", "use sby", "engine abc pdr -rfi", *budget, ""])
+        "[strategy pdr]", "use sby", "engine abc pdr -rfi", *budget, "",
+        "[strategy bitwuzla]", "use sby", "depth 2", "engine smtbmc bitwuzla", *budget, ""])
 
 
 def partition_status(scratch: Path) -> Optional[dict[str, dict[str, str]]]:

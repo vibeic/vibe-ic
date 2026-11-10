@@ -741,7 +741,7 @@ def test_actual_eqy_native_strategy_timeout_is_unmeasured(tmp_path, monkeypatch)
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
     assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
     assert not result["metrics"], result
-    assert (tmp_path / "equivalence.eqy").read_text().count("timeout 1\n") == 2
+    assert (tmp_path / "equivalence.eqy").read_text().count("timeout 1\n") == 3
     statuses = list((tmp_path / "scratch/strategies").glob("*/*/status"))
     assert any(path.read_text().strip() == "TIMEOUT" for path in statuses)
 
@@ -1073,7 +1073,8 @@ def test_chip_eqy_preserves_mapped_state_alias_matchpoints(tmp_path, different):
 
 
 @pytest.mark.parametrize("different", [False, True])
-def test_chip_eqy_partitions_independent_matched_state_cones(tmp_path, different):
+@pytest.mark.parametrize("pad_free", [False, True])
+def test_chip_eqy_partitions_independent_matched_state_cones(tmp_path, different, pad_free):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
     reset_docs(tmp_path)
@@ -1082,6 +1083,9 @@ def test_chip_eqy_partitions_independent_matched_state_cones(tmp_path, different
         "INPAD pc(.PAD(clk),.Y(ic));\nINPAD pr(.PAD(rst_n),.Y(ir));\n"
         "INPAD pa(.PAD(a),.Y(ia));\nINPAD pb(.PAD(b),.Y(ib));\n"
         "OUTPAD pqa(.A(oa),.PAD(qa));\nOUTPAD pqb(.A(ob),.PAD(qb));\n")
+    if pad_free:
+        wrapper = ("module unit(input clk,rst_n,a,b,output qa,qb); "
+            "wire ic=clk,ir=rst_n,ia=a,ib=b,oa,ob; assign qa=oa;assign qb=ob;\n")
     gold.write_text(wrapper+"core u_core(ic,ir,ia,ib,oa,ob); endmodule\n"
         "module core(input clk,rst_n,a,b,output qa,qb); reg [7:0] left,right;\n"
         "always @(posedge clk) if(!rst_n) begin left<=0;right<=0;end\n"
@@ -1098,10 +1102,13 @@ def test_chip_eqy_partitions_independent_matched_state_cones(tmp_path, different
                    "(* blackbox *) module OUTPAD(input A,inout PAD); endmodule\n")
     config={"DESIGN_NAME":"unit","VERILOG_FILES":[str(gold)],"DEFAULT_CORNER":"typical",
             "LIB":{"typical":[str(cells)]},"PAD_VERILOG_MODELS":[str(pads)]}
+    if pad_free:
+        config.pop("PAD_VERILOG_MODELS")
     result=eqy(tmp_path,tmp_path,{},Commands(tmp_path),state={"nl":str(gate)},config=config)
     rows={r["name"]:r["status"] for r in result["native_steps"]}
-    assert rows["Yosys.Wrapper"]=="PASS",result
-    assert rows["Yosys.EQY.Core"]==("FAIL" if different else "PASS"),result
+    if not pad_free:
+        assert rows["Yosys.Wrapper"]=="PASS",result
+    assert rows["Yosys.EQY" if pad_free else "Yosys.EQY.Core"]==("FAIL" if different else "PASS"),result
     assert len(list((tmp_path/"scratch/partitions").glob("*.json")))>1
     matched=(tmp_path/"scratch/matched.ids").read_text()
     assert "u_core.left[0]" in matched and "u_core.right[0]" in matched
@@ -1333,7 +1340,7 @@ def test_pad_free_eqy_reads_native_internal_cells_on_both_sides(tmp_path):
     gold.write_text(body)
     gate.write_text(body)
     original = gold.read_bytes(), gate.read_bytes()
-    script = eqy_script("unit", [gold], gate, "", liberty_files=[], group_all=False).replace(
+    script = eqy_script("unit", [gold], gate, "", liberty_files=[]).replace(
         "read_verilog -formal -sv ", "read_verilog -formal -sv -icells ", 1)
     commands = Commands(tmp_path)
     prepared, count, _, detail = eqy_pad_views(tmp_path, "unit", script,

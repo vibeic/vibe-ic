@@ -125,3 +125,43 @@ The combined repair run is **393 PASS / the same 6 FAIL**. `NEW_FAILED=[]` in
 the measured regression population. This repairs the gated candidate's native
 LEC row, not its residual power budget or full-chip physical signoff. Do not
 adopt a gated physical point merely because this equivalence step passes.
+
+## Captured rule
+
+### Keep native EQY partitions and the stock strategy list
+
+The shared synthesis and final adopted-netlist comparisons use EQY's native
+matched fragments. Global `group *` and blanket `amend *` combine independent
+state obligations into a whole-design proof. The observed AES IP comparison
+became one partition with 133875 Gate cells. SAT reached its five-step induction
+bound, and unbounded ABC PDR ran for more than 34 hours.
+
+Keep every output and state obligation and the original operands. Use stock
+LibreLane's strategies in order: SAT depth 5, SBY `abc pdr -rfi`, then SBY
+`smtbmc bitwuzla` depth 2. Keep the existing scoped pad-boundary rules when
+preparing a pad-free core. Do not restore global grouping to compensate for
+alias or decoded-state cut defects. Those belong to the native EQY repair
+in `vibeic/eqy#5`.
+
+The native checker still owns each partition result. A strategy timeout or
+unknown result cannot satisfy the original zero-unproved limit. A bounded
+replay may set EQY's native per-strategy timeout without changing the shipped
+stock defaults. Report every failed partition with its native trace and keep
+undecided rows `NOT_MEASURED`.
+
+The regression exercises independent matched state cones through the shared
+adapter with and without pads. The grouped IP comparison failed with one
+partition, while its two pad cases passed. The repaired comparison must retain
+multiple native partitions and still detect the changed-function case.
+
+Image 0.4.76 evidence from `aes-ip-eqy-native-partitions-consumers-i0476-oai`
+has 208 matching native tests passing after repair, with no new failed IDs.
+AES has 109 proved, 64 failed with traces, and one undecided partition. Both
+Subservient IP comparisons have 105 proved and 49 failed partitions. One
+Subservient trace assigns 0 and 1 to two cuts of the same original Gold bit,
+directly exposing the alias defect addressed by eqy#5. The other failures
+remain unclassified. Both SPM IP comparisons retain PASS with two partitions
+each in `aes-ip-eqy-native-partitions-spm-i0476-oai`. These bounded replays
+use a native 60-second strategy timeout. Image 0.4.76 also lacks the Bitwuzla
+executable, leaving the AES undecided cone without that backend's result.
+Land only on an image with eqy#5 and recheck the regressed consumers there.

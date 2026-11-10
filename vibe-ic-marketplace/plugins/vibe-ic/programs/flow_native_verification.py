@@ -337,7 +337,8 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     rules = ["noamend /^(?:" + "|".join(map(re.escape, sorted(cuts))) + ")$/"] if cuts else []
     if context - cuts:
         rules.append("amend /^(?:" + "|".join(map(re.escape, sorted(context - cuts))) + ")$/")
-    prepared = prepared.replace("[partition *]\namend *", "[partition *]\n" + "\n".join(rules), 1)
+    if rules:
+        prepared += "\n[partition *]\n" + "\n".join(rules) + "\n"
     shared = set.union(*aliases[0]) & set.union(*aliases[1]) if all(aliases) else set()
     groups = {tuple(sorted(names & shared)) for side in aliases for names in side
               if len(names & shared) > 1}
@@ -455,7 +456,7 @@ def eqy(project, directory, tool, commands, *, state, config):
     script = directory / "equivalence.eqy"
     source = eqy_script(top, rtl, Path(netlist), liberty[0], synthesis=config,
         views=directory, liberty_files=list(map(Path, liberty)), model_verilog=models,
-        group_all=not pad_types, parameters=design_parameters(project, config))
+        parameters=design_parameters(project, config))
     if physical:
         removal = "\n".join("delete */t:" + master for master in sorted(physical)) + "\n"
         source = source.replace("[gate]", removal + "[gate]", 1).replace("[script]", removal + "[script]", 1)
