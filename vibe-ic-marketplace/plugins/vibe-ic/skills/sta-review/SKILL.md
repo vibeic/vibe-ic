@@ -449,3 +449,23 @@ kept: `and2_0`, `clkbuf_2`, `buf_1`), setup WS +1.271 -> +1.362 ns, hold WS
 +0.389 -> +0.375 ns, std-cell area 109709 -> 109583 um2, power 0.831 -> 0.823 mW;
 `final_electrical_analysis` FAIL -> PASS
 (`caravel-child-wirerc2-i0476-cl`, `caravel-child-drivestrength-i0476-cl`).
+
+## Captured rule
+
+A native max-slew report can name both top-level ports and instance pins.
+`get_ports` returns OpenSTA `Port` objects, which `get_nets -of_objects`
+does not accept. Convert each fallback port with `sta::get_port_pin`.
+For a top-level pin, follow its `term` to the die-side `net`, as OpenSTA's
+native `report_pin` does. OpenROAD deliberately gives that pin no external
+net, so calling `get_nets -of_objects` on the converted pin still yields
+`NULL`. Keep the existing instance-pin lookup and refuse missing terms or
+nets. Do not infer a net from its port name, drop port rows, or relax the
+single-object and single-net checks in `vic_slew_violating_nets`.
+
+The focused regression uses real OpenROAD slew violations on a port whose
+net has a different name and on an instance pin. It also removes that
+instance after the native report is written and requires the unresolved-pin
+refusal. On image 0.4.76, the unchanged regressions fail twice before this
+repair and both pass afterward. The positive test retains all nine native
+violation rows; the stale instance is still refused. Whole-design timing
+closure requires its own synthesis-origin consumer run.
