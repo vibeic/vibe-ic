@@ -445,3 +445,12 @@ This is a proof of the unchanged nominal trace model. If that model has no
 injected state faults, state-legality proofs do not establish fault-injection
 coverage; conditional-enable covers do not show that an illegal-state trigger
 was reached. Report that boundary alongside the original assertion results.
+
+For a cross-clock held-request interface, the source retention register and the
+acknowledgement pulse can be separate proof obligations. Derive each helper from
+the connected RTL: retain a prior unacknowledged request, and clear acknowledgement
+after a source request/acknowledgement handshake. Assert both helpers alongside
+the original property and require all three native proofs. Keep both clocks free
+and retain the original reset model, engines and bounds. Preserve an explicit
+request/acknowledgement completion cover in the scoped model and measure it at
+the same bound; conditional-enable covers alone do not establish completion.
