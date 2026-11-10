@@ -169,6 +169,68 @@ mode — verification is the gate, not permission.
       answer; when RELEASED.json, the Dockerfile and the registry disagree,
       believe it.
 
+## Landing a PR: three conditions, and nothing more
+
+This section governs landing a PR on a fork or on `vibeic-eda` (duty 2). An
+upstream merge is a different act and is covered by the next section.
+
+**Owner, 2026-11-05**, when a per-land test gate was proposed: *"所以還是改到整個
+daily build 的時候，或者 build 一個新的 image 的時候再做就好，每一個單獨的 land
+不要做。"* **Owner, 2026-11-11**, after that rule had been eroded one brief at a
+time: *"OpenRoad 的一個 PR 都要花幾個小時才能 Land？怎麼可能，這太誇張了吧。你這個
+Landing 的 gate 或 Landing 的 process 太長了吧，這怎麼設計的啊？"*
+
+Nobody had designed it. Each brief handed to a subagent added one more
+requirement, and each reviewer's notion of "defect" grew to include test
+coverage. Measured on 2026-11-10/11: two `vibeic-eda` PRs took three review
+rounds each; two OpenROAD PRs were briefed with a base build, a head build, the
+full module suite on both, a five-design base-versus-head QoR comparison,
+release checks, a mutation table, and a re-review for every finding. The
+build and test work itself measured about half an hour (base build 22 min,
+`src/rsz` suite 5 min, incremental head build 6 min).
+
+A PR lands when all three hold:
+
+1. **It builds.** The fork's own build, at the PR head merged with the current
+   default branch. Content that has never been built must be built before the
+   merge, never by the round: on 2026-11-07 a `vibeic-eda` PR that added an
+   unbuilt closure was merged, the scheduled round became its first build, and
+   that day's release was lost.
+2. **Its own regression passes on the head** (any golden captured from a real
+   run), **and the suite of the module it touches has no test that passes on
+   the base and fails on the head.**
+3. **One independent read of the diff**, by a reader that did not write it,
+   **finds no behaviour defect**: a wrong result, a crash, or a guard or
+   refusal that the change removed or weakened.
+
+These do **not** hold a landing. Fix one when it costs minutes; otherwise note
+it on the PR and land:
+
+- a decision line that no test guards, or a surviving mutant;
+- a mutation table, or a base-versus-head QoR comparison across flow designs;
+- the wording of the PR body or of a comment;
+- a second or third review round whose findings are all of the kinds above.
+
+When a reviewer's list holds only such items, the verdict is "land". The
+owner's rule "no merge with a known defect" is about behaviour defects; do not
+let it stretch to cover coverage.
+
+**One exception stays.** A `vibeic-eda` PR that changes the code the round
+itself runs to admit sources, write the release record, or start (the
+admission proof, the record commit, the round-start checkout integration) is
+checked against the whole `fork-gatekeeper` directory with 0 red. When it
+edits a file the admission proof seals while the production checkout still
+holds an uncommitted release record, the record recovery is also replayed on a
+replica of that checkout first. A defect there does not fail a check: it stops
+every round until somebody intervenes, which is what happened on 2026-11-10.
+
+Two habits keep this section true:
+
+- **A brief states these three conditions and adds none.** A requirement
+  written into a brief becomes a gate the moment a subagent obeys it.
+- **Quote a duration only after reading the step timestamps.** "Several hours
+  per PR" was a guess, said to the owner before the first build had finished.
+
 ## What "verified" actually means before duty 1-4 execute
 
 The owner's "why ask me" directive raises the bar on WHAT gets shipped
