@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-@pytest.mark.parametrize("target", ["Good", "Missing"])
+@pytest.mark.parametrize("target", ["Good", "Missing", "Good Support", "Good Bad"])
 def test_native_projection_cannot_clear_an_original_failure(tmp_path, target):
     if any(shutil.which(tool) is None for tool in ("yosys", "sby")):
         from _tool_probes import skip_not_verified
@@ -25,12 +25,15 @@ def test_native_projection_cannot_clear_an_original_failure(tmp_path, target):
     q <= !q;
     if (valid) begin
       Good: assert(q != $past(q));
+      Support: assert($past(q) == !q);
       Bad: assert(q == $past(q));
     end
   end
 endmodule
 """)
     deck = tmp_path / "fixture.sby"
+    selected = [f"c:{name}" for name in target.split()]
+    expression = " ".join(selected + ["%u"] * (len(selected) - 1))
     deck.write_text(f"""[tasks]
 all_prove all
 all_bmc all
@@ -57,8 +60,8 @@ one_bmc: abc bmc3
 read_verilog -formal -sv fixture.sv
 prep -top fixture
 one: select -module fixture
-one: select -assert-count 1 c:{target}
-one: select t:$check t:$assert %u c:{target} %d
+one: select -assert-count {len(selected)} {expression}
+one: select t:$check t:$assert %u {expression} %d
 one: chformal -assert -remove
 one: select *
 one: chformal -cover -remove
@@ -74,12 +77,13 @@ one: prep -top fixture
     rows = {r["name"]: r for r in result["native_steps"] if r["name"].startswith("SymbiYosys.")}
     assert rows["SymbiYosys.all_prove"]["status"] == "FAIL", result
     assert rows["SymbiYosys.all_bmc"]["status"] == "FAIL", result
-    expected = "PASS" if target == "Good" else "NOT_MEASURED"
+    expected = "NOT_MEASURED" if target == "Missing" else "FAIL" if target == "Good Bad" else "PASS"
     assert rows["SymbiYosys.one_prove"]["status"] == expected, result
     assert rows["SymbiYosys.one_bmc"]["status"] == expected, result
     assert result["exit_code"] != 0, result
-    if target == "Good":
-        assert result["metrics"]["unproved_required_properties"] == 1, result
+    if expected in {"PASS", "FAIL"}:
+        assert result["metrics"]["unproved_required_properties"] == (2 if expected == "FAIL" else 1), result
+    if expected == "PASS":
         ywa = json.loads((directory / "proof_1_3/model/design_aiger.ywa").read_text())
-        assert ywa["asserts"] == [["\\Good"]], ywa
+        assert {tuple(v) for v in ywa["asserts"]} == {("\\" + name,) for name in target.split()}, ywa
         assert ywa["assumes"] == [], ywa
