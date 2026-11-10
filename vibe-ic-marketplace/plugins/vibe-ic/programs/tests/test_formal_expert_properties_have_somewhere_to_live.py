@@ -80,12 +80,14 @@ def test_native_expert_startup_keeps_postreset_handshake_observable(tmp_path, st
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin busy <= 0; response <= 0; end
     else begin busy <= 1; response <= !busy && req; end
-  reg sampled = 0;
-  always @(posedge clk) begin
-    sampled <= 1;
-    if (sampled && rst_n && $past(rst_n) && $past(!busy && req))
-      a_handshake: assert(response && !$past(response));
+  reg pending = 0;
+  reg previous_response;
+  always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin pending <= 0; previous_response <= 0; end
+    else begin pending <= !busy && req; previous_response <= response; end
   end
+  always @(posedge clk) if (rst_n && pending)
+    a_handshake: assert(response && !previous_response);
 endmodule
 """
     if mutate:
