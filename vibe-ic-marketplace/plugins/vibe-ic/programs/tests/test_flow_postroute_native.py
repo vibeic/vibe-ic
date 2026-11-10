@@ -168,3 +168,24 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(tmp_pat
     repaired = [step for step in result.native_steps if step['name'] in {
         'OpenROAD.RepairDesignPostGRT', 'OpenROAD.ResizerTimingPostGRT'}]
     assert all(step['ran'] == (grt_repair and changed != 0) for step in repaired)
+
+
+def test_routed_sizing_sizes_weak_drivers_left_by_routed_repair_design():
+    """OpenROAD repair_design does not resize drivers on detailed-routing parasitics."""
+    from pathlib import Path
+    step = Path(engine.__file__).parent / "librelane_plugins/librelane_plugin_vibeic"
+    script = (step / "postroute_sizing.tcl").read_text()
+    source = script.index("source [file join [file dirname [info script]] bounded_drive_strength.tcl]")
+    design = script.index("log_cmd repair_design")
+    gate = script.index("if {[info exists ::env(VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH)]")
+    sizing = script.index("vic_bounded_drive_strength", gate)
+    assert source < design < gate < sizing < script.index("log_cmd repair_timing")
+    assert "[sta::max_slew_violation_count] > 0" in script[gate:sizing]
+    assert "proc vic_say" in script[:source]
+    # The routed census stays the judge: before/after STA happens outside this step.
+    assert script.index("set before_sizing") < design and script.index("set changed") > sizing
+
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
+    variables = {var.name: var for var in PostRouteSizing.config_vars}
+    assert variables["VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH"].default is True

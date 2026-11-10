@@ -35,6 +35,14 @@ class PostRouteSizing(ResizerStep):
         var for var in PostRouteRepair.config_vars if var.name in _SIZING_VARS
     ] + [
         Variable(
+            "VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH", bool,
+            "When the routed SPEF still shows max slew after repair_design, try "
+            "the smallest legal functionally-equivalent linked-Liberty master "
+            "that measurably improves the violating net. OpenROAD does not "
+            "resize drivers on detailed-routing parasitics.",
+            default=True,
+        ),
+        Variable(
             "VIBEIC_PRR_RECOVER_POWER_PCT", Optional[Decimal],
             "Native repair_timing -recover_power percentage, called separately "
             "before ordinary setup/hold repair. Unset disables recovery; native "

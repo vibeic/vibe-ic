@@ -1,5 +1,7 @@
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 source $::env(SCRIPTS_DIR)/openroad/common/resizer.tcl
+proc vic_say {line} { puts "PRR: $line" }
+source [file join [file dirname [info script]] bounded_drive_strength.tcl]
 read_current_odb
 source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
 set_propagated_clock [all_clocks]
@@ -53,6 +55,17 @@ proc vic_sizing_state {} {
 # Compare physical cells and connectivity so analysis metadata does not reroute.
 set before_sizing [vic_sizing_state]
 log_cmd repair_design {*}$rd_args
+
+# On routed parasitics repair_design neither resizes drivers nor buffers a net
+# whose Steiner estimate looks legal, so a weak driver whose routed load
+# exceeds its slew limit survives unchanged (Resized 0). The routed SPEF is
+# the measurement; let the bounded linked-Liberty drive-strength pass size it.
+if {[info exists ::env(VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH)]
+    && $::env(VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH)
+    && [sta::max_slew_violation_count] > 0} {
+    vic_say "routed max slew remains after repair_design: trying bounded linked-Liberty drive strength"
+    vic_bounded_drive_strength
+}
 
 if {[info exists ::env(VIBEIC_PRR_RECOVER_POWER_PCT)]} {
     set power_args [list -recover_power $::env(VIBEIC_PRR_RECOVER_POWER_PCT)]

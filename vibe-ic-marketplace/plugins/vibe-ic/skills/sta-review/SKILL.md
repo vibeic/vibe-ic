@@ -427,3 +427,25 @@ Subservient IP sky130 full public entry stays 44/44 before and after
 (`caravel-wirerc2-subservient-ip-{before,after}-i0476-cl`). The 21 remaining
 pins are weak drivers that routed `repair_design` does not resize (Resized 0);
 that is a separate routed-sizing rule, not a wire-RC residue.
+
+## Captured rule
+
+### Routed max slew left by `repair_design`: size the weak driver, do not add a margin
+
+On detailed-routing parasitics OpenROAD `repair_design` does not resize
+drivers and buffers a net only when its own Steiner estimate violates, so a
+weak driver whose routed load breaks the Liberty slew limit survives routed
+sizing with `Resized 0`. When the routed SPEF still reports max slew after
+`repair_design`, `Vibeic.PostRouteSizing` runs the existing bounded
+linked-Liberty drive-strength pass (the one `Vibeic.PostRouteRepair` already
+uses): smallest legal functionally-equivalent master that measurably improves
+the violating net, kept only if it does. It is a measured repair on the routed
+SPEF, not a target margin; the v1.40.82 routed-repair headroom and all limits
+are unchanged. `VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH` (default on) is the one switch.
+
+Caravel `user_proj_example` IP, image 0.4.76, paired full child chains on the
+calibrated wire RC: max_ss slew 21 -> 0, nom_ss 10 -> 0 (18 drivers tried, 16
+kept: `and2_0`, `clkbuf_2`, `buf_1`), setup WS +1.271 -> +1.362 ns, hold WS
++0.389 -> +0.375 ns, std-cell area 109709 -> 109583 um2, power 0.831 -> 0.823 mW;
+`final_electrical_analysis` FAIL -> PASS
+(`caravel-child-wirerc2-i0476-cl`, `caravel-child-drivestrength-i0476-cl`).
