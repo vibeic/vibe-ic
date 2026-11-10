@@ -1567,6 +1567,118 @@ quit -noprompt
     assert "\nabstract\n" not in text, text
 
 
+def _gds(path, cells):
+    """Write a minimal GDSII stream: {cell: [("box", layer, datatype, x0, y0, x1, y1) |
+    ("sref", child)]} in nanometres."""
+    import struct
+
+    def real(value):
+        if not value:
+            return bytes(8)
+        exponent = 64
+        while value >= 1:
+            value, exponent = value / 16, exponent + 1
+        while value < 1 / 16:
+            value, exponent = value * 16, exponent - 1
+        return bytes([exponent]) + int(value * (1 << 56)).to_bytes(7, "big")
+
+    def record(kind, payload=b""):
+        return struct.pack(">HH", len(payload) + 4, kind) + payload
+
+    def text(kind, value):
+        data = value.encode() + (b"\0" if len(value) % 2 else b"")
+        return record(kind, data)
+
+    stamp = struct.pack(">12h", *([2026, 1, 1, 0, 0, 0] * 2))
+    stream = record(0x0002, struct.pack(">h", 600)) + record(0x0102, stamp) + text(0x0206, "fixture")
+    stream += record(0x0305, real(1e-3) + real(1e-9))
+    for name, elements in cells.items():
+        stream += record(0x0502, stamp) + text(0x0606, name)
+        for element in elements:
+            if element[0] == "box":
+                _, layer, datatype, x0, y0, x1, y1 = element
+                stream += record(0x0800) + record(0x0D02, struct.pack(">h", layer))
+                stream += record(0x0E02, struct.pack(">h", datatype))
+                stream += record(0x1003, struct.pack(">10i", x0, y0, x1, y0, x1, y1, x0, y1, x0, y0))
+            else:
+                stream += record(0x0A00) + text(0x1206, element[1])
+                stream += record(0x1003, struct.pack(">2i", 0, 0))
+            stream += record(0x1100)
+        stream += record(0x0700)
+    path.write_bytes(stream + record(0x0400))
+    return path
+
+
+def test_native_extraction_reads_sealed_stream_as_vendor_gds(inputs, tmp_path):
+    import shutil
+    import subprocess
+    from librelane.common import Path as NativePath, Toolbox
+    from librelane.flows import Flow
+    from librelane.state import DesignFormat, State
+    from librelane.steps import Step, StepError
+
+    root = os.environ.get("PDK_ROOT")
+    rc = Path(root or "/missing") / "sky130A/libs.tech/magic/sky130A.magicrc"
+    if not shutil.which("magic") or not rc.is_file():
+        pytest.skip("native Magic and installed PDK required")
+    project, config, native, _, _ = inputs
+    native["MAGICRC"] = str(rc)
+    prepared = chip.prepare(project, config)
+    # A PDK seal-ring cell: conductor beside foundry marker/mask layers (81/51
+    # areaid.critCorner, 23/0 cfom.mask) that the user-facing Magic tech has no type for.
+    layout = _gds(tmp_path / "sealed.gds", {
+        "neutral_ring": [("box", 81, 51, 0, 0, 4000, 4000), ("box", 23, 0, 0, 0, 4000, 4000),
+                         ("box", 68, 20, 0, 0, 4000, 500)],
+        "neutral_chip": [("sref", "neutral_ring"), ("box", 68, 20, 6000, 0, 8000, 500)]})
+    lef = _write(tmp_path / "pads.lef", "VERSION 5.8 ;\nMACRO neutral_pad\n CLASS PAD INOUT ;\n"
+                 " SIZE 2 BY 2 ;\nEND neutral_pad\nEND LIBRARY\n")
+    definition = _write(tmp_path / "fixture.def", "VERSION 5.8 ;\nDESIGN neutral_chip ;\n"
+        "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 10000 10000 ) ;\nEND DESIGN\n")
+    rtl = _write(tmp_path / "neutral_chip.v", "module neutral_chip; endmodule\n")
+    owner = Flow.factory.get("Classic")({"DESIGN_NAME": "neutral_chip", "PDK": "sky130A",
+        "VERILOG_FILES": [str(rtl)], "CLOCK_PORT": None, "CLOCK_PERIOD": 10,
+        "MAGIC_EXT_USE_GDS": True, "MAGICRC": prepared["MAGICRC"]},
+        design_dir=str(tmp_path), pdk_root=root)
+    native_config = owner.config.copy(PAD_LEFS=[NativePath(str(lef))])
+    state = State({DesignFormat.GDS: NativePath(str(layout)),
+                   DesignFormat.DEF: NativePath(str(definition))})
+    toolbox = Toolbox(str(tmp_path / "tools"))
+    # The same stream through the PDK's ordinary rc is the native defect: Magic logs the
+    # unknown-layer read errors and LibreLane's own capture fails the extraction.
+    with pytest.raises(StepError, match="fatal errors"):
+        Step.factory.get("Magic.SpiceExtraction")(native_config.copy(MAGICRC=NativePath(str(rc))),
+            state_in=state).start(toolbox=toolbox, step_dir=str(tmp_path / "extract-ordinary"))
+    extracted = Step.factory.get("Magic.SpiceExtraction")(native_config, state_in=state).start(
+        toolbox=toolbox, step_dir=str(tmp_path / "extract"))
+    assert extracted.metrics["magic__illegal_overlap__count"] == 0
+    log = (tmp_path / "extract/magic-spiceextraction.log").read_text()
+    assert "Error while reading cell" not in log, log
+    # Vendor reading changes no extracted content: plain and vendor reads of the stream
+    # give the same netlist, and only the plain read reports the unrepresented layers.
+    netlists, views = {}, {}
+    for mode in ("false", "true"):
+        work = tmp_path / f"direct-{mode}"
+        work.mkdir()
+        script = _write(work / "extract.tcl", f"drc off\ngds readonly {mode}\n"
+            f"gds read {{{layout}}}\nload neutral_chip -dereference\nextract do local\n"
+            "extract no capacitance\nextract no coupling\nextract no resistance\n"
+            "extract all\next2spice lvs\next2spice -o chip.spice neutral_chip.ext\nquit -noprompt\n")
+        run = subprocess.run(["magic", "-dnull", "-noconsole", "-rcfile", str(rc), str(script)],
+                             cwd=work, capture_output=True, text=True)
+        output = run.stdout + run.stderr
+        assert run.returncode == 0, output
+        assert ("Unknown layer/datatype" in output) is (mode == "false"), output
+        netlists[mode] = (work / "chip.spice").read_text()
+        views[mode] = [line for line in (work / "neutral_ring.ext").read_text().splitlines()
+                       if not line.startswith("timestamp")]
+    assert netlists["true"] == netlists["false"]
+    assert views["true"] == views["false"] and any(line.startswith("node ") for line in views["true"])
+    # Only extraction changes its read; Magic.DRC already reads the stream as vendor GDS.
+    text = Path(prepared["MAGICRC"]).read_text()
+    block = text[text.index('"Magic.SpiceExtraction"'):]
+    assert "gds readonly true" in block and "gds readonly" not in text[:text.index(block)]
+
+
 @pytest.mark.parametrize("correct_connection", [True, False])
 def test_native_lvs_uses_declared_passive_pad_cdl(inputs, tmp_path, correct_connection):
     import shutil

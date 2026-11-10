@@ -786,6 +786,9 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               for master in sorted({entry["master"] for entry in chosen.values()
                                     if entry.get("is_ring_connector")})) + r'''
     gds noduplicates true
+    # Read the finished chip stream the way LibreLane's Magic.DRC reads it: as vendor
+    # GDS. Its PDK seal-ring cells carry foundry layers outside the user-facing tech.
+    gds readonly true
 }
 ''')
         result["MAGICRC"] = str(magicrc)

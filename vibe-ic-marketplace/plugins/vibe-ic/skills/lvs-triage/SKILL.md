@@ -186,6 +186,29 @@ judgement layer over it. So when you switch a design-side artifact to
 runner-auto, treat the provenance reconciliation as a required closing step, not
 an afterthought.
 
+## Captured rule — Extract a sealed chip stream as vendor GDS
+
+When the final `Magic.SpiceExtraction` of a sealed SKY130 chip fails with
+"Encountered one or more fatal errors while running Magic." and Netgen LVS/PERC
+then have no SPICE, read the extraction log before touching LVS. If every
+`Error while reading cell ... Unknown layer/datatype` names a PDK seal-ring cell
+(`sr_polygon*`, `nikon_sealring_shape`, `sealring_slots`, `seal_ring_corner`)
+on foundry marker/mask layers (81/51, 81/52, 61/20, 22/22, NN/0 masks), the
+defect is the read mode, not the layout: the PDK generator documents those
+layers as outside the user-facing tech and meant for vendor-GDS use, and
+LibreLane's own `Magic.DRC` reads the same finished stream with
+`gds noduplicates true; gds readonly true`. Read it the same way in the chip's
+extraction rc (`flow_chip_inputs.py`, extraction-only block); do not lower
+`MAGIC_CAPTURE_ERRORS`, filter the log, drop markers from the stream or edit the
+seal ring. Prove it with an A/B on the real sealed stream: SPICE and every
+`.ext` must be identical between the reads, only the read errors disappear.
+Measured (cpu_queue `sha256-sealed-extraction-vendor-i0476-cl`, image 0.4.76,
+sealed Subservient v1.40.67 chip): ordinary read 37 errors -> step FAIL;
+vendor read 0 errors, SPICE byte-identical (53006 lines, 51196 X), 107/107 .ext
+identical, illegal overlap measured 27, Netgen LVS 0 errors (2464 = 2464
+devices, circuits match uniquely). A read error on any non-PDK cell is still a
+real defect: KLayout DRC/XOR read every layer and stay the check for it.
+
 ## Handoff
 
 - Re-run DRC after LVS fix → `/drc-fix`
