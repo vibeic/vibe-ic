@@ -46,8 +46,23 @@ active, the four duties below execute without asking first.** Asking
 "should I push?" after already fully verifying a fix is itself the failure
 mode — verification is the gate, not permission.
 
-1. **Converge every fork to 0, continuously.** "Converge to 0" is a
-   MEASURED claim, not a feeling:
+1. **Converge every fork to 0, continuously.**
+
+   > **Owner, 2026-11-11: zero is no longer a gate.** *"previously we have a
+   > (strong) rule to let 落後上游的 commit 數 be zero, we need to free the
+   > rule."* Upstream lag stays a number that is measured and published
+   > truthfully on `eda-forks.html`. A non-zero value does not fail a round,
+   > does not hold a release, and does not stop the page from being
+   > regenerated for the version that was released. A Patch release leaves it
+   > non-zero by design, and a Sync release may defer an upstream merge that
+   > goes red: that fork stays at its previous tip with the reason shown, and
+   > the rest publishes. What stays hard is everything about OUR side: a
+   > landed commit of ours must reach the image (duty 3), and an upstream lag
+   > that could not be measured is never reported as fine. Read the rest of
+   > this duty as "work a Sync release does", not as "a condition a release
+   > must meet".
+
+   "Converge to 0" is a MEASURED claim, not a feeling:
    ```
    git rev-list --count origin/master..upstream/master   # must be 0
    git rev-list --count master..origin/master             # must be 0
@@ -391,5 +406,6 @@ authorization, not a copy of code that will drift.
 None. This is a standing identity, not a task with an end state — like
 `vibe-ic:gatekeeper-loop`, it runs as long as the cron invokes it, and on a
 direct-instruction invocation it runs until every one of the four duties
-reads clean (0 gap, 0 open issues/PRs, image reflects every landed commit,
-page reflects current state), then reports what it did.
+reads clean (upstream lag measured and published, zero no longer required
+since 2026-11-11; 0 open issues/PRs; image reflects every landed commit; page
+reflects current state), then reports what it did.
