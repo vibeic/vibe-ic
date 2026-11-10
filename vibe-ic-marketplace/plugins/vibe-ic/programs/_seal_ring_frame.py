@@ -117,3 +117,34 @@ def completed_frame(project, run=None, doc=None):
         return validate(frame, seal['ring_check']['ring_extent'], declared_die(project, doc))
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise Refusal('SEAL_RING_OUTSIDE_FRAME_NOT_MEASURED: ' + str(exc)) from exc
+
+
+#: Where the native seal step leaves its own measurement of the ring it added.
+NATIVE_REPORT_REL = ('steps/seal_ring_and_die_identification/klayout_sealring/'
+                     'seal_ring_verification.json')
+
+
+def measured_inside_frame(project):
+    """The die frame the PDK's seal generator drew, as the seal step measured it.
+
+    The native verifier finds the ring layers by measurement (output minus
+    input, no layer number declared) and records how far each one's outermost
+    crossing sits from each die edge. The frame is the outermost of them on
+    every side. No report, or one that did not verify a ring, is no frame.
+    """
+    path = Path(project) / NATIVE_REPORT_REL
+    if not path.is_file():
+        return None
+    try:
+        report = json.loads(path.read_text())
+        die = box(report['die_um'])
+        rings = [report['layers'][name]['edge_offset_um'] for name in report['ring_layers']]
+        if report.get('verdict') != 'PASS' or not rings:
+            return None
+        left, down, right, up = (min(float(ring[side]) for ring in rings)
+                                 for side in ('left', 'down', 'right', 'up'))
+    except (OSError, ValueError, KeyError, TypeError, Refusal):
+        return None
+    return {'frame_um': [die[0] + left, die[1] + down, die[2] - right, die[3] - up],
+            'ring_layers': list(report['ring_layers']), 'report': str(path),
+            'input': report.get('input'), 'output': report.get('output')}

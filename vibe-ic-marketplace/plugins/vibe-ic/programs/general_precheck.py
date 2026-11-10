@@ -190,7 +190,7 @@ import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -838,11 +838,50 @@ def _step_top_level(ev: StepEvidence, geom: Optional[Dict[str, Any]],
                        "design")
 
 
+def _seal_die_frame(project: Path, lay, geom: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The die extent of a DIE whose PDK seal ring is drawn inside it.
+
+    The die is the frame the PDK's seal generator drew, as the native seal step
+    measured it, not the bounding box of every layer: a generator may draw its
+    own identification marker beyond the frame (the SKY130 corner area marker
+    is an octagon centred on each die corner). Only the generator's own cells
+    may reach outside; they are the cells the seal step added to the top cell.
+    When those cannot be read, nothing is excused.
+    """
+    import _seal_ring_frame as frames
+    measured = frames.measured_inside_frame(project)
+    top, dbu = geom.get("examined_top_cell"), geom.get("dbu_um")
+    if not measured or not top or not dbu:
+        return None
+    generator: Set[str] = set()
+    basis = "the seal step's layouts could not be read, so no cell is excused"
+    try:
+        before = _geom.read_layout(Path(measured['input']))
+        after = _geom.read_layout(Path(measured['output']))
+        generator = ({ref.sname for ref in after.cells[top].refs()}
+                     - {ref.sname for ref in before.cells[top].refs()})
+        basis = "cells the seal step added to the top cell"
+    except (_geom.GdsError, OSError, KeyError, TypeError):
+        pass
+    frame = measured['frame_um']
+    scan = _geom.outside_frame(lay, top, tuple(v / dbu for v in frame), generator)
+    in_um = lambda b: [v * dbu for v in b] if b else None   # noqa: E731
+    return {'frame_um': frame, 'ring_layers': measured['ring_layers'],
+            'report': measured['report'], 'generator_cells': sorted(generator),
+            'generator_basis': basis,
+            'generator_bbox_um': in_um(scan['skipped_bbox']),
+            'design_bbox_um': in_um(scan['rest_bbox']),
+            'outside': [{**{k: v for k, v in item.items() if k != 'bbox_dbu'},
+                         'bbox_um': in_um(item['bbox_dbu'])} for item in scan['outside']],
+            'outside_count': scan['outside_count']}
+
+
 def _step_size(ev: StepEvidence, geom: Optional[Dict[str, Any]],
                deliverable: Any, origin: Any, die_area: Any,
                macro_origin: Any = None, macro_area: Any = None,
                *, chosen_origin=None, chosen_area=None,
-               expected_source: str = '', finished_frame=None) -> None:
+               expected_source: str = '', finished_frame=None,
+               seal_frame=None) -> None:
     """THE ORIGIN CHECK, and the declared-size check beside it.
 
     TWO NAMES FOR THE SIZE, AND WHICH ONE APPLIES IS THE DELIVERABLE'S TO SAY
@@ -907,6 +946,30 @@ def _step_size(ev: StepEvidence, geom: Optional[Dict[str, Any]],
     problems: List[str] = []
     checked: List[str] = []
 
+    extent, corner = "layout", "lower-left"
+    if seal_frame is not None and deliverable == _decl.DELIVERABLE_DIE:
+        # The die is the PDK seal frame; the generator's own marker cells may
+        # reach beyond it, nothing else may.
+        bbox = list(seal_frame['frame_um'])
+        geom = {**geom, "width_um": bbox[2] - bbox[0], "height_um": bbox[3] - bbox[1]}
+        extent, corner = "PDK seal frame", "PDK seal frame lower-left"
+        ev.measured.update(
+            die_frame_um=bbox, die_frame_ring_layers=seal_frame['ring_layers'],
+            die_frame_source=seal_frame['report'],
+            seal_generator_cells=seal_frame['generator_cells'],
+            seal_generator_basis=seal_frame['generator_basis'],
+            seal_generator_bbox_um=seal_frame['generator_bbox_um'],
+            design_bbox_um=seal_frame['design_bbox_um'],
+            outside_die_frame=seal_frame['outside'],
+            outside_die_frame_count=seal_frame['outside_count'])
+        if seal_frame['outside_count']:
+            named = ", ".join(
+                f"{item.get('cell') or 'layer ' + item['layer']} {item['bbox_um']}"
+                for item in seal_frame['outside'])
+            problems.append(
+                f"{seal_frame['outside_count']} top-level item(s) that are not the "
+                f"seal generator's own cells reach outside the die frame {bbox}: {named}")
+
     if deliverable == _decl.DELIVERABLE_DIE:
         if origin == _decl.NOT_DETERMINED:
             ev.evidence = (
@@ -916,10 +979,10 @@ def _step_size(ev: StepEvidence, geom: Optional[Dict[str, Any]],
             return
         if _close(bbox[0], origin[0], dbu) and _close(bbox[1], origin[1], dbu):
             checked.append(
-                f"lower-left ({bbox[0]}, {bbox[1]}) um is the {origin_authority} origin")
+                f"{corner} ({bbox[0]}, {bbox[1]}) um is the {origin_authority} origin")
         else:
             problems.append(
-                f"the layout's lower-left is ({bbox[0]}, {bbox[1]}) um; the "
+                f"the {extent}'s lower-left is ({bbox[0]}, {bbox[1]}) um; the "
                 f"{'declaration' if origin_authority == 'declared' else 'floorplan producer'} "
                 f"requires ({origin[0]}, {origin[1]}) um. A die is "
                 "fabricated at the coordinates it is drawn at")
@@ -956,7 +1019,7 @@ def _step_size(ev: StepEvidence, geom: Optional[Dict[str, Any]],
             checked.append(f"the extent is {got_w} x {got_h} um, as {area_authority}")
         else:
             problems.append(
-                f"the layout measures {got_w} x {got_h} um; "
+                f"the {extent} measures {got_w} x {got_h} um; "
                 f"{'the declaration' if area_authority == 'declared' else 'the floorplan producer'} "
                 f"pins {want_w} x {want_h} um")
 
@@ -1777,6 +1840,8 @@ def evaluate(project: Path,
             except frames.Refusal as exc:
                 ev.evidence = str(exc)
                 continue
+            seal_frame = (None if outside_box or geom is None or read_error
+                          else _seal_die_frame(project, lay, geom))
             _step_size(ev, geom, deliverable,
                        _decl.answer(doc, "die_origin_um"),
                        _decl.answer(doc, "die_area_um"),
@@ -1785,7 +1850,8 @@ def evaluate(project: Path,
                        chosen_origin=expected.get('die_origin_um'),
                        chosen_area=expected.get('die_area_um'),
                        expected_source=expected.get('source', ''),
-                       **({'finished_frame': outside_box} if outside_box else {}))
+                       **({'finished_frame': outside_box} if outside_box else {}),
+                       **({'seal_frame': seal_frame} if seal_frame else {}))
         elif step.step_id == "Checker.KLayoutZeroAreaPolygons":
             _step_zero_area(ev, geom)
         elif step.step_id == "General.ForbiddenLayers":

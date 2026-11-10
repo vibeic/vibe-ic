@@ -864,3 +864,81 @@ def test_evidence_tail_leaves_a_short_string_byte_identical():
     mod = _gp_module()
     for s in ("", "rc=1", "refused: no deck\nsecond line\n"):
         assert mod._evidence_tail(s) == s
+
+
+def _sealed_die(tmp_path, stray=None, frame_inset=0):
+    """A 100 x 80 um die, its PDK seal cell with a corner marker octagon drawn
+    beyond the die, and the seal step's own measurement of the ring."""
+    project = tmp_path / 'project'
+    design = {'boundaries': [(68, 20, _rect(10000, 10000, 90000, 70000))]}
+    ring = [(81, 1, _rect(0, 0, 100000, 2000)), (81, 1, _rect(0, 78000, 100000, 80000)),
+            (81, 1, _rect(0, 0, 2000, 80000)), (81, 1, _rect(98000, 0, 100000, 80000)),
+            (81, 51, _rect(-15000, -15000, 15000, 15000))]
+    step = project / 'steps/seal_ring_and_die_identification/klayout_sealring'
+    before = write_gds(step / 'input.gds', {'chip': dict(design)})
+    cells = {'pdk_seal': {'boundaries': ring},
+             'chip': {**design, 'srefs': [('pdk_seal', 0, 0)]}}
+    after = write_gds(step / 'chip.gds', cells)
+    if stray:
+        cells = {**cells, 'late_fill': {'boundaries': [(69, 20, _rect(0, 0, 1000, 1000))]}}
+        cells['chip'] = {**cells['chip'], 'srefs': [('pdk_seal', 0, 0), ('late_fill', *stray)]}
+    final = write_gds(project / 'final.gds', cells)
+    offset = {side: float(frame_inset) for side in ('left', 'right', 'down', 'up')}
+    (step / 'seal_ring_verification.json').write_text(json.dumps({
+        'input': str(before), 'output': str(after), 'die_um': [0.0, 0.0, 100.0, 80.0],
+        'ring_layers': ['81/1'], 'verdict': 'PASS',
+        'layers': {'81/1': {'ring': True, 'edge_offset_um': offset}}}))
+    layout = GEOM.read_layout(final)
+    geom = GEOM.summarise(layout, 'chip')
+    ev = GP.StepEvidence('KLayout.CheckSize', 'die_origin_and_size', 0, 'KLayout',
+                         GP.NOT_DETERMINED, 'original contract')
+    frame = GP._seal_die_frame(project, layout, geom)
+    GP._step_size(ev, geom, TD.DELIVERABLE_DIE, [0.0, 0.0], [0.0, 0.0, 100.0, 80.0],
+                  **({'seal_frame': frame} if frame else {}))
+    return ev, geom, project
+
+
+def test_die_extent_is_the_pdk_seal_frame_not_the_generators_outside_marker(tmp_path):
+    ev, geom, project = _sealed_die(tmp_path)
+    assert geom['bbox_um'] == [-15.0, -15.0, 100.0, 80.0]       # every layer, marker included
+    assert ev.verdict == GP.PASS, ev.evidence
+    assert ev.measured['bbox_um'] == [-15.0, -15.0, 100.0, 80.0]
+    assert ev.measured['die_frame_um'] == [0.0, 0.0, 100.0, 80.0]
+    assert ev.measured['die_frame_ring_layers'] == ['81/1']
+    assert ev.measured['seal_generator_cells'] == ['pdk_seal']
+    assert ev.measured['seal_generator_bbox_um'] == [-15.0, -15.0, 100.0, 80.0]
+    assert ev.measured['design_bbox_um'] == [10.0, 10.0, 90.0, 70.0]
+    assert ev.measured['outside_die_frame'] == [] and ev.measured['outside_die_frame_count'] == 0
+    # Without the seal step's measurement the whole-layout box is still the die.
+    (project / 'steps/seal_ring_and_die_identification/klayout_sealring/seal_ring_verification.json').unlink()
+    layout = GEOM.read_layout(project / 'final.gds')
+    plain = GP.StepEvidence('KLayout.CheckSize', 'die_origin_and_size', 0, 'KLayout',
+                            GP.NOT_DETERMINED, 'original contract')
+    assert GP._seal_die_frame(project, layout, geom) is None
+    GP._step_size(plain, geom, TD.DELIVERABLE_DIE, [0.0, 0.0], [0.0, 0.0, 100.0, 80.0])
+    assert plain.verdict == GP.FAIL and '(-15.0, -15.0)' in plain.evidence
+
+
+def test_a_shape_outside_the_seal_frame_that_is_not_the_generators_fails_and_is_listed(tmp_path):
+    ev, _geom, _project = _sealed_die(tmp_path, stray=(-5000, 20000))
+    assert ev.verdict == GP.FAIL
+    assert ev.measured['outside_die_frame'] == [{'cell': 'late_fill', 'bbox_um': [-5.0, 20.0, -4.0, 21.0]}]
+    assert ev.measured['outside_die_frame_count'] == 1
+    assert 'late_fill' in ev.evidence and "not the seal generator's own cells" in ev.evidence
+
+
+def test_a_seal_frame_that_is_not_the_declared_die_fails(tmp_path):
+    ev, _geom, _project = _sealed_die(tmp_path, frame_inset=3)
+    assert ev.verdict == GP.FAIL
+    assert ev.measured['die_frame_um'] == [3.0, 3.0, 97.0, 77.0]
+    assert "PDK seal frame's lower-left is (3.0, 3.0)" in ev.evidence
+
+
+def test_unreadable_seal_step_layouts_excuse_no_cell(tmp_path):
+    ev, _geom, project = _sealed_die(tmp_path)
+    step = project / 'steps/seal_ring_and_die_identification/klayout_sealring'
+    (step / 'input.gds').unlink()
+    layout = GEOM.read_layout(project / 'final.gds')
+    geom = GEOM.summarise(layout, 'chip')
+    frame = GP._seal_die_frame(project, layout, geom)
+    assert frame['generator_cells'] == [] and frame['outside'][0]['cell'] == 'pdk_seal'
