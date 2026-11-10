@@ -197,7 +197,7 @@ def directed_benches(project, benches):
             if message and message['kind'] == 'repeat':
                 continue
         selected.append(bench)
-    return selected or benches
+    return selected
 
 
 def run(project, directory, tool, commands, *, state, config):
@@ -213,7 +213,8 @@ def run(project, directory, tool, commands, *, state, config):
     functional_state, functional_config = dict(state), dict(config)
     reports, paths, pad_test = [], [], None
     try:
-        timing = directed_benches(project, benches)
+        directed = directed_benches(project, benches)
+        timing = directed or benches
         chip = project / 'work/flow/chip'
         # Retained chip inputs do not make a Classic hard macro a pad wrapper.
         # The selected native config owns the simulation subject.
@@ -265,7 +266,9 @@ def run(project, directory, tool, commands, *, state, config):
         commands.seconds += result['tool_seconds']
     summary = directory / 'workload.json'
     summary.write_text(json.dumps({'functional_testbenches': list(map(str, benches)),
-        'timing_testbenches': list(map(str, timing)), 'signal_pad_paths': len(paths),
+        'timing_testbenches': list(map(str, timing)),
+        'timing_suite': 'directed cases' if directed else 'whole suite: no directed HDL case',
+        'signal_pad_paths': len(paths),
         'functional_scope': 'routed core' if paths else 'native netlist',
         'timing_scope': 'native chip and pad models' if paths else 'native netlist',
         'native_steps': rows}, indent=2) + '\n')
@@ -275,10 +278,14 @@ def run(project, directory, tool, commands, *, state, config):
     if all(count is not None for count in counts) or any(count for count in counts if count is not None):
         metrics.update(dict.fromkeys({'gls_failures', 'final_gls_function_timing_errors',
                                      tool.get('metric', 'gls_failures')}, sum(count or 0 for count in counts)))
+    fallback = ('' if directed else
+                ' The suite has no directed HDL case, so the SDF arm replays the whole existing suite ('
+                + ', '.join(bench.name for bench in benches) + ') at every selected corner.')
     combined = commands.result(metrics, [*reports, summary],
         'Full existing suite uses compiled zero-delay simulation. Native Icarus applies SDF to '
         'directed transactions and every declared signal pad path. Both arms must pass; '
-        'unexecuted or undecided checks remain NOT_MEASURED. Failure counts cover completed runs only.')
+        'unexecuted or undecided checks remain NOT_MEASURED. Failure counts cover completed runs only.'
+        + fallback)
     combined.update(ran=any(row['ran'] for row in rows),
                     exit_code=next((result.get('exit_code') for result in results if result.get('exit_code')), 0),
                     native_steps=rows)
