@@ -63,6 +63,7 @@ one: chformal -assert -remove
 one: select *
 one: chformal -cover -remove
 one: opt_clean -purge
+one: prep -top fixture
 
 [files]
 {rtl}
