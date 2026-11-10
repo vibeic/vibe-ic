@@ -1151,6 +1151,35 @@ def test_chip_eqy_partitions_independent_matched_state_cones(tmp_path, different
 
 
 @pytest.mark.parametrize("different", [False, True])
+def test_eqy_keeps_independent_outputs_separate_through_packed_inversion(tmp_path, different):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    reset_docs(tmp_path)
+    gold, gate, cells = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    header = ("module unit(input clk,rst_n,a,b,output [8:0] qa,qb);\n"
+        "reg [8:0] left,right;\n"
+        "always @(posedge clk) if(!rst_n) right<=0;else right<={right[7:0],b};\n")
+    left_shift = "always @(posedge clk) if(!rst_n) left<=0;else left<={left[7:0],%s};\n"
+    gold.write_text(header + (left_shift % "a") + "assign {qa,qb}=~{left,right};endmodule\n")
+    gate.write_text(header + (left_shift % ("~a" if different else "a"))
+        + "assign qa=~left;assign qb=~right;endmodule\n")
+    cells.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(cells)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert result["native_steps"][0]["status"] == ("FAIL" if different else "PASS"), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is not different, result
+
+    outputs = {"qa", "qb"}
+    compared_bits = set()
+    for path in (tmp_path / "scratch/partitions").glob("*.json"):
+        outbits = json.loads(path.read_text())["partition"]["outbits"]
+        assert len(outputs.intersection(outbits)) <= 1, outbits
+        compared_bits.update((name, bit) for name in outputs.intersection(outbits) for bit in outbits[name])
+    assert compared_bits == {(name, bit) for name in outputs for bit in range(9)}
+
+
+@pytest.mark.parametrize("different", [False, True])
 def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, different):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
