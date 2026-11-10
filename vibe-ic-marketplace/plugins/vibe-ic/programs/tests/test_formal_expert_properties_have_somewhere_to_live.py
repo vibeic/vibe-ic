@@ -52,6 +52,7 @@ PDK or vendor token.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -63,6 +64,62 @@ import formal_harness_gen as G  # noqa: E402
 import formal_property_run as R  # noqa: E402
 
 import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("startup,mutate", [(False, False), (True, False), (True, True)])
+def test_native_expert_startup_keeps_postreset_handshake_observable(tmp_path, startup, mutate):
+    if any(shutil.which(tool) is None for tool in ("yosys", "sby")):
+        from _tool_probes import skip_not_verified
+        skip_not_verified("native startup environment control needs yosys/sby",
+                          "Run in the pinned EDA image")
+    from flow_native_adapters import Commands, formal
+
+    rtl = tmp_path / "reset_protocol.sv"
+    rtl_text = """module reset_protocol(input clk, rst_n, req, output reg response);
+  reg busy;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin busy <= 0; response <= 0; end
+    else begin busy <= 1; response <= !busy && req; end
+  reg sampled = 0;
+  always @(posedge clk) begin
+    sampled <= 1;
+    if (sampled && rst_n && $past(rst_n) && $past(!busy && req))
+      a_handshake: assert(response && !$past(response));
+  end
+endmodule
+"""
+    if mutate:
+        rtl_text = rtl_text.replace("response <= !busy && req", "response <= 0")
+    rtl.write_text(rtl_text)
+    directory = _formal_dir(tmp_path)
+    fragment = directory / G.EXPERT_PROPERTIES_SVH
+    text = ("always @(posedge clk) if (!f_past_valid) assume(!rst_n);\n" if startup else "")
+    text += ("always @(posedge clk) c_postreset_handshake: cover(f_past_valid && rst_n && "
+             "$past(rst_n) && $past(req) && response && !$past(response));\n")
+    fragment.write_text(text)
+    floor = G.generate(project=tmp_path, rtl=[rtl], top="reset_protocol",
+                       assertion_form="immediate")
+    assert floor["verdict"] == "EMITTED", floor
+    harness = Path(floor["harness_path"])
+    # Regeneration preserves the authored environment; the bare floor has none.
+    G.generate(project=tmp_path, rtl=[rtl], top="reset_protocol", assertion_form="immediate")
+    assert fragment.read_text() == text
+    iface = G.parse_module(rtl.read_text(), "reset_protocol")
+    bare = G.emit_harness(iface, "clk", "rst_n", True,
+                          G.derive_reset_props(iface, "rst_n", True), assertion_form="immediate")
+    assert "assume" not in G.strip_comments(bare)
+    deck = harness.with_suffix(".sby")
+    deck.write_text(R.emit_invariant_sby([str(rtl)], str(harness), floor["harness_module"],
+        [], [], prove_depth=8, bmc_depth=8, include_files=[str(fragment)]))
+    output = tmp_path / "native"
+    output.mkdir()
+    result = formal(tmp_path, output, {"top":"reset_protocol", "properties":[str(deck)]}, Commands(output))
+    rows = [r for r in result["native_steps"] if r["name"] in {"SymbiYosys.prove", "SymbiYosys.bmc"}]
+    expected = "PASS" if startup and not mutate else "FAIL"
+    assert len(rows) == 2 and {r["status"] for r in rows} == {expected}, result
+    if expected == "PASS":
+        covers = [r for r in result["native_steps"] if r["name"].endswith(".Cover")]
+        assert len(covers) == 2 and {r["status"] for r in covers} == {"PASS"}, result
 
 
 OBLIGATIONS = [
