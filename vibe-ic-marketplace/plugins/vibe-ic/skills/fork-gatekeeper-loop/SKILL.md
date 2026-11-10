@@ -169,6 +169,27 @@ mode — verification is the gate, not permission.
       answer; when RELEASED.json, the Dockerfile and the registry disagree,
       believe it.
 
+## Two kinds of release, and what the owner calls them
+
+Named by the owner on 2026-11-11. Use these two names in code, records, the
+page, PR text and replies; map the aliases onto them, never invent a third.
+
+| name | the owner may also say | what it does |
+|---|---|---|
+| **Sync release** | "full release", "530 release" | merges upstream into every fork, moves every pin to its fork tip, rebuilds every tool that changed |
+| **Patch release** | "hotfix", "delta" | merges no upstream; rebuilds only the tools whose forks landed a change since the last release |
+
+- "530" names the schedule, not the kind: the 05:30 cron runs a Sync release,
+  and a Sync release started by hand at any other hour is still a Sync release.
+- Both kinds take the next three-part version number. The kind is read from
+  the release record (`kind: "sync" | "patch"`), not from the number. A record
+  without the field predates Patch releases and is a Sync release.
+- Neither kind skips what protects the published image: admission, smokes,
+  image checks, the record commit, the push, the page.
+- When the owner asks for a fix "in the image" and nothing else, that is a
+  Patch release. Its mechanism lives in `vibeic-eda/fork-gatekeeper`; read it
+  there before running one.
+
 ## Landing a PR: three conditions, and nothing more
 
 This section governs landing a PR on a fork or on `vibeic-eda` (duty 2). An
