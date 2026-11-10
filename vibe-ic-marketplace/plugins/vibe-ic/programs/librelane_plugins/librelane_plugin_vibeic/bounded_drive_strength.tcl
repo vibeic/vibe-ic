@@ -48,12 +48,15 @@ proc vic_slew_violating_nets {tag} {
         if {[llength $nets] != 1 || [lindex $nets 0] eq "NULL"} {
             error "PRR_BOUNDED_STRENGTH_NET_UNRESOLVED: $pin"
         }
-        set name [get_name [lindex $nets 0]]
-        set net [$::block findNet $name]
+        set net [sta::sta_to_db_net [lindex $nets 0]]
         if {$net eq "NULL"} {
-            error "PRR_BOUNDED_STRENGTH_DB_NET_UNRESOLVED: $pin -> $name"
+            set mod_net [sta::sta_to_db_mod_net [lindex $nets 0]]
+            if {$mod_net ne "NULL"} { set net [$mod_net findRelatedNet] }
         }
-        dict incr out $name
+        if {$net eq "NULL"} {
+            error "PRR_BOUNDED_STRENGTH_DB_NET_UNRESOLVED: $pin -> [get_name [lindex $nets 0]]"
+        }
+        dict incr out [$net getName]
     }
     return $out
 }

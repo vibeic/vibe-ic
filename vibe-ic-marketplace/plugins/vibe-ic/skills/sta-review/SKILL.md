@@ -469,3 +469,20 @@ refusal. On image 0.4.76, the unchanged regressions fail twice before this
 repair and both pass afterward. The positive test retains all nine native
 violation rows; the stale instance is still refused. Whole-design timing
 closure requires its own synthesis-origin consumer run.
+
+
+## Captured rule — Keep native net identities across STA and OpenDB
+
+OpenSTA display names can omit escapes that remain in an OpenDB net name.
+Do not send `get_name` output to `dbBlock.findNet` as an identity conversion.
+Convert the native STA net with `sta::sta_to_db_net` and use `dbNet.getName`
+for the census key. For a hierarchical `dbModNet`, use its native
+`findRelatedNet` connectivity. Keep unresolved physical nets as errors.
+
+The synthesis-origin SHA256 consumer exposed an escaped bus-net refusal
+after the top-level port repair. The new escaped-net case reproduces that
+refusal before this conversion. Native hierarchical cases also demonstrate
+why a flat-only conversion is incomplete. All six native cases now pass
+across plain, escaped and hierarchical networks, with complete real
+violation counts and explicit stale-pin refusal. These results qualify the
+census repair; they do not establish whole-design timing closure.
