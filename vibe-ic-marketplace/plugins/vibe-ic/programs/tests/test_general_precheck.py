@@ -942,3 +942,24 @@ def test_unreadable_seal_step_layouts_excuse_no_cell(tmp_path):
     geom = GEOM.summarise(layout, 'chip')
     frame = GP._seal_die_frame(project, layout, geom)
     assert frame['generator_cells'] == [] and frame['outside'][0]['cell'] == 'pdk_seal'
+
+
+@pytest.mark.parametrize('stray', [None, (-5000, 20000)])
+def test_the_flow_precheck_entry_measures_the_die_on_the_seal_frame(tmp_path, monkeypatch, stray):
+    import tapeout_declaration_gen as declaration_gen
+    import tapeout_precheck
+
+    _ev, geom, project = _sealed_die(tmp_path, stray=stray)
+    monkeypatch.setattr(declaration_gen, 'measure_final', lambda project, gds=None, **kwargs: {
+        'verdict': 'PASS', 'gds': str(gds), 'exit_code': 0,
+        'measurement': {'database_unit_um': geom['dbu_um'], 'top_cell': 'chip',
+                        'bbox_um': geom['bbox_um'], 'width_um': geom['width_um'],
+                        'height_um': geom['height_um']}})
+    result = tapeout_precheck.execute(project, gds=project / 'final.gds',
+                                      config={'DESIGN_NAME': 'chip', 'DIE_AREA': [0, 0, 100, 80]},
+                                      directory=tmp_path / 'out')
+    size = next(row for row in result['checks'] if row['check'] == 'die_origin_and_size')
+    assert size['status'] == ('FAIL' if stray else 'PASS'), size['detail']['evidence']
+    assert size['detail']['measured']['die_frame_um'] == [0.0, 0.0, 100.0, 80.0]
+    assert size['detail']['measured']['outside_die_frame_count'] == (1 if stray else 0)
+    assert result['verdict'] == ('FAIL' if stray else 'PASS')
