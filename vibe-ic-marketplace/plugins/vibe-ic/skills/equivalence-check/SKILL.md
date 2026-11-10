@@ -165,3 +165,19 @@ each in `aes-ip-eqy-native-partitions-spm-i0476-oai`. These bounded replays
 use a native 60-second strategy timeout. Image 0.4.76 also lacks the Bitwuzla
 executable, leaving the AES undecided cone without that backend's result.
 Land only on an image with eqy#5 and recheck the regressed consumers there.
+
+The original-operand recheck on image 0.4.77, with eqy#5 present, is
+`aes-ip-eqy-native-consumers-v14093-i0477-oai`. All 208 head tests pass with
+no new failed IDs. Both SPM comparisons still prove both partitions. AES
+reports 92 proved and 17 failed partitions. Both Subservient comparisons
+report 41 proved and 23 failed partitions. Every failed partition has a
+native trace; none of these consumer results is undecided. The partition
+populations changed with the native tool, so counts across images are not
+matched-point deltas.
+
+The Subservient rows still regress from their grouped PASS baseline. The
+presence of eqy#5 alone therefore does not resolve the landing hold. Preserve
+these native FAIL results and investigate their retained counterexamples
+before claiming the original zero-unproved limit is met. Bitwuzla is still
+absent from this image; the reported consumer failures already have native
+counterexamples and must not be attributed to that missing fallback.
