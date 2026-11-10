@@ -464,7 +464,8 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
                 raise ValueError(f"Declared DIE_AREA cannot fit the pad ring on {edges}")
             conductor = max(filler_units) ** 2 // filler_gcd
             if available - max(round(spans[side] * units) for side in edges) >= (
-                    max(len(ordered[side]) for side in edges) + 1) * (conductor + base_period):
+                    max(len(ordered[side]) for side in edges) + 1) * (
+                    conductor + base_period + math.ceil(minimum_gap * units)):
                 residue = available % period
                 if residue in seen:
                     raise ValueError(f"PDK pad site/filler geometry cannot close the ring on {edges}")
