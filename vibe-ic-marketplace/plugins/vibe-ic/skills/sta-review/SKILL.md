@@ -399,3 +399,31 @@ are below their unchanged native tolerances 13.5726%, 13.6498%, 13.4798%.
 controls before the repair and all 20 native SPICE regressions passing after.
 This capture is program-level: the actual fix is in the tool fork; this plugin
 branch records the routing and measured reusable experience only.
+
+## Captured rule
+
+### SKY130: estimate unrouted wires with the platform's calibrated layer RC
+
+When routed max-slew/max-cap counts are an order of magnitude above what
+global-route repair reported, compare the pre-route wire estimate with the
+extracted one before touching any repair margin. LibreLane applies wire RC
+from the PDK variable `LAYERS_RC` (its `set_rc.tcl`); the sky130 PDK
+configuration does not set it (the values sit commented out in LibreLane
+`config/pdk_compat.py`), so OpenROAD falls back to tech-LEF RC, about half of
+the extracted capacitance. OpenROAD-flow-scripts sets the calibrated values in
+`flow/platforms/sky130hd/setRC.tcl`. Our default lives in ONE place,
+`programs/flow_config.py` `SKY130_LAYERS_RC` (`native_wire_rc`), is compared
+with the installed ORFS file by `test_native_wire_rc_matches_installed_orfs_platform`,
+applies only when `PDK` starts with `sky130` and `LAYERS_RC` is unset, and
+never overrides a PDK- or project-supplied value. Signoff extraction, limits
+and corners are unchanged; it is not a margin.
+
+Caravel `user_proj_example` IP, image 0.4.76, paired full child chains:
+final max_ss slew/cap 579/13 -> 21/0 (nom_ss 551/12 -> 10/0), setup WS
++0.643 -> +1.271 ns, hold WS +0.157 -> +0.389 ns, std-cell area
+108020 -> 109709 um2, power 0.773 -> 0.831 mW
+(`caravel-child-layersrc-base-v14082-i0476-cl`, `caravel-child-wirerc2-i0476-cl`).
+Subservient IP sky130 full public entry stays 44/44 before and after
+(`caravel-wirerc2-subservient-ip-{before,after}-i0476-cl`). The 21 remaining
+pins are weak drivers that routed `repair_design` does not resize (Resized 0);
+that is a separate routed-sizing rule, not a wire-RC residue.

@@ -99,6 +99,36 @@ def native_excluded_cells(config):
     return list(dict.fromkeys(excluded))
 
 
+# OpenROAD-flow-scripts flow/platforms/sky130hd/setRC.tcl: calibrated per-length
+# wire RC of the SKY130 metal stack in liberty units (kOhm/um, pF/um). The same
+# capacitances are carried, commented out, in LibreLane config/pdk_compat.py.
+# Its via resistances equal the tech LEF values, so vias keep the native default.
+SKY130_LAYERS_RC = {
+    "li1": {"res": "7.176e-02", "cap": "1.499e-04"},
+    "met1": {"res": "1.20565e-03", "cap": "1.72375e-04"},
+    "met2": {"res": "1.22132e-03", "cap": "1.36233e-04"},
+    "met3": {"res": "1.66281e-04", "cap": "2.14962e-04"},
+    "met4": {"res": "1.68093e-04", "cap": "1.48128e-04"},
+    "met5": {"res": "1.83558e-05", "cap": "1.54087e-04"},
+}
+
+
+def native_wire_rc(config):
+    """Estimate unrouted SKY130 wires with the platform's calibrated RC.
+
+    Without LAYERS_RC, OpenROAD estimates placement, CTS and global-route
+    parasitics from tech LEF values, about half of the capacitance extracted
+    after routing; repair then sizes for loads routing does not deliver.
+    Signoff extraction, limits and corners are unchanged, and a PDK- or
+    project-supplied LAYERS_RC is kept.
+    """
+    if (config.get("LAYERS_RC") is not None
+            or not str(config.get("PDK") or "").lower().startswith("sky130")):
+        return {}
+    return {"LAYERS_RC": {"*": {layer: {key: Decimal(value) for key, value in rc.items()}
+                                for layer, rc in SKY130_LAYERS_RC.items()}}}
+
+
 def create_native_flow(kind, config, **kwargs):
     """Compile the stock flow with the variables of our routed sizing step."""
     from librelane.flows import Flow
@@ -138,7 +168,7 @@ def routed_repair_headroom(config):
 def native_defaults(config):
     """Apply platform defaults, then the project's explicit native overrides."""
     changes = {"EXTRA_EXCLUDED_CELLS": native_excluded_cells(config),
-               **routed_repair_headroom(config)}
+               **native_wire_rc(config), **routed_repair_headroom(config)}
     caps = [value for value in (config.get("MAX_CAPACITANCE_CONSTRAINT"),
                                config.get("CTS_MAX_CAP") or None) if value is not None]
     slews = [value for value in (config.get("MAX_TRANSITION_CONSTRAINT"),
