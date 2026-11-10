@@ -183,3 +183,25 @@ patterns (captured v0.2.14; now AUTOMATED by `phase3_one_shot_runner.py`, but th
   skip the repair entirely when the design is already antenna-clean (0 net
   violations ⇒ 0 pin violations); the skip path must run no `global_route` so it
   cannot disturb the realized route.
+
+## Captured rule
+
+Repeated contact, implant and well markers at zero-gap GPIO interfaces can
+come from physical geometry extending beyond a pad's LEF boundary. For the
+`sky130A` PDK with the `sky130_ef_io__` family, `_floorplan` in
+`programs/flow_chip_inputs.py` allocates at least 10 um between pads. Keep a larger
+documented distance and preserve an explicitly declared die. An insufficient
+declared die must not be silently enlarged.
+
+Use the PDK bus fillers to preserve rail continuity. The smallest filler is
+not necessarily enough. A native two-GPIO qualification measured 1,599 DRC
+markers at zero gap. A 1 um spacer reduced that to 34 but introduced or worsened
+well violations, so it was rejected. The supplied 10 um spacer cleared every
+category to zero with the original deck and rule groups enabled. The PDK's
+6.3 um deep-nwell rule and the native result remain unchanged.
+
+Run `KLayout.DRC` and `Checker.KLayoutDRC` at their original zero-violation
+limit. Do not filter cell interiors or check only the contact categories.
+This pad-pair result does not establish full-chip DRC, PDN or timing closure.
+Verify the changed chip through synthesis and the affected physical steps;
+retain every remaining native failure.
