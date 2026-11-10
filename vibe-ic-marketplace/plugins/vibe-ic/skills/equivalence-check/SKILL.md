@@ -131,17 +131,35 @@ adopt a gated physical point merely because this equivalence step passes.
 ### Keep native EQY partitions and the stock strategy list
 
 The shared synthesis and final adopted-netlist comparisons use EQY's native
-matched fragments. Global `group *` and blanket `amend *` combine independent
-state obligations into a whole-design proof. The observed AES IP comparison
-became one partition with 133875 Gate cells. SAT reached its five-step induction
-bound, and unbounded ABC PDR ran for more than 34 hours.
+matched fragments. Global `group *` joins independent state obligations into a
+whole-design proof. Blanket `amend *` adds Gold logic to consumer partitions.
+In the grouped AES IP comparison, one partition had 133875 Gate cells. SAT
+reached its five-step induction bound, and unbounded ABC PDR ran for more than
+34 hours.
 
 Keep every output and state obligation and the original operands. Use stock
 LibreLane's strategies in order: SAT depth 5, SBY `abc pdr -rfi`, then SBY
 `smtbmc bitwuzla` depth 2. Keep the existing scoped pad-boundary rules when
-preparing a pad-free core. Do not restore global grouping to compensate for
-alias or decoded-state cut defects. Those belong to the native EQY repair
-in `vibeic/eqy#5`.
+preparing a pad-free core and the alias and decoded-state handling in EQY.
+
+When the tool groups unrelated outputs of a wide inversion or mux, run
+`simplemap t:$not t:$mux` after selecting the observable names and before
+matching. These cells produce each output bit independently, with one shared
+selector for the mux. Scalarizing them keeps the named signals and the original
+comparison obligations. Leave flip-flop words intact.
+
+A failed partition trace supplies cut inputs, often without the full design's
+primary inputs. Use native reachability to complete or refute the cut history
+on each original operand from reset. Replay a found primary-input witness
+with native simulation. An infeasible history explains a false partition
+failure; the enclosing equivalence proof still has to run.
+
+Use the native partition input and output bit maps to find each failed
+partition's direct input producers. Add exact EQY `merge` rules for those
+producers and run EQY again. The merged partition still asserts every original
+output bit. Keep the earlier failed traces. Stop growing the cone when there
+are no producer edges or the partition graph does not shrink. An actual
+changed function still has to fail.
 
 The native checker still owns each partition result. A strategy timeout or
 unknown result cannot satisfy the original zero-unproved limit. A bounded
@@ -175,9 +193,18 @@ native trace; none of these consumer results is undecided. The partition
 populations changed with the native tool, so counts across images are not
 matched-point deltas.
 
-The Subservient rows still regress from their grouped PASS baseline. The
-presence of eqy#5 alone therefore does not resolve the landing hold. Preserve
-these native FAIL results and investigate their retained counterexamples
-before claiming the original zero-unproved limit is met. Bitwuzla is still
-absent from this image; the reported consumer failures already have native
-counterexamples and must not be attributed to that missing fallback.
+In that recheck, Subservient still regressed from its grouped PASS baseline.
+All 23 original failed histories per Subservient row, and all 17 original AES
+histories, were then refuted on both full reset-initialized operands. None
+reproduced an internal difference from reset. These are classifications of the
+retained histories, not unbounded reachability results.
+
+The scoped producer merges proved 26 of 26 partitions in both Subservient
+comparisons, with all 263 compared bits retained. Both SPM comparisons stayed
+at 2 of 2 with the same 64 bits. The packed-inversion regression keeps the two
+independent output words separate, checks all 18 bits, and retains native FAIL
+for a changed function. The matched panel has 414 passing tests and no new
+failed IDs. AES retains all 2236 compared bits; EQY proved 22 partitions and
+left `chip_top.idle_o` unproved. SAT and PDR reached the diagnostic timeouts,
+and the image lacked Bitwuzla, so EQY exited with an error. This result does
+not meet the original limit.
