@@ -448,3 +448,36 @@ Native GLS and missing child functional activity still require separate work.
 The earlier CTS-scene experiment was rejected: selecting the measured slow
 scene changed setup only to -0.621924 ns and hold to -0.045779 ns; it did not
 pass and no scene-selection change is included in this fix.
+
+## Captured rule — the SDF arm needs directed cases the documents declare
+
+A gate-level row that runs for hours is first a question about WHAT the SDF
+arm simulates. `gls_workload.directed_benches` gives the Icarus SDF arm the
+directed HDL cases of the suite; when the documents declare none, the arm
+replays the whole suite at every corner and the row detail now says so ("The
+suite has no directed HDL case, so the SDF arm replays the whole existing
+suite (...) at every selected corner"). Do not drop a corner, shorten the
+contract test or move it between arms to save time.
+
+Fix it in the design documents: declare short directed cases, one per
+timing-relevant transaction (a write to every register observed at an output,
+an output edge on every channel, reset release, each asynchronous input), as
+`- **Name**: stimulus; expect ...` bullets in the verification-plan document,
+and deliver each case's test program as `input/sim/tb/<case name>.v`
+(`module <case name>;`, a `` `timescale ``, a free-running
+`always #<half> clk = ~clk;`, the logical top instantiated with named
+connections, `[TB ...] FAIL` lines and `ORACLE_TB_DONE pass=n/m`). The
+stimulus text must come before the first "expect/check/assert" word or Phase 1
+refuses the case. The full contract test stays in the suite for the compiled
+zero-delay arm.
+
+PWM4 IC, gf180mcuD, image 0.4.76, from documents: three directed cases
+(reset release; nine register writes with a PWM edge on every channel;
+asynchronous reset while running). SDF arm before: `tb_chip_top.py`
+(82,215,675 ns, 2.06 M clock cycles, 9171 s per corner in Icarus), row wall
+9192 s candidate / 24644 s final. After: 3 directed cases + pad paths, PASS at
+all nine corners, `sdf_annotation_errors` 0, failures 0, 3-24 s per case; row
+wall 27 s / 66 s; chain 11 h -> 26 min. Both rows stay FAIL on the unchanged
+compiled arm: Verilator rejects the gf180 UDP `primitives.v` (BLKANDNBLK), so
+the contract test still has no zero-delay gate-level run on this image; it
+passes in `functional_simulation_and_coverage`.
