@@ -76,7 +76,7 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
                       "[gate]", f"write_json {views}/gate.before-normalization.json", "[script]"]
                     if views is not None else []),
         "async2sync", "setundef -init -zero", split.rstrip(),
-        observable_matchpoint_names(top).rstrip(), "",
+        observable_matchpoint_names(top).rstrip(), "simplemap t:$not t:$mux", "",
         "[match *]", "gold-nomatch /^_[0-9]+_$/",
         "gate-nomatch /^_[0-9]+_$/", "",
         "[strategy sat]", "use sat", "depth 5", *budget, "",
