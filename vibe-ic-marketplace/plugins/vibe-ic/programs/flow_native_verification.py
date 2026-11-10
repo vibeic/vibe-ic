@@ -1092,6 +1092,9 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["simulation_mode"] = "zero_delay"
             else:
                 row.update(sdf_delays_applied=applied, sdf_errors=errors)
+            row["commands"] = [{"tool": Path(record["command"][0]).name,
+                                "seconds": round(record["seconds"], 3)}
+                               for record in commands.records]
             return row, reports, commands
         return execute_case
     cases = list(enumerate((corner, sdf, bench) for corner, sdf in sdfs.items() for bench in benches))
@@ -1110,7 +1113,11 @@ def gls(project, directory, tool, commands, *, state, config):
                         for _, (corner, _, bench) in batch)
             continue
         tasks = [prepare_case(corner, sdf, bench, index) for index, (corner, sdf, bench) in batch]
-        with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
+        # One Icarus case is one core; a compiled case runs its own threads.
+        from flow_native_adapters import container_cpus
+        threads = int(tool.get("simulation_threads", 4)) if compiled_simulator else 1
+        workers = max(1, container_cpus() // threads)
+        with ThreadPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
             for row, case_reports, case_commands in pool.map(lambda task: task(), tasks):
                 rows.append(row)
                 reports.extend(case_reports)

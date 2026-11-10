@@ -17,6 +17,18 @@ def _word(path):
     return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def container_cpus() -> int:
+    """CPUs this process may use: its affinity, capped by the cgroup CPU quota."""
+    cpus = len(os.sched_getaffinity(0))
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            cpus = min(cpus, max(1, -(-int(quota) // int(period))))
+    except (OSError, ValueError):
+        pass
+    return cpus
+
+
 class Commands:
     def __init__(self, directory):
         self.directory = directory
@@ -57,9 +69,10 @@ class Commands:
         finally:
             if input_stream is not None:
                 input_stream.close()
-        self.seconds += time.perf_counter() - started
+        seconds = time.perf_counter() - started
+        self.seconds += seconds
         self.records.append({"command": argv, "exit_code": completed.returncode,
-                             "log": str(log)})
+                             "log": str(log), "seconds": seconds})
         return completed
 
     def result(self, metrics=None, reports=(), detail=""):
