@@ -352,3 +352,46 @@ NOT_MEASURED and the named native diagnostic, with no proof metric. Do not
 make an expected "unsupported SVA" error the success condition of a test;
 adding native support must exercise the proof instead. Bind the staged source
 bytes rather than assuming the deck still contains an absolute creator path.
+
+## Captured rule — preserve a vendor primitive's required error-check binding
+
+A primitive's `AssertConnected_A` can require the containing harness to install
+an error-propagation assertion. Read the vendor contract and the connected RTL
+output, then use its assertion macro at the boundary this harness verifies.
+Keep the connectivity assertion and add the actual error-to-output assertion;
+do not disable its parameter, assume away the error, or set the connectivity
+marker by hand. The vendor macro is the executable program; the native
+connectivity and propagation assertions are its existing program gate.
+
+For a register-block miter whose `intg_err_o` is connected to `integrity0`, the
+RTL assignment `intg_err_o = err_q | intg_err | reg_we_err` establishes the
+register-error endpoint. The vendor form is:
+
+```systemverilog
+`ASSERT_PRIM_REG_WE_ONEHOT_ERROR_TRIGGER_ERR(RegWeToIntegrity, dut, integrity0)
+```
+
+Include the vendor assertion headers. This ERR form adds the propagation
+assertion and its required connectivity binding without adding an assumption.
+The ALERT form models a different boundary and adds an alert-initialization
+assumption; do not use it for a register error bit. Preserve the vendor gate,
+clock, reset and latency defaults and the deck's engines, bounds and timeouts.
+Prove every original assertion and each new propagation assertion. Disclose
+assertions the native optimizer proves constant, and keep register-block scope
+separate from end-to-end alert transmission. Native results remain required;
+this rule does not turn a supplied harness into a proof of the declared IC.
+
+## Captured rule — distinguish an initial assertion from its lowered input
+
+When a required connectivity assertion fails after installing its real error
+check, inspect the native model as well as the RTL. A continuously driven marker
+of one paired with a constant-zero assertion input exposes an initial-read
+lowering defect. Preserve the assertion and repair the frontend's treatment of
+settled continuous drivers under `--ignore-timing`. Keep procedural initial
+variable snapshots and initial-only sampling intact. Native controls must prove
+valid bindings in either declaration order and refute missing or wrong bindings.
+
+Run the repaired frontend with the image's embedded Python and Tcl capabilities
+preserved. The normal public consumer uses Yosys `-y` for LibreLane's JSON-header
+step; standalone formal tests do not verify that build profile. Bind native tool
+tests, the selected binary and the full public entry to the same source head.
