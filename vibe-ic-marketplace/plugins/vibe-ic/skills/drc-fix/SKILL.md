@@ -205,3 +205,21 @@ limit. Do not filter cell interiors or check only the contact categories.
 This pad-pair result does not establish full-chip DRC, PDN or timing closure.
 Verify the changed chip through synthesis and the affected physical steps;
 retain every remaining native failure.
+
+## Captured rule — Preserve holes through deep geometry reduction
+
+When hierarchical DRC flags a contact as active overlap but the raw active
+layers are empty there, check the native Boolean pipeline before changing
+the PDK. A merged polygon can be correct until a later operation splits it.
+A cut through a concave hole can create an island bounded entirely by hole
+edges. Classify reconstructed contours by their winding before assigning
+holes, so holes inside that island remain empty.
+
+KLayout [PR #10](https://github.com/vibeic/klayout/pull/10) repairs that native
+cut operation. On the retained polygon, added area falls from 379740400 to
+0 database square units, lost area stays 0, and all 615751350 original units
+remain. The reduced deep Boolean consumer also keeps its 28900-unit hole
+empty with the original reduction settings. All 89 official Python QA tests
+pass, including a regression across rotations, reflections and hole order.
+This is tool-component evidence; whole-chip DRC still needs the adopted image
+and its original checker. Do not disable reduction or waive the marker.
