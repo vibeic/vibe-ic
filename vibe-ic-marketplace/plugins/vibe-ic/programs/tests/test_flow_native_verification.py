@@ -235,6 +235,21 @@ def test_native_formal_retries_enum_methods_with_original_assertions(tmp_path, c
         assert "next" in result["detail"] and "unproved_required_properties" not in result["metrics"],result
 
 
+def test_native_sby_uses_the_selected_yosys(tmp_path, monkeypatch):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("sby", "yosys"):
+        path = tools / name
+        path.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    commands = Commands(tmp_path)
+    result = commands.run(["sby", "--dumptasks", "proof.sby"])
+    assert result.stdout.splitlines() == ["--yosys", str(tools / "yosys"), "--dumptasks", "proof.sby"]
+    result = commands.run(["sby", "--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"])
+    assert result.stdout.splitlines() == ["--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"]
+
+
 def test_slang_retry_drops_only_the_yosys_define():
     from flow_native_adapters import _without_yosys_define
 

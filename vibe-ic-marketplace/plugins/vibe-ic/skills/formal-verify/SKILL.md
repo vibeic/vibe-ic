@@ -304,7 +304,7 @@ unsupported temporal-SVA frontend constructs. Keep those tasks unmeasured;
 never disable assertions or claim whole-AES/security closure from a successful
 shadow-register proof.
 
-### A read_slang retry must read the standard SVA macro bodies
+## Captured rule — native formal frontend selection
 
 When `read_verilog` and sv2v cannot read a deck, the native runner retries with
 `read_slang --single-unit --no-synthesis-define --ignore-timing -DFORMAL`.
@@ -337,3 +337,10 @@ temporal lowering (vibeic/sv-elab PR #5, not yet in the image), measured
 A false temporal control property is refuted by both prove and BMC. Keep
 FAIL and NOT_MEASURED verdicts as they are; never claim whole-AES closure
 from the selector or shadow proofs.
+
+SymbiYosys must use the same Yosys executable that the native adapter resolves
+from PATH. Pass its native `--yosys` option; an SBY executable packaged in a
+fixed tool environment can otherwise invoke its packaged Yosys while the
+adapter's model and cover readers use a different build. Preserve an explicit
+`--yosys` selection. Do not put a shell wrapper in front of SBY to select a
+frontend. The command record must show the executable actually selected.

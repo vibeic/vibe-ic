@@ -49,6 +49,8 @@ class Commands:
     def run(self, argv, cwd=None, *, input_text=None):
         started = time.perf_counter()
         argv = list(map(str, argv))
+        if Path(argv[0]).name == "sby" and "--yosys" not in argv:
+            argv[1:1] = ["--yosys", shutil.which("yosys") or "yosys"]
         log = self.directory / f"command_{len(self.records) + 1}.log"
         input_stream = tempfile.TemporaryFile() if input_text is not None else None
         try:
