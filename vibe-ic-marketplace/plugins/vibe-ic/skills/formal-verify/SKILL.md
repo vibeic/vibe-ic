@@ -395,3 +395,22 @@ Run the repaired frontend with the image's embedded Python and Tcl capabilities
 preserved. The normal public consumer uses Yosys `-y` for LibreLane's JSON-header
 step; standalone formal tests do not verify that build profile. Bind native tool
 tests, the selected binary and the full public entry to the same source head.
+
+## Captured rule — distinguish unreset power-up from operational behavior
+
+Decode the native counterexample's initial state and input samples before
+changing an operational property. A request-to-output-rise assertion can fail
+when an unconstrained power-up state starts with an idle FSM and an already
+high output. Compare that state with the RTL reset assignments and the design's
+documented startup sequence; do not classify it as a tool defect from FAIL alone.
+
+When the declared operational domain starts with reset, author only that startup
+condition in `formal_expert_properties.svh`. The existing generator includes and
+preserves this fragment. Constrain the first sample using the declared polarity,
+then leave reset and traffic free. Keep the generic reset-safety floor free of
+automatic assumptions, especially for reset-polarity and synchrony proofs.
+
+Retain every DUT assertion, engine and bound. Cover a request after reset release
+followed by the asserted response, and refute a broken post-reset response under
+the same startup condition. A source assumption and a passing safety proof alone
+do not establish that the operational antecedent is reachable.
