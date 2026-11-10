@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -95,6 +96,39 @@ def partition_status(scratch: Path) -> Optional[dict[str, dict[str, str]]]:
         found.setdefault(status.parent.parent.name, {})[status.parent.name] = (
             word if word in _EQY_STATUSES else "UNREADABLE")
     return found
+
+
+def failed_partition_merges(scratch: Path) -> str:
+    """Native merge rules for failed partitions and their direct input producers."""
+    statuses = partition_status(scratch) or {}
+    failed = {name for name, strategies in statuses.items() if "FAIL" in strategies.values()}
+    if not failed:
+        return ""
+    listing = scratch / "partition.list"
+    if not listing.is_file():
+        return ""
+    modules = {fields[1]: fields[0] for line in listing.read_text().splitlines()
+               if len(fields := line.partition(":")[0].split()) >= 2}
+    partitions = {part["name"]: part for path in sorted((scratch / "partitions").glob("*.json"))
+                  if (part := json.loads(path.read_text()).get("partition")) is not None}
+    producers = {}
+    for name, part in partitions.items():
+        for wire, bits in part["outbits"].items():
+            for bit in bits:
+                producers.setdefault((modules[name], wire, bit), set()).add(name)
+    rules = {}
+    exact = lambda name: "/^" + re.escape(name).replace("/", r"\/") + "$/"
+    for name in sorted(failed & partitions.keys()):
+        part = partitions[name]
+        module = modules[name]
+        upstream = {producer for wire, bits in part["inbits"].items() for bit in bits
+                    for producer in producers.get((module, wire, bit), ())} - {name}
+        for producer in sorted(upstream):
+            consumer_wire = min(part["outbits"])
+            producer_wire = min(partitions[producer]["outbits"])
+            rules.setdefault(module, set()).add(f"merge {exact(consumer_wire)} {exact(producer_wire)}")
+    return "".join("\n[partition " + exact(module) + "]\n" + "\n".join(sorted(lines)) + "\n"
+                   for module, lines in sorted(rules.items()))
 
 
 def xbit_partitions(scratch: Path) -> Optional[list[str]]:
