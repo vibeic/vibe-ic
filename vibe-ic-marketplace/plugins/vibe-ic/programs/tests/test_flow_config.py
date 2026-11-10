@@ -146,6 +146,58 @@ def test_native_platform_defaults_exclude_weak_cells_only_for_gf180(tmp_path, pd
         assert f'cell ("{cell}")' in result
 
 
+@pytest.mark.parametrize("pdk,calibrated", [("sky130A", True), ("SKY130B", True),
+                                            ("gf180mcuD", False), (None, False)])
+def test_native_wire_rc_defaults_to_calibrated_sky130_values(pdk, calibrated):
+    pytest.importorskip("librelane")
+    from librelane.config import Config
+    from flow_config import native_defaults
+
+    config = Config({"PDK": pdk, "LAYERS_RC": None})
+    resolved = native_defaults(config)
+
+    if not calibrated:
+        assert resolved["LAYERS_RC"] is None
+        return
+    layers, = resolved["LAYERS_RC"].values()
+    assert list(resolved["LAYERS_RC"]) == ["*"]
+    assert layers["met1"] == {"res": Decimal("1.20565e-03"), "cap": Decimal("1.72375e-04")}
+    assert sorted(layers) == ["li1", "met1", "met2", "met3", "met4", "met5"]
+    assert native_defaults(resolved)["LAYERS_RC"] == resolved["LAYERS_RC"]
+    assert config["LAYERS_RC"] is None
+
+
+def test_native_wire_rc_keeps_supplied_values(tmp_path):
+    pytest.importorskip("librelane")
+    from librelane.config import Config
+    from flow_config import native_defaults
+
+    pdk = {"*tt*": {"met1": {"res": Decimal("1"), "cap": Decimal("2")}}}
+    assert native_defaults(Config({"PDK": "sky130A", "LAYERS_RC": pdk}))["LAYERS_RC"] == pdk
+    project = {"*": {"met2": {"res": 3, "cap": 4}}}
+    path = tmp_path / "work/flow/native_overrides.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"LAYERS_RC": project}))
+    config = Config({"PDK": "sky130A", "LAYERS_RC": None, "DESIGN_DIR": str(tmp_path)})
+    assert native_defaults(config)["LAYERS_RC"] == project
+
+
+def test_native_wire_rc_matches_installed_orfs_platform():
+    import glob
+    import re
+    from flow_config import SKY130_LAYERS_RC
+
+    paths = sorted(glob.glob("/nix/store/*-source/flow/platforms/sky130hd/setRC.tcl"))
+    if not paths:
+        pytest.skip("OpenROAD-flow-scripts sky130hd platform is not installed")
+    for path in paths:
+        rows = re.findall(r"set_layer_rc -layer (\S+) -capacitance (\S+) -resistance (\S+)",
+                          Path(path).read_text())
+        assert {layer: {"res": Decimal(res), "cap": Decimal(cap)} for layer, cap, res in rows} == {
+            layer: {key: Decimal(value) for key, value in rc.items()}
+            for layer, rc in SKY130_LAYERS_RC.items()}
+
+
 def test_plain_native_overrides_apply_to_all_steps_after_platform_defaults(tmp_path):
     pytest.importorskip("librelane")
     from librelane.config import Config
