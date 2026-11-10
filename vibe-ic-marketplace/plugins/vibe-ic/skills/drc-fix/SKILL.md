@@ -183,3 +183,43 @@ patterns (captured v0.2.14; now AUTOMATED by `phase3_one_shot_runner.py`, but th
   skip the repair entirely when the design is already antenna-clean (0 net
   violations ⇒ 0 pin violations); the skip path must run no `global_route` so it
   cannot disturb the realized route.
+
+## Captured rule
+
+Repeated contact, implant and well markers at zero-gap GPIO interfaces can
+come from physical geometry extending beyond a pad's LEF boundary. For the
+`sky130A` PDK with the `sky130_ef_io__` family, `_floorplan` in
+`programs/flow_chip_inputs.py` allocates at least 10 um between pads. Keep a larger
+documented distance and preserve an explicitly declared die. An insufficient
+declared die must not be silently enlarged.
+
+Use the PDK bus fillers to preserve rail continuity. The smallest filler is
+not necessarily enough. A native two-GPIO qualification measured 1,599 DRC
+markers at zero gap. A 1 um spacer reduced that to 34 but introduced or worsened
+well violations, so it was rejected. The supplied 10 um spacer cleared every
+category to zero with the original deck and rule groups enabled. The PDK's
+6.3 um deep-nwell rule and the native result remain unchanged.
+
+Run `KLayout.DRC` and `Checker.KLayoutDRC` at their original zero-violation
+limit. Do not filter cell interiors or check only the contact categories.
+This pad-pair result does not establish full-chip DRC, PDN or timing closure.
+Verify the changed chip through synthesis and the affected physical steps;
+retain every remaining native failure.
+
+## Captured rule — Preserve holes through deep geometry reduction
+
+When hierarchical DRC flags a contact as active overlap but the raw active
+layers are empty there, check the native Boolean pipeline before changing
+the PDK. A merged polygon can be correct until a later operation splits it.
+A cut through a concave hole can create an island bounded entirely by hole
+edges. Classify reconstructed contours by their winding before assigning
+holes, so holes inside that island remain empty.
+
+KLayout [PR #10](https://github.com/vibeic/klayout/pull/10) repairs that native
+cut operation. On the retained polygon, added area falls from 379740400 to
+0 database square units, lost area stays 0, and all 615751350 original units
+remain. The reduced deep Boolean consumer also keeps its 28900-unit hole
+empty with the original reduction settings. All 89 official Python QA tests
+pass, including a regression across rotations, reflections and hole order.
+This is tool-component evidence; whole-chip DRC still needs the adopted image
+and its original checker. Do not disable reduction or waive the marker.

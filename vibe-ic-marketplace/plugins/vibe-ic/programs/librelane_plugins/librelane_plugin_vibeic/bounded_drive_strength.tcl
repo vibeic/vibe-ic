@@ -29,20 +29,34 @@ proc vic_slew_violating_nets {tag} {
             error "PRR_BOUNDED_STRENGTH_REPORT_UNPARSEABLE: $row"
         }
         set objects [get_pins -quiet $pin]
-        if {[llength $objects] == 0} { set objects [get_ports -quiet $pin] }
+        if {[llength $objects] == 0} {
+            set objects [lmap port [get_ports -quiet $pin] {sta::get_port_pin $port}]
+        }
         if {[llength $objects] != 1} {
             error "PRR_BOUNDED_STRENGTH_PIN_UNRESOLVED: $pin"
         }
-        set nets [get_nets -quiet -of_objects $objects]
-        if {[llength $nets] != 1} {
+        set object [lindex $objects 0]
+        if {[$object is_top_level_port]} {
+            set term [$object term]
+            if {$term eq "NULL"} {
+                error "PRR_BOUNDED_STRENGTH_NET_UNRESOLVED: $pin"
+            }
+            set nets [list [$term net]]
+        } else {
+            set nets [get_nets -quiet -of_objects $objects]
+        }
+        if {[llength $nets] != 1 || [lindex $nets 0] eq "NULL"} {
             error "PRR_BOUNDED_STRENGTH_NET_UNRESOLVED: $pin"
         }
-        set name [get_name [lindex $nets 0]]
-        set net [$::block findNet $name]
+        set net [sta::sta_to_db_net [lindex $nets 0]]
         if {$net eq "NULL"} {
-            error "PRR_BOUNDED_STRENGTH_DB_NET_UNRESOLVED: $pin -> $name"
+            set mod_net [sta::sta_to_db_mod_net [lindex $nets 0]]
+            if {$mod_net ne "NULL"} { set net [$mod_net findRelatedNet] }
         }
-        dict incr out $name
+        if {$net eq "NULL"} {
+            error "PRR_BOUNDED_STRENGTH_DB_NET_UNRESOLVED: $pin -> [get_name [lindex $nets 0]]"
+        }
+        dict incr out [$net getName]
     }
     return $out
 }

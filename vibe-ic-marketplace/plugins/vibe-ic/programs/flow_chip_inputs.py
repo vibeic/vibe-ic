@@ -406,6 +406,8 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
              for side, instances in ordered.items()}
     minimum_gap = placement.min_pad_distance_um if placement else None
     minimum_gap = float(minimum_gap or 0)
+    if native["PDK"] == "sky130A" and library["prefix"] == "sky130_ef_io__":
+        minimum_gap = max(minimum_gap, 10.0)
     minimum = {side: spans[side] + max(len(ordered[side]) - 1, 0) * minimum_gap
                + 2 * (corner + edge) for side in SIDES}
     required_width, required_height = math.sqrt(area / util / aspect), math.sqrt(area / util * aspect)
@@ -462,7 +464,8 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
                 raise ValueError(f"Declared DIE_AREA cannot fit the pad ring on {edges}")
             conductor = max(filler_units) ** 2 // filler_gcd
             if available - max(round(spans[side] * units) for side in edges) >= (
-                    max(len(ordered[side]) for side in edges) + 1) * (conductor + base_period):
+                    max(len(ordered[side]) for side in edges) + 1) * (
+                    conductor + base_period + math.ceil(minimum_gap * units)):
                 residue = available % period
                 if residue in seen:
                     raise ValueError(f"PDK pad site/filler geometry cannot close the ring on {edges}")
