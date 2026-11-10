@@ -88,7 +88,8 @@ def test_commands_publish_output_before_the_process_exits(tmp_path, exit_code):
     assert completed.stdout == "native output\n"
     assert completed.stderr == "native diagnostic\n"
     assert commands.records == [{"command": list(map(str, completed.args)),
-                                 "exit_code": exit_code, "log": str(log)}]
+                                 "exit_code": exit_code, "log": str(log),
+                                 "seconds": commands.seconds}]
     assert commands.seconds > 0
 
 
@@ -503,3 +504,18 @@ def test_macro_closure_keeps_distinct_relative_headers(tmp_path, different):
     assert result["native_steps"][0]["status"] == ("FAIL" if different else "PASS"), result
     assert result["metrics"]["assertion_failures"] == (2 if different else 0)
     assert result["native_steps"][1]["status"] == "PASS", result
+
+
+@pytest.mark.parametrize("affinity, quota, expected", [(16, "max 100000", 16), (16, "800000 100000", 8),
+                                                       (4, "2400000 100000", 4), (8, "150000 100000", 2),
+                                                       (8, None, 8)])
+def test_container_cpus_is_the_affinity_capped_by_the_cgroup_quota(monkeypatch, tmp_path, affinity,
+                                                                   quota, expected):
+    import flow_native_adapters as adapters
+
+    limit = tmp_path / "cpu.max"
+    if quota is not None:
+        limit.write_text(quota + "\n")
+    monkeypatch.setattr(adapters.os, "sched_getaffinity", lambda pid: set(range(affinity)))
+    monkeypatch.setattr(adapters, "Path", lambda path: limit)
+    assert adapters.container_cpus() == expected

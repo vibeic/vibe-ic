@@ -1092,6 +1092,9 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["simulation_mode"] = "zero_delay"
             else:
                 row.update(sdf_delays_applied=applied, sdf_errors=errors)
+            row["commands"] = [{"tool": Path(record["command"][0]).name,
+                                "seconds": round(record["seconds"], 3)}
+                               for record in commands.records]
             return row, reports, commands
         return execute_case
     cases = list(enumerate((corner, sdf, bench) for corner, sdf in sdfs.items() for bench in benches))
@@ -1110,7 +1113,8 @@ def gls(project, directory, tool, commands, *, state, config):
                         for _, (corner, _, bench) in batch)
             continue
         tasks = [prepare_case(corner, sdf, bench, index) for index, (corner, sdf, bench) in batch]
-        with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
+        from flow_native_adapters import container_cpus
+        with ThreadPoolExecutor(max_workers=min(container_cpus(), len(tasks))) as pool:
             for row, case_reports, case_commands in pool.map(lambda task: task(), tasks):
                 rows.append(row)
                 reports.extend(case_reports)
