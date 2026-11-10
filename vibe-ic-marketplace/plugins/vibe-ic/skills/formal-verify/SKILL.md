@@ -380,3 +380,18 @@ Prove every original assertion and each new propagation assertion. Disclose
 assertions the native optimizer proves constant, and keep register-block scope
 separate from end-to-end alert transmission. Native results remain required;
 this rule does not turn a supplied harness into a proof of the declared IC.
+
+## Captured rule — distinguish an initial assertion from its lowered input
+
+When a required connectivity assertion fails after installing its real error
+check, inspect the native model as well as the RTL. A continuously driven marker
+of one paired with a constant-zero assertion input exposes an initial-read
+lowering defect. Preserve the assertion and repair the frontend's treatment of
+settled continuous drivers under `--ignore-timing`. Keep procedural initial
+variable snapshots and initial-only sampling intact. Native controls must prove
+valid bindings in either declaration order and refute missing or wrong bindings.
+
+Run the repaired frontend with the image's embedded Python and Tcl capabilities
+preserved. The normal public consumer uses Yosys `-y` for LibreLane's JSON-header
+step; standalone formal tests do not verify that build profile. Bind native tool
+tests, the selected binary and the full public entry to the same source head.
