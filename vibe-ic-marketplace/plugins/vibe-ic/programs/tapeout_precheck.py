@@ -1121,6 +1121,22 @@ def _write_non_run_record(out: Path, project: Path, pdk: Optional[str],
                       encoding="utf-8")
 
 
+def _seal_frame(project: Path, gds, geometry: dict, deliverable) -> dict:
+    """The size check's die frame for a DIE whose PDK seal ring is inside it."""
+    import _seal_ring_frame as frames
+    if deliverable != _decl.DELIVERABLE_DIE or not gds:
+        return {}
+    try:
+        if frames.placement(project) != 'inside' or not frames.measured_inside_frame(project):
+            return {}
+        layout = _ours._geom.read_layout(Path(gds))
+    except (frames.Refusal, _ours._geom.GdsError, OSError):
+        return {}
+    frame = _ours._seal_die_frame(
+        project, layout, {**geometry, "examined_top_cell": geometry.get("top_cell")})
+    return {"seal_frame": frame} if frame else {}
+
+
 def execute(project: Path, context: Optional[dict] = None, *,
             gds: Optional[Path] = None, config: Optional[dict] = None,
             directory: Optional[Path] = None) -> dict:
@@ -1166,7 +1182,9 @@ def execute(project: Path, context: Optional[dict] = None, *,
                 _ours._step_size(evidence, geometry, deliverable,
                                  origin if origin is not None else missing, area,
                                  answers.get("macro_origin_um", missing),
-                                 answers.get("macro_area_um", missing))
+                                 answers.get("macro_area_um", missing),
+                                 **_seal_frame(project, measured.get("gds") or gds,
+                                               geometry, deliverable))
             checks.append({"check": name,
                            "status": "NOT_MEASURED" if evidence.verdict == NOT_DETERMINED else evidence.verdict,
                            "detail": evidence.as_dict()})

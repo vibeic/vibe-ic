@@ -429,6 +429,86 @@ def flattened_bbox(layout: Layout, cell: str) -> BBoxResult:
     return res
 
 
+def outside_frame(layout: Layout, cell: str,
+                  frame: Tuple[float, float, float, float],
+                  skip: Set[str] = frozenset(), limit: int = 20
+                  ) -> Dict[str, Any]:
+    """What `cell` holds outside `frame` (dbu), apart from the `skip` cells.
+
+    `skip` names cells referenced directly from `cell` whose geometry is
+    accounted separately (a PDK seal generator's own cells). Returns the box
+    of everything else, the box of the skipped cells, and the top-level items
+    of the rest that reach outside the frame: a referenced cell by name, an own
+    shape by layer/datatype.
+    """
+    boxes: Dict[str, Optional[Tuple[float, float, float, float]]] = {}
+
+    def cell_box(name: str, depth: int = 0):
+        if name in boxes:
+            return boxes[name]
+        boxes[name] = None                      # a cycle contributes nothing
+        if name not in layout.cells or depth >= MAX_HIERARCHY_DEPTH:
+            return None
+        found: List[Tuple[float, float, float, float]] = []
+        for el in layout.cells[name].own_area_elements():
+            if el.xy:
+                found.append(_extent(el.xy))
+        for ref in layout.cells[name].refs():
+            placed = _placed_box(ref, cell_box(ref.sname, depth + 1) if ref.sname else None)
+            if placed:
+                found.append(placed)
+        boxes[name] = _union(found)
+        return boxes[name]
+
+    rest, skipped, outside, count = [], [], [], 0
+
+    def note(label: Dict[str, Any], item):
+        nonlocal count
+        rest.append(item)
+        # Half a database unit: a rotated reference lands on the grid only to
+        # floating-point accuracy.
+        if (item[0] < frame[0] - 0.5 or item[1] < frame[1] - 0.5
+                or item[2] > frame[2] + 0.5 or item[3] > frame[3] + 0.5):
+            count += 1
+            if len(outside) < limit:
+                outside.append({**label, 'bbox_dbu': list(item)})
+
+    top = layout.cells.get(cell)
+    for el in (top.own_area_elements() if top else []):
+        if el.xy:
+            note({'layer': f"{el.layer}/{el.datatype or 0}"}, _extent(el.xy))
+    for ref in (top.refs() if top else []):
+        placed = _placed_box(ref, cell_box(ref.sname, 1) if ref.sname else None)
+        if placed is None:
+            continue
+        if ref.sname in skip:
+            skipped.append(placed)
+        else:
+            note({'cell': ref.sname}, placed)
+    return {'rest_bbox': _union(rest), 'skipped_bbox': _union(skipped),
+            'outside': outside, 'outside_count': count}
+
+
+def _extent(points) -> Tuple[float, float, float, float]:
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _union(found) -> Optional[Tuple[float, float, float, float]]:
+    if not found:
+        return None
+    return (min(b[0] for b in found), min(b[1] for b in found),
+            max(b[2] for b in found), max(b[3] for b in found))
+
+
+def _placed_box(ref: Element, sub) -> Optional[Tuple[float, float, float, float]]:
+    if sub is None:
+        return None
+    placed = _transform([(sub[0], sub[1]), (sub[2], sub[1]),
+                         (sub[0], sub[3]), (sub[2], sub[3])], ref)
+    return _extent([(x + dx, y + dy) for dx, dy in _aref_offsets(ref) for x, y in placed])
+
+
 # --------------------------------------------------------------------------- #
 # Zero-area polygons
 # --------------------------------------------------------------------------- #

@@ -100,3 +100,30 @@ substitute file presence, a signature or an archive hash for a measurement.
 
 - Any red item routes back to its owning skill (`/sta-review`, `/drc-fix`, etc.)
 - After applicable native measurements meet their original limits, follow the owner's authorized GDS release workflow.
+
+## Captured rule — the die is the PDK seal frame, not the box of every layer
+
+When `tapeout_precheck` reports a die that is larger than declared and off the
+origin by the same amount on every side, look at WHICH layer reaches outside
+before touching the floorplan or the declaration. A PDK seal generator may
+draw its own identification marker beyond the die: the SKY130 generator
+(`advSeal_6um_gen`) puts its ring 1.8 um inside the die and also draws the
+corner area marker 81/51 as an octagon of radius 152.4 um centred on each die
+corner, so three quarters of it lie outside.
+
+`die_origin_and_size` therefore measures a DIE with an inside seal ring on the
+frame the native seal step measured (`seal_ring_verification.json`: the ring
+layers it found by measurement and their offset from each die edge; no layer
+number is declared in the plugin). The strict half stays: any top-level cell
+or shape outside that frame that is not one of the cells the seal step added
+to the top cell FAILS the check and is listed in `outside_die_frame`. If the
+seal step's layouts cannot be read, no cell is excused. Without a seal
+measurement the check is the whole-layout box, as before. The limit (the
+declared die) is unchanged.
+
+Native, image 0.4.76, `tapeout_precheck` row replayed from retained states:
+Subservient IC (sky130A, `subservient-ic-precheck-frame-r3-i0476-claude`)
+layout box (-152.4, -152.4, 2320.4, 980.4), seal frame (0, 0, 2168, 828) =
+declared die, seal cells `advSeal_6um_gen`, nothing else outside: row FAIL ->
+PASS. SPM IC (gf180mcuD, `spm-ic-precheck-frame-r3-i0476-claude`) box, frame
+and declared die all (0, 0, 3195, 991): PASS -> PASS, same numbers.
