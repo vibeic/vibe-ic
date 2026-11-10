@@ -5,6 +5,40 @@ description: Propose bounded, reversible actuator moves that trade power, perfor
 
 # PPA Optimize
 
+## Native Level 3 search
+
+Use `programs/flow_explore.py --ppa-level 3` for native search, or `--ppa` at
+the complete public physical entry. It runs the tools' shipped searches and
+uses `flow_ppa_handoff` with the ordinary native engine to measure imported
+layouts against the original limits. Record the best clean native result as
+the Level 3 baseline with its settings, metrics and measured rows. Publish
+the Level 2 adoption and use its rows for the exit code. Compare adopted area,
+power, setup and hold against the baseline at the same views. Report better,
+worse or equal per metric and treat equality as no improvement. Level 4 uses
+this baseline as its improvement target. Retain failed and unmeasured arms.
+`--native-samples` controls
+AutoTuner's own budget. Do not replace a missing runtime with another search
+library or install dependencies during product execution. Report that arm as
+NOT_MEASURED and continue LibreLane.
+
+Read the actual native corner and extraction reports. In particular, the
+shipped ORFS gf180 platform can finish at FF/best RC only. A positive setup
+slack there and router DRC0 do not establish nine-view timing or signoff
+DRC/LVS. Import the final layout and use the declared PVT/RC views and the
+original SDC before selecting it as clean. Keep native area definitions and
+power/activity assumptions visible in the comparison.
+
+AutoTuner can reject global padding smaller than detailed padding before any
+EDA tool runs. Keep those samples as native rejections; do not silently remove
+them or add a plugin rule that changes the shipped distribution. A Ray training
+iteration is not physical-flow completion; read the native final layout and
+reports rather than its iteration counter or sentinel metrics.
+
+LibreLane Optimizing chooses a synthesis strategy and stops at global
+placement. Its success does not establish routed PPA or physical signoff.
+SynthesisExploration's minimum-area strategy must go through Classic and
+native final checks. Do not treat a pre-route best point as the clean baseline.
+
 ## The boundary this skill lives inside
 
 This skill produces a **structured proposal**. It never produces a gate

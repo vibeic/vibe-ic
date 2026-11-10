@@ -34,3 +34,20 @@ Report observations separately from hypotheses. Cite source paths and native
 numbers. An untested explanation remains a hypothesis. Keep original limits
 and disclose tradeoffs in every other affected metric. No context receipt or
 separate diagnostic authorization is required.
+
+Large repeated physical-verification counts need a setup diagnosis before a
+claim about the design. Confirm the actual GDS/DEF/Magic view selected by the
+step, merged cell geometry, cell GDS/CDL pin interfaces, metal/via/track maps,
+taps/endcaps/fillers and supply/substrate connections. Group native markers by
+rule and inspect their coordinates. Report the first LVS mismatch class and
+separate missing library annotations from device/net/property differences.
+
+A measured GF180 7-track case illustrates both causes. A vendor two-supply
+GDS/LEF set lacked the declared library's explicit well/substrate pin texts;
+DEF-based extraction and a powered netlist from that foreign database produced
+thousands of spurious LVS mismatches. Native declared-SCL power connections
+and missing library texts restored unique LVS matching without changing any
+source polygon. The same layouts had real PDN errors: 0.26 µm cuts repeated
+at 0.128 µm pitch overlapped, and a 100 µm tap-placement distance violated the
+15 µm tap-distance rules. Name the measured shipped platform revision and
+actual rule families; do not generalize its result to every ORFS version.

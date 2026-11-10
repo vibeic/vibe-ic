@@ -49,15 +49,19 @@ def _bits(port: dict) -> list[str]:
     return [f"{port['name']}[{i}]" for i in range(port["msb"], port["lsb"] + step, step)]
 
 
-def netlist_area(config, state, toolbox, directory, on_tool_run=None):
-    """Read OpenROAD's area with the floorplanner's native netlist/library inputs."""
+def netlist_area(config, state, toolbox, directory, on_tool_run=None, *, database=False):
+    """Read native area from the current netlist or an imported routed database."""
     from librelane.steps import Step, StepError, StepException
 
     directory.mkdir(parents=True, exist_ok=True)
     script = directory / "area.tcl"
-    script.write_text("source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
-        "read_pnr_libs\nread_lefs\nread_current_netlist\nreport_design_area_metrics\n")
+    script.write_text("source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n" +
+        ("read_current_odb\n" if database else "read_pnr_libs\nread_lefs\nread_current_netlist\n") +
+        "report_design_area_metrics\n" + ("report_cell_usage\n" if database else ""))
     step = Step.factory.get("OpenROAD.Floorplan")(config, state)
+    if database:
+        from librelane.state import DesignFormat
+        step.inputs = [*step.inputs, DesignFormat.ODB]
     step.get_script_path = lambda: str(script)
     started = time.monotonic()
     code, ran, status, detail = None, False, "NOT_MEASURED", ""

@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 680
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 680)
+- **Total programs (excluding helpers / shims):** 683
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 683)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 679 |
+| `any` | 682 |
 
 ## Alphabetical listing
 
@@ -282,7 +282,10 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_pdn_rebuild` | any | — | flow_pdn_rebuild |
 | `flow_phase_attribution` | any | — | Describe Router decisions, RTL authorship, and native tool results. |
 | `flow_power` | any | — | Call the existing power-intent tools without initializing the physical chain. |
+| `flow_ppa_autotuner` | any | — | Run the shipped ORFS AutoTuner; install nothing and invent no search axes. |
 | `flow_ppa_comparison` | any | — | Per-field arithmetic ported from _ppa/benchmark.py:score. |
+| `flow_ppa_handoff` | any | — | Import native final views, then measure them with the ordinary native table. |
+| `flow_ppa_native` | any | — | Measure a native Level 3 baseline for the design adopted by Level 2. |
 | `flow_ppa_objective` | any | — | Native PPA comparison, porting _ppa/benchmark.py:score arithmetic. |
 | `flow_ppa_pdn` | any | — | Native PPA grid proposals from measured EM overload and PDK geometry. |
 | `flow_ppa_spool` | any | — | Self-contained native trials in the caller's existing job-folder spool. |
@@ -732,7 +735,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (679 programs)
+### `any` (682 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -990,7 +993,10 @@ _(no programs in this group)_
 - `flow_pdn_rebuild` — flow_pdn_rebuild
 - `flow_phase_attribution` — Describe Router decisions, RTL authorship, and native tool results.
 - `flow_power` — Call the existing power-intent tools without initializing the physical chain.
+- `flow_ppa_autotuner` — Run the shipped ORFS AutoTuner; install nothing and invent no search axes.
 - `flow_ppa_comparison` — Per-field arithmetic ported from _ppa/benchmark.py:score.
+- `flow_ppa_handoff` — Import native final views, then measure them with the ordinary native table.
+- `flow_ppa_native` — Measure a native Level 3 baseline for the design adopted by Level 2.
 - `flow_ppa_objective` — Native PPA comparison, porting _ppa/benchmark.py:score arithmetic.
 - `flow_ppa_pdn` — Native PPA grid proposals from measured EM overload and PDK geometry.
 - `flow_ppa_spool` — Self-contained native trials in the caller's existing job-folder spool.

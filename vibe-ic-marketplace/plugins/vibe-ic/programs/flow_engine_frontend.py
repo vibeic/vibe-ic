@@ -36,13 +36,16 @@ def phase_main(argv=None, *, scope="all"):
     parser.add_argument("--from", dest="from_name")
     parser.add_argument("--to", dest="to_name")
     parser.add_argument("--ppa-level", type=int, choices=range(5))
-    parser.add_argument("--ppa", action="store_true", help="Request native tool PPA followed by Level 4")
+    parser.add_argument("--native-samples", type=int, default=150)
+    parser.add_argument("--ppa", action="store_true", help="Request native tool PPA search (Level3)")
     parser.add_argument("--spool", nargs=2, type=Path, metavar=("OUTPUT", "RESULTS"))
     args = parser.parse_args(argv)
+    if args.native_samples < 1:
+        parser.error("--native-samples must be positive")
     args.scope = scope
     args.public_arguments = []
     for action in parser._actions:
-        if action.dest in {"project", "help", "ppa_level", "ppa", "spool"}:
+        if action.dest in {"project", "help", "ppa_level", "ppa", "spool", "native_samples"}:
             continue
         value = getattr(args, action.dest)
         if isinstance(value, bool):
@@ -490,7 +493,8 @@ def run_public(args):
         from flow_explore import explore_public
         return explore_public(project, level=level, level_source=level_source,
                               flow_args=getattr(args, "public_arguments", ()),
-                              spool=getattr(args, "spool", None))
+                              spool=getattr(args, "spool", None),
+                              native_samples=getattr(args, "native_samples", 150))
 
     def finish(summary):
         summary.update(ppa_level=level, ppa_level_source=level_source)

@@ -74,7 +74,7 @@ def native_activity(rows):
     return activity
 
 
-def run_variant(project, output, variant, cores, flow_args, ppa_level=0):
+def run_variant(project, output, variant, cores, flow_args, ppa_level=0, *, entry_level=0):
     name, overrides = variant
     destination = output / name
     row = {"name": name, "project": str(destination), "overrides": overrides,
@@ -90,7 +90,7 @@ def run_variant(project, output, variant, cores, flow_args, ppa_level=0):
         launcher = ("import os,sys; os.sched_setaffinity(0,map(int,sys.argv[1].split(','))); "
                     "os.execv(sys.executable,[sys.executable,*sys.argv[2:]])")
         command = [sys.executable, "-c", launcher, ",".join(map(str, cores)), str(ENTRY),
-                   str(destination), *flow_args, "--ppa-level", "0"]
+                   str(destination), *flow_args, "--ppa-level", str(entry_level)]
         with (output / (name + ".log")).open("w") as log:
             with subprocess.Popen(command, cwd=destination, stdout=log, stderr=subprocess.STDOUT) as completed:
                 _, status, usage = os.wait4(completed.pid, 0)
@@ -127,13 +127,20 @@ def run_variant(project, output, variant, cores, flow_args, ppa_level=0):
     return row
 
 
-def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, spool=None):
+def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, spool=None,
+            native_samples=150):
     project, output = Path(project).resolve(), Path(output).resolve()
+    if native_samples < 1:
+        raise ValueError("Native AutoTuner sample budget must be positive")
     if output.is_relative_to(project) and not output.is_relative_to(project / "reports"):
         raise ValueError("Exploration output must be outside the project or under its excluded reports directory.")
     level, level_source = selected_level(project, ppa_level)
-    if level > 2:
-        raise ValueError("Levels3/4 use the native-tool handoff, not the Levels1/2 knob driver")
+    if level == 3:
+        from flow_ppa_native import explore as native_explore
+        return native_explore(project, output, cpus=cpus, jobs=jobs, flow_args=flow_args,
+                              level_source=level_source, spool=spool, samples=native_samples)
+    if level == 4:
+        raise ValueError("Level4 requires a native Level3 result; no Level4 search is implemented")
     weights = objective_weights(project)
     output.mkdir(parents=True, exist_ok=True)
     cores = sorted(os.sched_getaffinity(0))[:min(cpus, 8)]
@@ -283,14 +290,14 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     return report
 
 
-def explore_public(project, *, level, level_source, flow_args=(), spool=None):
+def explore_public(project, *, level, level_source, flow_args=(), spool=None, native_samples=150):
     """Publish the adopted trial into the public project's canonical outputs."""
     import vibeic_temp
 
     started = time.monotonic()
     project = Path(project).resolve()
     output = project / "reports/ppa" / ("run-" + str(time.time_ns()))
-    if level > 2:
+    if level == 4:
         output.mkdir(parents=True, exist_ok=True)
         pending = {"ppa_level": level, "ppa_level_source": level_source,
                    "state": "NOT_MEASURED", "reason": "Final native-tool Stage A handoff is required before Stage B execution"}
@@ -300,9 +307,15 @@ def explore_public(project, *, level, level_source, flow_args=(), spool=None):
         (project / "reports/flow_engine.json").write_text(json.dumps(summary, indent=2) + "\n")
         return 2
     options = {"spool": spool} if spool else {}
-    result = explore(project, output, ppa_level=level, flow_args=flow_args, **options)
+    result = explore(project, output, ppa_level=level, flow_args=flow_args,
+                     native_samples=native_samples, **options)
     chosen = result.get("selected_project")
     diagnostic = chosen or result["variants"][0]["project"]
+    if diagnostic is None:
+        (project / "reports/flow_engine.json").write_text(json.dumps({
+            "ppa_level": level, "steps": [], "not_measured": 1,
+            "ppa": {"results": str(output / "results.json"), "selected": None}}, indent=2) + "\n")
+        return 2
     source = Path(diagnostic)
     if chosen:
         for folder in ("phase1", "phase2", "phase3", "steps", "work", "reports"):
@@ -347,15 +360,20 @@ def main():
     parser.add_argument("--cpus", type=int, choices=range(1, 9), default=8)
     parser.add_argument("--jobs", type=int, choices=range(1, 3), default=2)
     parser.add_argument("--ppa-level", type=int, choices=range(5),
-                        help="CLI overrides document PPA_LEVEL; default2. Levels3/4 use the native-tool handoff.")
+                        help="CLI overrides document PPA_LEVEL; default2. Level3 runs native searches.")
+    parser.add_argument("--native-samples", type=int, default=150,
+                        help="Native AutoTuner sample budget for Level3 (default150).")
     parser.add_argument("--spool", nargs=2, type=Path, metavar=("OUTPUT", "RESULTS"),
                         help="Publish self-contained native jobs and read their returned results; default is local.")
     args, forwarded = parser.parse_known_args()
+    if args.native_samples < 1:
+        parser.error("--native-samples must be positive")
     if forwarded[:1] == ["--"]:
         forwarded = forwarded[1:]
     try:
         result = explore(args.project, args.output, cpus=args.cpus, jobs=args.jobs,
-                         flow_args=forwarded, ppa_level=args.ppa_level, spool=args.spool)
+                         flow_args=forwarded, ppa_level=args.ppa_level, spool=args.spool,
+                         native_samples=args.native_samples)
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2

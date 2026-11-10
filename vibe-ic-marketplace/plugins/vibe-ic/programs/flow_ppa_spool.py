@@ -37,7 +37,8 @@ exit "$native_rc"
 '''
 
 
-def publish(project, outbox, variant, *, cpus, flow_args, level, image):
+def publish(project, outbox, variant, *, cpus, flow_args, level, image,
+            entry_level=0, native_samples=150):
     """Publish only after inputs, programs and the two contract files are ready."""
     project, outbox = Path(project).resolve(), Path(outbox).resolve()
     if outbox.is_relative_to(project) or outbox.is_relative_to(PLUGIN):
@@ -55,7 +56,8 @@ def publish(project, outbox, variant, *, cpus, flow_args, level, image):
         name, overrides = variant
         (staging / "config.json").write_text(json.dumps({
             "name": name, "overrides": overrides, "public_args": list(flow_args),
-            "cpus": cpus, "ppa_level": level, "image": image}, indent=2) + "\n")
+            "cpus": cpus, "ppa_level": level, "image": image,
+            "entry_level": entry_level, "native_samples": native_samples}, indent=2) + "\n")
         (staging / "job.json").write_text(json.dumps({
             "cpus": cpus, "label": "Native PPA trial " + name, "container": job,
             "priority": 10 if name == "reference" else 0, "keep_run": False}, indent=2) + "\n")
@@ -83,8 +85,11 @@ def worker(root):
 
     config = json.loads((root / "config.json").read_text())
     cores = sorted(os.sched_getaffinity(0))[:config["cpus"]]
+    forwarded = config["public_args"]
+    if config.get("entry_level") == 3:
+        forwarded = [*forwarded, "--native-samples", str(config["native_samples"])]
     row = run_variant(root / "inputs", root, ("project", config["overrides"]),
-                      cores, config["public_args"], config["ppa_level"])
+                      cores, forwarded, config["ppa_level"], entry_level=config.get("entry_level", 0))
     row["name"] = config["name"]
     (root / "metrics.json").write_text(json.dumps(row, indent=2) + "\n")
     return row["exit_code"] if row["exit_code"] is not None else 2

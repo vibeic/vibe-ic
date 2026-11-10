@@ -16,8 +16,7 @@ same entry with Level 0, so one trial executes one native flow. The adopted
 trial's generated outputs are published to the original project's canonical
 directories; the full population remains under `reports/ppa/`. The native flow
 report records the selected level, native trial wall time and separate total
-public wall time. `--ppa` requests the native-tool/Stage B path, which stays
-unmeasured until its final Stage A handoff is available.
+public wall time. `--ppa` requests Level 3, the native-tool search path.
 Level 0 executes the reference once. Level 1 proposes seven high-value native
 configurations, including the reference: minimum-drive exclusion, power recovery,
 resizer maximum utilization, and candidate cell area/leakage sizing limits.
@@ -42,13 +41,44 @@ The adapter reads native reports and preserves failed results. It removes its
 own published job copy after collection; returned evidence stays in RESULTS.
 Container scratch comes from the job environment, with `VIBEIC_TMP` set to the
 mounted scratch root. The adapter contains no host inventory or dispatcher.
-Levels 3 and 4 require the native-tool result handoff and are not implemented by
-this knob enumerator. Level 3 belongs to the unchanged native tools; Level 4
-enhances their best all-PASS result. This change adds no independent search engine.
-`flow_ppa_handoff.prepare_import` reads native ORFS or LibreLane result folders
-and uses the surviving State-copy kernel to prepare views. It carries no old
-PASS verdicts. Original single-corner SPEF stays separate until declared-corner
-RCX runs. This input preparation executes no Level 4 trial.
+Level 3 first runs the existing Level 2 exploration, then the unchanged native
+search tools. LibreLane SynthesisExploration highlights minimum synthesis area;
+Classic runs with that strategy (the same selection rule as native Optimizing).
+ORFS AutoTuner runs `tune --algorithm hyperopt --stop_stage finish`, seed42,
+with the platform's shipped `autotuner.json`. The default budget is150 samples;
+`--native-samples N` changes that native budget. No plugin sampler proposes
+Level 3 trials. Document-fixed axes are removed from the shipped space. A clock
+and SDC pin does not also fix utilization, aspect ratio or density addon.
+
+`flow_ppa_handoff.prepare_import` uses the surviving State-copy kernel to copy
+native final views. Imported metrics and single-corner SPEF are not signoff
+inputs. The ordinary engine runs fresh declared-corner RCX, antenna, Magic and
+KLayout DRC, LVS and STA with its original table checks and document bounds.
+Foreign layouts use the declared SCL's native supply connections when writing
+the powered netlist from DEF. Missing cell-library text annotations are copied
+with KLayout; source polygons are preserved. This reconciles vendor two-supply
+views with the declared library's explicit well/substrate pins. Magic extracts
+the supplied GDS geometry rather than falling back to DEF/LEF abstractions.
+Every finished AutoTuner layout is measured. Native padding rejections and
+other failed samples remain visible. The existing native PPA objective ranks
+the clean imports for `baseline`, which records the backend, settings, native
+metrics and exact measured rows. `selected` and `selected_project` identify the
+Level 2 adoption. The public project publishes that design and its own rows
+determine the exit code.
+
+`comparison_to_baseline` compares adopted area, power, setup and hold with the
+baseline on the same timing views. The report gives each metric a better,
+worse or equal verdict and names which design wins each metric. Equal counts
+as no improvement in the overall comparison. Level 4 uses this baseline as
+its target and adopts only an all-PASS candidate that beats it.
+`--spool OUTPUT RESULTS` runs Level 3 in a self-contained native job using the
+existing spool; native Ray resources and OpenROAD threads share its CPU budget.
+
+AutoTuner dependencies must already be in the EDA runtime. A failed native
+import is NOT_MEASURED with its log and reason; LibreLane still runs. Product
+execution never installs packages or repairs the image's ELF loader. The image
+must provide Ray built for its own runtime. Level 4 remains unimplemented; this
+handoff does not execute a Level 4 trial.
 
 Reference execution precedes the other proposals. Subsequent runs occupy
 disjoint CPU affinity groups; each group runs only one child at a time. The
