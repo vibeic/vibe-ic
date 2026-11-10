@@ -34,7 +34,35 @@ def test_directed_windows_keep_unknown_benches_and_all_full_suite_inputs(tmp_pat
     original = [bench.read_bytes() for bench in benches]
     assert directed_benches(tmp_path, benches) == [benches[0], benches[2]]
     assert [bench.read_bytes() for bench in benches] == original
-    assert directed_benches(tmp_path, [benches[-1]]) == [benches[-1]]
+    assert directed_benches(tmp_path, [benches[-1]]) == []
+
+
+@pytest.mark.parametrize('names, fallback', [(['tb_all.py'], True), (['tb_all.py', 'edge.v'], False)])
+def test_the_row_says_when_the_sdf_arm_replays_the_whole_suite(tmp_path, monkeypatch, names, fallback):
+    import flow_native_verification
+    import gls_workload
+    from flow_native_adapters import Commands
+
+    benches = [tmp_path / name for name in names]
+    for bench in benches:
+        bench.write_text('')
+    launched = []
+
+    def native(project, directory, tool, commands, *, state, config):
+        launched.append([Path(path).name for path in tool['testbenches']])
+        return {'metrics': {'gls_failures': 0}, 'reports': [], 'tool_seconds': 0, 'exit_code': 0,
+                'native_steps': [{'name': 'GLS', 'ran': True, 'exit_code': 0, 'status': 'PASS'}]}
+
+    monkeypatch.setattr(flow_native_verification, 'gls', native)
+    result = gls_workload.run(tmp_path, tmp_path, {'testbenches': list(map(str, benches))},
+                              Commands(tmp_path), state={'nl': 'n.v', 'sdf': {'nom': 's.sdf'}},
+                              config={'DESIGN_NAME': 'top'})
+    sentence = ('The suite has no directed HDL case, so the SDF arm replays the whole existing suite '
+                '(tb_all.py) at every selected corner.')
+    assert (sentence in result['detail']) is fallback
+    assert launched == [names if fallback else ['edge.v'], names]
+    summary = json.loads((tmp_path / 'workload.json').read_text())
+    assert summary['timing_suite'] == ('whole suite: no directed HDL case' if fallback else 'directed cases')
 
 
 @pytest.mark.parametrize('cocotb', [False, True])
