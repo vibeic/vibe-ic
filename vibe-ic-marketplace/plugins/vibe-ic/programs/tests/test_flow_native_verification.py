@@ -104,10 +104,14 @@ def test_native_formal_retries_an_unsupported_sv_read_without_changing_propertie
     harness.write_text("`include \"settings.vh\"\nmodule proof import unit_pkg::*; (input clk);\n"
         "(* anyseq *) reg rst_n; reg valid=0; wire [1:0] q; unit dut(clk,rst_n,q);\n"
         "always @(posedge clk) begin valid<=1; if(valid && !$past(rst_n)) assert(q==`RESET_VALUE); end endmodule\n")
-    path = (lambda p: p.name) if relative else str
     deck = source / "proof.sby"
-    deck.write_text(emit_invariant_sby([path(package), path(rtl)], path(harness),
-        "proof", [], [], prove_depth=8, bmc_depth=8, include_files=[str(header)]))
+    body = emit_invariant_sby([str(package), str(rtl)], str(harness),
+        "proof", [], [], prove_depth=8, bmc_depth=8, include_files=[str(header)])
+    if not relative:
+        script, files = body.split("[files]\n")
+        body = script + "[files]\n" + "\n".join(
+            str((source / entry).resolve()) for entry in files.splitlines() if entry) + "\n"
+    deck.write_text(body)
     original = deck.read_bytes(), harness.read_bytes(), rtl.read_bytes()
     output = tmp_path / "output"
     output.mkdir()
@@ -218,21 +222,35 @@ def test_native_formal_retries_enum_methods_with_original_assertions(tmp_path, c
     commands = Commands(output)
     result = formal(tmp_path, output, {"top":"system"}, commands)
     rows = [r for r in result["native_steps"] if r["name"] in {"SymbiYosys.prove", "SymbiYosys.bmc"}]
-    expected = "NOT_MEASURED" if case in {"next","temporal"} else "FAIL" if case == "bad" else "PASS"
-    assert len(rows)==2 and {r["status"] for r in rows}=={expected},result
+    assert len(rows)==2,result
     assert {p:p.read_bytes() for p in originals}==originals
     retries = list(output.rglob("slang_frontend.sby"))
     assert len(retries)==2,result
+    models = [(retry.parent / "slang_frontend/model/design.il").is_file() for retry in retries]
+    if not any(models):
+        assert case in {"next", "temporal"},result
+        assert {r["status"] for r in rows}=={"NOT_MEASURED"},result
+        assert "unproved_required_properties" not in result["metrics"],result
+        diagnostic = result["detail"].lower()
+        assert "unsupported" in diagnostic or "unimplemented" in diagnostic,result
+        assert ("next" in diagnostic if case == "next" else
+                "sva" in diagnostic or "sequence" in diagnostic),result
+    else:
+        assert all(models),result
+        # The next() fixture searches the entire enum: its comparison with
+        # state!=S0 is false at S1/S2. The temporal property checks the prior
+        # antecedent on the following edge and must hold for every input.
+        expected = "FAIL" if case in {"bad", "next"} else "PASS"
+        assert {r["status"] for r in rows}=={expected},result
+        assert result["metrics"]["unproved_required_properties"]==int(expected == "FAIL"),result
     for retry in retries:
         text=retry.read_text()
         assert "--no-synthesis-define" in text and "--ignore-assertions" not in text
-        assert "depth 8" in text and str(harness) in text
+        assert "depth 8" in text
+        staged = retry.parent / "slang_frontend/src" / harness.name
+        assert staged.read_bytes()==originals[harness]
     assert not any("-DSYNTHESIS" in r["command"] for r in commands.records)
-    if case=="temporal":
-        assert "SVA" in result["detail"] or "sequence" in result["detail"].lower(),result
     assert not list(output.rglob("slang_frontend_standard.sby")),result
-    if case=="next":
-        assert "next" in result["detail"] and "unproved_required_properties" not in result["metrics"],result
 
 
 def test_native_sby_uses_the_selected_yosys(tmp_path, monkeypatch):

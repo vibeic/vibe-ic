@@ -344,3 +344,11 @@ fixed tool environment can otherwise invoke its packaged Yosys while the
 adapter's model and cover readers use a different build. Preserve an explicit
 `--yosys` selection. Do not put a shell wrapper in front of SBY to select a
 frontend. The command record must show the executable actually selected.
+
+Frontend regression controls state the property's expected truth: a supported
+model must prove the true property and refute the false one. If the frontend
+explicitly refuses a construct before producing a model, preserve
+NOT_MEASURED and the named native diagnostic, with no proof metric. Do not
+make an expected "unsupported SVA" error the success condition of a test;
+adding native support must exercise the proof instead. Bind the staged source
+bytes rather than assuming the deck still contains an absolute creator path.
