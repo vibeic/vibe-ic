@@ -414,3 +414,34 @@ Retain every DUT assertion, engine and bound. Cover a request after reset releas
 followed by the asserted response, and refute a broken post-reset response under
 the same startup condition. A source assumption and a passing safety proof alone
 do not establish that the operational antecedent is reachable.
+
+## Captured rule — close a timed-out obligation on its native sequential cone
+
+When a multi-output proof times out, retain its original tasks and property IDs.
+An additional native SBY task can select one original assertion or an exact small
+group, check that the selection contains the requested number of cells, remove
+the other assertion/cover sinks and
+let the tool prune unused logic. Preserve the selected statement, hardware,
+initial state, free inputs, clocks, assumptions, engines, bounds and timeout.
+Check the native assertion ID and assumption count after elaboration. A missing
+selection is an error, never an empty proof.
+
+Record a scoped PASS for that ID while all other unresolved IDs stay UNKNOWN.
+A failed original task must still fail the consumer even when the scoped task
+passes. Do not promote the result to the complete core or IC. If helper
+invariants are needed, add them as assertions that the same engines prove on
+the same model; never convert them into assumptions or use an unproved helper.
+
+For replicated sparse FSMs, a long error-to-alert property may need a state
+legality invariant before PDR can finish. Read the vendor enum decoder and each
+FSM's next-state/default branches. In the owned harness, assert that each
+encoded register remains legal on its existing clock and reset. Keep those
+helpers enabled only in the additional scoped tasks. Require the native engines
+to prove every helper and every original target; retain all original whole-core
+tasks with helpers disabled. Check all native IDs and assumptions after reading
+the model. Never turn a proved or unproved helper into an assumption.
+
+This is a proof of the unchanged nominal trace model. If that model has no
+injected state faults, state-legality proofs do not establish fault-injection
+coverage; conditional-enable covers do not show that an illegal-state trigger
+was reached. Report that boundary alongside the original assertion results.
