@@ -418,8 +418,9 @@ do not establish that the operational antecedent is reachable.
 ## Captured rule — close a timed-out obligation on its native sequential cone
 
 When a multi-output proof times out, retain its original tasks and property IDs.
-An additional native SBY task can select one original assertion, check that the
-selection contains exactly one cell, remove the other assertion/cover sinks and
+An additional native SBY task can select one original assertion or an exact small
+group, check that the selection contains the requested number of cells, remove
+the other assertion/cover sinks and
 let the tool prune unused logic. Preserve the selected statement, hardware,
 initial state, free inputs, clocks, assumptions, engines, bounds and timeout.
 Check the native assertion ID and assumption count after elaboration. A missing
@@ -430,3 +431,17 @@ A failed original task must still fail the consumer even when the scoped task
 passes. Do not promote the result to the complete core or IC. If helper
 invariants are needed, add them as assertions that the same engines prove on
 the same model; never convert them into assumptions or use an unproved helper.
+
+For replicated sparse FSMs, a long error-to-alert property may need a state
+legality invariant before PDR can finish. Read the vendor enum decoder and each
+FSM's next-state/default branches. In the owned harness, assert that each
+encoded register remains legal on its existing clock and reset. Keep those
+helpers enabled only in the additional scoped tasks. Require the native engines
+to prove every helper and every original target; retain all original whole-core
+tasks with helpers disabled. Check all native IDs and assumptions after reading
+the model. Never turn a proved or unproved helper into an assumption.
+
+This is a proof of the unchanged nominal trace model. If that model has no
+injected state faults, state-legality proofs do not establish fault-injection
+coverage; conditional-enable covers do not show that an illegal-state trigger
+was reached. Report that boundary alongside the original assertion results.
