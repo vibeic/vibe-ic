@@ -1073,6 +1073,42 @@ def test_chip_eqy_preserves_mapped_state_alias_matchpoints(tmp_path, different):
 
 
 @pytest.mark.parametrize("different", [False, True])
+def test_eqy_refines_only_failed_cut_input_cones(tmp_path, different):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    reset_docs(tmp_path)
+    gold, gate, cells = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    header = ("module unit(input clk,rst_n,data,other_data,output result,independent);\n"
+        "wire qualifier=rst_n & data;reg q;reg [2:0] other;\n"
+        "always @(posedge clk) if(!rst_n) other<=0;else other<={other[1:0],other_data};\n"
+        "assign result=q ^ qualifier;assign independent=other[2];\n")
+    gold.write_text(header + "always @(posedge clk) if(!rst_n) q<=0;else q<=qualifier;endmodule\n")
+    gate.write_text(header + f"always @(posedge clk) q<={'~' if different else ''}qualifier;endmodule\n")
+    cells.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(cells)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert result["native_steps"][0]["status"] == ("FAIL" if different else "PASS"), result
+    assert isinstance(result["exit_code"], int), result
+    assert bool(result["exit_code"]) is different, result
+    final = [json.loads(path.read_text())["partition"]
+             for path in (tmp_path / "scratch/partitions").glob("*.json")]
+    assert len(final) > 1
+    assert not any("q" in part["outbits"] and any(name.startswith("other[")
+                   for name in part["outbits"]) for part in final)
+    if not different:
+        initial = next(path for path in tmp_path.glob("scratch*")
+                       if path.is_dir() and path.name != "scratch"
+                       and eqy_partitions(path)[0] == "FAIL")
+        before = [json.loads(path.read_text())["partition"]
+                  for path in (initial / "partitions").glob("*.json")]
+        output_bits = lambda parts: {(wire, bit) for part in parts
+                                    for wire, bits in part["outbits"].items() for bit in bits}
+        assert output_bits(before) == output_bits(final)
+        assert list((initial / "strategies").glob("*/sat/trace.vcd"))
+
+
+@pytest.mark.parametrize("different", [False, True])
 @pytest.mark.parametrize("pad_free", [False, True])
 def test_chip_eqy_partitions_independent_matched_state_cones(tmp_path, different, pad_free):
     if not shutil.which("eqy"):
