@@ -1113,11 +1113,8 @@ def gls(project, directory, tool, commands, *, state, config):
                         for _, (corner, _, bench) in batch)
             continue
         tasks = [prepare_case(corner, sdf, bench, index) for index, (corner, sdf, bench) in batch]
-        # One Icarus case is one core; a compiled case runs its own threads.
         from flow_native_adapters import container_cpus
-        threads = int(tool.get("simulation_threads", 4)) if compiled_simulator else 1
-        workers = max(1, container_cpus() // threads)
-        with ThreadPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
+        with ThreadPoolExecutor(max_workers=min(container_cpus(), len(tasks))) as pool:
             for row, case_reports, case_commands in pool.map(lambda task: task(), tasks):
                 rows.append(row)
                 reports.extend(case_reports)
