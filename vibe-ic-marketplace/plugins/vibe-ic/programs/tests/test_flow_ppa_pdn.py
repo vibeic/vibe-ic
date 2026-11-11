@@ -78,3 +78,53 @@ def test_native_activity_uses_final_fanout_not_an_earlier_repaired_count():
     rows=[{'native_metrics':{'design__max_fanout_violation__count':10}},
           {'native_metrics':{'design__max_fanout_violation__count':0}}]
     assert native_activity(rows)['fanout_violations']==0
+
+
+def test_compact_mapping_uses_native_repair_families_within_level_two_budget(tmp_path):
+    from flow_ppa_variants import native_candidates
+
+    resolved = {**context(tmp_path), 'SYNTH_STRATEGY': 'AREA 0', 'FP_CORE_UTIL': 30,
+                'CTS_MAX_CAP': .2, 'CTS_MAX_SLEW': 3,
+                'EXTRA_EXCLUDED_CELLS': ['operator_pattern', '*_1']}
+    activity = {'steps': ['Yosys.Synthesis', 'OpenROAD.Floorplan', 'OpenROAD.GeneratePDN',
+                          'Vibeic.PostRouteSizing', 'OpenROAD.CTS'],
+                'em_worst_utilization_pct': 102, 'fanout_violations': 1, 'cts_preclustering': True}
+    first = dict(native_candidates(tmp_path, {}, resolved, level=1, activity=activity))
+    assert first['synthesis_area_2'] == {'SYNTH_STRATEGY': 'AREA 2'}
+    candidates = dict(native_candidates(tmp_path, {}, resolved, level=2, activity=activity))
+    assert len(candidates) <= 24
+    repair = candidates['electrical_1_2_2']
+    assert candidates['compact_electrical_1_2'] == {
+        **repair, 'SYNTH_STRATEGY': 'AREA 2', 'FP_CORE_UTIL': 35,
+        'EXTRA_EXCLUDED_CELLS': ['operator_pattern']}
+    assert candidates['compact_recover_power']['VIBEIC_PRR_RECOVER_POWER_PCT'] == 100
+    assert candidates['compact_native_clock']['CTS_MAX_CAP'] == 0
+    assert candidates['compact_native_clock']['CTS_MAX_SLEW'] == 0
+    assert 'CTS_SINK_CLUSTERING_SIZE' not in candidates['compact_native_clock']
+    fixed = native_candidates(tmp_path, {}, {**resolved, 'DIE_AREA': [0, 0, 100, 100]},
+                              level=2, activity=activity)
+    assert all('FP_CORE_UTIL' not in settings for _, settings in fixed)
+
+    import json
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {
+        'constraint_declarations': [{'kind': 'flow_setting', 'token': key, 'value': resolved[key]}
+                                    for key in ('FP_CORE_UTIL', 'SYNTH_STRATEGY', 'EXTRA_EXCLUDED_CELLS')]}}))
+    pinned = native_candidates(tmp_path, {}, resolved, level=2, activity=activity)
+    assert all(not (settings.keys() & {'FP_CORE_UTIL', 'SYNTH_STRATEGY', 'EXTRA_EXCLUDED_CELLS'})
+               for _, settings in pinned)
+
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {
+        'constraint_declarations': [
+            {'kind': 'flow_setting', 'token': 'FP_CORE_UTIL', 'value': '30-32%', 'scope': 'gf180mcu'},
+            {'kind': 'flow_setting', 'token': 'FP_CORE_UTIL', 'value': '35-45%', 'scope': 'sky130'},
+        ]}}))
+    ranged = dict(native_candidates(tmp_path, {}, {**resolved, 'PDK': 'gf180mcuD'},
+                                    level=2, activity=activity))
+    assert ranged['compact_electrical_1_2']['FP_CORE_UTIL'] == 32
+    assert 'VIBEIC_PRR_SLEW_MARGIN_PCT' not in ranged['compact_electrical_1_1']
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {
+        'constraint_declarations': [{'kind': 'flow_setting', 'token': 'CTS_MAX_CAP', 'value': .2}]}}))
+    clock_pinned = dict(native_candidates(tmp_path, {}, resolved, level=2, activity=activity))
+    assert 'compact_native_clock' not in clock_pinned

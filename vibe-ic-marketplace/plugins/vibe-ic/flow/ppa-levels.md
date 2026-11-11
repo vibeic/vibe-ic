@@ -20,6 +20,7 @@ public wall time. `--ppa` requests Level 3, the native-tool search path.
 Level 0 executes the reference once. Level 1 proposes seven high-value native
 configurations, including the reference: minimum-drive exclusion, power recovery,
 resizer maximum utilization, and candidate cell area/leakage sizing limits.
+When native synthesis ran, the population also considers AREA 2 within that budget.
 Document-pinned settings are removed from the proposal space. Identical remaining
 overrides are deduplicated, so a constrained design can have fewer candidates.
 
@@ -33,6 +34,15 @@ does not establish this. The report names skipped/inactive axes. Padding aliases
 and global/per-layer route aliases are deduplicated by their native effect.
 Document density aliases pin the canonical density target. Native ORFS's density
 addon is used by Stage A; LibreLane consumes its native density-target setting.
+Level 2 also tries a compact mapping with AREA 2 and the minimum-drive cells
+when those settings are free to move. On an automatic floorplan it tries five
+additional utilization points up to 60% and within any applicable document
+range. Scalar utilization pins and fixed geometry keep their original settings.
+The compact mapping is tried with native PDN and CTS proposals where the
+reference supplies that evidence, using ordinary slew repair and the measured
+repair family's headroom probe. Compact trials also try native power recovery
+and automatic CTS characterization when those controls are active and unpinned.
+The ordinary all-PASS selection and 24-trial budget apply to these combinations.
 Execution stays local within the CPU budget by default. The optional
 `--spool OUTPUT RESULTS` publishes self-contained jobs through the caller's
 job-folder spool. Each folder contains `job.json` and `run.sh`; the worker writes

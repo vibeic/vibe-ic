@@ -108,10 +108,16 @@ def run_variant(project, output, variant, cores, flow_args, ppa_level=0, *, entr
                 if isinstance(directory, str):
                     config = _load(Path(directory) / "config.json")
                     settings.update({key: config[key] for key in (
-                        "CLOCK_PERIOD", "PDK", "STD_CELL_LIBRARY", "STA_CORNERS",
+                        "CLOCK_PERIOD", "PDK", "STD_CELL_LIBRARY", "STA_CORNERS", "SYNTH_STRATEGY",
                         "EXTRA_EXCLUDED_CELLS", "MAX_FANOUT_CONSTRAINT",
                         RECOVERY, *MAX_UTIL, *SIZING, *L2_SETTINGS, *PDN_CONTEXT, *PDN_SETTINGS)
                         if key in config})
+                    if call["name"] == "OpenROAD.Floorplan":
+                        settings.update({key: config[key] for key in (
+                            "FP_CORE_UTIL", "DIE_AREA", "CORE_AREA", "FP_DEF_TEMPLATE") if key in config})
+                    if call["name"] == "OpenROAD.CTS":
+                        settings.update({key: config[key] for key in (
+                            "CTS_MAX_CAP", "CTS_MAX_SLEW") if key in config})
         row.update(exit_code=completed.returncode,
             rows=[{"name": step["name"], "status": step["status"]} for step in rows],
             metrics={key: metrics.get(key) for key in METRICS.values()},
@@ -180,6 +186,9 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         reference = run_variant(project, output, baseline, groups[0], flow_args, level)
     activity = reference.get("native_activity", {})
     candidates = variants(project, level=level, resolved=reference["resolved_settings"], activity=activity)
+    document_pins = pinned_settings(project)
+    if any("FP_CORE_UTIL" in overrides for _, overrides in candidates[1:]):
+        document_pins.discard("FP_CORE_UTIL")
     rows = [reference, *[{"name": name, "project": str(output / name), "overrides": overrides,
                           "state": "PROPOSED", "exit_code": None, "rows": [],
                           "metrics": {}, "all_pass": False} for name, overrides in candidates[1:]]]
@@ -189,10 +198,14 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
               "cpu_budget": len(cores), "jobs": workers, "public_args": list(flow_args),
               "executor": "spool" if spool else "local", "weights": weights, "variants": rows,
               "sampling_seed": SAMPLE_SEED if level == 2 else None,
-              "pinned_native_settings": sorted(pinned_settings(project)),
+              "pinned_native_settings": sorted(document_pins),
               "knob_families": ["minimum drive exclusion", "recover_power", "resizer max utilization",
                                 "candidate cell sizing area/leakage limits"],
               "native_activity": activity}
+    if any(name == "synthesis_area_2" for name, _ in candidates):
+        report["knob_families"].append("synthesis strategy")
+    if any(name.startswith("compact") for name, _ in candidates):
+        report["knob_families"].append("compact mapping and floorplan")
     if level == 2:
         axes, skipped = level_two_axes(reference["resolved_settings"], activity)
         report.update(knob_families=report["knob_families"] + sorted(axes), skipped_knobs=skipped)

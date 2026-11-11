@@ -94,7 +94,8 @@ def implementation_setting(key: str) -> bool:
 def native_excluded_cells(config):
     excluded = [*(config.get("EXTRA_EXCLUDED_CELLS") or []), "*dly*", "*delay*"]
     if str(config.get("PDK", "")).lower().startswith("gf180mcu"):
-        # OpenROAD-flow-scripts flow/platforms/gf180/config.mk sets DONT_USE_CELLS = *_1.
+        # The reference follows ORFS's gf180 DONT_USE_CELLS policy. Exploration
+        # compares removing this mask together with native electrical repair.
         excluded.append("*_1")
     return list(dict.fromkeys(excluded))
 
@@ -258,13 +259,8 @@ def _value(value: Any) -> Any:
     return int(number) if number.is_integer() else number
 
 
-def _core_utilization(value: Any) -> Any:
-    """Choose the roomy endpoint of a document-authorized utilization range.
-
-    This is a floorplan implementation choice, not a timing/DRC limit. Keep
-    ordinary scalar/default settings unchanged and do not interpret ranges
-    for any other native setting.
-    """
+def core_utilization_range(value: Any) -> tuple[float, float] | None:
+    """Read the two authorized endpoints of a declared FP_CORE_UTIL range."""
     if isinstance(value, str):
         match = re.fullmatch(
             r"\s*(\d+(?:\.\d+)?)\s*%?\s*[-–—]\s*"
@@ -273,8 +269,22 @@ def _core_utilization(value: Any) -> Any:
             low, high = map(float, match.groups())
             if not 0 < low <= high <= 100:
                 raise ValueError(f"Invalid FP_CORE_UTIL range: {value}")
-            return int(low) if low.is_integer() else low
+            return low, high
+    return None
+
+
+def _core_utilization(value: Any) -> Any:
+    """Choose the roomy endpoint for the ordinary floorplan."""
+    bounds = core_utilization_range(value)
+    if bounds:
+        low = bounds[0]
+        return int(low) if low.is_integer() else low
     return _value(value)
+
+
+def setting_scope_matches(scope, pdk):
+    return not scope or (fnmatch.fnmatch(pdk.lower(), str(scope).lower())
+                         or pdk.lower().startswith(str(scope).lower().rstrip("*_")))
 
 
 def _settings(fields: dict, pdk: str) -> dict:
@@ -285,8 +295,7 @@ def _settings(fields: dict, pdk: str) -> dict:
         if row.get("kind") != "flow_setting" or key not in SETTINGS:
             continue
         scope = row.get("scope")
-        if scope and not (fnmatch.fnmatch(pdk.lower(), str(scope).lower())
-                          or pdk.lower().startswith(str(scope).lower().rstrip("*_"))):
+        if not setting_scope_matches(scope, pdk):
             continue
         value = row.get("value")
         if value is None:
