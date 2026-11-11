@@ -200,6 +200,73 @@ def directed_benches(project, benches):
     return selected
 
 
+def _produce_directed_benches(project, directory):
+    import _path_layout as layout
+    from stated_vector_bus_oracle_gen import stated_answer, stated_message
+    from testbench_gen import _emit_case_stated_vector_bus, load_l10_cases, producer_scope
+
+    cases = load_l10_cases(project) or []
+    if not cases:
+        return [], None
+    report = {'scope': producer_scope(cases, kind=None), 'stated_vector_unbound': []}
+    top, surface, refusal = None, [], ''
+    try:
+        l9 = json.loads((layout.generated_docs_dir(project) / 'L9_INTEGRATION_SPEC.json').read_text())
+        top = l9['top_module']
+        ports = l9.get('top_ports') or l9.get('ports')
+        if not isinstance(top, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', top):
+            raise ValueError('L9 does not declare a legal logical top module')
+        if not isinstance(ports, list) or not ports:
+            raise ValueError('L9 does not declare the logical port surface')
+        names = set()
+        for port in ports:
+            name, direction, width = port['name'], port['direction'], port['width']
+            if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name)
+                    or name in names or direction not in {'input', 'output', 'inout'}
+                    or type(width) is not int or width < 1):
+                raise ValueError('L9 logical ports need unique names, directions and positive integer widths')
+            names.add(name)
+            if width > 1:
+                msb, lsb = port['msb'], port['lsb']
+                if type(msb) is not int or type(lsb) is not int or abs(msb - lsb) + 1 != width:
+                    raise ValueError('L9 logical vector bounds disagree with its width')
+                bounds = f'[{msb}:{lsb}]'
+            else:
+                bounds = ''
+            surface.append((direction, bounds, name))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        refusal = 'Declared L9 logical surface unavailable: ' + str(exc)
+    output = directory / 'directed_cases'
+    output.mkdir(exist_ok=True)
+    report.update(dut_module=top, dut_resolution=refusal or 'declared L9 logical surface')
+    selected = []
+    names = [case.get('name') for case in cases]
+    for case in cases:
+        name = case.get('name')
+        try:
+            answer, why = stated_answer(case)
+            message, message_why = stated_message(case)
+        except (AttributeError, TypeError, ValueError) as exc:
+            report['stated_vector_unbound'].append({'case': name, 'reason': 'Declared literal unavailable: ' + str(exc)})
+            continue
+        if answer is not None:
+            why = message_why if message is None else ''
+        if message and message['kind'] == 'repeat':
+            why = 'Repeat payload remains in the complete functional suite'
+        why = why or refusal
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) or names.count(name) != 1:
+            why = 'Declared case needs an exact unique legal name'
+        if why:
+            report['stated_vector_unbound'].append({'case': name, 'reason': why})
+            continue
+        bench = _emit_case_stated_vector_bus(project, case, top, surface, output, report)
+        if bench is not None:
+            selected.append(bench)
+    path = output / 'producer.json'
+    path.write_text(json.dumps(report, indent=2) + '\n')
+    return selected, path
+
+
 def run(project, directory, tool, commands, *, state, config):
     from decimal import Decimal
     import sdf_gate_sim as native
@@ -214,6 +281,9 @@ def run(project, directory, tool, commands, *, state, config):
     reports, paths, pad_test = [], [], None
     try:
         directed = directed_benches(project, benches)
+        if not directed:
+            directed, producer = _produce_directed_benches(project, directory)
+            reports.extend([*directed, *([producer] if producer else [])])
         timing = directed or benches
         chip = project / 'work/flow/chip'
         # Retained chip inputs do not make a Classic hard macro a pad wrapper.
