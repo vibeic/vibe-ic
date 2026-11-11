@@ -43,3 +43,5 @@ When one document declares different IC and IP periods, preserve the Route
 column through the declaration reader and L19. Verify the public Phase 1,
 native configuration and consumed SDC for each delivery route and PDK.
 Each IP run uses the period declared for that IP route.
+An unrecognized Route cell for the selected PDK makes the declaration
+ambiguous. Name the cell and source in the diagnostic before using any period.

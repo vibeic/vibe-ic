@@ -695,6 +695,10 @@ def _clock_target_record(project: Path, fields: Dict[str, Any], *, route=None
 
     try:
         rep = _ctp.resolve(project, pdk=pdk, route=route)
+    except ValueError as exc:
+        if str(exc).startswith("L19_CONSTRAINT_AUTHORITY_CONFLICT:"):
+            raise
+        return None
     except Exception:
         return None
     if rep.get("period_ns") is not None:

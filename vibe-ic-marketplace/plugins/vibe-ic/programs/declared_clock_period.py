@@ -286,7 +286,16 @@ def declared_period_ns(docs: Sequence[Path],
                        "(a qualifying table needs a header naming a period "
                        "AND a header naming a library/PDK key)")
         return rep
-    hits = [row for row in match_rows(all_rows, candidates)
+    matching = match_rows(all_rows, candidates)
+    invalid = [row for row in matching if "route" in row
+               and row["route"] not in {"ic", "ip"}]
+    if invalid:
+        rep.update(ambiguous=True, matches=matching, invalid_route_cells=invalid)
+        rep["note"] = "Invalid Route cell(s): " + "; ".join(
+            f"{row['route']!r} at {row['source']}:{row['line']} {row['row']}"
+            for row in invalid)
+        return rep
+    hits = [row for row in matching
             if not row.get("route") or row["route"] == route]
     scoped = [row for row in hits if row.get("route")]
     hits = scoped or hits
