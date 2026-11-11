@@ -533,13 +533,16 @@ pass and no scene-selection change is included in this fix.
 
 ## Captured rule — the SDF arm needs directed cases the documents declare
 
-A gate-level row that runs for hours is first a question about WHAT the SDF
-arm simulates. `gls_workload.directed_benches` gives the Icarus SDF arm the
-directed HDL cases of the suite; when the documents declare none, the arm
-replays the whole suite at every corner and the row detail now says so ("The
-suite has no directed HDL case, so the SDF arm replays the whole existing
-suite (...) at every selected corner"). Do not drop a corner, shorten the
-contract test or move it between arms to save time.
+A gate-level row that runs for hours first needs its actual SDF workload
+read. `gls_workload.run` uses existing directed HDL cases first. If none exist,
+it calls the existing stated-vector producer when the declared L9 logical
+surface matches that producer. The producer uses the provided L4 register map
+and L10 literal message and expected answer; it does not compute an answer or
+invent register addresses. Generated cases go into the run's `directed_cases/`
+folder, with ordinary producer refusals retained. Repeat payloads stay in the
+complete compiled suite. If no case can be produced, the existing whole-suite
+SDF fallback remains explicit. Keep every selected corner, signal pad path,
+original assertion, limit and complete compiled functional suite.
 
 Fix it in the design documents: declare short directed cases, one per
 timing-relevant transaction (a write to every register observed at an output,
@@ -563,3 +566,17 @@ wall 27 s / 66 s; chain 11 h -> 26 min. Both rows stay FAIL on the unchanged
 compiled arm: Verilator rejects the gf180 UDP `primitives.v` (BLKANDNBLK), so
 the contract test still has no zero-delay gate-level run on this image; it
 passes in `functional_simulation_and_coverage`.
+
+SHA256 IC, sky130A, stock image 0.4.78, native Step 75 on the original retained
+routed checkpoint: five cases produced from provided L4/L9/L10 documents plus
+the 77-path signal-pad probe pass at the selected TT corner. Each of the six
+Icarus runs applies 67,123 SDF delays, totaling 402,738, with zero annotation
+errors and zero failures. The complete compiled suite passes 6/6 with no skips;
+its native log includes the one-million-byte message and 76,451,050.20 ns of
+simulation. Icarus does not implement SDF timing checks; setup/hold stay with STA.
+The producer change's 116 matched native program cases improve 114 PASS/2 FAIL
+to 116 PASS/0 FAIL, with no new failures. Five nonfailing controls retain the
+compiled bench bytes, seed samples and native simulated intervals. The separate
+wrong-answer control fails timing and leaves the compiled arm unexecuted.
+This is the candidate GLS row's result; final GLS and whole-chain acceptance
+still need their own native results.
