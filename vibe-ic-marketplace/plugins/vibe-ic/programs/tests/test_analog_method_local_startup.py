@@ -35,9 +35,18 @@ def test_repo_declared_pdk_startup_is_independent_of_model_staging(tmp_path, mon
         model.write_text('.model neutral_diode D\n')
         assert availability.resolve_pdk(family, project=project, container='')['source'] == 'project_custom_pdk'
     environment, source = native._local_ngspice_startup(project, project, 'test-runtime')
-    assert environment == {'PDK_ROOT': str(root), 'PDK': family,
-                           'SPICE_USERINIT_DIR': str(init.parent)}
-    assert source == {'path': str(init)}
+    assert environment['PDK_ROOT'] == str(root)
+    assert environment['PDK'] == family
+    if staged:
+        view = Path(source['path'])
+        assert source['pdk_startup'] == str(init)
+        assert source['sourcepath'] == [str(model.parent)]
+        assert environment['SPICE_USERINIT_DIR'] == str(view.parent)
+        assert view.read_text() == ('setcs sourcepath = ( "' + str(model.parent)
+                                    + '" $sourcepath )\n' + init.read_text())
+    else:
+        assert environment['SPICE_USERINIT_DIR'] == str(init.parent)
+        assert source == {'path': str(init)}
 
 
 def test_staged_models_do_not_select_an_undeclared_installed_startup(tmp_path, monkeypatch):
@@ -56,6 +65,39 @@ def test_staged_models_do_not_select_an_undeclared_installed_startup(tmp_path, m
     monkeypatch.setattr(availability, 'local_pdks_root', lambda *a: str(root))
     assert availability.resolve_pdk('foreign_omega', container='')['available'] is False
     assert native._local_ngspice_startup(project, project, 'test-runtime') == ({}, None)
+
+
+@pytest.mark.parametrize('working_directory', [None, 'block'])
+def test_staged_model_search_precedes_installed_models(tmp_path, monkeypatch, working_directory):
+    import analog_pdk_availability as availability
+
+    project = tmp_path / 'project'
+    docs = project / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(
+        json.dumps({'fields': {'pdk_target': 'process_alpha'}}))
+    models = project / 'input/pdk/models with space'
+    models.mkdir(parents=True)
+    model = models / 'device.lib'
+    model.write_text('.model device_alpha D\n')
+    runtime = tmp_path / 'runtime'
+    init = runtime / 'process_alpha/libs.tech/ngspice/.spiceinit'
+    init.parent.mkdir(parents=True)
+    init.write_text('setcs sourcepath = ( $sourcepath /runtime/models )\n')
+    before = model.read_bytes(), init.read_bytes()
+    monkeypatch.setattr(availability, 'local_pdks_root', lambda *args: str(runtime))
+    monkeypatch.setattr(availability, 'resolve_pdk', lambda target, project=None, **kwargs:
+        {'source': 'project_custom_pdk', 'spice_libs': [str(model)]} if project else
+        {'available': True, 'source': 'container_installed', 'matched_dir': 'process_alpha',
+         'pdk_root': str(runtime / 'process_alpha')})
+    cwd = project / working_directory if working_directory else None
+    environment, selected = native._local_ngspice_startup(project, cwd, 'runtime')
+    startup = Path(selected['path'])
+    assert startup.read_text() == ('setcs sourcepath = ( "' + str(models)
+                                   + '" $sourcepath )\n' + init.read_text())
+    assert selected['pdk_startup'] == str(init)
+    assert environment['SPICE_USERINIT_DIR'] == str(startup.parent)
+    assert (model.read_bytes(), init.read_bytes()) == before
 
 
 @pytest.mark.parametrize('startup', ['builtin', 'missing', 'cwd'])
@@ -159,9 +201,12 @@ def test_real_a07_psp_uses_the_same_runtime_startup(tmp_path, psp_runtime, mode)
     assert row['metrics']['vout'] == pytest.approx(1.0)
     assert row['metrics']['device_current'] > 0
     execution = row['executions'][0]
-    assert execution['native_init'] == {'path': str(init)}
+    startup = execution['native_init']
+    assert startup.get('pdk_startup', startup['path']) == str(init)
+    if mode != 'canonical':
+        assert Path(startup['path']).read_text().endswith(init.read_text())
     assert execution['native_environment']['PDK'] == family
-    assert execution['native_environment']['SPICE_USERINIT_DIR'] == str(init.parent)
+    assert execution['native_environment']['SPICE_USERINIT_DIR'] == str(Path(startup['path']).parent)
     assert canonical.read_bytes() == before
     assert ('testbench_inputs' in row['native_inputs']) == (mode != 'canonical')
 

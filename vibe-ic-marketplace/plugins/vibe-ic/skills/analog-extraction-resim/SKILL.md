@@ -169,3 +169,12 @@ artefact that says it has is worse than an absent one.
 - `OK` / `WARNING` → `analog-hardmacro-gen` (Step A8)
 - `NEEDS_RELAYOUT` → back to `analog-layout` (Step A5)
 - `post_layout_corner_results.json` → native post-layout versus pre-layout result review
+
+## Captured rule
+
+A declared PRE deck must resolve the same include targets after its execution
+directory is published into reports. Resolve includes in the producer before
+the move, using the existing contextual include helper, and leave the canonical
+DUT and testbench unchanged. POST reuses the measured PRE stream with the same
+runtime PDK startup and staged model search order. A missing or changed PRE
+input remains unmeasured; do not launch another PRE run to hide that refusal.

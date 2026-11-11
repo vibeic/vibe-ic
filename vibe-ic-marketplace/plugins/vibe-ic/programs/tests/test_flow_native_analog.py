@@ -87,6 +87,34 @@ def test_missing_executable_does_not_claim_a_tool_ran(tmp_path, monkeypatch):
     assert commands.result()["ran"] is False
 
 
+@pytest.mark.parametrize("program,arguments", [
+    ("@ngspice", ["-b", "unit.sp"]),
+    ("@env", ["MEASUREMENT_INPUT=unit", "ngspice", "-b", "unit.sp"]),
+])
+def test_bridge_uses_existing_pdk_startup_for_ngspice(tmp_path, monkeypatch, program, arguments):
+    init_dir = tmp_path / "runtime-startup"
+    init_dir.mkdir()
+    init = init_dir / ".spiceinit"
+    init.write_text("* runtime PDK startup\n")
+    environment = {"SPICE_USERINIT_DIR": str(init_dir), "PDK": "selected_technology"}
+    calls = []
+
+    def startup(project, cwd, image):
+        calls.append((project, cwd, image))
+        return environment, {"path": str(init)}
+
+    monkeypatch.setenv("VIBEIC_EDA_IMAGE", "declared-runtime")
+    monkeypatch.setattr(analog_native_flow, "_local_ngspice_startup", startup)
+    commands = CapturedCommands(tmp_path)
+    result = analog.command_bridge(commands, tmp_path)(program, arguments, cwd=tmp_path)
+    assert calls == [(tmp_path, tmp_path, "declared-runtime")]
+    command = commands.calls[0][0]
+    assert command[:3] == ["env", "SPICE_USERINIT_DIR=" + str(init_dir), "PDK=selected_technology"]
+    assert command[3:] == [program[1:], *arguments]
+    assert result["native_init"] == {"path": str(init)}
+    assert result["native_environment"] == environment
+
+
 def test_native_state_branch_preserves_exit_code_and_tool_results(tmp_path, monkeypatch):
     project = project_at(tmp_path)
     output = tmp_path / 'output'

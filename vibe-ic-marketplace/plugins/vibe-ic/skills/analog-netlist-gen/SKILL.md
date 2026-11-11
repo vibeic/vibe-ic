@@ -129,3 +129,14 @@ These rules are enforced by programs, not by prose. Run them after emitting `.sp
 
 - `analog/<block>/<block>.sp` + `tb_<block>.sp` → `/ams-sim` or `eda_spice_corner` (Step A4)
 - If simulation fails → back to `/analog-sizing` for re-sizing
+
+## Captured rule
+
+Keep a derived OP deck's include checks in the same directory context as its
+native ngspice command. A temporary deck outside the block directory must not
+make a relative include of the delivered DUT appear absent. Use the runtime
+PDK's startup to register compiled models, while keeping project-staged model
+directories first in the native search path; otherwise a staged corner library
+can silently load an installed submodel from another revision. Preserve the
+input libraries and their parameters. A converged OP still needs its original
+comparison bounds and operating conditions before it establishes acceptance.

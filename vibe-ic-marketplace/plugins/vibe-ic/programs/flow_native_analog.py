@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -83,6 +84,17 @@ def command_bridge(commands, project):
         kwargs = {"cwd": cwd or project}
         if input_text is not None:
             kwargs["input_text"] = input_text
+        native_init, environment = None, {}
+        native_tool = program[1:] if program.startswith("@") else ""
+        if program == "@env":
+            native_tool = next((str(value) for value in argv
+                                if not re.match(r"^[A-Za-z_]\w*=", str(value))), "")
+        if Path(native_tool).name == "ngspice":
+            from analog_native_flow import _local_ngspice_startup
+            environment, native_init = _local_ngspice_startup(
+                project, kwargs["cwd"], os.environ.get("VIBEIC_EDA_IMAGE", ""))
+            if environment:
+                command = ["env", *[f"{key}={value}" for key, value in environment.items()], *command]
         completed = commands.run(command, **kwargs)
         paths = [str(path) for path in outputs or []]
         return {"returncode": completed.returncode if completed is not None else 127,
@@ -90,7 +102,8 @@ def command_bridge(commands, project):
                 "stderr": completed.stderr if completed is not None else f"executable unavailable: {command[0]}",
                 "log": commands.records[-1]["log"] if len(commands.records) > before else None,
                 "duration_s": time.perf_counter() - started, "outputs": paths,
-                "missing_outputs": [path for path in paths if not Path(path).is_file()]}
+                "missing_outputs": [path for path in paths if not Path(path).is_file()],
+                "native_init": native_init, "native_environment": environment}
     return run
 
 

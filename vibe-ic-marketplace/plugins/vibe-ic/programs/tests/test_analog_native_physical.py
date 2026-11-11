@@ -100,16 +100,19 @@ def test_real_a14_local_reuses_a07_psp_startup(tmp_path, psp_runtime, bad_model)
     simulation = post["metrics"]["simulation"] if bad_model else post["metrics"]["corners"][0]["simulation"]
     execution = simulation["native_execution"]
     assert execution["argv"][0] == "ngspice"
-    assert execution["native_init"] == pre["executions"][0]["native_init"]
-    assert execution["native_environment"] == pre["executions"][0]["native_environment"]
-    assert execution["native_init"]["path"] == str(init)
+    pre_startup = pre["executions"][0]["native_init"]
+    assert execution["native_init"]["pdk_startup"] == pre_startup["pdk_startup"] == str(init)
+    assert Path(execution["native_init"]["path"]).read_bytes() == Path(pre_startup["path"]).read_bytes()
+    assert execution["native_environment"]["PDK_ROOT"] == pre["executions"][0]["native_environment"]["PDK_ROOT"]
+    assert execution["native_environment"]["PDK"] == pre["executions"][0]["native_environment"]["PDK"]
     assert canonical.read_bytes() == before
     if bad_model:
         assert simulation["rc"] != 0
         assert "*" in simulation["failed_analyses"]
     else:
         assert post["metrics"]["corners"][0]["measurements"]["device_current"] > 0
-        assert any(view.get("path") == str(init) for view in post["native_inputs"].values())
+        assert any(view.get("path") == execution["native_init"]["path"]
+                   for view in post["native_inputs"].values())
         executions = [c["simulation"]["native_execution"] for c in post["metrics"]["corners"]]
         assert len(executions) == len({e["log"] for e in executions}) == 2
 
@@ -495,6 +498,22 @@ def _declared_pre_state(project, source="sidecar"):
                 "outputs": [str(log)],
                 "argv": ["ngspice", *argv]}
     return sim.run_step("A07", project, {"name": "unit"}, {"config": config}, run)
+
+
+@pytest.mark.parametrize("source", ["config", "sidecar"])
+def test_a14_reuses_declared_pre_after_execution_publication(project, source):
+    import vibeic_temp
+
+    with vibeic_temp.execution("test", "declared-pre",
+                               destination=project / "reports/analog_native") as execution:
+        state = _declared_pre_state(project, source)
+        assert state["status"] == "PASS", state
+        execution.publish()
+        state = vibeic_temp.relocate(state, execution.mapping)
+
+    values, record = physical._pre_layout_measurements(project, "unit", {"_pre_result": state})
+    assert values == {"vout": 1.2, "rising_min": 1.15, "falling_peak": 1.25}, record
+    assert record["reused"] is True
 
 
 @pytest.mark.parametrize("source", ["config", "sidecar"])

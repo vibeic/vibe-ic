@@ -230,6 +230,31 @@ def test_a05_op_keeps_delivered_circuit_and_does_not_run_transient_or_claim_accu
     assert all(args[args.index('--block') + 1] == declared['name'] for _, args in checkers)
 
 
+def test_a05_op_in_execution_scratch_uses_source_include_context(tmp_path, monkeypatch):
+    import vibeic_temp
+
+    project, declared, testbench = _op_project(tmp_path)
+    scratch = Path(vibeic_temp.mkdtemp(prefix='execution-scratch-'))
+    temporary_file = vibeic_temp.NamedTemporaryFile
+
+    def staged_file(*args, **kwargs):
+        kwargs['dir'] = scratch
+        return temporary_file(*args, **kwargs)
+
+    monkeypatch.setattr(vibeic_temp, 'NamedTemporaryFile', staged_file)
+    before = testbench.read_bytes()
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    native = [(args, cwd) for program, args, cwd in commands.calls if program == '@ngspice']
+    assert len(native) == 1
+    assert Path(native[0][0][-1]).parent == scratch
+    assert native[0][1] == testbench.parent
+    assert '.include cell_alpha.sp' in Path(native[0][0][-1]).read_text()
+    assert testbench.read_bytes() == before
+    assert result['metrics']['performance_acceptance'] == 'NOT_MEASURED'
+
+
 def test_a05_failed_existing_consumer_blocks_native_launch(tmp_path):
     project, declared, _ = _op_project(tmp_path)
     commands = Commands(native=OP_LOG, mock_checks=True,
