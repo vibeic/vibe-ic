@@ -70,7 +70,7 @@ def pinned_space(project, config, shipped, sdc_name):
     return space, sorted(set(shipped) - set(space))
 
 
-def make_config(config, platform, sdc):
+def make_config(config, platform, sdc, *, chip_inputs=None):
     values = {"DESIGN_NAME": config["DESIGN_NAME"], "PLATFORM": platform,
               "VERILOG_FILES": " ".join(map(str, config["VERILOG_FILES"])),
               "VERILOG_INCLUDE_DIRS": " ".join(map(str, config.get("VERILOG_INCLUDE_DIRS") or [])),
@@ -87,9 +87,17 @@ def make_config(config, platform, sdc):
     for key in ("DIE_AREA", "CORE_AREA", "CORE_ASPECT_RATIO", "CORE_UTILIZATION",
                 "PLACE_DENSITY", "PLACE_DENSITY_LB_ADDON"):
         if config.get(key) is not None:
-            values[key] = " ".join(map(str, config[key])) if isinstance(config[key], list) else config[key]
+            values[key] = " ".join(map(str, config[key])) if isinstance(config[key], (list, tuple)) else config[key]
+    if config.get("DIE_AREA") and config.get("CORE_AREA"):
+        values.pop("CORE_UTILIZATION", None)
+        values.pop("CORE_ASPECT_RATIO", None)
     if platform == "gf180":
         values["TRACK_OPTION"] = "9t" if "9t" in str(config.get("STD_CELL_LIBRARY")) else "7t"
+    if chip_inputs:
+        values.update(chip_inputs)
+        if platform == "gf180":
+            # Retain the native platform's best-corner search policy.
+            values["CORNER"] = "BC"
     # The makefiles consume these as data. Reject control characters rather
     # than allowing a document or path to become make/shell syntax.
     for value in values.values():
@@ -98,19 +106,21 @@ def make_config(config, platform, sdc):
     return "".join(f"export {key} = {value}\n" for key, value in values.items())
 
 
-def run(project, output, config, *, cpus, command, samples=150, document_config=None):
+def run(project, output, config, *, cpus, command, samples=150, document_config=None, chip=False):
     """Return every native trial, including sentinel/pre-route failures."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     source = source_root()
-    report = {"backend": "orfs", "state": "NOT_MEASURED", "trials": []}
+    report = {"backend": "orfs", "flow": "chip" if chip else "block",
+              "state": "NOT_MEASURED", "trials": []}
     if source is None:
         return {**report, "reason": "Shipped ORFS AutoTuner source is unavailable"}
     environment = dict(os.environ)
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (
         str(source / "tools/AutoTuner/src"), environment.get("PYTHONPATH"))))
+    python = shutil.which("autotuner-python") or sys.executable
     # Import the actual native module and initialize its shipped search backend.
-    probe = [sys.executable, "-c", "import autotuner.distributed; "
+    probe = [python, "-c", "import autotuner.distributed; "
              "from ray.tune.search.hyperopt import HyperOptSearch; "
              "HyperOptSearch(metric='metric',mode='min',random_state_seed=42)"]
     proof = command(probe, output / "runtime.log", env=environment)
@@ -140,7 +150,11 @@ def run(project, output, config, *, cpus, command, samples=150, document_config=
     sdc = config.get("SIGNOFF_SDC_FILE") or config.get("PNR_SDC_FILE")
     if not sdc or not Path(sdc).is_file():
         return {**report, "reason": "No document-bound SDC is available for the native search"}
-    (design_dir / "config.mk").write_text(make_config(config, platform, sdc))
+    chip_inputs = None
+    if chip:
+        from flow_ppa_chip import orfs_inputs
+        chip_inputs = orfs_inputs(config, design_dir)
+    (design_dir / "config.mk").write_text(make_config(config, platform, sdc, chip_inputs=chip_inputs))
     spaces = sorted((source / "flow/designs" / platform).rglob("autotuner.json"))
     if not spaces:
         return {**report, "reason": f"No shipped AutoTuner space for {platform}; no substitute space"}
@@ -163,7 +177,7 @@ def run(project, output, config, *, cpus, command, samples=150, document_config=
     launcher = ("import ray,runpy; "
                 f"ray.init(num_cpus={cpus}); "
                 "runpy.run_module('autotuner.distributed',run_name='__main__')")
-    native = command([sys.executable, "-c", launcher, "--design", design,
+    native = command([python, "-c", launcher, "--design", design,
         "--platform", platform, "--config", str(path), "--jobs",
         str(max(1, (os.cpu_count() or cpus) // threads)), "--openroad_threads", str(threads),
         "--stop_stage", "finish", "--experiment", "level3", "tune", "--algorithm", "hyperopt",
