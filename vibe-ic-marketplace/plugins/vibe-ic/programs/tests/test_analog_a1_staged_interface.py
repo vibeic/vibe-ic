@@ -79,3 +79,53 @@ def test_the_block_lists_own_pins_still_win(tmp_path: Path):
     assert A._interface({"pins": ["p", "q"]}) == {
         "pins": [{"name": "p"}, {"name": "q"}]}
     assert A._interface({}) is None
+
+
+
+def test_structured_pin_attributes_reach_the_emitted_analog_spec(tmp_path: Path):
+    import phase1_doc_one_shot_runner as reader
+    from _analog_producer_fixture import make_project, block, run_prog, A1, bdir
+
+    project = make_project(tmp_path / 'project', [
+        block('cell_alpha', 'ldo', [{'name': 'Vout', 'target': 1.2, 'unit': 'V'}])])
+    pins = [
+        {'name': 'sense', 'direction': 'input', 'type': 'analog',
+         'voltage_domain': 'SUPPLY_B',
+         'description': 'STATED: direction/type at input/docs/pins.md:4; domain at input/docs/rails.md:8'},
+        {'name': 'serial', 'direction': 'output', 'type': 'digital',
+         'description': 'STATED: direction/type at input/docs/pins.md:5; voltage domain not stated'},
+        {'name': 'pwr', 'type': 'power', 'voltage_domain': 'SUPPLY_A',
+         'description': 'STATED: type/domain at input/docs/rails.md:7; direction not stated'},
+        {'name': 'return_node',
+         'description': 'DERIVED: return at input/interfaces/ports.sp:2; electrical attributes not stated'},
+    ]
+    l9_path = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    l9 = {'submodules': [{'name': 'cell_alpha', 'ports': [p['name'] for p in pins],
+                         'ports_normalized': pins}]}
+    l9_path.write_text(json.dumps(l9))
+    source = project / 'input/interfaces/ports.sp'
+    source.parent.mkdir(parents=True)
+    source.write_text('* design interface\n* return is derived\n'
+                      '.subckt cell_alpha sense serial pwr return_node\n.ends cell_alpha\n')
+    reader._v1_6_350_post_emit_spice_metadata(project)
+    assert json.loads(l9_path.read_text())['submodules'] == l9['submodules']
+    result = run_prog(A1, project)
+    assert result.returncode == 0, result.stdout + result.stderr
+    spec = json.loads((bdir(project, 'cell_alpha') / 'spec.json').read_text())
+    assert spec['interface']['pins'] == pins
+
+
+def test_explicit_domain_is_retained_without_inventing_other_fields():
+    pin = {'name': 'supply', 'voltage_domain': 'SUPPLY_A'}
+    assert A._interface({'pins': [pin]}) == {'pins': [pin]}
+
+
+def test_source_prose_does_not_supply_structured_attributes(tmp_path: Path):
+    pins = [{'name': 'a', 'description': 'STATED: analog input; reference enters the block'},
+            {'name': 'b', 'description': 'STATED: regulated Vout; digital bitstream output'},
+            {'name': 'return_node', 'description': 'DERIVED: return; no ground is stated'}]
+    project = _project(tmp_path, [{'name': 'cell_alpha', 'ports_normalized': pins}])
+    result = A._interface({'pins': A._staged_interface_ports(project, 'cell_alpha', 'unknown')})
+    for pin in result['pins']:
+        assert not {'direction', 'type', 'voltage_domain'}.intersection(pin)
+    assert [pin['name'] for pin in result['pins']] == [pin['name'] for pin in pins]
