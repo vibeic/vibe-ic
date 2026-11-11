@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 684
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 684)
+- **Total programs (excluding helpers / shims):** 686
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 686)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 683 |
+| `any` | 685 |
 
 ## Alphabetical listing
 
@@ -299,8 +299,10 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `fmeda_coverage_check` | any | — | Read native FMEDA injection counts against the requested ASIL/DC floor. |
 | `fmeda_fault_injection_coverage` | any | — | REAL ISO-26262 FMEDA diagnostic-coverage (DC) measurement by single-stuck-at FAULT INJECTION against a declared safety mechanism (ECC / p... |
 | `formal_harness_gen` | any | — | Step 5 DETERMINISTIC formal-property authoring. |
+| `formal_invariant_lemmas` | any | — | Check PDR control invariants as extra native assertions on the complete model. |
 | `formal_proof_evidence_check` | any | — | Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448). |
 | `formal_property_run` | any | — | Step 5 formal-property RUNNER. |
+| `formal_sampling_lemmas` | any | — | Add checked sampling identities without changing any original RTLIL byte. |
 | `formal_structural_check` | any | — | Step 5: discharge STRUCTURAL clock/reset declarations with a deterministic structural check (R-0915-144). |
 | `foundry_handoff_pack_gen` | any | — | assemble the Step38 design-release package. |
 | `foundry_handoff_package_check` | any | Wave 88 | gate (v1.6.13 Wave 88, integerised in v1.6.14 Wave 90, renumbered Step 34 → 35 in v1.6.15 Wave 91, and Step 35 → 38 by the later renumber... |
@@ -736,7 +738,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (683 programs)
+### `any` (685 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -1011,8 +1013,10 @@ _(no programs in this group)_
 - `fmeda_coverage_check` — Read native FMEDA injection counts against the requested ASIL/DC floor.
 - `fmeda_fault_injection_coverage` — REAL ISO-26262 FMEDA diagnostic-coverage (DC) measurement by single-stuck-at FAULT INJECTION against a declared safety mechanism (ECC / p...
 - `formal_harness_gen` — Step 5 DETERMINISTIC formal-property authoring.
+- `formal_invariant_lemmas` — Check PDR control invariants as extra native assertions on the complete model.
 - `formal_proof_evidence_check` — Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448).
 - `formal_property_run` — Step 5 formal-property RUNNER.
+- `formal_sampling_lemmas` — Add checked sampling identities without changing any original RTLIL byte.
 - `formal_structural_check` — Step 5: discharge STRUCTURAL clock/reset declarations with a deterministic structural check (R-0915-144).
 - `foundry_handoff_pack_gen` — assemble the Step38 design-release package.
 - `foundry_handoff_package_check` — gate (v1.6.13 Wave 88, integerised in v1.6.14 Wave 90, renumbered Step 34 → 35 in v1.6.15 Wave 91, and Step 35 → 38 by the later renumber...  _[Wave 88]_
