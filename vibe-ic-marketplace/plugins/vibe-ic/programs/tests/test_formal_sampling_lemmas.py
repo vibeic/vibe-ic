@@ -18,6 +18,8 @@ def test_marker_is_explicit_and_stays_inside_native_script():
     assert 'vibeic_sampling_lemmas.py ' in expanded.split('[files]\n')[1]
     controls = expand_sby(untouched.replace('prep -top fixture', 'prep -top fixture\n' + MARKER + '\n# vibeic: control invariant Control*'))
     assert 'vibeic_invariant_lemmas.py' in controls and '--support=Control*' in controls
+    with pytest.raises(ValueError):
+        expand_sby(untouched.replace('prep -top fixture', 'prep -top fixture\n# vibeic: control invariant Control'))
     for bad in [MARKER + '\n' + untouched, untouched + MARKER, untouched.replace('prep -top fixture', MARKER + '\n' + MARKER)]:
         with pytest.raises(AssertionError):
             expand_sby(bad)

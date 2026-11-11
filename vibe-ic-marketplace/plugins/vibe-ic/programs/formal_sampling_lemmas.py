@@ -203,6 +203,8 @@ MARKER = "# vibeic: assert sampling identities"
 def expand_sby(body):
     """Expand an explicit script comment into native checked-helper generation."""
     if MARKER not in body:
+        if re.search(r"(?m)^# vibeic: control invariant ", body):
+            raise ValueError("control invariants require the sampling-identity stage")
         return body
     sections = list(re.finditer(r"(?m)^\[([^]\n]+)\]\s*$", body))
     scripts = [m for m in sections if m[1] == "script"]
