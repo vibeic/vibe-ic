@@ -151,18 +151,24 @@ def routed_repair_headroom(config):
     do not change clocks, derates, signoff scenes or acceptance limits.
     Project-native overrides are applied after these defaults.
     """
+    # Slew is measured on wires the reroute replaces: keep the share of the
+    # limit the stock post-global-route repair keeps before detailed routing.
+    slew = config.get("VIBEIC_PRR_SLEW_MARGIN_PCT")
+    if slew is None:
+        slew = config.get("GRT_DESIGN_REPAIR_MAX_SLEW_PCT")
+    slew = {} if slew is None else {"VIBEIC_PRR_SLEW_MARGIN_PCT": slew}
     period = config.get("CLOCK_PERIOD")
     derating = config.get("TIME_DERATING_CONSTRAINT")
     if period is None or derating is None:
-        return {}
+        return slew
     period, derating = Decimal(str(period)), Decimal(str(derating))
     if not period.is_finite() or not derating.is_finite() or period <= 0 or derating < 0:
-        return {}
+        return slew
     setup = max(Decimal(str(config.get("GRT_RESIZER_SETUP_SLACK_MARGIN") or 0)),
                 period * derating / 100)
     hold = Decimal(str(config.get("GRT_RESIZER_HOLD_SLACK_MARGIN") or 0))
     return {"VIBEIC_PRR_SETUP_MARGIN": config.get("VIBEIC_PRR_SETUP_MARGIN") or setup,
-            "VIBEIC_PRR_HOLD_MARGIN": config.get("VIBEIC_PRR_HOLD_MARGIN") or hold}
+            "VIBEIC_PRR_HOLD_MARGIN": config.get("VIBEIC_PRR_HOLD_MARGIN") or hold, **slew}
 
 
 def native_defaults(config):

@@ -914,6 +914,16 @@ def test_routed_repair_reserves_existing_native_budget():
     assert config['CLOCK_PERIOD'] == 25 and config['TIME_DERATING_CONSTRAINT'] == 5
 
 
+def test_routed_repair_keeps_the_slew_share_the_reroute_can_move():
+    from flow_config import routed_repair_headroom
+    assert routed_repair_headroom({"GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 10}) == {
+        "VIBEIC_PRR_SLEW_MARGIN_PCT": 10}
+    assert routed_repair_headroom({"GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 10,
+                                   "VIBEIC_PRR_SLEW_MARGIN_PCT": 0}) == {
+        "VIBEIC_PRR_SLEW_MARGIN_PCT": 0}
+    assert routed_repair_headroom({}) == {}
+
+
 def test_routed_repair_preserves_authored_native_targets(tmp_path):
     from librelane.config import Config
     from flow_config import native_defaults

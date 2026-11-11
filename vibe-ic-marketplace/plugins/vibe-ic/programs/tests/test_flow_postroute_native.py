@@ -180,7 +180,13 @@ def test_routed_sizing_sizes_weak_drivers_left_by_routed_repair_design():
     gate = script.index("if {[info exists ::env(VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH)]")
     sizing = script.index("vic_bounded_drive_strength", gate)
     assert source < design < gate < sizing < script.index("log_cmd repair_timing")
-    assert "[sta::max_slew_violation_count] > 0" in script[gate:sizing]
+    assert "[dict size [vic_slew_violating_nets gate]] > 0" in script[gate:sizing]
+    # The whole design is rerouted afterwards: the census that selects and
+    # judges a swap keeps repair_design's slew headroom against the same limit.
+    census = (step / "bounded_drive_strength.tcl").read_text()
+    assert "sta::max_slew_violation_count" not in census
+    assert "VIBEIC_PRR_SLEW_MARGIN_PCT" in census
+    assert "if {$slack >= $limit * $margin / 100.0} { continue }" in census
     assert "proc vic_say" in script[:source]
     # The routed census stays the judge: before/after STA happens outside this step.
     assert script.index("set before_sizing") < design and script.index("set changed") > sizing
