@@ -13,7 +13,7 @@ and the contribution guides for extending it.
 | | |
 |---|---|
 | Plugins in this marketplace | **1** — [`plugins/vibe-ic`](plugins/vibe-ic/) |
-| Plugin version | **1.41.17** |
+| Plugin version | **1.41.18** |
 | Deterministic programs | **794** top level (`plugins/vibe-ic/programs/*.py`), of which **684** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
 | Skills | **60** (`plugins/vibe-ic/skills/*/SKILL.md`, each with a `compliance.yaml`) |
 | Slash commands | **7** (`plugins/vibe-ic/commands/*.md`) |
@@ -406,7 +406,7 @@ vibe-ic-marketplace/
 ├── templates/partner-plugin-skeleton/
 ├── community/backlogs/
 └── plugins/
-    └── vibe-ic/                         ← the single plugin (v1.41.17)
+    └── vibe-ic/                         ← the single plugin (v1.41.18)
         ├── .claude-plugin/plugin.json
         ├── flow/
         │   ├── steps.json, native_limits.json ← executable rows and original limits

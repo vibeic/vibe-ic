@@ -378,7 +378,7 @@ def _spec_entry(canon: str, bound: Dict[str, Any],
 
 
 def _staged_interface_ports(project: Path, name: str,
-                            btype: str) -> Optional[List[str]]:
+                            btype: str) -> Optional[List[Any]]:
     """Port list for this block from a DESIGN-STAGED interface declaration.
 
     MEASURED, and it is why this exists: `spec.json:interface.pins[]` is the
@@ -420,7 +420,8 @@ def _staged_interface_ports(project: Path, name: str,
                 if isinstance(p, str) and p:
                     out.append(p)
                 elif isinstance(p, dict) and p.get("name"):
-                    out.append(str(p["name"]))
+                    pin = _interface({'pins': [p]})['pins'][0]
+                    out.append(pin if len(pin) > 1 else str(p["name"]))
             if out:
                 return out
     return None
@@ -438,7 +439,7 @@ def _interface(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     for p in pins:
         if isinstance(p, dict) and p.get("name"):
             out.append({k: v for k, v in p.items() if k in
-                        ("name", "direction", "type", "description")})
+                        ("name", "direction", "type", "voltage_domain", "description")})
         elif isinstance(p, str) and p:
             out.append({"name": p})
     return {"pins": out} if out else None
@@ -653,9 +654,8 @@ def emit_for_block(project: Path, entry: Dict[str, Any]) -> Dict[str, Any]:
     if not iface:
         staged = _staged_interface_ports(project, name, btype)
         if staged:
-            iface = {"pins": [{"name": p} for p in staged],
-                     "source": "design-staged interface declaration "
-                               "(L9.submodules)"}
+            iface = _interface({'pins': staged})
+            iface['source'] = "design-staged interface declaration (L9.submodules)"
     if iface:
         body["interface"] = iface
     bdir.mkdir(parents=True, exist_ok=True)
