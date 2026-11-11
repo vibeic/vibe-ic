@@ -3850,3 +3850,12 @@ let the existing emitter apply its naming default. Preserve a declared top or
 the top resolved from produced RTL. Successful UPF emission is preparation,
 not a measurement of power-state legality; keep that row NOT_MEASURED until
 the native analysis reports its violation count against the original limit.
+
+## Captured rule
+
+Keep a mixed-signal interface documentation audit as input diagnostics. Complete
+or incomplete pin metadata does not measure an electrical noise or supply
+budget: preserve the findings, but keep that row NOT_MEASURED until a native
+electrical result can be compared with its original limit. Do not publish the
+document's error count as an electrical metric. Actual native LVS, power-domain
+and electrical violations still propagate as FAIL.
