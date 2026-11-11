@@ -5,6 +5,29 @@ description: Read Static Timing Analysis reports, triage setup/hold/recovery/rem
 
 # STA Review
 
+## Captured rule — Repair clock nets on routed SPEFs
+
+`repair_design` skips clock nets. After loading the routed SPEFs for every
+required corner and propagating clocks, run native `repair_clock_nets` before
+data-net electrical and timing repair. OpenROAD #83 supplies internal CTS-driver
+capacitance repair. Take the physical cell/connectivity snapshot before this
+call so inserted buffers trigger the existing legalization, reroute and RCX.
+
+On stock image 0.4.78, PWM4 IC v1.41.5 has one final clock-capacitance violation
+in each of nine corners, with clkbuf_0__core_port_0/Z reaching 0.275508 pF
+against 0.2 pF. The routed clock-repair call closes all nine views. Setup, hold,
+slew and fanout violations also remain zero. Worst setup/hold slack changes
+from +12.735131/+0.159100 ns to +12.181815/+0.080364 ns, and maximum-view power
+from 13.612065 to 13.650920 mW. Native clock-buffer count changes from 61 to 62.
+Review these measured timing and power costs against the original requirements.
+
+The bounded post-route-to-tapeout continuation passes 27 of 29 selected rows.
+Its two aggregate failures carry the retained Phase 1 refusal. Candidate GLS
+passes all four Icarus and four Verilator cases, and final GLS passes all 36
+Icarus cases across nine corners and four Verilator cases. Applied delays are
+32,624 / 287,640, with zero annotation or functional errors. The selected-row
+comparison has NEW_FAILED=[].
+
 > **Doctrine (v0.1.50):** 把修法寫進工具，而非寫進 prompt。
 > Run the native timing tools first. AI reviews their results.
 
