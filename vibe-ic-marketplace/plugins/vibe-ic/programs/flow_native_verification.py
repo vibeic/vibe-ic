@@ -337,7 +337,8 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     rules = ["noamend /^(?:" + "|".join(map(re.escape, sorted(cuts))) + ")$/"] if cuts else []
     if context - cuts:
         rules.append("amend /^(?:" + "|".join(map(re.escape, sorted(context - cuts))) + ")$/")
-    prepared = prepared.replace("[partition *]\namend *", "[partition *]\n" + "\n".join(rules), 1)
+    if rules:
+        prepared += "\n[partition *]\n" + "\n".join(rules) + "\n"
     shared = set.union(*aliases[0]) & set.union(*aliases[1]) if all(aliases) else set()
     groups = {tuple(sorted(names & shared)) for side in aliases for names in side
               if len(names & shared) > 1}
@@ -368,7 +369,7 @@ def eqy_clock_gates(used, libraries):
 
 
 def eqy(project, directory, tool, commands, *, state, config):
-    from librelane_eqy import eqy_script
+    from librelane_eqy import eqy_script, failed_partition_merges
     from flow_config import design_parameters
     from sdf_gate_sim import netlist_used_cells, verilog_model_closure
     from lec_post_layout_check import _LIB_CELL_RE
@@ -455,7 +456,7 @@ def eqy(project, directory, tool, commands, *, state, config):
     script = directory / "equivalence.eqy"
     source = eqy_script(top, rtl, Path(netlist), liberty[0], synthesis=config,
         views=directory, liberty_files=list(map(Path, liberty)), model_verilog=models,
-        group_all=not pad_types, parameters=design_parameters(project, config))
+        parameters=design_parameters(project, config))
     if physical:
         removal = "\n".join("delete */t:" + master for master in sorted(physical)) + "\n"
         source = source.replace("[gate]", removal + "[gate]", 1).replace("[script]", removal + "[script]", 1)
@@ -488,6 +489,30 @@ def eqy(project, directory, tool, commands, *, state, config):
     if completed is None:
         return commands.result(reports=[script], detail="The native EQY executable is unavailable.")
     status, count, detail, reports = eqy_partitions(directory / "scratch")
+    earlier_reports = []
+    refinement = 0
+    while status == "FAIL":
+        scratch = directory / "scratch"
+        rules = failed_partition_merges(scratch)
+        if not rules:
+            break
+        before_count = len(list((scratch / "partitions").glob("*.json")))
+        refinement += 1
+        earlier = directory / f"scratch-before-refinement-{refinement}"
+        scratch.rename(earlier)
+        earlier_script = directory / f"equivalence.before-refinement-{refinement}.eqy"
+        shutil.copyfile(script, earlier_script)
+        earlier_reports.extend([earlier_script, earlier / "partition.list",
+                                *sorted((earlier / "strategies").glob("*/*/status"))])
+        source += rules
+        script.write_text(source)
+        completed = commands.run(["eqy", "-j", "8", "-f", "-d", scratch, script])
+        if completed is None:
+            return commands.result(reports=[script, *earlier_reports, *wrapper_reports],
+                                   detail="The native EQY executable is unavailable.")
+        status, count, detail, reports = eqy_partitions(scratch)
+        if len(list((scratch / "partitions").glob("*.json"))) >= before_count:
+            break
     if status == "NOT_MEASURED":
         logs = list((directory / "scratch/strategies").glob("*/*/*/logfile.txt"))
         witness_error = any("yosys-witness" in (text := path.read_text(errors="replace"))
@@ -504,7 +529,10 @@ def eqy(project, directory, tool, commands, *, state, config):
                                 tool.get("metric", "unproved_equivalence")}, count or wrapper_count or 0)
     if wrapper_count:
         wrapper_detail += f" Native wrapper views disagree in {wrapper_count} connection/instance field(s)."
-    result = commands.result(metrics, [script, *reports, *wrapper_reports], (detail + " " + wrapper_detail).strip())
+    result = commands.result(metrics, [script, *earlier_reports, *reports, *wrapper_reports],
+                             (detail + " " + wrapper_detail).strip())
+    if refinement:
+        result["exit_code"] = completed.returncode
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
         "clock_model": "clk2fflogic" if clock_gates else "async2sync",
