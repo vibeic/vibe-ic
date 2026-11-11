@@ -12,13 +12,13 @@ if {[info exists ::env(MAX_FANOUT_CONSTRAINT)] &&
     # and Liberty limits, with zero added slew/capacitance margin.
     set clock_nets [dict create]
     foreach clock [all_clocks] {
-        foreach net [sta::find_clk_nets $clock] {
-            dict set clock_nets $net 1
+        foreach db_net [sta::find_clk_nets $clock] {
+            dict set clock_nets $db_net 1
         }
     }
-    foreach net [dict keys $clock_nets] {
-        set db_net [sta::sta_to_db_net $net]
+    foreach db_net [dict keys $clock_nets] {
         if {[$db_net isDoNotTouch] || [$db_net isConnectedByAbutment]} { continue }
+        set net [sta::db_net_to_sta $db_net]
         log_cmd rsz::repair_net_cmd $net 0 0 0
     }
     source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl
