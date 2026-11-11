@@ -156,24 +156,30 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     baseline = variants(project, level=0)[0]
     report_path = output / "results.json"
     if spool:
-        from flow_ppa_spool import collect, discard_job, publish
+        from flow_ppa_spool import collect, deadline, discard_job, not_returned, publish
         from _eda_pin import image_reference
         outbox, result_directory = (Path(path).resolve() for path in spool)
         if outbox == result_directory or any(path.is_relative_to(project)
                                               for path in (outbox, result_directory)):
             raise ValueError("Spool output and results must be distinct and outside the project")
         image = os.environ.get("VIBEIC_EDA_IMAGE") or image_reference()
+        reference = None
 
         def submit_spool(candidate):
+            average = None
+            if reference and reference.get("cpu_seconds") and reference.get("wall_seconds"):
+                average = max(1, min(len(cores), reference["cpu_seconds"] / reference["wall_seconds"]))
             return publish(project, outbox, candidate, cpus=len(cores),
-                           flow_args=flow_args, level=level, image=image)
+                           flow_args=flow_args, level=level, image=image, avg_cpus=average)
 
+        reference_deadline = deadline()
         reference_job = submit_spool(baseline)
         report_path.write_text(json.dumps({"state": "REFERENCE_PENDING", "ppa_level": level,
             "executor": "spool", "spool_job": reference_job}, indent=2) + "\n")
-        reference = None
         while reference is None:
             reference = collect(reference_job, result_directory, output / baseline[0])
+            if reference is None and time.monotonic() >= reference_deadline:
+                reference = not_returned(reference_job, output / baseline[0], baseline)
             if reference is None:
                 time.sleep(1)
         if not reference["rows"]:
@@ -216,14 +222,16 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
                       cpu_budget_per_job=len(cores), jobs=None)
         for index, candidate in enumerate(candidates[1:], 1):
             job = submit_spool(candidate)
-            pending_jobs[index] = job
+            pending_jobs[index] = (job, deadline())
             rows[index].update(state="QUEUED", spool_job=job)
             report_path.write_text(json.dumps(report, indent=2) + "\n")
         discard_job(outbox, reference_job)
         discard_job(result_directory, reference_job)
         while pending_jobs:
-            for index, job in list(pending_jobs.items()):
+            for index, (job, expires) in list(pending_jobs.items()):
                 completed = collect(job, result_directory, output / rows[index]["name"])
+                if completed is None and time.monotonic() >= expires:
+                    completed = not_returned(job, output / rows[index]["name"], candidates[index])
                 if completed is not None:
                     rows[index] = completed
                     del pending_jobs[index]

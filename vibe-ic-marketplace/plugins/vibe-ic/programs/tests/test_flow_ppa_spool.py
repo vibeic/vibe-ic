@@ -17,11 +17,13 @@ def test_spool_driver_collects_after_dispatcher_consumed_the_outbox(tmp_path, mo
     outbox, results = tmp_path / 'outbox', tmp_path / 'returned'
     outbox.mkdir()
     published = []
+    averages = []
 
     def publish(project, output, variant, **kwargs):
         name, overrides = variant
         job = 'job-' + name
         published.append(name)
+        averages.append(kwargs['avg_cpus'])
         # A dispatcher may consume the author copy before returning a result.
         folder = output / job
         folder.mkdir()
@@ -34,6 +36,7 @@ def test_spool_driver_collects_after_dispatcher_consumed_the_outbox(tmp_path, mo
         (returned / 'project.tar.gz').write_bytes(b'collected native project')
         return {'name': job.removeprefix('job-'), 'project': str(destination),
                 'overrides': {}, 'exit_code': 0, 'all_pass': True, 'state': 'COMPLETED',
+                'cpu_seconds': 3, 'wall_seconds': 2,
                 'rows': [{'name': 'native_mapping', 'status': 'PASS'}], 'metrics': {},
                 'resolved_settings': {}, 'native_activity': {}}
 
@@ -49,6 +52,7 @@ def test_spool_driver_collects_after_dispatcher_consumed_the_outbox(tmp_path, mo
     assert report['public_invocations'] == 2
     assert report['selected'] == 'reference'
     assert published == ['reference', 'candidate']
+    assert averages == [None, 1.5]
     assert list(outbox.iterdir()) == []
     assert list(results.iterdir()) == []
 
@@ -66,6 +70,7 @@ def test_self_contained_trial_returns_native_failure_and_relocates_views(tmp_pat
     assert not list(outbox.glob(".*"))
     spec = json.loads((folder / "job.json").read_text())
     assert spec == {"cpus": 2, "label": "Native PPA trial candidate", "container": job,
+                    "avg_cpus": 1.5, "memory_gib": 8, "disk_gb": 60,
                     "priority": 0, "keep_run": False}
     subprocess.run(["bash", "-n", str(folder / "run.sh")], check=True)
     entry = folder / "plugin/programs/vibe_ic_one_shot_runner.py"
@@ -111,6 +116,7 @@ sys.exit(CODE)
     state = json.loads((output / "steps/native_mapping/state_out.json").read_text())
     assert Path(state["odb"]).read_text() == "neutral native view"
     assert str(folder) not in state["odb"]
+    assert Path(row['spool_result'], 'trial.json').is_file()
 
 
 def test_container_launch_failure_stays_unmeasured(tmp_path):
@@ -120,3 +126,99 @@ def test_container_launch_failure_stays_unmeasured(tmp_path):
     row = json.loads((tmp_path / "metrics.json").read_text())
     assert row["exit_code"] == 125 and row["all_pass"] is False
     assert row["state"] == "NOT_MEASURED" and row["metrics"] == {}
+
+
+def test_missing_trial_stops_waiting_without_a_retry(tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    published = []
+
+    def publish(project, outbox, variant, **kwargs):
+        published.append(variant[0])
+        return variant[0]
+
+    def collect(job, results, destination):
+        if job != 'reference':
+            return None
+        return {'name': job, 'project': str(destination), 'overrides': {},
+                'exit_code': 0, 'all_pass': True, 'state': 'COMPLETED',
+                'rows': [{'name': 'native_mapping', 'status': 'PASS'}], 'metrics': {},
+                'resolved_settings': {}, 'native_activity': {}}
+
+    monkeypatch.setattr(spool, 'publish', publish)
+    monkeypatch.setattr(spool, 'collect', collect)
+    monkeypatch.setattr(spool, 'deadline', lambda: 0)
+    monkeypatch.setattr(flow_explore, 'variants', lambda *a, **kw:
+                        [('reference', {}), ('missing', {'FP_CORE_UTIL': 35})])
+    report = flow_explore.explore(project, tmp_path / 'output', ppa_level=2,
+                                  spool=(tmp_path / 'outbox', tmp_path / 'returned'))
+    row = report['variants'][1]
+    assert report['state'] == 'COMPLETE' and report['planned_trials'] == 2
+    assert row['state'] == 'NOT_MEASURED' and not row['all_pass']
+    assert row['overrides'] == {'FP_CORE_UTIL': 35}
+    assert 'deadline' in row['detail'] and 'no retry' in row['detail']
+    assert published == ['reference', 'missing']
+
+
+def test_native_worker_does_not_rerun_level2_and_returns_search_artifacts(tmp_path, monkeypatch):
+    import flow_ppa_native as native
+
+    project = tmp_path / 'source'
+    reports = project / 'reports'
+    reports.mkdir(parents=True)
+    (reports / 'flow_engine.json').write_text(json.dumps({'route': {'delivery_target': 'ip_hardmacro'}}))
+    job = spool.publish(project, tmp_path / 'outbox', ('native-level3', {}), cpus=2,
+                        flow_args=(), level=3, image='eda:unit', entry_level=3, native_samples=7)
+    folder = tmp_path / 'outbox' / job
+
+    def search(reference, output, **kwargs):
+        assert json.loads((reference / 'reports/flow_engine.json').read_text())['route']
+        assert kwargs == {'cpus': 2, 'samples': 7}
+        output.mkdir()
+        (output / 'native.rpt').write_text('native search report')
+        return {'native_searches': [{'backend': 'orfs', 'state': 'COMPLETE'}],
+                'variants': [{'project': str(output), 'state': 'COMPLETE'}]}
+
+    monkeypatch.setattr(native, 'search_native', search)
+    monkeypatch.setattr(flow_explore, 'run_variant', lambda *a, **kw: pytest.fail('Level 2 reran'))
+    assert spool.worker(folder) == 0
+    spool.finish(folder, 0)
+    returned = tmp_path / 'returned' / job
+    shutil.copytree(folder / 'reports', returned / 'reports')
+    shutil.copyfile(folder / 'metrics.json', returned / 'metrics.json')
+    (returned / 'exit-code.txt').write_text('0')
+    row = spool.collect(job, tmp_path / 'returned', tmp_path / 'collected')
+    artifact = Path(row['native_report']['variants'][0]['project']) / 'native.rpt'
+    assert artifact.read_text() == 'native search report'
+    assert artifact.is_relative_to(tmp_path / 'collected')
+
+
+@pytest.mark.parametrize('fleet_scratch', [False, True])
+def test_spool_launch_uses_the_callers_scratch_directory(tmp_path, monkeypatch, fleet_scratch):
+    project = tmp_path / 'source'
+    project.mkdir()
+    job = spool.publish(project, tmp_path / 'outbox', ('reference', {}), cpus=2,
+                        flow_args=(), level=2, image='eda:unit')
+    folder = tmp_path / 'outbox' / job
+    binaries = tmp_path / 'bin'
+    binaries.mkdir()
+    docker = binaries / 'docker'
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$DOCKER_CAPTURE"\nexit 125\n')
+    docker.chmod(0o755)
+    capture = tmp_path / 'docker-args.txt'
+    scratch = tmp_path / 'caller-scratch'
+    scratch.mkdir()
+    monkeypatch.setenv('DOCKER_CAPTURE', str(capture))
+    monkeypatch.setenv('TMPDIR', str(scratch))
+    monkeypatch.delenv('FLEET_SCRATCH', raising=False)
+    if fleet_scratch:
+        scratch = tmp_path / 'fleet-scratch'
+        scratch.mkdir()
+        monkeypatch.setenv('FLEET_SCRATCH', str(scratch))
+    monkeypatch.setenv('PATH', str(binaries) + os.pathsep + os.environ['PATH'])
+    result = subprocess.run(['bash', str(folder / 'run.sh')], capture_output=True, text=True)
+    assert result.returncode == 125
+    assert f'{scratch}:/scratch:rw' in capture.read_text().splitlines()
+    assert (folder / 'exit-code.txt').read_text().strip() == '125'
+    assert (folder / 'reports/project.tar.gz').is_file()
+    assert json.loads((folder / 'reports/trial.json').read_text())['state'] == 'NOT_MEASURED'

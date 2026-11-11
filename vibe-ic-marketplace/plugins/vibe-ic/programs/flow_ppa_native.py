@@ -107,14 +107,12 @@ def explore(project, output, *, cpus, jobs, flow_args, level_source, spool=None,
 
     project, output = Path(project), Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    if spool:
-        return spooled(project, output, cpus=cpus, flow_args=flow_args, spool=spool, samples=samples)
     started = time.monotonic()
     # The public entry publishes the Level 2 selection after baseline measurement.
     baseline_input = output / "level2-input"
     copy_project(project, baseline_input)
     level2 = levels(baseline_input, output / "level2", cpus=cpus, jobs=jobs,
-                    flow_args=flow_args, ppa_level=2)
+                    flow_args=flow_args, ppa_level=2, spool=spool)
     reference_project = Path(level2["variants"][0]["project"])
     rows = list(level2["variants"])
     report = {"ppa_level": 3, "ppa_level_source": level_source, "state": "RUNNING",
@@ -123,6 +121,20 @@ def explore(project, output, *, cpus, jobs, flow_args, level_source, spool=None,
               "selected_project": level2["selected_project"],
               "weights": objective_weights(reference_project)}
     write_json(output / "results.json", report)
+    native = (spooled(reference_project, output / "native", cpus=cpus, spool=spool, samples=samples)
+              if spool else search_native(reference_project, output / "native", cpus=cpus, samples=samples))
+    rows.extend(native["variants"])
+    report["native_searches"] = native["native_searches"]
+    report.update(executor="spool" if spool else "local", wall_seconds=time.monotonic() - started)
+    return finish_report(report, level2, output)
+
+
+def search_native(reference_project, output, *, cpus, samples):
+    """Run only the native search arms after the public Level 2 reference exists."""
+    reference_project, output = Path(reference_project), Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    rows = []
+    report = {"variants": rows, "native_searches": []}
     route = _load(reference_project / "reports/flow_engine.json").get("route", {})
     delivery = route.get("delivery_target", "ip_hardmacro")
     config = build_native_config(reference_project, route="ic" if delivery in {
@@ -167,8 +179,7 @@ def explore(project, output, *, cpus, jobs, flow_args, level_source, spool=None,
             native = {"backend": backend, "state": "NOT_MEASURED", "reason": str(exc)}
         report["native_searches"].append(native)
         write_json(output / "results.json", report)
-    report["wall_seconds"] = time.monotonic() - started
-    return finish_report(report, level2, output)
+    return report
 
 
 def finish_report(report, level2, output):
@@ -260,31 +271,30 @@ def finish_report(report, level2, output):
     return report
 
 
-def spooled(project, output, *, cpus, flow_args, spool, samples):
-    """Reuse the existing spool for one self-contained native Level 3 run."""
+def spooled(project, output, *, cpus, spool, samples):
+    """Queue native searches after Level 2 has already fanned out and returned."""
     from _eda_pin import image_reference
-    from flow_ppa_spool import publish, collect, discard_job
+    from flow_ppa_spool import publish, collect, deadline, discard_job, not_returned
 
     outbox, results = map(Path, spool)
-    if outbox.resolve() == results.resolve() or any(path.resolve().is_relative_to(project.resolve()) for path in (outbox, results)):
-        raise ValueError("Spool output/results must be distinct and outside the project")
+    output.mkdir(parents=True, exist_ok=True)
+    expires = deadline()
     job = publish(project, outbox, ("native-level3", {}), cpus=cpus,
-                  flow_args=flow_args, level=3,
+                  flow_args=(), level=3,
                   image=os.environ.get("VIBEIC_EDA_IMAGE") or image_reference(),
                   entry_level=3, native_samples=samples)
     write_json(output / "results.json", {"ppa_level": 3, "state": "QUEUED", "spool_job": job})
     row = None
     while row is None:
         row = collect(job, results, output / "project")
+        if row is None and time.monotonic() >= expires:
+            row = not_returned(job, output / "project", ("native-level3", {}))
         if row is None:
             time.sleep(1)
-    summary = _load(output / "project/reports/flow_engine.json")
-    result = _load(Path(summary.get("ppa", {}).get("results", output / "missing.json")))
+    result = row.get("native_report")
     if not result:
-        result = {"ppa_level": 3, "state": "NOT_MEASURED", "selected": None,
-                  "selected_project": None, "variants": [row], "reason": "Returned native run has no Level 3 report"}
-    elif result.get("selected"):
-        result["selected_project"] = str(output / "project")
+        result = {"variants": [row], "native_searches": [{"backend": "native-level3",
+                  "state": "NOT_MEASURED", "reason": row.get("detail", "Returned native job has no search report")} ]}
     result.update(executor="spool", spool_job=job)
     write_json(output / "results.json", result)
     discard_job(outbox, job)
