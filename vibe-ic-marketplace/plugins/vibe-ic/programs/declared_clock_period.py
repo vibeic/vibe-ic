@@ -99,6 +99,7 @@ _PERIOD_HDR_RE = re.compile(r"period|週期|時脈週期", re.IGNORECASE)
 # A header cell that names the key column.
 _KEY_HDR_RE = re.compile(r"librar|library|pdk|std[\s_-]*cell|cell\s*lib|技術|製程",
                          re.IGNORECASE)
+_ROUTE_HDR_RE = re.compile(r"^(?:route|delivery route|交付路徑|路徑)$", re.IGNORECASE)
 # Units a period column may declare in its header, as a multiplier to ns.
 _UNIT_TO_NS = {"s": 1e9, "ms": 1e6, "us": 1e3, "ns": 1.0, "ps": 1e-3}
 _UNIT_HDR_RE = re.compile(r"\((?:\s*)(s|ms|us|ns|ps)(?:\s*)\)", re.IGNORECASE)
@@ -157,6 +158,8 @@ def parse_period_tables(text: str, source: str = "") -> List[Dict[str, object]]:
                            if _PERIOD_HDR_RE.search(c or "")), None)
         key_col = next((n for n, c in enumerate(hdr)
                         if _KEY_HDR_RE.search(c or "")), None)
+        route_col = next((n for n, c in enumerate(hdr)
+                          if _ROUTE_HDR_RE.fullmatch(_clean_key(c))), None)
         if period_col is None or key_col is None or period_col == key_col:
             i += 1
             continue
@@ -206,6 +209,8 @@ def parse_period_tables(text: str, source: str = "") -> List[Dict[str, object]]:
                             "source": source,
                             "line": j + 1,
                             "row": lines[j].strip(),
+                            **({"route": _clean_key(row[route_col]).casefold()}
+                               if route_col is not None and route_col < len(row) else {}),
                         })
                     except ValueError:
                         pass
@@ -248,11 +253,14 @@ def match_rows(rows: Sequence[Dict[str, object]],
 
 
 def declared_period_ns(docs: Sequence[Path],
-                       candidates: Sequence[str]) -> Dict[str, object]:
+                       candidates: Sequence[str], *,
+                       route: Optional[str] = None) -> Dict[str, object]:
     """Resolve the declared period for ``candidates`` across ``docs``.
 
     Returns a report dict. ``period_ns`` is None unless exactly one period
     value matched (duplicate rows that AGREE are fine — contradiction is not).
+    A Route column scopes a row to that delivery route. Matching scoped rows
+    take precedence over unscoped rows. Callers without a route use unscoped rows.
     """
     rep: Dict[str, object] = {
         "period_ns": None,
@@ -278,7 +286,10 @@ def declared_period_ns(docs: Sequence[Path],
                        "(a qualifying table needs a header naming a period "
                        "AND a header naming a library/PDK key)")
         return rep
-    hits = match_rows(all_rows, candidates)
+    hits = [row for row in match_rows(all_rows, candidates)
+            if not row.get("route") or row["route"] == route]
+    scoped = [row for row in hits if row.get("route")]
+    hits = scoped or hits
     rep["matches"] = hits
     if not hits:
         rep["note"] = (
@@ -570,6 +581,8 @@ def main(argv=None) -> int:
     ap.add_argument("--liberty", default="",
                     help="a liberty path to derive --library from")
     ap.add_argument("--pdk", default="", help="the PDK this run resolved")
+    ap.add_argument("--route", choices=("ic", "ip"), default=None,
+                    help="select route-scoped period rows")
     ap.add_argument("--json", help="write the structured report here")
     args = ap.parse_args(argv)
 
@@ -577,7 +590,7 @@ def main(argv=None) -> int:
     if args.docs_dir:
         docs.extend(docs_in(Path(args.docs_dir)))
     lib = args.library or library_name_from_liberty(args.liberty)
-    rep = declared_period_ns(docs, [c for c in (lib, args.pdk) if c])
+    rep = declared_period_ns(docs, [c for c in (lib, args.pdk) if c], route=args.route)
     rep["library"] = lib
     rep["pdk"] = args.pdk
     if args.json:

@@ -577,7 +577,7 @@ def _run_bound_provenance(project: Path, _ctp) -> Optional[Dict[str, Any]]:
     return rep
 
 
-def _clock_target_record(project: Path, fields: Dict[str, Any]
+def _clock_target_record(project: Path, fields: Dict[str, Any], *, route=None
                          ) -> Optional[Dict[str, Any]]:
     """L19's record of the clock target — or of its ABSENCE (vibe-ic#2091).
 
@@ -694,7 +694,7 @@ def _clock_target_record(project: Path, fields: Dict[str, Any]
                          "one the run built against")}
 
     try:
-        rep = _ctp.resolve(project, pdk=pdk)
+        rep = _ctp.resolve(project, pdk=pdk, route=route)
     except Exception:
         return None
     if rep.get("period_ns") is not None:
@@ -767,7 +767,7 @@ def _documents_consulted(project: Path,
     return out
 
 
-def run(project: Path, dry_run: bool = False) -> Dict[str, Any]:
+def run(project: Path, dry_run: bool = False, *, route=None) -> Dict[str, Any]:
     l19_path = _generated_docs(project) / _L19_NAME
     if not l19_path.is_file():
         return {"tool": TOOL, "status": "SKIPPED",
@@ -820,7 +820,7 @@ def run(project: Path, dry_run: bool = False) -> Dict[str, Any]:
     # vibe-ic#2091 — never overwrite a record another producer already owns;
     # this only fills a field that is absent.
     clock_target = (None if _CLOCK_TARGET_KEY in fields
-                    else _clock_target_record(project, fields))
+                    else _clock_target_record(project, fields, route=route))
 
     # vibe-ic#2128 — the read set. Computed from every record this emitter
     # would publish (pre-existing ones included: they came from this same

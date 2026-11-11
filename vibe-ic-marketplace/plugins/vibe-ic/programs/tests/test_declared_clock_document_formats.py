@@ -82,3 +82,41 @@ def test_non_constraint_text_does_not_override_declared_clock(tmp_path):
     assert report["period_ns"] == 24.0
     assert report["ambiguous"] is False
     assert report["source"].endswith("L9_constraints.txt")
+
+
+@pytest.mark.parametrize("route,pdk,period", [
+    ("ic", "logic_slow", 14),
+    ("ip", "logic_slow", 10),
+    (None, "logic_slow", 10),
+    ("ic", "logic_fast", 20),
+    ("ip", "logic_fast", 20),
+])
+def test_delivery_route_reaches_l19_without_changing_other_targets(tmp_path, route, pdk, period):
+    write_doc(tmp_path, "L9_constraints.md", """# Timing constraints
+
+| PDK | period (ns) |
+|---|---|
+| logic_slow | 10 |
+| logic_fast | 20 |
+
+| Route | PDK | period (ns) |
+|---|---|---|
+| ic | logic_slow | 14 |
+""")
+    record = l19._clock_target_record(tmp_path, {"pdk_target": pdk}, route=route)
+    assert record["period_ns"] == period
+    assert record["tier"] == "declared_pdk_table"
+
+
+def test_conflicting_rows_in_the_same_route_remain_ambiguous(tmp_path):
+    write_doc(tmp_path, "L9_constraints.md", """# Timing constraints
+
+| Route | PDK | period (ns) |
+|---|---|---|
+| ic | logic_slow | 14 |
+| ic | logic_slow | 15 |
+| ip | logic_slow | 10 |
+""")
+    docs = dcp.docs_in(tmp_path / "input/docs")
+    assert dcp.declared_period_ns(docs, ["logic_slow"], route="ic")["ambiguous"]
+    assert dcp.declared_period_ns(docs, ["logic_slow"], route="ip")["period_ns"] == 10

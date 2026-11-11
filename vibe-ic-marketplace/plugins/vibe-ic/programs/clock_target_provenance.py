@@ -330,7 +330,7 @@ _FINDERS = (
 )
 
 
-def _declared_pdk_table(project: Path, library: str, pdk: str):
+def _declared_pdk_table(project: Path, library: str, pdk: str, route=None):
     if not (library or pdk):
         return None
     try:
@@ -340,7 +340,7 @@ def _declared_pdk_table(project: Path, library: str, pdk: str):
     try:
         rep = _dcp.declared_period_ns(
             _dcp.docs_in(project / "input" / "docs"),
-            [c for c in (library, pdk) if c])
+            [c for c in (library, pdk) if c], route=route)
     except Exception:
         return None
     if not rep.get("period_ns"):
@@ -354,6 +354,7 @@ def _declared_pdk_table(project: Path, library: str, pdk: str):
 
 
 def resolve(project: Path, *, pdk: str = "", library: str = "",
+            route: Optional[str] = None,
             applied_period_ns: Optional[float] = None) -> Dict[str, object]:
     """Classify the clock period this project's flow will sign off against.
 
@@ -380,7 +381,7 @@ def resolve(project: Path, *, pdk: str = "", library: str = "",
     consulted: List[str] = []
     for tier, fn in _FINDERS:
         consulted.append(tier)
-        hit = (_declared_pdk_table(project, library, pdk)
+        hit = (_declared_pdk_table(project, library, pdk, route)
                if tier == "declared_pdk_table" else fn(project))
         if hit:
             rep.update({"period_ns": float(hit["period_ns"]), "tier": tier,
