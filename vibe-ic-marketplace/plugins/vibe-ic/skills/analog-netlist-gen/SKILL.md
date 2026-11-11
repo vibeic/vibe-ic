@@ -140,3 +140,15 @@ directories first in the native search path; otherwise a staged corner library
 can silently load an installed submodel from another revision. Preserve the
 input libraries and their parameters. A converged OP still needs its original
 comparison bounds and operating conditions before it establishes acceptance.
+
+
+## Captured rule
+
+A power-on PWL rail has a time-zero voltage and a steady-state voltage.
+Build a separate OP view using its explicit DC bias, or its delivered final
+PWL value when no DC bias is stated. Identify the rail through the topology's
+ports and actual DUT connections; preserve signal waveforms and the delivered
+transient deck. Reuse the same supply selection as native hardmacro OP
+characterization. A solved zero-rail point does not validate the powered
+circuit. Review the native final point and convergence diagnostics against the
+original conditions; OP convergence alone does not establish performance.

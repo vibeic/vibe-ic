@@ -45,8 +45,8 @@ def _file(project: Path, value: Any) -> Path:
     return path
 
 
-def _op_deck(text: str) -> str:
-    """Keep the circuit/stimulus, replacing analysis commands in a NEW deck."""
+def _op_deck(text: str, *, topology=None, subckt=None) -> str:
+    """Build an OP-only view using the declared rails' steady-state bias."""
     lines, control, dropped_card = [], False, False
     for line in text.splitlines():
         token = line.strip().split(maxsplit=1)[0].lower() if line.strip() else ''
@@ -73,7 +73,44 @@ def _op_deck(text: str) -> str:
         lines.append(line)
     if control:
         raise ValueError('unterminated .control block')
+    if topology and subckt:
+        from analog_a7_post_layout_emit import _joined_lines
+        from analog_poweron_sequence import op_supply_bias
+        lines = _joined_lines('\n'.join(lines))
+        ports = topology.get('ports') or []
+        rails = {str(value).casefold() for value in (topology.get('rails') or {}).values()}
+        rail_nodes, depth = set(), 0
+        for line in lines:
+            fields = line.split()
+            if not fields:
+                continue
+            token = fields[0].casefold()
+            if token == '.subckt':
+                depth += 1
+            elif token == '.ends':
+                depth -= 1
+            elif (not depth and token.startswith('x') and ports
+                    and len(fields) >= len(ports) + 2
+                    and fields[len(ports) + 1].casefold() == subckt.casefold()):
+                rail_nodes.update(node.casefold() for port, node in zip(ports, fields[1:])
+                                  if port.casefold() in rails and node != '0')
+        depth = 0
+        for index, line in enumerate(lines):
+            fields = line.split(None, 3)
+            if not fields:
+                continue
+            token = fields[0].casefold()
+            if token == '.subckt':
+                depth += 1
+            elif token == '.ends':
+                depth -= 1
+            elif (not depth and token.startswith('v') and len(fields) == 4
+                    and rail_nodes.intersection((fields[1].casefold(), fields[2].casefold()))):
+                bias, _ = op_supply_bias(fields[3])
+                if bias is not None:
+                    lines[index] = f'{fields[0]} {fields[1]} {fields[2]} dc {bias}'
     return '\n'.join(lines) + '\n.op\n.end\n'
+
 
 
 def _op_values(text: str) -> dict[str, float]:
@@ -306,7 +343,9 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                 import vibeic_temp as tempfile
                 with tempfile.NamedTemporaryFile(mode='w', prefix='native-op-', suffix='.sp',
                                                  dir=bdir, delete=False) as handle:
-                    handle.write(_op_deck(testbench.read_text()))
+                    handle.write(_op_deck(testbench.read_text(),
+                                          topology=_read(bdir / 'topology.json'),
+                                          subckt=str(cfg.get('dut_subckt') or name)))
                     deck = Path(handle.name)
         except FileNotFoundError as exc:
             return finish('NOT_MEASURED', 'A05_OP_INPUT_ABSENT: ' + str(exc))
