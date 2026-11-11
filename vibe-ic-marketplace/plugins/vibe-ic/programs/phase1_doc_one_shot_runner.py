@@ -21677,6 +21677,7 @@ def _v1_6_295_propagate_class_path_to_layer_docs(
 # ORGANIC-20260803b — the run's PDK, set from `--pdk` in main(). None means
 # "not stated"; document/staged selection then behaves as before.
 _CLI_PDK: Optional[str] = None
+_CLI_ROUTE: Optional[str] = None
 
 # A frequency or a period literal, with its unit, anywhere on a line.
 _PDK_ROW_FREQ_RE = re.compile(
@@ -64199,7 +64200,8 @@ def _post_emit_l19_constraint_tokens(project: Path) -> int:
     from l19_constraint_token_emit import run as _l19_emit
 
     try:
-        rep = _l19_emit(project)
+        rep = (_l19_emit(project) if _CLI_ROUTE is None
+               else _l19_emit(project, route=_CLI_ROUTE))
     except Exception as exc:
         code, separator, _detail = str(exc).partition(":")
         if separator and code == "L19_CONSTRAINT_AUTHORITY_CONFLICT":
@@ -67647,6 +67649,8 @@ def main() -> int:
         description=__doc__.split("\n\n")[0]
     )
     p.add_argument("project", type=Path)
+    p.add_argument("--route", choices=("ic", "ip"), default=None,
+                   help="Select route-scoped physical clock declarations.")
     p.add_argument("--keep-existing", action="store_true",
                    help="Don't overwrite L docs that already exist.")
     p.add_argument("--skip-text-extract", action="store_true",
@@ -67678,6 +67682,8 @@ def main() -> int:
     global _CLI_PDK
     _CLI_PDK = (args.pdk.strip() if args.pdk and
                 args.pdk.strip().lower() not in ("", "auto") else None)
+    global _CLI_ROUTE
+    _CLI_ROUTE = args.route
 
     project = args.project.resolve()
     if not project.is_dir():

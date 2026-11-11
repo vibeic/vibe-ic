@@ -69,6 +69,9 @@ def document_owner(project, route):
     import phase1_one_shot_runner as owner
     project = Path(project).resolve()
     forwarded = ["--pdk", route["pdk"]] if route.get("pdk") else []
+    target = route.get("delivery_target")
+    if target in {"gds", "shippable_gds", "foundry_handoff", "ip_hardmacro"}:
+        forwarded.extend(("--route", "ip" if target == "ip_hardmacro" else "ic"))
     started = time.monotonic()
     code = owner._run_docs_mode(project, route.get("ic_name", "UNNAMED_CHIP"), forwarded)
     status = {0: "PASS", 1: "FAIL"}.get(code, "NOT_MEASURED")
