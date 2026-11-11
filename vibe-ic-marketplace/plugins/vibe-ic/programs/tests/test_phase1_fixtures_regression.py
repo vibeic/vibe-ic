@@ -1215,3 +1215,36 @@ def test_arithmetic_reset_cancel_keeps_real_rule_in_mixed_source(tmp_path):
     rules = _arithmetic_reset_rules(tmp_path, text + '\n' + protocol)
     assert len(rules) == 1, rules
     assert rules[0]['condition'] == protocol
+
+
+def test_primary_clock_is_not_the_serial_transaction_rate(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/primary_clock_and_serial_rate'
+    documents = {name: (fixture / name).read_text() for name in
+                 ('L7_TEST_DEBUG.md', 'L9_PHYSICAL_DESIGN.md', 'design_description.md')}
+    producer.gen_l1_datasheet(tmp_path, documents)
+    result = producer.gen_l8_timing_waveform(tmp_path, documents)
+    data = json.loads(result.path.read_text())
+    primary = [d for d in data['clock_domains'] if d.get('role') == 'primary']
+    assert [(d['name'], d['freq_mhz']) for d in primary] == [('clk', 25.0)], primary
+
+
+@pytest.mark.parametrize('frequency', [1.0, 24.576, 125.0])
+def test_primary_clock_frequency_keeps_its_own_clause(tmp_path, frequency):
+    from programs import phase1_doc_one_shot_runner as producer
+    documents = {'contract.md': f'The system clock runs at {frequency} MHz.'}
+    result = producer.gen_l8_timing_waveform(tmp_path, documents)
+    data = json.loads(result.path.read_text())
+    assert [d['freq_mhz'] for d in data['clock_domains']
+            if d.get('role') == 'primary'] == [frequency], data
+
+
+def test_primary_clock_uses_complete_markdown_table_row(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/primary_clock_table_row/L5_ANALOG_SPEC.md'
+    documents = {fixture.name: fixture.read_text()}
+    producer.gen_l1_datasheet(tmp_path, documents)
+    result = producer.gen_l8_timing_waveform(tmp_path, documents)
+    data = json.loads(result.path.read_text())
+    assert [(d['name'], d['freq_mhz']) for d in data['clock_domains']
+            if d.get('role') == 'primary'] == [('clk', 1.2823)], data
