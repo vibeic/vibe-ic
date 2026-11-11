@@ -45072,7 +45072,19 @@ def gen_l8_timing_waveform(project: Path,
             window_start = max(0, m.start() - 240)
             window_end = min(len(text), m.end() + 240)
             _window_text = text[window_start:window_end]
-            if not _RE_L2_CLOCK_VOCAB.search(_window_text):
+            # Table cells form one statement. Prose must bind the rate in
+            # its own clause, without borrowing a neighboring clock word.
+            row_start = text.rfind("\n", 0, m.start()) + 1
+            row_end = text.find("\n", m.end())
+            if row_end < 0:
+                row_end = len(text)
+            if _neg_md_line_is_table_row(text, row_start, row_end):
+                clock_context = text[row_start:row_end]
+            else:
+                before = re.split(r"[;,\n]|[.!?](?=\s|$)", text[window_start:m.start()])[-1]
+                after = re.split(r"[;,\n]|[.!?](?=\s|$)", text[m.end():window_end], maxsplit=1)[0]
+                clock_context = before + m.group(0) + after
+            if not _RE_L2_CLOCK_VOCAB.search(clock_context):
                 continue
             # v1.6.299 — for #199 ORGANIC. FPGA achievable-fmax
             # benchmark prose carries `fmax` / `clock` vocabulary
