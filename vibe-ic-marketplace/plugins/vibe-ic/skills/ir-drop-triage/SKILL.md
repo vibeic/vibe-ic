@@ -76,6 +76,16 @@ Power integrity references: Tan & Roy "On-Chip Power Delivery and Management". C
 
 ## Captured rule
 
+Read the native EM report's layer, coordinates, current, cut count, area and
+original current-density limit before choosing a repair. A small IR drop does
+not clear an overloaded via array. For a via-array bottleneck, use the native
+PDN geometry options through `flow_config.py` to widen the landing or provide
+more connections, then regenerate PDN and rerun the affected routing, timing,
+physical checks, IR and EM against their original limits. Preserve a proven
+design requirement in its own input documents so Phase 1 carries it into L19;
+do not make one measured width a global default or use a hand-set declaration
+as proof of document ingestion.
+
 An EM via-array bottleneck is not repaired by IR drop alone. Subservient's native
 Classic reference had only low IR drop but514 EM violations /664.63% utilization
 at the original100% limit. A wider landing alone still failed313/390.73%; retain
