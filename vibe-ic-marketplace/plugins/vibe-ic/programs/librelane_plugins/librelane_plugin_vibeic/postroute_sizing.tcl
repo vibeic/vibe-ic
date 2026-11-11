@@ -54,6 +54,7 @@ proc vic_sizing_state {} {
 # The ECO journal also records repeated CLOCK type assignments by repair_design.
 # Compare physical cells and connectivity so analysis metadata does not reroute.
 set before_sizing [vic_sizing_state]
+log_cmd repair_clock_nets
 log_cmd repair_design {*}$rd_args
 
 # On routed parasitics repair_design neither resizes drivers nor buffers a net
