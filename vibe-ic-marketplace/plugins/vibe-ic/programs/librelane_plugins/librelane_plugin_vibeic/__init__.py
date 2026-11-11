@@ -504,3 +504,6 @@ __all__ += ["PostMapRepair"]
 # Preserve native reader-created fill cells through stream-out (issue #3496).
 from .fill_stream import FillAwareStreamOut  # noqa: E402,F401
 __all__ += ['FillAwareStreamOut']
+
+from .clock_net_repair import ClockNetRepair  # noqa: E402,F401
+__all__ += ['ClockNetRepair']
