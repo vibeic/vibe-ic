@@ -637,11 +637,17 @@ def _match_brace_block(text: str, start: int) -> str:
 
 def extract_cell_block(text: str, cell: str) -> Optional[str]:
     """Return the `cell (CELL) { ... }` block text (pure)."""
+    from _pad_ring import _liberty_group_body
+
     name = re.escape(cell)
-    m = re.search(r'\bcell\s*\(\s*(?:"' + name + r'"|' + name + r')\s*\)\s*\{', text)
+    tokens = re.finditer(
+        r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|'
+        r'(?P<cell>\bcell\s*\(\s*(?:"' + name + r'"|' + name + r')\s*\)\s*\{)',
+        text, re.S)
+    m = next((token for token in tokens if token.lastgroup == 'cell'), None)
     if not m:
         return None
-    return _match_brace_block(text, m.start())
+    return '{' + _liberty_group_body(text, m.end() - 1) + '}'
 
 
 def _parse_index(block: str, name: str) -> Optional[List[float]]:

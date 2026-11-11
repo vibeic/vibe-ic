@@ -46,3 +46,22 @@ Endpoint: capture
 '''
     with pytest.raises(scc.Refusal, match='LL_SPICE_LIBERTY_CELL_MISSING.*missing_launch'):
         pst.parse_path_report(report, 'cell (other) { }')
+
+
+@pytest.mark.parametrize('opaque', ['comment : "}";', '/* } */', '// }\n'])
+def test_opaque_brace_does_not_hide_the_cell_own_state(opaque):
+    liberty = 'cell (named) { ' + opaque + ' ff (IQ, IQ_N) { } }'
+    assert scc.is_sequential_cell('named', liberty)
+
+
+def test_opaque_brace_does_not_import_state_from_the_next_cell():
+    liberty = 'cell (named) { comment : "{"; } cell (other) { ff (IQ, IQ_N) { } }'
+    assert not scc.is_sequential_cell('named', liberty)
+
+
+@pytest.mark.parametrize('opaque', [
+    '/* cell (named) { ff (IQ, IQ_N) { } } */',
+    'comment : "cell (named) { ff (IQ, IQ_N) { } }";',
+])
+def test_opaque_cell_spelling_does_not_replace_the_actual_cell(opaque):
+    assert not scc.is_sequential_cell('named', opaque + ' cell (named) { }')
