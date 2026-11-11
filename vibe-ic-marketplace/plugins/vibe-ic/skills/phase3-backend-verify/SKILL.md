@@ -30,6 +30,23 @@ original limits. Deferred work remains open work.
 Use the actual report paths saved by the engine. The paths below illustrate
 the corresponding report type; they do not override the run's native paths.
 
+## Captured rule — Native Verilator thread default
+
+Compiled GLS uses Verilator's native single-thread default. Pass an explicit
+`simulation_threads` override through to the tool. Review threading against the
+complete existing suite, its random seed, simulated duration and native results.
+Keep the Icarus timing arm and the bench's required VPI visibility.
+
+The retained PWM4 IC Step 75 Candidate gate-level simulation passed with four
+Icarus cases and four Verilator cases in both runs. Restoring the default from
+four threads to one reduced row wall time from 29,907.7 s to 483.2 s. The complete
+professional case used seed 1794359088 and simulated 82,215,675 ns in both runs,
+with execution time 29,756.2 s and 402.3 s respectively. Both rows applied 37,100
+SDF delays with zero annotation errors and zero GLS failures. These are single
+retained observations on separate worker allocations. The paired source panel
+has the same 120 test IDs, changing 119 PASS / 1 FAIL to 120 PASS with
+NEW_FAILED=[]. The explicit two-thread native case passes in both arms.
+
 ## Verification checklist
 
 1. **Synth quality**:
