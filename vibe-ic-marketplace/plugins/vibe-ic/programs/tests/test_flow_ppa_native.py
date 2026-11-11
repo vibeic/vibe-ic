@@ -103,7 +103,7 @@ def test_level3_publishes_level2_and_reports_clean_native_baseline(tmp_path, mon
     monkeypatch.setattr(native, 'librelane_search', lambda *a, **kw:
                         {'backend': 'librelane', 'source': 'll', 'state': 'COMPLETE', 'selected_strategy': 'AREA 2'})
     monkeypatch.setattr(tuner, 'run', lambda *a, **kw:
-        {'backend': 'orfs', 'state': 'COMPLETE', 'trials': [
+        {'backend': 'orfs', 'state': 'COMPLETE', 'requested_samples': 150, 'selected_trial': 'clean', 'trials': [
             {'name': 'clean', 'source': 'clean', 'finished': True, 'native_error_metric': False, 'settings': {'CORE_UTILIZATION': 40}},
             {'name': 'dirty', 'source': 'dirty', 'finished': True, 'native_error_metric': False, 'settings': {'CORE_UTILIZATION': 60}}]} if runtime else
         {'backend': 'orfs', 'state': 'NOT_MEASURED', 'reason': 'runtime absent', 'trials': []})
@@ -373,3 +373,49 @@ def test_gf180_chip_search_uses_declared_pdk_timing_models(tmp_path, monkeypatch
         assert script.is_file() and 'read_current_sdc' in script.read_text()
     assert str(sdc) in (tmp_path / 'chip-settings.tcl').read_text()
     assert sdc.read_text() == 'create_clock -period 24 [get_ports clk]\n'
+
+
+def test_native_autotuner_selection_is_read_from_its_saved_best_file(tmp_path):
+    (tmp_path / 'autotuner-best-selected.json').write_text('{"best_result": 123}')
+    trials = [{'name': 'variant-other', 'native_result': {'trial_id': 'other', 'metric': 1}},
+              {'name': 'variant-selected', 'native_result': {'trial_id': 'selected', 'metric': 123}}]
+    name, source = tuner.selected_trial(tmp_path, trials)
+    assert name == 'variant-selected'
+    assert Path(source).name == 'autotuner-best-selected.json'
+
+
+@pytest.mark.parametrize('samples,state,selected_clean,selection,expected', [
+    (3, 'COMPLETE', True, 'chosen', None),
+    (150, 'FAILED', True, 'chosen', None),
+    (150, 'COMPLETE', True, None, None),
+    (150, 'COMPLETE', False, 'chosen', None),
+    (150, 'COMPLETE', True, 'chosen', 'orfs-chosen'),
+    (200, 'COMPLETE', True, 'chosen', 'orfs-chosen'),
+])
+def test_only_full_native_selected_result_can_supply_orfs_best(tmp_path, samples, state,
+                                                               selected_clean, selection, expected):
+    settings = {'PDK': 'process', 'STD_CELL_LIBRARY': 'cells', 'CLOCK_PERIOD': 20,
+                'STA_CORNERS': ['nominal']}
+    def trial(name, area, clean=True):
+        return {'name': name, 'project': str(tmp_path / name), 'all_pass': clean,
+                'rows': [{'name': 'final_electrical_analysis', 'status': 'PASS' if clean else 'FAIL'}],
+                'resolved_settings': settings, 'violation_metrics': {}, 'native_settings': {},
+                'metrics': {'design__instance__area': area, 'power__total': .01,
+                            'timing__setup__ws': 1, 'timing__hold__ws': .1}}
+    reference, adopted = trial('reference', 110), trial('adopted', 95)
+    chosen, other = trial('orfs-chosen', 100, selected_clean), trial('orfs-other', 80)
+    chosen['backend'] = other['backend'] = 'orfs'
+    report = {'variants': [reference, adopted, chosen, other],
+              'native_searches': [{'backend': 'orfs', 'state': state,
+                  'requested_samples': samples, 'selected_trial': selection, 'trials': []}],
+              'weights': native.objective_weights(tmp_path)}
+    result = native.finish_report(report, {'variants': [reference, adopted], 'selected': 'adopted',
+        'selected_project': adopted['project']}, tmp_path)
+    assert (result['baseline']['name'] if result['baseline'] else None) == expected
+    assert result['selected'] == 'adopted'
+    assert len(result['variants']) == 4
+    assert result['variants'][-1]['all_pass']  # Measurements survive even when not the tool's selection.
+    if samples < tuner.DEFAULT_SAMPLES or state != 'COMPLETE':
+        assert 'probe' in (tmp_path / 'RESULT.md').read_text()
+    if expected is None:
+        assert result['comparison_to_baseline']['overall'] == 'NOT_MEASURED'

@@ -19,6 +19,7 @@ import sys
 import time
 
 from flow_config import _load
+from flow_ppa_autotuner import DEFAULT_SAMPLES
 from flow_ppa_comparison import compare_fields, trial_fields
 from flow_ppa_objective import compare_native, final_violation_metrics, objective_weights
 from flow_ppa_variants import (L2_SETTINGS, MAX_UTIL, RECOVERY, SAMPLE_SEED, SIZING,
@@ -134,7 +135,7 @@ def run_variant(project, output, variant, cores, flow_args, ppa_level=0, *, entr
 
 
 def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, spool=None,
-            native_samples=150):
+            native_samples=DEFAULT_SAMPLES):
     project, output = Path(project).resolve(), Path(output).resolve()
     if native_samples < 1:
         raise ValueError("Native AutoTuner sample budget must be positive")
@@ -311,7 +312,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     return report
 
 
-def explore_public(project, *, level, level_source, flow_args=(), spool=None, native_samples=150):
+def explore_public(project, *, level, level_source, flow_args=(), spool=None, native_samples=DEFAULT_SAMPLES):
     """Publish the adopted trial into the public project's canonical outputs."""
     import vibeic_temp
 
@@ -382,7 +383,7 @@ def main():
     parser.add_argument("--jobs", type=int, choices=range(1, 3), default=2)
     parser.add_argument("--ppa-level", type=int, choices=range(5),
                         help="CLI overrides document PPA_LEVEL; default2. Level3 runs native searches.")
-    parser.add_argument("--native-samples", type=int, default=150,
+    parser.add_argument("--native-samples", type=int, default=DEFAULT_SAMPLES,
                         help="Native AutoTuner sample budget for Level3 (default150).")
     parser.add_argument("--spool", nargs=2, type=Path, metavar=("OUTPUT", "RESULTS"),
                         help="Publish self-contained native jobs and read their returned results; default is local.")
