@@ -328,3 +328,40 @@ def test_autotuner_uses_the_images_runtime_launcher(tmp_path, monkeypatch):
     result = tuner.run(tmp_path, tmp_path / 'out', {}, cpus=1, command=probe)
     assert result['state'] == 'NOT_MEASURED'
     assert 'image runtime unavailable' in result['reason']
+
+
+def test_gf180_chip_search_uses_declared_pdk_timing_models(tmp_path, monkeypatch):
+    import sys
+    import types
+    import flow_ppa_chip as chip
+
+    class Toolbox:
+        def __init__(self, path):
+            pass
+
+        def filter_views(self, config, views):
+            return views[config['DEFAULT_CORNER']]
+
+    common = types.ModuleType('librelane.common')
+    common.Toolbox = Toolbox
+    common.TclUtils = SimpleNamespace(escape=str)
+    common.get_script_dir = lambda: '/native/scripts'
+    tclstep = types.ModuleType('librelane.steps.tclstep')
+    tclstep.TclStep = SimpleNamespace(value_to_tcl=str)
+    for name in ('librelane', 'librelane.steps'):
+        module = types.ModuleType(name)
+        module.__path__ = []
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setitem(sys.modules, 'librelane.common', common)
+    monkeypatch.setitem(sys.modules, 'librelane.steps.tclstep', tclstep)
+    corners = ['nom_ff_n40C_5v50', 'nom_tt_025C_5v00', 'nom_ss_125C_4v50']
+    config = {'PDK': 'gf180mcuD', 'DEFAULT_CORNER': corners[1], 'STA_CORNERS': corners,
+              'LIB': {corner: [Path('/declared') / (corner + '.lib')] for corner in corners},
+              'PAD_LIBS': {corner: [Path('/pads') / (corner + '.lib')] for corner in corners}}
+    values = chip.orfs_inputs(config, tmp_path)
+    for native, corner in zip(('BC', 'TC', 'WC'), corners):
+        assert values[native + '_LIB_FILES'] == str(Path('/declared') / (corner + '.lib'))
+    assert values['ADDITIONAL_LIBS'] == '/pads/nom_ff_n40C_5v50.lib'
+    text = tuner.make_config({**config, 'DESIGN_NAME': 'unit_chip', 'VERILOG_FILES': ['unit.v']},
+                             'gf180', 'shared.sdc', chip_inputs=values)
+    assert 'export BC_LIB_FILES = /declared/nom_ff_n40C_5v50.lib\n' in text

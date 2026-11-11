@@ -79,14 +79,23 @@ def orfs_inputs(config, directory):
             "}\nset ::env(SCRIPTS_DIR) $_orfs_scripts_dir\n")
     toolbox = Toolbox(str(directory / "tool_tmp"))
     pad_config = config
+    timing = {}
     if str(config["PDK"]).startswith("gf180mcu"):
         # The shipped ORFS gf180 platform searches BC (ff), including its
-        # native via resistance/voltage. Select the matching PDK pad views.
-        corner = next(corner for corner in config["STA_CORNERS"] if corner.startswith("nom_ff_"))
-        pad_config = {**config, "DEFAULT_CORNER": corner}
+        # native via resistance/voltage. Use the declared PDK's timing views
+        # in optimization as well as signoff, including its fanout model.
+        for native_corner, process in (("BC", "ff"), ("TC", "tt"), ("WC", "ss")):
+            corner = next(corner for corner in config["STA_CORNERS"]
+                          if corner.startswith("nom_" + process + "_"))
+            view_config = {**config, "DEFAULT_CORNER": corner}
+            timing[native_corner + "_LIB_FILES"] = " ".join(
+                map(str, toolbox.filter_views(view_config, config["LIB"])))
+            if native_corner == "BC":
+                pad_config = view_config
     return {"FOOTPRINT_TCL": str(directory / "footprint.tcl"),
             "GLOBAL_CONNECT_TCL": str(directory / "global-connect.tcl"),
             "PDN_TCL": str(directory / "pdn.tcl"),
             "ADDITIONAL_LEFS": " ".join(map(str, config.get("PAD_LEFS") or [])),
             "ADDITIONAL_GDS": " ".join(map(str, config.get("PAD_GDS") or [])),
-            "ADDITIONAL_LIBS": " ".join(map(str, toolbox.filter_views(pad_config, config["PAD_LIBS"])))}
+            "ADDITIONAL_LIBS": " ".join(map(str, toolbox.filter_views(pad_config, config["PAD_LIBS"]))),
+            **timing}
