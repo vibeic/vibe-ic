@@ -239,7 +239,16 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         smokes = cfg.get('model_smokes', config.get('model_smokes'))
         if smokes is None:
             document = _read(project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json')
-            smokes = (document.get('fields') or document).get('model_smokes')
+            declared = document.get('fields') or document
+            smokes = declared.get('model_smokes')
+            if smokes is None:
+                # The decks follow from the delivered netlist and the corner grid.
+                from analog_model_smoke_emit import emit
+                try:
+                    smokes = emit(project, name, cfg.get('model_corner_sections',
+                                  config.get('model_corner_sections', declared.get('model_corner_sections'))))
+                except (OSError, ValueError) as exc:
+                    return finish('NOT_MEASURED', 'A02_MODEL_SMOKE_DECKS_ABSENT: ' + str(exc))
         if not isinstance(smokes, list) or not smokes:
             return finish('NOT_MEASURED', 'A02_MODEL_SMOKE_DECKS_ABSENT: no native model/device smoke decks were generated from the declared PDK')
         from flow109_analog_model_check import consume

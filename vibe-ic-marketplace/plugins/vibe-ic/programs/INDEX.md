@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 687
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 687)
+- **Total programs (excluding helpers / shims):** 688
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 688)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 686 |
+| `any` | 687 |
 
 ## Alphabetical listing
 
@@ -89,6 +89,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `analog_macro_top_run` | any | — | Execute A18's declared macro-only LibreLane flow; native errors are BLOCKING. |
 | `analog_mc_yield_run` | any | — | REAL Monte-Carlo yield execution for the analog track (flow-completeness review P1-1). |
 | `analog_meas_from_spec_gen` | any | — | deterministic `.meas` statement generator from an analog block spec.json. |
+| `analog_model_smoke_emit` | any | — | Model qualification decks that follow from a delivered block netlist. |
 | `analog_mos_geometry` | any | — | Source-bound calibrated MOS geometry and declared wrapper finger counts. |
 | `analog_native_em` | any | — | Grade native OP/TRAN interconnect currents against source-provided PDK limits. |
 | `analog_native_erc` | any | — | Native well/tap electrical connectivity checks using the IHP LVS extractor. |
@@ -739,7 +740,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (686 programs)
+### `any` (687 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -804,6 +805,7 @@ _(no programs in this group)_
 - `analog_macro_top_run` — Execute A18's declared macro-only LibreLane flow; native errors are BLOCKING.
 - `analog_mc_yield_run` — REAL Monte-Carlo yield execution for the analog track (flow-completeness review P1-1).
 - `analog_meas_from_spec_gen` — deterministic `.meas` statement generator from an analog block spec.json.
+- `analog_model_smoke_emit` — Model qualification decks that follow from a delivered block netlist.
 - `analog_mos_geometry` — Source-bound calibrated MOS geometry and declared wrapper finger counts.
 - `analog_native_em` — Grade native OP/TRAN interconnect currents against source-provided PDK limits.
 - `analog_native_erc` — Native well/tap electrical connectivity checks using the IHP LVS extractor.
