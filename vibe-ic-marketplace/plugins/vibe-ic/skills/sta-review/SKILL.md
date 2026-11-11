@@ -522,3 +522,35 @@ A missing profile and a transient abort establish a control to run; they do
 not prove that the profile cures convergence. Retain the original abort and
 inspect the complete native replay before claiming path correlation. Partial
 waveforms emitted after an aborted transient do not establish completion.
+
+## Captured rule — Preserve Liberty meaning and the caller's comparison basis
+
+Read exact cell/pin names and `direction`/`timing_sense` values in balanced
+quoted or bare forms. A valid quoted declaration must not become a missing
+cell or arc. Keep the original Liberty-grid calculation, its numeric samples
+and bounds unchanged; do not supply a fixed tolerance when parsing fails.
+
+For the standalone reference helper, an absent optional input-pin waveform
+binding reaches the existing OpenSTA `write_path_spice` default ramp. The tool
+owns its waveform, slew convention and receiving rails. A declared waveform
+that cannot be resolved remains `NOT_MEASURED`; do not invent a pin binding.
+
+The actual public three-path consumer changed from source `a4c62d99` reporting
+`NOT_MEASURED` (`TOLERANCE_UNDERIVABLE`) to `6ed3fe0a` reporting all three
+`CORRELATED` and Step 76
+PASS, with `spice_correlation_errors = 0` meeting the original `== 0` limit.
+SPICE delays were unchanged. Raw errors of 7.495436/4.577305/4.362303% met the
+original derived grid bounds of 26.697739/19.945022/19.826403%. This caller uses
+`characterize=False`; its JSON has no `pdk_characterisation`. This is raw
+SPICE-versus-STA correlation, not full-path cell-reference calibration.
+
+Separate component controls measured four untouched SS buf/clkbuf rise/fall
+references and one explicit-NDW reference; the unresolved binding stayed
+unmeasured with zero native reference executions. Both evidence sets used
+qualified OpenSTA `fc82c72c` and image 0.4.77; the public replay additionally
+used the PDK `740a7bf6` overlay. The image's default STA remains unproven by
+this replay. Matched QA covered 157 unique IDs: 109 PASS/48 FAIL before and
+136 PASS/21 FAIL after, with `NEW_FAILED=[]` and exactly the 21 original
+baseline failures retained. These
+results establish this row and the separate helper controls, not whole-IC
+acceptance.
