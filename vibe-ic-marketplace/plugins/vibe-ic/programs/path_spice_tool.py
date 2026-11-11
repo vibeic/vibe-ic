@@ -326,6 +326,18 @@ def model_sections(tech_dir: Path, simulator: str, *,
     return closure
 
 
+def _copy_ngspice_startup(profile: Path, startup: Path, parallelism: int = 1):
+    data = profile.read_bytes() if profile.is_file() else None
+    startup.unlink(missing_ok=True)
+    if data is None:
+        return
+    from flow_native_adapters import container_cpus
+    threads = max(1, container_cpus() // parallelism)
+    data = re.sub(rb'(?im)^([ \t]*set[ \t]+num_threads[ \t]*=[ \t]*)[0-9]+(?=[ \t\r\n]|$)',
+                  lambda match: match[1] + str(threads).encode(), data)
+    startup.write_bytes(data)
+
+
 def model_file(tech_dir: Path, guest_dir: str, simulator: str, liberty: str,
                devices: set, temperature: Optional[float], out: Path) -> Dict[str, Any]:
     """The `-model_file` for one corner: the PDK's parameter preludes, then, for
@@ -369,11 +381,7 @@ def model_file(tech_dir: Path, guest_dir: str, simulator: str, liberty: str,
     out.parent.mkdir(parents=True, exist_ok=True)
     if simulator == 'ngspice':
         # Native user startup follows system spinit and precedes model loading.
-        startup = out.parent / '.spiceinit'
-        startup.unlink(missing_ok=True)
-        profile = Path(tech_dir) / 'spinit'
-        if profile.is_file():
-            startup.write_bytes(profile.read_bytes())
+        _copy_ngspice_startup(Path(tech_dir) / 'spinit', out.parent / '.spiceinit')
     out.write_text('\n'.join(lines) + '\n')
     return {'path': str(out), 'sections': [list(c) for c in chosen],
             'preludes': [str(p) for p in preludes], 'temperature': temperature,
@@ -1273,6 +1281,11 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
     and compared with its STA path."""
     from concurrent.futures import ThreadPoolExecutor
     simulator, header = arm['simulator'], arm['header']
+    if simulator == 'ngspice':
+        parallelism = max(1, min(workers, len(arm['prepared'])))
+        for directory in {item['deck'].parent for item in arm['prepared'] if item['deck'] is not None}:
+            startup = directory / '.spiceinit'
+            _copy_ngspice_startup(startup, startup, parallelism)
 
     def one(item: Dict[str, Any]) -> Dict[str, Any]:
         parsed, deck = item['parsed'], item['deck']

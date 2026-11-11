@@ -566,9 +566,17 @@ path correlation still requires the complete consumer replay.
 
 Before diagnosing a SPICE convergence failure, check the selected PDK's
 `libs.tech/ngspice/spinit` against the simulator's actual startup messages.
-`path_spice_tool` copies a supplied profile unchanged to `.spiceinit` beside
-each native arm and grid-reference deck. Ngspice reads that local user file
-after its system startup and before the deck and models. Keep `HOME`,
+`path_spice_tool` copies a supplied profile to `.spiceinit` beside each native
+arm and grid-reference deck. Preserve every byte except `num_threads`: it
+states the CPUs available to that simulator process, so divide the existing
+`container_cpus()` budget (affinity capped by the container quota) by the
+number of simultaneous paths, with at least one thread. Set this before the
+path worker pool starts; grid references inherit the same worker's share.
+Three eight-thread simulators sharing four allowed CPUs need one thread each,
+even when the outer container permits sixteen CPUs. Check the actual process
+affinity and thread count before attributing elapsed time to convergence.
+Ngspice reads that local user file after its system startup and before the
+deck and models. Keep `HOME`,
 `SPICE_SCRIPTS`, system code-model loading, original PVT, models and limits
 unchanged. If the PDK supplies no profile, remove the producer's previous
 local copy and retain native defaults.
