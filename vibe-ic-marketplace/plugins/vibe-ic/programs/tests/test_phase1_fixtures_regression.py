@@ -1237,3 +1237,14 @@ def test_primary_clock_frequency_keeps_its_own_clause(tmp_path, frequency):
     data = json.loads(result.path.read_text())
     assert [d['freq_mhz'] for d in data['clock_domains']
             if d.get('role') == 'primary'] == [frequency], data
+
+
+def test_primary_clock_uses_complete_markdown_table_row(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/primary_clock_table_row/L5_ANALOG_SPEC.md'
+    documents = {fixture.name: fixture.read_text()}
+    producer.gen_l1_datasheet(tmp_path, documents)
+    result = producer.gen_l8_timing_waveform(tmp_path, documents)
+    data = json.loads(result.path.read_text())
+    assert [(d['name'], d['freq_mhz']) for d in data['clock_domains']
+            if d.get('role') == 'primary'] == [('clk', 1.2823)], data
