@@ -48,10 +48,12 @@ ambiguous. Name the cell and source in the diagnostic before using any period.
 
 ## Captured rule — A transaction rate is not the primary clock
 
-Use clock context from the clause containing the frequency. A neighboring
-reset or sampling instruction can mention `clk` without assigning its clock
-rate to an SPI transaction. Keep decimal frequency literals intact when
-splitting clauses. Do not reject a frequency because of its numeric value.
+Use the whole Markdown table row as context: its cells form one statement,
+including commas and semicolons inside a cell. For prose, use the clause
+containing the frequency. A neighboring reset or sampling instruction can
+mention `clk` without assigning its clock rate to an SPI transaction. Keep
+decimal frequency literals intact when splitting clauses. Do not reject a
+frequency because of its numeric value.
 
 PWM4's verification note states 1 MHz SPI frames before the main document's
 25 MHz system clock. Borrowing clock words across clauses assigned 1 MHz to
@@ -61,7 +63,10 @@ read it, including generated input delays; preserve the original clock,
 stimulus, assertions and native timing limits.
 
 The verbatim three-document regression is in
-`programs/tests/fixtures/phase1_local/primary_clock_and_serial_rate/`.
+`programs/tests/fixtures/phase1_local/primary_clock_and_serial_rate/`. The
+second fixture, `primary_clock_table_row/`, retains a real analog table row
+whose declared maximum follows a semicolon and comma. Preserve the existing
+choice between a table's typical and maximum values during this repair.
 The corrected native IP reference consumes 40 ns and passes Step 75 Candidate
 gate-level simulation: three SDF Icarus cases and all four compiled functional
 cases, with zero annotation or functional errors. Its final SDF row also
