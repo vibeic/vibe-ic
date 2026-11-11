@@ -13,6 +13,9 @@ from _ppa.backends.orfs import is_error_metric
 from flow_ppa_variants import pinned_settings
 
 
+DEFAULT_SAMPLES = 150
+
+
 # Native names and units of the same placement/routing controls.
 ALIASES = {
     "FP_CORE_UTIL": ("CORE_UTILIZATION", 1),
@@ -106,7 +109,17 @@ def make_config(config, platform, sdc, *, chip_inputs=None):
     return "".join(f"export {key} = {value}\n" for key, value in values.items())
 
 
-def run(project, output, config, *, cpus, command, samples=150, document_config=None, chip=False):
+def selected_trial(logs, trials):
+    """Read AutoTuner's saved selection; do not rerank its measurements."""
+    for path in sorted(Path(logs).glob("autotuner-best-*.json")):
+        trial_id = path.stem.removeprefix("autotuner-best-")
+        for trial in trials:
+            if trial["native_result"].get("trial_id") == trial_id:
+                return trial["name"], str(path)
+    return None, None
+
+
+def run(project, output, config, *, cpus, command, samples=DEFAULT_SAMPLES, document_config=None, chip=False):
     """Return every native trial, including sentinel/pre-route failures."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -199,6 +212,7 @@ def run(project, output, config, *, cpus, command, samples=150, document_config=
                   source=str(source), platform=platform, shipped_space=str(shipped),
                   removed_fixed_axes=removed, requested_samples=samples,
                   seed=42, search_space=space)
+    report["selected_trial"], report["selection_file"] = selected_trial(logs, report["trials"])
     if not report["trials"]:
         report["reason"] = "Native AutoTuner produced no trials; see tune.log for its first error"
     return report

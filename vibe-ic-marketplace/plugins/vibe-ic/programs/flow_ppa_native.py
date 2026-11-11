@@ -8,6 +8,7 @@ import subprocess
 import time
 
 from flow_config import build_native_config, _load
+from flow_ppa_autotuner import DEFAULT_SAMPLES
 from flow_engine import TABLE, write_json
 from flow_ppa_comparison import compare_fields, trial_fields
 from flow_ppa_handoff import prepare_import, measure_import
@@ -103,7 +104,7 @@ def imported_trial(reference_project, output, name, source, backend, config):
     return row
 
 
-def explore(project, output, *, cpus, jobs, flow_args, level_source, spool=None, samples=150):
+def explore(project, output, *, cpus, jobs, flow_args, level_source, spool=None, samples=DEFAULT_SAMPLES):
     from flow_explore import explore as levels
 
     project, output = Path(project), Path(output)
@@ -205,13 +206,28 @@ def finish_report(report, level2, output):
     for row in native_rows:
         row["objective"] = compare_native(reference, row, report["weights"])
         row["comparison_to_reference"] = compare_fields(trial_fields(row), trial_fields(reference))
-    winner = min((row for row in native_rows if row["objective"]["eligible"]),
+    orfs = next((arm for arm in report["native_searches"] if arm["backend"] == "orfs"), {})
+    full_orfs = (orfs.get("state") == "COMPLETE"
+                 and orfs.get("requested_samples", 0) >= DEFAULT_SAMPLES)
+    orfs_best = "orfs-" + orfs["selected_trial"] if full_orfs and orfs.get("selected_trial") else None
+    winner = min((row for row in native_rows if row["objective"]["eligible"]
+                  and (row.get("backend") != "orfs" or row["name"] == orfs_best)),
                  key=lambda row: row["objective"]["score"], default=None)
     adopted = next((row for row in level2["variants"] if row["name"] == level2["selected"]), None)
     baseline = None
     comparison = {}
     overall = "NOT_MEASURED"
     lines = ["# PPA Level 3 native baseline", ""]
+    if orfs:
+        lines += [f"ORFS native search budget: {orfs.get('requested_samples', 0)} samples "
+                  f"(Level 3 default {DEFAULT_SAMPLES}); {len(orfs.get('trials', []))} trial results.", ""]
+        if not full_orfs:
+            lines += ["Bounded or incomplete ORFS search: results are retained as a probe, "
+                      "not the tool's best baseline.", ""]
+        elif not orfs_best:
+            lines += ["ORFS native best selection is unavailable; no best baseline is claimed.", ""]
+        else:
+            lines += [f"ORFS native selected result: {orfs_best}. Its signoff determines eligibility.", ""]
     if adopted:
         lines += [f"Adopted Level 2 design: {adopted['name']} ({len(adopted['rows'])} rows PASS)", ""]
     else:
