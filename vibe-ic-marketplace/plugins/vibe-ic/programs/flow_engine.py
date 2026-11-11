@@ -316,7 +316,8 @@ class NativeChain:
         config = build_config(self.project, route="ic" if kind == "Chip" else "ip",
                               **({"pdk": self.pdk} if self.pdk else {}),
                               **({"on_tool_run": self.observe_preparation} if kind == "Chip" else {}))
-        os.environ["_OPENLANE_MAX_CORES"] = "8"
+        from flow_native_adapters import container_cpus
+        os.environ["_OPENLANE_MAX_CORES"] = str(min(8, container_cpus()))
         self.owner = create_native_flow(kind, config, design_dir=str(self.project),
                                         pdk_root=os.environ.get("PDK_ROOT"))
         self.toolbox = Toolbox(str(vibeic_temp.current_run() / "tool_tmp"))

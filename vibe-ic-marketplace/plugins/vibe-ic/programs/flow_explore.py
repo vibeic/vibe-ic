@@ -75,7 +75,7 @@ def native_activity(rows):
     return activity
 
 
-def run_variant(project, output, variant, cores, flow_args, ppa_level=0, *, entry_level=0):
+def run_variant(project, output, variant, cpus, flow_args, ppa_level=0, *, entry_level=0):
     name, overrides = variant
     destination = output / name
     row = {"name": name, "project": str(destination), "overrides": overrides,
@@ -88,12 +88,13 @@ def run_variant(project, output, variant, cores, flow_args, ppa_level=0, *, entr
             and item in {"steps", "reports", "work", "runs", ".git"}})
         (destination / OVERRIDES).parent.mkdir(parents=True, exist_ok=True)
         (destination / OVERRIDES).write_text(json.dumps(overrides, indent=2) + "\n")
-        launcher = ("import os,sys; os.sched_setaffinity(0,map(int,sys.argv[1].split(','))); "
-                    "os.execv(sys.executable,[sys.executable,*sys.argv[2:]])")
-        command = [sys.executable, "-c", launcher, ",".join(map(str, cores)), str(ENTRY),
+        command = [sys.executable, str(ENTRY),
                    str(destination), *flow_args, "--ppa-level", str(entry_level)]
+        environment = {**os.environ, "_OPENLANE_MAX_CORES": str(cpus)}
+        environment.setdefault("OMP_NUM_THREADS", str(cpus))
         with (output / (name + ".log")).open("w") as log:
-            with subprocess.Popen(command, cwd=destination, stdout=log, stderr=subprocess.STDOUT) as completed:
+            with subprocess.Popen(command, cwd=destination, env=environment,
+                                  stdout=log, stderr=subprocess.STDOUT) as completed:
                 _, status, usage = os.wait4(completed.pid, 0)
                 completed.returncode = os.waitstatus_to_exitcode(status)
                 row["cpu_seconds"] = usage.ru_utime + usage.ru_stime
@@ -150,9 +151,9 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         raise ValueError("Level4 requires a native Level3 result; no Level4 search is implemented")
     weights = objective_weights(project)
     output.mkdir(parents=True, exist_ok=True)
-    cores = sorted(os.sched_getaffinity(0))[:min(cpus, 8)]
-    workers = min(jobs, 1 if level == 0 else 2, len(cores))
-    groups = [cores[index::workers] for index in range(workers)]
+    cpus = min(cpus, 8, len(os.sched_getaffinity(0)))
+    workers = min(jobs, 1 if level == 0 else 2, cpus)
+    budgets = [cpus // workers + (index < cpus % workers) for index in range(workers)]
     started = time.monotonic()
     baseline = variants(project, level=0)[0]
     report_path = output / "results.json"
@@ -169,8 +170,8 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         def submit_spool(candidate):
             average = None
             if reference and reference.get("cpu_seconds") and reference.get("wall_seconds"):
-                average = max(1, min(len(cores), reference["cpu_seconds"] / reference["wall_seconds"]))
-            return publish(project, outbox, candidate, cpus=len(cores),
+                average = max(1, min(cpus, reference["cpu_seconds"] / reference["wall_seconds"]))
+            return publish(project, outbox, candidate, cpus=cpus,
                            flow_args=flow_args, level=level, image=image, avg_cpus=average)
 
         reference_deadline = deadline()
@@ -190,7 +191,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
             discard_job(result_directory, reference_job)
             raise ValueError("The reference job produced no native public report; see its returned diagnostics")
     else:
-        reference = run_variant(project, output, baseline, groups[0], flow_args, level)
+        reference = run_variant(project, output, baseline, budgets[0], flow_args, level)
     activity = reference.get("native_activity", {})
     candidates = variants(project, level=level, resolved=reference["resolved_settings"], activity=activity)
     document_pins = pinned_settings(project)
@@ -202,7 +203,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     report = {"selected": None, "selected_project": None, "state": "RUNNING",
               "ppa_level": level, "ppa_level_source": level_source,
               "planned_trials": len(candidates), "reference": reference["name"],
-              "cpu_budget": len(cores), "jobs": workers, "public_args": list(flow_args),
+              "cpu_budget": cpus, "jobs": workers, "public_args": list(flow_args),
               "executor": "spool" if spool else "local", "weights": weights, "variants": rows,
               "sampling_seed": SAMPLE_SEED if level == 2 else None,
               "pinned_native_settings": sorted(document_pins),
@@ -220,7 +221,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     if spool:
         pending_jobs = {}
         report.update(spool_output=str(outbox), spool_results=str(result_directory),
-                      cpu_budget_per_job=len(cores), jobs=None)
+                      cpu_budget_per_job=cpus, jobs=None)
         for index, candidate in enumerate(candidates[1:], 1):
             job = submit_spool(candidate)
             pending_jobs[index] = (job, deadline())
@@ -246,22 +247,21 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         with ThreadPoolExecutor(max_workers=workers) as pool:
             active = {}
 
-            def submit(group):
+            def submit(budget):
                 item = next(pending, None)
                 if item is not None:
                     index, candidate = item
                     active[pool.submit(run_variant, project, output, candidate,
-                                       group, flow_args, level)] = (index, group)
+                                       budget, flow_args, level)] = (index, budget)
 
-            for group in groups:
-                submit(group)
+            for budget in budgets:
+                submit(budget)
             while active:
                 finished, _ = wait(active, return_when=FIRST_COMPLETED)
                 for future in finished:
-                    index, group = active.pop(future)
+                    index, budget = active.pop(future)
                     rows[index] = future.result()
-                    # One active child per disjoint CPU group.
-                    submit(group)
+                    submit(budget)
                 report_path.write_text(json.dumps(report, indent=2) + "\n")
             report_path.write_text(json.dumps(report, indent=2) + "\n")
     for row in rows:
