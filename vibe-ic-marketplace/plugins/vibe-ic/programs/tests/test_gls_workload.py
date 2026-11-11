@@ -80,6 +80,22 @@ def test_compiled_functional_stage_keeps_native_assertions(tmp_path, cocotb, dif
     assert 'sdf_delays_applied' not in result['metrics']
 
 
+@pytest.mark.parametrize('threads', [None, 2])
+def test_compiled_gls_uses_native_thread_default_and_explicit_count(tmp_path, threads):
+    if not all(shutil.which(name) for name in ('verilator', 'cocotb-config', 'make')):
+        pytest.skip('Native Verilator and cocotb are required')
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project, cocotb=True)
+    tool = {'simulator': 'verilator'}
+    if threads is not None:
+        tool['simulation_threads'] = threads
+    result = gls(project, directory, tool, Commands(directory), state=state, config=config)
+    assert [row['status'] for row in result['native_steps']] == ['PASS'], result
+    makefile = next(directory.rglob('simulation.mk')).read_text()
+    assert f'--threads {threads or 1}' in makefile, makefile
+
+
 @pytest.mark.parametrize('bad_compiled', [False, True])
 def test_split_gls_requires_both_timing_and_complete_functional_suite(tmp_path, bad_compiled):
     if not all(shutil.which(name) for name in ('iverilog', 'vvp', 'verilator', 'cocotb-config')):
