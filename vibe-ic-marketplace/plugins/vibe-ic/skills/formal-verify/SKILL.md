@@ -454,3 +454,30 @@ the original property and require all three native proofs. Keep both clocks free
 and retain the original reset model, engines and bounds. Preserve an explicit
 request/acknowledgement completion cover in the scoped model and measure it at
 the same bound; conditional-enable covers alone do not establish completion.
+
+## Captured rule — prove sampling identities as additional assertions
+
+A temporal monitor can store a comparison and its operands in distinct native
+registers. Their arbitrary initial values need not agree, even when every later
+capture uses the same clock and data. An owned scoped SBY task can request
+`# vibeic: assert sampling identities` after its native preparation and any
+reviewed conservative data cuts. The program preserves the existing RTLIL and
+adds a capture marker plus assertions for identical samples and captured
+comparisons. It also offers stronger unclocked monitor assertions. Every added
+assertion must prove with the original target; a failed strengthening is not a
+refutation of the original clocked statement. Retain the original tasks and
+bounds. Do not use these helpers as assumptions.
+
+Treat an exported PDR invariant as untrusted. A multi-output success can include
+clauses that are only valid for a finite frame. Preserve every original check
+and validate candidate clauses as assertions, including both the bounded basis
+and induction, before using their scoped result. A verified control-only joint
+miter gives no credit to any excluded data property.
+
+An additional `# vibeic: control invariant <support-name-patterns>` comment
+selects the owned control helpers for the auxiliary joint miter. The native
+program exports its clauses and appends their conjunction as another assertion
+to the full prepared model. The same SBY task must prove that assertion and all
+original checks with the original engines and limits. This also validates the
+mapping back from physical AIG latches. The initial-state guard applies only to
+the candidate conjunction; every original assertion remains active at time zero.

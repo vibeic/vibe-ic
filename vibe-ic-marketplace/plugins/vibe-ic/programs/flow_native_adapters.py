@@ -627,6 +627,8 @@ def formal(project, directory, tool, commands):
         _ensure_expert_observers_bound(native_source, source.parent,
                                       harness_text=model_text)
         body = bind_sby_parameters(native_source.read_text(), parameters)
+        from formal_sampling_lemmas import expand_sby
+        body = expand_sby(body)
         if "$global_clock" in model_text and not re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+", body):
             body = body.replace("[options]\n", "[options]\nmulticlock on\n", 1)
         if body != native_source.read_text():

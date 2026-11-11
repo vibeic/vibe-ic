@@ -244,6 +244,8 @@
       "bucket_A_related": [
         "programs/formal_property_run.py",
         "programs/formal_proof_evidence_check.py",
+        "programs/formal_sampling_lemmas.py",
+        "programs/formal_invariant_lemmas.py",
         "programs/flow_native_adapters.py",
         "programs/design_one_shot_runner.py",
         "programs/flow_compliance_check.py"
