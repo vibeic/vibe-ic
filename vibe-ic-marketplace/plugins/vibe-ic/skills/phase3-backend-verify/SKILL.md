@@ -294,7 +294,27 @@ Use native chip preparation only when its configured chip top matches the
 requested netlist top; retained chip metadata must not block an IP replay.
 Keep output and true bidirectional ports undriven by this input bridge. A
 missing SDF interconnect is an annotation failure even if functional checks
-pass, and an unsupported clock setting remains `NOT_MEASURED`.
+pass. An unbound clock remains `NOT_MEASURED` unless its actual native period
+is measured in the same replay.
+
+## Captured rule
+
+An unrecognized Python clock-driver style need not block a native GLS result
+when that same simulation observes every declared SDC clock. The existing
+shim dumps only those scalar DUT ports, without changing time precision or
+the source suite. Check every observed rising and falling period in integer
+native ticks, retain the compressed trace, and require activity through the
+native writer's final timestamp. Unknown, missing, irregular or interrupted
+observations remain `NOT_MEASURED`; do not infer pause exclusions. Existing
+recognized clock settings keep their original binding.
+
+Native controls measured 25900 ticks at 1 ps for an otherwise unsupported
+25.9 ns driver, with functional checks and SDF records applied in both cache
+replays. Incorrect, absent and stopped clocks remain unmeasured. The matched
+program population passes 69 cases with `NEW_FAILED=[]`, retaining all 49
+existing cases. This measures periods at native VCD resolution; it does not
+establish absence of same-slot glitches suppressed by the writer. Setup,
+hold and pulse timing retain their native STA obligations.
 
 ## Captured rule
 

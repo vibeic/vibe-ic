@@ -300,6 +300,124 @@ def test_cocotb_gls_drives_declared_inputs_through_native_interconnect(tmp_path,
         assert "gls_failures" not in result["metrics"]
 
 
+@pytest.mark.parametrize("case,qualified", [
+    ("regular", True), ("initial_unknown", True), ("duplicate", False),
+    ("conflicting", False), ("unknown", False), ("irregular", False),
+    ("insufficient", False), ("wrong_scope", False), ("bus", False),
+    ("stopped_tail", False), ("deadline_tail", False), ("valid_tail", True),
+    ("body_limit", False), ("multiline_limit", False), ("interrupted", False),
+    ("native_warning", False),
+])
+def test_gls_clock_period_observation_keeps_native_trace_limits(tmp_path, case, qualified):
+    from flow_native_verification import _observe_gls_clocks
+
+    trace = tmp_path / "clocks.vcd"
+    scope = "elsewhere" if case == "wrong_scope" else "dut"
+    width = 2 if case == "bus" else 1
+    changes = "#0\n0!\n#12950\n1!\n#25900\n0!\n#38850\n1!\n#51800\n0!\n"
+    if case == "initial_unknown":
+        changes = "#0\nx!\n" + changes.replace("#0\n", "#1\n", 1)
+    elif case == "duplicate":
+        changes = changes.replace("#12950\n1!", "#12950\n1!\n1!")
+    elif case == "conflicting":
+        changes = changes.replace("#12950\n1!", "#12950\n0!\n1!")
+    elif case == "unknown":
+        changes = changes.replace("#25900\n0!", "#25900\nx!")
+    elif case == "irregular":
+        changes = changes.replace("#38850", "#38851")
+    elif case == "insufficient":
+        changes = "#0\n0!\n#12950\n1!\n#25900\n0!\n"
+    elif case == "stopped_tail":
+        changes += "#777000\n"
+    elif case == "deadline_tail":
+        changes += "#64750\n"
+    elif case == "valid_tail":
+        changes += "#60000\n"
+    elif case == "body_limit":
+        changes += "$comment Dump file limit (1000 bytes) exceeded. $end\n"
+    elif case == "multiline_limit":
+        changes += "$comment\nDump file\nlimit (1000 bytes) exceeded.\n$end\n"
+    elif case == "interrupted":
+        changes += "$dumpoff\n$end\n"
+    trace.write_text("$timescale 1ps $end\n$scope module flow_sdf_tb $end\n"
+        f"$scope module {scope} $end\n$var wire {width} ! tick_pad $end\n"
+        "$upscope $end\n$upscope $end\n$enddefinitions $end\n" + changes)
+    diagnostics = "VCD warning: skipping signal tick_pad" if case == "native_warning" else ""
+    observed = _observe_gls_clocks(trace, {"tick_pad": 25.9e-9}, diagnostics)
+    assert observed["qualified"] is qualified, observed
+    assert "native VCD resolution" in observed["detail"]
+    if qualified:
+        assert observed["clocks"]["tick_pad"]["rise_periods"] == 1
+        assert observed["clocks"]["tick_pad"]["fall_periods"] == 1
+        assert observed["tick_seconds"] == "1E-12"
+
+
+@pytest.mark.parametrize("case,status", [("correct", "PASS"), ("incorrect", "NOT_MEASURED"),
+                                         ("absent", "NOT_MEASURED"), ("stopped", "NOT_MEASURED")])
+def test_cocotb_gls_observes_unbound_clock_in_the_existing_replay(tmp_path, case, status):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config", "make")):
+        pytest.skip("Native Icarus, cocotb and make are required")
+    from flow_native_verification import gls
+    import gzip
+
+    project, directory = tmp_path / "project", tmp_path / "run"
+    project.mkdir()
+    directory.mkdir()
+    model = project / "model.v"
+    model.write_text("`timescale 1ns/1ps\nmodule delay_cell(input A,output Y); buf drive(Y,A); "
+                     "specify (A=>Y)=(1,1); endspecify endmodule\n")
+    netlist = project / "netlist.v"
+    netlist.write_text("module unit(tick_pad,a,y); input tick_pad,a; output y;\n"
+                       "delay_cell gate(.A(a),.Y(y));\nendmodule\n")
+    sdf = project / "timing.sdf"
+    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (DIVIDER /) (TIMESCALE 1ns)\n'
+        '(CELL (CELLTYPE "unit") (INSTANCE) '
+        '(DELAY (ABSOLUTE (INTERCONNECT a gate/A (1:1:1)))))\n'
+        '(CELL (CELLTYPE "delay_cell") (INSTANCE gate) '
+        '(DELAY (ABSOLUTE (IOPATH A Y (1:1:1) (1:1:1))))))\n')
+    sdc = project / "clock.sdc"
+    sdc.write_text("set_units -time ns\ncreate_clock -period 25.9 [get_ports tick_pad]\n")
+    bench = project / "tb_observed_clock.py"
+    half_ns = 12.95 if case in {"correct", "stopped"} else 5
+    cycles = 4 if case == "stopped" else 100
+    drive = ("" if case == "absent" else
+             f"    cocotb.start_soon(drive(dut.tick_pad, {half_ns}, {cycles}))\n"
+             "    await RisingEdge(dut.tick_pad)\n    first=get_sim_time(unit='ps')\n"
+             "    await RisingEdge(dut.tick_pad)\n"
+             f"    assert get_sim_time(unit='ps')-first=={25900 if case in {'correct', 'stopped'} else 10000}\n")
+    bench.write_text("import cocotb\nfrom cocotb.triggers import RisingEdge, Timer\n"
+        "from cocotb.utils import get_sim_time\n"
+        "async def drive(pin, half_ns, cycles):\n    for _ in range(cycles):\n        pin.value=0\n"
+        "        await Timer(half_ns,unit='ns')\n        pin.value=1\n"
+        "        await Timer(half_ns,unit='ns')\n"
+        "@cocotb.test()\nasync def check(dut):\n    dut.tick_pad.value=0\n    dut.a.value=0\n"
+        + drive + "    await Timer(85,unit='ns')\n"
+        "    for value in (0,1,0):\n        dut.a.value=value\n"
+        "        await Timer(3,unit='ns')\n        assert int(dut.y.value)==value\n")
+    original = bench.read_bytes()
+    commands = Commands(directory)
+    result = gls(project, directory, {"testbenches": [str(bench)], "corners": "all"}, commands,
+        state={"nl": str(netlist), "sdf": {"nom_a": str(sdf), "nom_b": str(sdf)}, "sdc": str(sdc)},
+        config={"DESIGN_NAME": "unit", "CELL_VERILOG_MODELS": [str(model)]})
+    assert [row["status"] for row in result["native_steps"]] == [status, status], result
+    assert result["metrics"]["sdf_annotation_errors"] == 0
+    assert all(row["sdf_delays_applied"] > 0 for row in result["native_steps"]), result
+    assert all(row["failures"] == 0 for row in result["native_steps"]), result
+    assert all(row["clock_observation"]["qualified"] == (case == "correct")
+               for row in result["native_steps"]), result
+    assert bench.read_bytes() == original
+    assert sum(record["command"][-1] == "build/sim.vvp" for record in commands.records) == 1
+    for path in (directory / "corner_1", directory / "corner_2"):
+        emitted = (path / "annotation.v").read_text()
+        assert "`timescale" not in emitted
+        assert '$dumpfile("flow_clocks.vcd")' in emitted
+        assert "$dumpvars(0, dut.\\tick_pad );" in emitted
+        assert not (path / "flow_clocks.vcd").exists()
+        with gzip.open(path / "flow_clocks.vcd.gz", "rt") as stream:
+            variables = [line.split()[4] for line in stream if line.lstrip().startswith("$var")]
+        assert variables == ["tick_pad"]
+
+
 @pytest.mark.parametrize("four_state,failures", [(True, 0), (False, 1)])
 def test_icarus_result_judges_functional_checks_when_exit_is_zero(tmp_path, four_state, failures):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "verilator", "verilator_coverage")):

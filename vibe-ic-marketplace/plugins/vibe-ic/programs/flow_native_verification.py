@@ -710,6 +710,125 @@ GLS_ARMS = {
 }
 
 
+def _observe_gls_clocks(trace, clocks_s, diagnostics=""):
+    from ate_pattern_gen import vcd_header, vcd_changes
+
+    scope = "flow_sdf_tb/dut"
+    limit = ("Period observation at native VCD resolution; same-slot glitches suppressed "
+             "by the VCD writer are unobservable. End coverage relies on the native Icarus "
+             "writer's final simulation timestamp and does not establish coverage of externally truncated traces.")
+    result = {"qualified": False, "scope": scope, "clocks": {}}
+    try:
+        if re.search(r"VCD\s+(?:warning|error)|(?:warning|error):[^\n]*dump\s*file", diagnostics, re.I):
+            raise ValueError("The native VCD writer reported a warning or error.")
+        timescale, names = vcd_header(trace, scope)
+        match = re.fullmatch(r"(1|10|100)\s*(s|ms|us|ns|ps|fs)", timescale)
+        if not match:
+            raise ValueError("The native clock trace has no supported timescale.")
+        units = {"s": "1", "ms": "1e-3", "us": "1e-6", "ns": "1e-9",
+                 "ps": "1e-12", "fs": "1e-15"}
+        tick = Decimal(match[1]) * Decimal(units[match[2]])
+        result.update(timescale=timescale, tick_seconds=str(tick))
+        names = {name.lstrip("\\"): value for name, value in names.items()}
+        if not clocks_s:
+            raise ValueError("No native SDC port clock is declared.")
+        for name, seconds in clocks_s.items():
+            if name not in names or names[name][1] != 1:
+                raise ValueError(f"Clock {name!r} has no unique scalar observation in {scope}.")
+            period = Decimal(str(seconds)) / tick
+            if not period.is_finite() or period <= 0 or period != period.to_integral_value():
+                raise ValueError(f"Clock {name!r} period is not representable at the native VCD resolution.")
+            result["clocks"][name] = {"period_ticks": int(period), "rise_periods": 0, "fall_periods": 0}
+        ids = {names[name][0] for name in clocks_s}
+
+        # The shared streaming reader coalesces a timestamp's updates. Reject
+        # duplicate raw updates before using it to measure observed periods.
+        header, timestamp, stack, declarations, updated = True, None, [], set(), set()
+        comment = ""
+        with Path(trace).open(errors="replace") as stream:
+            for line in stream:
+                value = line.strip()
+                words = value.split()
+                if not words:
+                    continue
+                if header:
+                    if words[0] == "$scope" and len(words) >= 3:
+                        stack.append(words[2])
+                    elif words[0] == "$upscope" and stack:
+                        stack.pop()
+                    elif words[0] == "$var" and len(words) >= 5 and stack == scope.split("/"):
+                        name = words[4].lstrip("\\")
+                        if name in clocks_s:
+                            if name in declarations:
+                                raise ValueError(f"Clock {name!r} has conflicting VCD declarations.")
+                            declarations.add(name)
+                    elif words[0] == "$enddefinitions":
+                        header = False
+                    continue
+                if comment or words[0] == "$comment":
+                    comment += " " + " ".join(words)
+                    if "dump file limit" in comment.lower():
+                        raise ValueError("The native clock trace reached its dump limit.")
+                    if "$end" in words:
+                        comment = ""
+                    continue
+                if value.startswith("#"):
+                    current = int(value[1:])
+                    if timestamp is not None and current < timestamp:
+                        raise ValueError("Native clock timestamps are not monotonic.")
+                    if current != timestamp:
+                        updated.clear()
+                    timestamp = current
+                elif words[0] in {"$dumpoff", "$dumpon"}:
+                    raise ValueError("The native clock observation was interrupted.")
+                elif value[0] in "01xXzZbB":
+                    code = words[-1] if value[0] in "bB" else value[1:]
+                    if code in ids:
+                        if timestamp is None or code in updated:
+                            raise ValueError("A native clock has duplicate or conflicting same-tick updates.")
+                        updated.add(code)
+        if comment:
+            raise ValueError("The native clock trace ends inside a comment.")
+        final_timestamp = timestamp
+        result["end_tick"] = final_timestamp
+
+        values = {name: None for name in clocks_s}
+        edges = {name: {} for name in clocks_s}
+        for timestamp, changes in vcd_changes(trace, ids):
+            for name in clocks_s:
+                value = changes.get(names[name][0])
+                if value is None:
+                    continue
+                if value not in {"0", "1"}:
+                    if value not in {"x", "z"}:
+                        raise ValueError(f"Clock {name!r} has a malformed scalar observation.")
+                    if values[name] is not None:
+                        raise ValueError(f"Clock {name!r} becomes unknown after known activity.")
+                    continue
+                previous = values[name]
+                values[name] = value
+                if previous is None or previous == value:
+                    continue
+                edge = "rise" if value == "1" else "fall"
+                if edge in edges[name]:
+                    elapsed = timestamp - edges[name][edge]
+                    if elapsed != result["clocks"][name]["period_ticks"]:
+                        raise ValueError(f"Clock {name!r} has an observed {edge} period of {elapsed} ticks.")
+                    result["clocks"][name][edge + "_periods"] += 1
+                edges[name][edge] = timestamp
+        if any(not clock[edge + "_periods"] for clock in result["clocks"].values()
+               for edge in ("rise", "fall")):
+            raise ValueError("Every declared clock needs complete observed rising and falling cycles.")
+        for name, clock in result["clocks"].items():
+            if any(final_timestamp >= edges[name][edge] + clock["period_ticks"]
+                   for edge in ("rise", "fall")):
+                raise ValueError(f"Clock {name!r} stops before the native trace's final timestamp.")
+        result.update(qualified=True, detail="Every observed clock period matches the native SDC. " + limit)
+    except (OSError, ValueError, ArithmeticError) as exc:
+        result["detail"] = str(exc) + " " + limit
+    return result
+
+
 def gls(project, directory, tool, commands, *, state, config):
     if tool.get("functional_simulator") == "verilator":
         from gls_workload import run
@@ -853,6 +972,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["detail"] = str(exc)
                 return lambda: (row, reports, commands)
             shim = work / "annotation.v"
+            clock_trace = work / "flow_clocks.vcd"
             declarations = []
             from gls_workload import interface_only
             interface = compiled_simulator and interface_only(bench, {port.name for port in ports})
@@ -871,8 +991,6 @@ def gls(project, directory, tool, commands, *, state, config):
             except (OSError, ValueError, KeyError) as exc:
                 row["detail"] = str(exc)
                 return lambda: (row, reports, commands)
-            shim.write_text(wrapper if not arm.owns_timing else native.inject_sdf_annotation(
-                wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True))
             makefile = work / "simulation.mk"
             sources = " ".join(shlex.quote(path).replace("$", "$$") for path in [*models, str(shim)])
             compile_flags = " ".join(shlex.quote(flag).replace("$", "$$") for flag in flags)
@@ -914,6 +1032,14 @@ def gls(project, directory, tool, commands, *, state, config):
                     module = entry.stem
                     row["clock"] = clocks
                     reports.append(entry)
+                    clock_ports = {port.name for port in ports if port.width == 1}
+                    if set(clocks["clocks_s"]) <= clock_ports:
+                        targets = ", ".join(f"dut.\\{name} " for name in clocks["clocks_s"])
+                        dump = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
+                                f'  $dumpvars(0, {targets});\nend\n')
+                        wrapper = wrapper.replace("\nendmodule\n", dump + "\nendmodule\n", 1)
+            shim.write_text(wrapper if not arm.owns_timing else native.inject_sdf_annotation(
+                wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True))
             simulator = "verilator" if compiled_simulator else "icarus"
             if compiled_simulator:
                 compile_flags += " --no-timing"
@@ -941,6 +1067,20 @@ def gls(project, directory, tool, commands, *, state, config):
                              if built is not None and not built.returncode else built)
                 clock_unmeasured = (completed is not None and "COCOTB_CLOCK_UNBOUND:" in
                                     completed.stdout + completed.stderr)
+                if clock_unmeasured:
+                    row["clock_observation"] = _observe_gls_clocks(
+                        clock_trace, row.get("clock", {}).get("clocks_s", {}),
+                        completed.stdout + completed.stderr)
+                    clock_unmeasured = not row["clock_observation"]["qualified"]
+                if clock_trace.is_file():
+                    import gzip
+                    compressed = clock_trace.with_suffix(".vcd.gz")
+                    with clock_trace.open("rb") as source, gzip.open(compressed, "wb") as destination:
+                        shutil.copyfileobj(source, destination)
+                    clock_trace.unlink()
+                    reports.append(compressed)
+                    if "clock_observation" in row:
+                        row["clock_observation"]["trace"] = str(compressed)
                 summary = parse_junit(work / "results.xml")
                 verdict = (summary if summary and summary["tests"] > 0 and not summary["skipped"] else None)
                 failures = verdict["failures"] + verdict["errors"] if verdict else None
@@ -1137,6 +1277,8 @@ def gls(project, directory, tool, commands, *, state, config):
             detail = ("Icarus reported no applied SDF delay records. " if not applied and arm.owns_timing else "")
             if clock_unmeasured:
                 detail += "The Python suite has no supported setting for every native SDC clock. "
+            if "clock_observation" in row:
+                detail += row["clock_observation"]["detail"] + " "
             if failures is None:
                 detail += "No native self-check or complete JUnit functional verdict was produced. "
             row.update(ran=True, exit_code=completed.returncode, status=status, tests=total,
