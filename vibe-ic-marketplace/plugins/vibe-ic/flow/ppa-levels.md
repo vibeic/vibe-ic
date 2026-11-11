@@ -76,11 +76,13 @@ metrics and exact measured rows. `selected` and `selected_project` identify the
 Level 2 adoption. The public project publishes that design and its own rows
 determine the exit code.
 
-`comparison_to_baseline` compares adopted area, power, setup and hold with the
-baseline on the same timing views. The report gives each metric a better,
-worse or equal verdict and names which design wins each metric. Equal counts
-as no improvement in the overall comparison. Level 4 uses this baseline as
-its target and adopts only an all-PASS candidate that beats it.
+`comparison_to_baseline` compares adopted area, power and setup with the
+baseline on the same timing views. Overall is better when the adopted design
+is all-PASS, the native baseline is clean, area and power are both strictly
+better, and worst setup slack is at least equal. Equal area or power counts
+as not better. Hold slack is displayed for both designs with met / not met
+against zero and is excluded from scoring. Native limits and checks retain
+their existing authority. Level 4 uses this baseline as its improvement target.
 `--spool OUTPUT RESULTS` runs Level 3 in a self-contained native job using the
 existing spool; native Ray resources and OpenROAD threads share its CPU budget.
 

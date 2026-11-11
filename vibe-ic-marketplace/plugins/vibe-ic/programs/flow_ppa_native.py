@@ -210,28 +210,39 @@ def finish_report(report, level2, output):
                       "power": ("power", "Maximum view power (mW)", 1000),
                       "setup_slack": ("setup slack", "Worst setup slack (ns)", 1),
                       "hold_slack": ("hold slack", "Worst hold slack (ns)", 1)}
-            lines += ["| Metric | Adopted design | Native baseline | Baseline delta vs adopted | Adopted verdict |",
+            lines += ["| Metric | Adopted design | Native baseline | Baseline delta vs adopted | Result |",
                       "|---|---:|---:|---:|---|"]
             for key, (_, label, scale) in labels.items():
                 field = fields[key]
                 verdict = verdicts[field["verdict"]]
+                adopted_value, baseline_value = [f"{value * scale:.7g}" if numeric(value) else "NOT_MEASURED"
+                                                 for value in (field["baseline"], field["subject"])]
+                if key == "hold_slack":
+                    statuses = ["NOT_MEASURED" if not numeric(value) else "met" if value >= 0 else "not met"
+                                for value in (field["baseline"], field["subject"])]
+                    comparison[key] = {"adopted": field["baseline"], "baseline": field["subject"],
+                                       "adopted_status": statuses[0], "baseline_status": statuses[1]}
+                    lines.append(f"| {label} | {adopted_value} | {baseline_value} | — | "
+                                 f"adopted {statuses[0]} / baseline {statuses[1]} |")
+                    continue
                 comparison[key] = {"adopted": field["baseline"], "baseline": field["subject"],
                                    "baseline_delta": field["delta"],
                                    "baseline_delta_pct": field["delta_pct"], "verdict": verdict}
-                adopted_value, baseline_value = [f"{value * scale:.7g}" if numeric(value) else "NOT_MEASURED"
-                                                 for value in (field["baseline"], field["subject"])]
                 delta = field["delta"]
                 if field["delta_pct"] is not None:
                     change = f"{field['delta_pct']:+.2f}%"
                 else:
                     change = f"{delta * scale:+.6g}" if delta is not None else "NOT_MEASURED"
                 lines.append(f"| {label} | {adopted_value} | {baseline_value} | {change} | {verdict} |")
-            outcomes = [metric["verdict"] for metric in comparison.values()]
+            outcomes = [comparison[key]["verdict"] for key in ("area", "power", "setup_slack")]
             if "NOT_MEASURED" not in outcomes:
-                overall = "better" if all(value == "better" for value in outcomes) else "not better"
+                overall = "better" if (adopted["all_pass"] and winner["all_pass"]
+                                       and comparison["area"]["verdict"] == "better"
+                                       and comparison["power"]["verdict"] == "better"
+                                       and comparison["setup_slack"]["verdict"] in ("better", "equal")) else "not better"
             lines += ["", f"Overall (adopted design vs native baseline): {overall}."]
             for subject, outcome in (("Native baseline", "worse"), ("Adopted design", "better")):
-                wins = [labels[key][0] for key, metric in comparison.items() if metric["verdict"] == outcome]
+                wins = [labels[key][0] for key, metric in comparison.items() if metric.get("verdict") == outcome]
                 if wins:
                     lines.append(f"{subject} wins on " + " and ".join(wins) + ".")
         else:

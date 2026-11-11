@@ -172,6 +172,54 @@ END LIBRARY
     assert supplement_vias(merged, route) == merged
 
 
+@pytest.mark.parametrize('changes,expected', [
+    ({}, 'better'),
+    ({'setup': 1}, 'better'),
+    ({'hold': 0}, 'better'),
+    ({'hold': None}, 'better'),
+    ({'area': 100}, 'not better'),
+    ({'power': .01}, 'not better'),
+    ({'setup': .5}, 'not better'),
+    ({'all_pass': False, 'hold': -.01}, 'not better'),
+    ({'baseline_clean': False}, 'NOT_MEASURED'),
+    ({'power': None}, 'NOT_MEASURED'),
+])
+def test_level3_overall_requires_area_power_and_setup_but_does_not_score_hold(tmp_path, changes, expected):
+    settings = {'PDK': 'process', 'STD_CELL_LIBRARY': 'cells',
+                'CLOCK_PERIOD': 20, 'STA_CORNERS': ['nominal']}
+
+    def trial(name, area, power, setup, hold, clean=True):
+        return {'name': name, 'project': str(tmp_path / name), 'all_pass': clean,
+                'resolved_settings': settings, 'violation_metrics': {},
+                'metrics': {'design__instance__area': area, 'power__total': power,
+                            'timing__setup__ws': setup, 'timing__hold__ws': hold},
+                'rows': [{'name': 'final_electrical_analysis', 'status': 'PASS' if clean else 'FAIL'}]}
+
+    reference = trial('reference', 120, .02, 1, .2)
+    adopted = trial('adopted', changes.get('area', 90), changes.get('power', .009),
+                    changes.get('setup', 2), changes.get('hold', .09), changes.get('all_pass', True))
+    baseline = trial('native', 100, .01, 1, .1, changes.get('baseline_clean', True))
+    baseline.update(backend='librelane', native_settings={'SYNTH_STRATEGY': 'AREA 2'})
+    report = {'variants': [reference, adopted, baseline], 'native_searches': [],
+              'weights': native.objective_weights(tmp_path)}
+    result = native.finish_report(report, {'variants': [reference, adopted], 'selected': 'adopted',
+                                          'selected_project': adopted['project']}, tmp_path)
+    comparison = result['comparison_to_baseline']
+    assert comparison['overall'] == expected
+    assert result['selected_project'] == adopted['project']
+    if changes.get('baseline_clean', True):
+        hold = comparison['metrics']['hold_slack']
+        value = adopted['metrics']['timing__hold__ws']
+        status = 'NOT_MEASURED' if value is None else 'met' if value >= 0 else 'not met'
+        assert hold == {'adopted': value, 'baseline': .1,
+                        'adopted_status': status, 'baseline_status': 'met'}
+        rendered = (tmp_path / 'RESULT.md').read_text()
+        assert f'adopted {status} / baseline met' in rendered
+        assert 'wins on hold slack' not in rendered
+    else:
+        assert result['baseline'] is None
+
+
 def test_orfs_make_consumes_resolved_librelane_path_values(tmp_path):
     rtl, include = tmp_path / 'rtl/top.v', tmp_path / 'rtl'
     text = tuner.make_config({'DESIGN_NAME': 'unit', 'VERILOG_FILES': [rtl],
