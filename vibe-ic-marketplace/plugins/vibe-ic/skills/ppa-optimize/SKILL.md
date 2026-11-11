@@ -28,6 +28,14 @@ DRC/LVS. Import the final layout and use the declared PVT/RC views and the
 original SDC before selecting it as clean. Keep native area definitions and
 power/activity assumptions visible in the comparison.
 
+On GF180, the reference minimum-drive exclusion `*_1` can increase mapped
+logic and the automatic floorplan's fill area. Evaluate removing it with
+native slew, fanout, clock capacitance and power-grid repair in the same
+candidate. Each corner's electrical result decides whether that candidate
+can be adopted. Compare final clock and timing-buffer area when the mapped
+area improves but power does not. The compact proposals try native CTS
+characterization and power recovery with the full electrical checks.
+
 AutoTuner can reject global padding smaller than detailed padding before any
 EDA tool runs. Keep those samples as native rejections; do not silently remove
 them or add a plugin rule that changes the shipped distribution. A Ray training

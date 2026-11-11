@@ -12,7 +12,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from constraint_prose_tokens import scan_inputs
-from flow_config import SETTING_ALIASES, _input_docs, _load, _value, native_excluded_cells
+from flow_config import (SETTING_ALIASES, _input_docs, _load, _value, core_utilization_range,
+                         native_excluded_cells, setting_scope_matches)
 from _prose_polarity import is_denied
 from flow_ppa_pdn import capacity_options, SETTINGS as PDN_SETTINGS
 
@@ -55,14 +56,39 @@ def selected_level(project: Path, requested: int | None = None) -> tuple[int, st
     return levels[0] if levels else (2, "default")
 
 
-def pinned_settings(project: Path) -> set[str]:
-    """Reuse the existing input-domain declaration reader before proposing edits."""
+def _declared_settings(project):
     from l19_constraint_token_emit import collect
 
     fields = _load(project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json").get("fields", {})
-    return {SETTING_ALIASES.get(row["token"], row["token"])
-            for row in [*collect(project), *fields.get("constraint_declarations", [])]
-            if row.get("kind") == "flow_setting" and row.get("token")}
+    return [row for row in [*collect(project), *fields.get("constraint_declarations", [])]
+            if row.get("kind") == "flow_setting" and row.get("token")]
+
+
+def pinned_settings(project: Path) -> set[str]:
+    """Reuse the existing input-domain declaration reader before proposing edits."""
+    return {SETTING_ALIASES.get(row["token"], row["token"]) for row in _declared_settings(project)}
+
+
+def _compact_core_utilization(project, resolved, pinned):
+    geometry = {"DIE_AREA", "CORE_AREA", "FP_DEF_TEMPLATE"}
+    if geometry & pinned or any(resolved.get(key) for key in geometry):
+        return None
+    current = _normalized(resolved.get("FP_CORE_UTIL"))
+    if not isinstance(current, Decimal) or not current.is_finite() or not 0 < current < 60:
+        return None
+    target = min(60, float(current) + 5)
+    if "FP_CORE_UTIL" in pinned:
+        pdk = resolved.get("PDK") or ""
+        bounds = [core_utilization_range(row.get("value")) for row in _declared_settings(project)
+                  if row["token"] == "FP_CORE_UTIL" and setting_scope_matches(row.get("scope"), pdk)]
+        if not bounds or any(pair is None for pair in bounds):
+            return None
+        low = max(pair[0] for pair in bounds)
+        high = min(pair[1] for pair in bounds)
+        if not low <= current < high:
+            return None
+        target = min(target, high)
+    return target
 
 
 def _normalized(value):
@@ -171,6 +197,14 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
         ("power_sizing", {RECOVERY: 100, **SIZING}),
         ("power_util_80", {RECOVERY: 100, **utilization}),
     ]
+    activity = activity or {}
+    active = set(activity.get("steps", []))
+    strategy = {}
+    if ("Yosys.Synthesis" in active and "SYNTH_STRATEGY" not in pinned
+            and resolved.get("SYNTH_STRATEGY") not in (None, "AREA 2")):
+        strategy = {"SYNTH_STRATEGY": "AREA 2"}
+        if level == 1:
+            proposals.insert(2, ("synthesis_area_2", strategy))
     if level == 2:
         # Port the old proposer without Candidate identities, digests or receipts.
         # The axes are bounded native settings, so the complete grid is small.
@@ -178,7 +212,7 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
                   "recover": [None, {RECOVERY: 50}, {RECOVERY: 100}],
                   "util": [None, *[{key: value for key in MAX_UTIL} for value in (80, 90)]],
                   "sizing": [None, SIZING]}
-        extra, _ = level_two_axes(resolved, activity or {})
+        extra, _ = level_two_axes(resolved, activity)
         values.update(extra)
         # Keep both native electrical-repair probes inside the existing L2
         # budget instead of relying on a sampled multi-axis combination.
@@ -190,8 +224,34 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
         # measured native trials, never an acceptance shortcut or a retry loop.
         clocks = [None]
         cts = extra.get("cts", [])[1:]
-        if (activity or {}).get("fanout_violations", 0) > 0 and cts:
+        if activity.get("fanout_violations", 0) > 0 and cts:
             clocks = [cts[0], cts[-1]] if cts[0] != cts[-1] else [cts[0]]
+        # Try the area mapping together with the measured electrical repair
+        # families. A smaller floorplan must still pass the same native checks.
+        compact = dict(strategy)
+        if "Yosys.Synthesis" in active and "*_1" in excluded and "EXTRA_EXCLUDED_CELLS" not in pinned:
+            compact["EXTRA_EXCLUDED_CELLS"] = toggle
+        if "OpenROAD.Floorplan" in active:
+            core_util = _compact_core_utilization(project, resolved, pinned)
+            if core_util is not None:
+                compact["FP_CORE_UTIL"] = core_util
+                # Only this bounded proposal uses the document's range.
+                pinned.discard("FP_CORE_UTIL")
+        if compact:
+            margins = extra.get("routed_slew", [])[1:]
+            proposals.extend((f"compact_electrical_{i}_{j}", {**compact, **grid, **margin, **(clocks[-1] or {})})
+                             for i, grid in enumerate(pdn or [{}], 1)
+                             for j, margin in enumerate([{}, *margins[-1:]], 1))
+            power = {RECOVERY: 100} if "Vibeic.PostRouteSizing" in active and RECOVERY not in pinned else {}
+            grid = pdn[0] if pdn else {}
+            if power:
+                proposals.append(("compact_recover_power", {**compact, **grid, **(clocks[-1] or {}), **power}))
+            # Zero selects OpenROAD's native CTS characterization. Keep both
+            # document-pinned CTS axes and the original electrical checks.
+            cts_characterization = {"CTS_MAX_CAP": 0, "CTS_MAX_SLEW": 0}
+            if ("OpenROAD.CTS" in active and not cts_characterization.keys() & pinned
+                    and any(resolved.get(key) for key in cts_characterization)):
+                proposals.append(("compact_native_clock", {**compact, **grid, **power, **cts_characterization}))
         proposals.extend((f"electrical_{i}_{j}_{k}", {**grid, **margin, **(clock or {})})
                          for i, grid in enumerate(pdn, 1)
                          for j, margin in enumerate(extra.get("routed_slew", [])[1:], 1)
