@@ -358,6 +358,9 @@ def test_gf180_chip_search_uses_declared_pdk_timing_models(tmp_path, monkeypatch
     config = {'PDK': 'gf180mcuD', 'DEFAULT_CORNER': corners[1], 'STA_CORNERS': corners,
               'LIB': {corner: [Path('/declared') / (corner + '.lib')] for corner in corners},
               'PAD_LIBS': {corner: [Path('/pads') / (corner + '.lib')] for corner in corners}}
+    sdc = tmp_path / 'shared.sdc'
+    sdc.write_text('create_clock -period 24 [get_ports clk]\n')
+    config['PNR_SDC_FILE'] = str(sdc)
     values = chip.orfs_inputs(config, tmp_path)
     for native, corner in zip(('BC', 'TC', 'WC'), corners):
         assert values[native + '_LIB_FILES'] == str(Path('/declared') / (corner + '.lib'))
@@ -365,3 +368,8 @@ def test_gf180_chip_search_uses_declared_pdk_timing_models(tmp_path, monkeypatch
     text = tuner.make_config({**config, 'DESIGN_NAME': 'unit_chip', 'VERILOG_FILES': ['unit.v']},
                              'gf180', 'shared.sdc', chip_inputs=values)
     assert 'export BC_LIB_FILES = /declared/nom_ff_n40C_5v50.lib\n' in text
+    for hook in ('POST_CTS_TCL', 'POST_GLOBAL_ROUTE_TCL', 'PRE_FINAL_REPORT_TCL'):
+        script = Path(values[hook])
+        assert script.is_file() and 'read_current_sdc' in script.read_text()
+    assert str(sdc) in (tmp_path / 'chip-settings.tcl').read_text()
+    assert sdc.read_text() == 'create_clock -period 24 [get_ports clk]\n'
