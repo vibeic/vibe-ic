@@ -60,7 +60,14 @@ Container scratch comes from the job environment, with `VIBEIC_TMP` set to the
 mounted scratch root. The adapter contains no host inventory or dispatcher.
 Level 3 first runs the existing Level 2 exploration, then the unchanged native
 search tools. LibreLane SynthesisExploration highlights minimum synthesis area;
-Classic runs with that strategy (the same selection rule as native Optimizing).
+the route's native flow runs with that strategy (the same selection rule as
+native Optimizing): Classic for IP, Chip for IC. ORFS uses its block flow for
+IP and its footprint/global-connection/PDN chip hooks for IC. The chip hooks
+consume the PDK views and native Chip pad/PDN scripts; pad placement is not
+reimplemented. Both IC arms retain the adopted design's pad wrapper, ordered
+pad lists, die/core and SDC, without inheriting its free Level 2 tuning knobs.
+Fixed chip geometry removes utilization/aspect search axes and uses ORFS's
+explicit die/core initialization alone.
 ORFS AutoTuner runs `tune --algorithm hyperopt --stop_stage finish`, seed42,
 with the platform's shipped `autotuner.json`. The default budget is150 samples;
 `--native-samples N` changes that native budget. No plugin sampler proposes
@@ -95,7 +102,9 @@ then publishes one self-contained job for only the native Level 3 searches.
 The native job reuses the measured reference and does not repeat Level 2.
 Native Ray resources and OpenROAD threads share its CPU budget.
 
-AutoTuner dependencies must already be in the EDA runtime. A failed native
+AutoTuner uses the image's `autotuner-python` launcher when supplied, keeping
+its search dependencies in their shipped Python environment. Dependencies
+must already be in the EDA runtime. A failed native
 import is NOT_MEASURED with its log and reason; LibreLane still runs. Product
 execution never installs packages or repairs the image's ELF loader. The image
 must provide Ray built for its own runtime. Level 4 remains unimplemented; this

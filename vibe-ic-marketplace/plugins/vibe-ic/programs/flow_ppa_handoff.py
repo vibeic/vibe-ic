@@ -156,7 +156,8 @@ def measure_import(project, state_path, *, config=None, route=None):
         # to_raw_dict carries the native Meta object; Config.load expects a
         # serialized meta mapping. This new run owns its own native metadata.
         config = {key: value for key, value in config.items() if key != "meta"}
-        chain.owner = create_native_flow("Classic", config, design_dir=str(project),
+        kind = "Chip" if route.get("delivery_target") in {"gds", "shippable_gds", "foundry_handoff"} else "Classic"
+        chain.owner = create_native_flow(kind, config, design_dir=str(project),
                                           pdk_root=os.environ.get("PDK_ROOT"))
         chain.config = chain.owner.config.to_raw_dict()
         chain.toolbox = Toolbox(str(vibeic_temp.current_run() / "tool_tmp"))

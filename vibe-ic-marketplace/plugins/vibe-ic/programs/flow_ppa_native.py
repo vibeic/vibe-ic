@@ -32,8 +32,8 @@ def copy_project(source, destination):
         name in {"steps", "reports", "work", "runs", ".git"}})
 
 
-def librelane_search(project, output, config, *, cpus):
-    """Port the native SynthesisExploration -> Classic strategy handoff."""
+def librelane_search(project, output, config, *, cpus, flow_kind="Classic"):
+    """Hand the native minimum-area strategy to the route's native flow."""
     from librelane.common import slugify
     from flow_ppa_variants import pinned_settings
 
@@ -46,7 +46,7 @@ def librelane_search(project, output, config, *, cpus):
             "--design-dir", str(output)]
     exploration = command([*base, "--flow", "SynthesisExploration", "--run-tag", "exploration",
                            str(configuration)], output / "exploration.log")
-    report = {"backend": "librelane", "commands": [exploration], "strategies": [],
+    report = {"backend": "librelane", "flow": flow_kind, "commands": [exploration], "strategies": [],
               "state": "FAILED", "source": None}
     for path in sorted((output / "runs/exploration").rglob("state_out.json")):
         strategy = next((name for name in [*[f"AREA {i}" for i in range(4)],
@@ -66,14 +66,15 @@ def librelane_search(project, output, config, *, cpus):
         return {**report, "state": "NOT_MEASURED", "reason": "No native strategy matches the document pin"}
     report.update(selected_strategy=winner["strategy"],
                   selection_basis="Native minimum area highlighted by SynthesisExploration (Optimizing's strategy rule)")
-    classic = command([*base, "--flow", "Classic", "--run-tag", "classic", "--override-config",
-                       "SYNTH_STRATEGY=" + winner["strategy"], str(configuration)], output / "classic.log")
-    report["commands"].append(classic)
-    states = list((output / "runs/classic").glob("*/state_out.json"))
+    tag = flow_kind.lower()
+    implementation = command([*base, "--flow", flow_kind, "--run-tag", tag, "--override-config",
+                       "SYNTH_STRATEGY=" + winner["strategy"], str(configuration)], output / (tag + ".log"))
+    report["commands"].append(implementation)
+    states = list((output / "runs" / tag).glob("*/state_out.json"))
     if states:
         last = max(states, key=lambda path: int(path.parent.name.split("-", 1)[0]))
         report["source"] = str(last)
-    report["state"] = "COMPLETE" if classic["exit_code"] == 0 else "FAILED"
+    report["state"] = "COMPLETE" if implementation["exit_code"] == 0 else "FAILED"
     return report
 
 
@@ -121,8 +122,15 @@ def explore(project, output, *, cpus, jobs, flow_args, level_source, spool=None,
               "selected_project": level2["selected_project"],
               "weights": objective_weights(reference_project)}
     write_json(output / "results.json", report)
-    native = (spooled(reference_project, output / "native", cpus=cpus, spool=spool, samples=samples)
-              if spool else search_native(reference_project, output / "native", cpus=cpus, samples=samples))
+    native_project = reference_project
+    route = _load(reference_project / "reports/flow_engine.json").get("route", {})
+    if route.get("delivery_target") in {"gds", "shippable_gds", "foundry_handoff"}:
+        from flow_ppa_chip import baseline_input
+        native_project = baseline_input(reference_project,
+            Path(level2["selected_project"]) if level2["selected_project"] else reference_project,
+            output / "native-input")
+    native = (spooled(native_project, output / "native", cpus=cpus, spool=spool, samples=samples)
+              if spool else search_native(native_project, output / "native", cpus=cpus, samples=samples))
     rows.extend(native["variants"])
     report["native_searches"] = native["native_searches"]
     report.update(executor="spool" if spool else "local", wall_seconds=time.monotonic() - started)
@@ -137,29 +145,36 @@ def search_native(reference_project, output, *, cpus, samples):
     report = {"variants": rows, "native_searches": []}
     route = _load(reference_project / "reports/flow_engine.json").get("route", {})
     delivery = route.get("delivery_target", "ip_hardmacro")
-    config = build_native_config(reference_project, route="ic" if delivery in {
-        "gds", "shippable_gds", "foundry_handoff"} else "ip")
+    flow_kind = "Chip" if delivery in {"gds", "shippable_gds", "foundry_handoff"} else "Classic"
+    if flow_kind == "Chip":
+        from flow_ppa_chip import baseline_config
+        config = baseline_config(reference_project)
+    else:
+        config = build_native_config(reference_project, route="ip")
     # Resolve platform defaults once; both imported arms use these same corners
     # and electrical constraints, never the tuner's default single corner.
     from flow_config import create_native_flow
-    owner = create_native_flow("Classic", config, design_dir=str(reference_project),
+    owner = create_native_flow(flow_kind, config, design_dir=str(reference_project),
                                pdk_root=os.environ.get("PDK_ROOT"))
     resolved = owner.config.to_raw_dict()
     for backend in ("librelane", "orfs"):
         try:
             if backend == "librelane":
-                native = librelane_search(reference_project, output / "librelane", config, cpus=cpus)
+                native = librelane_search(reference_project, output / "librelane", config,
+                                          cpus=cpus, flow_kind=flow_kind)
                 if native.get("source"):
                     row = imported_trial(reference_project, output, "librelane-best", native["source"], backend, config)
                     row["backend"] = backend
                     row["native_settings"] = {"SYNTH_STRATEGY": native.get("selected_strategy")}
                     if native["state"] != "COMPLETE":
-                        row.update(all_pass=False, state="FAILED", detail="Native Classic did not pass; see classic.log")
+                        row.update(all_pass=False, state="FAILED",
+                                   detail=f"Native {flow_kind} did not pass; see {flow_kind.lower()}.log")
                     rows.append(row)
             else:
                 from flow_ppa_autotuner import run
                 native = run(reference_project, output / "autotuner", resolved,
-                             cpus=cpus, command=command, samples=samples, document_config=config)
+                             cpus=cpus, command=command, samples=samples, document_config=config,
+                             chip=flow_kind == "Chip")
                 # Every finished native layout is measured; native sentinels and
                 # pre-route rejections stay in the population without an import.
                 for trial in native["trials"]:

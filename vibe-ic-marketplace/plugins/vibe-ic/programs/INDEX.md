@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 683
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 683)
+- **Total programs (excluding helpers / shims):** 684
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 684)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 682 |
+| `any` | 683 |
 
 ## Alphabetical listing
 
@@ -283,6 +283,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_phase_attribution` | any | — | Describe Router decisions, RTL authorship, and native tool results. |
 | `flow_power` | any | — | Call the existing power-intent tools without initializing the physical chain. |
 | `flow_ppa_autotuner` | any | — | Run the shipped ORFS AutoTuner; install nothing and invent no search axes. |
+| `flow_ppa_chip` | any | — | Share the adopted chip boundary with the tools' native baseline flows. |
 | `flow_ppa_comparison` | any | — | Per-field arithmetic ported from _ppa/benchmark.py:score. |
 | `flow_ppa_handoff` | any | — | Import native final views, then measure them with the ordinary native table. |
 | `flow_ppa_native` | any | — | Measure a native Level 3 baseline for the design adopted by Level 2. |
@@ -735,7 +736,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (682 programs)
+### `any` (683 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -994,6 +995,7 @@ _(no programs in this group)_
 - `flow_phase_attribution` — Describe Router decisions, RTL authorship, and native tool results.
 - `flow_power` — Call the existing power-intent tools without initializing the physical chain.
 - `flow_ppa_autotuner` — Run the shipped ORFS AutoTuner; install nothing and invent no search axes.
+- `flow_ppa_chip` — Share the adopted chip boundary with the tools' native baseline flows.
 - `flow_ppa_comparison` — Per-field arithmetic ported from _ppa/benchmark.py:score.
 - `flow_ppa_handoff` — Import native final views, then measure them with the ordinary native table.
 - `flow_ppa_native` — Measure a native Level 3 baseline for the design adopted by Level 2.

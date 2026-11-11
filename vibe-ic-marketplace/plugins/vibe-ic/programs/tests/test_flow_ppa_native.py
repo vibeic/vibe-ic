@@ -239,3 +239,92 @@ def test_orfs_make_consumes_resolved_librelane_path_values(tmp_path):
     assert f'export VERILOG_INCLUDE_DIRS = {include}\n' in text
     assert 'DIE_AREA' not in text
     assert 'SYNTH_MAX_FANOUT' not in text
+
+
+def test_chip_baseline_shares_adopted_boundary_without_trial_knobs(tmp_path, monkeypatch):
+    import flow_ppa_chip as chip
+    reference, adopted, output = [tmp_path / name for name in ('reference', 'adopted', 'native')]
+    for project in (reference, adopted):
+        (project / 'reports').mkdir(parents=True)
+        (project / 'reports/flow_engine.json').write_text(json.dumps({'route': {'delivery_target': 'gds'}}))
+        (project / 'input').mkdir()
+        (project / 'input/prompt.md').write_text('original input')
+    boundary = adopted / 'work/flow/chip'
+    boundary.mkdir(parents=True)
+    (boundary / 'wrapper.v').write_text('module chip; endmodule')
+    (boundary / 'constraints.sdc').write_text('create_clock -period 20 [get_ports clk]')
+    settings = {'DESIGN_NAME': 'unit_chip', 'VERILOG_FILES': [str(boundary / 'wrapper.v')],
+                'DIE_AREA': [0, 0, 500, 500], 'CORE_AREA': [100, 100, 400, 400],
+                'PAD_NORTH': ['clock_pad'], 'PNR_SDC_FILE': str(boundary / 'constraints.sdc'),
+                'SYNTH_STRATEGY': 'AREA 2', 'CTS_CLK_MAX_WIRE_LENGTH': 77}
+    (boundary / 'config.json').write_text(json.dumps(settings))
+    (adopted / 'work/flow/native_overrides.json').write_text(json.dumps({'SYNTH_STRATEGY': 'AREA 2'}))
+    assert chip.baseline_input(reference, adopted, output) == output
+    assert not (output / 'work/flow/native_overrides.json').exists()
+    monkeypatch.setattr(chip, 'build_config', lambda project, **kw: {
+        'CLOCK_PERIOD': 20, 'PDN_CORE_RING': True, 'PDN_CORE_VERTICAL_LAYER': 'Metal4',
+        'PDN_CORE_HORIZONTAL_LAYER': 'Metal5'})
+    result = chip.baseline_config(output)
+    assert result['PAD_NORTH'] == ['clock_pad']
+    assert result['DIE_AREA'] == settings['DIE_AREA']
+    assert result['CORE_AREA'] == settings['CORE_AREA']
+    assert Path(result['PNR_SDC_FILE']).read_text() == (boundary / 'constraints.sdc').read_text()
+    assert Path(result['VERILOG_FILES'][0]).read_text() == (boundary / 'wrapper.v').read_text()
+    assert not {'SYNTH_STRATEGY', 'CTS_CLK_MAX_WIRE_LENGTH'} & result.keys()
+    assert not {'PDN_CORE_VERTICAL_LAYER', 'PDN_CORE_HORIZONTAL_LAYER'} & result.keys()
+    assert result['CLOCK_PERIOD'] == 20 and result['PDN_CORE_RING']
+
+
+@pytest.mark.parametrize('delivery,kind', [('gds', 'Chip'), ('shippable_gds', 'Chip'),
+    ('foundry_handoff', 'Chip'), ('ip_hardmacro', 'Classic')])
+def test_native_route_selects_chip_or_block_for_both_searches(tmp_path, monkeypatch, delivery, kind):
+    import flow_ppa_chip as chip
+    (tmp_path / 'reports').mkdir()
+    (tmp_path / 'reports/flow_engine.json').write_text(json.dumps({'route': {'delivery_target': delivery}}))
+    settings = {'PDK': 'process'}
+    monkeypatch.setattr(chip, 'baseline_config', lambda project: settings)
+    monkeypatch.setattr(native, 'build_native_config', lambda *a, **kw: settings)
+    calls = []
+    def owner(flow_kind, config, **kwargs):
+        calls.append(flow_kind)
+        return SimpleNamespace(config=SimpleNamespace(to_raw_dict=lambda: settings))
+    monkeypatch.setattr(flow_config, 'create_native_flow', owner)
+    def lane(*args, flow_kind, **kwargs):
+        calls.append(flow_kind)
+        return {'backend': 'librelane', 'state': 'FAILED', 'source': None}
+    monkeypatch.setattr(native, 'librelane_search', lane)
+    def orfs(*args, chip, **kwargs):
+        calls.append(chip)
+        return {'backend': 'orfs', 'state': 'COMPLETE', 'trials': []}
+    monkeypatch.setattr(tuner, 'run', orfs)
+    native.search_native(tmp_path, tmp_path / 'out', cpus=2, samples=3)
+    assert calls == [kind, kind, kind == 'Chip']
+
+
+def test_orfs_fixed_chip_keeps_hooks_and_uses_only_explicit_geometry(tmp_path):
+    from decimal import Decimal
+    text = tuner.make_config({'DESIGN_NAME': 'unit_chip', 'VERILOG_FILES': ['wrapper.v'],
+        'STD_CELL_LIBRARY': 'gf180mcu_fd_sc_mcu9t5v0', 'DEFAULT_CORNER': 'nom_tt_025C_5v00',
+        'DIE_AREA': tuple(map(Decimal, (0, 0, 500, 500))), 'CORE_AREA': [100, 100, 400, 400],
+        'FP_CORE_UTIL': 40, 'CORE_UTILIZATION': 50, 'CORE_ASPECT_RATIO': 1},
+        'gf180', 'chip.sdc', chip_inputs={'FOOTPRINT_TCL': 'pad.tcl',
+            'GLOBAL_CONNECT_TCL': 'global.tcl', 'PDN_TCL': 'pdn.tcl',
+            'ADDITIONAL_LEFS': 'pads.lef', 'ADDITIONAL_LIBS': 'pads.lib', 'ADDITIONAL_GDS': 'pads.gds'})
+    assert 'CORE_UTILIZATION' not in text and 'CORE_ASPECT_RATIO' not in text
+    assert 'export CORNER = BC\n' in text
+    assert 'export DIE_AREA = 0 0 500 500\n' in text
+    assert 'export FOOTPRINT_TCL = pad.tcl\n' in text
+    assert 'export PDN_TCL = pdn.tcl\n' in text
+    assert 'export ADDITIONAL_LIBS = pads.lib\n' in text
+
+
+def test_autotuner_uses_the_images_runtime_launcher(tmp_path, monkeypatch):
+    monkeypatch.setattr(tuner, 'source_root', lambda: tmp_path / 'orfs')
+    monkeypatch.setattr(tuner.shutil, 'which', lambda name: '/image/autotuner-python' if name == 'autotuner-python' else None)
+    def probe(argv, log, **kwargs):
+        assert argv[0] == '/image/autotuner-python'
+        Path(log).write_text('ModuleNotFoundError: image runtime unavailable\n')
+        return {'exit_code': 1}
+    result = tuner.run(tmp_path, tmp_path / 'out', {}, cpus=1, command=probe)
+    assert result['state'] == 'NOT_MEASURED'
+    assert 'image runtime unavailable' in result['reason']
