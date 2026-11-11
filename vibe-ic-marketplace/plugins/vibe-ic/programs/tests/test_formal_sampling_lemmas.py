@@ -31,7 +31,7 @@ def test_native_helpers_cannot_hide_a_failed_original_or_strengthening(tmp_path,
     from flow_native_adapters import Commands, formal
 
     predicate = 'eq_q != (qa == qb)' if target == 'false_original' else 'eq_q == (qa == qb)'
-    extra = 'always @(posedge clk) ClockOnly: assert(clk);' if target == 'false_strengthening' else ''
+    extra = 'ClockOnly: assert property (@(posedge clk) clk);' if target == 'false_strengthening' else ''
     source = tmp_path / 'fixture.sv'
     source.write_text(f'''module fixture(input logic clk, input logic [7:0] a, b);
       logic [7:0] qa, qb;
@@ -44,9 +44,9 @@ def test_native_helpers_cannot_hide_a_failed_original_or_strengthening(tmp_path,
         eq_q <= (a == b);
         valid <= 1;
         toggle <= !toggle;
-        if (valid) Control: assert(toggle != $past(toggle));
-        if (valid) Original: assert({predicate});
       end
+      Original: assert property (@(posedge clk) !valid || ({predicate}));
+      Control: assert property (@(posedge clk) !valid || toggle != $past(toggle));
       {extra}
     endmodule
     ''')
