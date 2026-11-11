@@ -636,7 +636,8 @@ def _match_brace_block(text: str, start: int) -> str:
 
 def extract_cell_block(text: str, cell: str) -> Optional[str]:
     """Return the `cell (CELL) { ... }` block text (pure)."""
-    m = re.search(r"cell\s*\(\s*" + re.escape(cell) + r"\s*\)\s*\{", text)
+    name = re.escape(cell)
+    m = re.search(r'\bcell\s*\(\s*(?:"' + name + r'"|' + name + r')\s*\)\s*\{', text)
     if not m:
         return None
     return _match_brace_block(text, m.start())
@@ -670,13 +671,15 @@ def parse_nldm_table(block: str, table: str) -> Optional[dict]:
 def liberty_pins(block: str) -> Tuple[List[str], List[str]]:
     """(input_pins, output_pins) from a cell block (pure)."""
     ins, outs = [], []
-    for pm in re.finditer(r"pin\s*\(\s*(\w+)\s*\)\s*\{", block):
+    for pm in re.finditer(r'\bpin\s*\(\s*(?:"([^"\n]+)"|(\w+))\s*\)\s*\{', block):
         pb = _match_brace_block(block, pm.start())
-        d = re.search(r"direction\s*:\s*(\w+)", pb)
-        if d and d.group(1) == "input":
-            ins.append(pm.group(1))
-        elif d and d.group(1) == "output":
-            outs.append(pm.group(1))
+        d = re.search(r'\bdirection\s*:\s*(?:"(\w+)"|(\w+))\s*;', pb)
+        direction = (d.group(1) or d.group(2)) if d else None
+        name = pm.group(1) or pm.group(2)
+        if direction == "input":
+            ins.append(name)
+        elif direction == "output":
+            outs.append(name)
     return ins, outs
 
 
@@ -1054,21 +1057,28 @@ def native_reference_grid(liberty_text: str, stage: dict, hdr: dict) -> dict:
             or set(state) != set(inputs) - {related}
             or any(type(v) is not int or v not in (0, 1) for v in state.values())):
         raise ValueError('reference input/output or side-input state is incomplete')
-    input_match = re.search(r'\bpin\s*\(\s*"?' + re.escape(related) + r'"?\s*\)\s*\{', cell)
+    input_name = re.escape(related)
+    input_match = re.search(r'\bpin\s*\(\s*(?:"' + input_name + r'"|' + input_name
+                            + r')\s*\)\s*\{', cell)
     input_block = _match_brace_block(cell, input_match.start())
-    binding = re.search(r'driver_waveform_' + stage['input_transition']
-                        + r'\s*:\s*"?([^";\s]+)', input_block)
+    attribute = r'\bdriver_waveform_' + stage['input_transition'] + r'\s*:'
+    binding = re.search(attribute + r'\s*(?:"([^"\n]+)"|([^"\s;]+))\s*;', input_block)
     ndw = None
     if binding:
+        name = binding.group(1) or binding.group(2)
         for match in re.finditer(r'\bnormalized_driver_waveform\s*\([^)]*\)\s*\{', liberty_text):
             block = _match_brace_block(liberty_text, match.start())
-            if re.search(r'driver_waveform_name\s*:\s*"?' + re.escape(binding[1])
-                         + r'"?\s*;', block):
-                ndw = binding[1]
+            if re.search(r'\bdriver_waveform_name\s*:\s*(?:"' + re.escape(name)
+                         + r'"|' + re.escape(name) + r')\s*;', block):
+                ndw = name
                 break
-    if ndw is None:
-        raise ValueError('selected input pin/edge has no declared native driver waveform')
-    match = re.search(r'\bpin\s*\(\s*' + re.escape(output) + r'\s*\)\s*\{', cell)
+    if re.search(attribute, input_block) and ndw is None:
+        raise ValueError('selected input pin/edge driver waveform is unresolved')
+    # A missing optional pin binding selects WritePathSpice's native ramp.
+    # The native reference runner owns that stimulus and its Liberty slew rules.
+    output_name = re.escape(output)
+    match = re.search(r'\bpin\s*\(\s*(?:"' + output_name + r'"|' + output_name
+                      + r')\s*\)\s*\{', cell)
     pin_block = _match_brace_block(cell, match.start())
     table_name = 'cell_' + stage['transition']
     wanted_sense = ('positive_unate' if stage['input_transition'] == stage['transition']
@@ -1076,9 +1086,9 @@ def native_reference_grid(liberty_text: str, stage: dict, hdr: dict) -> dict:
     conditional, defaults = [], []
     for block in _timing_blocks(pin_block):
         rel = re.search(r'related_pin\s*:\s*"?([^";]+)', block)
-        sense = re.search(r'timing_sense\s*:\s*(\w+)', block)
+        sense = re.search(r'\btiming_sense\s*:\s*(?:"(\w+)"|(\w+))\s*;', block)
         if not (rel and rel.group(1).split() == [related] and sense
-                and sense.group(1) in (wanted_sense, 'non_unate')):
+                and (sense.group(1) or sense.group(2)) in (wanted_sense, 'non_unate')):
             continue
         table = parse_nldm_table(block, table_name)
         if not table:
@@ -1135,7 +1145,7 @@ def native_reference_grid(liberty_text: str, stage: dict, hdr: dict) -> dict:
 
 
 def _native_pdk_characterisation(sources: dict, stages: List[dict], runner) -> dict:
-    """Independent native NDW references, atomic across every original stage.
+    """Independent native driver references, atomic across every original stage.
 
     This function never receives a measured design delay or its SPEF. The
     callback owns the existing normal STA/simulator transport; it must return
@@ -1178,7 +1188,7 @@ def _native_pdk_characterisation(sources: dict, stages: List[dict], runner) -> d
         except (KeyError, TypeError, ValueError, OSError) as exc:
             incomplete.append({'stage': index, 'inst': stage.get('inst'), 'reason': str(exc)})
     complete = bool(stages) and not incomplete and len(stage_delays) == len(stages)
-    return {'basis': 'NATIVE_NDW_GRID_REFERENCES', 'complete': complete,
+    return {'basis': 'NATIVE_DRIVER_GRID_REFERENCES', 'complete': complete,
             'references': references, 'stages': stage_delays, 'incomplete': incomplete,
             'reference_cell_ns': sum(r['reference_ns'] for r in stage_delays) if complete else None,
             'liberty_cell_ns': sum(r['liberty_ns'] for r in stage_delays) if complete else None}

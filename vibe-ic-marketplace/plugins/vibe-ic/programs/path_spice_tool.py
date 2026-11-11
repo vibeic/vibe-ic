@@ -881,7 +881,7 @@ def _reference_sources(arm: dict, stages: List[dict], deck: Path) -> dict:
 
 
 def _native_grid_reference(arm: dict, directory: Path, source: dict, request: dict) -> dict:
-    """One independent cell/grid point, native NDW + true Pi load, normal runner.
+    """One independent cell/grid point, native driver + true Pi load, normal runner.
 
     No design netlist, SPEF, wire or measured delay enters this circuit.
     Native write_path_spice owns its stimulus and extracted-cell subckt.
@@ -890,9 +890,9 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     liberty, hdr = source['text'], _scc.parse_liberty_header(source['text'])
     opc, libname = _OPCOND_RE.search(liberty), _LIBRARY_RE.search(liberty)
     result = {'identity': request['identity'], 'status': 'NOT_MEASURED', 'executions': []}
-    # Do not silently substitute the legacy linear reference for an absent NDW.
-    if not opc or not libname or 'normalized_driver_waveform' not in liberty:
-        return {**result, 'reason': 'selected Liberty has no native driver-waveform basis'}
+    # WritePathSpice uses its native ramp when the pin has no optional NDW.
+    if not opc or not libname:
+        return {**result, 'reason': 'selected Liberty has no native operating-condition basis'}
     cell = _scc.extract_cell_block(liberty, request['cell'])
     inputs, _ = _scc.liberty_pins(cell)
     connection = {pin: ('I' if pin == request['toggle_pin'] else

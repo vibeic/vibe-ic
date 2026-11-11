@@ -637,6 +637,9 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
     lib.write_text(_REFERENCE_LIB)
     if damage == 'no_ndw':
         lib.write_text(lib.read_text().replace('driver_waveform_fall : fall_ndw;', ''))
+    if damage == 'unresolved_ndw':
+        lib.write_text(lib.read_text().replace('driver_waveform_fall : fall_ndw;',
+                                               'driver_waveform_fall : absent_ndw;'))
     fp = json.loads((folder / 'input_fingerprint.json').read_text())
     fp['liberty_files'] = {key: ordinary.LC.digest(lib) for key in fp['liberty_files']}
     fp['config_files'].update(fp['liberty_files'])
@@ -752,8 +755,8 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
     return ordinary, p, folder, lib, calls, points
 
 
-@pytest.mark.parametrize('damage', ['', 'wire', 'removed_stage', 'partial', 'arc', 'pvt', 'view', 'no_ndw', 'codec'],
-                         ids=['complete', 'wrong-wire', 'removed-stage', 'partial-ref', 'wrong-arc', 'wrong-pvt', 'wrong-view', 'no-ndw-binding', 'summed-print-float-codec'])
+@pytest.mark.parametrize('damage', ['', 'wire', 'removed_stage', 'partial', 'arc', 'pvt', 'view', 'no_ndw', 'codec', 'unresolved_ndw'],
+                         ids=['complete', 'wrong-wire', 'removed-stage', 'partial-ref', 'wrong-arc', 'wrong-pvt', 'wrong-view', 'no-ndw-binding', 'summed-print-float-codec', 'unresolved-ndw-binding'])
 def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, monkeypatch, damage):
     ordinary, p, folder, lib, calls, points = _native_reference_transport(tmp_path, monkeypatch, damage=damage)
     result = ordinary.SC.run_installed_pdk_path_correlation(p, str(lib))
@@ -761,10 +764,10 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
     assert result['status'] == 'RAN', result
     doc = json.loads((p / 'reports/phase3/spice_path_tool.json').read_text())
     row = doc['detail']['ngspice']['base']['paths'][0]
-    expected_good = damage in ('', 'codec')
+    expected_good = damage in ('', 'codec', 'no_ndw')
     assert gate.passed is expected_good, gate.summary
     assert row['raw_verdict'] in ('MISMATCH', 'CRITICAL_MISMATCH')
-    if damage in ('partial', 'arc', 'pvt', 'view', 'no_ndw'):
+    if damage in ('partial', 'arc', 'pvt', 'view', 'unresolved_ndw'):
         assert not row['pdk_characterisation']['complete']
         assert row['design_reference_ns'] is None
         assert row['error_pct'] == row['raw_error_pct']
@@ -779,7 +782,7 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
     receipt = json.loads((p / 'reports/phase3/spice_correlation.current.json').read_text())
     assert next(e for e in receipt['execution'] if e['tool'] == 'ngspice')['log'].endswith('/base/path_1.log')
     assert 'WHOLE DESIGN NG' in (p / 'phase3/stage3/spice/correlation.log').read_text()
-    assert any('/base/refs/' in r['path'] for r in receipt['outputs']) is (damage != 'no_ndw')
+    assert any('/base/refs/' in r['path'] for r in receipt['outputs']) is (damage != 'unresolved_ndw')
 
 
 def test_step30_partial_reference_keeps_the_original_raw_pass(tmp_path, monkeypatch):
