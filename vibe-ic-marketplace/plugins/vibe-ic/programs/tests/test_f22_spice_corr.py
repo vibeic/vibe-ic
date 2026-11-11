@@ -282,6 +282,9 @@ def test_the_xyce_arm_reads_the_csv_table_the_tool_deck_names(tmp_path):
            'rows': [{'inst': 'u_core/_417_', 'pin': 'u_core/_417_/Q', 'tr': 'v', 'cell': 'x'},
                     {'inst': 'u_core/_416_', 'pin': 'u_core/_416_/D', 'tr': 'v', 'cell': 'x'}]}
     header = {'input_threshold_fall': 50.0, 'output_threshold_fall': 50.0}
+    write(tmp_path / 'path_1.measure.sp_1.sp', '.measure tran stage8_u_core/_417_/Q_delay_u_core/_416_/D\n'
+          '+trig v(u_core/_417_/Q) val=2.250 FALL=last\n'
+          '+targ v(u_core/_416_/D) val=2.250 FALL=last\n')
     got = pst.measure(deck, 'xyce', sta, header)
     assert got['status'] == 'MEASURED'
     assert got['spice_ns'] == pytest.approx(0.4)
@@ -661,6 +664,8 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
                   '.print tran v(I) v(u_ref/A) v(u_ref/Z) v(Z)\n'
                   'v1 u_ref/VDD 0 1.8\nv2 u_ref/VSS 0 0\nv3 I 0 pwl(0 1.8 1e-9 0)\n.end\n')
             write(cwd / 'reference.sp_1.subckt', '.subckt ref I Z\nX0 Z I 0 0 neutral\n.ends\n')
+            write(cwd / 'reference.measure.sp_1.sp', '.measure tran stage2_u_ref/A_delay_u_ref/Z\n'
+                  '+trig v(u_ref/A) val=0.900 FALL=last\n+targ v(u_ref/Z) val=0.900 FALL=last\n')
             return SimpleNamespace(returncode=int(damage == 'partial' and cwd.name == '0'),
                                    stdout='SOFTWARE_FIXTURE_ONLY reference STA\n', stderr='')
         assert argv[0] == 'ngspice'
@@ -711,9 +716,11 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
                 main_delays[directory] = cell_delay + wire
             cells = write(directory / 'cells_folded.spice', '.subckt BUF A Z VDD VSS\n X0 Z A VDD VSS neutral\n.ends\n')
             models = write(directory / 'models_ngspice.sp', '.model neutral nmos level=1\n')
-            deck = write(directory / 'path_1.sp', '* Gate u0 A -> Z\nxu0 u0/A u0/Z u0/VDD u0/VSS BUF\n'
+            deck = write(directory / 'path_1.sp_1.sp', '* Gate u0 A -> Z\nxu0 u0/A u0/Z u0/VDD u0/VSS BUF\n'
                          'v1 u0/VDD 0 1.8\nv2 u0/VSS 0 0\n.ends\n'
                          '.tran 1e-13 8e-9\n.print tran v(launch/Q) v(capture/D)\n.end\n')
+            write(directory / 'path_1.measure.sp_1.sp', '.measure tran stage2_launch/Q_delay_capture/D\n'
+                  '+trig v(launch/Q) val=0.900 FALL=last\n+targ v(capture/D) val=0.900 FALL=last\n')
             dcalc = write(directory / 'dcalc.rpt', 'Library: neutral_typ\nCell: BUF\nA v -> Z v\n'
                           f'------- input_net_transition = 0.200000000\n'
                           f'| total_output_net_capacitance = {cap:.9f}\n'

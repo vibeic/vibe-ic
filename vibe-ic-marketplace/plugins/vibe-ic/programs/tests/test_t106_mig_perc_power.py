@@ -597,6 +597,8 @@ def test_a_correlation_that_does_not_move_with_the_spef_is_refused(tmp_path, mon
 
 def test_the_spice_delay_is_measured_between_the_sta_pins_at_the_sta_edges(tmp_path):
     deck = write(tmp_path / 'path_1.sp_1.sp', 'v1 x/VDD 0 5.000\n.tran 1e-13 2e-9\n')
+    write(tmp_path / 'path_1.measure.sp_1.sp', '.measure tran stage1_u/a/CLK_delay_u/b/D\n'
+          '+trig v(u/a/CLK) val=2.500 RISE=last\n+targ v(u/b/D) val=2.500 FALL=last\n')
     rows = [(t * 1e-10, 0.0 if t < 3 else 5.0, 5.0 if t < 8 else 0.0) for t in range(12)]
     # ngspice `wrdata` with wr_vecnames + wr_singlescale, names as it keeps them.
     write(tmp_path / 'path_1.sp_1.wave', ' time v(u\\/a/clk) v(u\\/b/d)\n'
@@ -699,9 +701,14 @@ def _wps_edge(calls):
                 write(Path(rpt), STA_PATH.format(d1=f'{d1:.6f}', t1=f'{3.762521 + d1:.6f}',
                                                  d2=f'{d2:.6f}', t2=f'{3.762521 + d1 + d2:.6f}'))
             for deck in __import__('re').findall(r'-spice_file (\S+)', tcl):
-                write(Path(deck + '_1.sp'), '* Path\n.tran 1e-13 2e-08\n'
-                      '.print tran v(u_core\\/_417_/CLK) v(u_core\\/_417_/Q) v(u_core\\/_416_/D)\n'
-                      'v2 u_core\\/_417_/VDD 0 4.500\n.end\n')
+                if deck.endswith('.measure.sp'):
+                    write(Path(deck + '_1.sp'), '.measure tran stage8_u_core/_417_/Q_delay_u_core/_416_/D\n'
+                          '+trig v(u_core/_417_/Q) val=2.250 FALL=last\n'
+                          '+targ v(u_core/_416_/D) val=2.250 FALL=last\n')
+                else:
+                    write(Path(deck + '_1.sp'), '* Path\n.tran 1e-13 2e-08\n'
+                          '.print tran v(u_core\\/_417_/CLK) v(u_core\\/_417_/Q) v(u_core\\/_416_/D)\n'
+                          'v2 u_core\\/_417_/VDD 0 4.500\n.end\n')
             return SimpleNamespace(returncode=0,
                                    stdout='VIBEIC_STA_DERATE set_timing_derate -late 1.0\nVIBEIC_WPS_OK 1\n',
                                    stderr='')

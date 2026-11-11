@@ -486,3 +486,23 @@ why a flat-only conversion is incomplete. All six native cases now pass
 across plain, escaped and hierarchical networks, with complete real
 violation counts and explicit stale-pin refusal. These results qualify the
 census repair; they do not establish whole-design timing closure.
+
+## Captured rule — Read SPICE thresholds from the selected native pins
+
+A mixed-rail path cannot use the largest DC source in its deck as every
+signal's supply. `path_spice_tool` requests a companion HSPICE-format export
+in the same OpenSTA session, with the same path arguments, cells and models.
+Read each exact pin/edge's absolute threshold from its native delay cards;
+keep the executed ngspice/Xyce deck, waveform event selection and original
+Liberty-grid tolerance unchanged. Identify delay cards by their complete
+native trigger/target name: an instance name containing `_delay_` must not
+turn its slew card into a delay measurement. Missing, conflicting or failed
+exports remain `NOT_MEASURED`, including independent grid references.
+
+Neutral mixed-rail and nonzero-ground waveforms measure the expected 2 ns
+delay using those native thresholds despite an unrelated 3.3 V source.
+Correct thresholds cannot recover a missing launch. The retained SHA256
+three-path run had no launch crossings: ideal side sources grounded passive
+analog access pins connected to the clock pad. That separate tool defect is
+OpenSTA PR 29; its native circuit controls establish the repair, while actual
+path correlation still requires the complete consumer replay.
