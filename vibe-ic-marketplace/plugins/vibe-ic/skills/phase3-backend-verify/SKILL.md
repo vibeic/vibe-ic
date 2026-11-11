@@ -288,6 +288,44 @@ Full PWM4 chain proof is separate from these measured narrow tests.
 
 ## Captured rule
 
+For a cocotb GLS shim, drive declared logical inputs through the existing
+`bridge_bench_inputs` continuous-assignment boundary before SDF annotation.
+Use native chip preparation only when its configured chip top matches the
+requested netlist top; retained chip metadata must not block an IP replay.
+Keep output and true bidirectional ports undriven by this input bridge. A
+missing SDF interconnect is an annotation failure even if functional checks
+pass. An unbound clock remains `NOT_MEASURED` unless its actual native period
+is measured in the same replay.
+
+## Captured rule
+
+An unrecognized Python clock-driver style need not block a native GLS result
+when that same simulation observes every declared SDC clock. The existing
+shim dumps only those scalar DUT ports, without changing time precision or
+the source suite. Check every observed rising and falling period in integer
+native ticks and retain the compressed trace. Use each native JUnit test's
+recorded simulation start, stop, duration and unit to delimit its observation.
+Carry scalar state across tests and reset period history at those boundaries.
+Each interval includes its start and excludes its stop, so cancellation at
+the exact stop can precede an edge. Require complete rising and falling cycles
+and activity through each stop, with the native VCD's final timestamp covering
+that stop. Convert only reported test boundaries to the nearest native tick;
+clock periods still compare exactly. Missing or unusable test intervals and
+unknown, irregular or interrupted observations remain `NOT_MEASURED`; do not
+infer pauses within a test. Existing recognized clock settings keep their
+original binding. Generic observer calls without JUnit keep the strict
+whole-trace check.
+
+Native controls measured 25900 ticks at 1 ps for an otherwise unsupported
+25.9 ns driver, with functional checks and SDF records applied in both cache
+replays. Incorrect, absent and stopped clocks remain unmeasured. The matched
+program population passes 69 cases with `NEW_FAILED=[]`, retaining all 49
+existing cases. This measures periods at native VCD resolution; it does not
+establish absence of same-slot glitches suppressed by the writer. Setup,
+hold and pulse timing retain their native STA obligations.
+
+## Captured rule
+
 A hard-macro GLS boundary needs its original SDC input arrival times just as a
 pad boundary does. Recording `input_arrivals` without driving that delay models
 a different SRAM environment: new synchronous read data can reach delayed
@@ -495,13 +533,16 @@ pass and no scene-selection change is included in this fix.
 
 ## Captured rule — the SDF arm needs directed cases the documents declare
 
-A gate-level row that runs for hours is first a question about WHAT the SDF
-arm simulates. `gls_workload.directed_benches` gives the Icarus SDF arm the
-directed HDL cases of the suite; when the documents declare none, the arm
-replays the whole suite at every corner and the row detail now says so ("The
-suite has no directed HDL case, so the SDF arm replays the whole existing
-suite (...) at every selected corner"). Do not drop a corner, shorten the
-contract test or move it between arms to save time.
+A gate-level row that runs for hours first needs its actual SDF workload
+read. `gls_workload.run` uses existing directed HDL cases first. If none exist,
+it calls the existing stated-vector producer when the declared L9 logical
+surface matches that producer. The producer uses the provided L4 register map
+and L10 literal message and expected answer; it does not compute an answer or
+invent register addresses. Generated cases go into the run's `directed_cases/`
+folder, with ordinary producer refusals retained. Repeat payloads stay in the
+complete compiled suite. If no case can be produced, the existing whole-suite
+SDF fallback remains explicit. Keep every selected corner, signal pad path,
+original assertion, limit and complete compiled functional suite.
 
 Fix it in the design documents: declare short directed cases, one per
 timing-relevant transaction (a write to every register observed at an output,
@@ -525,3 +566,17 @@ wall 27 s / 66 s; chain 11 h -> 26 min. Both rows stay FAIL on the unchanged
 compiled arm: Verilator rejects the gf180 UDP `primitives.v` (BLKANDNBLK), so
 the contract test still has no zero-delay gate-level run on this image; it
 passes in `functional_simulation_and_coverage`.
+
+SHA256 IC, sky130A, stock image 0.4.78, native Step 75 on the original retained
+routed checkpoint: five cases produced from provided L4/L9/L10 documents plus
+the 77-path signal-pad probe pass at the selected TT corner. Each of the six
+Icarus runs applies 67,123 SDF delays, totaling 402,738, with zero annotation
+errors and zero failures. The complete compiled suite passes 6/6 with no skips;
+its native log includes the one-million-byte message and 76,451,050.20 ns of
+simulation. Icarus does not implement SDF timing checks; setup/hold stay with STA.
+The producer change's 116 matched native program cases improve 114 PASS/2 FAIL
+to 116 PASS/0 FAIL, with no new failures. Five nonfailing controls retain the
+compiled bench bytes, seed samples and native simulated intervals. The separate
+wrong-answer control fails timing and leaves the compiled arm unexecuted.
+This is the candidate GLS row's result; final GLS and whole-chain acceptance
+still need their own native results.
