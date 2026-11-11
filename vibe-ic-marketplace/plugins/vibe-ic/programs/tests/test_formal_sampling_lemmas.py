@@ -72,6 +72,21 @@ prep -top fixture
 [files]
 {source}
 ''')
+    if target == 'false_strengthening':
+        original = deck.read_text()
+        selection = "\n".join([
+            "select -module fixture", "select -assert-count 1 c:ClockOnly",
+            "select t:$check t:$assert %u c:ClockOnly %d", "chformal -assert -remove",
+            "select *", "chformal -cover -remove", "opt_clean -purge",
+        ])
+        deck.write_text(original.replace(MARKER, selection).replace(control_marker, '') if control_marker
+                        else original.replace(MARKER, selection))
+        baseline = tmp_path / 'clocked-original'
+        baseline.mkdir()
+        measured = formal(tmp_path, baseline, {'top': 'fixture', 'properties': [str(deck)]}, Commands(baseline))
+        assert any(row['name'] == 'SymbiYosys.' and row['status'] == 'PASS'
+                   for row in measured['native_steps']), measured
+        deck.write_text(original)
     output = tmp_path / 'native'
     output.mkdir()
     result = formal(tmp_path, output, {'top': 'fixture', 'properties': [str(deck)]}, Commands(output))
