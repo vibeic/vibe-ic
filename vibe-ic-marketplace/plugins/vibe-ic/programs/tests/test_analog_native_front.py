@@ -20,6 +20,15 @@ def test_op_table_does_not_consume_prose(prefix):
     assert front._op_values("Node Voltage\n" + prefix + "out 1.25\n") == {}
 
 
+def test_op_control_vectors_keep_voltages_and_branch_currents_separate():
+    text = ('unrelated = 42\nOP_VECTORS_BEGIN\nv(out) = 1.2\n'
+            'v(xdut.bias) = 0.6\ni(v_supply) = -0.0001\nOP_VECTORS_END\n'
+            'bound_vout = 8\n')
+    assert front._op_values(text) == {'out': 1.2, 'xdut.bias': 0.6, 'v_supply#branch': -0.0001}
+    with pytest.raises(ValueError, match='nonfinite'):
+        front._op_values('OP_VECTORS_BEGIN\nv(out) = nan\nOP_VECTORS_END\n')
+
+
 def _put(project, relative, body):
     path = project / relative
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,6 +237,31 @@ def test_a05_op_keeps_delivered_circuit_and_does_not_run_transient_or_claim_accu
                                'analog_netlist_include_order_check.py', 'analog_netlist_path_lint.py')]
     assert len(checkers) == 4
     assert all(args[args.index('--block') + 1] == declared['name'] for _, args in checkers)
+
+
+@pytest.mark.parametrize('voltage,status', [(1.2, 'PASS'), (3.0, 'FAIL')])
+def test_a05_bound_op_emits_native_expression_retains_nodes_and_checks_rails(tmp_path, voltage, status):
+    project, declared, testbench = _op_project(tmp_path)
+    declared['spec'] = {'specs': [{'name': 'Vout', 'min': 1.1, 'max': 1.3,
+        'measurement': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}}]}
+    _put(project, 'phase3/analog/cell_alpha/netlist_provenance.json',
+         {'testbench': {'conditions': ['supply = documented = 1.2 V']}})
+    native = (f'OP_VECTORS_BEGIN\nv(out) = 1.2\nv(xdut.bias) = {voltage}\n'
+              'i(v_supply) = -0.0001\nOP_VECTORS_END\nMEAS vout= 1.2\n')
+    before = testbench.read_bytes()
+    commands = Commands(native=native, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == status, result
+    assert testbench.read_bytes() == before
+    deck = next(Path(args[-1]).read_text() for program, args, _ in commands.calls if program == '@ngspice')
+    assert 'let bound_vout = v(out)' in deck
+    assert 'print all' in deck and 'tran 1n' not in deck
+    if status == 'PASS':
+        assert result['metrics']['op_measurements'] == {'vout': 1.2}
+        assert result['metrics']['op_units'] == {'vout': 'V'}
+        assert result['metrics']['operating_point']['xdut.bias'] == voltage
+    else:
+        assert result['detail'] == 'A05_NATIVE_OP_RAIL_EXCURSION'
 
 
 def test_a05_op_in_execution_scratch_uses_source_include_context(tmp_path, monkeypatch):

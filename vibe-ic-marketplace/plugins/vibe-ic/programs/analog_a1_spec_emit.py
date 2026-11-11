@@ -365,7 +365,7 @@ def _spec_entry(canon: str, bound: Dict[str, Any],
         "bound_via": "analog_real_corner_sweep.normalize_spec_label",
     }
     # Carry the sentence Phase 1 attributed the number to, when it has one.
-    for k in ("evidence_text", "label", "attribution"):
+    for k in ("evidence_text", "label", "attribution", "measurement"):
         if raw.get(k) is not None:
             out[k] = raw.get(k)
     # A range, when Phase 1 recorded one, is spec content — not a default.

@@ -152,3 +152,15 @@ transient deck. Reuse the same supply selection as native hardmacro OP
 characterization. A solved zero-rail point does not validate the powered
 circuit. Review the native final point and convergence diagnostics against the
 original conditions; OP convergence alone does not establish performance.
+
+## Captured rule
+
+Bind each documented operating-point target to an explicit native OP
+expression in its spec row's `measurement` field; preserve that field through
+A1. Reuse `analog_meas_from_spec_gen.measurement_commands` to ask ngspice for
+the number, then compare it with the unchanged source bounds. Keep the native
+node table for convergence and rail review. For a loaded regulator, subtract
+the native load current from the supply current when measuring quiescent
+current; total input current includes the delivered load. An absent expression,
+number or original bound stays NOT_MEASURED. Dynamic accuracy, rejection and
+dropout sweeps retain their own analyses and limits.

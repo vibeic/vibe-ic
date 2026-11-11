@@ -31,6 +31,7 @@ def test_a_bound_spec_becomes_a_spec_json_the_gate_of_record_accepts(tmp_path):
     p = make_project(tmp_path, [
         block("vreg_alpha", "ldo",
               [{"name": "Vout", "target": 1.8, "unit": "V",
+                "measurement": {"analysis": "OP", "expression": "v(output)", "unit": "V"},
                 "evidence_text": "regulated to 1.8 V"}]),
     ])
     cp = run_prog(A1, p)
@@ -45,6 +46,7 @@ def test_a_bound_spec_becomes_a_spec_json_the_gate_of_record_accepts(tmp_path):
     assert entry["target"] == pytest.approx(1.8)
     assert entry["source"] == "L5"
     assert entry["evidence_text"] == "regulated to 1.8 V"
+    assert entry["measurement"] == {"analysis": "OP", "expression": "v(output)", "unit": "V"}
 
     gate = run_prog(GATE_A1, p, "--block", "vreg_alpha")
     assert gate.returncode == 0, (

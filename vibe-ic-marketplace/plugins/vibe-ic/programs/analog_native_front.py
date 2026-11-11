@@ -45,7 +45,7 @@ def _file(project: Path, value: Any) -> Path:
     return path
 
 
-def _op_deck(text: str, *, topology=None, subckt=None) -> str:
+def _op_deck(text: str, *, topology=None, subckt=None, measurements=None) -> str:
     """Build an OP-only view using the declared rails' steady-state bias."""
     lines, control, dropped_card = [], False, False
     for line in text.splitlines():
@@ -109,6 +109,16 @@ def _op_deck(text: str, *, topology=None, subckt=None) -> str:
                 bias, _ = op_supply_bias(fields[3])
                 if bias is not None:
                     lines[index] = f'{fields[0]} {fields[1]} {fields[2]} dc {bias}'
+    if measurements:
+        from analog_meas_from_spec_gen import measurement_commands
+        controls = ['.control', 'set numdgt=15', 'op', 'echo OP_VECTORS_BEGIN', 'print all',
+                    'echo OP_VECTORS_END']
+        for key, binding in measurements.items():
+            commands, analysis = measurement_commands(key, binding)
+            if analysis != 'OP':
+                raise ValueError('OP deck requires OP measurement bindings')
+            controls.extend(commands)
+        return '\n'.join(lines + controls + ['quit', '.endc', '.end', ''])
     return '\n'.join(lines) + '\n.op\n.end\n'
 
 
@@ -118,7 +128,22 @@ def _op_values(text: str) -> dict[str, float]:
     # #branch suffix and are recorded separately from the node-voltage table.
     values = {}
     table = False
+    vectors = False
     for line in text.splitlines():
+        if line.strip() in {'OP_VECTORS_BEGIN', 'OP_VECTORS_END'}:
+            vectors = line.strip() == 'OP_VECTORS_BEGIN'
+            continue
+        if vectors:
+            match = re.fullmatch(r'\s*(v\(([^\s]+)\)|([^\s=]+))\s*=\s*(\S+)\s*', line)
+            if match:
+                value = float(match[4])
+                if not math.isfinite(value):
+                    raise ValueError('nonfinite operating-point value: ' + match[1])
+                name = match[2] or match[3]
+                if name.startswith('i(') and name.endswith(')'):
+                    name = name[2:-1] + '#branch'
+                values[name] = value
+            continue
         if re.fullmatch(r'(?i)\s*(?:Node\s+Voltage|Source\s+Current)\s*', line):
             table = True
             continue
@@ -332,6 +357,14 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
             if failure:
                 return failure
         try:
+            from flow_native_analog import _spec_rows
+            from analog_real_corner_sweep import normalize_spec_label
+            measurements = {}
+            for spec in _spec_rows(block):
+                binding = spec.get('measurement')
+                if isinstance(binding, dict) and str(binding.get('analysis', '')).upper() == 'OP':
+                    key = normalize_spec_label(spec.get('name', ''), block.get('type')) or spec.get('name', '')
+                    measurements[key] = binding
             if cfg.get('op_deck'):
                 deck = _file(project, cfg['op_deck'])
                 text = deck.read_text()
@@ -345,7 +378,8 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                                                  dir=bdir, delete=False) as handle:
                     handle.write(_op_deck(testbench.read_text(),
                                           topology=_read(bdir / 'topology.json'),
-                                          subckt=str(cfg.get('dut_subckt') or name)))
+                                          subckt=str(cfg.get('dut_subckt') or name),
+                                          measurements=measurements))
                     deck = Path(handle.name)
         except FileNotFoundError as exc:
             return finish('NOT_MEASURED', 'A05_OP_INPUT_ABSENT: ' + str(exc))
@@ -413,13 +447,18 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                     if match:
                         supply = float(match[1])
                         break
-        rails = dc_op_rail_excursions(text, supply)
+        rails = dc_op_rail_excursions(text, supply, values=values)
         if rails:
             return finish('FAIL', 'A05_NATIVE_OP_RAIL_EXCURSION', metrics={'rail_excursions': rails})
         outputs.extend(str(p) for p in (netlist, testbench, provenance) if p.is_file())
+        from analog_real_corner_sweep import _MEAS_LINE_RE, _KV_RE
+        measured = {kv[1]: float(kv[2]) for line in _MEAS_LINE_RE.finditer(text)
+                    for kv in _KV_RE.finditer(line[1]) if kv[1] in measurements}
         return finish('PASS', 'A05_NETLIST_AND_NATIVE_OP_PASS: operating point only; '
                       'transient/performance acceptance NOT_MEASURED',
-                      metrics={'operating_point': values, 'performance_acceptance': 'NOT_MEASURED',
+                      metrics={'operating_point': values, 'op_measurements': measured,
+                               'op_units': {key: binding.get('unit') for key, binding in measurements.items()},
+                               'performance_acceptance': 'NOT_MEASURED',
                                'rail_invariant': 'CHECKED' if supply is not None else 'NOT_MEASURED'})
 
     return finish('NOT_MEASURED', 'ANALOG_FRONT_STEP_UNSUPPORTED: ' + str(step_id))

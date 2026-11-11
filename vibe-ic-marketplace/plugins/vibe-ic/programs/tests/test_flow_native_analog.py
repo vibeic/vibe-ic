@@ -232,6 +232,46 @@ def test_declared_spec_checks_use_this_steps_native_number_before_corner_fallbac
     assert analog.declared_spec_checks(project, metrics=metrics)[0]["status"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize('voltage,current,status', [
+    (1.2, 30e-6, 'PASS'), (1.4, 30e-6, 'FAIL'), (1.2, 60e-6, 'FAIL'),
+    (1.2, None, 'NOT_MEASURED')])
+def test_op_row_compares_native_expressions_to_unchanged_source_bounds(tmp_path, voltage, current, status):
+    from flow_engine import measure, read_json
+    project = project_at(tmp_path, [
+        {'name': 'Vout', 'min': 1.1, 'max': 1.3, 'unit': 'V'},
+        {'name': 'Iq', 'max': 50, 'unit': 'uA'},
+        {'name': 'ENOB', 'min': 14, 'unit': 'bit'},
+        {'name': 'PSRR', 'min': 40, 'unit': 'dB'}])
+    values = {'vout': voltage}
+    if current is not None:
+        values['iq'] = current
+    metrics = {'unit': {'native_step': 'A05', 'native_executed': True,
+        'op_measurements': values, 'op_units': {'vout': 'V', 'iq': 'A'}}}
+    table = read_json(Path(analog.__file__).parent.parent / 'flow/steps.json')
+    checks = next(row['checks'] for row in table['steps'] if row['name'] == 'analog_netlist_and_sizing')
+    rows = measure(checks, metrics, {}, {'has_analog': True}, project)
+    assert [row['name'] for row in rows] == ['Vout', 'Iq']
+    assert rows[0]['limit'] == {'min': 1.1, 'max': 1.3}
+    assert rows[1]['limit'] == {'max': 50}
+    if current is not None:
+        assert rows[1]['value'] == pytest.approx(current * 1e6)
+    observed = ('FAIL' if any(row['status'] == 'FAIL' for row in rows) else
+                'NOT_MEASURED' if any(row['status'] == 'NOT_MEASURED' for row in rows) else 'PASS')
+    assert observed == status
+
+
+@pytest.mark.parametrize('native_step,executed', [('A05', False), ('A14', True)])
+def test_op_row_does_not_borrow_later_or_unexecuted_numbers(tmp_path, native_step, executed):
+    project = project_at(tmp_path)
+    report = project / 'phase3/analog/unit/corner_results.json'
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({'corners': [{'simulator_run': True, 'vout_v': 1.2}]}))
+    rows = analog.declared_spec_checks(project, analysis='OP', metrics={'unit': {
+        'native_step': native_step, 'native_executed': executed, 'op_measurements': {'vout': 1.2}}})
+    assert rows[0]['status'] == 'NOT_MEASURED'
+    assert rows[0]['value'] is None
+
+
 @pytest.mark.parametrize("unit,bound,expected,value", [
     ("mV", 100, "FAIL", 500), ("V", 1, "PASS", 0.5), ("unknown", 100, "NOT_MEASURED", None)])
 def test_declared_spec_checks_convert_native_voltage_to_source_units(tmp_path, unit, bound, expected, value):
