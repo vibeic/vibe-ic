@@ -352,8 +352,58 @@ def test_gls_clock_period_observation_keeps_native_trace_limits(tmp_path, case, 
         assert observed["tick_seconds"] == "1E-12"
 
 
+@pytest.mark.parametrize("case,qualified", [
+    ("native_windows", True), ("stop_on_expected_edge", True), ("float_report_boundary", True),
+    ("bad_second_period", False), ("stopped_second_clock", False), ("absent_second_clock", False),
+    ("one_tick_wrong_period", False), ("truncated_before_report_stop", False), ("missing_test_bounds", False),
+])
+def test_gls_clock_observation_native_test_intervals(tmp_path, case, qualified):
+    from flow_native_verification import _observe_gls_clocks
+    import xml.etree.ElementTree as ET
+
+    events = [(0, "0"), (5, "1"), (10, "0"), (15, "1"), (20, "0"), (25, "1")]
+    second = [(31, "0"), (36, "1"), (41, "0"), (46, "1"), (51, "0"),
+              (56, "1"), (61, "0"), (66, "1"), (71, "0")]
+    if case == "bad_second_period":
+        second = [(31 + 4 * i, str(i % 2)) for i in range(11)]
+    elif case == "one_tick_wrong_period":
+        second = [(31, "0"), (36, "1"), (42, "0"), (47, "1"), (53, "0"),
+                  (58, "1"), (64, "0"), (69, "1")]
+    elif case == "stopped_second_clock":
+        second = second[:5]
+    elif case == "absent_second_clock":
+        second = []
+    elif case == "truncated_before_report_stop":
+        second = second[:7]
+    stop = 71 if case == "stop_on_expected_edge" else 74
+    final = 63 if case == "truncated_before_report_stop" else stop + 1
+    trace = tmp_path / "native.vcd"
+    trace.write_text("$timescale 1ps $end\n$scope module flow_sdf_tb $end\n"
+        "$scope module dut $end\n$var wire 1 ! tick_pad $end\n"
+        "$upscope $end\n$upscope $end\n$enddefinitions $end\n"
+        + "".join(f"#{t}\n{v}!\n" for t, v in events + second) + f"#{final}\n")
+    suite = ET.Element("testsuite", tests="2", failures="0", skipped="0", errors="0")
+    intervals = [("0", "0.03", "0.03"), ("0.031", str(stop / 1000), str((stop - 31) / 1000))]
+    if case == "float_report_boundary":
+        intervals = [("0", "0.030000000000000002", "0.029999999999999999"),
+                     ("0.031000000000000004", "0.07400000000000001", "0.043000000000000004")]
+    for index, (start, end, duration) in enumerate(intervals):
+        props = ET.SubElement(ET.SubElement(suite, "testcase", classname="own", name=str(index)), "properties")
+        for key, value in [("sim_time_unit", "ns"), ("sim_time_start", start),
+                           ("sim_time_stop", end), ("sim_time_duration", duration)]:
+            if case == "missing_test_bounds" and index == 1 and key == "sim_time_stop":
+                continue
+            ET.SubElement(props, "property", name=key, value=value)
+    native_xml = tmp_path / "results.xml"
+    ET.ElementTree(suite).write(native_xml)
+    observed = _observe_gls_clocks(trace, {"tick_pad": 1e-11}, results_xml=native_xml)
+    assert observed["qualified"] is qualified, observed
+
+
 @pytest.mark.parametrize("case,status", [("correct", "PASS"), ("incorrect", "NOT_MEASURED"),
-                                         ("absent", "NOT_MEASURED"), ("stopped", "NOT_MEASURED")])
+                                         ("absent", "NOT_MEASURED"), ("stopped", "NOT_MEASURED"),
+                                         ("restart", "PASS"), ("restart_incorrect", "NOT_MEASURED"),
+                                         ("restart_stopped", "NOT_MEASURED")])
 def test_cocotb_gls_observes_unbound_clock_in_the_existing_replay(tmp_path, case, status):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config", "make")):
         pytest.skip("Native Icarus, cocotb and make are required")
@@ -378,22 +428,30 @@ def test_cocotb_gls_observes_unbound_clock_in_the_existing_replay(tmp_path, case
     sdc = project / "clock.sdc"
     sdc.write_text("set_units -time ns\ncreate_clock -period 25.9 [get_ports tick_pad]\n")
     bench = project / "tb_observed_clock.py"
-    half_ns = 12.95 if case in {"correct", "stopped"} else 5
+    half_ns = 12.95 if case in {"correct", "stopped"} or case.startswith("restart") else 5
     cycles = 4 if case == "stopped" else 100
     drive = ("" if case == "absent" else
              f"    cocotb.start_soon(drive(dut.tick_pad, {half_ns}, {cycles}))\n"
              "    await RisingEdge(dut.tick_pad)\n    first=get_sim_time(unit='ps')\n"
              "    await RisingEdge(dut.tick_pad)\n"
-             f"    assert get_sim_time(unit='ps')-first=={25900 if case in {'correct', 'stopped'} else 10000}\n")
+             f"    assert get_sim_time(unit='ps')-first=={25900 if half_ns == 12.95 else 10000}\n")
+    body = ("    dut.tick_pad.value=0\n    dut.a.value=0\n" + drive
+        + "    await Timer(85,unit='ns')\n"
+        "    for value in (0,1,0):\n        dut.a.value=value\n"
+        "        await Timer(3,unit='ns')\n        assert int(dut.y.value)==value\n")
     bench.write_text("import cocotb\nfrom cocotb.triggers import RisingEdge, Timer\n"
         "from cocotb.utils import get_sim_time\n"
         "async def drive(pin, half_ns, cycles):\n    for _ in range(cycles):\n        pin.value=0\n"
         "        await Timer(half_ns,unit='ns')\n        pin.value=1\n"
         "        await Timer(half_ns,unit='ns')\n"
-        "@cocotb.test()\nasync def check(dut):\n    dut.tick_pad.value=0\n    dut.a.value=0\n"
-        + drive + "    await Timer(85,unit='ns')\n"
-        "    for value in (0,1,0):\n        dut.a.value=value\n"
-        "        await Timer(3,unit='ns')\n        assert int(dut.y.value)==value\n")
+        "@cocotb.test()\nasync def check(dut):\n" + body)
+    if case.startswith("restart"):
+        second = body
+        if case == "restart_incorrect":
+            second = second.replace("12.95, 100", "5, 100").replace("==25900", "==10000")
+        elif case == "restart_stopped":
+            second = second.replace("12.95, 100", "12.95, 4")
+        bench.write_text(bench.read_text() + "\n@cocotb.test()\nasync def check_again(dut):\n" + second)
     original = bench.read_bytes()
     commands = Commands(directory)
     result = gls(project, directory, {"testbenches": [str(bench)], "corners": "all"}, commands,
@@ -403,7 +461,7 @@ def test_cocotb_gls_observes_unbound_clock_in_the_existing_replay(tmp_path, case
     assert result["metrics"]["sdf_annotation_errors"] == 0
     assert all(row["sdf_delays_applied"] > 0 for row in result["native_steps"]), result
     assert all(row["failures"] == 0 for row in result["native_steps"]), result
-    assert all(row["clock_observation"]["qualified"] == (case == "correct")
+    assert all(row["clock_observation"]["qualified"] == (case in {"correct", "restart"})
                for row in result["native_steps"]), result
     assert bench.read_bytes() == original
     assert sum(record["command"][-1] == "build/sim.vvp" for record in commands.records) == 1

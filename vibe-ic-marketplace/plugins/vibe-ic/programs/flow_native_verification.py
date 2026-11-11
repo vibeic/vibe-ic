@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_EVEN
 import fnmatch
 import json
 from pathlib import Path
@@ -710,7 +710,7 @@ GLS_ARMS = {
 }
 
 
-def _observe_gls_clocks(trace, clocks_s, diagnostics=""):
+def _observe_gls_clocks(trace, clocks_s, diagnostics="", results_xml=None):
     from ate_pattern_gen import vcd_header, vcd_changes
 
     scope = "flow_sdf_tb/dut"
@@ -792,38 +792,96 @@ def _observe_gls_clocks(trace, clocks_s, diagnostics=""):
         final_timestamp = timestamp
         result["end_tick"] = final_timestamp
 
+        windows = [(0, final_timestamp, False)]
+        if results_xml is not None:
+            from xml.etree import ElementTree
+            from _sim_results_bridge import parse_junit
+            try:
+                cases = ElementTree.parse(results_xml).getroot().iter("testcase")
+            except ElementTree.ParseError as exc:
+                raise ValueError("Native JUnit simulation intervals are unreadable.") from exc
+            windows = []
+            fields = {"sim_time_unit", "sim_time_start", "sim_time_stop", "sim_time_duration"}
+            for case in cases:
+                properties = [prop for prop in case.findall("properties/property")
+                              if prop.get("name") in fields]
+                if (len(properties) != len(fields)
+                        or {prop.get("name") for prop in properties} != fields
+                        or any(not prop.get("value") for prop in properties)):
+                    raise ValueError("Every native JUnit test needs a complete simulation interval.")
+                properties = {prop.get("name"): prop.get("value") for prop in properties}
+                unit = properties["sim_time_unit"]
+                if unit not in units:
+                    raise ValueError("A native JUnit simulation interval has an unsupported time unit.")
+                times = [Decimal(properties[field]) * Decimal(units[unit]) / tick
+                         for field in ("sim_time_start", "sim_time_stop", "sim_time_duration")]
+                if any(not value.is_finite() or value < 0 for value in times):
+                    raise ValueError("A native JUnit simulation interval has an invalid time.")
+                # Cocotb serializes float-valued times. Quantize only native
+                # test boundaries; measured clock periods remain exact ticks.
+                start, stop, duration = [int(value.to_integral_value(rounding=ROUND_HALF_EVEN))
+                                         for value in times]
+                if stop <= start or duration != stop - start or (windows and start < windows[-1][1]):
+                    raise ValueError("Native JUnit simulation intervals are inconsistent or overlap.")
+                if final_timestamp is None or final_timestamp < stop:
+                    raise ValueError("The native clock trace does not cover a JUnit test's stop time.")
+                windows.append((start, stop, True))
+            if not windows:
+                raise ValueError("Native JUnit has no simulation intervals.")
+            summary = parse_junit(Path(results_xml))
+            if not summary or summary["tests"] != len(windows):
+                raise ValueError("Simulation intervals do not cover every native JUnit test.")
+            result["test_windows"] = []
+
         values = {name: None for name in clocks_s}
-        edges = {name: {} for name in clocks_s}
-        for timestamp, changes in vcd_changes(trace, ids):
-            for name in clocks_s:
-                value = changes.get(names[name][0])
-                if value is None:
-                    continue
-                if value not in {"0", "1"}:
-                    if value not in {"x", "z"}:
-                        raise ValueError(f"Clock {name!r} has a malformed scalar observation.")
-                    if values[name] is not None:
-                        raise ValueError(f"Clock {name!r} becomes unknown after known activity.")
-                    continue
-                previous = values[name]
-                values[name] = value
-                if previous is None or previous == value:
-                    continue
-                edge = "rise" if value == "1" else "fall"
-                if edge in edges[name]:
-                    elapsed = timestamp - edges[name][edge]
-                    if elapsed != result["clocks"][name]["period_ticks"]:
-                        raise ValueError(f"Clock {name!r} has an observed {edge} period of {elapsed} ticks.")
-                    result["clocks"][name][edge + "_periods"] += 1
-                edges[name][edge] = timestamp
-        if any(not clock[edge + "_periods"] for clock in result["clocks"].values()
-               for edge in ("rise", "fall")):
-            raise ValueError("Every declared clock needs complete observed rising and falling cycles.")
-        for name, clock in result["clocks"].items():
-            if any(final_timestamp >= edges[name][edge] + clock["period_ticks"]
-                   for edge in ("rise", "fall")):
-                raise ValueError(f"Clock {name!r} stops before the native trace's final timestamp.")
-        result.update(qualified=True, detail="Every observed clock period matches the native SDC. " + limit)
+        changes = iter(vcd_changes(trace, ids))
+        current = next(changes, None)
+        for start, stop, exclusive in windows:
+            while current is not None and current[0] < start:
+                for name in clocks_s:
+                    value = current[1].get(names[name][0])
+                    if value is not None:
+                        values[name] = value if value in {"0", "1"} else None
+                current = next(changes, None)
+            edges = {name: {} for name in clocks_s}
+            counts = {name: {"rise_periods": 0, "fall_periods": 0} for name in clocks_s}
+            while current is not None and (current[0] < stop or (not exclusive and current[0] == stop)):
+                timestamp, updates = current
+                for name in clocks_s:
+                    value = updates.get(names[name][0])
+                    if value is None:
+                        continue
+                    if value not in {"0", "1"}:
+                        if value not in {"x", "z"}:
+                            raise ValueError(f"Clock {name!r} has a malformed scalar observation.")
+                        if values[name] is not None:
+                            raise ValueError(f"Clock {name!r} becomes unknown after known activity.")
+                        continue
+                    previous = values[name]
+                    values[name] = value
+                    if previous is None or previous == value:
+                        continue
+                    edge = "rise" if value == "1" else "fall"
+                    if edge in edges[name]:
+                        elapsed = timestamp - edges[name][edge]
+                        if elapsed != result["clocks"][name]["period_ticks"]:
+                            raise ValueError(f"Clock {name!r} has an observed {edge} period of {elapsed} ticks.")
+                        counts[name][edge + "_periods"] += 1
+                        result["clocks"][name][edge + "_periods"] += 1
+                    edges[name][edge] = timestamp
+                current = next(changes, None)
+            if any(not clock[edge + "_periods"] for clock in counts.values() for edge in ("rise", "fall")):
+                raise ValueError("Every declared clock needs complete rising and falling cycles in each observation interval.")
+            for name, clock in result["clocks"].items():
+                for edge in ("rise", "fall"):
+                    deadline = edges[name][edge] + clock["period_ticks"]
+                    if stop > deadline or (not exclusive and stop == deadline):
+                        raise ValueError(f"Clock {name!r} stops before its native observation interval ends.")
+            if results_xml is not None:
+                result["test_windows"].append({"start_tick": start, "stop_tick": stop, "clocks": counts})
+        observed = ("Every observed clock period within the native JUnit test intervals matches the native SDC. "
+                    if results_xml is not None else "Every observed clock period matches the native SDC. ")
+        result.update(qualified=True, detail=observed + limit)
     except (OSError, ValueError, ArithmeticError) as exc:
         result["detail"] = str(exc) + " " + limit
     return result
@@ -1070,7 +1128,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 if clock_unmeasured:
                     row["clock_observation"] = _observe_gls_clocks(
                         clock_trace, row.get("clock", {}).get("clocks_s", {}),
-                        completed.stdout + completed.stderr)
+                        completed.stdout + completed.stderr, work / "results.xml")
                     clock_unmeasured = not row["clock_observation"]["qualified"]
                 if clock_trace.is_file():
                     import gzip

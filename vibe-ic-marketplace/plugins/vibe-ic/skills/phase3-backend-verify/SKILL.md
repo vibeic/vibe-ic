@@ -303,10 +303,18 @@ An unrecognized Python clock-driver style need not block a native GLS result
 when that same simulation observes every declared SDC clock. The existing
 shim dumps only those scalar DUT ports, without changing time precision or
 the source suite. Check every observed rising and falling period in integer
-native ticks, retain the compressed trace, and require activity through the
-native writer's final timestamp. Unknown, missing, irregular or interrupted
-observations remain `NOT_MEASURED`; do not infer pause exclusions. Existing
-recognized clock settings keep their original binding.
+native ticks and retain the compressed trace. Use each native JUnit test's
+recorded simulation start, stop, duration and unit to delimit its observation.
+Carry scalar state across tests and reset period history at those boundaries.
+Each interval includes its start and excludes its stop, so cancellation at
+the exact stop can precede an edge. Require complete rising and falling cycles
+and activity through each stop, with the native VCD's final timestamp covering
+that stop. Convert only reported test boundaries to the nearest native tick;
+clock periods still compare exactly. Missing or unusable test intervals and
+unknown, irregular or interrupted observations remain `NOT_MEASURED`; do not
+infer pauses within a test. Existing recognized clock settings keep their
+original binding. Generic observer calls without JUnit keep the strict
+whole-trace check.
 
 Native controls measured 25900 ticks at 1 ps for an otherwise unsupported
 25.9 ns driver, with functional checks and SDF records applied in both cache
