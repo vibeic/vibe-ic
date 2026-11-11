@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import time
@@ -42,8 +44,19 @@ exit "$native_rc"
 '''
 
 
+def trial_resources(reference):
+    """Size one trial from its reference, including scratch and collection margin."""
+    usage = (reference or {}).get("resource_usage", {})
+    request = {}
+    if usage.get("disk_bytes", 0) > 0:
+        request["disk_gb"] = math.ceil(2 * usage["disk_bytes"] / 10**9 + 2)
+    if usage.get("memory_peak_bytes", 0) > 0:
+        request["memory_gib"] = max(4, math.ceil(1.5 * usage["memory_peak_bytes"] / 2**30 + 1))
+    return request
+
+
 def publish(project, outbox, variant, *, cpus, flow_args, level, image,
-            entry_level=0, native_samples=150, avg_cpus=None):
+            entry_level=0, native_samples=150, avg_cpus=None, disk_gb=60, memory_gib=None):
     """Publish only after inputs, programs and the two contract files are ready."""
     project, outbox = Path(project).resolve(), Path(outbox).resolve()
     if outbox.is_relative_to(project) or outbox.is_relative_to(PLUGIN):
@@ -65,12 +78,13 @@ def publish(project, outbox, variant, *, cpus, flow_args, level, image,
             "name": name, "overrides": overrides, "public_args": list(flow_args),
             "cpus": cpus, "ppa_level": level, "image": image,
             "entry_level": entry_level, "native_samples": native_samples}, indent=2) + "\n")
+        memory_gib = cpus * 4 if memory_gib is None else memory_gib
         (staging / "job.json").write_text(json.dumps({
             "cpus": cpus, "label": "Native PPA trial " + name, "container": job,
             "avg_cpus": avg_cpus if avg_cpus is not None else max(1, cpus * .75),
-            "memory_gib": cpus * 4, "disk_gb": 60,
+            "memory_gib": memory_gib, "disk_gb": disk_gb,
             "priority": 10 if name == "reference" else 0, "keep_run": False}, indent=2) + "\n")
-        script = RUN_SCRIPT.replace("CPU_COUNT", str(cpus)).replace("MEMORY", str(cpus * 4))
+        script = RUN_SCRIPT.replace("CPU_COUNT", str(cpus)).replace("MEMORY", str(memory_gib))
         (staging / "run.sh").write_text(script)
         (staging / "run.sh").chmod(0o755)
         staging.rename(outbox / job)
@@ -91,6 +105,7 @@ def discard_job(directory, job):
 
 def worker(root):
     from flow_explore import run_variant
+    import vibeic_temp
 
     config = json.loads((root / "config.json").read_text())
     cpus = config["cpus"]
@@ -112,6 +127,23 @@ def worker(root):
         row = run_variant(root / "inputs", root, ("project", config["overrides"]),
                           cpus, config["public_args"], config["ppa_level"])
     row["name"] = config["name"]
+    usage = {}
+    try:
+        sizes = subprocess.check_output(["du", "-sb", str(root),
+            str(vibeic_temp.current_run()), str(vibeic_temp.scratch())], text=True)
+        usage["disk_bytes"] = sum(int(line.split()[0]) for line in sizes.splitlines())
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        pass
+    for path in (Path("/sys/fs/cgroup/memory.peak"),
+                 Path("/sys/fs/cgroup/memory/memory.max_usage_in_bytes")):
+        try:
+            usage.update(memory_peak_bytes=int(path.read_text()), memory_peak_source=str(path))
+            break
+        except (OSError, ValueError):
+            continue
+    row["resource_usage"] = usage
+    spec = json.loads((root / "job.json").read_text())
+    row["resource_request"] = {key: spec[key] for key in ("cpus", "avg_cpus", "disk_gb", "memory_gib")}
     (root / "metrics.json").write_text(json.dumps(row, indent=2) + "\n")
     return row["exit_code"] if row["exit_code"] is not None else 2
 
@@ -138,6 +170,11 @@ def finish(root, code):
     try:
         with tarfile.open(reports / "project.tar.gz", "w:gz", compresslevel=1) as archive:
             archive.add(project, arcname="project")
+        row = json.loads(metrics.read_text())
+        usage = row.get("resource_usage", {})
+        if usage.get("disk_bytes"):
+            usage["disk_bytes"] += (reports / "project.tar.gz").stat().st_size
+            metrics.write_text(json.dumps(row, indent=2) + "\n")
     except OSError as exc:
         row = json.loads(metrics.read_text())
         row.update(state="NOT_MEASURED", all_pass=False, collection_error=str(exc))

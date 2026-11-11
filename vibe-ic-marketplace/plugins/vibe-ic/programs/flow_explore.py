@@ -158,7 +158,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     baseline = variants(project, level=0)[0]
     report_path = output / "results.json"
     if spool:
-        from flow_ppa_spool import collect, deadline, discard_job, not_returned, publish
+        from flow_ppa_spool import collect, deadline, discard_job, not_returned, publish, trial_resources
         from _eda_pin import image_reference
         outbox, result_directory = (Path(path).resolve() for path in spool)
         if outbox == result_directory or any(path.is_relative_to(project)
@@ -172,7 +172,8 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
             if reference and reference.get("cpu_seconds") and reference.get("wall_seconds"):
                 average = max(1, min(cpus, reference["cpu_seconds"] / reference["wall_seconds"]))
             return publish(project, outbox, candidate, cpus=cpus,
-                           flow_args=flow_args, level=level, image=image, avg_cpus=average)
+                           flow_args=flow_args, level=level, image=image, avg_cpus=average,
+                           **trial_resources(reference))
 
         reference_deadline = deadline()
         reference_job = submit_spool(baseline)
