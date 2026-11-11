@@ -282,6 +282,9 @@ def test_the_xyce_arm_reads_the_csv_table_the_tool_deck_names(tmp_path):
            'rows': [{'inst': 'u_core/_417_', 'pin': 'u_core/_417_/Q', 'tr': 'v', 'cell': 'x'},
                     {'inst': 'u_core/_416_', 'pin': 'u_core/_416_/D', 'tr': 'v', 'cell': 'x'}]}
     header = {'input_threshold_fall': 50.0, 'output_threshold_fall': 50.0}
+    write(tmp_path / 'path_1.measure.sp_1.sp', '.measure tran stage8_u_core/_417_/Q_delay_u_core/_416_/D\n'
+          '+trig v(u_core/_417_/Q) val=2.250 FALL=last\n'
+          '+targ v(u_core/_416_/D) val=2.250 FALL=last\n')
     got = pst.measure(deck, 'xyce', sta, header)
     assert got['status'] == 'MEASURED'
     assert got['spice_ns'] == pytest.approx(0.4)
@@ -634,6 +637,9 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
     lib.write_text(_REFERENCE_LIB)
     if damage == 'no_ndw':
         lib.write_text(lib.read_text().replace('driver_waveform_fall : fall_ndw;', ''))
+    if damage == 'unresolved_ndw':
+        lib.write_text(lib.read_text().replace('driver_waveform_fall : fall_ndw;',
+                                               'driver_waveform_fall : absent_ndw;'))
     fp = json.loads((folder / 'input_fingerprint.json').read_text())
     fp['liberty_files'] = {key: ordinary.LC.digest(lib) for key in fp['liberty_files']}
     fp['config_files'].update(fp['liberty_files'])
@@ -661,6 +667,8 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
                   '.print tran v(I) v(u_ref/A) v(u_ref/Z) v(Z)\n'
                   'v1 u_ref/VDD 0 1.8\nv2 u_ref/VSS 0 0\nv3 I 0 pwl(0 1.8 1e-9 0)\n.end\n')
             write(cwd / 'reference.sp_1.subckt', '.subckt ref I Z\nX0 Z I 0 0 neutral\n.ends\n')
+            write(cwd / 'reference.measure.sp_1.sp', '.measure tran stage2_u_ref/A_delay_u_ref/Z\n'
+                  '+trig v(u_ref/A) val=0.900 FALL=last\n+targ v(u_ref/Z) val=0.900 FALL=last\n')
             return SimpleNamespace(returncode=int(damage == 'partial' and cwd.name == '0'),
                                    stdout='SOFTWARE_FIXTURE_ONLY reference STA\n', stderr='')
         assert argv[0] == 'ngspice'
@@ -711,9 +719,11 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
                 main_delays[directory] = cell_delay + wire
             cells = write(directory / 'cells_folded.spice', '.subckt BUF A Z VDD VSS\n X0 Z A VDD VSS neutral\n.ends\n')
             models = write(directory / 'models_ngspice.sp', '.model neutral nmos level=1\n')
-            deck = write(directory / 'path_1.sp', '* Gate u0 A -> Z\nxu0 u0/A u0/Z u0/VDD u0/VSS BUF\n'
+            deck = write(directory / 'path_1.sp_1.sp', '* Gate u0 A -> Z\nxu0 u0/A u0/Z u0/VDD u0/VSS BUF\n'
                          'v1 u0/VDD 0 1.8\nv2 u0/VSS 0 0\n.ends\n'
                          '.tran 1e-13 8e-9\n.print tran v(launch/Q) v(capture/D)\n.end\n')
+            write(directory / 'path_1.measure.sp_1.sp', '.measure tran stage2_launch/Q_delay_capture/D\n'
+                  '+trig v(launch/Q) val=0.900 FALL=last\n+targ v(capture/D) val=0.900 FALL=last\n')
             dcalc = write(directory / 'dcalc.rpt', 'Library: neutral_typ\nCell: BUF\nA v -> Z v\n'
                           f'------- input_net_transition = 0.200000000\n'
                           f'| total_output_net_capacitance = {cap:.9f}\n'
@@ -723,7 +733,9 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
             script = write(directory / 'arm.tcl', 'SOFTWARE_FIXTURE_ONLY main STA\nreport_dcalc\n')
             log = write(directory / 'sta.log', 'SOFTWARE_FIXTURE_ONLY main STA\n')
             arm = dict(corner='nom_typ', simulator='ngspice', inputs=inputs, ocv_late_derate=1.0,
-                spef=str(p / inputs['spef']), spef_sha256=inputs['sha256']['spef'],
+                spef=str(p / inputs['spef']),
+                spef_sha256=(ordinary.LC.digest(p / inputs['spef']) if damage == 'unresolved_ndw'
+                             else inputs['sha256']['spef']),
                 cells={'path': str(cells)}, models={'path': str(models)},
                 sta_rc=0, sta_execution={'tool': 'OpenSTA', 'rc': 0, 'argv': ['sta', str(script)],
                     'script': str(script), 'log': str(log)}, image=image, project=p, mounts=[],
@@ -745,8 +757,8 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
     return ordinary, p, folder, lib, calls, points
 
 
-@pytest.mark.parametrize('damage', ['', 'wire', 'removed_stage', 'partial', 'arc', 'pvt', 'view', 'no_ndw', 'codec'],
-                         ids=['complete', 'wrong-wire', 'removed-stage', 'partial-ref', 'wrong-arc', 'wrong-pvt', 'wrong-view', 'no-ndw-binding', 'summed-print-float-codec'])
+@pytest.mark.parametrize('damage', ['', 'wire', 'removed_stage', 'partial', 'arc', 'pvt', 'view', 'no_ndw', 'codec', 'unresolved_ndw'],
+                         ids=['complete', 'wrong-wire', 'removed-stage', 'partial-ref', 'wrong-arc', 'wrong-pvt', 'wrong-view', 'no-ndw-binding', 'summed-print-float-codec', 'unresolved-ndw-binding'])
 def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, monkeypatch, damage):
     ordinary, p, folder, lib, calls, points = _native_reference_transport(tmp_path, monkeypatch, damage=damage)
     result = ordinary.SC.run_installed_pdk_path_correlation(p, str(lib))
@@ -754,13 +766,18 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
     assert result['status'] == 'RAN', result
     doc = json.loads((p / 'reports/phase3/spice_path_tool.json').read_text())
     row = doc['detail']['ngspice']['base']['paths'][0]
-    expected_good = damage in ('', 'codec')
+    expected_good = damage in ('', 'codec', 'no_ndw')
     assert gate.passed is expected_good, gate.summary
     assert row['raw_verdict'] in ('MISMATCH', 'CRITICAL_MISMATCH')
-    if damage in ('partial', 'arc', 'pvt', 'view', 'no_ndw'):
+    if damage in ('partial', 'arc', 'pvt', 'view', 'unresolved_ndw'):
         assert not row['pdk_characterisation']['complete']
         assert row['design_reference_ns'] is None
         assert row['error_pct'] == row['raw_error_pct']
+        if damage == 'unresolved_ndw':
+            assert {item['reason'] for item in row['pdk_characterisation']['incomplete']} <= {
+                'selected input pin/edge has no declared native driver waveform',
+                'selected input pin/edge driver waveform is unresolved'}
+            assert row['pdk_characterisation']['incomplete']
     else:
         assert row['pdk_characterisation']['complete']
         assert row['sta_wire_ns'] == pytest.approx(.1)
@@ -770,9 +787,10 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
         assert row['tolerance_pct'] == pytest.approx(pst._scc.derive_liberty_path_tolerance(
             _REFERENCE_LIB, pst.path_stages(pst.parse_path_report(_reference_report('BUF', 'u0', .2, .025, 1))['rows']), 1.1)['tolerance_pct'])
     receipt = json.loads((p / 'reports/phase3/spice_correlation.current.json').read_text())
-    assert next(e for e in receipt['execution'] if e['tool'] == 'ngspice')['log'].endswith('/base/path_1.log')
+    expected_log = '/base/path_1.sp_1.log' if damage == 'unresolved_ndw' else '/base/path_1.log'
+    assert next(e for e in receipt['execution'] if e['tool'] == 'ngspice')['log'].endswith(expected_log)
     assert 'WHOLE DESIGN NG' in (p / 'phase3/stage3/spice/correlation.log').read_text()
-    assert any('/base/refs/' in r['path'] for r in receipt['outputs']) is (damage != 'no_ndw')
+    assert any('/base/refs/' in r['path'] for r in receipt['outputs']) is (damage != 'unresolved_ndw')
 
 
 def test_step30_partial_reference_keeps_the_original_raw_pass(tmp_path, monkeypatch):

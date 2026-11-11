@@ -518,3 +518,71 @@ why a flat-only conversion is incomplete. All six native cases now pass
 across plain, escaped and hierarchical networks, with complete real
 violation counts and explicit stale-pin refusal. These results qualify the
 census repair; they do not establish whole-design timing closure.
+
+## Captured rule — Read SPICE thresholds from the selected native pins
+
+A mixed-rail path cannot use the largest DC source in its deck as every
+signal's supply. `path_spice_tool` requests a companion HSPICE-format export
+in the same OpenSTA session, with the same path arguments, cells and models.
+Read each exact pin/edge's absolute threshold from its native delay cards;
+keep the executed ngspice/Xyce deck, waveform event selection and original
+Liberty-grid tolerance unchanged. Identify delay cards by their complete
+native trigger/target name: an instance name containing `_delay_` must not
+turn its slew card into a delay measurement. Missing, conflicting or failed
+exports remain `NOT_MEASURED`, including independent grid references.
+
+Neutral mixed-rail and nonzero-ground waveforms measure the expected 2 ns
+delay using those native thresholds despite an unrelated 3.3 V source.
+Correct thresholds cannot recover a missing launch. The retained SHA256
+three-path run had no launch crossings: ideal side sources grounded passive
+analog access pins connected to the clock pad. That separate tool defect is
+OpenSTA PR 29; its native circuit controls establish the repair, while actual
+path correlation still requires the complete consumer replay.
+
+## Captured rule — Load the selected PDK's native ngspice startup
+
+Before diagnosing a SPICE convergence failure, check the selected PDK's
+`libs.tech/ngspice/spinit` against the simulator's actual startup messages.
+`path_spice_tool` copies a supplied profile unchanged to `.spiceinit` beside
+each native arm and grid-reference deck. Ngspice reads that local user file
+after its system startup and before the deck and models. Keep `HOME`,
+`SPICE_SCRIPTS`, system code-model loading, original PVT, models and limits
+unchanged. If the PDK supplies no profile, remove the producer's previous
+local copy and retain native defaults.
+
+A missing profile and a transient abort establish a control to run; they do
+not prove that the profile cures convergence. Retain the original abort and
+inspect the complete native replay before claiming path correlation. Partial
+waveforms emitted after an aborted transient do not establish completion.
+
+## Captured rule — Preserve Liberty meaning and the caller's comparison basis
+
+Read exact cell/pin names and `direction`/`timing_sense` values in balanced
+quoted or bare forms. A valid quoted declaration must not become a missing
+cell or arc. Keep the original Liberty-grid calculation, its numeric samples
+and bounds unchanged; do not supply a fixed tolerance when parsing fails.
+
+For the standalone reference helper, an absent optional input-pin waveform
+binding reaches the existing OpenSTA `write_path_spice` default ramp. The tool
+owns its waveform, slew convention and receiving rails. A declared waveform
+that cannot be resolved remains `NOT_MEASURED`; do not invent a pin binding.
+
+The actual public three-path consumer changed from source `a4c62d99` reporting
+`NOT_MEASURED` (`TOLERANCE_UNDERIVABLE`) to `6ed3fe0a` reporting all three
+`CORRELATED` and Step 76
+PASS, with `spice_correlation_errors = 0` meeting the original `== 0` limit.
+SPICE delays were unchanged. Raw errors of 7.495436/4.577305/4.362303% met the
+original derived grid bounds of 26.697739/19.945022/19.826403%. This caller uses
+`characterize=False`; its JSON has no `pdk_characterisation`. This is raw
+SPICE-versus-STA correlation, not full-path cell-reference calibration.
+
+Separate component controls measured four untouched SS buf/clkbuf rise/fall
+references and one explicit-NDW reference; the unresolved binding stayed
+unmeasured with zero native reference executions. Both evidence sets used
+qualified OpenSTA `fc82c72c` and image 0.4.77; the public replay additionally
+used the PDK `740a7bf6` overlay. The image's default STA remains unproven by
+this replay. Matched QA covered 157 unique IDs: 109 PASS/48 FAIL before and
+136 PASS/21 FAIL after, with `NEW_FAILED=[]` and exactly the 21 original
+baseline failures retained. These
+results establish this row and the separate helper controls, not whole-IC
+acceptance.

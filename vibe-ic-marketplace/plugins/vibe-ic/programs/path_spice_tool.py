@@ -18,7 +18,9 @@ What stays vibe-ic's (the gate), applied to the tool's result:
   derive_liberty_path_tolerance` over the stages the STA path reports, at the
   slew and load STA used, with no fixed percentage;
 * the SAME ARC: SPICE is measured from the start pin to the end pin at the
-  transitions the STA path names, at the liberty's own thresholds;
+  transitions the STA path names, at the absolute pin thresholds OpenSTA
+  exports in companion HSPICE-format delay cards. The simulator still runs
+  its original deck and models; the cards' LAST selectors are not adopted;
 * independent PDK references at every nonzero NLDM grid corner of that arc:
   native driver waveform, the same cell view/models/PVT and actual dcalc
   slew/Ceff. The expected design delay is their original bilinear sum plus
@@ -365,6 +367,13 @@ def model_file(tech_dir: Path, guest_dir: str, simulator: str, liberty: str,
         lines.append(f'.temp {temperature:g}' if simulator == 'ngspice'
                      else f'.options device temp={temperature:g}')
     out.parent.mkdir(parents=True, exist_ok=True)
+    if simulator == 'ngspice':
+        # Native user startup follows system spinit and precedes model loading.
+        startup = out.parent / '.spiceinit'
+        startup.unlink(missing_ok=True)
+        profile = Path(tech_dir) / 'spinit'
+        if profile.is_file():
+            startup.write_bytes(profile.read_bytes())
     out.write_text('\n'.join(lines) + '\n')
     return {'path': str(out), 'sections': [list(c) for c in chosen],
             'preludes': [str(p) for p in preludes], 'temperature': temperature,
@@ -444,11 +453,12 @@ def arm_tcl(inputs: Dict[str, Any], project: Path, top: str, spef: str,
     for index, args in enumerate(path_args, 1):
         lines.append(f'report_checks {args} -fields {{slew cap input_pins}} -digits 6 '
                      f'-format full > {deck_dir}/path_{index}.rpt')
-        lines.append(f'if {{[catch {{write_path_spice -path_args {{{args}}} '
-                     f'-spice_file {deck_dir}/path_{index}.sp -lib_subckt_files {{{cells}}} '
-                     f'-model_file {models} -power {power} -ground {ground} '
-                     f'-simulator {simulator}}} _e]}} {{ puts "VIBEIC_WPS_FAIL {index} $_e" }} '
-                     f'else {{ puts "VIBEIC_WPS_OK {index}" }}')
+        for suffix, target, marker in (('', simulator, 'WPS'), ('.measure', 'hspice', 'WPS_MEASURE')):
+            lines.append(f'if {{[catch {{write_path_spice -path_args {{{args}}} '
+                         f'-spice_file {deck_dir}/path_{index}{suffix}.sp -lib_subckt_files {{{cells}}} '
+                         f'-model_file {models} -power {power} -ground {ground} '
+                         f'-simulator {target}}} _e]}} {{ puts "VIBEIC_{marker}_FAIL {index} $_e" }} '
+                         f'else {{ puts "VIBEIC_{marker}_OK {index}" }}')
         # Total net capacitance in report_checks is not the effective load
         # used by the NLDM lookup. Ask this same native STA session, after
         # writing the original design deck, for each selected path's dcalc.
@@ -871,7 +881,7 @@ def _reference_sources(arm: dict, stages: List[dict], deck: Path) -> dict:
 
 
 def _native_grid_reference(arm: dict, directory: Path, source: dict, request: dict) -> dict:
-    """One independent cell/grid point, native NDW + true Pi load, normal runner.
+    """One independent cell/grid point, native driver + true Pi load, normal runner.
 
     No design netlist, SPEF, wire or measured delay enters this circuit.
     Native write_path_spice owns its stimulus and extracted-cell subckt.
@@ -880,9 +890,9 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     liberty, hdr = source['text'], _scc.parse_liberty_header(source['text'])
     opc, libname = _OPCOND_RE.search(liberty), _LIBRARY_RE.search(liberty)
     result = {'identity': request['identity'], 'status': 'NOT_MEASURED', 'executions': []}
-    # Do not silently substitute the legacy linear reference for an absent NDW.
-    if not opc or not libname or 'normalized_driver_waveform' not in liberty:
-        return {**result, 'reason': 'selected Liberty has no native driver-waveform basis'}
+    # WritePathSpice uses its native ramp when the pin has no optional NDW.
+    if not opc or not libname:
+        return {**result, 'reason': 'selected Liberty has no native operating-condition basis'}
     cell = _scc.extract_cell_block(liberty, request['cell'])
     inputs, _ = _scc.liberty_pins(cell)
     connection = {pin: ('I' if pin == request['toggle_pin'] else
@@ -904,6 +914,15 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
                    f"{request['grid_input_slew_ns']:.17g} [get_ports I]\n")
     args = (f"-path_delay max -{request['input_transition']}_from I "
             f"-{request['transition']}_to Z -group_path_count 1")
+    for stale in directory.glob('reference.measure.sp_*'):
+        if stale.is_file():
+            stale.unlink()
+    if arm['simulator'] == 'ngspice':
+        startup = directory / '.spiceinit'
+        startup.unlink(missing_ok=True)
+        profile = Path(arm['models']['path']).parent / '.spiceinit'
+        if profile.is_file():
+            startup.write_bytes(profile.read_bytes())
     tcl.write_text('set_cmd_units -time ns -capacitance pF -current mA -voltage V '
                    '-resistance kOhm -distance um\n'
                    f"read_liberty {source['path']}\nread_verilog {netlist}\n"
@@ -915,7 +934,12 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
                    f'-format full > {directory}/reference.rpt\n'
                    f'write_path_spice -path_args {{{args}}} -spice_file {directory}/reference.sp '
                    f"-lib_subckt_files {{{arm['cells']['path']}}} -model_file {arm['models']['path']} "
-                   f"-power {arm['power']} -ground {arm['ground']} -simulator {arm['simulator']}\n")
+                   f"-power {arm['power']} -ground {arm['ground']} -simulator {arm['simulator']}\n"
+                   f'if {{[catch {{write_path_spice -path_args {{{args}}} '
+                   f'-spice_file {directory}/reference.measure.sp '
+                   f"-lib_subckt_files {{{arm['cells']['path']}}} -model_file {arm['models']['path']} "
+                   f"-power {arm['power']} -ground {arm['ground']} -simulator hspice"
+                   '} _e]} { puts "VIBEIC_WPS_MEASURE_FAIL 1 $_e" }\n')
     argv = ['sta', '-no_init', '-no_splash', '-exit', str(tcl)]
     sta = _docker(arm['image'], arm['project'], arm['mounts'], argv, directory)
     log = directory / 'sta.log'
@@ -924,7 +948,8 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
                                  'script': str(tcl), 'log': str(log)})
     rpt, deck = directory / 'reference.rpt', directory / 'reference.sp_1.sp'
     parsed = parse_path_report(rpt.read_text()) if rpt.is_file() else None
-    if sta.returncode != 0 or parsed is None or not deck.is_file():
+    if (sta.returncode != 0 or parsed is None or not deck.is_file()
+            or re.search(r'^VIBEIC_WPS_MEASURE_FAIL ', sta.stdout, re.M)):
         return {**result, 'reason': 'native reference STA/write_path_spice did not complete'}
     stages = path_stages(parsed['rows'])
     expected = request['liberty_grid_delay_ns']
@@ -954,13 +979,15 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
 
 
 def measure(deck: Path, simulator: str, sta: dict, header: dict) -> Dict[str, Any]:
-    """SPICE delay from the STA path's start pin to its end pin, same edges."""
-    text = deck.read_text(errors='replace')
-    supplies = [float(v) for v in re.findall(r'^v\d+\s+\S+\s+0\s+([-\d.eE+]+)\s*$', text, re.M)]
-    vdd = max(supplies) if supplies else None
+    """Same STA pins/edges, using OpenSTA's absolute delay-card thresholds.
+
+    Native cards account for each pin's related power and ground. Their
+    input-threshold basis also applies to the endpoint; the former global
+    header/output-percentage approximation is not a per-pin declaration.
+    """
     wave_path = xyce_table(deck) if simulator == 'xyce' else deck.with_suffix('.wave')
-    if vdd is None or not wave_path.is_file():
-        return {'status': 'NOT_MEASURED', 'reason': 'no waveform or no supply in the deck'}
+    if not wave_path.is_file():
+        return {'status': 'NOT_MEASURED', 'reason': 'no waveform'}
     wave = read_waveform(wave_path, simulator)
     start = sta.get('start_row') or sta['rows'][0]
     end = sta['rows'][-1]
@@ -970,15 +997,44 @@ def measure(deck: Path, simulator: str, sta: dict, header: dict) -> Dict[str, An
         return {'status': 'NOT_MEASURED', 'reason': f'no waveform for {start["pin"]} / {end["pin"]}'}
     s_edge = 'fall' if start['tr'] == 'v' else 'rise'
     e_edge = sta['endpoint_transition']
-    s_level = vdd * header[f'input_threshold_{s_edge}'] / 100.0
-    e_level = vdd * header[f'output_threshold_{e_edge}'] / 100.0
+    companion_name = re.sub(r'\.sp_(\d+)\.sp$', r'.measure.sp_\1.sp', deck.name)
+    companion = deck.with_name(companion_name)
+    if companion_name == deck.name or not companion.is_file():
+        return {'status': 'NOT_MEASURED', 'reason': 'no native delay threshold export'}
+    keys = [(start['pin'].lower().replace('\\', ''), s_edge),
+            (end['pin'].lower().replace('\\', ''), e_edge)]
+    thresholds = {key: set() for key in keys}
+    cards = re.finditer(
+        r'^[ \t]*\.measure[ \t]+tran[ \t]+(stage[0-9]+_\S+)[ \t]*\n'
+        r'[ \t]*\+trig[ \t]+v\(([^)\n]+)\)[ \t]+val=(\S+)[ \t]+(RISE|FALL)=last[ \t]*\n'
+        r'[ \t]*\+targ[ \t]+v\(([^)\n]+)\)[ \t]+val=(\S+)[ \t]+(RISE|FALL)=last[ \t]*$',
+        companion.read_text(errors='replace'), re.M | re.I)
+    for card in cards:
+        name, from_pin, from_value, from_edge, to_pin, to_value, to_edge = card.groups()
+        stage = name.split('_', 1)[0]
+        if name != f'{stage}_{from_pin}_delay_{to_pin}':
+            continue
+        for pin, value, edge in ((from_pin, from_value, from_edge), (to_pin, to_value, to_edge)):
+            key = (pin.lower().replace('\\', ''), edge.lower())
+            if key in thresholds:
+                try:
+                    level = float(value)
+                except ValueError:
+                    level = math.nan
+                if not math.isfinite(level):
+                    return {'status': 'NOT_MEASURED', 'reason': f'invalid native delay threshold for {key}'}
+                thresholds[key].add(level)
+    for key, levels in thresholds.items():
+        if len(levels) != 1:
+            return {'status': 'NOT_MEASURED', 'reason': f'missing or conflicting native delay threshold for {key}'}
+    s_level, e_level = (next(iter(thresholds[key])) for key in keys)
     starts = crossings(a, s_level, s_edge)
     for t_end in crossings(b, e_level, e_edge):
         before = [t for t in starts if t <= t_end]
         if before:
             return {'status': 'MEASURED', 'spice_ns': (t_end - before[-1]) * 1e9,
                     'start_pin': start['pin'], 'end_pin': end['pin'],
-                    'edges': [s_edge, e_edge], 'vdd': vdd}
+                    'edges': [s_edge, e_edge]}
     return {'status': 'NOT_MEASURED', 'reason': 'the end pin never made the STA transition '
                                                  'after the start pin did'}
 
@@ -1176,7 +1232,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
     sta = _docker(image, project, mounts, ['sta', '-no_init', '-no_splash', '-exit', str(tcl)], out_dir)
     (out_dir / 'sta.log').write_text(sta.stdout + '\n' + sta.stderr)
     late_derate = declared_sta_late_derate(sta.stdout)
-    failed = re.findall(r'^VIBEIC_WPS_FAIL (\d+) (.*)$', sta.stdout, re.M)
+    failed = re.findall(r'^VIBEIC_WPS(?:_MEASURE)?_FAIL (\d+) (.*)$', sta.stdout, re.M)
     # Report `path_<i>.rpt` block <n> is the path `write_path_spice` wrote to
     # `path_<i>.sp_<n>.sp` (the same `-path_args`, the same order).
     prepared = []
@@ -1221,8 +1277,9 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
     def one(item: Dict[str, Any]) -> Dict[str, Any]:
         parsed, deck = item['parsed'], item['deck']
         row: Dict[str, Any] = {'path': item['path'], 'deck': str(deck) if deck else None}
-        if arm.get('sta_rc') != 0 or parsed is None or deck is None or deck.stat().st_size == 0:
-            row.update(status='NOT_MEASURED', reason='no STA path or no deck',
+        if (arm.get('sta_rc') != 0 or parsed is None or deck is None or deck.stat().st_size == 0
+                or item['wps_fail']):
+            row.update(status='NOT_MEASURED', reason='no STA path or native deck/threshold export',
                        wps_fail=item['wps_fail'])
             return row
         reference_arm = (arm.get('reference_arms') or {}).get(item.get('arm'), arm)
