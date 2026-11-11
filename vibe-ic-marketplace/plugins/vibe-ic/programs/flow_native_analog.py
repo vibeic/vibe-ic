@@ -167,6 +167,9 @@ def _source_unit_value(value, key, spec, native_units=None):
 
 def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
     """Compare every source spec with each real corner's native number."""
+    if analysis == "TOPOLOGY":
+        from analog_topology_measurements import compare
+        return compare(Path(project), metrics or {})
     from analog_real_corner_sweep import normalize_spec_label, resolve_spec, _verdict
     from corner_yield_vs_spec_check import _corner_measured, _violates
 
