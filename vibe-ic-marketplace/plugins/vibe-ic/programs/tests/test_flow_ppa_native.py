@@ -62,6 +62,74 @@ def test_missing_native_runtime_reports_the_import_error(tmp_path, monkeypatch):
     assert not (tmp_path / 'out/orfs').exists()
 
 
+@pytest.mark.parametrize('queued', [False, True])
+@pytest.mark.parametrize('explicit', [False, True])
+def test_ip_search_shares_reference_sdc_locally_and_through_spool(tmp_path, monkeypatch, queued, explicit):
+    import flow_ppa_spool as spool
+
+    project = tmp_path / 'reference'
+    floorplan = project / 'steps/floorplan/native'
+    floorplan.mkdir(parents=True)
+    text = ('create_clock -name i_clk -period 10 [get_ports i_clk]\n'
+            'set_input_delay 2 -clock i_clk [get_ports i_rst]\n'
+            'set_output_delay 2 -clock i_clk [get_ports o_gpio]\n'
+            'set_clock_uncertainty 0.25 [get_clocks i_clk]\n'
+            'set_load 0.0334 [all_outputs]\n')
+    sdc = floorplan / 'reference.sdc'
+    sdc.write_text(text)
+    (floorplan / 'state_out.json').write_text(json.dumps({'sdc': str(sdc)}))
+    cts = project / 'steps/cts/native'
+    cts.mkdir(parents=True)
+    routed = cts / 'clock-tree.sdc'
+    routed.write_text(text + 'set_propagated_clock [all_clocks]\n')
+    (cts / 'state_out.json').write_text(json.dumps({'sdc': str(routed)}))
+    reports = project / 'reports'
+    reports.mkdir()
+    (reports / 'flow_engine.json').write_text(json.dumps({
+        'route': {'delivery_target': 'ip_hardmacro'},
+        'steps': [{'native_steps': [{'name': 'OpenROAD.Floorplan', 'ran': True,
+            'exit_code': 0, 'reports': str(floorplan)}, {'name': 'OpenROAD.CTS',
+            'ran': True, 'exit_code': 0, 'reports': str(cts)}]}]}))
+    settings = {'DESIGN_NAME': 'reference', 'PDK': 'process', 'CLOCK_PERIOD': 10}
+    if explicit:
+        custom = project / 'input.sdc'
+        text += 'set_false_path -from [get_ports i_rst]\n'
+        custom.write_text(text)
+        settings.update(PNR_SDC_FILE=str(custom), SIGNOFF_SDC_FILE=str(custom))
+    (project / 'config.json').write_text(json.dumps(settings))
+    monkeypatch.setattr(native, 'build_native_config', lambda p, **kw:
+                        json.loads((p / 'config.json').read_text()))
+    monkeypatch.setattr(flow_config, 'create_native_flow', lambda kind, config, **kw:
+                        SimpleNamespace(config=SimpleNamespace(to_raw_dict=lambda: dict(config))))
+    calls = []
+
+    def check(backend, config):
+        assert config.get('PNR_SDC_FILE')
+        assert config.get('SIGNOFF_SDC_FILE') == config['PNR_SDC_FILE']
+        assert Path(config['PNR_SDC_FILE']).read_text() == text
+        calls.append(backend)
+
+    def librelane(p, output, config, **kw):
+        check('librelane', config)
+        return {'backend': 'librelane', 'state': 'FAILED'}
+
+    def orfs(p, output, config, **kw):
+        check('orfs', config)
+        assert config['PNR_SDC_FILE'] == kw['document_config']['PNR_SDC_FILE']
+        assert kw['samples'] == 150
+        return {'backend': 'orfs', 'state': 'NOT_MEASURED', 'trials': []}
+
+    monkeypatch.setattr(native, 'librelane_search', librelane)
+    monkeypatch.setattr(tuner, 'run', orfs)
+    if queued:
+        job = spool.publish(project, tmp_path / 'outbox', ('native-level3', {}),
+            cpus=2, flow_args=(), level=3, image='eda:unit', entry_level=3)
+        assert spool.worker(tmp_path / 'outbox' / job) == 0
+    else:
+        native.search_native(project, tmp_path / 'output', cpus=2, samples=150)
+    assert calls == ['librelane', 'orfs']
+
+
 @pytest.mark.parametrize('runtime,adopted', [(True, True), (False, True), (True, False)])
 @pytest.mark.parametrize('spool', [None, ('outbox', 'returned')])
 def test_level3_publishes_level2_and_reports_clean_native_baseline(tmp_path, monkeypatch, runtime, adopted, spool):
