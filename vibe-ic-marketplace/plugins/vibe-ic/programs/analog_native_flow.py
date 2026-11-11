@@ -73,7 +73,24 @@ def _local_ngspice_startup(project, cwd, image):
             raise ValueError(f'NGSPICE_NATIVE_INIT_MISSING: {init} (required by {osdi})')
         return environment, None
     environment['SPICE_USERINIT_DIR'] = str(init.parent)
-    return environment, {'path': str(init)}
+    source = {'path': str(init)}
+    if cwd is None or init != Path(cwd) / '.spiceinit':
+        models = availability.resolve_pdk(target, project=project, container='')
+        if models.get('source') == 'project_custom_pdk':
+            directories = sorted({str(Path(path).resolve().parent)
+                                  for path in models.get('spice_libs', [])})
+            if directories:
+                directory = Path(tempfile.mkdtemp(prefix='ngspice-startup-',
+                    dir=tempfile.current_run('analog', Path(project).name)))
+                view = directory / '.spiceinit'
+                quoted = ' '.join('"' + path.replace('\\', '\\\\').replace('"', '\\"')
+                                  .replace('$', '\\$') + '"' for path in directories)
+                view.write_text('setcs sourcepath = ( ' + quoted + ' $sourcepath )\n'
+                                + init.read_text())
+                environment['SPICE_USERINIT_DIR'] = str(directory)
+                source = {'path': str(view), 'pdk_startup': str(init),
+                          'sourcepath': directories}
+    return environment, source
 
 
 class NativeCommands:

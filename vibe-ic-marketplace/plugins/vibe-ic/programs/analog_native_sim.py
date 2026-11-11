@@ -150,6 +150,9 @@ def _declared_testbench(project, name, config, destination):
         # Use the existing relocation path; the source circuit stays intact.
         text = relocation.post_layout_testbench(text, name,
             os.path.relpath(netlist.resolve(), destination), netlist.parent, destination)
+        # The executed deck is later published from scratch into reports.
+        from analog_bound_measurements import contextual_template
+        text = contextual_template(text, destination)
         deck = destination / ("tb_" + name + ".sp")
         for path in sorted(_included_paths(deck, text=text) - {deck, netlist.resolve()}):
             inputs["include:" + str(path)] = {'path': str(path)}

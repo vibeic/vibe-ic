@@ -16,12 +16,12 @@ def intent(project, directory, tool):
         except FileNotFoundError as exc:
             return {"ran": False, "exit_code": None, "detail": str(exc)}
     top = top or l_doc_fields(document).get("top_module")
-    if not top:
-        return {"ran": False, "exit_code": None, "detail": "The documented design top is missing."}
     commands = Commands(directory)
     report = directory / "upf_emit.json"
-    process = commands.run([sys.executable, Path(__file__).with_name("l21_to_upf_emit.py"),
-                            project, "--top", top, "--json", report])
+    arguments = [sys.executable, Path(__file__).with_name("l21_to_upf_emit.py"), project]
+    if top:
+        arguments.extend(("--top", top))
+    process = commands.run([*arguments, "--json", report])
     result = commands.result(reports=[report] if report.is_file() else [],
         detail="UPF emission does not measure illegal power states. Native OpenROAD evaluation needs a linked design.")
     status = "NOT_MEASURED" if process is None or process.returncode == 2 else "FAIL" if process.returncode else "PASS"

@@ -49,6 +49,31 @@ def test_emitter_preserves_domain_elements(tmp_path):
     assert "-include_scope" not in text
 
 
+def test_undeclared_top_uses_existing_emitter_default(tmp_path):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
+        "top_module": None, "top_module_status": "top_undeclared"}))
+    (docs / "L21_POWER_INTENT.json").write_text(json.dumps({"fields": {
+        "power_domains": [{"name": "CORE", "power_net": "VDD", "elements": ["u_core"]}]}}))
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "power_intent_and_domain_rules")
+    directory = tmp_path / "step"
+    directory.mkdir()
+    native = engine.ToolResult(**adapters.execute(tmp_path, directory, row["tool"], {}))
+    report_path = next(Path(path) for path in native.reports if Path(path).name == "upf_emit.json")
+    report = json.loads(report_path.read_text())
+    assert report["upf"] == "phase2/stage2/constraints/chip_top.upf"
+    text = (tmp_path / report["upf"]).read_text()
+    assert "set_design_top chip_top" in text
+    assert "create_power_domain PD_CORE -elements {u_core}" in text
+    assert native.native_steps[0]["ran"] is True
+    assert "illegal_power_states" not in native.metrics
+    measured = engine.measure(row["checks"], native.metrics, {}, {"has_power_intent": True})
+    assert engine.evaluate(native, measured) == "NOT_MEASURED"
+    assert not (tmp_path / "phase2/stage1/rtl").exists()
+
+
 def test_missing_supply_is_not_a_design_failure(tmp_path):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)

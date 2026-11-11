@@ -316,7 +316,9 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         # Reuse the simulation consumer's path/lexical readers, without its
         # later performance-measurement requirements: OP is not accuracy.
         from analog_native_sim import _included_paths, _deck_text
-        if netlist.resolve() not in _included_paths(deck.resolve()):
+        include_source = deck if cfg.get('op_deck') else testbench
+        if netlist.resolve() not in _included_paths(
+                include_source.resolve(), text=deck.read_text()):
             return finish('FAIL', 'A05_OP_DUT_NOT_INCLUDED: ' + str(netlist))
         subckt = str(cfg.get('dut_subckt') or name).casefold()
         declared_subckts = {token.casefold() for token in re.findall(
