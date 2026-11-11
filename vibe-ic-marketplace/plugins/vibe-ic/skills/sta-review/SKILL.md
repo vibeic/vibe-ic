@@ -506,3 +506,19 @@ three-path run had no launch crossings: ideal side sources grounded passive
 analog access pins connected to the clock pad. That separate tool defect is
 OpenSTA PR 29; its native circuit controls establish the repair, while actual
 path correlation still requires the complete consumer replay.
+
+## Captured rule — Load the selected PDK's native ngspice startup
+
+Before diagnosing a SPICE convergence failure, check the selected PDK's
+`libs.tech/ngspice/spinit` against the simulator's actual startup messages.
+`path_spice_tool` copies a supplied profile unchanged to `.spiceinit` beside
+each native arm and grid-reference deck. Ngspice reads that local user file
+after its system startup and before the deck and models. Keep `HOME`,
+`SPICE_SCRIPTS`, system code-model loading, original PVT, models and limits
+unchanged. If the PDK supplies no profile, remove the producer's previous
+local copy and retain native defaults.
+
+A missing profile and a transient abort establish a control to run; they do
+not prove that the profile cures convergence. Retain the original abort and
+inspect the complete native replay before claiming path correlation. Partial
+waveforms emitted after an aborted transient do not establish completion.

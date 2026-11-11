@@ -367,6 +367,13 @@ def model_file(tech_dir: Path, guest_dir: str, simulator: str, liberty: str,
         lines.append(f'.temp {temperature:g}' if simulator == 'ngspice'
                      else f'.options device temp={temperature:g}')
     out.parent.mkdir(parents=True, exist_ok=True)
+    if simulator == 'ngspice':
+        # Native user startup follows system spinit and precedes model loading.
+        startup = out.parent / '.spiceinit'
+        startup.unlink(missing_ok=True)
+        profile = Path(tech_dir) / 'spinit'
+        if profile.is_file():
+            startup.write_bytes(profile.read_bytes())
     out.write_text('\n'.join(lines) + '\n')
     return {'path': str(out), 'sections': [list(c) for c in chosen],
             'preludes': [str(p) for p in preludes], 'temperature': temperature,
@@ -910,6 +917,12 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     for stale in directory.glob('reference.measure.sp_*'):
         if stale.is_file():
             stale.unlink()
+    if arm['simulator'] == 'ngspice':
+        startup = directory / '.spiceinit'
+        startup.unlink(missing_ok=True)
+        profile = Path(arm['models']['path']).parent / '.spiceinit'
+        if profile.is_file():
+            startup.write_bytes(profile.read_bytes())
     tcl.write_text('set_cmd_units -time ns -capacitance pF -current mA -voltage V '
                    '-resistance kOhm -distance um\n'
                    f"read_liberty {source['path']}\nread_verilog {netlist}\n"
