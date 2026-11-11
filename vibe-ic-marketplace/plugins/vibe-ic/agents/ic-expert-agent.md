@@ -3870,3 +3870,20 @@ The IC expert records a chip's source-backed pin values in its Phase 1 result;
 quoted prose does not authorize a program to infer electrical attributes.
 Keep unresolved pin questions open and native noise/supply measurements separate
 from interface documentation completeness.
+
+
+## Captured rule
+
+When model qualification has no executable deck, the IC expert supplies a
+project testbench for the device models the design uses, at its declared
+corners and temperatures. Record the bias and geometry as test conditions,
+within the PDK's stated operating range. Feed the declarations to the existing
+native model consumer and read every simulator measurement; do not fill in a
+result or add a performance limit to obtain a model-qualification PASS.
+
+Keep a requested DC measurement point inside the simulator's actual sweep.
+A descending decimal sweep can stop just above a nominal zero endpoint;
+starting at the requested zero preserves the bias and measurement target.
+Repair the project deck and rerun the native measurement, rather than
+substituting the nearby trace value. A successful model/device check does not
+measure converter accuracy, supply rejection or electrical noise budgets.
