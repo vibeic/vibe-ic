@@ -787,7 +787,8 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
         assert row['tolerance_pct'] == pytest.approx(pst._scc.derive_liberty_path_tolerance(
             _REFERENCE_LIB, pst.path_stages(pst.parse_path_report(_reference_report('BUF', 'u0', .2, .025, 1))['rows']), 1.1)['tolerance_pct'])
     receipt = json.loads((p / 'reports/phase3/spice_correlation.current.json').read_text())
-    assert next(e for e in receipt['execution'] if e['tool'] == 'ngspice')['log'].endswith('/base/path_1.log')
+    expected_log = '/base/path_1.sp_1.log' if damage == 'unresolved_ndw' else '/base/path_1.log'
+    assert next(e for e in receipt['execution'] if e['tool'] == 'ngspice')['log'].endswith(expected_log)
     assert 'WHOLE DESIGN NG' in (p / 'phase3/stage3/spice/correlation.log').read_text()
     assert any('/base/refs/' in r['path'] for r in receipt['outputs']) is (damage != 'unresolved_ndw')
 
