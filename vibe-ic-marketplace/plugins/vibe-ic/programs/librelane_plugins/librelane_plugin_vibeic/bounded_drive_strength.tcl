@@ -12,10 +12,24 @@
 # net name -> number of max-slew violator rows on that net.  Every reported row
 # must resolve back to the linked design; an incomplete census is an error, not
 # an empty/clean result.
+#
+# The caller legalizes and reroutes the whole design after this pass, so a pin
+# measured just inside its limit here is extracted again on new wires.  With
+# VIBEIC_PRR_SLEW_MARGIN_PCT set, the census is OpenSTA's full max-slew check
+# list and a row counts when its slack is inside that share of its own limit:
+# the same headroom repair_design -slew_margin keeps.  The limit is untouched.
 proc vic_slew_violating_nets {tag} {
     set report "$::env(STEP_DIR)/bounded_strength_${tag}.rpt"
+    set margin 0
+    if {[info exists ::env(VIBEIC_PRR_SLEW_MARGIN_PCT)]} {
+        set margin $::env(VIBEIC_PRR_SLEW_MARGIN_PCT)
+    }
     if {[catch {
-        report_check_types -max_slew -violators -max_count 1000000 > $report
+        if {$margin > 0} {
+            report_check_types -max_slew -max_count 1000000 > $report
+        } else {
+            report_check_types -max_slew -violators -max_count 1000000 > $report
+        }
     } err]} {
         error "PRR_BOUNDED_STRENGTH_REPORT_FAILED: $err"
     }
@@ -24,10 +38,12 @@ proc vic_slew_violating_nets {tag} {
     close $fh
     set out [dict create]
     foreach row $rows {
-        if {![string match "*(VIOLATED)*" $row]} { continue }
-        if {![regexp {^\s*(\S+).*\(VIOLATED\)\s*$} $row -> pin]} {
+        if {![regexp {\((VIOLATED|MET)\)\s*$} $row]} { continue }
+        if {![regexp {^\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\((?:VIOLATED|MET)\)\s*$} $row -> pin limit slew slack]
+            || ![string is double -strict $limit] || ![string is double -strict $slack]} {
             error "PRR_BOUNDED_STRENGTH_REPORT_UNPARSEABLE: $row"
         }
+        if {$slack >= $limit * $margin / 100.0} { continue }
         set objects [get_pins -quiet $pin]
         if {[llength $objects] == 0} {
             set objects [lmap port [get_ports -quiet $pin] {sta::get_port_pin $port}]
@@ -59,6 +75,12 @@ proc vic_slew_violating_nets {tag} {
         dict incr out [$net getName]
     }
     return $out
+}
+
+proc vic_slew_census_count {census} {
+    set count 0
+    dict for {net rows} $census { incr count $rows }
+    return $count
 }
 
 proc vic_drive_family {name} {
@@ -162,7 +184,7 @@ proc vic_bounded_drive_strength {} {
         }
         set candidates [lsort -integer -index 0 $candidates]
         set before_net [dict get $current $net_name]
-        set before_all [sta::max_slew_violation_count]
+        set before_all [vic_slew_census_count $current]
         set before_setup [worst_slack -max]
         set before_hold [worst_slack -min]
         set best [list]
@@ -179,7 +201,7 @@ proc vic_bounded_drive_strength {} {
             set measured [vic_slew_violating_nets "try_${attempts}"]
             set net_count [expr {[dict exists $measured $net_name]
                                  ? [dict get $measured $net_name] : 0}]
-            set all_count [sta::max_slew_violation_count]
+            set all_count [vic_slew_census_count $measured]
             set setup [worst_slack -max]
             set hold [worst_slack -min]
             set timing_ok [expr {(![string is double -strict $before_setup]

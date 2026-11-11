@@ -452,6 +452,38 @@ kept: `and2_0`, `clkbuf_2`, `buf_1`), setup WS +1.271 -> +1.362 ns, hold WS
 
 ## Captured rule
 
+### Routed slew is judged again after the reroute: size within the stock slew share
+
+`Vibeic.PostRouteSizing` measures on the routed SPEF, then the step legalizes,
+reroutes the whole design and extracts again. A net just inside its limit on
+the first SPEF can land outside it on the new wires with no cell on it changed,
+and the sizing pass never saw it as a violator. So the routed repair keeps the
+share of the limit that stock LibreLane already keeps in the last repair before
+detailed routing: `VIBEIC_PRR_SLEW_MARGIN_PCT` defaults to the design's
+`GRT_DESIGN_REPAIR_MAX_SLEW_PCT` (`flow_config.routed_repair_headroom`, the
+one place that also derives the setup and hold headroom). `repair_design
+-slew_margin` and the bounded drive-strength census both use it; the census
+reads OpenSTA's full max-slew check list and counts a row whose slack is
+inside that share of its own limit. This replaces the "no margin" wording of
+the rule above for the selection of nets only: the swap is still the smallest
+measured one, and the sign-off limit, corners and SDC are unchanged. An
+authored `VIBEIC_PRR_SLEW_MARGIN_PCT` (including 0) wins.
+
+How to recognise it: the violating driver is absent from
+`bounded_strength_before.rpt`, the step's sizing log ends with slew 0, and the
+same pins violate in the step's own closing STA.
+
+Caravel `user_proj_example` hardened from the produced RTL, image 0.4.77:
+`fanout2319/X` (buf_1, 17 pins) not a violator in the step, 1.0166 vs 1.0 ns at
+max_ss after the reroute; with the 10 % share it is sized buf_1 -> buf_2 in the
+step (15 -> 25 drivers kept), max_ss max slew 17 -> 0 at all nine corners,
+setup WS +1.234 -> +0.511 ns, hold WS +0.321 -> +0.329 ns, cell area
+115530.80 -> 115549.57 um2; `final_electrical_analysis` FAIL -> PASS
+(`caravel-parent-child-in-context4-i0477-cl`,
+`caravel-child-slew-headroom-diag-i0477-cl`).
+
+## Captured rule
+
 A native max-slew report can name both top-level ports and instance pins.
 `get_ports` returns OpenSTA `Port` objects, which `get_nets -of_objects`
 does not accept. Convert each fallback port with `sta::get_port_pin`.

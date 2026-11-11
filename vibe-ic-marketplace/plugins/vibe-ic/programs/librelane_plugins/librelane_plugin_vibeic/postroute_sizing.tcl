@@ -62,7 +62,7 @@ log_cmd repair_design {*}$rd_args
 # the measurement; let the bounded linked-Liberty drive-strength pass size it.
 if {[info exists ::env(VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH)]
     && $::env(VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH)
-    && [sta::max_slew_violation_count] > 0} {
+    && [dict size [vic_slew_violating_nets gate]] > 0} {
     vic_say "routed max slew remains after repair_design: trying bounded linked-Liberty drive strength"
     vic_bounded_drive_strength
 }
