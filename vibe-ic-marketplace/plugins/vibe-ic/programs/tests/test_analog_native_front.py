@@ -355,3 +355,48 @@ def test_op_deck_removes_only_analysis_continuations():
     assert '+ v(bias)' not in op
     assert '+ 1m' not in op
     assert '.include circuit_alpha.sp' in op
+
+
+@pytest.mark.parametrize('source,bias', [
+    ('pwl(0 0 100n 1.2 1u 1.2)', '1.2'),
+    ('dc 1.05 pwl(0 0 100n 1.2 1u 1.2)', '1.05'),
+    ('pwl(0 0\n+ 100n 1.2 1u 1.2)', '1.2'),
+])
+def test_a05_uses_the_declared_rail_steady_state_without_rewriting_delivered_transient(
+        tmp_path, source, bias):
+    project, declared, testbench = _op_project(tmp_path)
+    _put(project, 'phase3/analog/cell_alpha/topology.json',
+         {'block': 'cell_alpha', 'ports': ['supply', 'out'],
+          'rails': {'vdd': 'supply', 'vss': '0'}, 'devices': []})
+    text = testbench.read_text().replace('v_supply supply 0 1.2',
+                                       'v_supply feed 0 ' + source)
+    text = text.replace('xdut supply out cell_alpha', 'xdut feed out cell_alpha')
+    text = text.replace('.control', 'v_signal out 0 pwl(0 0.2 1u 0.4)\n'
+                        '.subckt helper p n\nv_nested feed 0 pwl(0 0 1u 9)\n.ends helper\n.control')
+    testbench.write_text(text)
+    before = {path.name: path.read_bytes() for path in
+              (testbench, testbench.parent / 'cell_alpha.sp')}
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    args = next(args for program, args, _ in commands.calls if program == '@ngspice')
+    deck = Path(args[-1]).read_text()
+    assert 'v_supply feed 0 dc ' + bias + '\n' in deck
+    assert 'v_signal out 0 pwl(0 0.2 1u 0.4)' in deck
+    assert 'v_nested feed 0 pwl(0 0 1u 9)' in deck
+    assert all((testbench.parent / name).read_bytes() == body for name, body in before.items())
+    assert result['metrics']['performance_acceptance'] == 'NOT_MEASURED'
+
+
+def test_a05_does_not_infer_a_power_rail_from_the_supply_name(tmp_path):
+    project, declared, testbench = _op_project(tmp_path)
+    _put(project, 'phase3/analog/cell_alpha/topology.json',
+         {'block': 'cell_alpha', 'ports': ['supply', 'out'], 'devices': []})
+    text = testbench.read_text().replace('v_supply supply 0 1.2',
+                                       'v_supply supply 0 pwl(0 0 1u 1.2)')
+    testbench.write_text(text)
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS'
+    args = next(args for program, args, _ in commands.calls if program == '@ngspice')
+    assert 'v_supply supply 0 pwl(0 0 1u 1.2)' in Path(args[-1]).read_text()

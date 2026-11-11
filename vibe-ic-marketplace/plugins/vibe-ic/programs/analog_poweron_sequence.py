@@ -225,6 +225,24 @@ def deck_facts(deck_text: str, rail_node: str) -> Dict[str, Any]:
     }
 
 
+
+def op_supply_bias(value: str) -> Tuple[Optional[str], str]:
+    """Use the delivered rail's explicit DC value or final PWL value for OP.
+
+    Shared with hardmacro OP characterization. The transient source itself
+    is not rewritten; callers specialize a separate steady-state deck.
+    """
+    pwl = re.fullmatch(r"(?is)\s*(?:(?:dc\s+)?(?P<dc>\S+)\s+)?pwl\s*\((?P<points>.*)\)\s*", value)
+    if not pwl:
+        return None, "delivered_source"
+    if pwl.group("dc") is not None:
+        return pwl.group("dc"), "explicit_dc"
+    pairs = re.split(r"[\s,]+", pwl.group("points").strip())
+    if len(pairs) < 4 or len(pairs) % 2:
+        raise ValueError("supply PWL has no explicit terminal DC plateau")
+    return pairs[-1], "pwl_terminal_plateau"
+
+
 def plan(deck_text: str, rail_node: str) -> Dict[str, Any]:
     """`{applied: bool, ...}` — the decision and the arithmetic behind it."""
     f = deck_facts(deck_text, rail_node)

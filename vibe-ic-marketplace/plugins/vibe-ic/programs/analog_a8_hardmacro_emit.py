@@ -700,6 +700,7 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
         rail_ports = {port for port, pin in pins.items() if pin["direction"] != "output"}
     rail_nodes = {node.casefold() for port, node in zip(ports, nodes)
                   if port.casefold() in rail_ports and node != "0"}
+    from analog_poweron_sequence import op_supply_bias
     supplies = []
     for index, line in enumerate(cards):
         fields = line.split(None, 3)
@@ -708,21 +709,10 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
         source, positive, negative, value = fields
         if not rail_nodes.intersection((positive.casefold(), negative.casefold())):
             continue
-        pwl = re.fullmatch(r"(?is)\s*(?:(?:dc\s+)?(?P<dc>\S+)\s+)?pwl\s*\((?P<points>.*)\)\s*", value)
-        bias = None
-        selection = "delivered_source"
-        if pwl:
-            bias = pwl.group("dc")
-            selection = "explicit_dc"
-            if bias is None:
-                pairs = re.split(r"[\s,]+", pwl.group("points").strip())
-                if len(pairs) < 4 or len(pairs) % 2:
-                    raise ValueError("A8 supply PWL has no explicit terminal DC plateau")
-                bias = pairs[-1]
-                selection = "pwl_terminal_plateau"
-            # An OP source has one DC condition. Retaining the time waveform
-            # lets native OPtran fallback select its time-zero value instead
-            # of the explicit DC condition, which the residual check refuses.
+        bias, selection = op_supply_bias(value)
+        if bias is not None:
+            # Remove the waveform from this OP-only view: native OPtran
+            # fallback must not select the power-on time-zero voltage.
             cards[index] = f"{source} {positive} {negative} dc {bias}"
         supplies.append({"source": source, "positive": positive, "negative": negative,
                          "dc_plateau": bias, "source_value": value,
