@@ -3842,3 +3842,11 @@ register bindings and Phase 1 PASS (4.566 s). Limits and waivers are unchanged.
 `pwm4-table-parser-outcomes-unit-i0476-oai` passed 35 tests, including command
 header variants, address/offset/non-English register headers, and a genuinely
 missing register that remains ABSENT_FROM_L4.
+
+## Captured rule
+
+Before RTL authoring, an unspecified top name need not stop UPF preparation:
+let the existing emitter apply its naming default. Preserve a declared top or
+the top resolved from produced RTL. Successful UPF emission is preparation,
+not a measurement of power-state legality; keep that row NOT_MEASURED until
+the native analysis reports its violation count against the original limit.
