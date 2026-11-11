@@ -757,7 +757,7 @@ _PATH_ROW_RE = re.compile(
     r"^\s*(?:(-?[\d.]+)\s+)?(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+([v^])\s+(\S+)\s+\(([^)]+)\)\s*$")
 
 
-def parse_path_report(text: str) -> Optional[Dict[str, Any]]:
+def parse_path_report(text: str, liberty_text: str) -> Optional[Dict[str, Any]]:
     """One path of `report_checks -format full` with `slew cap input_pins`:
     the data rows up to `data arrival time`, and the combinational cone from
     the launching flop's output pin or input port to the endpoint."""
@@ -777,7 +777,7 @@ def parse_path_report(text: str) -> Optional[Dict[str, Any]]:
     if not (start and end and rows):
         return None
     first = next((r for r in rows if r['inst'] == start.group(1) or r['cell'] == 'in'), rows[0])
-    if _scc.is_sequential_cell(first['cell']):
+    if first['cell'] not in ('in', 'out') and _scc.is_sequential_cell(first['cell'], liberty_text):
         # A launching register: the comparison is its combinational cone,
         # from its output pin, as the direct gate's is -- the flop's own
         # clock-to-output arc has no cell_rise/fall table on the related pin
@@ -791,12 +791,12 @@ def parse_path_report(text: str) -> Optional[Dict[str, Any]]:
             'endpoint_transition': 'fall' if rows[-1]['tr'] == 'v' else 'rise'}
 
 
-def path_stages(rows: List[dict]) -> List[dict]:
+def path_stages(rows: List[dict], liberty_text: str) -> List[dict]:
     """Stages for the tolerance: each cell's input-pin row then output-pin row."""
     stages = []
     for prev, row in zip(rows, rows[1:]):
         if prev['inst'] == row['inst'] and '/' in prev['pin'] and '/' in row['pin'] \
-                and row['cell'] not in ('in', 'out') and not _scc.is_sequential_cell(row['cell']):
+                and row['cell'] not in ('in', 'out') and not _scc.is_sequential_cell(row['cell'], liberty_text):
             stages.append({'inst': row['inst'], 'cell': row['cell'],
                            'toggle_pin': prev['pin'].rsplit('/', 1)[1],
                            'out_pin': row['pin'].rsplit('/', 1)[1],
@@ -954,11 +954,11 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     result['executions'].append({'tool': 'OpenSTA', 'rc': sta.returncode, 'argv': argv,
                                  'script': str(tcl), 'log': str(log)})
     rpt, deck = directory / 'reference.rpt', directory / 'reference.sp_1.sp'
-    parsed = parse_path_report(rpt.read_text()) if rpt.is_file() else None
+    parsed = parse_path_report(rpt.read_text(), liberty) if rpt.is_file() else None
     if (sta.returncode != 0 or parsed is None or not deck.is_file()
             or re.search(r'^VIBEIC_WPS_MEASURE_FAIL ', sta.stdout, re.M)):
         return {**result, 'reason': 'native reference STA/write_path_spice did not complete'}
-    stages = path_stages(parsed['rows'])
+    stages = path_stages(parsed['rows'], liberty)
     expected = request['liberty_grid_delay_ns']
     if (len(stages) != 1 or stages[0]['cell'] != request['cell']
             or any(stages[0][k] != request[k] for k in
@@ -1183,6 +1183,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
     config = materials(config)
     inputs['liberties'] = [str(host(path)) for path in inputs['liberties']]
     lib_texts = [host(p).read_text(errors='replace') for p in inputs['liberties']]
+    liberty_text = '\n'.join(lib_texts)
     header = _scc.parse_liberty_header(lib_texts[0])
     opc, libname = _OPCOND_RE.search(lib_texts[0]), _LIBRARY_RE.search(lib_texts[0])
     if not (opc and libname):
@@ -1255,7 +1256,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
                 for line in lookup.read_text().splitlines():
                     source_pin, target_pin, report = line.split('\t')
                     dcalc[(source_pin, target_pin)] = report
-            prepared.append({'path': len(prepared) + 1, 'parsed': parse_path_report(block), 'dcalc': dcalc,
+            prepared.append({'path': len(prepared) + 1, 'parsed': parse_path_report(block, liberty_text), 'dcalc': dcalc,
                              'deck': deck if deck.is_file() else None,
                              'wps_fail': [f for k, f in failed if int(k) == i]})
     return {'corner': corner, 'simulator': simulator, 'inputs': inputs,
@@ -1272,7 +1273,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
                                 if (out_dir / 'reference_clocks.txt').is_file() else []),
             'liberty_sources': [{'path': str(host(path)), 'text': text, 'sha256': digest(host(path))}
                                 for path, text in zip(inputs['liberties'], lib_texts)],
-            'liberty_text': '\n'.join(lib_texts)}
+            'liberty_text': liberty_text}
 
 
 def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = True) -> Dict[str, Any]:
@@ -1313,7 +1314,7 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
             got = {'status': 'NOT_MEASURED', 'reason': 'simulator exited non-zero'}
         sta_derated_ns = parsed['path_delay_ns']
         sta_ns = sta_derated_ns / late_derate
-        stages = path_stages(parsed['rows'])
+        stages = path_stages(parsed['rows'], arm['liberty_text'])
         for stage in stages:
             stage['dcalc'] = item.get('dcalc', {}).get(
                 (stage['inst'] + '/' + stage['toggle_pin'], stage['inst'] + '/' + stage['out_pin']))

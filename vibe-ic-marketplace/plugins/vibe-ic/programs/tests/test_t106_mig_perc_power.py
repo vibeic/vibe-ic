@@ -672,6 +672,7 @@ LIBERTY = '''library (cells_tt) {
   operating_conditions(cells_ss_125C_4v50) {
   }
   cell ("cells__dffq_1") {
+    ff (IQ, IQ_N) { clocked_on : "CLK"; next_state : "D"; }
     pin (Q) {
       timing () {
         related_pin : "CLK";

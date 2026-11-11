@@ -123,12 +123,12 @@ def test_a_net_the_spef_never_named_is_reported_not_defaulted():
                   "tr": "v", "slew_ns": 0.1, "cap_pf": 0.01}],
     }
     inst_map = {"u1": {"cell": "BUF", "conns": {"A": "in_port", "Y": "n_out"}}}
-    got = scc.resolve_path_stages(sta_path, inst_map, {}, {"BUF"}, "", 12)
+    got = scc.resolve_path_stages(sta_path, inst_map, {}, {"BUF"}, "cell (BUF) { }", 12)
     assert got["stages"][0]["wire_cap_source"] == "ABSENT_FROM_SPEF"
     assert got["nets_absent_from_spef"] == ["n_out"]
     # …and with the cap present it is sourced, not guessed.
     got2 = scc.resolve_path_stages(sta_path, inst_map, {"n_out": 0.0},
-                                   {"BUF"}, "", 12)
+                                   {"BUF"}, "cell (BUF) { }", 12)
     assert got2["stages"][0]["wire_cap_source"] == "spef"
     assert got2["nets_absent_from_spef"] == []
 

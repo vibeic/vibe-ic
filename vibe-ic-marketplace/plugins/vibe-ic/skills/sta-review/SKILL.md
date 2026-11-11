@@ -564,9 +564,11 @@ path correlation still requires the complete consumer replay.
 
 ## Captured rule — Keep enabled flops outside the combinational cone
 
-Enabled flop families such as EDF remain sequential cells. The existing
-path-correlation method compares their output pin through the combinational
-cone, so exclude their clock-to-Q stage just as for other launch flops.
+Use the correlated corner's own Liberty cell: an `ff`, `latch`, `statetable`
+group or `clock_gating_integrated_cell` attribute declares sequential state.
+Cell names do not establish that fact; a missing cell is a named error.
+The existing path-correlation method compares the launch output pin through
+the combinational cone, excluding its clock-to-Q stage.
 When a native Liberty table cannot be derived, check the cell's `ff`
 declaration and the selected timing type: a clock-pin `min_pulse_width`
 constraint is not a `cell_rise` or `cell_fall` table. Correct the cell

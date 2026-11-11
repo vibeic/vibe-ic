@@ -327,6 +327,12 @@ Path Type: max
                            8.96   data arrival time
 """
 SUBCKTS = {"lib__dffq_1", "lib__buf_2", "lib__nand2_1"}
+STITCH_LIBERTY = """
+cell (lib__dffq_1) { ff (IQ, IQ_N) { } }
+cell (lib__buf_2) { }
+cell (lib__nand2_1) { }
+"""
+
 
 
 def _sta_dir(tmp_path, **files):
@@ -361,7 +367,7 @@ def test_a_tie_goes_to_the_report_that_states_its_operating_point(tmp_path):
     proj = _sta_dir(tmp_path,
                     **{"post_route_timing.rpt": SUMMARY_RPT,
                        "sta_mcorner_ocv.rpt": DETAILED_RPT})
-    picked = scc._pick_sta_report(proj, SUBCKTS)
+    picked = scc._pick_sta_report(proj, SUBCKTS, liberty_text=STITCH_LIBERTY)
     assert picked is not None and picked.name == "sta_mcorner_ocv.rpt", picked
 
 
@@ -374,19 +380,19 @@ def test_the_stitch_score_still_dominates(tmp_path):
     proj = _sta_dir(tmp_path,
                     **{"post_route_timing.rpt": SUMMARY_RPT,
                        "sta_mcorner_ocv.rpt": thin})
-    picked = scc._pick_sta_report(proj, SUBCKTS)
+    picked = scc._pick_sta_report(proj, SUBCKTS, liberty_text=STITCH_LIBERTY)
     assert picked.name == "post_route_timing.rpt", picked
 
 
 def test_a_lone_summary_report_is_still_picked(tmp_path):
     """The tie-break must not make a summary-only tree unmeasurable."""
     proj = _sta_dir(tmp_path, **{"post_route_timing.rpt": SUMMARY_RPT})
-    assert scc._pick_sta_report(proj, SUBCKTS).name == "post_route_timing.rpt"
+    assert scc._pick_sta_report(proj, SUBCKTS, liberty_text=STITCH_LIBERTY).name == "post_route_timing.rpt"
 
 
 def test_a_report_with_no_stitchable_stage_is_never_picked(tmp_path):
     proj = _sta_dir(tmp_path, **{"only.rpt": SUMMARY_RPT})
-    assert scc._pick_sta_report(proj, {"some__other_cell"}) is None
+    assert scc._pick_sta_report(proj, {"some__other_cell"}, liberty_text=STITCH_LIBERTY) is None
 
 
 def test_the_operating_point_count_is_a_count_not_a_flag():

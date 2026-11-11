@@ -599,6 +599,7 @@ _REFERENCE_LIB = '''library(neutral_typ) {
  nom_voltage : 1.8;
  nom_temperature : 25;
  operating_conditions(typ) { voltage : 1.8; temperature : 25; }
+ cell(DFF) { ff(IQ, IQ_N) { clocked_on : "CLK"; next_state : "D"; } }
  normalized_driver_waveform(ndw) {
   driver_waveform_name : "fall_ndw";
   index_1("0.1,0.3");
@@ -728,7 +729,7 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
                           f'------- input_net_transition = 0.200000000\n'
                           f'| total_output_net_capacitance = {cap:.9f}\n'
                           f'Delay = {cell_delay + (.75e-6 if damage == 'codec' else 0):.9f}\n')
-            parsed = pst.parse_path_report(_reference_report('BUF', 'u0', .2, cap + .005, cell_delay))
+            parsed = pst.parse_path_report(_reference_report('BUF', 'u0', .2, cap + .005, cell_delay), liberty_text=_REFERENCE_LIB)
             parsed['path_delay_ns'] = cell_delay + wire
             script = write(directory / 'arm.tcl', 'SOFTWARE_FIXTURE_ONLY main STA\nreport_dcalc\n')
             log = write(directory / 'sta.log', 'SOFTWARE_FIXTURE_ONLY main STA\n')
@@ -785,7 +786,7 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
         assert len(row['pdk_characterisation']['references']) == 4
         assert {(s, c) for s, c, _ in points.values()} >= {(.1, .01), (.1, .03), (.3, .01), (.3, .03)}
         assert row['tolerance_pct'] == pytest.approx(pst._scc.derive_liberty_path_tolerance(
-            _REFERENCE_LIB, pst.path_stages(pst.parse_path_report(_reference_report('BUF', 'u0', .2, .025, 1))['rows']), 1.1)['tolerance_pct'])
+            _REFERENCE_LIB, pst.path_stages(pst.parse_path_report(_reference_report('BUF', 'u0', .2, .025, 1), liberty_text=_REFERENCE_LIB)['rows'], liberty_text=_REFERENCE_LIB), 1.1)['tolerance_pct'])
     receipt = json.loads((p / 'reports/phase3/spice_correlation.current.json').read_text())
     expected_log = '/base/path_1.sp_1.log' if damage == 'unresolved_ndw' else '/base/path_1.log'
     assert next(e for e in receipt['execution'] if e['tool'] == 'ngspice')['log'].endswith(expected_log)
