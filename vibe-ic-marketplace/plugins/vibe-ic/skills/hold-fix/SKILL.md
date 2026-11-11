@@ -218,3 +218,34 @@ Evidence from image 0.4.76 (OpenROAD 5333153b):
   replay with the limits left to liberty, the bound is set, 2131 sinks become
   138 clusters, CTS builds 162 clock buffers, and every row from floorplan
   through antenna checks passes.
+
+## Captured rule: Repair clock-trunk fanout with the native Resizer
+
+A leaf-cluster size does not bound the clock trunk. Read the native CTS
+netlist and STA report before attributing a final fanout failure to a later
+step. SPM on stock 0.4.80 already has 16 loads on `clkbuf_0_clk/Z` against
+the declared 4 at Step 59 Clock tree synthesis; the same violation survives
+through Step 94 Final electrical analysis.
+
+`repair_design` skips clocks and `repair_clock_nets` does not check fanout.
+The normal CTS row therefore runs the native per-net Resizer before STA.
+`sta::find_clk_nets` returns OpenDB nets; `sta::db_net_to_sta` supplies the
+STA net accepted by `rsz::repair_net_cmd`. Retain native protection and
+abutment flags, let the Resizer build the buffer tree under the loaded SDC
+and Liberty limits, and legalize with the native placement script. Keep
+the existing final fanout check on clock nets and its original bound.
+
+The SPM IP normal Level-0 proof changes 41/44 to 44/44 PASS, with fanout
+violations changing from 1 to 0 in all nine final views. The repair has
+costs: maximum-view power 11.390024 to 11.594331 mW, worst setup slack
+14.413999 to 13.392809 ns, hold slack 0.287107 to 0.278842 ns. All original
+limits remain met; do not describe the repair as having unchanged PPA.
+
+PWM4 IC's normal Level-0 regression on the same stock image is 51/51 PASS:
+the original 40 ns clock and 0.2 pF capacitance limit remain in the native
+configuration, with zero final cap/slew/fanout violations in all nine views.
+
+The matched SPM IC proof changes 48/51 to 51/51 PASS, with final fanout
+violations changing from 2 to 0 in all nine views under the original 4.
+Maximum-view power changes 15.852427 to 15.904458 mW, worst setup slack
+6.636359 to 6.553290 ns, and hold slack 0.214652 to 0.246161 ns.
