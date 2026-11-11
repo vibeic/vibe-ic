@@ -18,6 +18,13 @@ def test_marker_is_explicit_and_stays_inside_native_script():
     assert 'vibeic_sampling_lemmas.py ' in expanded.split('[files]\n')[1]
     controls = expand_sby(untouched.replace('prep -top fixture', 'prep -top fixture\n' + MARKER + '\n# vibeic: control invariant Control*'))
     assert 'vibeic_invariant_lemmas.py' in controls and '--support=Control*' in controls
+    scoped = untouched.replace('prep -top fixture', 'prep -top fixture\nkey: ' + MARKER + '\nkey: # vibeic: control invariant Control*')
+    expanded = expand_sby(scoped)
+    script = expanded.split('[script]\n')[1].split('[files]')[0]
+    generated = script.splitlines()[1:]
+    assert generated and all(line.startswith('key: ') for line in generated)
+    with pytest.raises(AssertionError):
+        expand_sby(scoped.replace('key: # vibeic: control invariant', '# vibeic: control invariant'))
     with pytest.raises(ValueError):
         expand_sby(untouched.replace('prep -top fixture', 'prep -top fixture\n# vibeic: control invariant Control'))
     for bad in [MARKER + '\n' + untouched, untouched + MARKER, untouched.replace('prep -top fixture', MARKER + '\n' + MARKER)]:
@@ -105,3 +112,68 @@ prep -top fixture
     # Read the retained artifact: every original check/FF is unchanged verbatim.
     assert after.read_text().startswith(before.read_text()[:-4])
     assert 'parameter \\FLAVOR "assume"' not in after.read_text()
+
+
+def test_native_task_condition_retains_the_original_failure(tmp_path):
+    """The public deck can add a marked task without changing its whole task."""
+    from flow_native_adapters import Commands, formal
+
+    source = tmp_path / 'fixture.sv'
+    source.write_text('''module fixture(input logic clk, input logic [7:0] a, b);
+      logic [7:0] qa, qb;
+      logic eq_q;
+      logic valid = 0;
+      logic [1:0] phase = 0;
+      always @(posedge clk) begin
+        qa <= a;
+        qb <= b;
+        eq_q <= (a == b);
+        valid <= 1;
+        phase <= (phase == 2) ? 0 : phase + 1;
+      end
+      Original: assert property (@(posedge clk) !valid || eq_q == (qa == qb));
+      Control: assert property (@(posedge clk) phase < 3);
+      Bad: assert property (@(posedge clk) 1'b0);
+    endmodule
+    ''')
+    deck = tmp_path / 'fixture.sby'
+    deck.write_text(f'''[tasks]
+whole_prove whole
+scoped_prove key
+
+[options]
+mode prove
+depth 40
+timeout 300
+multiclock on
+aigsmt none
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read_slang --single-unit --no-synthesis-define --ignore-timing -DFORMAL --top fixture fixture.sv
+prep -top fixture
+key: select -module fixture
+key: select -assert-count 2 c:Original c:Control %u
+key: select t:$check t:$assert %u c:Original c:Control %u %d
+key: chformal -assert -remove
+key: select *
+key: chformal -cover -remove
+key: {MARKER}
+key: # vibeic: control invariant Control
+prep -top fixture
+
+[files]
+{source}
+''')
+    output = tmp_path / 'native'
+    output.mkdir()
+    result = formal(tmp_path, output, {'top': 'fixture', 'properties': [str(deck)]}, Commands(output))
+    rows = {row['name']: row['status'] for row in result['native_steps'] if row['name'].startswith('SymbiYosys.')}
+    assert rows == {'SymbiYosys.whole_prove': 'FAIL', 'SymbiYosys.scoped_prove': 'PASS'}, result
+    assert result['exit_code'] != 0
+    assert result['metrics']['unproved_required_properties'] == 1
+    assert not list((output / 'proof_1_1').rglob('invariant_after.il'))
+    metadata = list((output / 'proof_1_2').rglob('invariant_after.invariants.json'))
+    assert len(metadata) == 1 and json.loads(metadata[0].read_text())['candidate_clauses'] > 0

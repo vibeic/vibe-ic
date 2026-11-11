@@ -201,19 +201,30 @@ MARKER = "# vibeic: assert sampling identities"
 
 
 def expand_sby(body):
-    """Expand an explicit script comment into native checked-helper generation."""
+    """Expand explicit script markers, preserving their native task condition."""
+    control_marker = "# vibeic: control invariant"
     if MARKER not in body:
-        if re.search(r"(?m)^# vibeic: control invariant ", body):
+        if control_marker in body:
             raise ValueError("control invariants require the sampling-identity stage")
         return body
     sections = list(re.finditer(r"(?m)^\[([^]\n]+)\]\s*$", body))
-    scripts = [m for m in sections if m[1] == "script"]
+    scripts = [match for match in sections if match[1] == "script"]
     assert len(scripts) == 1, "sampling marker requires one native script section"
     start = scripts[0].end()
-    end = next((m.start() for m in sections if m.start() > start), len(body))
-    assert body.count(MARKER) == 1 and MARKER in body[start:end]
+    end = next((match.start() for match in sections if match.start() > start), len(body))
+    scope_pattern = r"(?:(?P<scope>[A-Za-z_][A-Za-z_0-9]*):[ \t]*)?"
+    matches = list(re.finditer(r"(?m)^" + scope_pattern + re.escape(MARKER) + r"[ \t]*$", body))
+    assert len(matches) == 1 and body.count(MARKER) == 1
+    sampling = matches[0]
+    assert start <= sampling.start() < end
+    scope = sampling['scope']
+    prefix = scope + ": " if scope else ""
     assert "[files]\n" in body, "sampling helper requires native files section"
-    commands = "\n".join([
+
+    def commands(items):
+        return "\n".join(prefix + item for item in items)
+
+    replacement = commands([
         "opt_clean -purge",
         "write_rtlil ../model/sampling_before.il",
         "write_json ../model/sampling_before.json",
@@ -223,17 +234,19 @@ def expand_sby(body):
         "select *",
     ])
     program = Path(__file__).resolve()
-    assert not any(c.isspace() for c in str(program)), "unsupported whitespace in helper program path"
+    assert not any(character.isspace() for character in str(program))
     assert "vibeic_sampling_lemmas.py" not in body
-    invariant = re.findall(r"(?m)^# vibeic: control invariant ([^\n]+)$", body)
-    assert len(invariant) <= 1
     files = "vibeic_sampling_lemmas.py " + str(program) + "\n"
-    if invariant:
-        controls = shlex.split(invariant[0])
+    invariants = list(re.finditer(r"(?m)^" + scope_pattern + re.escape(control_marker) + r" (?P<names>[^\n]+)$", body))
+    assert len(invariants) <= 1
+    if control_marker in body:
+        assert len(invariants) == 1
+        invariant = invariants[0]
+        assert invariant['scope'] == scope, "both native stages must use the same task condition"
+        assert sampling.end() <= invariant.start() < end
+        controls = shlex.split(invariant['names'])
         assert controls and all(re.fullmatch(r"[A-Za-z_][A-Za-z_0-9*?.]*", name) for name in controls)
-        marker = "# vibeic: control invariant " + invariant[0]
-        assert marker in body[start:end] and body.index(marker) > body.index(MARKER)
-        extra = "\n".join([
+        extra = commands([
             "write_rtlil ../model/invariant_before.il",
             "exec -expect-return 0 -- python3 vibeic_invariant_lemmas.py ../model/invariant_before.il ../model/sampling_after.relations.json ../model/invariant_after.il "
             + " ".join(shlex.quote("--support=" + name) for name in controls),
@@ -241,9 +254,9 @@ def expand_sby(body):
             "read_rtlil ../model/invariant_after.il",
             "select *",
         ])
-        body = body.replace(marker, extra)
+        body = body.replace(invariant[0], extra, 1)
         files += "vibeic_invariant_lemmas.py " + str(program.with_name("formal_invariant_lemmas.py")) + "\n"
-    return body.replace(MARKER, commands).replace("[files]\n", "[files]\n" + files, 1)
+    return body.replace(sampling[0], replacement, 1).replace("[files]\n", "[files]\n" + files, 1)
 
 
 def main():

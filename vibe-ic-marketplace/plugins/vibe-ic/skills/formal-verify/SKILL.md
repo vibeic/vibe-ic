@@ -481,3 +481,8 @@ to the full prepared model. The same SBY task must prove that assertion and all
 original checks with the original engines and limits. This also validates the
 mapping back from physical AIG latches. The initial-state guard applies only to
 the candidate conjunction; every original assertion remains active at time zero.
+
+In a multi-task deck, put both markers under the same task prefix. The adapter
+preserves that condition on every generated native command. A scoped marked
+task must not run its preprocessing in an original whole-design task, nor clear
+that task's failure. Verify both native results through the normal consumer.
