@@ -163,8 +163,20 @@ when the circuit and conditions have not changed; read the simulator log for
 the number. Otherwise run the declared analysis on the delivered circuit:
 OP for a static bias target, transient averaging for clocked operating current.
 
-For an ENOB bound, use SINAD = 6.02 * ENOB + 1.76 dB and the named documented
-full-scale amplitude, sampling rate and OSR to derive the allowed in-band noise.
+Supply current of a clocked block is its average over whole clock periods of
+clocked operation, after start-up: bind a transient statistic with an explicit
+window (for a converter, one complete conversion window) and state every
+stimulus that moves with the rail under test, including the clock amplitude
+and the references. A static operating point with the clock held can settle on
+a mid-rail root of the logic and is not graded for such a block; neither is an
+operating point outside its rails. Run each corner as its own native job and
+retain the results. Save only the vectors the measurement names.
+
+For an ENOB bound, use SINAD = 6.02 * ENOB + 1.76 dB with the documented
+full-scale input range, sampling rate and OSR to derive the allowed in-band
+noise. ENOB refers to a full-scale sine whose peak-to-peak amplitude equals
+that range (IEEE 1241), so the range is the only amplitude input: record it as
+a structured field with its document line.
 Compare total input-referred RMS noise from the simulator's noise analysis
 over that band. Missing document inputs or native noise remain NOT_MEASURED;
 do not substitute static power, a single sub-block, or a transient ENOB result.
