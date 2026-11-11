@@ -315,7 +315,13 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         if failure:
             return failure
         outputs.extend(str(p) for p in (markdown, topology) if p.is_file())
-        return finish('PASS', 'A04_TOPOLOGY_CONSUMER_PASS: performance remains for native analysis')
+        from analog_topology_measurements import measure
+        def budget_run(program, args, *, cwd=None, outputs=None):
+            return call(program, args, cwd=cwd, artefacts=[Path(p) for p in outputs or []])
+        values, reports, reused = measure(project, _read(topology), outdir, budget_run)
+        outputs.extend(reports)
+        return finish('PASS', 'A04_TOPOLOGY_CONSUMER_PASS: native budgets compared with document bounds',
+                      metrics={'topology_measurements': values}, reused_native=reused)
 
     if step_id == 'A05':
         netlist = bdir / (name + '.sp')

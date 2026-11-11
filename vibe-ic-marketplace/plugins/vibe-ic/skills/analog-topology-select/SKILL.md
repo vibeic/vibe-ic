@@ -151,6 +151,24 @@ These templates are from `analog-sizing/PRACTICAL_NOTES.md` — all verified wor
 
 - `analog/<block>/topology.md` → `/analog-sizing` (Step A2, continued)
 - Rejected topologies documented for future reference
+
+## Captured rule
+
+Keep gain, noise and current allocations in the topology as design data, with
+their formulas and document sources. They are not acceptance limits. A native
+`budget_studies` declaration names the document row and the measured scope;
+compare supply usage with that row's maximum current, never with its minimum
+load or a private allocation. Explicitly retained native results may be reused
+when the circuit and conditions have not changed; read the simulator log for
+the number. Otherwise run the declared OP points on the delivered circuit.
+
+For an ENOB bound, use SINAD = 6.02 * ENOB + 1.76 dB and the named documented
+full-scale amplitude, sampling rate and OSR to derive the allowed in-band noise.
+Compare total input-referred RMS noise from the simulator's noise analysis
+over that band. Missing document inputs or native noise remain NOT_MEASURED;
+do not substitute static power, a single sub-block, or a transient ENOB result.
+No documented gain bound means no gain check. The later ENOB requirement stays
+unchanged and still needs its own native measurement.
 ## Captured by benchmark-enhancement-capture — 2026-05-28 (RTLLM Shape B + benchmark_clean + CVDP cross-step capture)
 
 ### Skill: ΔΣ modulator topology — 2nd-order SC CIFB with 1-bit quantizer + feedback DAC

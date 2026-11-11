@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 686
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 686)
+- **Total programs (excluding helpers / shims):** 687
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 687)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 685 |
+| `any` | 686 |
 
 ## Alphabetical listing
 
@@ -112,6 +112,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `analog_resolution_stimulus` | any | — | the A4 corner deck's RESOLUTION stimulus. |
 | `analog_routing_intent` | any | — | Typed physical routing declarations, private branch compilation and proof. |
 | `analog_topology_behaviour_check` | any | — | "it renders and simulates" is not "it works", and nothing in this flow measured the difference. |
+| `analog_topology_measurements` | any | — | Native topology measurements and the bounds named by their design documents. |
 | `analog_transient_record` | any | — | how long a block's transient record has to be. |
 | `antenna_report_check` | any | — | Antenna report check — wrapper for eda_report_audit --mode antenna. |
 | `area_budget_basis_gen` | any | — | derive step 0.5ic's `synthesis_area_budget` answer from the design's own documents and the OWNER-ATTESTED deliverable. |
@@ -738,7 +739,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (685 programs)
+### `any` (686 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -826,6 +827,7 @@ _(no programs in this group)_
 - `analog_resolution_stimulus` — the A4 corner deck's RESOLUTION stimulus.
 - `analog_routing_intent` — Typed physical routing declarations, private branch compilation and proof.
 - `analog_topology_behaviour_check` — "it renders and simulates" is not "it works", and nothing in this flow measured the difference.
+- `analog_topology_measurements` — Native topology measurements and the bounds named by their design documents.
 - `analog_transient_record` — how long a block's transient record has to be.
 - `antenna_report_check` — Antenna report check — wrapper for eda_report_audit --mode antenna.
 - `area_budget_basis_gen` — derive step 0.5ic's `synthesis_area_budget` answer from the design's own documents and the OWNER-ATTESTED deliverable.

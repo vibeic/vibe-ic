@@ -486,8 +486,8 @@
             "line": 2934
           },
           "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "allocated_gain_noise_power_budgets"
+            "kind": "declared_analog_specs",
+            "analysis": "TOPOLOGY"
           },
           "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
         }
