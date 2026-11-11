@@ -235,7 +235,7 @@ def test_driver_divides_out_the_ocv_derate_the_spice_side_does_not_carry(
     native = ("Startpoint: in\nEndpoint: out\n"
               " 0.02 0.00 0.00 ^ in (in)\n"
               " 0.03 13.40 13.40 ^ out (BUF)\n")
-    parsed = pst.parse_path_report(native)
+    parsed = pst.parse_path_report(native, liberty_text="cell (BUF) { }")
     assert parsed["path_delay_ns"] == pytest.approx(13.40)
     assert parsed["path_delay_ns"] != pytest.approx(13.40 / 1.05)
 

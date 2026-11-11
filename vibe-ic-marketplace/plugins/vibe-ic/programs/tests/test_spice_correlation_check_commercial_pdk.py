@@ -272,10 +272,14 @@ M$1 Q n$8 VSS VSS nmos L=0.18U W=0.445U
 _LIB_DFF = """
 library (toy) { time_unit : "1ns";
     cell (DFFHQD1) {
+        ff (IQ, IQ_N) { clocked_on : "CK"; next_state : "D"; }
         pin (D) { direction : input; capacitance : 0.002200; }
         pin (CK) { direction : input; capacitance : 0.003210; }
         pin (Q) { direction : output; }
     }
+    cell (AND3D1) { }
+    cell (AND2D1) { }
+    cell (INVD1) { }
 }
 """
 
@@ -294,7 +298,7 @@ def test_normalize_mos_bulk():
 
 
 def test_cell_family_classifiers():
-    assert m.is_sequential_cell("DFFHQD1") and not m.is_sequential_cell("AND2D1")
+    assert m.is_sequential_cell("DFFHQD1", liberty_text=_LIB_DFF) and not m.is_sequential_cell("AND2D1", liberty_text=_LIB_DFF)
     assert m.cell_inverts("INVD1") and m.cell_inverts("NAND2D1")
     assert not m.cell_inverts("AND2D1") and not m.cell_inverts("XOR2D1")
     assert m.tie_value_for_cell("AND2D1") == "vdd"
@@ -317,8 +321,8 @@ def test_parse_sta_path():
 
 def test_sta_path_stitch_score():
     names = {"AND3D1", "AND2D1", "DFFHQD1", "INVD1"}
-    assert m.sta_path_stitch_score(_STA_RPT, names) == 2      # two ANDs
-    assert m.sta_path_stitch_score(_STA_RPT_FLOP, names) == 0  # flop→port only
+    assert m.sta_path_stitch_score(_STA_RPT, names, liberty_text=_LIB_DFF) == 2      # two ANDs
+    assert m.sta_path_stitch_score(_STA_RPT_FLOP, names, liberty_text=_LIB_DFF) == 0  # flop→port only
 
 
 def test_parse_verilog_instances():

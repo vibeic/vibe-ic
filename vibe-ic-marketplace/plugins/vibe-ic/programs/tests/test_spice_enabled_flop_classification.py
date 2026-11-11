@@ -10,11 +10,18 @@ import spice_correlation_check as scc
 
 
 ENABLED_FLOPS = ["sky130_fd_sc_hd__edfxtp_1", "sky130_fd_sc_hd__edfxbp_1"]
+LIBERTY_TEXT = """
+cell (sky130_fd_sc_hd__edfxtp_1) { ff (IQ, IQ_N) { } }
+cell (sky130_fd_sc_hd__edfxbp_1) { ff (IQ, IQ_N) { } }
+cell (sky130_fd_sc_hd__clkbuf_1) { }
+cell (sky130_fd_sc_hd__a2111oi_1) { }
+"""
+
 
 
 @pytest.mark.parametrize("cell", ENABLED_FLOPS)
 def test_enabled_flop_is_not_a_combinational_cell(cell):
-    assert scc.is_sequential_cell(cell)
+    assert scc.is_sequential_cell(cell, liberty_text=LIBERTY_TEXT)
 
 
 @pytest.mark.parametrize("cell", ENABLED_FLOPS)
@@ -29,12 +36,12 @@ Endpoint: capture (rising edge-triggered flip-flop clocked by clk)
            0.20    0.03    2.55 v capture/D (sky130_fd_sc_hd__dfxtp_1)
                            2.55 data arrival time
 """
-    path = pst.parse_path_report(report)
+    path = pst.parse_path_report(report, liberty_text=LIBERTY_TEXT)
     assert path["start_row"]["pin"] == "launch/Q"
     assert path["path_delay_ns"] == pytest.approx(0.55)
-    assert [stage["inst"] for stage in pst.path_stages(path["rows"])] == ["buffer"]
+    assert [stage["inst"] for stage in pst.path_stages(path["rows"], liberty_text=LIBERTY_TEXT)] == ["buffer"]
 
 
 @pytest.mark.parametrize("cell", ["sky130_fd_sc_hd__clkbuf_1", "sky130_fd_sc_hd__a2111oi_1"])
 def test_combinational_cells_remain_combinational(cell):
-    assert not scc.is_sequential_cell(cell)
+    assert not scc.is_sequential_cell(cell, liberty_text=LIBERTY_TEXT)

@@ -89,6 +89,7 @@ import _eda_pin as _pin  # noqa: E402 — the ONE place the pin is stated
 import _progress_run as _pr  # noqa: E402
 import _atomic_artefact as _aa  # noqa: E402
 import _prose_polarity as _polarity  # noqa: E402
+from librelane_contract import Refusal
 
 
 ANALOG_MODULE_PATTERNS = re.compile(
@@ -636,11 +637,17 @@ def _match_brace_block(text: str, start: int) -> str:
 
 def extract_cell_block(text: str, cell: str) -> Optional[str]:
     """Return the `cell (CELL) { ... }` block text (pure)."""
+    from _pad_ring import _liberty_group_body
+
     name = re.escape(cell)
-    m = re.search(r'\bcell\s*\(\s*(?:"' + name + r'"|' + name + r')\s*\)\s*\{', text)
+    tokens = re.finditer(
+        r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|'
+        r'(?P<cell>\bcell\s*\(\s*(?:"' + name + r'"|' + name + r')\s*\)\s*\{)',
+        text, re.S)
+    m = next((token for token in tokens if token.lastgroup == 'cell'), None)
     if not m:
         return None
-    return _match_brace_block(text, m.start())
+    return '{' + _liberty_group_body(text, m.end() - 1) + '}'
 
 
 def _parse_index(block: str, name: str) -> Optional[List[float]]:
@@ -1803,9 +1810,6 @@ def run_commercial_pdk_cell_correlation(
 #   * the stitched deck's endpoint node fails to swing ≥ 50 % VDD (wrong
 #     sensitisation for an unsupported gate family) → return None, no delay.
 
-# Sequential / non-combinational cell-name families (endpoint or launch flop;
-# never stitched as a combinational stage).
-_SEQ_CELL_RE = re.compile(r"^(?:E?S?DF|DFF|DLA|DLH|DLL|LAT|SDFF|LSR)", re.IGNORECASE)
 # Inverting combinational families (odd inversion → flips the arc polarity).
 _INVERTING_RE = re.compile(r"^(?:INV|NAND|NOR|XNOR|AOI|OAI|IMUX|MXI|IND)",
                            re.IGNORECASE)
@@ -1870,9 +1874,23 @@ def cell_inverts(cell: str) -> bool:
     return bool(_INVERTING_RE.match(_cell_family(cell)))
 
 
-def is_sequential_cell(cell: str) -> bool:
-    """True for flops/latches — never stitched as a combinational stage (pure)."""
-    return bool(_SEQ_CELL_RE.match(_cell_family(cell)))
+def is_sequential_cell(cell: str, liberty_text: str) -> bool:
+    """Read state declarations from this corner's cell, never its spelling."""
+    block = extract_cell_block(liberty_text, cell)
+    if block is None:
+        raise Refusal('LL_SPICE_LIBERTY_CELL_MISSING', cell)
+    depth = 0
+    for token in re.finditer(
+            r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|[{}]|'
+            r'(?P<state>\b(?:ff|latch|statetable)\s*\(|'
+            r'\bclock_gating_integrated_cell\s*:)', block, re.S):
+        if token[0] == '{':
+            depth += 1
+        elif token[0] == '}':
+            depth -= 1
+        elif depth == 1 and token.lastgroup == 'state':
+            return True
+    return False
 
 
 def tie_value_for_cell(cell: str) -> str:
@@ -1950,7 +1968,7 @@ def parse_sta_path(text: str) -> Optional[dict]:
     }
 
 
-def sta_path_stitch_score(text: str, subckt_names: set) -> int:
+def sta_path_stitch_score(text: str, subckt_names: set, liberty_text: str) -> int:
     """How many stitchable COMBINATIONAL stages a report's critical path yields
     (pure) — used to pick, among candidate STA reports, the one that exposes the
     richest combinational path (a bare flop→port path scores 0)."""
@@ -1960,7 +1978,7 @@ def sta_path_stitch_score(text: str, subckt_names: set) -> int:
     n = 0
     for r in p["rows"]:
         c = r["cell"]
-        if c in subckt_names and not is_sequential_cell(c) \
+        if c in subckt_names and not is_sequential_cell(c, liberty_text) \
                 and c.lower() not in ("in", "out"):
             n += 1
     return n
@@ -2079,7 +2097,7 @@ def resolve_path_stages(sta_path: dict, inst_map: dict, spef_caps: dict,
     of stage i>0 the pin on stage-(i-1)'s output net (real fanin chaining)."""
     comb_rows = [r for r in sta_path["rows"]
                  if r["cell"] in subckt_names
-                 and not is_sequential_cell(r["cell"])
+                 and not is_sequential_cell(r["cell"], liberty_text)
                  and r["cell"].lower() not in ("in", "out")]
     total_comb = len(comb_rows)
     if total_comb == 0:
@@ -2735,7 +2753,7 @@ def _is_fresh(path: Path, not_before: Optional[float]) -> bool:
 
 
 def _pick_sta_report(project: Path, subckt_names: set,
-                     not_before: Optional[float] = None) -> Optional[Path]:
+                     not_before: Optional[float] = None, *, liberty_text: str) -> Optional[Path]:
     """Pick the STA report whose critical path exposes the most stitchable
     combinational stages, and — AMONG REPORTS THAT TIE — the one that STATES
     the operating point it timed at.
@@ -2813,7 +2831,7 @@ def _pick_sta_report(project: Path, subckt_names: set,
         # 2026-09-21: three arms published a number no arm computed).
         if not _is_fresh(c, not_before):
             continue
-        score = (sta_path_stitch_score(text, subckt_names),
+        score = (sta_path_stitch_score(text, subckt_names, liberty_text),
                  sta_path_states_its_operating_point(text))
         if score[0] > 0 and score > best_score:
             best, best_score = c, score
@@ -2822,7 +2840,7 @@ def _pick_sta_report(project: Path, subckt_names: set,
 
 def post_route_basis_refusal(project: Path,
                              subckt_names: set,
-                             not_before: Optional[float] = None) -> Optional[str]:
+                             not_before: Optional[float] = None, *, liberty_text: str) -> Optional[str]:
     """Why no report was eligible, in the run's own terms — or None when one
     was.
 
@@ -2875,7 +2893,7 @@ def post_route_basis_refusal(project: Path,
                 f"{listing}. Refusing rather than falling back on a pre-layout "
                 f"estimate, which would correlate a post-layout deck against a "
                 f"no-parasitics basis and charge the difference to the design")
-    if not any(sta_path_stitch_score(t, subckt_names) > 0 for _c, t in eligible):
+    if not any(sta_path_stitch_score(t, subckt_names, liberty_text) > 0 for _c, t in eligible):
         names = ", ".join(c.name for c, _t in eligible)
         return (f"no post-route STA basis with a stitchable path: "
                 f"{len(eligible)} post-route report(s) carry the right basis "
@@ -2923,8 +2941,9 @@ def run_commercial_pdk_path_correlation(
 
     cells_text = cells_spice.read_text(errors="replace")
     subckt_names = set(re.findall(r"(?im)^\.SUBCKT\s+(\S+)", cells_text))
+    lib_text = liberty.read_text(errors="replace")
     sta_rpt = _pick_sta_report(project, subckt_names,
-                               this_run_layout_mtime(project))
+                               this_run_layout_mtime(project), liberty_text=lib_text)
     if not sta_rpt:
         return None
     sta_path = parse_sta_path(sta_rpt.read_text(errors="replace"))
@@ -2933,7 +2952,6 @@ def run_commercial_pdk_path_correlation(
 
     inst_map = parse_verilog_instances(netlist.read_text(errors="replace"))
     spef_caps = parse_spef_caps(spef.read_text(errors="replace"))
-    lib_text = liberty.read_text(errors="replace")
     resolved = resolve_path_stages(sta_path, inst_map, spef_caps,
                                    subckt_names, lib_text, max_stages)
     if not resolved:
@@ -3540,7 +3558,7 @@ def run_commercial_pdk_topN_path_correlation(
     # ── fallback: single best pre-existing report (opensta absent) ──
     if not sta_paths:
         rpt = _pick_sta_report(project, subckt_names,
-                               this_run_layout_mtime(project))
+                               this_run_layout_mtime(project), liberty_text=lib_text)
         if rpt:
             p = parse_sta_path(rpt.read_text(errors="replace"))
             if p and p["path_delay_ns"] > 0:
