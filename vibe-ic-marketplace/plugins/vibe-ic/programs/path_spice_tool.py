@@ -759,9 +759,8 @@ _PATH_ROW_RE = re.compile(
 
 def parse_path_report(text: str) -> Optional[Dict[str, Any]]:
     """One path of `report_checks -format full` with `slew cap input_pins`:
-    the data rows up to `data arrival time`, and the start and end the STA
-    measures between (the start pin's row -- a launching flop's clock pin or
-    an input port -- to the endpoint's)."""
+    the data rows up to `data arrival time`, and the combinational cone from
+    the launching flop's output pin or input port to the endpoint."""
     start = re.search(r"^Startpoint:\s+(\S+)", text, re.M)
     end = re.search(r"^Endpoint:\s+(\S+)", text, re.M)
     body = text.split('data arrival time')[0]

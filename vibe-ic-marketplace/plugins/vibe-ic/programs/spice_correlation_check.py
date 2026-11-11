@@ -1805,7 +1805,7 @@ def run_commercial_pdk_cell_correlation(
 
 # Sequential / non-combinational cell-name families (endpoint or launch flop;
 # never stitched as a combinational stage).
-_SEQ_CELL_RE = re.compile(r"^(?:S?DF|DFF|DLA|DLH|DLL|LAT|SDFF|LSR)", re.IGNORECASE)
+_SEQ_CELL_RE = re.compile(r"^(?:E?S?DF|DFF|DLA|DLH|DLL|LAT|SDFF|LSR)", re.IGNORECASE)
 # Inverting combinational families (odd inversion → flips the arc polarity).
 _INVERTING_RE = re.compile(r"^(?:INV|NAND|NOR|XNOR|AOI|OAI|IMUX|MXI|IND)",
                            re.IGNORECASE)
