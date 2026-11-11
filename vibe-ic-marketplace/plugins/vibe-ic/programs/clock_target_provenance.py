@@ -343,6 +343,8 @@ def _declared_pdk_table(project: Path, library: str, pdk: str, route=None):
             [c for c in (library, pdk) if c], route=route)
     except Exception:
         return None
+    if rep.get("invalid_route_cells"):
+        raise ValueError("L19_CONSTRAINT_AUTHORITY_CONFLICT: " + rep["note"])
     if not rep.get("period_ns"):
         return None
     return {"period_ns": float(rep["period_ns"]),

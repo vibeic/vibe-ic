@@ -120,3 +120,40 @@ def test_conflicting_rows_in_the_same_route_remain_ambiguous(tmp_path):
     docs = dcp.docs_in(tmp_path / "input/docs")
     assert dcp.declared_period_ns(docs, ["logic_slow"], route="ic")["ambiguous"]
     assert dcp.declared_period_ns(docs, ["logic_slow"], route="ip")["period_ns"] == 10
+
+
+@pytest.mark.parametrize("cell", ["chip", "ic_typo", ""])
+@pytest.mark.parametrize("route", ["ic", "ip", None])
+def test_invalid_route_cell_refuses_the_common_period(tmp_path, cell, route):
+    write_doc(tmp_path, "L9_constraints.md", f"""# Timing constraints
+
+| PDK | period (ns) |
+|---|---|
+| logic_slow | 10 |
+
+| Route | PDK | period (ns) |
+|---|---|---|
+| {cell} | logic_slow | 14 |
+""")
+    report = dcp.declared_period_ns(
+        dcp.docs_in(tmp_path / "input/docs"), ["logic_slow"], route=route)
+    assert report["ambiguous"] is True
+    assert report["period_ns"] is None
+    assert repr(cell) in report["note"]
+    assert "L9_constraints.md:" in report["note"]
+    with pytest.raises(ValueError, match="L19_CONSTRAINT_AUTHORITY_CONFLICT"):
+        l19._clock_target_record(tmp_path, {"pdk_target": "logic_slow"}, route=route)
+
+
+def test_invalid_route_for_another_pdk_preserves_the_selected_pdk(tmp_path):
+    write_doc(tmp_path, "L9_constraints.md", """# Timing constraints
+
+| Route | PDK | period (ns) |
+|---|---|---|
+| ic | logic_slow | 14 |
+| typo | logic_fast | 20 |
+""")
+    report = dcp.declared_period_ns(
+        dcp.docs_in(tmp_path / "input/docs"), ["logic_slow"], route="ic")
+    assert report["period_ns"] == 14
+    assert report["ambiguous"] is False
