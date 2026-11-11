@@ -47,6 +47,13 @@ retained observations on separate worker allocations. The paired source panel
 has the same 120 test IDs, changing 119 PASS / 1 FAIL to 120 PASS with
 NEW_FAILED=[]. The explicit two-thread native case passes in both arms.
 
+The v1.41.3 IC final-window continuation on image 0.4.77 also passes Step 96
+Final SDF gate-level replay in 543.9 s. All 36 Icarus cases across nine corners
+and all four Verilator cases pass, with 329,168 applied delays and zero
+annotation or functional errors. The professional case retains seed 1794359088
+and 82,215,675 ns of simulated work. The retained electrical-capacitance failure
+continues through signoff aggregation and adoption.
+
 ## Verification checklist
 
 1. **Synth quality**:
@@ -427,6 +434,26 @@ limits, base image **0.4.76**, stock tool before and fork-built tool after:
   **3/3** tests each and the Verilator **3/3** suite PASS.
 - Original requirements remain annotation/function errors **0** and applied
   delays **>0**. Both rows FAIL→PASS, NEW_FAILED=[] in this two-row comparison.
+
+### Scalar destination links retain their value filter
+
+A scalar output alias can terminate directly after a one-bit `BUFZ` strength
+conversion. Icarus must match that destination and insert the SDF delay with
+the destination signal's value filter. Preserve the conversion and source
+observations. Fork regression `interconnect_scalar_output_alias` measures
+independent 2 ns and 5 ns delays, shared wiring, unannotated fanout and assignment
+strength. The full 1,136-ID VVP panel changes from 1,117 PASS / 1 FAIL / 18 Not
+Implemented to 1,118 PASS / 18 Not Implemented, with NEW_FAILED=[].
+
+PWM4 IP v1.41.3 with author-tested Icarus head
+`a0786952db4e82eb50950f693303a809ca79ebdf` inside image 0.4.77 passes complete
+Steps 75 and 96. Candidate coverage is three Icarus and four Verilator cases,
+with 25,401 applied delays. Final coverage is 27 Icarus cases across nine corners
+and four Verilator cases, with 224,490 applied delays. Annotation errors fall
+from 1 / 9 to 0 / 0. Before repair the timing arm stopped after its first case
+at each corner. The after runs complete the original directed and professional
+suites with zero GLS failures. Electrical capacitance remains open. The native
+repair and regression are in [Icarus PR 23](https://github.com/vibeic/iverilog/pull/23).
 
 The exact increase in applied records is evidence that the missing paths were
 annotated, not discarded. These are native narrow proofs using the fixed fork;
