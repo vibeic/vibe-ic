@@ -288,6 +288,16 @@ Full PWM4 chain proof is separate from these measured narrow tests.
 
 ## Captured rule
 
+For a cocotb GLS shim, drive declared logical inputs through the existing
+`bridge_bench_inputs` continuous-assignment boundary before SDF annotation.
+Use native chip preparation only when its configured chip top matches the
+requested netlist top; retained chip metadata must not block an IP replay.
+Keep output and true bidirectional ports undriven by this input bridge. A
+missing SDF interconnect is an annotation failure even if functional checks
+pass, and an unsupported clock setting remains `NOT_MEASURED`.
+
+## Captured rule
+
 A hard-macro GLS boundary needs its original SDC input arrival times just as a
 pad boundary does. Recording `input_arrivals` without driving that delay models
 a different SRAM environment: new synchronous read data can reach delayed

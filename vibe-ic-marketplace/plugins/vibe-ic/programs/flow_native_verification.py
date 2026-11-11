@@ -828,22 +828,49 @@ def gls(project, directory, tool, commands, *, state, config):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
         if bench.suffix == ".py":
             from _specrtl_common import parse_rtl_ports
-            _, ports = parse_rtl_ports(text, top)
+            _, ports = parse_rtl_ports(signal_text, top)
             if not ports or any(type(port.width) is not int or port.width < 1 for port in ports):
                 row["detail"] = "The native netlist's top port dimensions are unavailable for the cocotb shim."
+                return lambda: (row, reports, commands)
+            driver_inputs = {port.name: port.width for port in ports if port.direction == "input"}
+            try:
+                chip = project / "work/flow/chip"
+                record = project / native.CHIP_TOP_RECORD_REL
+                if (chip / "preparation.json").is_file():
+                    chip_top = json.loads((chip / "config.json").read_text())["DESIGN_NAME"]
+                else:
+                    chip_top = json.loads(record.read_text()).get("chip_top_module") if record.is_file() else None
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                chip_top = None
+            try:
+                if chip_top == top:
+                    binding = native.declared_dut_binding(project, None, signal_text)
+                    if binding["dut_module"] != top:
+                        raise ValueError("The declared chip binding disagrees with the native configured top.")
+                    driver_inputs = binding.get("input_ports", driver_inputs)
+                    row["dut_binding"] = binding
+            except (OSError, ValueError, KeyError) as exc:
+                row["detail"] = str(exc)
                 return lambda: (row, reports, commands)
             shim = work / "annotation.v"
             declarations = []
             from gls_workload import interface_only
             interface = compiled_simulator and interface_only(bench, {port.name for port in ports})
             for port in ports:
-                kind = {"input": "reg", "output": "wire", "inout": "tri"}[port.direction]
+                kind = ("reg" if port.name in driver_inputs else
+                        {"input": "wire", "output": "wire", "inout": "tri"}[port.direction])
                 width = f"[{port.width - 1}:0] " if port.width > 1 else ""
                 visible = " /* verilator public_flat_rw */" if interface else ""
                 declarations.append(f"{kind} {width}{port.name}{visible};")
             connections = ",".join(f".{port.name}({port.name})" for port in ports)
             wrapper = ("module flow_sdf_tb;\n" + "\n".join(declarations)
                        + f"\n{top} dut({connections});\nendmodule\n")
+            try:
+                wrapper, row["input_driver_bridges"] = native.bridge_bench_inputs(
+                    wrapper, top, "dut", driver_inputs, signal_text)
+            except (OSError, ValueError, KeyError) as exc:
+                row["detail"] = str(exc)
+                return lambda: (row, reports, commands)
             shim.write_text(wrapper if not arm.owns_timing else native.inject_sdf_annotation(
                 wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True))
             makefile = work / "simulation.mk"

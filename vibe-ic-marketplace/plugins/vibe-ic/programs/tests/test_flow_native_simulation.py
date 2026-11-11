@@ -191,6 +191,115 @@ def test_declared_runtime_supplies_cocotb_without_host_tools(tmp_path, outcome, 
         assert bool(result["exit_code"]) == (outcome == "fail")
 
 
+@pytest.mark.parametrize("chip", [
+    False, True, pytest.param("retained", id="retained_chip_metadata"),
+    pytest.param("incomplete_native", id="incomplete_native_metadata"),
+    pytest.param("malformed_legacy", id="malformed_legacy_metadata"),
+])
+@pytest.mark.parametrize("clock_style", ["constant", "unsupported"])
+def test_cocotb_gls_drives_declared_inputs_through_native_interconnect(tmp_path, chip, clock_style):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config", "make")):
+        pytest.skip("Native Icarus, cocotb and make are required")
+    from flow_native_verification import gls
+
+    project, directory = tmp_path / "project", tmp_path / "run"
+    project.mkdir()
+    directory.mkdir()
+    model = project / "pads.v"
+    model.write_text("`timescale 1ns/1ps\n"
+        "module input_pad(PAD,Y); inout PAD; output Y; assign Y=PAD;\n"
+        "specify (PAD=>Y)=(0,0); endspecify endmodule\n"
+        "module output_pad(A,PAD); input A; inout PAD; assign PAD=A;\n"
+        "specify (A=>PAD)=(0,0); endspecify endmodule\n")
+    top = "chip_unit" if chip is True else "unit"
+    header = "pad_clk,pad_data,pad_io,pad_result"
+    directions = ("inout pad_clk,pad_data,pad_io,pad_result;\n" if chip is True else
+                  "input pad_clk,pad_data; inout pad_io; output pad_result;\n")
+    body = ("wire clock_net,data_net,result_net;\n"
+            "input_pad clock_input(.PAD(pad_clk),.Y(clock_net));\n"
+            "input_pad data_input(.PAD(pad_data),.Y(data_net));\n"
+            "output_pad result_output(.A(result_net),.PAD(pad_result));\n")
+    netlist = project / "netlist.v"
+    netlist.write_text(f"module {top}({header});\n" + directions + body
+                       + "assign result_net=data_net;\nendmodule\n")
+    if chip is True or chip == "retained":
+        rtl = project / "core.v"
+        rtl.write_text("module core_unit(clk,data,io,result); input clk,data; inout io; output result; "
+                       "assign result=data; endmodule\n")
+        preparation = project / "work/flow/chip"
+        preparation.mkdir(parents=True)
+        chip_top = "retained_chip" if chip == "retained" else top
+        (preparation / "config.json").write_text(json.dumps({
+            "DESIGN_NAME": chip_top, "VERILOG_FILES": [str(rtl)]}))
+        (preparation / "preparation.json").write_text(json.dumps({
+            "pads": {
+                "clock_input": {"core_pin": "Y", "terminal": "PAD"},
+                "data_input": {"core_pin": "Y", "terminal": "PAD"},
+                "result_output": {"core_pin": "A", "terminal": "PAD"}},
+            "ports": [{"name": name, "width": 1, "direction": direction}
+                      for name, direction in [("clk", "input"), ("data", "input"),
+                                              ("io", "inout"), ("result", "output")]]}))
+        (preparation / "wrapper.v").write_text(f"module {chip_top}({header});\n" + directions + body
+            + "core_unit u_core(.clk(clock_net),.data(data_net),.io(pad_io),.result(result_net));\n"
+            "endmodule\n")
+    elif chip == "incomplete_native":
+        preparation = project / "work/flow/chip"
+        preparation.mkdir(parents=True)
+        (preparation / "preparation.json").write_text("{}\n")
+    elif chip == "malformed_legacy":
+        from sdf_gate_sim import CHIP_TOP_RECORD_REL
+        record = project / CHIP_TOP_RECORD_REL
+        record.parent.mkdir(parents=True)
+        record.write_text("{unreadable legacy record\n")
+    sdf = project / "timing.sdf"
+    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "' + top + '") '
+        '(DIVIDER /) (TIMESCALE 1ns)\n'
+        '(CELL (CELLTYPE "' + top + '") (INSTANCE) (DELAY (ABSOLUTE\n'
+        '(INTERCONNECT pad_clk clock_input/PAD (0.1:0.1:0.1))\n'
+        '(INTERCONNECT pad_data data_input/PAD (0.1:0.1:0.1))))))\n')
+    sdc = project / "clock.sdc"
+    sdc.write_text("set_units -time ns\ncreate_clock -period 25.9 [get_ports pad_clk]\n")
+    bench = project / "tb_boundary.py"
+    period = "PERIOD_NS" if clock_style == "constant" else "10"
+    expected_ps = 25900 if clock_style == "constant" else 10000
+    bench.write_text("import cocotb\nfrom cocotb.clock import Clock\n"
+        "from cocotb.triggers import RisingEdge, Timer\n"
+        "from cocotb.utils import get_sim_time\nPERIOD_NS=10\n"
+        "@cocotb.test()\nasync def check(dut):\n"
+        "    dut.pad_data.value=0\n"
+        f"    cocotb.start_soon(Clock(dut.pad_clk, {period}, unit='ns').start())\n"
+        "    await RisingEdge(dut.pad_clk)\n    first=get_sim_time(unit='ps')\n"
+        "    await RisingEdge(dut.pad_clk)\n    measured=get_sim_time(unit='ps')-first\n"
+        "    print(f'BOUNDARY_CLOCK_PS={measured}', flush=True)\n"
+        f"    assert measured=={expected_ps}\n"
+        "    for value in (0,1,0):\n        dut.pad_data.value=value\n"
+        "        await Timer(2,unit='ns')\n        assert int(dut.pad_result.value)==value\n"
+        "    assert str(dut.pad_io.value).lower()=='z'\n")
+    original = bench.read_bytes()
+    result = gls(project, directory, {"testbenches": [str(bench)]}, Commands(directory),
+                 state={"nl": str(netlist), "sdf": {"nom_tt": str(sdf)}, "sdc": str(sdc)},
+                 config={"DESIGN_NAME": top, "PAD_VERILOG_MODELS": [str(model)]})
+    row, = result["native_steps"]
+    assert row["status"] == ("PASS" if clock_style == "constant" else "NOT_MEASURED"), result
+    assert row["sdf_errors"] == 0 and row["sdf_delays_applied"] == 2, result
+    assert row["failures"] == 0, result
+    assert set(row["input_driver_bridges"]) == {"pad_clk", "pad_data"}
+    emitted = (directory / "corner_1/annotation.v").read_text()
+    assert "reg pad_clk;" in emitted and "reg pad_data;" in emitted
+    assert "tri pad_io;" in emitted
+    assert ("tri pad_result;" if chip is True else "wire pad_result;") in emitted
+    if chip is not True:
+        assert "dut_binding" not in row
+    assert bench.read_bytes() == original
+    logs = "\n".join(Path(path).read_text(errors="replace") for path in result["reports"]
+                     if str(path).endswith(".log"))
+    assert f"BOUNDARY_CLOCK_PS={expected_ps}" in logs, logs
+    assert "Could not find intermodpath!" not in logs, logs
+    assert ("COCOTB_CLOCK_UNBOUND:" in logs) == (clock_style == "unsupported")
+    if clock_style == "unsupported":
+        assert "gls_failures" not in result["metrics"]
+
+
 @pytest.mark.parametrize("four_state,failures", [(True, 0), (False, 1)])
 def test_icarus_result_judges_functional_checks_when_exit_is_zero(tmp_path, four_state, failures):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "verilator", "verilator_coverage")):
