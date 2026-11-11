@@ -47,8 +47,15 @@ Execution stays local within the CPU budget by default. The optional
 `--spool OUTPUT RESULTS` publishes self-contained jobs through the caller's
 job-folder spool. Each folder contains `job.json` and `run.sh`; the worker writes
 its native `exit-code.txt` after collecting the native project under `reports/`.
-The adapter reads native reports and preserves failed results. It removes its
-own published job copy after collection; returned evidence stays in RESULTS.
+The adapter reads native reports and preserves failed results. Child jobs
+declare CPU, average CPU, memory and disk resources for the caller's scheduler.
+After the reference returns, trial average CPU requests use its measured
+CPU seconds / wall seconds, bounded by one and the per-job CPU budget.
+It collects each project and launch diagnostics before removing its consumed
+outbox/results payloads. Missing or incomplete returns become NOT_MEASURED
+after `VIBEIC_PPA_SPOOL_TIMEOUT_SECONDS` (default604800 seconds, seven days),
+with the reason retained; no automatic retry is submitted. This bounds queue
+waiting and does not change native limits or the trial budget.
 Container scratch comes from the job environment, with `VIBEIC_TMP` set to the
 mounted scratch root. The adapter contains no host inventory or dispatcher.
 Level 3 first runs the existing Level 2 exploration, then the unchanged native
@@ -83,8 +90,10 @@ better, and worst setup slack is at least equal. Equal area or power counts
 as not better. Hold slack is displayed for both designs with met / not met
 against zero and is excluded from scoring. Native limits and checks retain
 their existing authority. Level 4 uses this baseline as its improvement target.
-`--spool OUTPUT RESULTS` runs Level 3 in a self-contained native job using the
-existing spool; native Ray resources and OpenROAD threads share its CPU budget.
+`--spool OUTPUT RESULTS` first fans out Level 2 trials through that same spool,
+then publishes one self-contained job for only the native Level 3 searches.
+The native job reuses the measured reference and does not repeat Level 2.
+Native Ray resources and OpenROAD threads share its CPU budget.
 
 AutoTuner dependencies must already be in the EDA runtime. A failed native
 import is NOT_MEASURED with its log and reason; LibreLane still runs. Product

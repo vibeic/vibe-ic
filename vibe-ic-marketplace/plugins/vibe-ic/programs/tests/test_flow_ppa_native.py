@@ -63,7 +63,8 @@ def test_missing_native_runtime_reports_the_import_error(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('runtime,adopted', [(True, True), (False, True), (True, False)])
-def test_level3_publishes_level2_and_reports_clean_native_baseline(tmp_path, monkeypatch, runtime, adopted):
+@pytest.mark.parametrize('spool', [None, ('outbox', 'returned')])
+def test_level3_publishes_level2_and_reports_clean_native_baseline(tmp_path, monkeypatch, runtime, adopted, spool):
     project = tmp_path / 'project'
     project.mkdir()
     settings = {'CLOCK_PERIOD': 20, 'PDK': 'process', 'STD_CELL_LIBRARY': 'cells', 'STA_CORNERS': ['ss', 'tt', 'ff']}
@@ -90,6 +91,7 @@ def test_level3_publishes_level2_and_reports_clean_native_baseline(tmp_path, mon
     def with_saved_level2(project, output, **kwargs):
         if kwargs['ppa_level'] != 2:
             return explore(project, output, **kwargs)
+        assert kwargs['spool'] == spool
         rows = [trial(output, 'reference', 100, False), trial(output, 'level2-best', 98, adopted)]
         return {'variants': rows, 'selected': 'level2-best' if adopted else None,
                 'selected_project': rows[1]['project'] if adopted else None}
@@ -107,8 +109,16 @@ def test_level3_publishes_level2_and_reports_clean_native_baseline(tmp_path, mon
         {'backend': 'orfs', 'state': 'NOT_MEASURED', 'reason': 'runtime absent', 'trials': []})
     monkeypatch.setattr(native, 'imported_trial', lambda p, out, name, source, backend, config:
                         trial(out, name, {'ll': 95, 'clean': 90, 'dirty': 1}[source], source != 'dirty'))
+    calls = []
+
+    def queued_search(project, output, **kwargs):
+        calls.append(kwargs)
+        return native.search_native(project, output, cpus=kwargs['cpus'], samples=kwargs['samples'])
+
+    monkeypatch.setattr(native, 'spooled', queued_search)
     assert flow_explore.explore_public(project, level=3, level_source='CLI',
-                                       flow_args=['--route', 'ip']) == (0 if adopted else 1)
+                                       flow_args=['--route', 'ip'], spool=spool) == (0 if adopted else 1)
+    assert calls == ([{'cpus': 8, 'samples': 150, 'spool': spool}] if spool else [])
     public = json.loads((project / 'reports/flow_engine.json').read_text())
     results = Path(public['ppa']['results'])
     result = json.loads(results.read_text())
