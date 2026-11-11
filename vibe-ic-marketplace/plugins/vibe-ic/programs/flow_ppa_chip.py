@@ -57,8 +57,15 @@ def orfs_inputs(config, directory):
     settings = directory / "chip-settings.tcl"
     environment = {key: value for key, value in config.items() if value is not None
                    and (key.startswith(("PAD_", "PDN_", "SCL_")) or key in {
-                       "DIE_AREA", "CORE_AREA", "VDD_NETS", "GND_NETS", "VDD_PIN", "GND_PIN"})}
+                       "DIE_AREA", "CORE_AREA", "VDD_NETS", "GND_NETS", "VDD_PIN", "GND_PIN",
+                       "CLOCK_PORT", "CLOCK_PERIOD", "IO_DELAY_CONSTRAINT", "TIME_DERATING_CONSTRAINT",
+                       "MAX_FANOUT_CONSTRAINT", "MAX_TRANSITION_CONSTRAINT", "OUTPUT_CAP_LOAD",
+                       "CLOCK_UNCERTAINTY_CONSTRAINT", "CLOCK_TRANSITION_CONSTRAINT",
+                       "SYNTH_DRIVING_CELL", "SYNTH_CLK_DRIVING_CELL"})}
     environment.update(SCRIPTS_DIR=str(scripts), _TCL_ENV_IN=str(settings))
+    sdc = config.get("SIGNOFF_SDC_FILE") or config.get("PNR_SDC_FILE")
+    if sdc:
+        environment["_SDC_IN"] = str(sdc)
     settings.write_text("".join(f"set ::env({key}) {TclUtils.escape(TclStep.value_to_tcl(value))}\n"
                                 for key, value in environment.items()))
     operations = {
@@ -70,6 +77,7 @@ def orfs_inputs(config, directory):
 }
 """ + "source " + TclUtils.escape(str(config.get("PAD_CFG") or scripts / "openroad/common/pad_cfg.tcl")) + "\n",
         "pdn": "source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\nread_pdn_cfg\n",
+        "shared-sdc": "source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\nread_current_sdc\n",
     }
     for name, operation in operations.items():
         (directory / (name + ".tcl")).write_text(
@@ -92,10 +100,15 @@ def orfs_inputs(config, directory):
                 map(str, toolbox.filter_views(view_config, config["LIB"])))
             if native_corner == "BC":
                 pad_config = view_config
+    # ORFS carries serialized SDC between stages. Refresh the shared input
+    # after cells are inserted so its pin collections also constrain those
+    # cells before later repair and scoring, just as fresh signoff does.
+    refresh = {key: str(directory / "shared-sdc.tcl") for key in (
+        "POST_CTS_TCL", "POST_GLOBAL_ROUTE_TCL", "PRE_FINAL_REPORT_TCL")} if sdc else {}
     return {"FOOTPRINT_TCL": str(directory / "footprint.tcl"),
             "GLOBAL_CONNECT_TCL": str(directory / "global-connect.tcl"),
             "PDN_TCL": str(directory / "pdn.tcl"),
             "ADDITIONAL_LEFS": " ".join(map(str, config.get("PAD_LEFS") or [])),
             "ADDITIONAL_GDS": " ".join(map(str, config.get("PAD_GDS") or [])),
             "ADDITIONAL_LIBS": " ".join(map(str, toolbox.filter_views(pad_config, config["PAD_LIBS"]))),
-            **timing}
+            **timing, **refresh}

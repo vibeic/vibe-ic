@@ -66,6 +66,9 @@ IP and its footprint/global-connection/PDN chip hooks for IC. The chip hooks
 consume the PDK views and native Chip pad/PDN scripts; pad placement is not
 reimplemented. Both IC arms retain the adopted design's pad wrapper, ordered
 pad lists, die/core and SDC, without inheriting its free Level 2 tuning knobs.
+GF180 ORFS uses the declared PDK's standard-cell timing views for optimization
+and signoff. Its native stage hooks refresh the shared SDC after cell insertion
+and before final reporting, retaining constraints on newly inserted pins.
 Fixed chip geometry removes utilization/aspect search axes and uses ORFS's
 explicit die/core initialization alone.
 ORFS AutoTuner runs `tune --algorithm hyperopt --stop_stage finish`, seed42,
