@@ -822,7 +822,7 @@ def gls(project, directory, tool, commands, *, state, config):
             return lambda: (row, reports, commands)
         clock_unmeasured = False
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
-        flags = (["-Wno-fatal", "--threads", str(tool.get("simulation_threads", 4))]
+        flags = (["-Wno-fatal", "--threads", str(tool.get("simulation_threads", 1))]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
         for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in models)]):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
