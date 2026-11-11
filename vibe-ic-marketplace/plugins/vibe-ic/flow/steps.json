@@ -2594,6 +2594,7 @@
         "kind": "librelane",
         "steps": [
           "OpenROAD.CTS",
+          "Vibeic.ClockNetRepair",
           "OpenROAD.STAMidPNR"
         ]
       },
