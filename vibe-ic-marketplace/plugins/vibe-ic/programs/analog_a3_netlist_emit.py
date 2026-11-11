@@ -1984,7 +1984,7 @@ _OP_ROW_RE = re.compile(
     r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*$")
 
 
-def dc_op_rail_excursions(log_text: str, supply_v: Optional[float]
+def dc_op_rail_excursions(log_text: str, supply_v: Optional[float], *, values=None
                           ) -> List[Tuple[str, float]]:
     """INTERNAL node voltages the OPERATING POINT put outside the block's rails.
 
@@ -2012,11 +2012,10 @@ def dc_op_rail_excursions(log_text: str, supply_v: Optional[float]
     margin = abs(float(supply_v)) * DC_OP_RAIL_MARGIN_FRACTION
     hi, lo = float(supply_v) + margin, -margin
     worst: Dict[str, float] = {}
-    for raw in (log_text or "").splitlines():
-        m = _OP_ROW_RE.match(raw)
-        if not m:
-            continue
-        name = m.group(1)
+    rows = (values.items() if values is not None else
+            ((m.group(1), m.group(2)) for raw in (log_text or "").splitlines()
+             if (m := _OP_ROW_RE.match(raw))))
+    for name, value in rows:
         if "#branch" in name or name.lower() in ("temp", "tnom"):
             continue
         # INTERNAL TO THE BLOCK, which is what the invariant is about. A node
@@ -2029,7 +2028,7 @@ def dc_op_rail_excursions(log_text: str, supply_v: Optional[float]
         if "." not in name:
             continue
         try:
-            v = float(m.group(2))
+            v = float(value)
         except ValueError:
             continue
         if v > hi or v < lo:

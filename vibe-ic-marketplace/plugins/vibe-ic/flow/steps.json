@@ -519,8 +519,8 @@
             "line": 3073
           },
           "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "operating_point_targets"
+            "kind": "declared_analog_specs",
+            "analysis": "OP"
           },
           "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
         }

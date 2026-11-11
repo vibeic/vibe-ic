@@ -165,7 +165,7 @@ def _source_unit_value(value, key, spec, native_units=None):
     return value * native / wanted, ""
 
 
-def declared_spec_checks(project, *, config=None, metrics=None):
+def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
     """Compare every source spec with each real corner's native number."""
     from analog_real_corner_sweep import normalize_spec_label, resolve_spec, _verdict
     from corner_yield_vs_spec_check import _corner_measured, _violates
@@ -181,7 +181,14 @@ def declared_spec_checks(project, *, config=None, metrics=None):
             report = project / "analog" / name / "corner_results.json"
         measured = _read(report, {}) or {}
         current = (metrics or {}).get(name)
-        if isinstance(current, dict) and current.get("native_step") != "A08":
+        if analysis == "OP":
+            current = current if isinstance(current, dict) else {}
+            corners = [{"name": "native OP", "measurements": current.get("op_measurements", {}),
+                        "units": current.get("op_units", {}),
+                        "executed": current.get("native_executed") is True and current.get("native_step") == "A05"}]
+            measured = {}
+            report = Path(current.get("native_report") or report)
+        elif isinstance(current, dict) and current.get("native_step") != "A08":
             corners = current.get("corners")
             if corners:
                 corners = [{"executed": current.get("native_executed") is True, **corner}
@@ -196,6 +203,12 @@ def declared_spec_checks(project, *, config=None, metrics=None):
         for spec in _spec_rows(block):
             label = str(spec.get("name") or spec.get("spec") or "unnamed")
             key = normalize_spec_label(label, kind) or label.casefold()
+            if analysis == "OP":
+                from ams_analysis_select import _classify
+                binding = spec.get("measurement") or {}
+                bound_analysis = str(binding.get("analysis", "")).upper()
+                if _classify(key, converter=True) != ".op" and bound_analysis != "OP":
+                    continue
             limit = {field: spec[field] for field in ("min", "max", "target") if field in spec}
             for corner in corners:
                 if not isinstance(corner, dict):
