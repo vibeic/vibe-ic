@@ -562,6 +562,16 @@ analog access pins connected to the clock pad. That separate tool defect is
 OpenSTA PR 29; its native circuit controls establish the repair, while actual
 path correlation still requires the complete consumer replay.
 
+## Captured rule — Keep enabled flops outside the combinational cone
+
+Enabled flop families such as EDF remain sequential cells. The existing
+path-correlation method compares their output pin through the combinational
+cone, so exclude their clock-to-Q stage just as for other launch flops.
+When a native Liberty table cannot be derived, check the cell's `ff`
+declaration and the selected timing type: a clock-pin `min_pulse_width`
+constraint is not a `cell_rise` or `cell_fall` table. Correct the cell
+classification and retain the original Liberty-grid calculation and limits.
+
 ## Captured rule — Load the selected PDK's native ngspice startup
 
 Before diagnosing a SPICE convergence failure, check the selected PDK's
