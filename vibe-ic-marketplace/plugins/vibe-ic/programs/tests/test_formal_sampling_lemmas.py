@@ -109,6 +109,7 @@ prep -top fixture
     assert metadata['new_assumptions'] == 0
     assert metadata['comparison_transfers'] >= 1
     assert metadata['original_bytes_preserved']
+    assert not {'source_sha256', 'output_sha256', 'generator_sha256'} & metadata.keys()
     # Read the retained artifact: every original check/FF is unchanged verbatim.
     assert after.read_text().startswith(before.read_text()[:-4])
     assert 'parameter \\FLAVOR "assume"' not in after.read_text()
@@ -177,3 +178,4 @@ prep -top fixture
     assert not list((output / 'proof_1_1').rglob('invariant_after.il'))
     metadata = list((output / 'proof_1_2').rglob('invariant_after.invariants.json'))
     assert len(metadata) == 1 and json.loads(metadata[0].read_text())['candidate_clauses'] > 0
+    assert 'original_aig_sha256' not in json.loads(metadata[0].read_text())

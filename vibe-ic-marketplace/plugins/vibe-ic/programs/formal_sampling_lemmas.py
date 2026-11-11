@@ -4,7 +4,7 @@ Equal-clock, equal-enable registers with equal D inputs agree after capture.
 A registered equality also agrees with equality of the corresponding captured
 operands. All generated facts are ASSERTs, never assumptions.
 """
-import argparse, collections, hashlib, json, re, shlex
+import argparse, collections, json, re, shlex
 from pathlib import Path
 
 def generate(original, model):
@@ -169,8 +169,9 @@ def generate(original, model):
     assert observations and transfers, 'no supported comparison-sampling identities; refuse empty helper generation'
     added = ''.join(blocks)
     result = original[:-4] + added + 'end\n'
-    assert result.replace(added, '', 1) == original
-    return (result, {'original_bytes_preserved': True, 'added_only': 'Read-only capture markers, combinational relations and ASSERTs. Original FFs, checks, inputs, clocks, resets and initialization unchanged.', 'new_assertions': len(observations), 'comparison_transfers': transfers, 'capture_markers': len(seen), 'new_assumptions': 0, 'relations': observations})
+    preserved = result.replace(added, '', 1).encode() == original.encode()
+    assert preserved
+    return (result, {'original_bytes_preserved': preserved, 'added_only': 'Read-only capture markers, combinational relations and ASSERTs. Original FFs, checks, inputs, clocks, resets and initialization unchanged.', 'new_assertions': len(observations), 'comparison_transfers': transfers, 'capture_markers': len(seen), 'new_assumptions': 0, 'relations': observations})
 
 def global_monitors(text):
     """Add stronger unclocked monitor hypotheses; they remain checked ASSERTs."""
@@ -193,7 +194,7 @@ def global_monitors(text):
         records.append({'original_cell': name, 'helper_cell': newname, 'A': a, 'EN': en})
     added = ''.join(blocks)
     result = text[:-4] + added + 'end\n'
-    assert result.replace(added, '', 1) == text
+    assert result.replace(added, '', 1).encode() == text.encode()
     return result, records
 
 
@@ -272,7 +273,6 @@ def main():
         result, monitors = global_monitors(result)
         meta['global_monitor_assertions'] = monitors
     a.output.write_text(result)
-    meta.update(source_sha256=hashlib.sha256(a.source.read_bytes()).hexdigest(), output_sha256=hashlib.sha256(a.output.read_bytes()).hexdigest(), generator_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     a.output.with_suffix('.relations.json').write_text(json.dumps(meta, indent=2) + '\n')
     print(json.dumps({k: meta[k] for k in ['new_assertions', 'comparison_transfers', 'capture_markers', 'new_assumptions', 'original_bytes_preserved']}))
 if __name__ == '__main__':

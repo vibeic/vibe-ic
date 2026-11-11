@@ -6,7 +6,6 @@ with every original assertion. No clause becomes an assumption.
 """
 import argparse
 import fnmatch
-import hashlib
 import json
 import re
 import shutil
@@ -192,7 +191,7 @@ def append_assertions(original, terms):
     cell('$assert', {}, {'A': guarded, 'EN': "1'1"})
     added = ''.join(blocks)
     result = original[:-4] + added + 'end\n'
-    assert result.replace(added, '', 1) == original
+    assert result.replace(added, '', 1).encode() == original.encode()
     return result
 
 
@@ -244,7 +243,7 @@ def main():
     metadata = {'native_assertions_before_candidates': len(names), 'producer_supports': sorted(supports),
                 'excluded_assertions_get_no_credit': excluded, 'candidate_clauses': len(terms),
                 'candidate_checked_assertions': 1, 'new_assumptions': 0,
-                'all_prepared_model_bytes_preserved': True, 'original_aig_sha256': hashlib.sha256(source_aig).hexdigest(),
+                'all_prepared_model_bytes_preserved': True,
                 'scope': 'All candidate clauses remain assertions. The complete original native SBY task must prove basis and induction. No excluded-target credit from the control producer.'}
     output.with_suffix('.invariants.json').write_text(json.dumps(metadata, indent=2) + '\n')
     print(json.dumps(metadata, indent=2))
