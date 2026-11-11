@@ -733,7 +733,9 @@ def _native_reference_transport(tmp_path, monkeypatch, *, damage='', companion=F
             script = write(directory / 'arm.tcl', 'SOFTWARE_FIXTURE_ONLY main STA\nreport_dcalc\n')
             log = write(directory / 'sta.log', 'SOFTWARE_FIXTURE_ONLY main STA\n')
             arm = dict(corner='nom_typ', simulator='ngspice', inputs=inputs, ocv_late_derate=1.0,
-                spef=str(p / inputs['spef']), spef_sha256=inputs['sha256']['spef'],
+                spef=str(p / inputs['spef']),
+                spef_sha256=(ordinary.LC.digest(p / inputs['spef']) if damage == 'unresolved_ndw'
+                             else inputs['sha256']['spef']),
                 cells={'path': str(cells)}, models={'path': str(models)},
                 sta_rc=0, sta_execution={'tool': 'OpenSTA', 'rc': 0, 'argv': ['sta', str(script)],
                     'script': str(script), 'log': str(log)}, image=image, project=p, mounts=[],
@@ -771,6 +773,11 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
         assert not row['pdk_characterisation']['complete']
         assert row['design_reference_ns'] is None
         assert row['error_pct'] == row['raw_error_pct']
+        if damage == 'unresolved_ndw':
+            assert {item['reason'] for item in row['pdk_characterisation']['incomplete']} <= {
+                'selected input pin/edge has no declared native driver waveform',
+                'selected input pin/edge driver waveform is unresolved'}
+            assert row['pdk_characterisation']['incomplete']
     else:
         assert row['pdk_characterisation']['complete']
         assert row['sta_wire_ns'] == pytest.approx(.1)
