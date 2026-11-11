@@ -39,16 +39,16 @@ def test_native_helpers_cannot_hide_a_failed_original_or_strengthening(tmp_path,
       logic [7:0] qa, qb;
       logic eq_q;
       logic valid = 0;
-      logic toggle = 0;
+      logic [1:0] phase = 0;
       always @(posedge clk) begin
         qa <= a;
         qb <= b;
         eq_q <= (a == b);
         valid <= 1;
-        toggle <= !toggle;
+        phase <= (phase == 2) ? 0 : phase + 1;
       end
       Original: assert property (@(posedge clk) !valid || ({predicate}));
-      Control: assert property (@(posedge clk) !valid || toggle != $past(toggle));
+      Control: assert property (@(posedge clk) phase < 3);
       {extra}
     endmodule
     ''')
