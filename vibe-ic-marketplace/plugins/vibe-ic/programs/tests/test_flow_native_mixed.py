@@ -36,7 +36,8 @@ def test_mixed_top_comes_from_documents_before_rtl_exists(tmp_path):
 
 
 @pytest.mark.parametrize('declaration', ['block_list', 'L5'])
-def test_interface_audit_is_documentary(tmp_path, declaration):
+@pytest.mark.parametrize('complete', [False, True])
+def test_interface_audit_is_documentary(tmp_path, declaration, complete):
     root = tmp_path / "phase3/analog"
     (root / "block").mkdir(parents=True)
     if declaration == 'block_list':
@@ -45,11 +46,18 @@ def test_interface_audit_is_documentary(tmp_path, declaration):
         docs = tmp_path / 'phase1/generated_docs'
         docs.mkdir(parents=True)
         (docs / 'L5_ADI_SPEC.json').write_text('{"analog_blocks":[{"name":"block"}]}')
-    (root / "block/interface.json").write_text('{"pins":[{"name":"a","direction":"input","type":"analog","voltage_domain":"1.8V"}]}')
+    pin = {"name": "a"}
+    if complete:
+        pin.update(direction="input", type="analog", voltage_domain="1.8V")
+    (root / "block/interface.json").write_text(json.dumps({"pins": [pin]}))
     result = invoke(tmp_path, "M01")
-    assert result["ran"] and result["metrics"]["interface_errors"] == 0
+    assert result["ran"] and result["metrics"] == {}
     assert "no electrical measurement" in result["detail"]
-    assert evaluate(ToolResult(**result), []) == "PASS"
+    report = json.loads(Path(result["reports"][0]).read_text())
+    assert report["summary"]["errors"] == (0 if complete else 1)
+    assert report["passed"] is complete
+    assert any(item["severity"] == "ERROR" for item in report["findings"]) is not complete
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED"
 
 
 @pytest.mark.parametrize("step", ["M02", "M06", "M08"])

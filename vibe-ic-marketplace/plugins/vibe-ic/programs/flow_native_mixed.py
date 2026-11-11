@@ -50,11 +50,10 @@ def _m01(project, directory):
     report = directory / "mixed_interface.json"
     report.write_text(json.dumps(asdict(result), indent=2) + "\n")
     skipped = result.summary.get("skipped", False)
-    status = "NOT_MEASURED" if skipped else "PASS" if result.passed else "FAIL"
     detail = ("Interface documentation audit only; no electrical measurement. " +
               (str(result.summary.get("reason")) if skipped else ""))
-    metrics = {"interface_errors": result.summary["errors"]} if "errors" in result.summary else {}
-    return _result("analog_digital_interface_check", True, status, detail, metrics, [report])
+    return _result("analog_digital_interface_check", True, "NOT_MEASURED", detail,
+                   reports=[report])
 
 
 def _m3(project, directory, top, container):
