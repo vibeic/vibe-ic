@@ -448,9 +448,12 @@ class NativeChain:
                                             "native_config_disabled": True})
                 continue
             emitted = {}
+            entered_run = False
 
             class ObservedStep(step_class):
                 def run(self, *args, **kwargs):
+                    nonlocal entered_run
+                    entered_run = True
                     views, metrics = super().run(*args, **kwargs)
                     emitted.update(metrics)
                     return views, metrics
@@ -491,7 +494,7 @@ class NativeChain:
                 status = "NOT_MEASURED" if "NOT_MEASURED" in detail else "FAIL"
             if code or not ran:
                 self.state = type(self.state)(self.state, overrides={item: None for item in step.outputs
-                                                                    if item not in step.inputs},
+                                                                    if entered_run or item not in step.inputs},
                                               metrics=self.state.metrics)
             result.metrics.update(emitted)
             if name == "OpenROAD.IRDropReport" and "ir__drop__worst" in emitted:
