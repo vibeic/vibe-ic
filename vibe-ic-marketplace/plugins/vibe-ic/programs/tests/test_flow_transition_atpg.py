@@ -18,6 +18,7 @@ def test_selected_transition_adapter_reads_native_coverage(tmp_path, monkeypatch
     def run(self, argv, **kwargs):
         argv = list(map(str, argv))
         assert "--netlist" in argv and "--liberty" in argv
+        assert argv[argv.index("--max-faults") + 1] == "0"  # every transition fault, no sample
         report = Path(argv[argv.index("--json") + 1])
         data = {"verdict": "NOT_MEASURED" if code == 2 else "FAIL" if code else "PASS",
                 "tdf_faults_total": 10, "tdf_faults_graded": 10}

@@ -28,7 +28,7 @@ def transition(project, directory, *, state, config):
     process = commands.run([sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
         project, "--netlist", relative(netlist), "--clock", clocks[0], "--top", config["DESIGN_NAME"],
         "--liberty", libraries[0], "--cut-netlist", relative(directory / "cut_netlist.v"),
-        "--json", report])
+        "--max-faults", "0", "--json", report])
     data = json.loads(report.read_text()) if report.is_file() else {}
     metrics = {key: data[key] for key in ("tdf_test_coverage_pct", "tdf_fault_coverage_pct",
                "tdf_faults_total", "tdf_faults_sampled", "tdf_faults_graded", "detected", "redundant", "aborted")
@@ -139,7 +139,7 @@ def path_delay(project, directory, *, state, config):
         cut_rel=relative(directory / "cut_netlist.v"), flat_rel=relative(directory / "flat_core.v"),
         sta_netlist=relative(state["nl"]), sdc=relative(state["sdc"]), spef=relative(spef),
         liberty=main[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
-        k=producer.DEFAULT_K, floor=producer.PDF_FLOOR_DEFAULT,
+        k=0, floor=producer.PDF_FLOOR_DEFAULT,
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
         timing_source={"corner": corner, "liberties": selected})
     report = directory / "path_delay_coverage.json"
@@ -156,7 +156,7 @@ def path_delay(project, directory, *, state, config):
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(report)],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": "path_delay_fault_atpg_run", "ran": True, "exit_code": code, "status": status}],
-            "detail": f"Native endpoint-anchored path sensitisation at {corner}; "
+            "detail": f"Native path sensitisation of the longest path into every endpoint at {corner}; "
                       f"at-speed meaningful paths={data.get('at_speed_meaningful_paths', 'NOT_MEASURED')}. "
                       + "; ".join(data.get("reasons", []))}
 
