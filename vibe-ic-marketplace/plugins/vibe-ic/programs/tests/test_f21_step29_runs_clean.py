@@ -190,6 +190,57 @@ def test_the_bench_clock_is_the_declared_sdc_period(tmp_path):
     assert info['clocks'][0]['bench_default'] == '5'
 
 
+@pytest.mark.parametrize('half', ['5', '12', '(5)'])
+def test_shared_clock_generator_is_retimed_once_with_each_port_recorded(half):
+    original = ("`timescale 1ns/1ps\nmodule bench;\n"
+                f"reg clk = 0; always #{half} clk = ~clk;\n"
+                "bridge dut (.clk_a(clk), .clk_b(clk));\nendmodule\n")
+    text, info = sgs.bind_bench_clock(original, 'dut', {
+        'sdc': 'source.sdc', 'unit_source': 'declared SDC',
+        'clocks_s': {'clk_a': 50e-9, 'clk_b': 50e-9},
+    })
+    assert text == original.replace(f'#{half} clk', '#25 clk')
+    assert [(clock['port'], clock['signal']) for clock in info['clocks']] == [
+        ('clk_a', 'clk'), ('clk_b', 'clk')]
+    assert all(clock['bench_half_period'] == '25' for clock in info['clocks'])
+    assert all(clock['bench_default'] == half.strip('()') for clock in info['clocks'])
+
+
+def test_shared_clock_generator_refuses_incompatible_port_periods():
+    text = ("`timescale 1ns/1ps\nmodule bench;\n"
+            "reg clk = 0; always #5 clk = ~clk;\n"
+            "bridge dut (.clk_a(clk), .clk_b(clk));\nendmodule\n")
+    with pytest.raises(ValueError, match='BENCH_CLOCK_PERIOD_CONFLICT'):
+        sgs.bind_bench_clock(text, 'dut', {
+            'sdc': 'source.sdc', 'unit_source': 'declared SDC',
+            'clocks_s': {'clk_a': 50e-9, 'clk_b': 80e-9},
+        })
+
+
+def test_shared_clock_generator_does_not_hide_an_undeclared_port():
+    text = ("`timescale 1ns/1ps\nmodule bench;\n"
+            "reg clk = 0; always #5 clk = ~clk;\n"
+            "bridge dut (.clk_b(clk), .clk_a(clk));\nendmodule\n")
+    with pytest.raises(ValueError, match='BENCH_CLOCK_UNDECLARED'):
+        sgs.bind_bench_clock(text, 'dut', {
+            'sdc': 'source.sdc', 'unit_source': 'declared SDC', 'clocks_s': {'clk_a': 50e-9},
+        })
+
+
+def test_independent_clock_generators_keep_their_own_declared_periods():
+    original = ("`timescale 1ns/1ps\nmodule bench;\n"
+                "reg clk_a = 0; always #5 clk_a = ~clk_a;\n"
+                "reg clk_b = 0; always #7 clk_b = ~clk_b;\n"
+                "bridge dut (.clk_a(clk_a), .clk_b(clk_b));\nendmodule\n")
+    text, info = sgs.bind_bench_clock(original, 'dut', {
+        'sdc': 'source.sdc', 'unit_source': 'declared SDC',
+        'clocks_s': {'clk_a': 50e-9, 'clk_b': 80e-9},
+    })
+    assert text == original.replace('#5 clk_a', '#25 clk_a').replace('#7 clk_b', '#40 clk_b')
+    assert [(clock['port'], clock['bench_half_period']) for clock in info['clocks']] == [
+        ('clk_a', '25'), ('clk_b', '40')]
+
+
 def test_the_sdc_units_statement_outranks_the_sdf_timescale(tmp_path):
     sdc = write(tmp_path / 'c.sdc', 'set_units -time ps\ncreate_clock -period 2000 [get_ports clk]\n')
     clocks = sgs.declared_sdc_clocks(sdc, [SDF_HEAD])
