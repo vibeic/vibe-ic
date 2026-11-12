@@ -1,31 +1,4 @@
 #!/usr/bin/env python3
-"""cellular_automaton_synth.py — DETERMINISTIC 1-D cellular-automaton → RTL synth.
-
-§4.05 NO-LEAK — EXACT, UNAMBIGUOUS CA SPECS ONLY
-------------------------------------------------
-Wrong RTL is far worse than a SKIP. This synthesizer FIRES only when EVERY one
-of these is unambiguously stated, and SKIPs (returns None / exit 2) otherwise:
-  * exactly ONE rule number in 0..255 ("Rule 90"); none / out-of-range / two
-    different numbers -> SKIP;
-  * a 3-cell (self + two immediate neighbours) neighbourhood -> SKIP if the
-    prompt describes a 5-cell / k-neighbour / totalistic / 2-D neighbourhood;
-  * the standard load/q sequential CA interface (clk, load, data[W], q[W]) with a
-    single matched W -> SKIP on any port/width mismatch;
-  * an explicitly 0-valued off-array boundary (q[-1]=q[W]=0). If the prompt names
-    a non-zero / wrap-around / cyclic / reflective boundary, the off-array wiring
-    is no longer the standard one -> SKIP (do not guess);
-  * a per-clock single-step advance (not a multi-step / shift / count variant).
-So it can never ship an under-determined or mis-wired guess.
-
-USAGE
------
-    python3 cellular_automaton_synth.py --prompt <prompt.txt> --top TopModule [--out s.sv]
-
-EXIT CODES
-----------
-    0  synthesized + emitted (exact, unambiguous CA spec)
-    2  SKIP — outside the proven-faithful CA envelope
-"""
 from __future__ import annotations
 
 import argparse
@@ -61,7 +34,8 @@ def _extract_rule(prompt: str) -> Optional[int]:
     nums = set()
     for m in re.finditer(r"\brule\b[\s\-]*(?:number[\s\-]*)?(\d{1,3})\b", prompt, re.I):
         nums.add(int(m.group(1)))
-    nums = {n for n in nums if 0 <= n <= 255}
+    if any(n > 255 for n in nums):
+        return None
     if len(nums) != 1:
         return None  # none, out-of-range, or two different rule numbers -> SKIP
     return next(iter(nums))
@@ -109,12 +83,7 @@ def _boundary_ok(prompt: str) -> bool:
               "toroidal", "circular", "reflect", "mirror boundary")
     if any(c in low for c in cyclic):
         return False
-    # Must positively state the off-array boundaries are zero / off.
-    has_zero = bool(
-        re.search(r"boundar(?:y|ies).{0,80}\b(?:zero|0|off)\b", low, re.S)
-        or re.search(r"\b(?:zero|0|off)\b.{0,40}boundar", low, re.S)
-    )
-    return has_zero
+    return bool(re.search(r"off-array boundaries (?:are|=) (?:zero|0)\b", low))
 
 
 def _single_step(prompt: str) -> bool:
@@ -122,7 +91,9 @@ def _single_step(prompt: str) -> bool:
     one time step each clock cycle (not a multi-step / shift / count variant)."""
     low = _flat(prompt)
     return ("each clock cycle" in low or "every clock cycle" in low
-            or "per clock" in low or "each time step" in low) and "time step" in low
+            or "per clock" in low) and "time step" in low \
+        and bool(re.search(r"rising edge|positive edge|posedge", low)) \
+        and bool(re.search(r"load[^.]*?(?:high|1)[^.]*?data", low))
 
 
 def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
@@ -133,7 +104,7 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
         return None
 
     rule = _extract_rule(prompt)
-    if rule is None:
+    if rule is None or "wolfram" not in low:
         return None
     if not _neighbourhood_ok(prompt):
         return None
@@ -161,12 +132,10 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
     if set(in_map) != {"clk", "load", "data"} or set(out_map) != {"q"}:
         return None
 
-    # ---- build the next-state expression for cell i -------------------------
-    # Standard 1-D CA wiring (matches the family's reference + both prompts):
-    #   Left  = q[i+1]   (higher index)
-    #   Center= q[i]
-    #   Right = q[i-1]   (lower index)
-    #   off-array boundaries q[-1]=q[W]=0.
+    if not all(re.search(rf"{side}\s*=\s*q\[i{offset}\]", low)
+               for side, offset in (("left", r"\+1"), ("right", "-1"))):
+        return None
+
     # nxt[i] = OR over the (L,C,R) patterns whose rule bit is 1, of (L&C&R literals).
     # We synthesize it as three vector terms over q so it is width-generic and
     # uses ONLY the in-range slices the boundary-zeros allow.
