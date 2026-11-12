@@ -999,13 +999,20 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
         return (False, False)
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
     stage_dir = Path(scratch.name)
+    container_stage = _to_container(scratch.name, design_dir) + "_container"
     p = stage_dir / f"{re.sub(r'[^A-Za-z0-9_]', '_', design.split('/')[-1])}_{tag}.v"
     try:
         p.write_text(text)
-        cs = _to_container(str(p.resolve()), design_dir)
+        if subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
+                          capture_output=True, timeout=60).returncode != 0:
+            return (False, False)
+        cs = f"{container_stage}/{p.name}"
+        if subprocess.run(["docker", "cp", str(p), f"{_IV13_CONTAINER}:{cs}"],
+                          capture_output=True, timeout=60).returncode != 0:
+            return (False, False)
         cd = _to_container(str(Path(design_dir).resolve()), design_dir)
         ctb = _to_container(str(Path(tb).resolve()), design_dir)
-        mdir = _to_container(str(stage_dir / "obj"), design_dir)
+        mdir = f"{container_stage}/obj"
         cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
                f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
@@ -1022,7 +1029,7 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
     finally:
         try:
             subprocess.run(_ce.docker_exec_argv(
-                _IV13_CONTAINER, "rm", "-rf", _to_container(scratch.name, design_dir)),
+                _IV13_CONTAINER, "rm", "-rf", container_stage),
                 capture_output=True, timeout=30)
         except Exception:
             pass
@@ -1088,20 +1095,25 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
         return _designs_root_undecided(
             "cannot resolve a designs root for this run.")
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
+    container_stage = _to_container(scratch.name, design_dir) + "_container"
     try:
+        if subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
+                          capture_output=True, timeout=60).returncode != 0:
+            return None
         sample_c = Path(sample_c)
+        cs = _to_container(str(sample_c.resolve()), design_dir)
         if str(root) not in str(sample_c.resolve()):
-            staged = Path(scratch.name) / "sample.v"
-            shutil.copyfile(sample_c, staged)
-            sample_c = staged
+            cs = f"{container_stage}/sample.v"
+            if subprocess.run(["docker", "cp", str(sample_c), f"{_IV13_CONTAINER}:{cs}"],
+                              capture_output=True, timeout=60).returncode != 0:
+                return None
         # Resolve to ABSOLUTE host paths first — the dataset/run args are often
         # relative (e.g. _extbench/RTLLM/...), and _to_container only rewrites the
         # absolute designs-root prefix. A relative `cd` would fail inside the
         # container (different default cwd) → spurious build failure → false SKIP.
         cd = _to_container(str(Path(design_dir).resolve()), design_dir)
-        cs = _to_container(str(Path(sample_c).resolve()), design_dir)
         ctb = _to_container(str(Path(tb).resolve()), design_dir)
-        mdir = _to_container(str(Path(scratch.name) / "obj"), design_dir)
+        mdir = f"{container_stage}/obj"
         cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
                f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
@@ -1130,7 +1142,7 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
     finally:
         try:
             subprocess.run(_ce.docker_exec_argv(
-                _IV13_CONTAINER, "rm", "-rf", _to_container(scratch.name, design_dir)),
+                _IV13_CONTAINER, "rm", "-rf", container_stage),
                 capture_output=True, timeout=30)
         except Exception:
             pass

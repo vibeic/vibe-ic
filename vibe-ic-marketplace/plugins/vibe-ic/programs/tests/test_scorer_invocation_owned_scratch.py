@@ -102,7 +102,7 @@ endmodule
             if "bash" in argv:
                 tokens = shlex.split(str(argv[-1]))
                 owned.extend(Path(tokens[i + 1]).parent for i, t in enumerate(tokens) if t == "-Mdir")
-            if "mkdir" in argv and argv[-2] == "-p":
+            if rung in {"fork", "fork_quote"} and "mkdir" in argv and argv[-2] == "-p":
                 owned.append(Path(argv[-1]))
         assert len(owned) == 2 and len(set(owned)) == 2
         for path in owned:
