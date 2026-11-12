@@ -263,3 +263,51 @@ virtual edges, so rail current under a cell is reported on the finger. Until
 the tool reports it on the rail, treat a finger-width worst link next to a
 rail at a fraction of the limit as this effect, and still let the native
 result decide.
+
+## Captured rule — the weakest-drive mask stays in the reference; its area is a search axis
+
+Symptom: the reference trial on GF180 is clean but larger than an allow-`*_1` trial,
+which fails only candidate electromigration (and the two aggregation rows after it).
+
+Cause: the reference follows ORFS's gf180 DONT_USE policy (`flow_config.native_excluded_cells`
+adds `*_1`). Allowing the minimum-drive cells shrinks the automatic floorplan, and the same
+supply grid then carries more current per strap.
+
+Decision and fix: keep the mask in the starting settings (the tool's policy, and the result a
+Level 0/1 run delivers must pass on its own); the area is taken by the existing
+`allow_min_drive` axis together with the grid follow-up of a trial over the current-density
+limit (`flow_explore`, `<name>_grid`). Do not remove the mask from the defaults to win area.
+
+Measured, SPM IP from documents, normal entry, image 0.4.81 (Level 2 report of
+`spm-ip-fromdocs-v14135-grid-followup-...-20261112-0738`): reference 24,937.5 µm² core,
+11.594 mW, 44/44; allow_min_drive 19,208 µm² (−23.0 %), 11.332 mW, FAIL on
+candidate_electromigration; allow_min_drive_grid 19,208 µm², 11.340 mW, 44/44; adopted
+native_002_grid 19,208 µm², 11.292 mW, 44/44.
+
+## Captured rule — a synthesis-only area ranking does not choose the strategy
+
+LibreLane's SynthesisExploration ranks strategies by synthesized area and picks the smallest
+(AREA 2 on Subservient IP, v1.40.95). After placement, repair and routing that pick can lose:
+on SPM IP (same run as above) AREA 2 with the weakest drives allowed ended at 19,914.9 µm²
+core (compact_electrical_1_1_grid, 44/44) against 19,208 µm² for the default AREA 0 strategy
+with the same cells (allow_min_drive_grid). Keep the synthesis strategy a Level 1/2 search
+axis (the AREA 2 proposal) and judge it on the final native rows, not on the synthesis report;
+do not make the exploration's pick the default.
+
+## Captured rule — clock gating is a trial, not a default
+
+Width-limited, reset-aware clock gating (`SYNTH_CLOCKGATE_*`, the v1.41.31 axis) only pays where
+register switching dominates power. On SPM IP the width-4 gated trial changed total power by
+0.0 % (11.594 mW in both, clock_gate_1, 44/44), and the gated native-search points that kept
+the reference cell set by −0.1 to +0.2 % (the one gated point at −2.7 % also allowed the
+weakest drives, which alone gave −2.3 %: allow_min_drive 11.332 mW). The reference stays ungated; a gated candidate is adopted only when it passes every
+row, including netlist equivalence, and wins.
+
+## Captured rule — report what the normal entry delivers against the tools' best, with the die
+
+State the comparison as: the design the normal entry adopts (its Level and settings) against the
+best clean result of the tools' own search (Level 3 baseline), per metric, and include the die
+area — the macro footprint an integrator places — next to instance area. A smaller instance
+area inside the same die is not a smaller macro. The Level 3 report prints the die line as
+reported, not scored; the adoption rule is unchanged. On SPM IP the LibreLane best result had a
+core of 19,208 µm² inside a 26,360.1 µm² die.
