@@ -43,6 +43,33 @@ reference supplies that evidence, using ordinary slew repair and the measured
 repair family's headroom probe. Compact trials also try native power recovery
 and automatic CTS characterization when those controls are active and unpinned.
 The ordinary all-PASS selection and 24-trial budget apply to these combinations.
+
+How the `native_NNN` trials are drawn: every free axis present for this
+reference (after document pins and options without a native effect are
+removed) has its own stream. Draw `i` (1 to 96) takes, on each axis, the
+option at `random.Random("42:<axis>:<i>").randrange(<number of options>)`,
+where option 0 leaves the axis at the reference. A draw that moves no axis is
+skipped; the others are named `native_<i>` by their draw number, so the
+numbers can have gaps. They fill the slots the fixed proposals leave in the
+24-trial budget, after duplicates by native effect are dropped. Adding an
+axis leaves every other coordinate of every draw unchanged; changing the
+number of options on an axis changes only that axis. A run in a project that
+holds its earlier adopted overrides (`work/flow/native_overrides.json`)
+starts from them: its reference is the earlier adopted setting. A
+from-documents run takes only the design documents.
+
+The supply-grid capacity proposals come from a measured electromigration
+overload. The reference supplies them for the planned population. A trial's
+own measurement supplies one more: when a returned trial is not all-PASS, its
+own worst supply-grid current-density utilization is above 100 %, and its PPA
+without the failed rows would beat the best passing trial, one follow-up trial
+`<name>_grid` reruns its settings with the first capacity proposal computed
+from that measurement (strap pitch divided by the power of two that covers the
+overload). It is an ordinary trial under the same native checks and limits;
+the first trial stays in the report and `grid_followup_of` names it. A
+document-pinned grid setting suppresses the follow-up. These trials are in
+addition to the planned population.
+
 Execution stays local within the CPU budget by default. The optional
 `--spool OUTPUT RESULTS` publishes self-contained jobs through the caller's
 job-folder spool. Each folder contains `job.json` and `run.sh`; the worker writes
@@ -87,31 +114,6 @@ and SDC pin does not also fix utilization, aspect ratio or density addon.
 Only a declaration whose scope matches the run's PDK fixes an axis. A declared
 utilization range bounds the shipped utilization distribution (both endpoints
 included) instead of removing it; a single declared value fixes it.
-
-How the `native_NNN` trials are drawn: the free axes present for this
-reference (after document pins and options without a native effect are
-removed) are sorted by name and form one Cartesian grid. `random.Random(42)`
-samples up to 96 distinct grid indices without replacement; each index is
-decoded as a mixed-radix number over the sorted axes, and the points are
-named `native_001` onward in that order. They fill the slots the fixed
-proposals leave in the 24-trial budget, after duplicates by native effect
-are dropped. The draw is therefore a pure function of the axis set: the same
-plugin version and the same reference give the same trials, while adding an
-axis, an option or a fixed proposal changes every sampled point. A run in a
-project that holds its earlier adopted overrides (`work/flow/native_overrides.json`)
-starts from them: its reference is the earlier adopted setting.
-
-The supply-grid capacity proposals come from a measured electromigration
-overload. The reference supplies them for the planned population. A trial's
-own measurement supplies one more: when a returned trial is not all-PASS, its
-own worst supply-grid current-density utilization is above 100 %, and its PPA
-without the failed rows would beat the best passing trial, one follow-up trial
-`<name>_grid` reruns its settings with the first capacity proposal computed
-from that measurement (strap pitch divided by the power of two that covers the
-overload). It is an ordinary trial under the same native checks and limits;
-the first trial stays in the report and `grid_followup_of` names it. A
-document-pinned grid setting suppresses the follow-up. These trials are in
-addition to the planned population.
 
 `flow_ppa_handoff.prepare_import` uses the surviving State-copy kernel to copy
 native final views. Imported metrics and single-corner SPEF are not signoff
