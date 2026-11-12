@@ -66,3 +66,12 @@ def test_an_interface_detail_does_not_deny_the_test_implementation(tmp_path, pre
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == status
     assert fields["dft_present"] is (True if status == "REQUIRED" else None)
+
+
+def test_a_required_dft_drawing_is_not_required_dft_hardware(tmp_path):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text("DFT方塊圖必須交付。")
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == "UNDETERMINED"
+    assert fields["dft_present"] is None

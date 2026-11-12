@@ -50,7 +50,7 @@ _INTENT_OPTION_RE = re.compile(
     r"|可选|可選|选配|選配|可能|未来|未來|将来|將來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
 _INTENT_PENDING_RE = re.compile(
     r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decide|deciding|whether|if)\b|\bunder\s+review\b|\bnot\s+(?:yet\s+)?decided\b"
-    r"|待|未定|尚未|是否|未(?:确认|確認|决|決|说明|說明)", re.I)
+    r"|待|未定|尚未|是否|未(?:确认|確認|确定|確定|决|決|说明|說明)", re.I)
 _INTENT_CARRY_RE = re.compile(
     r"\b(?:include[sd]?|implement(?:s|ed)?|incorporate[sd]?|contain[sd]?|use[sd]?|carr(?:y|ies)|"
     r"provide[sd]?|deliver(?:s|ed)?|insert(?:s|ed)?|replace[sd]?|stitch(?:es|ed)?)\b"
@@ -68,15 +68,17 @@ _INTENT_ADMIN_ACTION_RE = re.compile(
 _INTENT_DELIVERY_RE = re.compile(
     r"\b(?:acceptance|deliverables?|delivery\s+(?:items|scope|includes)|contract\s+(?:includes|covers))\b|验收|驗收|交付(?:项|項|内容|內容|清单|清單|范围|範圍)", re.I)
 _INTENT_SCOPE_RE = re.compile(
-    r"\b(?:includ\w*|requir\w*|option|scope|deliver\w*|revision|contract)\b|是否|范围|範圍|交付|本版|这版|這版", re.I)
+    r"\b(?:includ\w*|requir\w*|option|scope|deliver\w*|revision|contract)\b|是否|需求|要求|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
 _TEST_HEADS = {
     "chain", "chains", "insertion", "logic", "circuit", "circuits", "circuitry",
-    "implementation", "netlist", "architecture", "access", "mode", "capability",
+    "implementation", "netlist", "architecture", "topology", "access", "mode", "capability",
     "flop", "flops", "flip-flop", "flip-flops", "cell", "cells", "ff", "ffs",
     "test", "testing", "pattern", "patterns",
 }
+_CJK_TEST_HEAD_RE = re.compile(
+    r"(?:逻辑|邏輯|电路|電路|能力|网表|網表|架构|架構|结构|結構|拓扑|拓撲|链|鏈|正反器|触发器|觸發器|寄存器|暫存器|模式|测试|測試|向量)$")
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
     "transition": (r"\btransition\s+faults?\b", "early_atpg"),
@@ -89,15 +91,15 @@ def _test_objects(text: str):
     objects = []
     for match in _DFT_OBJECT_RE.finditer(text):
         after = text[match.end():]
-        boundary = re.search(r"[.,;!?:()，。；！？：（）]|\b(?:is|are|was|were|has|have|will|would|can|could|may|might|should|not|never)\b|"
+        boundary = re.search(r"[.,;!?:()，。；！？：（）]|或|和|與|与|並|并|是|為|为|\b(?:and|or|of|for|with|in|at|to|by|from|is|are|was|were|has|have|will|would|can|could|may|might|should|not|never)\b|"
                              + _REQUIREMENT_RE.pattern + "|" + _INTENT_CARRY_RE.pattern, after, re.I)
         head = after[:boundary.start()] if boundary else after
         if _INTENT_ADMIN_OBJECT_RE.search(head):
             continue
-        if re.match(r"\s*(?:of|for|with|in|at|to|by)\b", head, re.I):
-            head = ""
         words = re.findall(r"[A-Za-z][A-Za-z0-9-]*", head)
         if words and words[-1].lower() not in _TEST_HEADS:
+            continue
+        if re.search(r"[\u3400-\u9fff]", head) and not _CJK_TEST_HEAD_RE.search(head.strip()):
             continue
         objects.append(match)
     return objects
