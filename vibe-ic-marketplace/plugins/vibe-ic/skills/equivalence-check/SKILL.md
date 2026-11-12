@@ -33,8 +33,9 @@ without built-in SAT models), and writes the result to `reports/lec.json`
 
 Run the selected native equivalence tool and read its compared-point count, unmatched points and proven/unproven status. An empty or incomplete comparison is NOT_MEASURED, not equivalence.
 
-Refuse to claim PASS based on log inspection alone — the rc of the program
-above is the verdict.
+Use the native verdict and complete proof population. Keep the enclosing
+runner's exit status separate: another unmeasured row can make that runner
+exit nonzero while the native equivalence row passes.
 
 ## When to use
 
@@ -93,19 +94,40 @@ the later copy-back error hides the cause. Before launching, check free space
 with `df` on the run directory itself, which is often a data disk, not `/`, and
 plan about 800 GB for an Ibex-class chip.
 
+## Captured rule — retain native FSM state correspondence
+
+Enable the existing native `SYNTH_FSM_ENCFILE` report by default while honoring
+explicit project overrides. Use only the report beside its actual producer's
+netlist; never borrow a mapping from another candidate or synthesis run.
+The EQY path uses that report to select native Gold FSM normalization, then
+splits the normalized state wires so the producer's emitted scalar names can
+match. Each correspondence remains a native proof obligation. Keep the
+separate `equiv_make -encfile` whole-word translation recipe intact; do not
+hand-supply state encodings or assume that state names establish equality.
+
+On the IC route, Gold FSM processing can run in native `gold_pads.ys` before
+the final EQY configuration reads the prepared core. Inspect those native
+events and matched IDs when diagnosing activation; absence of `fsm` from the
+final EQY script alone does not establish missing preparation. Retain every
+module output, reset replay, initial-state and Gold-X behavior, and read all
+native partition results against the original zero-unproved limit.
+
 ## Captured rule
 
-### SHA256: model instantiated ICG clock edges with native `clk2fflogic`
+### Normalize instantiated ICGs before the native clock-edge model
 
 A reset-aware gated implementation cannot be compared as if each surviving
 clock were the same implicit single SAT edge. Detect **instantiated** ICG
 masters from their existing synthesis Liberty clock-input/output pin roles;
 when present, select native Yosys `clk2fflogic` instead of `async2sync` in the
-shared EQY preparation. Keep the reset replay, operands, aliases, partitions,
-assertions, strategy depths, timeouts and original zero-unproved limit intact.
-An unused ICG in the library, or an ordinary clock-marked buffer, must not
-change preparation. Do not rewrite gate-netlist topology or disable a failing
-partition to obtain equivalence.
+shared EQY preparation. First run native `formalff -declockgate` and
+`opt_clean`: supported gating patterns become root-clock enable FFs, avoiding
+shared clock-history state that couples otherwise separate data banks.
+Unsupported patterns remain for the existing edge model. Keep the reset
+replay, operands, every module output, decoded-state safety guard, assertion,
+strategy depth, timeout and original zero-unproved limit intact. An unused
+ICG or an ordinary clock-marked buffer must not select the ICG clock model.
+Never edit produced gate-netlist operands or waive a failing proof obligation.
 
 Program capture: `flow_native_verification.eqy_clock_gates` uses the existing
 Liberty pin-role reader (including compressed libraries), and `eqy` records

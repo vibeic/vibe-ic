@@ -199,3 +199,39 @@ and its 12 existing worker packets, plus
 `subservient-electrical-1-2-2-remaining-native-i0476-oai`. Automatic context reading,
 native proposal generation and the existing original-limit selector are the
 program-level capture. Remove the obsolete one-off slew JSON instructions.
+
+## Captured rule
+
+### SHA256: a requested gated synthesis arm must include resettable banks
+
+`_ppa.synthesis.strategy_config` pairs a requested clock-gating width with
+native `SYNTH_CLOCKGATE_SYNC_RESET=true`. The public Level 2 proposal producer
+uses this helper after a successful native synthesis reference has supplied
+its strategy. It offers widths 4, 8, and 16 within the existing trial budget.
+Either clock-gating setting pinned by the documents suppresses this axis.
+Ordinary arms and the reference remain unchanged.
+
+Image 0.4.77 contains LibreLane PR #50's native `clockgate -gate_srst` support.
+Fresh SHA256 IC and IP references both pass Step 34 Synthesis. Their public
+producer selects a width-4 clock-gating probe. Matched native synthesis changes
+512 gated flip-flops and 16 ICGs to 1574 gated flip-flops and 20 ICGs when the
+reset-aware option is enabled. Native Liberty qualification selects the ICG.
+The matched source tests pass 151 shared cases before and after the change;
+the candidate passes 165 cases, with one existing skip and `NEW_FAILED=[]`.
+
+The six IP preparation loops came from Yosys's formal clock-gate matcher
+missing fine latch/AND cells. The tool repair is Yosys PR #10. On image
+0.4.77 with the qualified Yosys `945506ebf4f4574d9b332923cc51255e7f73b013`,
+the unchanged public Step 37 proves the before and reset-aware IP netlists:
+1/1 partition each, including one gold-x partition. The stock-image IC
+before and after consumers both pass Step 34 and Step 37, with all 1338
+equivalence partitions proved, including 50 gold-x partitions. IP synthesis
+also passes in both arms. Matched Step 34/37 results give
+`native_NEW_FAILED=[]`; these are synthesis/equivalence consumers only.
+
+Unmodified image 0.4.77 still cannot prepare the reset-aware IP proof. Ship
+the Yosys repair before relying on this arm's default-image IP eligibility.
+The merged tool head additionally retains explicit clock-gate latch init;
+the consumer measurements above remain bound to the qualified 945506e
+binary. Original post-route feasibility and power checks still apply.
+OpenSTA PR #24 is absent from this image, so no new power result is claimed.

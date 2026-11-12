@@ -11,6 +11,7 @@ import math
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from _ppa import synthesis
 from constraint_prose_tokens import scan_inputs
 from flow_config import (SETTING_ALIASES, _input_docs, _load, _value, core_utilization_range,
                          native_excluded_cells, setting_scope_matches)
@@ -24,12 +25,14 @@ SAMPLE_SEED = 42
 MAX_UTIL = ("PL_RESIZER_SETUP_MAX_UTIL_PCT", "PL_RESIZER_HOLD_MAX_UTIL_PCT",
             "VIBEIC_PRR_MAX_UTIL_PCT")
 SIZING = {"VIBEIC_PRR_LIMIT_SIZING_AREA": 1, "VIBEIC_PRR_LIMIT_SIZING_LEAKAGE": 1}
+CLOCK_GATE_SETTINGS = {"SYNTH_CLOCKGATE_MIN_WIDTH", "SYNTH_CLOCKGATE_SYNC_RESET"}
 L2_SETTINGS = {"GPL_CELL_PADDING", "DPL_CELL_PADDING", "PL_TARGET_DENSITY_PCT",
                "PL_TIMING_DRIVEN", "PL_ROUTABILITY_DRIVEN", "GRT_ADJUSTMENT",
                "GRT_LAYER_ADJUSTMENTS", "CTS_SINK_CLUSTERING_SIZE",
                "CTS_SINK_CLUSTERING_MAX_DIAMETER", "PL_RESIZER_SETUP_REPAIR_TNS_PCT",
                "GRT_RESIZER_SETUP_REPAIR_TNS_PCT", "GRT_RESIZER_SETUP_MAX_UTIL_PCT",
-               "GRT_RESIZER_HOLD_MAX_UTIL_PCT", SLEW_REPAIR, *PDN_SETTINGS}
+               "GRT_RESIZER_HOLD_MAX_UTIL_PCT", "SYNTH_STRATEGY", SLEW_REPAIR,
+               *CLOCK_GATE_SETTINGS, *PDN_SETTINGS}
 
 
 def selected_level(project: Path, requested: int | None = None) -> tuple[int, str]:
@@ -118,6 +121,15 @@ def level_two_axes(resolved, activity):
     """Native names/units from ppa_pnr_search_space and the reference tool run."""
     active = set(activity.get("steps", []))
     axes, skipped = {}, {}
+    strategy = resolved.get("SYNTH_STRATEGY")
+    if "Yosys.Synthesis" not in active:
+        skipped["clock gating"] = "Reference has no executed native Synthesis"
+    elif strategy not in synthesis.STRATEGIES:
+        skipped["clock gating"] = "Reference has no recognized native synthesis strategy"
+    else:
+        axes["clock_gate"] = [None, *[
+            synthesis.strategy_config({}, strategy, width)
+            for width in synthesis.CLOCK_GATE_WIDTHS if width is not None]]
     if "OpenROAD.GlobalPlacement" in active:
         axes["placement"] = [None, *[
             {"GPL_CELL_PADDING": global_pad, "DPL_CELL_PADDING": detailed_pad}
@@ -213,6 +225,8 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
                   "util": [None, *[{key: value for key in MAX_UTIL} for value in (80, 90)]],
                   "sizing": [None, SIZING]}
         extra, _ = level_two_axes(resolved, activity)
+        if CLOCK_GATE_SETTINGS & pinned:
+            extra.pop("clock_gate", None)
         values.update(extra)
         # Keep both native electrical-repair probes inside the existing L2
         # budget instead of relying on a sampled multi-axis combination.
