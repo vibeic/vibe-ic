@@ -48,7 +48,8 @@ class SpiceCorrelation(Step):
                 row.get("sim_rc", row.get("simulator_execution", {}).get("rc")) not in (None, 0)
                 for row in rows):
             raise StepError("Native SPICE correlation tool failed; see spice_correlation.json")
-        metrics = {}
+        metrics = {"spice_correlation_paths_sampled": len(rows),
+                   "spice_correlation_corners": len(result.get("corners", []))}
         failures = sum(row.get("verdict") in {"MISMATCH", "CRITICAL_MISMATCH"} for row in rows)
         if failures or result.get("verdict") == "PASS":
             metrics["spice_correlation_errors"] = failures

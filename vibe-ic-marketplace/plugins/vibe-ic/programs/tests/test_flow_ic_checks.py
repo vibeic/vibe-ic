@@ -30,6 +30,7 @@ def test_spice_native_failures_and_missing_measurements_remain_distinct(tmp_path
                            "PDK_ROOT": str(tmp_path), "PDK": "technology"})
     metrics = checks.SpiceCorrelation.run(step, timing_state(tmp_path))[1]
     assert metrics.get("spice_correlation_errors") == expected
+    assert metrics["spice_correlation_paths_sampled"] == len(result["paths"])
     assert calls[0][1] == {"sta_step_dir": tmp_path / "sta"}
     assert json.loads((tmp_path / "spice_correlation.json").read_text()) == result
 
@@ -60,11 +61,27 @@ def test_spice_native_process_failure_is_not_missing_data(tmp_path, monkeypatch,
 def test_spice_case_keeps_native_sta_exit_status(tmp_path, monkeypatch):
     import path_spice_tool as tool
     monkeypatch.setattr(tool, "native_sta_folder", lambda *args: tmp_path)
-    monkeypatch.setattr(tool, "worst_setup_corner", lambda *args: "slow")
+    monkeypatch.setattr(tool, "setup_slack_by_corner", lambda *args: {"slow": 0.1})
     monkeypatch.setattr(tool, "prepare_arm", lambda *args, **kwargs: {"sta_rc": 2})
     monkeypatch.setattr(tool, "simulate_arm", lambda *args, **kwargs: {"paths": []})
     result = tool.run_case_correlation(tmp_path, "", tmp_path, "technology", sta_step_dir=tmp_path)
     assert result["sta_rc"] == 2
+
+
+def test_spice_case_simulates_every_analysed_corner_and_names_its_sample(tmp_path, monkeypatch):
+    import path_spice_tool as tool
+    prepared = []
+    monkeypatch.setattr(tool, "native_sta_folder", lambda *args: tmp_path)
+    monkeypatch.setattr(tool, "setup_slack_by_corner", lambda *args: {"slow": -0.2, "fast": 1.0, "typical": 0.4})
+    monkeypatch.setattr(tool, "prepare_arm", lambda project, image, state, corner, **kwargs:
+                        prepared.append((corner, kwargs["paths"], kwargs["out_dir"].name)) or {"sta_rc": 0})
+    monkeypatch.setattr(tool, "simulate_arm", lambda *args, **kwargs:
+                        {"paths": [{"status": "MEASURED", "verdict": "CORRELATED"}] * 3})
+    result = tool.run_case_correlation(tmp_path, "", tmp_path, "technology", sta_step_dir=tmp_path)
+    assert prepared == [("fast", 3, "fast"), ("slow", 3, "slow"), ("typical", 3, "typical")]
+    assert result["corners"] == ["fast", "slow", "typical"] and result["verdict"] == "PASS"
+    assert [row["corner"] for row in result["paths"]] == ["fast"] * 3 + ["slow"] * 3 + ["typical"] * 3
+    assert result["scope"].startswith("sample: the 3 worst register-to-register setup paths at each of 3")
 
 
 
