@@ -1,47 +1,5 @@
 #!/usr/bin/env python3
-"""modify_complete_synth.py — deterministic SOLVER for two CVDP
-"complete / enhance a FULLY-and-UNAMBIGUOUSLY-specified atomic function"
-records whose function is pinned by a STANDARD deterministic algorithm and whose
-emitted RTL is iverilog-PROVEN against the cocotb harness's own reference model
-(NOT the golden answer — the golden is stripped/empty in CVDP v1.1.0).
-
-The two operations (each keyed on stated OPERATION semantics, never a design
-name or record id; the SAME prose under any TOPLEVEL solves identically):
-
-  (C) CONVOLUTIONAL ENCODER — a fixed constraint-length K=3 rate-1/2
-      convolutional encoder with the TWO stated generator polynomials
-      g1 = 111 (x^2+x+1) and g2 = 101 (x^2+1) over a 2-bit shift register of the
-      previous input bits. Synchronous, async-free, reset-clears. The encoding is
-      the textbook deterministic function of the stated taps; verified
-      cycle-accurate vs an independent Python reference (incl. reset-mid-stream).
-
-  (M) MOVING AVERAGE (+enable) — an 8-sample, 12-bit running moving average using
-      a circular memory + running sum (latest added, oldest subtracted, divide by
-      8 via >>3), ENHANCED with a 1-bit `enable` that gates the state update
-      (write / read / address-increment / sum-update all conditioned on enable);
-      synchronous reset clears state. The window, width, divisor and enable
-      semantics are stated exactly; verified vs the harness
-      `calculate_moving_average` reference under the harness reset/enable warmup
-      sequence and 1-enabled-cycle output latency, multi-seed.
-
-§4.05 PARSE-OR-SKIP / NO-LEAK / NO-CHEAT (binding):
-  * NEVER read the golden/reference RTL. The PORT INTERFACE is recovered ONLY
-    from the PROVIDED `input['context']` skeleton's module HEADER (header-only —
-    the bridge / cvdp_context_interface_recover doctrine: a port header is the
-    spec interface, never the functional answer) and/or the stated prose; the
-    FUNCTION is derived from the prompt prose + the STANDARD algorithm it names,
-    never from any reference body.
-  * NEVER guess a width / direction / polynomial / window / divisor / reset
-    style. Each emitter re-checks every governing fact it depends on against the
-    actual recovered interface and the prose; ANY mismatch / ambiguity -> None.
-  * Recognition is EXACT-operation-gated: a record that is a LINT review, an
-    AREA-optimization, a different polynomial, a different window/width, or a
-    differently-shaped interface returns None. A near-miss MUST SKIP.
-
-API (mirrors the sibling solvers):
-    solve(record) -> Optional[str]   # emitted RTL (module == harness TOPLEVEL) | None
-chip-AGNOSTIC, pure-function, deterministic.
-"""
+"""RTL from supplied pipeline stages, literal tables and complete beat contracts."""
 from __future__ import annotations
 
 import re
@@ -55,10 +13,6 @@ if str(_HERE) not in sys.path:
 
 Port = Tuple[str, int]  # (name, width)
 
-# A record whose deliverable is a LINT review / an AREA-optimization / a
-# functional-equivalence rewrite is NOT a from-spec atomic emit — SKIP it up
-# front (these ship a complex existing module the scorer pins functionally, which
-# we must not reconstruct-and-guess). Keyed on the stated TASK shape.
 _NON_GEN_TASK_RE = re.compile(
     r"""(?xi)
       \blint\s+code\s+review\b | \blint[-\s]clean\b | \blint\s+review\b |
@@ -211,279 +165,6 @@ def _eval_expr(expr: str, params: Dict[str, int]) -> Optional[int]:
     except Exception:
         return None
 
-
-# =========================================================================== #
-# (C) CONVOLUTIONAL ENCODER (K=3, g1=111, g2=101)
-# =========================================================================== #
-def _is_conv_encoder(prompt: str) -> Optional[Tuple[str, str]]:
-    """Return (g1_taps, g2_taps) bit strings if the prompt UNAMBIGUOUSLY states a
-    K=3 rate-1/2 convolutional encoder with two stated generator polynomials, else
-    None. The polynomials MUST be stated (either as 111/101 or x^2+x+1 / x^2+1)."""
-    t = prompt.lower()
-    if "convolutional" not in t or "encoder" not in t:
-        return None
-    # constraint length K=3 must be stated.
-    if not re.search(r"\b(?:k\s*=\s*3|constraint\s+length\s*(?:of\s*)?(?:k\s*=\s*)?3)\b", t):
-        return None
-    # two generator polynomials, stated as bit triples and/or x-polynomials.
-    g1 = _gen_taps(t, idx=1)
-    g2 = _gen_taps(t, idx=2)
-    if g1 is None or g2 is None:
-        return None
-    # rate-1/2 shape: a single serial data input, two encoded outputs.
-    return g1, g2
-
-
-def _gen_taps(t: str, idx: int) -> Optional[str]:
-    """Resolve generator polynomial #idx to a 3-bit tap string '<x2><x1><x0>'.
-    Accept an explicit 3-bit code (`g1=111`, `g2 = 101`) OR an x-polynomial
-    (`x^2 + x + 1`, `x^2 + 1`). None if not unambiguously stated."""
-    # explicit bit triple: gN=111 / gN = 101 / g_N 110
-    m = re.search(rf"\bg_?{idx}\b[^.\n]{{0,20}}?([01]{{3}})\b", t)
-    if m:
-        return m.group(1)
-    # x-polynomial near gN
-    m = re.search(rf"\bg_?{idx}\b[^.\n]{{0,40}}?\(([^)]*x[^)]*)\)", t)
-    if m:
-        return _poly_to_taps(m.group(1))
-    # ordered "two generator polynomials: g_1(x) = ... and g_2(x) = ..."
-    m = re.search(rf"g_?{idx}\s*\(\s*x\s*\)\s*=\s*([^.\n]+?)(?:\s+and\b|\.|$)", t)
-    if m:
-        return _poly_to_taps(m.group(1))
-    return None
-
-
-def _poly_to_taps(poly: str) -> Optional[str]:
-    """`x^2 + x + 1` -> '111', `x^2 + 1` -> '101', `x^2 + x` -> '110'. Degree must
-    be 2 (K=3). None if any unexpected term."""
-    p = poly.lower().replace(" ", "")
-    taps = [0, 0, 0]  # [x2, x1, x0]
-    # tokenize additive terms
-    terms = re.split(r"\+", p)
-    for term in terms:
-        term = term.strip().strip("*")
-        if term == "":
-            continue
-        if term in ("1",):
-            taps[2] = 1
-        elif term in ("x", "x^1", "x**1"):
-            taps[1] = 1
-        elif term in ("x^2", "x**2", "x2"):
-            taps[0] = 1
-        else:
-            return None
-    if taps[0] != 1:           # degree must be 2 for K=3
-        return None
-    return f"{taps[0]}{taps[1]}{taps[2]}"
-
-
-def _emit_conv_encoder(record: dict, top: str, ins: List[Port], outs: List[Port],
-                       g1: str, g2: str) -> Optional[str]:
-    # interface: clk, rst, one 1-bit data input; two 1-bit encoded outputs.
-    clk = [n for n, w in ins if n.lower() in ("clk", "clock") and w == 1]
-    rst = [n for n, w in ins if n.lower() in ("rst", "reset", "rst_n", "resetn",
-                                              "rstn") and w == 1]
-    data = [(n, w) for n, w in ins if n.lower() not in
-            ("clk", "clock", "rst", "reset", "rst_n", "resetn", "rstn")]
-    if len(clk) != 1 or len(rst) != 1 or len(data) != 1 or data[0][1] != 1:
-        return None
-    if len(outs) != 2 or any(w != 1 for _, w in outs):
-        return None
-    clk_n, rst_n_port = clk[0], rst[0]
-    din = data[0][0]
-    o1, o2 = outs[0][0], outs[1][0]
-    # active-high reset assumed when name lacks _n; active-low when _n suffix.
-    rst_active_low = rst_n_port.lower().endswith("_n") or rst_n_port.lower().endswith("n") \
-        and rst_n_port.lower() in ("rstn", "resetn", "rst_n")
-    rst_cond = f"!{rst_n_port}" if rst_active_low else rst_n_port
-    # taps: index 0 = x^2 (sr[1], two cycles ago), index1 = x^1 (sr[0], one cycle
-    # ago), index2 = x^0 (current data_in).
-    def _expr(taps: str) -> str:
-        terms = []
-        if taps[2] == "1":
-            terms.append(din)
-        if taps[1] == "1":
-            terms.append("sr[0]")
-        if taps[0] == "1":
-            terms.append("sr[1]")
-        return " ^ ".join(terms) if terms else "1'b0"
-    return "\n".join([
-        f"// program-SOLVED K=3 convolutional encoder g1={g1} g2={g2}; sequential, deterministic.",
-        f"module {top} (",
-        f"    input  wire {clk_n},",
-        f"    input  wire {rst_n_port},",
-        f"    input  wire {din},",
-        f"    output reg  {o1},",
-        f"    output reg  {o2}",
-        f");",
-        f"    reg [1:0] sr;   // sr[1]=x^2 (2 cycles ago), sr[0]=x^1 (1 cycle ago)",
-        f"    always @(posedge {clk_n}) begin",
-        f"        if ({rst_cond}) begin",
-        f"            sr <= 2'b00;",
-        f"            {o1} <= 1'b0;",
-        f"            {o2} <= 1'b0;",
-        f"        end else begin",
-        f"            {o1} <= {_expr(g1)};",
-        f"            {o2} <= {_expr(g2)};",
-        f"            sr <= {{sr[0], {din}}};",
-        f"        end",
-        f"    end",
-        f"endmodule",
-        "",
-    ])
-
-
-# =========================================================================== #
-# (M) MOVING AVERAGE (+enable)
-# =========================================================================== #
-def _is_moving_average_enable(prompt: str) -> Optional[Tuple[int, int]]:
-    """Return (width, window) if the prompt UNAMBIGUOUSLY states a power-of-2
-    window moving average ENHANCED with an enable that gates the state update,
-    with both width and window stated; else None."""
-    t = prompt.lower()
-    if "moving average" not in t:
-        return None
-    # the enhancement must add an enable that gates the update.
-    if not (re.search(r"\benable\b", t) and re.search(r"\b(?:gates?|only\s+when|"
-            r"controls?\s+when|only\s+execute|when\s+(?:the\s+)?enable)\b", t)):
-        return None
-    # window: "N-sample moving average" (N must be stated; divide-by-N).
-    wm = re.search(r"\b(\d+)[-\s]sample\s+moving\s+average\b", t)
-    if not wm:
-        return None
-    window = int(wm.group(1))
-    if window < 2 or (window & (window - 1)) != 0:   # power-of-2 only (>>log2)
-        return None
-    # width: "M-bit input data".
-    bm = re.search(r"\b(\d+)[-\s]bit\b", t)
-    if not bm:
-        return None
-    width = int(bm.group(1))
-    if width < 2:
-        return None
-    return width, window
-
-
-def _enable_port_name(prompt: str, existing: set) -> Optional[str]:
-    """The NEW enable input port name the prompt states to ADD. CVDP states it as
-    `enable` (the prose names the signal). None if not unambiguously a single
-    1-bit enable add; never invents a name not in the prose."""
-    t = prompt
-    # an explicit "`enable`" / "Enable:" signal mention; CVDP uses 'enable'.
-    if re.search(r"(?i)\benable\b", t):
-        # prefer a backticked / bolded signal token if present.
-        m = re.search(r"`(enable\w*)`", t) or re.search(r"\*\*\s*(enable\w*)\s*\*\*", t, re.I)
-        name = m.group(1) if m else "enable"
-        return name if name not in existing else None
-    return None
-
-
-def _emit_moving_average(record: dict, top: str, ins: List[Port], outs: List[Port],
-                         width: int, window: int, prompt: str) -> Optional[str]:
-    # interface: existing header (clk, reset, data_in[width], data_out[width]) PLUS
-    # the NEW 1-bit `enable` input the prompt states to add. The enable is NOT yet
-    # in the recovered (pre-modification) header — it is the stated enhancement.
-    clk = [n for n, w in ins if n.lower() in ("clk", "clock") and w == 1]
-    rst = [n for n, w in ins if n.lower() in ("reset", "rst", "rst_n", "resetn",
-                                              "rstn") and w == 1]
-    en = [n for n, w in ins if n.lower() in ("enable", "en", "en_i", "i_enable") and w == 1]
-    din = [(n, w) for n, w in ins if w == width and n.lower() not in
-           ("clk", "clock", "reset", "rst", "enable", "en")]
-    if len(clk) != 1 or len(rst) != 1 or len(din) != 1:
-        return None
-    if len(outs) != 1 or outs[0][1] != width:
-        return None
-    # require EXACTLY the pre-modification interface (clk+reset+data_in -> data_out)
-    # so we never mis-fire on an already-different shape; then ADD the stated enable.
-    if len(ins) != 3:
-        return None
-    if len(en) == 1:
-        en_n = en[0]
-    else:
-        en_n = _enable_port_name(prompt, {n for n, _ in ins})
-        if not en_n:
-            return None
-    import math
-    log2w = int(round(math.log2(window)))
-    if (1 << log2w) != window:
-        return None
-    aw = max(1, math.ceil(math.log2(window)))
-    sumw = width + log2w                 # sum of `window` values of `width` bits
-    clk_n, rst_n = clk[0], rst[0]
-    in_name = din[0][0]
-    out_name = outs[0][0]
-    rst_active_low = rst_n.lower() in ("rst_n", "resetn", "rstn")
-    rst_cond = f"!{rst_n}" if rst_active_low else rst_n
-    return "\n".join([
-        f"// program-SOLVED {window}-sample {width}-bit moving average (+enable);"
-        f" sequential, deterministic.",
-        f"module {top} (",
-        f"    input  wire        {clk_n},",
-        f"    input  wire        {rst_n},",
-        f"    input  wire        {en_n},",
-        f"    input  wire [{width-1}:0] {in_name},",
-        f"    output wire [{width-1}:0] {out_name}",
-        f");",
-        f"    reg [{width-1}:0] memory [0:{window-1}];",
-        f"    reg [{sumw-1}:0] sum;",
-        f"    reg [{aw-1}:0] write_address;",
-        f"    integer k;",
-        f"    always @(posedge {clk_n}) begin",
-        f"        if ({rst_cond}) begin",
-        f"            sum <= {sumw}'d0;",
-        f"            write_address <= {aw}'d0;",
-        f"            for (k = 0; k < {window}; k = k + 1)",
-        f"                memory[k] <= {width}'d0;",
-        f"        end else if ({en_n}) begin",
-        f"            sum <= sum + {in_name} - memory[write_address];",
-        f"            memory[write_address] <= {in_name};",
-        f"            write_address <= write_address + {aw}'d1;",
-        f"        end",
-        f"    end",
-        f"    assign {out_name} = sum[{sumw-1}:{log2w}];",
-        f"endmodule",
-        "",
-    ])
-
-
-# =========================================================================== #
-# GENERAL LAYER — the SUPPLIED CONTRACT (issue #2035, families F1 and F5)
-#
-# This layer is NOT a third hard-coded design. It is a declarative description
-# extracted from the design INPUT alone (prompt prose + the provided context
-# module HEADER), plus an emitter driven by that description and an EXECUTABLE
-# SEQUENTIAL REFERENCE so the contract can be RUN against a candidate rather
-# than only compared as text.
-#
-# Two defect classes are addressed, both of which are the same mistake:
-#
-#   F1  A design's OWN supplied clocked stage list or literal table is flattened
-#       or replaced by "what those words usually mean". The contract records the
-#       supplied stages/table and marks them OVERRIDING, and `solve()` consults
-#       the contract BEFORE any conventional-meaning solver.
-#
-#   F5  A word-boundary transfer's byte masks, response mode or prealigned store
-#       lane are taken from convention instead of from the input's own statement.
-#       The contract extracts a per-beat transaction model and the FSM is emitted
-#       FROM that model.
-#
-# DISPOSITION: ADVISORY, and deliberately so (flow-change-acceptance §5 — an
-# unstated default is how gates end up unable to stop anything, so this says it
-# rather than leaving it to be inferred). A refusal here does NOT stop the flow:
-# `solve()` returns None, which is the routing contract this program already had,
-# and `task_nature_route` hands the record to the declared `ai_backup` for that
-# nature. Nothing downstream treats None as "nothing needed doing", because the
-# refusal also NAMES its unresolved decisions (see `notes`), which is the §6
-# degrade-loudly obligation: a decline that discloses nothing reads downstream as
-# a success. There is no BLOCKING claim anywhere in this layer to prove by run.
-#
-# THE DISCIPLINE THAT MAKES THIS PROGRAM-FIRST RATHER THAN OVER-FITTED:
-# where the input does not STRUCTURALLY specify something, the fact is appended
-# to `SuppliedContract.unresolved` BY NAME and emission is refused. A program
-# that silently picks the conventional meaning when the input is silent is the
-# defect one level up. Nothing here keys on a design id, a prompt hash, a
-# benchmark name or a copied answer.
-# =========================================================================== #
 
 _VERILOG_LITERAL_RE = re.compile(
     r"""(?xi)^\s*
@@ -785,10 +466,6 @@ def _stage_expression_is_executable(expr: str, names: List[str]
     return None
 
 
-# --------------------------------------------------------------------------- #
-# EXTRACTION — from the design INPUT only (prompt prose + context HEADER).
-# Never a reference body, never a golden answer, never a harness model.
-# --------------------------------------------------------------------------- #
 _STAGE_RE = re.compile(
     r"""(?xim)^\s*
       (?:[-*]\s*)?
@@ -1185,6 +862,19 @@ def extract_contract(record: dict, ins: List[Port], outs: List[Port]
     beat, u3 = _extract_beat_model(prompt, ins, outs)
     c.beat = beat
     c.unresolved = u1 + u2 + u3
+    if c.stages or c.beat:
+        from _reset_input_semantics import event_declarations
+        from serial_protocol_fsm_synth import _reset_kind
+        edges = {e["edge"] for e in event_declarations(prompt, clock_name=c.clock) if e["name"] == c.clock}
+        reset = _reset_kind(prompt, c.reset) if c.reset else None
+        clears = re.search(r"reset\s+clears?\s+all\s+state\s+and\s+outputs?\s+to\s+(?:zero|0)\b", prompt, re.I)
+        if edges != {"posedge"} or reset != (False, not c.reset_active_low) or not clears:
+            c.unresolved.append("sequential_timing: posedge clock, synchronous reset polarity and reset state/outputs zero are not determined")
+    driven = {s.name for s in c.stages} | {t.out_port for t in c.tables}
+    if c.beat:
+        driven |= {c.beat.data_out_port, c.beat.resp_out_port}
+    if any(n not in driven for n, _ in outs):
+        c.unresolved.append("outputs: supplied behavior does not determine every output")
     if (c.stages or c.beat) and c.clock is None:
         c.unresolved.append("clock: the recovered interface exposes no clock port "
                             "and the input names none")
@@ -1227,7 +917,7 @@ def emit_from_contract(top: str, ins: List[Port], outs: List[Port],
     already named in `c.unresolved`."""
     if c.unresolved or c.is_empty():
         return None
-    if c.clock is None or c.reset is None:
+    if (c.stages or c.beat) and (c.clock is None or c.reset is None):
         return None
     rst = f"!{c.reset}" if c.reset_active_low else c.reset
     out_w = {n: w for n, w in outs}
@@ -1435,24 +1125,6 @@ def _emit_beat_fsm(c: SuppliedContract, ins: List[Port], outs: List[Port],
 # public API
 # =========================================================================== #
 def solve(record: dict, notes: Optional[List[str]] = None) -> Optional[str]:
-    """CVDP-record entry. Recover the interface from the context HEADER (never a
-    body) + the harness TOPLEVEL, and emit RTL.
-
-    PRECEDENCE (issue #2035, family F1). The SUPPLIED CONTRACT is consulted
-    FIRST. When the design INPUT states its own clocked stages or its own literal
-    table, that statement governs and the conventional-meaning solvers below are
-    NOT permitted to overwrite it — replacing a supplied table with "what those
-    words usually mean" is the defect, not the fallback. When the input supplies
-    its own behaviour but does not structurally settle it, this returns None and
-    the unresolved decisions are named in `notes`, to be routed to AI. It never
-    silently substitutes the conventional reading.
-
-    `notes`, when a list is passed, receives the named unresolved decisions.
-    None on any ambiguity / non-matching shape.
-
-    ADVISORY, not blocking: None routes the record to this nature's declared AI
-    backup; it never halts the flow. Pass `notes` to see why a record declined —
-    an unresolved decision is always named, never silently defaulted."""
     if not isinstance(record, dict):
         return None
     top = _toplevel(record)
@@ -1489,33 +1161,6 @@ def solve(record: dict, notes: Optional[List[str]] = None) -> Optional[str]:
                 # defect this precedence exists to stop. Route to AI instead.
                 return None
 
-    # (C) convolutional encoder — interface may come from the harness (no context
-    # skeleton in this record), so fall back to the bridge interface for it.
-    conv = _is_conv_encoder(prompt)
-    if conv is not None:
-        if ins is None or outs is None:
-            try:
-                import record_prompt_context_bridge as _bridge
-                bi = _bridge.extract_interface(record, top)
-                if bi:
-                    ins, outs = bi
-            except Exception:
-                pass
-        if ins and outs:
-            return _emit_conv_encoder(record, top, ins, outs, conv[0], conv[1])
-        return None
-
-    # (M) requires the context skeleton header (a "modify/enhance" record always
-    # ships the prior RTL as input.context — header is the interface). The FUNCTION
-    # is fully stated in the prompt + the input.context DOCUMENTATION; the only
-    # interface change (the new `enable` input) is stated in the prompt prose.
-    if ins is None or outs is None:
-        return None
-
-    ma = _is_moving_average_enable(prompt)
-    if ma is not None:
-        return _emit_moving_average(record, top, ins, outs, ma[0], ma[1], prompt)
-
     return None
 
 
@@ -1542,7 +1187,7 @@ def explain(record: dict) -> Dict[str, object]:
         return out
     top = _toplevel(record)
     if not top:
-        out["reason"] = "no harness TOPLEVEL could be recovered"
+        out["reason"] = "no supplied module name could be recovered"
         return out
     iface = _context_header_ports(record, top)
     if iface is None:
