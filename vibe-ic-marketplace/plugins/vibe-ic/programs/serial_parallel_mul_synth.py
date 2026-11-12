@@ -338,10 +338,7 @@ def emit_rtl(spec: Dict[str, Any]) -> str:
 //   {y} : serial multiplier, one bit per clock, LSB-first
 //   {p} : serial product,   one bit per clock, LSB-first
 // Reset    : {reset_mode}, {rst_word}
-// Algorithm: textbook carry-save shift-add serial-parallel multiplier. Latency
-//   and bit-order are Plugin-chosen (spec R3 freedom); the flow's serial-
-//   parallel oracle self-calibrates them, so any functionally-correct variant
-//   verifies. Provenance: public/textbook algorithm, not any reference RTL.
+// Algorithm: textbook carry-save shift-add serial-parallel multiplier.
 //============================================================================
 module {top} #(
     parameter {sz} = {szd}
@@ -396,8 +393,7 @@ def serial_path_latency(rtl: str, serial_in: str, serial_out: str) -> Optional[i
     `serial_in` in the emitted RTL (a nonblocking `<=` is one register stage,
     `assign` / `wire x =` is none). Derived from the RTL this solver emits,
     never restated: on `emit_rtl` the path is y -> yr -> m -> so -> pr -> p,
-    two registers, which every oracle framing search measured
-    (R-0929-SPM-LATENCY; U5). None when no path exists."""
+    two registers. None when no path exists."""
     regs = set(_REG_DECL_RE.findall(rtl))
     edges: Dict[str, List[Tuple[str, int]]] = {}
     for lhs, rhs in _NB_RE.findall(rtl):
@@ -443,9 +439,7 @@ def plugin_declaration(spec: Dict[str, Any]) -> Dict[str, Any]:
     ``latency_cycles``: the register stages between a serial input bit and
                      the product bit it reaches, COUNTED on the RTL
                      ``emit_rtl`` returns (``serial_path_latency``): ``yr``
-                     then ``pr``, 2. It used to be the literal 1 ("one
-                     register stage (``yr``)"), which missed ``pr``; every
-                     oracle framing search measured 2 (R-0929-SPM-LATENCY).
+                     then ``pr``, 2.
     ``integer_encoding``: unsigned — the algorithm computes
                      ``p = (x * y) mod 2^N``; ``emit_rtl`` declares no signed
                      port and applies no two's-complement handling anywhere.
