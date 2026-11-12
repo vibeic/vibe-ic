@@ -205,6 +205,22 @@ page, PR text and replies; map the aliases onto them, never invent a third.
   Patch release. Its mechanism lives in `vibeic-eda/fork-gatekeeper`; read it
   there before running one.
 
+## Captured rule: reject checker-derived intent
+
+Owner ruling, 2026-11-13: reject a rule or generator justified by what a
+benchmark testbench, scorer or golden answer expects. Require the behavioral
+claim to follow from the supplied INPUT; score improvement alone does not
+justify it. Keep useful technique, remove oracle authority and benchmark or
+problem names from author-facing knowledge. Silent or ambiguous input goes to
+AI authoring with the ambiguity named, without a checker-derived default.
+
+For a generator, ask for a held-out case whose input independently supports
+the same general technique, and inspect its actual result. Do not pick the
+case or its expected behavior from hidden answers. Request this evidence
+within the owner's run scope; a passed-design hold remains binding. Tool-owned
+regression goldens can test specified tool behavior; they cannot supply a
+design's missing requirements.
+
 ## Landing a PR: three conditions, and nothing more
 
 This section governs landing a PR on a fork or on `vibeic-eda` (duty 2). An

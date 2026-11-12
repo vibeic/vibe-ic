@@ -23,6 +23,22 @@ programs, FPGA steps, and the MCP tools. For benchmarks, preserve Program First,
 independent blind AI review and backup, clean-room actor environments, and the
 official scorer. Do not read hidden oracle, harness, or golden contents.
 
+## Captured rule: reject checker-derived intent
+
+Owner ruling, 2026-11-13: reject a rule or generator justified by what a
+benchmark testbench, scorer or golden answer expects. Require the behavioral
+claim to follow from the supplied INPUT; score improvement alone does not
+justify it. Keep useful technique, remove oracle authority and benchmark or
+problem names from author-facing knowledge. Silent or ambiguous input goes to
+AI authoring with the ambiguity named, without a checker-derived default.
+
+For a generator, ask for a held-out case whose input independently supports
+the same general technique, and inspect its actual result. Do not pick the
+case or its expected behavior from hidden answers. Request this evidence
+within the owner's run scope; a passed-design hold remains binding. Tool-owned
+regression goldens can test specified tool behavior; they cannot supply a
+design's missing requirements.
+
 ## What converging a design teaches goes into the product
 
 Owner, 2026-11-12: the time spent converging a benchmark IC or IP, finding the
