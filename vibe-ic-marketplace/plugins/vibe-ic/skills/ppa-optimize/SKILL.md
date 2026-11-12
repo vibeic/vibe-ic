@@ -303,6 +303,16 @@ the reference cell set by −0.1 to +0.2 % (the one gated point at −2.7 % also
 weakest drives, which alone gave −2.3 %: allow_min_drive 11.332 mW). The reference stays ungated; a gated candidate is adopted only when it passes every
 row, including netlist equivalence, and wins.
 
+The symptom worth probing is high power from switching register banks; native reset-aware
+clock gating can suppress that switching, but its benefit depends on the design. On
+Subservient hard macro, sky130A, normal full entry, image 0.4.81, the reference and
+`clock_gate_1` both passed 44/44 rows. With AREA 0, width 4 and synchronous-reset gating,
+the adopted trial reduced maximum-view power from 2.5645 to 1.7372 mW (−32.3 %),
+die area from 33,821.8 to 29,631 µm² (−12.4 %), and core area from 27,781.6 to
+24,105.6 µm² (−13.2 %). These are the existing v1.41.32 full-entry measurements,
+also recorded by the v1.41.35 repeat. Keep clock gating as the existing search axis;
+use the candidate's native power, footprint and original-limit results to decide adoption.
+
 ## Captured rule — report what the normal entry delivers against the tools' best, with the die
 
 State the comparison as: the design the normal entry adopts (its Level and settings) against the
