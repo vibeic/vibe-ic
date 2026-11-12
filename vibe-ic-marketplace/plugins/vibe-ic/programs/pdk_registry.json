@@ -12,6 +12,23 @@
       "cell_lef_glob": "libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef",
       "cell_gds_glob": "libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds",
       "site": "unithd",
+      "em_current_limits": {
+        "source": {
+          "url": "https://github.com/google/skywater-pdk-libs-sky130_fd_sc_hd/blob/ac7fb61f06e6470b94e8afdf7c25268f62fbd7b1/tech/sky130_fd_sc_hd.tlef",
+          "commit": "ac7fb61f06e6470b94e8afdf7c25268f62fbd7b1",
+          "sha256": "c8351e320a3d89640a1aae4cc0991d41646553362007fb45f40d3882d3b1688f",
+          "section": "LAYER mcon, via, via2, via3, via4: DCCURRENTDENSITY AVERAGE, stated by the foundry as mA per via, Iavg_max at Tj = 90 C"
+        },
+        "temperature_c": 90,
+        "direction": "unidirectional",
+        "layers": {
+          "mcon": {"kind": "cut", "jmax_mA_per_cut": 0.36, "cut_size_um": [0.17, 0.17]},
+          "via": {"kind": "cut", "jmax_mA_per_cut": 0.29, "cut_size_um": [0.15, 0.15]},
+          "via2": {"kind": "cut", "jmax_mA_per_cut": 0.48, "cut_size_um": [0.20, 0.20]},
+          "via3": {"kind": "cut", "jmax_mA_per_cut": 0.48, "cut_size_um": [0.20, 0.20]},
+          "via4": {"kind": "cut", "jmax_mA_per_cut": 2.49, "cut_size_um": [0.80, 0.80]}
+        }
+      },
       "_tapcell_master_comment": "EXPLICIT because an omitted key is indistinguishable from an explicit null, and null means 'this PDK ships no tapcell master' \u2014 which routes the PERC latch-up gate down the tapless-cell path and downgrades a genuinely skipped tapcell step from a conclusive FAIL to a non-blocking INCOMPLETE (vibe-ic#586). Verified present as a MACRO in this PDK's own cell LEF inside the shipped image.",
       "tapcell_master": "sky130_fd_sc_hd__tapvpwrvgnd_1",
       "metal_prefix": "met",
