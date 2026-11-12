@@ -91,6 +91,9 @@ def _name_pat(name: str) -> str:
 def _field_modulo(text: str, name: str) -> Optional[int]:
     ranges = {(int(lo), int(hi)) for lo, hi in re.findall(
         _name_pat(name) + r"[^.\n]{0,40}?(?:from\s+)?(\d+)\s*(?:to|-|–|~|until)\s*(\d+)", text, re.I)}
+    reaches = {int(hi) for hi in re.findall(
+        _name_pat(name) + r"[^.\n]{0,40}?\breach(?:es)?\s+(\d+)", text, re.I)}
+    ranges |= {(0, hi) for hi in reaches}
     if len(ranges) != 1:
         return None
     lo, hi = next(iter(ranges))
@@ -101,7 +104,20 @@ def _calendar_cascade_order(text: str, names: List[str]) -> Optional[List[str]]:
     """Order fields fastest->slowest from the stated dependency prose. A field is
     SLOWER (later) when its increment is gated on another field reaching its max.
     Returns None if the order cannot be uniquely resolved."""
+    digits = [re.fullmatch(r"(ls|ms)_(\w+)", name, re.I) for name in names]
+    if names and all(digits):
+        groups = {}
+        for name, match in zip(names, digits):
+            groups.setdefault(match[2], {})[match[1].lower()] = name
+        if all(set(pair) == {"ls", "ms"} for pair in groups.values()):
+            units = _calendar_cascade_order(text, list(groups))
+            if units is not None:
+                return [groups[unit][digit] for unit in units for digit in ("ls", "ms")]
     depends: Dict[str, set] = {n: set() for n in names}
+    if names and all(digits):
+        for pair in groups.values():
+            if set(pair) == {"ls", "ms"}:
+                depends[pair["ms"]].add(pair["ls"])
     sentences = re.split(r"(?<=[.\n])", text)
     if any(re.search(r"\b(?:or|xor)\b|\|\||\^", sent, re.I)
            and re.search(r"\b(?:increment|increase)\w*\b", sent, re.I) for sent in sentences):
@@ -125,7 +141,7 @@ def _calendar_cascade_order(text: str, names: List[str]) -> Optional[List[str]]:
                     if b == a:
                         continue
                     # Look for b reaching/specifying a value (expanded to catch more variants)
-                    if re.search(_name_pat(b) + r"\s*(?:=|==|is|reaches?|reaching)\s*\d+", search_text, re.I):
+                    if re.search(_name_pat(b) + r"\s*(?:=|==|is|reach(?:es)?|reaching)\s*\d+", search_text, re.I):
                         depends[a].add(b)
     # CONDITION-FIRST cascade prose (the canonical calendar/clock form the earlier
     # verb-first `inc_re` misses): a sentence that BOTH gates field b at a numeric
@@ -145,9 +161,13 @@ def _calendar_cascade_order(text: str, names: List[str]) -> Optional[List[str]]:
             for b in names:
                 if b == a:
                     continue
-                if re.search(_name_pat(b) + r"\s*(?:=|==|is|reaches?|reaching)\s*\d+",
+                if re.search(_name_pat(b) + r"\s*(?:=|==|is|reach(?:es)?|reaching)\s*\d+",
                              sent, re.I):
                     depends[a].add(b)
+    for _ in names:
+        depends = {n: ds | set().union(*(depends[d] for d in ds)) for n, ds in depends.items()}
+    if any(n in ds for n, ds in depends.items()):
+        return None
     deps_count = {n: len(depends[n]) for n in names}
     order = sorted(names, key=lambda n: deps_count[n])
     if any(depends[name] != set(order[:i]) for i, name in enumerate(order)):
@@ -181,8 +201,6 @@ def parse_calendar(text: str) -> Optional[dict]:
     order = _calendar_cascade_order(text, [n for n, _ in outs])
     if order is None:
         return None
-    if not re.search(_name_pat(order[0]) + r"[^.\n]*(?:increments?|increases?)[^.\n]*(?:every|each) clock", text, re.I):
-        return None
     if any(int(n) != 1 for n in re.findall(r"increments?\s+by\s+(\d+)", text, re.I)):
         return None
     fields: List[Tuple[str, int, int]] = []
@@ -194,14 +212,13 @@ def parse_calendar(text: str) -> Optional[dict]:
     for words, edge in (("rising|positive", "posedge"), ("falling|negative", "negedge")):
         if re.search(rf"\b(?:{words})[- ]edge(?:\s+of(?:\s+the)?)?\s+(?:clock|{re.escape(clk)})\b", text, re.I):
             edges.add(edge)
-    if reset is None or len(edges) != 1 or not re.search(r"reset[^.\n]*all (?:fields|counters)[^.\n]*(?:zero|0\b)", text, re.I):
-        return None
     for name, _, mod in fields:
-        if any(int(v) != mod-1 for v in re.findall(_name_pat(name) + r"\s*(?:=|==|reaches?|reaching)\s*(\d+)", text, re.I)):
+        if any(int(v) != mod-1 for v in re.findall(_name_pat(name) + r"\s*(?:=|==|reach(?:es)?|reaching)\s*(\d+)", text, re.I)):
             return None
-    active_low = not reset[1]
+    active_low = not reset[1] if reset else None
     return {"kind": "calendar", "ports": {"clk": clk, "reset": rst, "fields": fields},
-            "reset_active_low": active_low, "reset_async": reset[0], "clock_edge": next(iter(edges))}
+            "reset_active_low": active_low, "reset_async": reset[0] if reset else None,
+            "clock_edge": next(iter(edges)) if len(edges) == 1 else None}
 
 
 def _emit_calendar(rec: dict, top: str) -> str:
@@ -254,6 +271,14 @@ def synth(prompt_text: str, top: Optional[str] = None) -> Optional[str]:
     except Exception:
         rec = None
     if rec is None:
+        return None
+    first = rec["ports"]["fields"][0][0]
+    if any(not re.search(_name_pat(name) + r"[^.\n]{0,40}?(?:from\s+)?0\s*(?:to|-|–|~)\s*" + str(mod-1) + r"\b", prompt_text, re.I)
+           for name, _, mod in rec["ports"]["fields"]):
+        return None
+    if (rec["clock_edge"] is None or rec["reset_active_low"] is None
+            or not re.search(r"reset[^.\n]*all (?:fields|counters)[^.\n]*(?:zero|0\b)", prompt_text, re.I)
+            or not re.search(_name_pat(first) + r"[^.\n]*(?:increments?|increases?)[^.\n]*(?:every|each) clock", prompt_text, re.I)):
         return None
     if top is None or top == "TopModule":
         nm = module_name(prompt_text)
