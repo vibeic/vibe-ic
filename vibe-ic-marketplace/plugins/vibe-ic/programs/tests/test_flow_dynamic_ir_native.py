@@ -35,35 +35,56 @@ def execute(tmp_path, native_result):
                       state=state, config=config)
 
 
-def status(result):
-    checks = engine.measure([{'metric': 'ir__drop__worst__pct', 'operator': '<=', 'limit': 5.0}],
-                            result['metrics'], {}, {'always': True})
-    return engine.evaluate(engine.ToolResult(**result), checks)
+def declared(result, bound):
+    """The row's checks when the documents do or do not declare a dynamic IR bound."""
+    row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'candidate_ir_drop')
+    item = row['observations'][0]
+    assert item['native_metrics'] == ['ir__drop__dynamic__worst__pct']
+    checks = [{'metric': 'ir__drop__worst__pct', 'operator': '<=', 'limit': 5.0}]
+    if bound is not None:
+        checks.append({**item, 'metric': item['native_metrics'][0], 'limit': {'max': bound}})
+    measured = engine.measure(checks, result['metrics'], {}, {'always': True})
+    return engine.evaluate(engine.ToolResult(**result), measured)
 
 
-def test_static_pass_cannot_replace_missing_dynamic_data(tmp_path, native_result):
+def test_missing_dynamic_data_leaves_the_static_verdict_unless_dynamic_ir_is_declared(tmp_path, native_result):
     native, calls, state, config, _ = native_result
+    native.native_steps[-1].update(status='NOT_MEASURED', detail='Exact native solver reason.')
     result = execute(tmp_path, native_result)
     assert calls[0][0] is state
     assert calls[0][1] == config
     assert result['metrics']['ir__drop__static__worst__pct'] == 1.0
-    assert status(result) == 'NOT_MEASURED'
-    assert result['native_steps'][-1]['status'] == 'NOT_MEASURED'
+    assert 'Dynamic IR not measured: Exact native solver reason.' in result['detail']
+    assert [row['name'] for row in result['native_steps']] == ['VibeIC.IRDropCorners']
+    assert declared(result, None) == 'PASS'
+    assert declared(result, 3.0) == 'NOT_MEASURED'
 
 
 @pytest.mark.parametrize('scaled', [0, 1])
-@pytest.mark.parametrize('drop,expected', [(.036, 'PASS'), (.108, 'FAIL')])
-def test_native_dynamic_number_uses_original_ir_limit(tmp_path, native_result, drop, expected, scaled):
+@pytest.mark.parametrize('percentage', [2.0, 6.0])
+def test_the_verdict_stands_on_the_static_drop_and_dynamic_ir_on_its_declared_bound(
+        tmp_path, native_result, percentage, scaled):
     native, _, _, _, _ = native_result
-    native.metrics.update({'vibeic__ir_dynamic__drop__worst__pct': drop / 1.8 * 100,
+    native.metrics.update({'vibeic__ir_dynamic__drop__worst__pct': percentage,
                            'vibeic__ir_dynamic__scaled_static_bound': scaled})
     result = execute(tmp_path, native_result)
     measured, bound = 'ir__drop__dynamic__worst__pct', 'ir__drop__scaled_static_bound__worst__pct'
-    assert result['metrics'][bound if scaled else measured] == pytest.approx(drop / 1.8 * 100)
+    assert result['metrics'][bound if scaled else measured] == percentage
     assert (measured if scaled else bound) not in result['metrics']
-    assert ('dynamic IR is not measured' in result['detail']) is bool(scaled)
-    assert status(result) == expected
+    assert result['metrics']['ir__drop__worst__pct'] == 1.0  # the static drop, whatever the dynamic figure
+    assert ('reported, not compared' in result['detail']) is bool(scaled)
     assert result['metrics']['dynamic_model'] == ('scaled_static_bound' if scaled else 'transient')
+    assert declared(result, None) == 'PASS'
+    # A declared bound needs a real transient figure: the scaled bound cannot stand in for it.
+    assert declared(result, 3.0) == ('NOT_MEASURED' if scaled else 'PASS' if percentage <= 3 else 'FAIL')
+
+
+def test_a_failed_transient_tool_stays_a_failure(tmp_path, native_result):
+    native, _, _, _, _ = native_result
+    native.native_steps[-1].update(status='FAIL', exit_code=1)
+    result = execute(tmp_path, native_result)
+    assert result['native_steps'][-1]['status'] == 'FAIL'
+    assert declared(result, None) == 'FAIL'
 
 
 def test_selected_static_and_dynamic_tools_use_background_job_path():
@@ -120,10 +141,3 @@ def test_native_report_names_supply_nets_when_config_uses_tool_defaults(tmp_path
     assert metrics['vibeic__ir_dynamic__scaled_static_bound'] == 1
     record = json.loads((tmp_path / 'transient_ir.json').read_text())
     assert record['nets_analysed'] == ['ground_from_tool', 'supply_from_tool']
-
-
-def test_native_dynamic_reason_survives_adapter_summary(tmp_path, native_result):
-    native, _, _, _, _ = native_result
-    native.native_steps[-1].update(status='NOT_MEASURED', detail='Exact native solver reason.')
-    result = execute(tmp_path, native_result)
-    assert result['native_steps'][-1]['detail'].startswith('Exact native solver reason.')

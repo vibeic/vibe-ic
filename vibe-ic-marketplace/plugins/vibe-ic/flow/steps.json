@@ -3698,6 +3698,21 @@
           }
         ]
       },
+      "observations": [
+        {
+          "metric": "dynamic_ir_drop",
+          "native_metrics": [
+            "ir__drop__dynamic__worst__pct"
+          ],
+          "reason": "Dynamic IR is its own measurement. Report it; compare it when the documents declare a bound for it, and then a missing dynamic figure is NOT_MEASURED.",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "ir__drop__dynamic__worst__pct"
+          },
+          "operator": "within_declared_bounds",
+          "limit": null
+        }
+      ],
       "checks": [
         {
           "metric": "ir__drop__worst__pct",
