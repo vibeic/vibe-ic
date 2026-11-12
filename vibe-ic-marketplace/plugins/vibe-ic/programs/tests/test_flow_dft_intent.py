@@ -4,6 +4,7 @@ import json
 import pytest
 
 import flow_engine
+import _path_layout as layout
 import l20_dft_scan_topology_extract as extractor
 import phase1_doc_one_shot_runner as phase1
 import phase1_expert_parse_track as expert
@@ -93,13 +94,13 @@ def test_unresolved_mentions_keep_null_declarations_and_source(tmp_path, monkeyp
     assert len(calls) == 1
     assert calls[0][0][0] == source
     assert text in calls[0][0][1]
-    assert calls[0][0][2] == source / "reports/phase1/expert_parse_track_pack"
+    assert calls[0][0][2] == layout.report_path(source, "phase1/expert_parse_track.json").parent / "expert_parse_track_pack"
 
 
 def test_pending_l20_is_visible_in_existing_expert_pack(tmp_path, monkeypatch):
     source = project(tmp_path, "DFT scope remains under review.")
     emit(source, monkeypatch)
-    pack = source / "reports/phase1/expert_parse_track_pack"
+    pack = layout.report_path(source, "phase1/expert_parse_track.json").parent / "expert_parse_track_pack"
     handoff = json.loads((pack / "ic_expert_agent_handoff.json").read_text())
     assert handoff["output_target"] == "l_doc_expectations.json"
     schema = (pack / "authoring_schema.json").read_text()
