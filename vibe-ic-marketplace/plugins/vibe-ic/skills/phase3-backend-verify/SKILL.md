@@ -591,3 +591,20 @@ serial_parallel benches sent Verilator's routed-core functional arm into the
 chip/STA observation path (Steps 75/96 NOT_MEASURED in v1.40.57). Icarus owns
 chip SDF/STA timing; Verilator owns zero-delay functional coverage. Both must
 pass, with the same checks, limits and transaction populations.
+
+## Captured rule
+
+A seal ring and a pad may not share ground. The PDK seal generator draws its
+ring inside the frame it is given; pads placed at the die edge are then crossed
+by the ring's diffusion, which the finishing XOR reports as added geometry
+touching design geometry and the foundry-style DRC as diffusion spacing. When
+the design declares no pad edge spacing, measure the ring on an empty probe
+before pad placement and set the pads back past its drawn depth on a straight
+edge, counting only the layer pairs the pad and cell libraries draw on
+themselves: marker-only layers and the corner pieces reach far further in and
+are not what a pad can collide with. A declared spacing is left as declared.
+Measured on a SKY130 pad-limited die: drawn ring diffusion 1.45 to 3.55 um from
+the frame (a marker layer reaches 101.6 um), pads set back 5 um, die
+2398x908 -> 2408x918 um; finishing XOR 2824 -> 0 and KLayout DRC 1152 -> 53 at
+the original limits. A die that grows also moves the density windows: read the
+density row of the same run before accepting the change.
