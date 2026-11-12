@@ -13,8 +13,8 @@ and the contribution guides for extending it.
 | | |
 |---|---|
 | Plugins in this marketplace | **1** — [`plugins/vibe-ic`](plugins/vibe-ic/) |
-| Plugin version | **1.41.27** |
-| Deterministic programs | **797** top level (`plugins/vibe-ic/programs/*.py`), of which **687** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
+| Plugin version | **1.41.28** |
+| Deterministic programs | **798** top level (`plugins/vibe-ic/programs/*.py`), of which **688** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
 | Skills | **60** (`plugins/vibe-ic/skills/*/SKILL.md`, each with a `compliance.yaml`) |
 | Slash commands | **7** (`plugins/vibe-ic/commands/*.md`) |
 | Agents | **9** (`plugins/vibe-ic/agents/*.md`) |
@@ -45,7 +45,7 @@ is compared with the original limits in `flow/native_limits.json`. AI runs the
 flow, reviews every result and fixes problems in the design, tool or plugin.
 
 ```text
-public entry → Router → step-table runners → 797 top-level programs → native tools
+public entry → Router → step-table runners → 798 top-level programs → native tools
 ```
 
 PASS means a measured result meets its original limit. FAIL means it violates
@@ -231,7 +231,7 @@ claude plugin install vibe-ic
 
 The MCP-EDA server lives **inside** the plugin
 (`plugins/vibe-ic/mcp-eda/`), so one install gets the skills, the agents,
-the 797 top-level programs, and all 56 EDA/device tools. See
+the 798 top-level programs, and all 56 EDA/device tools. See
 [`plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md`](plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md)
 for the container prerequisites.
 
@@ -332,7 +332,7 @@ auto-registered on install. Inventory of record:
 
 ---
 
-## Deterministic programs (797 top level)
+## Deterministic programs (798 top level)
 
 ```bash
 cd plugins/vibe-ic && python3 -m pytest programs/tests/ -q
@@ -406,7 +406,7 @@ vibe-ic-marketplace/
 ├── templates/partner-plugin-skeleton/
 ├── community/backlogs/
 └── plugins/
-    └── vibe-ic/                         ← the single plugin (v1.41.27)
+    └── vibe-ic/                         ← the single plugin (v1.41.28)
         ├── .claude-plugin/plugin.json
         ├── flow/
         │   ├── steps.json, native_limits.json ← executable rows and original limits
@@ -419,7 +419,7 @@ vibe-ic-marketplace/
         │       ├── ic_expert_L1..L9.md  ← prose lessons per layer
         │       └── manifests/L1_manifest.json  ← 40-fact Q-bank (PoC)
         ├── skills/                      ← 70 skills, each + compliance.yaml
-        ├── programs/                    ← 3883 *.py at any depth (797 top level)
+        ├── programs/                    ← 3884 *.py at any depth (798 top level)
         │   ├── vibe_ic_one_shot_runner.py ← public entry
         │   ├── flow_engine.py, flow_native_adapters.py
         │   ├── pdk_registry.json, ic_class_registry.json

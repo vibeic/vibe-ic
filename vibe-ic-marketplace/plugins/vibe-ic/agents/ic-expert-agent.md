@@ -3874,12 +3874,17 @@ from interface documentation completeness.
 
 ## Captured rule
 
-When model qualification has no executable deck, the IC expert supplies a
-project testbench for the device models the design uses, at its declared
-corners and temperatures. Record the bias and geometry as test conditions,
-within the PDK's stated operating range. Feed the declarations to the existing
-native model consumer and read every simulator measurement; do not fill in a
-result or add a performance limit to obtain a model-qualification PASS.
+When model qualification has no declared deck, the producer writes one per
+PDK device the delivered netlist instantiates, per process corner and
+temperature of the analog corner grid: the device, terminal count and geometry
+of its first instance, biased at the block's delivered rail value. The IC
+expert reviews those decks instead of writing them, and declares only what does
+not follow mechanically: a model library whose corner sections carry no
+process-corner name (for example worst/best-case passives) gets its sections
+named in `model_corner_sections`, otherwise that device stays at its nominal
+section. A device with no declared role or defining library leaves the row
+NOT_MEASURED with that reason. Read every simulator measurement; do not fill in
+a result or add a performance limit to obtain a model-qualification PASS.
 
 Keep a requested DC measurement point inside the simulator's actual sweep.
 A descending decimal sweep can stop just above a nominal zero endpoint;

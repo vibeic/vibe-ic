@@ -434,3 +434,47 @@ def test_a05_does_not_infer_a_power_rail_from_the_supply_name(tmp_path):
     assert result['status'] == 'PASS'
     args = next(args for program, args, _ in commands.calls if program == '@ngspice')
     assert 'v_supply supply 0 pwl(0 0 1u 1.2)' in Path(args[-1]).read_text()
+
+
+def _netlist_project(tmp_path):
+    block = tmp_path / 'phase3/analog/unit'
+    block.mkdir(parents=True)
+    models = tmp_path / 'models'
+    models.mkdir()
+    (models / 'devices.lib').write_text('.subckt nfet d g s b\n.ends\n')
+    (models / 'passive.lib').write_text('.subckt pres a b sub\n.ends\n')
+    (models / 'corner.lib').write_text(''.join(
+        f'.lib mos_{c}\n.include devices.lib\n.endl mos_{c}\n' for c in ('tt', 'ss', 'ff'))
+        + '.lib res_typ\n.include passive.lib\n.endl\n.lib res_wcs\n.include passive.lib\n.endl\n')
+    (block / 'unit.sp').write_text('.lib ../../../models/corner.lib mos_tt\n.lib ../../../models/corner.lib res_typ\n'
+        '.subckt unit rail gnd\nxm1 rail rail gnd gnd nfet w=2u l=1u\nxm2 rail rail gnd gnd nfet w=9u l=9u\n'
+        'xr1 rail gnd gnd pres w=1u\n.ends\n')
+    (block / 'tb_unit.sp').write_text('.include unit.sp\nv_rail top 0 pwl(0n 0 100n 1.5 900n 1.5)\nxdut top 0 unit\n.end\n')
+    (block / 'topology.json').write_text(json.dumps({'ports': ['rail', 'gnd'], 'rails': {'vdd': 'rail'},
+        'devices': [{'name': 'm1', 'role': 'nmos'}, {'name': 'm2', 'role': 'nmos'}, {'name': 'r1', 'role': 'res'}]}))
+    return tmp_path
+
+
+def test_model_decks_follow_from_the_netlist_devices_and_the_corner_grid(tmp_path):
+    from analog_model_smoke_emit import emit
+    project = _netlist_project(tmp_path)
+    smokes = emit(project, 'unit', {'res_typ': {'ss': 'res_wcs'}})
+    assert len(smokes) == 18 and len({s['id'] for s in smokes}) == 18
+    sections = {(s['device'], s['corner'][:2]): s['section'] for s in smokes}
+    assert sections[('nfet', 'FF')] == 'mos_ff' and sections[('nfet', 'SS')] == 'mos_ss'
+    assert sections[('pres', 'SS')] == 'res_wcs' and sections[('pres', 'FF')] == 'res_typ'
+    text = (project / next(s['deck']['path'] for s in smokes if s['id'] == 'nfet_ff_m40c')).read_text()
+    assert '.lib models/corner.lib mos_ff' in text and '.temp -40' in text
+    assert 'Xdevice d g 0 0 nfet w=2u l=1u' in text and 'find i(Vdrain) at=1.5' in text
+    assert 'Xdevice r 0 0 pres w=1u' in (project / 'sim/model_smokes/unit/pres_tt_27c.sp').read_text()
+
+
+def test_model_deck_producer_names_what_it_cannot_derive(tmp_path):
+    from analog_model_smoke_emit import emit
+    project = _netlist_project(tmp_path)
+    path = project / 'phase3/analog/unit/topology.json'
+    topology = json.loads(path.read_text())
+    topology['devices'].pop()
+    path.write_text(json.dumps(topology))
+    with pytest.raises(ValueError, match='no declared device role for xr1'):
+        emit(project, 'unit')
