@@ -21,7 +21,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if not in_specs or not table:
         return None
     total_w = sum(w for _, w in in_specs)
-    if len(table) != (1 << total_w):
+    if _kind != "fsm" and len(table) != (1 << total_w):
         return None
     decls = []
     for nm, w in in_specs:

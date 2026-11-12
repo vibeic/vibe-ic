@@ -10,6 +10,30 @@ import waveform_ext_synth as wave_ext
 import waveform_truth_table_synth as wave
 
 
+LEGAL_FSM = """Implement just the next-state logic for state[0].
+The output next_bit is state[0].
+module LegalDomain(input [1:0] state, input event_bit, output next_bit);
+The state codes state = 00, 01 for states Cedar, Birch, respectively.
+Cedar (0) --0--> Cedar
+Cedar (0) --1--> Birch
+Birch (1) --0--> Cedar
+Birch (1) --1--> Birch
+"""
+
+
+def test_declared_fsm_domain_may_exclude_unused_encodings():
+    assert oracle.synth(LEGAL_FSM, "LegalDomain") is not None
+
+
+def test_declared_fsm_domain_still_requires_every_transition():
+    assert oracle.synth(LEGAL_FSM.replace("Birch (1) --1--> Birch", ""), "LegalDomain") is None
+
+
+def test_conflicting_fsm_transition_is_not_overwritten():
+    import kmap_truth_table_oracle_check as tables
+    assert tables.build_oracle(LEGAL_FSM + "Cedar (0) --0--> Birch\n") is None
+
+
 MUX = """A combinational two-input multiplexer.
 module SelectUnit(input sel, input [2:0] first, input [2:0] second, output [2:0] value);
 """

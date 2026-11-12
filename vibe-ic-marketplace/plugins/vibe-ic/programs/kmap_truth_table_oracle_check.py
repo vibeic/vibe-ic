@@ -248,7 +248,10 @@ def parse_fsm_next_state_bit(prompt: str, ins, outs):
         s, inp, nxt = m.group(1), m.group(2), m.group(3)
         if s not in states:
             states.append(s)
-        trans.setdefault(s, {})[inp] = nxt
+        row = trans.setdefault(s, {})
+        if inp in row and row[inp] != nxt:
+            return None
+        row[inp] = nxt
     if len(states) < 2:
         return None
     # state encoding from the DECLARED code map (NOT listing order) — SKIP if ambiguous

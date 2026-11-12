@@ -334,10 +334,14 @@ def solve(record: dict) -> Optional[str]:
         a, b, w, enable, mode, gt, lt, eq = cp
         bindings = []
         for output, operator in [(gt, ">"), (lt, "<"), (eq, "==")]:
-            match = re.search(rf"\b{re.escape(output)}\s+is\s+1\s+exactly\s+when\s+(\w+)\s*{operator}\s*(\w+)\b", prompt, re.I)
-            if not match or set(match.groups()) != {a, b}:
+            pairs = set(re.findall(rf"\b{re.escape(output)}\s+is\s+1\s+exactly\s+when\s+(\w+)\s*{operator}\s*(\w+)\b", prompt, re.I))
+            pairs.update(re.findall(rf"\b{re.escape(output)}\s*\(\s*(\w+)\s*{operator}\s*(\w+)\s*\)", prompt, re.I))
+            if len(pairs) != 1:
                 return None
-            bindings.append(match.groups())
+            pair = pairs.pop()
+            if set(pair) != {a, b}:
+                return None
+            bindings.append(pair)
         if len(set(bindings)) != 1:
             return None
         a, b = bindings[0]
@@ -370,6 +374,26 @@ def solve(record: dict) -> Optional[str]:
             return None
         return _emit_minmax(top, data, out_d[0][0], kind, signed)
 
+    if is_mux and not is_demux:
+        order = re.search(r"data\s+inputs?\s+([\w,\s]+?)\s+by\b", prompt, re.I)
+        if not order:
+            return None
+        names = [name for name in re.findall(r"\b\w+\b", order[1]) if name.lower() != "and"]
+        data = [(n, w) for n, w in ins if n in names]
+        selectors = [(n, w) for n, w in ins if n not in names]
+        if len(selectors) != 1 or len(outs) != 1 or not data:
+            return None
+        select, width = selectors[0]
+        if len(names) != 1 << width or len(set(names)) != len(names) or set(names) != {n for n, _ in data}:
+            return None
+        if any(w != outs[0][1] for _, w in data) or not re.search(rf"\b{re.escape(select)}\s*=\s*0\s+picks?\s+{re.escape(names[0])}\s*\(ascending\)", prompt, re.I):
+            return None
+        output, out_width = outs[0]
+        declarations = [f"input [{w-1}:0] {name}" if w > 1 else f"input {name}" for name, w in ins]
+        declarations.append(f"output reg [{out_width-1}:0] {output}")
+        lines = [f"module {top} (" + ", ".join(declarations) + ");", f"always @(*) case ({select})"]
+        lines += [f"{width}'d{index}: {output} = {name};" for index, name in enumerate(names)]
+        return "\n".join(lines + [f"default: {output} = 0;", "endcase", "endmodule", ""])
     return None
 
 
