@@ -55,6 +55,28 @@ def trial_resources(reference):
     return request
 
 
+OOM_COUNTERS = (Path("/sys/fs/cgroup/memory.events"),
+                Path("/sys/fs/cgroup/memory/memory.oom_control"))
+
+
+def memory_kills():
+    """The kernel's count of processes killed at this container's memory limit."""
+    for path in OOM_COUNTERS:
+        try:
+            for line in path.read_text().splitlines():
+                key, _, count = line.partition(" ")
+                if key == "oom_kill":
+                    return int(count)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def memory_killed(row):
+    """A memory-limit kill, or a container that ended by SIGKILL without a report."""
+    return bool((row.get("resource_usage") or {}).get("memory_kills")) or row.get("exit_code") == 137
+
+
 def publish(project, outbox, variant, *, cpus, flow_args, level, image,
             entry_level=0, native_samples=150, avg_cpus=None, disk_gb=60, memory_gib=None):
     """Publish only after inputs, programs and the two contract files are ready."""
@@ -141,9 +163,17 @@ def worker(root):
             break
         except (OSError, ValueError):
             continue
+    kills = memory_kills()
+    if kills is not None:
+        usage["memory_kills"] = kills
     row["resource_usage"] = usage
     spec = json.loads((root / "job.json").read_text())
     row["resource_request"] = {key: spec[key] for key in ("cpus", "avg_cpus", "disk_gb", "memory_gib")}
+    if kills:
+        # A tool killed at the job's own memory limit did not measure the design.
+        row.update(state="NOT_MEASURED", all_pass=False, killed_rows=row.get("rows", []), rows=[],
+                   detail=f"{kills} process(es) were killed at the container memory limit "
+                          f"of {spec['memory_gib']} GiB; the native rows are not a verdict")
     (root / "metrics.json").write_text(json.dumps(row, indent=2) + "\n")
     return row["exit_code"] if row["exit_code"] is not None else 2
 
