@@ -11,6 +11,7 @@ module chip_top (
 
     (* async_reg = "true" *) logic [1:0] sclk_sync, cs_sync, mosi_sync;
     logic sclk_seen, cs_seen;
+    logic sclk_capture;
     logic [23:0] spi_shift, captured_frame;
     logic [4:0] spi_bit_count;
     logic frame_valid;
@@ -32,6 +33,7 @@ module chip_top (
             cs_sync <= 2'b11;
             mosi_sync <= 2'b00;
             sclk_seen <= 1'b0;
+            sclk_capture <= 1'b0;
             cs_seen <= 1'b1;
             spi_shift <= '0;
             spi_bit_count <= '0;
@@ -42,12 +44,14 @@ module chip_top (
             cs_sync <= {cs_sync[0], spi_cs_n};
             mosi_sync <= {mosi_sync[0], spi_mosi};
             sclk_seen <= sclk_sync[1];
+            // One core cycle lets independently synchronized MOSI settle.
+            sclk_capture <= sclk_sync[1] && !sclk_seen;
             cs_seen <= cs_sync[1];
             frame_valid <= 1'b0;
             if (!cs_sync[1] && cs_seen) begin
                 spi_shift <= '0;
                 spi_bit_count <= '0;
-            end else if (!cs_sync[1] && sclk_sync[1] && !sclk_seen) begin
+            end else if (!cs_sync[1] && sclk_capture) begin
                 spi_shift <= {spi_shift[22:0], mosi_sync[1]};
                 if (spi_bit_count < 5'd25)
                     spi_bit_count <= spi_bit_count + 1'b1;
