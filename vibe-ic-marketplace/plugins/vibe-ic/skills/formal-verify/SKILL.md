@@ -504,3 +504,47 @@ bounds. It is never an assumption. If the tool refutes it, the register does
 advance unperturbed and the full period has to be argued instead. Report the
 result as what it is: the statements are proved for this integration because
 the monitored sequence never starts, not because 2^n-1 steps were covered.
+
+## Captured rule — a value collision does not identify a write's source
+
+When a property forbids a datapath source, read the native counterexample's
+write enable and source selector at the decision edge. An inequality against
+an expression's value does not prove that the register was written from that
+expression. A different legal source can have the same value, especially under
+chosen input. Retain the original refutation and distinguish a circuit defect
+from an error in the stated property. A property correction must follow the
+accepted requirement meaning, not merely remove its counterexample.
+
+The AES IV clearing statement was refuted 32 core clocks after reset. Its
+actual source was the legal counter (`IV_CTR`), while the chosen input made
+the excluded saved-input XOR intermediate-state value equal that counter
+value. Parenthesizing the XOR did not fix the source/value confusion. The
+accepted design erratum instead checks the write decision's source selector
+under the actual fatal alert. Its scoped native PDR proof passed in 23 s
+with the original depth 40, 300 s run budget and zero added assumptions;
+the encoding helpers were proved assertions. This does not authorize changing
+another design's requirement or claim whole-core security closure.
+
+## Captured rule — align the fault with the write decision it governs
+
+For an escalation or fault-response property, reconstruct the native trace's
+commit edge, alert edge and every sampled history value. A register change
+observed after the alert can have been committed before it. Comparing that
+value with an older internal state can reject a legitimate pre-fault result.
+Express the accepted requirement at the write decision it actually governs;
+do not infer that a prior result was written under the fault.
+
+The AES output-data statement was refuted at core clock 40: the normal result
+committed at clock 38, and the external integrity fault arrived afterward.
+The later changed-value observation compared that valid result with its
+clock-38 cipher state. XOR grouping was unrelated to this failure. The
+accepted erratum checks that a write decided under the fatal alert is an
+acknowledged output clear, with encryption inactive. Scoped native PDR passed
+in 17 s. An independent joint Bitwuzla base-case-to-40 and induction proof of
+both corrected statements and their asserted helpers passed in 255 s.
+
+Keep proof and reachability separate. The conditional write covers were not
+reached within depth 40; no output-data write under the alert was exhibited.
+The joint task's separate ABC BMC arm timed out at 300 s, and wrapper cover
+results remained NOT_MEASURED. None of those outcomes is a whole-deck PASS,
+nor does the safety proof establish that the fault-response write occurs.
