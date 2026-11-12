@@ -22,6 +22,17 @@ def test_unrelated_or_extended_identity_refused(resolved, declared):
 def test_existing_unqualified_revision_family():
     assert p3._declares_resolved_pdk("sky130A", p3._pdk_tokens("sky130"))
 
+
+@pytest.mark.parametrize("declared", ["gf180", "GF180", "gf180mcu", "GF180 I/O"])
+def test_bare_family_declares_its_registered_distribution(declared):
+    assert p3._declares_resolved_pdk("gf180mcuD", p3._pdk_tokens(declared))
+
+
+@pytest.mark.parametrize("resolved,declared", [("gf180mcuD", "gf180mcuC"), ("sky130A", "sky130B"),
+                                               ("sky130A", "gf180")])
+def test_bare_family_does_not_cross_revisions_or_families(resolved, declared):
+    assert not p3._declares_resolved_pdk(resolved, p3._pdk_tokens(declared))
+
 @pytest.mark.parametrize("entrypoint,skip", [(None, False), ([], False), (["/dockerstartup/scripts/ui_startup.sh"], True)])
 def test_both_probes_obey_actual_image_contract(monkeypatch, entrypoint, skip):
     import _eda_image, _container_exec
