@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -10,7 +11,8 @@ import stat
 import sys
 
 from _ppa.backends.orfs import is_error_metric
-from flow_ppa_variants import pinned_settings
+from flow_config import _settings, core_utilization_range, setting_scope_matches
+from flow_ppa_variants import _declared_settings
 
 
 DEFAULT_SAMPLES = 150
@@ -55,7 +57,18 @@ def platform_name(config, flow):
 
 def pinned_space(project, config, shipped, sdc_name):
     """Remove only fixed axes; retain the platform's distributions verbatim."""
-    pins = pinned_settings(Path(project))
+    declarations = _declared_settings(Path(project))
+    pdk = config.get("PDK", "")
+    pins = set(_settings({"constraint_declarations": declarations}, pdk))
+    utilization = [row for row in declarations if row["token"] == "FP_CORE_UTIL"
+                   and setting_scope_matches(row.get("scope"), pdk)]
+    if any(row.get("scope") for row in utilization):
+        utilization = [row for row in utilization if row.get("scope")]
+    ranges = [core_utilization_range(row["value"]) for row in utilization]
+    if ranges and all(bounds is not None for bounds in ranges):
+        pins.discard("FP_CORE_UTIL")
+    else:
+        ranges = []
     fixed = set(pins)
     fixed.update(ALIASES[key][0] for key in pins if key in ALIASES)
     if "GRT_ADJUSTMENT" in pins or "GRT_LAYER_ADJUSTMENTS" in pins:
@@ -68,6 +81,23 @@ def pinned_space(project, config, shipped, sdc_name):
         fixed.add("PLACE_DENSITY_LB_ADDON")
     space = {key: value for key, value in shipped.items()
              if key not in fixed and not (sdc_name and key.startswith("_SDC_"))}
+    if ranges and "CORE_UTILIZATION" in space:
+        axis = dict(space["CORE_UTILIZATION"])
+        low, high = axis["minmax"]
+        lower = max(bounds[0] for bounds in ranges)
+        upper = min(bounds[1] for bounds in ranges)
+        if axis["type"] == "int":
+            # AutoTuner's integer upper bound is exclusive; document ranges
+            # include both endpoints. Keep the shipped integer grid.
+            lower = low + math.ceil((lower - low) / axis["step"]) * axis["step"]
+            upper = math.floor(upper) + 1
+        axis["minmax"] = [max(low, lower), min(high, upper)]
+        if axis["minmax"][0] < axis["minmax"][1]:
+            space["CORE_UTILIZATION"] = axis
+        else:
+            # The document's range lies outside the shipped distribution:
+            # the configured document value stays fixed.
+            del space["CORE_UTILIZATION"]
     if sdc_name:
         space["_SDC_FILE_PATH"] = sdc_name
     return space, sorted(set(shipped) - set(space))

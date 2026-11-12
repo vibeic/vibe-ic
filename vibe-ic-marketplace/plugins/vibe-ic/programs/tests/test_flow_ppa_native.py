@@ -30,8 +30,7 @@ def test_import_has_no_carried_corner_metrics_or_spef(tmp_path):
     assert 'spef' not in imported
 
 
-def test_document_pins_do_not_freeze_undeclared_floorplan(tmp_path, monkeypatch):
-    monkeypatch.setattr(tuner, 'pinned_settings', lambda project: set())
+def test_document_pins_do_not_freeze_undeclared_floorplan(tmp_path):
     shipped = {'CORE_UTILIZATION': {'type': 'int', 'minmax': [20, 60]},
                'CORE_ASPECT_RATIO': {'type': 'float', 'minmax': [.5, 2]},
                'PLACE_DENSITY_LB_ADDON': {'type': 'float', 'minmax': [0, .2]},
@@ -42,10 +41,45 @@ def test_document_pins_do_not_freeze_undeclared_floorplan(tmp_path, monkeypatch)
         assert result[key] == shipped[key]
     assert removed == ['_SDC_CLK_PERIOD']
     assert result['_SDC_FILE_PATH'] == 'constraint.sdc'
-    monkeypatch.setattr(tuner, 'pinned_settings', lambda project: {'PL_TARGET_DENSITY_PCT', 'GRT_ADJUSTMENT'})
+    declarations = tmp_path / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json'
+    declarations.parent.mkdir(parents=True)
+    declarations.write_text(json.dumps({'fields': {'constraint_declarations': [
+        {'kind': 'flow_setting', 'token': 'PL_TARGET_DENSITY_PCT', 'value': 50},
+        {'kind': 'flow_setting', 'token': 'GRT_ADJUSTMENT', 'value': .4}]}}))
     shipped['_FR_LAYER_ADJUST'] = {'type': 'float', 'minmax': [.1, .3]}
     result, removed = tuner.pinned_space(tmp_path, {'DIE_AREA': [0, 0, 20, 20]}, shipped, 'constraint.sdc')
     assert not {'CORE_UTILIZATION', 'CORE_ASPECT_RATIO', 'PLACE_DENSITY_LB_ADDON', '_FR_LAYER_ADJUST'} & result.keys()
+
+
+@pytest.mark.parametrize('pdk,sky_value,allowed,density_free', [
+    ('sky130A', '35-45%(Plugin 自選範圍)', list(range(35, 46)), True),
+    ('gf180mcuD', '35-45%(Plugin 自選範圍)', list(range(30, 41)), False),
+    ('sky130A', 40, None, True),
+])
+def test_native_search_preserves_document_ranges_and_pdk_scopes(tmp_path, pdk, sky_value, allowed, density_free):
+    declarations = tmp_path / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json'
+    declarations.parent.mkdir(parents=True)
+    declarations.write_text(json.dumps({'fields': {'constraint_declarations': [
+        {'kind': 'flow_setting', 'token': 'FP_CORE_UTIL', 'value': sky_value, 'scope': 'SKY130'},
+        {'kind': 'flow_setting', 'token': 'FP_CORE_UTIL', 'value': '30-40%', 'scope': 'GF180MCU'},
+        {'kind': 'flow_setting', 'token': 'PL_TARGET_DENSITY', 'value': '預設', 'scope': 'SKY130'},
+        {'kind': 'flow_setting', 'token': 'PL_TARGET_DENSITY', 'value': .5, 'scope': 'GF180MCU'},
+    ]}}))
+    shipped = {'CORE_UTILIZATION': {'type': 'int', 'minmax': [20, 50], 'step': 1},
+               'CORE_ASPECT_RATIO': {'type': 'float', 'minmax': [.5, 2], 'step': 0},
+               'PLACE_DENSITY_LB_ADDON': {'type': 'float', 'minmax': [0, .2], 'step': 0},
+               '_SDC_CLK_PERIOD': {'type': 'float', 'minmax': [1, 20], 'step': 0}}
+    result, removed = tuner.pinned_space(tmp_path, {'PDK': pdk, 'CLOCK_PERIOD': 10}, shipped, 'reference.sdc')
+    if allowed is None:
+        assert 'CORE_UTILIZATION' not in result
+    else:
+        assert list(range(*result['CORE_UTILIZATION']['minmax'], result['CORE_UTILIZATION']['step'])) == allowed
+        assert result['CORE_UTILIZATION']['type'] == shipped['CORE_UTILIZATION']['type']
+    assert result['CORE_ASPECT_RATIO'] == shipped['CORE_ASPECT_RATIO']
+    assert ('PLACE_DENSITY_LB_ADDON' in result) == density_free
+    assert '_SDC_CLK_PERIOD' in removed
+    assert result['_SDC_FILE_PATH'] == 'reference.sdc'
+    assert shipped['CORE_UTILIZATION']['minmax'] == [20, 50]
 
 
 def test_missing_native_runtime_reports_the_import_error(tmp_path, monkeypatch):

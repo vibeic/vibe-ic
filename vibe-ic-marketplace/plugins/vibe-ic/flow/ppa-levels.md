@@ -84,6 +84,9 @@ saved best-trial selection; another candidate is not substituted if that result
 fails fresh signoff. No plugin sampler proposes
 Level 3 trials. Document-fixed axes are removed from the shipped space. A clock
 and SDC pin does not also fix utilization, aspect ratio or density addon.
+Only a declaration whose scope matches the run's PDK fixes an axis. A declared
+utilization range bounds the shipped utilization distribution (both endpoints
+included) instead of removing it; a single declared value fixes it.
 
 How the `native_NNN` trials are drawn: the free axes present for this
 reference (after document pins and options without a native effect are
