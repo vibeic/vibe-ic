@@ -3752,3 +3752,10 @@ let the existing emitter apply its naming default. Preserve a declared top or
 the top resolved from produced RTL. Successful UPF emission is preparation,
 not a measurement of power-state legality; keep that row NOT_MEASURED until
 the native analysis reports its violation count against the original limit.
+
+## Captured rule — explicit local derivatives retain their source basis
+
+Explicit local derivative source admission requires an independently verified
+official parent, a finite exact patch, and complete current source/proof/provenance.
+When parent replay is unavailable, do not claim it was executed. The retired
+catalog-pull admission checker and its checksum-verifier claim are not restored.

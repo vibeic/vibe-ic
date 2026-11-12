@@ -5,6 +5,16 @@ description: Run Logic Equivalence Checking (LEC) between two representations of
 
 # Equivalence Check (LEC)
 
+## Captured rule — hierarchy staging and the native proof verdict
+
+A hard-macro staged on only ONE side makes `hierarchy -check` abort with
+`compared_points: 0`, which must NOT be booked as a real FAIL. Stage the
+required hierarchy on both sides before claiming a logical comparison.
+An unexecuted comparison remains `NOT_MEASURED`.
+
+A step must not report PASS over a report whose json verdict is FAIL.
+Read the native proof report, not only the enclosing process exit code.
+
 > **Doctrine (v0.1.50):** 把修法寫進工具，而非寫進 prompt.
 > Programs first; AI is the backstop. Never claim PASS without the tool's verdict.
 

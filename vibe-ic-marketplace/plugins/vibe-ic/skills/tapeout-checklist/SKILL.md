@@ -5,6 +5,13 @@ description: Review native DRC, LVS, STA, IR-drop, EM, antenna, ERC, LEC, DFT co
 
 # Tapeout Checklist
 
+## Captured rule — pad-ring site resolution, per-side fit and abutment
+
+Review pad-ring site resolution, per-side fit and abutment for the
+self-tape-out path. The current producer is `flow_chip_inputs.prepare` with
+`_pad_ring`; read its results against the declared pads and pad-library
+geometry. The retired `pad_ring_check` and `pad_ring_gen` are not entry points.
+
 Review every applicable native tool result before a GDS handoff. Read
 `<project>/reports/flow_engine.json` produced by the normal public runner;
 `flow/steps.json` supplies the current row positions and names. The Router's

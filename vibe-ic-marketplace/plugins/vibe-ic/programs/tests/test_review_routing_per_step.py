@@ -103,10 +103,20 @@ def test_the_rule_lead_is_the_first_sentence_of_the_rule(tmp_path, heading):
                             "lead": "Read the layer first."}]}]
 
 
-def test_no_captured_rule_lives_where_no_step_review_reads_it():
+def test_every_captured_rule_has_a_step_review_or_benchmark_command_route():
     read = {relative for name in STEP_NAMES
             for relative in (ROUTING["flow_steps"][name]
                              or [ROUTING["default_routing"]["bucket_B_skill_file"]])}
+    # Benchmark review skills are invoked by their command, not by a physical row.
+    command = (PLUGIN / "commands/vibe-ic-benchmark.md").read_text()
+    for topic, skill, invocation in [
+        ("benchmark.verify_claim_done", "skills/benchmark-verify/SKILL.md", "`benchmark-verify` skill"),
+        ("publish.figure_agreement", "skills/open-benchmark-methodology/SKILL.md",
+         'Skill(skill="vibe-ic:open-benchmark-methodology")'),
+    ]:
+        assert ROUTING["steps"][topic]["bucket_B_skill_file"] == skill
+        assert invocation in command
+        read.add(skill)
     holders = {str(path.relative_to(PLUGIN)) for path in
                [*PLUGIN.glob("skills/*/SKILL.md"), PLUGIN / "agents/ic-expert-agent.md"]
                if rule_lines(path.relative_to(PLUGIN))}

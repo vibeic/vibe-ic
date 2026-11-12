@@ -640,3 +640,16 @@ python3 programs/benchmark_dispatch.py BENCH --resume --dataset VISIBLE_INPUTS -
 Confirm input-only AI routing before Program authoring. Preserve independent
 blind review, prompt-derived challenges, AI backup, and official scoring.
 Native measurements and reaching a boundary alone are not a benchmark score.
+
+## Captured rule — one named figure must agree wherever it is published
+
+A published page stating one named figure twice, with two different values,
+needs correction against the actual native source before publication. Keep
+its scope and units explicit; the retired page-claim checker is not a gate.
+
+## Captured rule — retain runtime companions and inspect historical bundles read-only
+
+Retain runtime companion assets with their producer inputs. Verification of
+historical producer bundles is read-only. The retired runtime-tree and
+phase-one identity checkers are not restored, and a bundle's presence does
+not establish a native PASS.
