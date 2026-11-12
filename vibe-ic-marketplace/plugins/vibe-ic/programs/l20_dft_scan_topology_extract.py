@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Extract an explicit, typed scan topology from design-owned input docs.
-
-Only a Markdown table in a DFT/scan-topology section is accepted.  The table
-must carry all five fields consumed by Step 11: name, length, scan_in,
-scan_out, and clock.  Prose, plans, unknowns, partial rows, duplicate names,
-and multiple declarations are deliberately left unextracted.
-"""
+"""Extract declared scan topology and production-test requirements."""
 from __future__ import annotations
 
 import hashlib
@@ -38,6 +32,118 @@ _ALIASES = {
                       "shift freq mhz", "shift_freq_mhz"},
 }
 _REQUIRED_COLUMNS = {"name", "length", "scan_in", "scan_out", "clock"}
+_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
+_REQUIREMENT_RE = re.compile(r"\b(?:requires?|required|must|shall)\b", re.I)
+_FULL_SCAN_RE = re.compile(r"\bfull[- ]scan\b", re.I)
+_NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
+_FAULT_MODELS = {
+    "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
+    "transition": (r"\btransition\s+faults?\b", "early_atpg"),
+    "path_delay": (r"\bpath[- ]delay\s+faults?\b", "requires_path_atpg"),
+    "small_delay": (r"\bsmall[- ]delay\s+(?:defects?|faults?)\b", "requires_sdd"),
+}
+
+
+def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
+    statements, paragraph = [], []
+    section, in_fence = "", False
+
+    def flush():
+        if paragraph:
+            citation = {"document": source, "section": section, "row_line": paragraph[0][0]}
+            for sentence in re.split(r"(?<=[.!?])\s+", " ".join(line for _, line in paragraph)):
+                statements.append((sentence, citation))
+            paragraph.clear()
+
+    for number, line in enumerate(text.splitlines(), 1):
+        if re.match(r"^\s*(```|~~~)", line):
+            flush()
+            in_fence = not in_fence
+        elif not in_fence:
+            heading = _HEADING_RE.match(line)
+            if heading or not line.strip():
+                flush()
+                if heading:
+                    section = heading.group(2).strip()
+            else:
+                paragraph.append((number, line.strip()))
+    flush()
+    return statements
+
+
+def _negated(text: str, start: int, end: int) -> bool:
+    before, after = text[:start], text[end:]
+    negative_list = re.search(r"\b(?:no|without)\s+(.+)$", before, re.I)
+    if negative_list:
+        terms = re.split(r",|\band\b|\bor\b", negative_list[1], flags=re.I)
+        if all(not term.strip() or any(re.fullmatch(pattern, term.strip(), re.I)
+               for pattern, _ in _FAULT_MODELS.values()) for term in terms):
+            return True
+    return bool(re.search(r"\b(?:no|without|not)\s+(?:[\w-]+\s+){0,3}$", before, re.I)
+                or re.match(r"\s*(?:(?:is|are|must|shall|will|should|may)\s+)?not\s+(?:be\s+)?(?:required|planned|used|implemented|needed)\b", after, re.I))
+
+
+def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
+                     table_chains: Optional[List[dict]] = None) -> Optional[dict]:
+    required = [(text, source) for text, source in statements
+                if (match := _FULL_SCAN_RE.search(text)) and _REQUIREMENT_RE.search(text)
+                and not _negated(text, match.start(), match.end())
+                and not _NON_CURRENT_RE.search(text)]
+    if not required:
+        return None
+
+    controls = {key: set() for key in ("scan_enable", "scan_in", "scan_out", "clock")}
+    resets, chain_counts, models, sources = set(), set(), set(), []
+    fields = {"dft_present": True, "scan_required": True}
+    conventional = {"scan_enable": ("scan_enable", "input"), "scan_in": ("scan_in", "input"),
+                    "scan_out": ("scan_out", "output")}
+    roles = {"scan_enable": "enable", "scan_in": "(?:in|input)", "scan_out": "(?:out|output)"}
+    for text, source in statements:
+        if source not in sources and (text, source) in required:
+            sources.append(source)
+        if not _NON_CURRENT_RE.search(text) and not re.search(r"\b(?:not|no|without)\b", text, re.I):
+            for match in re.finditer(rf"`({_IDENTIFIER})`\s+is\s+([^,.;]+)", text, re.I):
+                known = conventional.get(match.group(1).lower())
+                if known and re.search(rf"\b{known[1]}\b", match.group(2), re.I):
+                    controls[known[0]].add(match.group(1))
+            for role, label in roles.items():
+                pattern = rf"\bscan[- _]+{label}(?:\s+(?:input|output|pin|signal|port))?\s+(?:is\s+)?`({_IDENTIFIER})`"
+                controls[role].update(re.findall(pattern, text, re.I))
+            for pattern in (
+                rf"`({_IDENTIFIER})`\s+(?:pin\s+)?as\s+(?:the\s+)?scan\s+shift\s+and\s+capture\s+clock\b",
+                rf"\bscan\s+clock\s+(?:is\s+)?`({_IDENTIFIER})`",
+            ):
+                controls["clock"].update(re.findall(pattern, text, re.I))
+            if re.search(r"\bscan\s+shift(?:ing)?\b", text, re.I):
+                resets.update((name, int(value)) for name, value in re.findall(
+                    rf"\bhold\s+(?:the\s+)?(?:active[- ](?:high|low)\s+)?(?:functional\s+)?reset\s+`({_IDENTIFIER})`\s+at\s+([01])\b", text, re.I))
+            for count in re.findall(r"\b(?:provide|requires?)\s+(one|single|two|[0-9]+)\s+(?:serial\s+)?scan\s+chains?\b", text, re.I):
+                chain_counts.add({"one": 1, "single": 1, "two": 2}.get(count.lower(), int(count) if count.isdigit() else None))
+        if _REQUIREMENT_RE.search(text) and not _NON_CURRENT_RE.search(text):
+            for model, (pattern, flag) in _FAULT_MODELS.items():
+                if any(not _negated(text, match.start(), match.end()) for match in re.finditer(pattern, text, re.I)):
+                    models.add(model)
+                    if flag:
+                        fields[flag] = True
+    chain = {key: next(iter(values)) for key, values in controls.items() if len(values) == 1}
+    fields["scan_chains"] = [{**chain, "source": sources[0]}] if chain_counts == {1} else []
+    if table_chains is not None:
+        names = [declared["name"].casefold() for declared in table_chains]
+        conflicts = (any(len(values) > 1 for values in controls.values())
+                     or len(names) != len(set(names))
+                     or bool(chain_counts and chain_counts != {len(table_chains)})
+                     or any(key in declared and declared[key] != value
+                            for declared in table_chains for key, value in chain.items()))
+        fields["scan_chains"] = [] if conflicts else [
+            {**declared, **chain, "source": declared["source"]} for declared in table_chains]
+    if len(resets) == 1:
+        signal, value = next(iter(resets))
+        fields["test_mode"] = {"reset": {"signal": signal, "shift_value": value}}
+    fields.update(fault_models=sorted(models), scan_topology_sources=sources,
+                  scan_topology_scan={"documents_scanned": scanned, "documents_scanned_count": len(scanned),
+                                      "declarations_found": len(required),
+                                      "extracted_by": "l20_dft_scan_topology_extract.extract_dft_scan_topology"})
+    return fields
 
 
 def _cells(line: str) -> List[str]:
@@ -148,6 +254,7 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
 
     declarations: List[List[dict]] = []
     scanned: List[str] = []
+    statements = []
     for path in sorted(docs_dir.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in _TEXT_SUFFIXES:
             continue
@@ -158,6 +265,7 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
         except (OSError, UnicodeError, ValueError):
             return None
         scanned.append(source)
+        statements.extend(_prose_sentences(text, source))
         digest = hashlib.sha256(raw).hexdigest()
         lines = text.splitlines()
         headings: List[Tuple[int, str]] = []
@@ -185,6 +293,17 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
                     declarations.append(rows)
                     continue
             index += 1
+
+    production = _production_scan(statements, scanned,
+                                  declarations[0] if len(declarations) == 1 else None)
+    if production:
+        if declarations:
+            production["scan_topology_sources"].extend(chain["source"]
+                for rows in declarations for chain in rows
+                if chain["source"] not in production["scan_topology_sources"])
+            if len(declarations) != 1:
+                production["scan_chains"] = []
+        return production
 
     # Multiple tables are ambiguous even when they happen to agree: there is
     # no source-owned precedence rule telling Phase 1 which declaration wins.
