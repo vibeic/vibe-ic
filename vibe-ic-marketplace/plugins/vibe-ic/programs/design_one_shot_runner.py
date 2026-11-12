@@ -2500,7 +2500,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                               extras={"program_first": True})
     gathered = _gather_phase1_plain_spec_text(project)
     declaration = None
-    report = project / "reports" / "spec_clarification_review.json"
+    report = project.resolve() / "reports" / "spec_clarification_review.json"
     if not supplied and (report.exists() or report.is_symlink()):
         from spec_review_lint import validate_spec_clarification
         try:
