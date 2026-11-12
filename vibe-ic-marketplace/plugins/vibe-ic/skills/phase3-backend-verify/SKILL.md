@@ -638,3 +638,41 @@ clock checks improved from 15 of 19 to 19 of 19 with no new failures.
 This verifies clock preparation using the generator from the actual bench.
 The complete gate-level simulation still requires its native compilation,
 SDF and functional results.
+
+## Captured rule
+
+An authored gate-level bench can depend on packages and helper modules that
+the implemented DUT does not use. Resolve that bench's dependencies through
+the existing simulation source closure, keeping the native gate netlist and
+PDK models as the selected providers. A helper outside the synthesized RTL
+still belongs in the simulation input when the bench instantiates it.
+
+Verilator consumes the package-ordered sources. For Icarus, use native `sv2v`
+on the bench and its support closure, then compile the converted result with
+the original gate netlist and PDK timing models. Keep the source bench, SDF
+annotation, selected corners and original functional checks unchanged.
+
+Measured on an AES chip bench with stock image 0.4.81: the original Icarus
+compile exited 14 at a package-qualified declaration. Adding the source
+closure alone still aborted at unsupported SystemVerilog `inside`
+expressions. Native `sv2v` conversion of only the bench and support exited
+zero, and Icarus then compiled against the unchanged gate and PDK models with
+exit zero. This establishes compiler preparation, not a full GLS verdict.
+
+Carry the bench's declared `timescale` across this conversion. `sv2v` removes
+that directive while retaining numeric delays, so a compiled `#25` alone
+does not prove a 25 ns delay. Restore the exact declaration already present
+on the injected bench, without inferring units or changing the delay. This
+lowering scope contains one timed bench and its event-driven support; the
+gate and PDK models keep their original time declarations. Support with its
+own differently timed behavior needs those units preserved independently.
+Review a native path-delay or clock-period observation after lowering;
+eventual functional success alone does not establish the intended timing.
+
+Native Icarus measured the converted AES generator at 50 seconds before the
+directive was restored and 50 ns afterward, against the declared 50 ns. A
+timing-sensitive support fixture changed from FAIL to PASS while checking
+the native 1.5 ns path delay. The actual nominal-TT FIPS-197 C.1 case then
+compiled and applied 127436 SDF delays with zero annotation errors, but its
+bus read still timed out after 20001 cycles. That case remains FAIL; compiler
+preparation and correct clock units do not establish functional acceptance.
