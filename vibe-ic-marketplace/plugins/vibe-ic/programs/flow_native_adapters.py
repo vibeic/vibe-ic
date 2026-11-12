@@ -20,8 +20,10 @@ def _word(path):
 
 
 def container_cpus() -> int:
-    """CPUs this process may use: its affinity, capped by the cgroup CPU quota."""
+    """Thread budget within the inherited CPU set and container quota."""
     cpus = len(os.sched_getaffinity(0))
+    if budget := os.environ.get("_OPENLANE_MAX_CORES"):
+        cpus = min(cpus, int(budget))
     try:
         quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
         if quota != "max":
@@ -51,8 +53,11 @@ class Commands:
     def run(self, argv, cwd=None, *, input_text=None):
         started = time.perf_counter()
         argv = list(map(str, argv))
-        if Path(argv[0]).name == "sby" and "--yosys" not in argv:
-            argv[1:1] = ["--yosys", shutil.which("yosys") or "yosys"]
+        if Path(argv[0]).name == "sby":
+            if "--yosys" not in argv:
+                argv[1:1] = ["--yosys", shutil.which("yosys") or "yosys"]
+            if not any(arg in ("-j", "--jobs") or arg.startswith("-j") for arg in argv[1:]):
+                argv[1:1] = ["-j", str(container_cpus())]
         log = self.directory / f"command_{len(self.records) + 1}.log"
         input_stream = tempfile.TemporaryFile() if input_text is not None else None
         try:
@@ -444,7 +449,7 @@ def simulation(project, directory, tool, commands):
                     failures = parsed["total"] - parsed["passed"]
             try:
                 data = coverage.verilate_tb_and_run(list(map(str, files)), str(tb),
-                    str(run / "build"), str(run), exec_fn=invoke, build_jobs=8)
+                    str(run / "build"), str(run), exec_fn=invoke, build_jobs=min(8, container_cpus()))
                 dats.append(Path(data))
                 completed = True
             except SystemExit:

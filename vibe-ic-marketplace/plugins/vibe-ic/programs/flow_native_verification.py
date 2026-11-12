@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import time
 
+from flow_native_adapters import container_cpus
+
 
 def eqy_partitions(scratch):
     scratch = Path(scratch)
@@ -485,7 +487,7 @@ def eqy(project, directory, tool, commands, *, state, config):
         # generic clock-edge model preserves both latch and FF behavior.
         source = source.replace("async2sync\n", "clk2fflogic\n")
     script.write_text(source)
-    completed = commands.run(["eqy", "-j", "8", "-f", "-d", directory / "scratch", script])
+    completed = commands.run(["eqy", "-j", str(min(8, container_cpus())), "-f", "-d", directory / "scratch", script])
     if completed is None:
         return commands.result(reports=[script], detail="The native EQY executable is unavailable.")
     status, count, detail, reports = eqy_partitions(directory / "scratch")
@@ -506,7 +508,7 @@ def eqy(project, directory, tool, commands, *, state, config):
                                 *sorted((earlier / "strategies").glob("*/*/status"))])
         source += rules
         script.write_text(source)
-        completed = commands.run(["eqy", "-j", "8", "-f", "-d", scratch, script])
+        completed = commands.run(["eqy", "-j", str(min(8, container_cpus())), "-f", "-d", scratch, script])
         if completed is None:
             return commands.result(reports=[script, *earlier_reports, *wrapper_reports],
                                    detail="The native EQY executable is unavailable.")
@@ -584,7 +586,7 @@ def finishing_xor(project, directory, tool, commands, *, state, config):
     overrides = {"VIBEIC_FINISHING_PRE_GDS": str(pre),
                  "VIBEIC_FINISHING_CORE_AREA": ",".join(map(str, core)),
                  "VIBEIC_FINISHING_SEALED_GDS": str(sealed) if sealed else None,
-                 "VIBEIC_FINISHING_XOR_THREADS": 8}
+                 "VIBEIC_FINISHING_XOR_THREADS": min(8, container_cpus())}
     return layout_step(directory, tool, commands, state, config, FinishingXOR,
                        "vibeic__finishing_xor__defect__count", overrides, "finishing_xor.xml")
 
@@ -999,7 +1001,7 @@ def gls(project, directory, tool, commands, *, state, config):
             return lambda: (row, reports, commands)
         clock_unmeasured = False
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
-        flags = (["-Wno-fatal", "--threads", str(tool.get("simulation_threads", 1))]
+        flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus()))]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
         for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in models)]):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
@@ -1115,13 +1117,13 @@ def gls(project, directory, tool, commands, *, state, config):
             def simulate():
                 def build_python():
                     binary = "build/Vtop" if compiled_simulator else "build/sim.vvp"
-                    built = commands.run(["make", "-f", makefile, "-j4", binary], cwd=work)
+                    built = commands.run(["make", "-f", makefile, f"-j{min(4, container_cpus())}", binary], cwd=work)
                     return built, work / binary, shim
                 built, binary, compiled_shim = compile_once(
                     ("python", shim.read_text(), tuple(flags), tuple(models)), build_python)
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
                     "SIM_BUILD = build", "SIM_BUILD = " + str(binary.parent)))
-                completed = (commands.run(["make", "-f", makefile, "-j8"], cwd=work)
+                completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}"], cwd=work)
                              if built is not None and not built.returncode else built)
                 clock_unmeasured = (completed is not None and "COCOTB_CLOCK_UNBOUND:" in
                                     completed.stdout + completed.stderr)
@@ -1302,7 +1304,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 def build_hdl():
                     if compiled_simulator:
                         binary = work / "build/sim_gls"
-                        built = commands.run(["verilator", "--binary", "--timing", "-j", "4",
+                        built = commands.run(["verilator", "--binary", "--timing", "-j", str(min(4, container_cpus())),
                             *flags, "-DUNIT_DELAY=", "--Mdir", work / "build", "-o", "sim_gls",
                             "--top-module", module[1], injected, *models], cwd=work)
                     else:
@@ -1368,7 +1370,6 @@ def gls(project, directory, tool, commands, *, state, config):
                         for _, (corner, _, bench) in batch)
             continue
         tasks = [prepare_case(corner, sdf, bench, index) for index, (corner, sdf, bench) in batch]
-        from flow_native_adapters import container_cpus
         with ThreadPoolExecutor(max_workers=min(container_cpus(), len(tasks))) as pool:
             for row, case_reports, case_commands in pool.map(lambda task: task(), tasks):
                 rows.append(row)

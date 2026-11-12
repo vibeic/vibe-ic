@@ -93,7 +93,7 @@ def worker(root):
     from flow_explore import run_variant
 
     config = json.loads((root / "config.json").read_text())
-    cores = sorted(os.sched_getaffinity(0))[:config["cpus"]]
+    cpus = config["cpus"]
     if config.get("entry_level") == 3:
         from flow_ppa_native import search_native
         from vibeic_temp import relocate_project
@@ -103,14 +103,14 @@ def worker(root):
         reference = project / "reference"
         shutil.move(root / "inputs", reference)
         relocate_project(reference, {"/work/inputs": str(reference)})
-        report = search_native(reference, project / "searches", cpus=len(cores),
+        report = search_native(reference, project / "searches", cpus=cpus,
                                samples=config["native_samples"])
         row = {"name": config["name"], "project": str(root / "project"),
                "exit_code": 0, "all_pass": False, "rows": [], "metrics": {},
                "state": "COMPLETED", "native_report": report}
     else:
         row = run_variant(root / "inputs", root, ("project", config["overrides"]),
-                          cores, config["public_args"], config["ppa_level"])
+                          cpus, config["public_args"], config["ppa_level"])
     row["name"] = config["name"]
     (root / "metrics.json").write_text(json.dumps(row, indent=2) + "\n")
     return row["exit_code"] if row["exit_code"] is not None else 2

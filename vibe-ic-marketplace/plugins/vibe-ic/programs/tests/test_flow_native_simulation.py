@@ -802,5 +802,8 @@ def test_container_cpus_is_the_affinity_capped_by_the_cgroup_quota(monkeypatch, 
     if quota is not None:
         limit.write_text(quota + "\n")
     monkeypatch.setattr(adapters.os, "sched_getaffinity", lambda pid: set(range(affinity)))
+    monkeypatch.delenv('_OPENLANE_MAX_CORES', raising=False)
     monkeypatch.setattr(adapters, "Path", lambda path: limit)
     assert adapters.container_cpus() == expected
+    monkeypatch.setenv('_OPENLANE_MAX_CORES', '1')
+    assert adapters.container_cpus() == 1

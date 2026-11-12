@@ -42,6 +42,8 @@ c=json.loads((p/'input/case.json').read_text())
 overrides=json.loads((p/'work/flow/native_overrides.json').read_text())
 allow='*_1' not in overrides.get('EXTRA_EXCLUDED_CELLS',['*_1'])
 (p/'affinity.json').write_text(json.dumps(sorted(os.sched_getaffinity(0))))
+(p/'budget.txt').write_text(str(os.environ.get('_OPENLANE_MAX_CORES')))
+(p/'openmp.txt').write_text(os.environ['OMP_NUM_THREADS'])
 started=time.monotonic()
 time.sleep(.15 if allow else .02)
 status=c['status'] if allow else 'PASS' if c['baseline_pass'] else 'FAIL'
@@ -59,6 +61,7 @@ metrics={'design__instance__area':c['area'] if allow else 100,
 sys.exit({'PASS':0,'FAIL':1,'NOT_MEASURED':2}[status])
 ''')
     monkeypatch.setattr(explorer, "ENTRY", entry)
+    monkeypatch.setenv('OMP_NUM_THREADS', '1,1')
 
     result = explorer.explore(project, output, cpus=2, jobs=2, ppa_level=1,
                               flow_args=["--route", "ip"])
@@ -69,11 +72,12 @@ sys.exit({'PASS':0,'FAIL':1,'NOT_MEASURED':2}[status])
     observed = [(set(json.loads((Path(row["project"]) / "affinity.json").read_text())),
                  json.loads((Path(row["project"]) / "interval.json").read_text()))
                 for row in result["variants"]]
-    assert len(set.union(*(cores for cores, _ in observed))) == 2
+    assert all(cores == set(os.sched_getaffinity(0)) for cores, _ in observed)
+    assert all((Path(row['project']) / 'budget.txt').read_text() == '1' for row in result['variants'])
+    assert all((Path(row['project']) / 'openmp.txt').read_text() == '1,1' for row in result['variants'])
     assert all(observed[0][1][1] <= interval[0] for _, interval in observed[1:])
-    for (a_cores, a), (b_cores, b) in itertools.combinations(observed, 2):
-        if a_cores & b_cores:
-            assert a[1] <= b[0] or b[1] <= a[0]
+    assert all(sum(start <= point < end for _, (start, end) in observed) <= 2
+               for _, (point, _) in observed)
     assert any(a[0] < b[1] and b[0] < a[1]
                for (_, a), (_, b) in itertools.combinations(observed[1:], 2))
     adopted = json.loads((project / explorer.OVERRIDES).read_text())

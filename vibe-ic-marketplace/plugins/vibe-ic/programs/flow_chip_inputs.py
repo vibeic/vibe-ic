@@ -92,7 +92,8 @@ def _native_core(project: Path, core_config: dict, destination: Path, on_tool_ru
     from librelane.state import DesignFormat, State
     from librelane.steps import Step, StepError, StepException
 
-    os.environ["_OPENLANE_MAX_CORES"] = "8"
+    from flow_native_adapters import container_cpus
+    os.environ["_OPENLANE_MAX_CORES"] = str(min(8, container_cpus()))
     owner = create_native_flow("Chip", core_config, design_dir=str(project),
                                pdk_root=os.environ.get("PDK_ROOT"))
     owner.config = native_defaults(owner.config)

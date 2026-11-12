@@ -223,7 +223,7 @@ def _run_local(argv: list[str], *, probe_deadline_s: float | None,
 
     Reuse the existing mount-path conversion and host process supervision.
     The enclosing fresh image supplies the environment and cgroup memory bound.
-    CPU limits select at most ceil(N) inherited CPUs; memory becomes a child
+    CPU budgets bound native thread counts; memory becomes a child
     rlimit. Process counts use a transient user scope, never a per-UID rlimit.
     Unknown launch options refuse rather than silently discarding their meaning.
     """
@@ -344,6 +344,10 @@ def _run_local(argv: list[str], *, probe_deadline_s: float | None,
     environment = dict(kw.pop('env', None) or os.environ)
     environment.update({key: _ce.localise_mounted_paths(value, mounts)
                         for key, value in variables.items()})
+    if cpus is not None and cpus > 0:
+        inherited = int(environment.get('_OPENLANE_MAX_CORES', cpus))
+        environment['_OPENLANE_MAX_CORES'] = str(min(cpus, inherited))
+        environment.setdefault('OMP_NUM_THREADS', environment['_OPENLANE_MAX_CORES'])
     if provider is not None and provider.librelane_root:
         environment['PYTHONPATH'] = os.pathsep.join(
             [provider.librelane_root, environment.get('PYTHONPATH', '')]).rstrip(os.pathsep)
@@ -354,17 +358,15 @@ def _run_local(argv: list[str], *, probe_deadline_s: float | None,
         # this launcher sets limits and immediately execs the bound command.
         launcher = (
             'import os,resource,sys\n'
-            'memory,cpus=map(int,sys.argv[1:3])\n'
+            'memory=int(sys.argv[1])\n'
             'def cap(kind,requested):\n'
             '    limits=(requested,*resource.getrlimit(kind))\n'
             '    bound=min(value for value in limits if value!=resource.RLIM_INFINITY)\n'
             '    resource.setrlimit(kind,(bound,bound))\n'
             'if memory>0: cap(resource.RLIMIT_AS,memory)\n'
-            'if cpus>0: os.sched_setaffinity(0,sorted(os.sched_getaffinity(0))[:cpus])\n'
-            'os.execvpe(sys.argv[3],sys.argv[3:],os.environ)')
+            'os.execvpe(sys.argv[2],sys.argv[2:],os.environ)')
         executable = provider.executable if provider is not None else sys.executable
-        command = [executable, '-c', launcher, str(memory or 0), str(cpus or 0),
-                   *command]
+        command = [executable, '-c', launcher, str(memory or 0), *command]
     if provider is not None:
         environment['VIBEIC_LOCAL_MEMORY_LIMIT_BYTES'] = str(memory)
         environment['VIBEIC_LOCAL_NETWORK_MODE'] = provider.network_mode

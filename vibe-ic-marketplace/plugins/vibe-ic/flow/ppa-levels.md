@@ -117,9 +117,10 @@ execution never installs packages or repairs the image's ELF loader. The image
 must provide Ray built for its own runtime. Level 4 remains unimplemented; this
 handoff does not execute a Level 4 trial.
 
-Reference execution precedes the other proposals. Subsequent runs occupy
-disjoint CPU affinity groups; each group runs only one child at a time. The
-8-CPU total budget is shared between at most two children. With a spool, the
+Reference execution precedes the other proposals. Local runs share the
+8-thread total budget between at most two children, each with a thread count.
+Processes inherit the caller's allowed CPUs; the kernel and container limits
+place their work. The plugin never selects core numbers. With a spool, the
 same CPU count is declared per job and concurrency belongs to the external
 dispatcher. Every proposal invokes the ordinary public entry with the same
 forwarded route/window arguments. Reports include each child's kernel CPU time

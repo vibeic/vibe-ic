@@ -45,6 +45,8 @@ def target(request, local_image, tmp_path, monkeypatch):
 REPORT = (
     'import json,os,resource; '
     'print(json.dumps({"affinity":sorted(os.sched_getaffinity(0)), '
+    '"threads":os.environ.get("_OPENLANE_MAX_CORES"), '
+    '"openmp":os.environ.get("OMP_NUM_THREADS"), '
     '"as":resource.getrlimit(resource.RLIMIT_AS), '
     '"pids":resource.getrlimit(resource.RLIMIT_NPROC)}))')
 
@@ -70,12 +72,23 @@ def test_memory_limit_is_applied_only_to_the_child(target):
     assert resource.getrlimit(resource.RLIMIT_AS) == before
 
 
-@pytest.mark.parametrize('value,count', [('1', 1), ('1.5', 2)])
-def test_cpu_limit_selects_from_inherited_affinity(target, value, count):
+@pytest.mark.parametrize('inherited,value,count', [('8', '1', 1), ('8', '1.5', 2), ('2', '8', 2)])
+def test_cpu_budget_sets_threads_without_narrowing_inherited_affinity(target, monkeypatch, inherited, value, count):
+    monkeypatch.setenv('_OPENLANE_MAX_CORES', inherited)
+    monkeypatch.delenv('OMP_NUM_THREADS', raising=False)
     allowed = sorted(os.sched_getaffinity(0))
     measured = _measure(target, ['--cpus', value])
-    assert measured['affinity'] == allowed[:count]
+    assert measured['affinity'] == allowed
+    assert measured['threads'] == str(count)
+    assert measured['openmp'] == str(count)
     assert sorted(os.sched_getaffinity(0)) == allowed
+
+
+def test_native_openmp_configuration_is_preserved(target, monkeypatch):
+    monkeypatch.setenv('OMP_NUM_THREADS', '1,1')
+    measured = _measure(target, ['--cpus', '2'])
+    assert measured['openmp'] == '1,1'
+    assert measured['affinity'] == sorted(os.sched_getaffinity(0))
 
 
 FORK_REPORT = '''
@@ -202,7 +215,7 @@ def test_combined_limits_drive_an_existing_neutral_tool(target, systemd_user_man
         env={**os.environ, 'VIBEIC_EXECUTION_BINDING': '{"scope":"resource-control"}'})
     assert result.returncode == 0, result.stdout + result.stderr
     measured = json.loads((outputs / 'measurement.json').read_text())
-    assert measured['affinity'] == sorted(os.sched_getaffinity(0))[:4]
+    assert measured['affinity'] == sorted(os.sched_getaffinity(0))
     assert measured['address_space_limit'] == 2 * 1024**3
     assert measured['value'] == 'CURRENT'
 
