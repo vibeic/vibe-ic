@@ -123,7 +123,11 @@ def native_lint(project, top_name=None, container=None):
     import design_one_shot_runner as owner
     from _rtl_include_hub import silicon_rtl_selection
     import verilator_lint_gate as lint
-    container = (container or os.environ.get("VIBEIC_EDA_CONTAINER", "")).strip()
+    container = (container or os.environ.get("VIBEIC_EDA_CONTAINER")
+                 or os.environ.get("EDA_CONTAINER", "")).strip()
+    from _container_exec import no_container_route
+    if container and no_container_route():
+        container = ""
     project = Path(project).resolve()
     output = project / "reports/phase2/lint"
     output.mkdir(parents=True, exist_ok=True)
