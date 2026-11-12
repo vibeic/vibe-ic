@@ -305,6 +305,11 @@ def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
     if not _has(text, "series-parallel", "serial-to-parallel",
                 "serial to parallel", "series parallel", "serial parallel"):
         return None
+    # The fixed counter does not interpret additional reception-state contracts.
+    if re.search(r"\b(?:partial|incomplete|invalid|consecutive|abort(?:s|ed|ing)?|"
+                 r"cancel(?:s|led|ling|ed|ing)?)\b",
+                 text, re.I):
+        return None
     clk = _pick_clk(ins)
     rst = _pick_rst(ins)
     if clk is None or rst is None:
@@ -323,6 +328,9 @@ def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
         return None
     dvin = vins[0][0]
     dvout = vouts[0][0]
+    if re.search(r"\b" + re.escape(dvin) +
+                 r"\b[^.]*\b(?:low|0|zero|false|deasserted)\b", text, re.I):
+        return None
     # parallel width from the output port; else from a stated "N-bit data" token.
     w = dout_w if dout_w > 1 else None
     if w is None:
@@ -353,8 +361,8 @@ def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
             f"    reg [{cntw-1}:0] cnt;",
             f"    always @(posedge {clk} or negedge {rst}) begin",
             f"        if (!{rst})        cnt <= 0;",
-            f"        else if ({dvin}) cnt <= (cnt == {w}) ? 0 : cnt + 1;",
-            "        else               cnt <= 0;",
+            f"        else if (cnt == {w}) cnt <= 0;",
+            f"        else if ({dvin}) cnt <= cnt + 1;",
             "    end",
             f"    always @(posedge {clk} or negedge {rst}) begin",
             f"        if (!{rst})                       {din_name}_tmp <= 0;",
