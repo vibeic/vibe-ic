@@ -103,6 +103,9 @@ def _calendar_cascade_order(text: str, names: List[str]) -> Optional[List[str]]:
     Returns None if the order cannot be uniquely resolved."""
     depends: Dict[str, set] = {n: set() for n in names}
     sentences = re.split(r"(?<=[.\n])", text)
+    if any(re.search(r"\b(?:or|xor)\b|\|\||\^", sent, re.I)
+           and re.search(r"\b(?:increment|increase)\w*\b", sent, re.I) for sent in sentences):
+        return None
     for sent in sentences:
         for a in names:
             inc_re = re.compile(

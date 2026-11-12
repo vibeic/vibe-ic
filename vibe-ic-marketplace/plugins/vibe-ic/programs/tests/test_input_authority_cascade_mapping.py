@@ -115,6 +115,32 @@ def test_calendar_does_not_invent_control_range_or_cascade(old, new):
     assert calendar.synth(calendar_spec().replace(old, new)) is None
 
 
+def three_field_spec(operator):
+    return ("Module name: calendar_unit\n"
+            "delta counts from 0 to 3. epsilon counts from 0 to 5. zeta counts from 0 to 1.\n"
+            "delta increments every clock cycle. When delta=3, epsilon increments.\n"
+            f"When delta=3 {operator} epsilon=5, zeta increments.\n"
+            "Synchronous active-high reset sets all fields to zero. Update on posedge clk.\n"
+            "module calendar_unit(input clk, input reset, output [1:0] delta, output [2:0] epsilon, output zeta);\nendmodule\n")
+
+
+def test_disjunctive_carry_does_not_become_a_conjunction():
+    assert calendar.synth(three_field_spec("OR")) is None
+
+
+def test_conjunctive_three_field_carry_remains_executable(tmp_path):
+    rtl = calendar.synth(three_field_spec("AND"))
+    assert rtl
+    run(tmp_path, rtl, """
+module tb;reg clk=0,reset=1;wire[1:0]delta;wire[2:0]epsilon;wire zeta;integer n;
+calendar_unit u(clk,reset,delta,epsilon,zeta);
+task tick;begin #1;clk=1;#1;clk=0;end endtask
+initial begin tick;reset=0;for(n=1;n<=48;n=n+1)begin tick;
+if(delta!==(n%4)||epsilon!==((n/4)%6)||zeta!==((n/24)%2))$fatal(1,"conjunctive carry");end
+$display("CHECKED");$finish;end endmodule
+""")
+
+
 @pytest.mark.parametrize("module", [bits, calendar])
 def test_public_cli_help_remains_usable(module):
     path = Path(module.__file__)
