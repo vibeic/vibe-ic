@@ -339,7 +339,6 @@ _INPUT_GLOBS = (
 # and it is a measurement rather than an expectation.
 _SKIP_SUFFIXES = {".gds", ".lef", ".lib", ".db", ".png", ".pdf", ".gz",
                   ".zip", ".vcd", ".fst", ".bin", ".hex", ".svg"}
-_MAX_BYTES = 4_000_000
 
 
 def _readable_text(p: Path) -> Optional[str]:
@@ -348,8 +347,6 @@ def _readable_text(p: Path) -> Optional[str]:
     if p.suffix.lower() in _SKIP_SUFFIXES:
         return None
     try:
-        if p.stat().st_size > _MAX_BYTES:
-            return None
         return p.read_text(encoding="utf-8", errors="ignore")
     except Exception:
         return None
@@ -892,7 +889,7 @@ def _hit_line(text: str, offsets: List[int],
 def framed_hits(texts: Iterable[Tuple[Path, str]],
                 vocab_re: re.Pattern,
                 window: int = 160,
-                limit: int = 12,
+                limit: Optional[int] = None,
                 include_non_normative: bool = False,
                 drop_denied: bool = False,
                 drop_out_of_scope: bool = False,
@@ -912,8 +909,7 @@ def framed_hits(texts: Iterable[Tuple[Path, str]],
     requirements are found, and results are deduplicated by context so
     the same sentence shipped as both ``phase1/input_doc/x.txt`` and
     ``input/docs/x.rst`` is counted once — an honest evidence count, not
-    a copy count. Returns at most ``limit`` records so gate stdout stays
-    reviewable.
+    a copy count. Returns every record unless a caller passes ``limit``.
 
     ``include_non_normative`` — TWO CONSUMERS, TWO POLICIES, ONE PREDICATE.
     A GATE asks "did the design state a requirement my layer is missing?",
@@ -1087,7 +1083,7 @@ def framed_hits(texts: Iterable[Tuple[Path, str]],
             if drop_out_of_scope:
                 rec["out_of_scope"] = out_of_scope
             out.append(rec)
-            if len(out) >= limit:
+            if limit is not None and len(out) >= limit:
                 return out
     return out
 

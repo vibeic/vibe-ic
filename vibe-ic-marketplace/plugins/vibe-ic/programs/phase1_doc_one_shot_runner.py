@@ -321,25 +321,14 @@ def _stamp_design_identity(project: Path, report_path: Path) -> bool:
 # saw the missing file as "step emitted nothing" rather than
 # "step failed", masking incomplete extraction.
 #
-# This module-level scaffolding provides:
-#   * `_V1_6_580_StepTimeout` exception class.
-#   * `_v1_6_580_step_timeout(seconds, step_name)` context
-#     manager using SIGALRM (POSIX-only; falls through to no-op
-#     on Windows where SIGALRM is unavailable).
-#   * `_v1_6_580_run_step_with_watchdog(...)` wrapper that
-#     invokes a step function under the watchdog; on timeout
-#     OR unexpected exception, writes a stub `<layer>.json`
-#     with `phase1_step_timeout=true` / `phase1_step_error=true`
-#     + the failure metadata.
+# This module-level scaffolding provides
+# `_v1_6_580_run_step_with_watchdog(...)`: it runs a step function to
+# completion and, on an unexpected exception, writes a stub
+# `<layer>.json` with `phase1_step_error=true` and the failure metadata.
+# A step has no time budget: run time decides nothing.
 #
 # Chip-AGNOSTIC: pure runner-hygiene scaffolding; no chip-class
 # string literal participates.
-
-class _V1_6_580_StepTimeout(Exception):
-    """v1.6.580 — for #396 P2 ORGANIC. Raised by the watchdog
-    when a phase1 step exceeds its per-step timeout budget."""
-    pass
-
 
 def protocol_dispatch_decision(ic_class: str):
     """ORGANIC-20260531 (v0.2.32) — fail-closed protocol-synth dispatch gate.
@@ -415,49 +404,6 @@ def _v1_6_580_log_runner_event(project, line: str) -> None:
         return
 
 
-class _v1_6_580_step_timeout:  # noqa: N801 — keep snake_case for ctx
-    """v1.6.580 — for #396 P2 ORGANIC. Context manager that sets
-    a SIGALRM-based per-step watchdog. Raises
-    `_V1_6_580_StepTimeout` from inside the block when the alarm
-    fires. On Windows (no SIGALRM), enters a no-op context so
-    the runner still works (but without timeout protection).
-    Chip-AGNOSTIC."""
-
-    def __init__(self, seconds: int, step_name: str):
-        self.seconds = max(1, int(seconds or 60))
-        self.step_name = str(step_name or "unknown")
-        self._old_handler = None
-        self._alarmed = False
-
-    def __enter__(self):
-        try:
-            import signal
-            if not hasattr(signal, "SIGALRM"):
-                return self
-            def _handler(signum, frame):
-                raise _V1_6_580_StepTimeout(
-                    f"phase1 step '{self.step_name}' exceeded "
-                    f"{self.seconds}s")
-            self._old_handler = signal.signal(
-                signal.SIGALRM, _handler)
-            signal.alarm(self.seconds)
-            self._alarmed = True
-        except Exception:
-            return self
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        try:
-            import signal
-            if self._alarmed and hasattr(signal, "SIGALRM"):
-                signal.alarm(0)
-                if self._old_handler is not None:
-                    signal.signal(signal.SIGALRM, self._old_handler)
-        except Exception:
-            pass
-        return False  # do not swallow exceptions
-
-
 def _v1_6_580_write_step_outcome(
         project: Path, layer_name: str, payload: Dict[str, Any]) -> None:
     """Persist this invocation's outcome even when an earlier L-doc is kept."""
@@ -506,37 +452,17 @@ def _v1_6_580_run_step_with_watchdog(
         step_name: str,
         layer_name: str,
         project: Path,
-        timeout_s: int = 60,
         ) -> Tuple[bool, Any]:
-    """v1.6.580 — for #396 P2 ORGANIC. Run `step_fn(project)` (or
-    `step_fn()` if it takes no args) under the SIGALRM watchdog.
-    On timeout OR unexpected exception, write a stub
-    `<layer>.json` carrying the failure metadata, log a runner
-    event line, and return (False, None). On success return
-    (True, step_result). Chip-AGNOSTIC."""
+    """v1.6.580 — for #396 P2 ORGANIC. Run `step_fn()` to completion.
+    On an unexpected exception, write a stub `<layer>.json` carrying
+    the failure metadata, log a runner event line, and return
+    (False, None). On success return (True, step_result).
+    Chip-AGNOSTIC."""
     try:
-        with _v1_6_580_step_timeout(timeout_s, step_name):
-            result = step_fn()
+        result = step_fn()
         _v1_6_580_write_step_outcome(project, layer_name, {
-            "step_name": step_name, "phase1_step_error": False,
-            "phase1_step_timeout": False})
+            "step_name": step_name, "phase1_step_error": False})
         return True, result
-    except _V1_6_580_StepTimeout as e:
-        stub = {
-            "phase1_step_timeout": True,
-            "step_name": step_name,
-            "layer": layer_name,
-            "timeout_s": int(timeout_s),
-            "error": str(e),
-            "extraction_strategy": "step_timeout_stub_v1_6_580",
-        }
-        _v1_6_580_write_failure_stub(project, layer_name, stub)
-        _v1_6_580_log_runner_event(
-            project,
-            f"STEP_TIMEOUT layer={layer_name} step={step_name} "
-            f"timeout={timeout_s}s",
-        )
-        return False, None
     except _BlockMultiplicityRefusal:
         raise
     except Exception as e:
@@ -557,19 +483,16 @@ def _v1_6_580_run_step_with_watchdog(
         return False, None
 
 
-def _run(cmd: List[str], timeout: int = 60) -> Tuple[int, str, str]:
+def _run(cmd: List[str]) -> Tuple[int, str, str]:
     try:
-        cp = subprocess.run(cmd, capture_output=True, text=True,
-                            timeout=timeout)
+        cp = subprocess.run(cmd, capture_output=True, text=True)
         return cp.returncode, cp.stdout, cp.stderr
     except FileNotFoundError:
         return 127, "", f"COMMAND_NOT_FOUND: {cmd[0]}"
-    except subprocess.TimeoutExpired:
-        return 124, "", f"TIMEOUT after {timeout}s"
 
 
 def extract_pdf(p: Path) -> str:
-    rc, out, _ = _run(["pdftotext", "-layout", str(p), "-"], timeout=60)
+    rc, out, _ = _run(["pdftotext", "-layout", str(p), "-"])
     return out if rc == 0 else ""
 
 
@@ -637,7 +560,7 @@ def _libreoffice_convert_to_text(p: Path, target_filter: str) -> str:
             ascii_in = tdp / ("doc_" + str(abs(hash(p.name)))[:12] + p.suffix)
             shutil.copy2(p, ascii_in)
             _run([soffice, "--headless", "--convert-to", target_filter,
-                  "--outdir", str(tdp), str(ascii_in)], timeout=180)
+                  "--outdir", str(tdp), str(ascii_in)])
             cands = sorted(tdp.glob("*.txt")) + sorted(tdp.glob("*.csv"))
             for c in cands:
                 if c.stat().st_size > 0:
@@ -655,7 +578,7 @@ def _libreoffice_convert_to_text(p: Path, target_filter: str) -> str:
             _run([soffice, "--headless",
                   f"-env:UserInstallation=file://{profile_td}",
                   "--convert-to", target_filter,
-                  "--outdir", str(tdp), str(ascii_in)], timeout=180)
+                  "--outdir", str(tdp), str(ascii_in)])
             cands = sorted(tdp.glob("*.txt")) + sorted(tdp.glob("*.csv"))
             for c in cands:
                 if c.stat().st_size > 0:
@@ -666,10 +589,10 @@ def _libreoffice_convert_to_text(p: Path, target_filter: str) -> str:
 
 
 def extract_doc_legacy(p: Path) -> str:
-    rc, out, _ = _run(["antiword", str(p)], timeout=60)
+    rc, out, _ = _run(["antiword", str(p)])
     if rc == 0 and out:
         return out
-    rc, out, _ = _run(["catdoc", str(p)], timeout=60)
+    rc, out, _ = _run(["catdoc", str(p)])
     if rc == 0 and out:
         return out
     # ORGANIC-20260531 (A): LibreOffice headless tier before the raw-byte
@@ -1685,67 +1608,6 @@ def _i454_bit_position_ruler_row(row_line):
                for i in range(1, len(values) - 1, 2))
 
 
-# v0.1.90 — for ORGANIC-20260530-phase1-large-doc-hang. Several L-doc
-# generators (L1 datasheet, L2 FRS, L4 reset-value prose lift, L5
-# bullet-kv specs, L11 FSM-state classify, ...) run a PER-ITEM scan
-# over the FULL extracted body of every document: for each register /
-# token / candidate they `re.finditer`/`re.search` the entire text.
-# That is O(items x text-length) and is fine for ordinary spec docs
-# (a few hundred KB) but becomes effectively non-terminating on a
-# pathologically large extraction — e.g. a 30 MB Bluetooth Core Spec
-# PDF that renders to ~7.8 MB of text, where the runner froze for >1h
-# at the L-doc emit phase.
-#
-# The guard is GENERAL and purely SIZE-based (no protocol / benchmark
-# name): any single extracted document whose text exceeds
-# `_LARGE_DOC_SCAN_CAP_BYTES` is truncated at the cap before being
-# handed to the L-doc generators. Normal-size docs (every one of the
-# 47 non-BLE benchmarks is well under the cap) are returned byte-for-
-# byte unchanged, so their L*.json output is identical. Only a doc
-# larger than the cap is bounded — and a 2 MB excerpt of a spec
-# already carries the structural facts (datasheet header, register
-# table, command set, FSM states) the extractors look for; the tail
-# is overwhelmingly repeated normative prose that only inflates the
-# per-item scan cost without adding new structured facts (the bare-
-# hex prose scrape over that tail was itself the false-positive source
-# flagged in the v1.6.558 / [14e3] sweep).
-_LARGE_DOC_SCAN_CAP_BYTES = 2 * 1024 * 1024  # 2 MB per document
-
-
-def _cap_extracted_for_scan(extracted: Dict[str, str]
-                            ) -> Dict[str, str]:
-    """Return a copy of ``extracted`` in which any single document whose
-    text exceeds ``_LARGE_DOC_SCAN_CAP_BYTES`` is truncated to the cap
-    (on a line boundary when one is available within the last 64 KB, so
-    the truncation never splits a table row mid-line). Documents at or
-    under the cap are passed through unchanged (same object), so the
-    common case allocates nothing extra and produces identical output.
-
-    GENERAL / chip-AGNOSTIC: size threshold only, no protocol literal.
-    """
-    if not isinstance(extracted, dict) or not extracted:
-        return extracted
-    capped: Dict[str, str] = {}
-    n_trimmed = 0
-    for fname, text in extracted.items():
-        if isinstance(text, str) and len(text) > _LARGE_DOC_SCAN_CAP_BYTES:
-            cut = text[:_LARGE_DOC_SCAN_CAP_BYTES]
-            # Prefer a line boundary so a markdown/RST table row is not
-            # split mid-line by the cut. Only honour the boundary when
-            # it falls within the last 64 KB of the window (else keep
-            # the hard cut to guarantee the cap is respected).
-            nl = cut.rfind("\n")
-            if nl >= _LARGE_DOC_SCAN_CAP_BYTES - 64 * 1024:
-                cut = cut[:nl]
-            capped[fname] = cut
-            n_trimmed += 1
-        else:
-            capped[fname] = text
-    if n_trimmed:
-        print(f"      [large-doc guard] {n_trimmed} document(s) exceeded "
-              f"{_LARGE_DOC_SCAN_CAP_BYTES // (1024 * 1024)} MB; truncated "
-              f"to the cap for the per-item L-doc scans")
-    return capped
 _VERDICT_BYTE_RE = re.compile(
     r"\bbyte\s*\[\s*(\d+)\s*\]\s*[=:]?\s*0x([0-9a-fA-F]{2})\b",
     re.IGNORECASE,
@@ -23795,7 +23657,7 @@ def gen_l1_datasheet(project: Path,
         "no_package_in_input": _v1_6_340_no_package_in_input,
         "pin_table": pins,
         "no_pin_table_in_input": no_pin_table_in_input,
-        "electrical_specs": e_specs[:64],
+        "electrical_specs": e_specs,
         "no_electrical_specs_in_input": no_electrical_specs_in_input,
         # v1.7.80 — for #514. Present ONLY when the extractor came up
         # empty on an input that does carry electrical quantities.
@@ -24967,7 +24829,7 @@ def gen_l2_frs(project: Path,
             "ic_class_hint": "multi_protocol_transport_library",
             "compliance_requirements": [],
             # v1.6.239 — always seed timing_parameters key.
-            "timing_parameters": mp_timing[:128],
+            "timing_parameters": mp_timing,
             "evidence": (
                 f"library-marker phrase + {n_protocols} distinct protocol "
                 "acronyms — IC class is a multi-protocol IP "
@@ -25829,7 +25691,7 @@ def gen_l2_frs(project: Path,
         "compliance_requirements": [],
         # v1.6.182 (#72 P0-2 slice 1) — timing literals harvested
         # from input/docs/. Empty list when no doc evidence exists.
-        "timing_parameters": timing_parameters[:128],
+        "timing_parameters": timing_parameters,
         # v1.6.570 — for #388 P3 ORGANIC. Default L2 fmax_mhz to
         # None; the post-pass below promotes it from operating_
         # frequency rows when applicable.
@@ -27074,8 +26936,6 @@ def gen_l3_cmd_protocol(project: Path,
                             encoding="utf-8", errors="ignore")
                     except Exception:
                         continue
-                    if len(_dtext) > _LARGE_DOC_SCAN_CAP_BYTES:
-                        _dtext = _dtext[:_LARGE_DOC_SCAN_CAP_BYTES]
                     try:
                         _rel = str(_dp.relative_to(project))
                     except ValueError:
@@ -27284,7 +27144,7 @@ def gen_l3_cmd_protocol(project: Path,
         "schema_version": 2,
         "doc_class": "cmd_protocol",
         "ic_name": ic_name,
-        "opcodes": enriched_opcodes[:32],
+        "opcodes": enriched_opcodes,
         "no_opcodes_in_input": no_opcodes_in_input,
         # v1.6.130 (#51 Fix 1) — placeholder-content visibility.
         "placeholder_opcode_count": placeholder_opcode_count,
@@ -35925,7 +35785,7 @@ def gen_l4_regmap(project: Path,
         # ra/sp/gp/tp/fp/zero/pc/lr). Phase 2 can still consume
         # these for CPU-internal state definitions without
         # generating bogus address-decode logic.
-        "internal_registers": _v1_6_567_internal_registers[:256],
+        "internal_registers": _v1_6_567_internal_registers,
     }
 
     # v1.7.74 — for #507. L4's DENOMINATOR.
@@ -39738,17 +39598,9 @@ def gen_l6_control_logic(project: Path,
             except Exception:  # noqa: BLE001 — a harvest failure emits nothing
                 _staged_machines = []
     if _staged_machines:
-        # Whole machines only, in declaration order, while the emit-time cap
-        # on `fsm_states[]` can still take one entire. A machine is a CLOSED
-        # declaration; admitting half of one would publish a member list the
-        # design never wrote. Machines that do not fit are recorded in
-        # `evidence` — named, with their state counts — so the shortfall is
-        # visible rather than silent.
-        _cap = 32
-        _room = _cap - len(extracted_states)
+        # Every declared machine, whole, in declaration order.
         _seen_names = {str(s.get("name") or "") for s in extracted_states
                        if isinstance(s, dict)}
-        _omitted: List[str] = []
         for _mach in _staged_machines:
             _tname = str(_mach.get("type_name") or "")
             _src = str(_mach.get("source_file") or "")
@@ -39756,9 +39608,6 @@ def gen_l6_control_logic(project: Path,
                         for st in _mach.get("states") or []]
             _members = [m for m in _members if m]
             if not _tname or len(_members) < 2:
-                continue
-            if len(_members) > _room:
-                _omitted.append(f"{_tname} ({len(_members)} states, {_src})")
                 continue
             _decl = _v1_7_74_declared_machines.setdefault(
                 _tname, {"source": _src, "members": []})
@@ -39770,7 +39619,6 @@ def gen_l6_control_logic(project: Path,
                 if not _name or _name in _seen_names:
                     continue
                 _seen_names.add(_name)
-                _room -= 1
                 _entry: Dict[str, Any] = {
                     "name": _name,
                     "transitions": [],
@@ -39800,15 +39648,6 @@ def gen_l6_control_logic(project: Path,
                               f"{len(_members)} state(s), bound to "
                               f"{', '.join(_mach.get('state_signals') or [])}"),
                 })
-        if _omitted:
-            _ev = evidence.setdefault("staged_rtl_fsm_harvest", [])
-            _ev.append({
-                "literal": "; ".join(_omitted[:8]),
-                "label": (f"{len(_omitted)} declared state machine(s) did not "
-                          f"fit the {_cap}-entry cap on fsm_states[] and are "
-                          f"NOT published as states; the cap is a document "
-                          f"size limit, not a statement about the design"),
-            })
 
     if extracted_states:
         # Tier A — real state-name evidence present in the docs.
@@ -39821,8 +39660,8 @@ def gen_l6_control_logic(project: Path,
             s for s in extracted_states
             if not isinstance(s, dict) or s.get("source_kind") != "cpu_pipeline_stage"
         ]
-        fsm_states = _real_fsm_states[:32]
-        pipeline_stages = _pipeline_states[:32]
+        fsm_states = _real_fsm_states
+        pipeline_stages = _pipeline_states
         # Attach the edges the state-to-state walker validated, now that the
         # final state set is known. Both endpoints must be in it.
         _l6_attach_declared_transitions(fsm_states, _l6_edge_candidates)
@@ -39855,7 +39694,7 @@ def gen_l6_control_logic(project: Path,
         "schema_version": 2,
         "doc_class": "control_logic",
         "ic_name": ic_name,
-        "reject_rules": rules[:32],
+        "reject_rules": rules,
         "fsm_states": fsm_states,
         # v1.7.74 — for #505. One record per state machine, grouped from
         # extractor provenance. A record with `closed: true` was DECLARED
@@ -39882,7 +39721,7 @@ def gen_l6_control_logic(project: Path,
         # v1.6.9 Fix 2 — typed sub-field that downstream coverage_check sees
         # verbatim. Empty list (no matching tokens in docs) is OK; the field
         # MUST exist so the schema is stable.
-        "fsm_tokens": fsm_tokens[:64],
+        "fsm_tokens": fsm_tokens,
     }
     from _phase1_behavioral_refinement import project as _project_refinement
     try:
@@ -42127,8 +41966,8 @@ def gen_l7_test_debug(project: Path,
         "schema_version": 2,
         "doc_class": "test_debug",
         "ic_name": ic_name,
-        "test_scenarios": test_scenarios[:24],
-        "test_modes": test_modes[:24],
+        "test_scenarios": test_scenarios,
+        "test_modes": test_modes,
         # v1.6.64 — closes issue #6 Bug A. Emit explicit no-evidence flag
         # so downstream consumers can distinguish "extractor saw nothing"
         # from "test modes intentionally absent".
@@ -46319,9 +46158,9 @@ def gen_l8_timing_waveform(project: Path,
         # `BR_MIN`/`IBT_MIN` constants in source land here populated.
         "rx_classifier_ticks": rx_classifier,
         "no_rx_classifier_ticks_in_input": no_rx_classifier_ticks_in_input,
-        "timing_constants": timing_constants[:128],
+        "timing_constants": timing_constants,
         "no_timing_constants_in_input": no_timing_constants_in_input,
-        "timing_parameters": timing_parameters[:128],
+        "timing_parameters": timing_parameters,
         # v1.6.79 — null when no clock frequency declared in source.
         "clock_mhz": clock_mhz,
         "no_clock_mhz_in_input": no_clock_mhz_in_input,
@@ -53495,7 +53334,7 @@ def gen_l9_integration_spec(project: Path,
         # mode at the L9 callsite as defence-in-depth.
         _VALID_PORT_MODES = {"input", "output", "inout"}
         top_module_pins = []
-        for p in l1_pins[:64]:
+        for p in l1_pins:
             raw = p.get("name")
             if not raw:
                 continue
@@ -54178,7 +54017,7 @@ def gen_l9_integration_spec(project: Path,
         # denominator again. Additive keys, emitted only when L6 has
         # them, so pre-v1.7.74 L6 inputs mirror byte-identically.
         fsm_states_summary = []
-        for s in _l6_fsm_clean[:32]:
+        for s in _l6_fsm_clean:
             if not isinstance(s, dict) or not s.get("name"):
                 continue
             _row: Dict[str, Any] = {
@@ -54206,7 +54045,7 @@ def gen_l9_integration_spec(project: Path,
         {"name": s.get("name"),
          "evidence": (s.get("evidence")
                       or "promoted from L6.pipeline_stages")}
-        for s in _l6_pipeline_union[:32] if isinstance(s, dict) and s.get("name")
+        for s in _l6_pipeline_union if isinstance(s, dict) and s.get("name")
     ]
     no_fsm_states_in_input = not bool(fsm_states_summary)
     # v1.6.356 — for #251 P2. Same defect class as #228 (Strategy A
@@ -54700,10 +54539,6 @@ def gen_l9_integration_spec(project: Path,
                     continue
                 _existing_md_names.add(_name_lc)
                 top_module_pins.append(_port_v1_6_381)
-                if len(top_module_pins) >= 64:
-                    break
-            if len(top_module_pins) >= 64:
-                break
 
     # v1.6.427 — for #304 P2 ORGANIC. Implicit-1bit default for scalar
     # ports harvested from RST/AsciiDoc grid tables with no width
@@ -55906,7 +55741,7 @@ def gen_l10_test_cases(project: Path,
     cpu_isa = (_no_wake_protocol
                and _v1_6_331_provisional_class_path(project, extracted) == 'processor_cpu'
                and bool(l1.get('isa_base') or l1.get('isa_extensions')))
-    for op in opcodes[:24]:
+    for op in opcodes:
         if not isinstance(op, dict) or op.get("hex") == "__TODO__":
             continue
         # v1.6.465 — for #333 R2 Defect B: gen_l10_test_cases crash
@@ -56410,7 +56245,7 @@ def gen_l11_otp_content(project: Path,
         (96, 105, "INFO_BLOCK"),
     ]
     otp_bytes_list: List[Dict[str, Any]] = []
-    for addr, val in enumerate(otp_bytes[:128]):
+    for addr, val in enumerate(otp_bytes):
         section = "RESERVED"
         for s, e, n in sections:
             if s <= addr <= e:
@@ -56601,7 +56436,7 @@ def gen_l11_otp_content(project: Path,
         # v1.6.84 (#15 Bug B): null (not "") when no OTP evidence.
         # Internal consistency with the other L11 fields that emit
         # null on OTP-less projects (depth, width_bits, otp_layout).
-        "content_hex": (" ".join(f"{b:02x}" for b in otp_bytes[:128])
+        "content_hex": (" ".join(f"{b:02x}" for b in otp_bytes)
                          if otp_bytes else None),
         "otp_bytes": otp_bytes_list,
         # v1.6.64 — mirror L4.otp_layout.fields / read_map / write_map /
@@ -56770,7 +56605,7 @@ def gen_l12_behavioral(project: Path,
     sequences: List[Dict[str, Any]] = []
     evidence: Dict[str, List[Dict[str, str]]] = {}
     # v1.6.84 (#16 audit-sweep): opcodes may be present-but-null.
-    for op in (l3.get("opcodes") or [])[:16]:
+    for op in (l3.get("opcodes") or []):
         if not isinstance(op, dict) or op.get("hex") == "__TODO__":
             continue
         # v1.6.465 — for #333 R2 Defect B: same cascade-crash guard
@@ -56977,7 +56812,7 @@ def gen_l13_lab_calibration(project: Path,
         if not re.search(r"cosim|calibrat|lab|trim", fname, re.IGNORECASE):
             continue
         ev = evidence.setdefault(f"input/docs/{fname}", [])
-        for line, negated in _l13_input_clauses("\n".join(text.splitlines()[:80])):
+        for line, negated in _l13_input_clauses(text):
             if negated:
                 if len(ev) < 18:
                     ev.append({"literal": line[:80],
@@ -57007,7 +56842,7 @@ def gen_l13_lab_calibration(project: Path,
     #       (id_bus / clk_50mhz / reset_n) on every project.
     # Replace each with per-source extraction; emit empty + flag when
     # no source evidence is found.
-    canonical_steps = cal_steps[:32]
+    canonical_steps = cal_steps
     # A calibration filename or a cited denial is not a positive procedure.
     no_calibration_steps_in_input = not bool(canonical_steps)
 
@@ -57134,7 +56969,7 @@ def gen_l13_lab_calibration(project: Path,
         "schema_version": 2,
         "doc_class": "lab_calibration",
         "ic_name": ic_name,
-        "calibration_targets": calibration_targets[:32],
+        "calibration_targets": calibration_targets,
         "no_lab_calibration_in_input": no_lab_calibration_in_input,
         "lab_calibration_present": not no_lab_calibration_in_input,
         # v1.6.79 — closes issue #12. All four fields are now empty +
@@ -57149,7 +56984,7 @@ def gen_l13_lab_calibration(project: Path,
         "no_rig_pin_assignments_in_input": no_rig_pin_assignments_in_input,
         "test_cases": canonical_steps,    # alias the gate accepts
         "no_l13_test_cases_in_input": no_l13_test_cases_in_input,
-        "trim_loop": cal_steps[:32],
+        "trim_loop": cal_steps,
     }
     content.update(operator_contract)
     return _write_l_doc(
@@ -66086,7 +65921,7 @@ def _promote_l1_pins_to_l9_ports(
     _VALID_PORT_MODES = {"input", "output", "inout"}
     out: List[Dict[str, Any]] = []
     seen: Set[str] = set()
-    for p in pins[:64]:
+    for p in pins:
         if not isinstance(p, dict):
             continue
         raw = p.get("name")
@@ -67757,31 +67592,18 @@ def main() -> int:
     if block_multiplicity_refusal:
         print(f"ERROR: {block_multiplicity_refusal}", file=sys.stderr)
         return 2
-    # v0.1.90 — for ORGANIC-20260530-phase1-large-doc-hang. Bound the
-    # per-document text size handed to the L-doc generators so a
-    # pathologically large extraction (e.g. the 7.8 MB Bluetooth Core
-    # Spec) cannot drive the per-item O(items x text-length) scans in
-    # L1/L2/L4/L5/L11/... into a multi-hour freeze. Normal-size docs
-    # (every non-BLE benchmark) are under the cap and pass through
-    # unchanged. GENERAL / size-based; see _cap_extracted_for_scan.
-    extracted = _cap_extracted_for_scan(extracted)
-
     # Steps 2-14: L1-L23 generators
     results: List[LDocResult] = []
     # ORGANIC-20260522 — route every L-doc generator through the per-step
-    # watchdog (_v1_6_580_run_step_with_watchdog): a step that RAISES (or, on
-    # POSIX, hangs past the timeout) writes a recoverable <layer>.json stub +
-    # a runner.log line and the runner CONTINUES, instead of crashing the whole
-    # run or vanishing silently. The 1800s timeout only trips a true hang (no
-    # legitimate single step approaches it); the high-value path is the
-    # except-Exception stub that distinguishes "no data" from "step failed".
-    _PHASE1_STEP_TIMEOUT_S = 1800
+    # watchdog (_v1_6_580_run_step_with_watchdog): a step that RAISES writes a
+    # recoverable <layer>.json stub + a runner.log line and the runner
+    # CONTINUES, instead of crashing the whole run or vanishing silently.
 
     def _run_layer(label, layer_name, step_fn):
         print(f"{label} {layer_name} ...")
         ok, r = _v1_6_580_run_step_with_watchdog(
             step_fn, step_name=layer_name, layer_name=layer_name,
-            project=project, timeout_s=_PHASE1_STEP_TIMEOUT_S)
+            project=project)
         if ok and r is not None:
             results.append(r)
             try:

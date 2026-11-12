@@ -406,7 +406,7 @@ def test_issue3067_l9_native_failure_preserves_prior_document(tmp_path, control)
     ok, result = D._v1_6_580_run_step_with_watchdog(
         lambda: D.gen_l9_integration_spec(proj, extracted, {}),
         step_name="L9_INTEGRATION_SPEC", layer_name="L9_INTEGRATION_SPEC",
-        project=proj, timeout_s=30)
+        project=proj)
     assert (ok, result) == (False, None)
     assert path.read_bytes() == before
     outcome = D._pl.report_path(proj, "phase1/L9_INTEGRATION_SPEC_step_outcome.json")
@@ -443,7 +443,7 @@ def test_issue3067_first_optional_binding_needs_no_native_handoff(tmp_path):
     D.gen_l1_datasheet(project, extracted)
     ok, result = D._v1_6_580_run_step_with_watchdog(
         lambda: D.gen_l9_integration_spec(project, extracted, {}),
-        "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project, 30)
+        "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project)
     assert ok is True and result is not None
     body = json.loads(result.path.read_text())
     assert body["top_module"] == "generic_top"
@@ -464,7 +464,7 @@ def test_issue3067_watchdog_current_failure_survives_preserved_document(tmp_path
     def fail():
         raise ValueError("neutral current binding failure")
     ok, result = D._v1_6_580_run_step_with_watchdog(
-        fail, "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project, 30)
+        fail, "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project)
     assert (ok, result) == (False, None)
     assert document.read_bytes() == before
     first = json.loads(outcome.read_text())
@@ -472,11 +472,10 @@ def test_issue3067_watchdog_current_failure_survives_preserved_document(tmp_path
     assert first["error_message"] == "neutral current binding failure"
     sentinel = object()
     ok, result = D._v1_6_580_run_step_with_watchdog(
-        lambda: sentinel, "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project, 30)
+        lambda: sentinel, "L9_INTEGRATION_SPEC", "L9_INTEGRATION_SPEC", project)
     assert ok is True and result is sentinel
     current = json.loads(outcome.read_text())
     assert current["phase1_step_error"] is False
-    assert current["phase1_step_timeout"] is False
     assert "error_message" not in current
     assert document.read_bytes() == before
 

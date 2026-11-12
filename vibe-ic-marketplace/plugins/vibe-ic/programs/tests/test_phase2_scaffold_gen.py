@@ -249,10 +249,10 @@ def test_fsm_states_master_slave():
     assert "S_IDLE" in out
 
 
-def test_fsm_states_capped_at_32():
+def test_every_declared_fsm_state_is_kept():
     l6 = {"fsm_states": [{"name": f"S{i}"} for i in range(50)]}
     out = scaf.derive_fsm_states(l6)
-    assert len(out) <= 32
+    assert len(out) == 50
 
 
 # ---------------------------------------------------------------------------

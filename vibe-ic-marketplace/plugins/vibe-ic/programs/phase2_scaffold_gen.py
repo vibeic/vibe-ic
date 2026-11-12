@@ -1059,7 +1059,7 @@ def derive_fsm_states(l6: dict) -> list[str]:
             continue
         seen.add(s)
         uniq.append(s)
-    return uniq[:32]  # cap at 32 to keep enum widths sane
+    return uniq
 
 
 def emit_fsm_v(top: str, states: list[str]) -> str:
