@@ -1,55 +1,5 @@
 #!/usr/bin/env python3
-"""conway_2d_synth.py — DETERMINISTIC 2-D cellular-automaton (Conway's Game of
-Life-class) -> RTL synth.
-
-    next(cell) = 1   iff   (cell alive   and  count in SURVIVAL)
-                       or   (cell dead    and  count in BIRTH)
-
-where `count` is the number of live cells among the cell's 8 neighbours.
-
-A blind RTL author has to, by eye: derive the packed-vector <-> (row,col) index
-map, wire all 8 toroidal-wrapped neighbours (row+-1 mod H, col+-1 mod W), sum
-them, AND transcribe the birth/survival sets — any one of which can flip per
-round (single-shot variance: a transposed row/col map, an off-by-one wrap, a
-survival count dropped). Per open-benchmark-methodology §4.2 a GENERAL no-cheat
-recovery MUST be absorbed as a deterministic PROGRAM. This is that absorption: it
-reads the grid geometry (HxW), the row-major packed-vector mapping, the toroidal
-boundary, the 8-neighbour (Moore) neighbourhood, the birth/survival sets, and the
-clk/load/data[N]/q[N] interface STRAIGHT from the prompt and emits exact RTL.
-
-§4.05 NO-LEAK — EXACT, UNAMBIGUOUS 2-D CA SPECS ONLY
----------------------------------------------------
-Wrong RTL is far worse than a SKIP. This synthesizer FIRES only when EVERY one of
-these is unambiguously stated, and SKIPs (returns None / exit 2) otherwise:
-  * a 2-D grid with explicit H x W dimensions whose product equals the packed
-    vector width -> SKIP if the grid is 1-D, the dims are absent, or H*W != N;
-  * an 8-cell / Moore (the 8 surrounding) neighbourhood -> SKIP on a 4-cell von
-    Neumann / k-neighbour / 1-D 3-cell neighbourhood;
-  * a TOROIDAL (wrap-around / cyclic / periodic) boundary -> SKIP on a zero/dead
-    (finite, off-array=0) or unstated boundary, because the neighbour wiring then
-    differs and we will not guess;
-  * a ROW-MAJOR packed mapping that the prompt spells out (q[W-1:0] is row 0,
-    next W bits row 1, ...) -> SKIP if the packing is column-major / unstated /
-    a 2-D port array (not a single packed vector);
-  * a stated birth set and survival set, recoverable from the prompt's
-    neighbour-count -> next-state table; every count 0..8 must be unambiguously
-    assigned BIRTH-or-not / SURVIVE-or-not -> SKIP on any gap or contradiction;
-  * the canonical clk/load/data[N]/q[N] sequential interface with a single
-    matched N, a per-clock single-step advance, and synchronous active-high load.
-So it can never ship an under-determined or mis-wired guess. It is also
-MUTUALLY EXCLUSIVE with the 1-D `cellular_automaton_synth`: that one rejects any
-"two-dimensional" / non-3-cell / wrap-around prompt, this one rejects any 1-D /
-3-cell / non-toroidal / Rule-N prompt, so at most one fires on any prompt.
-
-USAGE
------
-    python3 conway_2d_synth.py --prompt <prompt.txt> --top TopModule [--out s.sv]
-
-EXIT CODES
-----------
-    0  synthesized + emitted (exact, unambiguous 2-D CA spec)
-    2  SKIP — outside the proven-faithful 2-D CA envelope
-"""
+"""Emit input-defined combinational logic or cellular updates."""
 from __future__ import annotations
 
 import argparse
@@ -216,6 +166,9 @@ def _extract_birth_survival(low: str) -> Optional[Tuple[Set[int], Set[int]]]:
         Every count 0..8 must be covered exactly once, with no contradiction.
     """
     # ---- form (A): B.../S... shorthand --------------------------------------
+    rules = set(re.findall(r"\bb([0-8]+)\s*/\s*s([0-8]+)\b", low))
+    if len(rules) > 1:
+        return None
     m = re.search(r"\bb([0-8]+)\s*/\s*s([0-8]+)\b", low)
     if m:
         birth = {int(c) for c in m.group(1)}
@@ -329,7 +282,8 @@ def _control_ok(low: str) -> bool:
     # every clock cycle"; require both a step notion and a per-clock notion.
     step = ("time step" in low or "timestep" in low or "advance" in low
             or "next state" in low or "next step" in low)
-    return advance and step
+    return (advance and step and bool(re.search(r"rising edge|positive edge|posedge", low))
+            and bool(re.search(r"load[^.]*?(?:high|1)[^.]*?data", low)))
 
 
 # --------------------------------------------------------------------------- #

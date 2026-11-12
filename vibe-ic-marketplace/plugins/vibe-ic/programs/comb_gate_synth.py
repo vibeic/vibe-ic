@@ -1,62 +1,5 @@
 #!/usr/bin/env python3
-"""comb_gate_synth.py — deterministic SOLVER for the COMBINATIONAL GATE / WIRE /
-BOOLEAN-EXPRESSION family (spec -> RTL).
-
-A prompt in this family states a purely combinational boolean function with NO
-hidden information: a single named logic gate over its declared operands, a plain
-wire pass-through, a per-output bank of N-input reductions or 2-input gates, or an
-EXPLICIT boolean equation written out in the prose. When the function is stated
-UNAMBIGUOUSLY this solver reads the declared interface (via the SHARED port_parser)
-plus the function-fixing prose and EMITS correct synthesizable RTL; on ANY ambiguity
-it returns None (SKIP). A wrong gate is far worse than an honest skip — this family
-has the HIGHEST false-fire risk in the benchmark because the prose is so varied, so
-every recognizer below demands an explicit, structural signature and bails the moment
-the prose turns descriptive (read-the-waveform / read-the-K-map / "the circuit does
-X" / neighbour-relationship / chip-number) rather than function-exact.
-
-This is NOT the truth-table / K-map / waveform path (those tables encode the function
-as ROWS and are owned by oracle_table_synth / kmap_*_synth / waveform_truth_table_synth).
-This solver fires ONLY on prompts WITHOUT such a table — direct gate / equation prose.
-
-FORMS recognized (keyed on stated STRUCTURE, never on chip names):
-
-  (A) single named gate — the whole module is one gate. "implement a NOT gate"
-      (1 input, 1 output, out = ~in); "implement a 2-input AND/OR/NAND/NOR/XOR/XNOR
-      gate" (exactly the declared 1-bit scalar inputs are the operands, 1 output).
-      An N-input gate may instead be stated over a SINGLE N-bit input bus -> reduction.
-
-  (B) wire / buffer pass-through — "behave like a wire" / "assign the output to the
-      same value as the input combinationally". Exactly 1 input, 1 output, equal width.
-
-  (C) per-output gate BANK — several outputs, each fixed by its OWN explicit line:
-        "out_and : output of a 4-input AND gate"   (reduction over the one input bus)
-        "out_and: a and b"                          (2-input gate over named scalars)
-      Every output must be covered by exactly one such line; any output left to prose
-      => SKIP.
-
-  (D) explicit boolean equation — the prose literally writes the function:
-        "implement the boolean function z = (x^y) & x".
-      The RHS is emitted VERBATIM after proving it references only declared ports and
-      contains only safe boolean/operator tokens. One equation per output; every
-      output must have one.
-
-§4.05 NO-LEAK — return None unless EVERY relevant condition holds:
-  * the prompt must NOT carry a truth/timing/waveform table or a K-map (those are a
-    different, table-owning path) — a stray time/header row => SKIP;
-  * the prose must NOT be descriptive ("read the waveform", "determine what the
-    circuit does", "the 7458 is a chip", neighbour-to-the-left, place-in-upper-half,
-    parity/adder/counter/encoder/decoder/mux behavioral words) — those => SKIP;
-  * a single named gate fires only with the EXACT operand count it needs (NOT=1;
-    2-input gate=2 scalars, or one N-bit bus for an N-input reduction);
-  * a bank fires only when EVERY declared output is covered by exactly one explicit
-    line and the inputs/operands referenced are all declared;
-  * an equation fires only when it parses to declared-port references + a closed set
-    of safe operators (& | ^ ~ ! && || ^~ ~^ () and bare port names), one per output;
-  * mixed / partially-specified / contradictory specs => SKIP.
-
-API: synth(prompt_text, top="TopModule") -> str | None ; plus a __main__ CLI.
-chip-AGNOSTIC, pure regex + a tiny safe-token equation validator. Deterministic.
-"""
+"""Emit input-defined combinational logic or cellular updates."""
 from __future__ import annotations
 
 import re
@@ -74,9 +17,6 @@ import port_parser as _pp  # noqa: E402  reuse the SHARED interface reader
 # global descriptiveness / table guards — if ANY trip, the whole prompt SKIPs  #
 # --------------------------------------------------------------------------- #
 
-# A simulation/timing/truth table or a K-map encodes the function as ROWS; that is a
-# DIFFERENT path (oracle_table_synth / waveform_truth_table_synth / kmap_*). Their
-# presence means the prose alone does NOT fix the function here -> SKIP.
 _TABLE_OR_WAVEFORM = re.compile(
     r"""(?xi)
       \bkarnaugh\b | \bk-?map\b | \btruth\s+table\b |
@@ -157,9 +97,6 @@ def _single_named_gate(text: str, ins, outs, top: str) -> Optional[str]:
     out_name, out_w = outs[0]
     low = text.lower()
 
-    # NOT gate / inverter — exactly one input, equal width.
-    # The function-fixing verb appears as "implement" (VE-human imperative/modal) or
-    # "implements" (VE-v2 "a module that implements ..."); accept both 3rd-person forms.
     if re.search(r"\bimplements?\s+(?:a|an)\s+(?:1-?input\s+)?not\s+gate\b", low) or \
        re.search(r"\bimplements?\s+(?:a|an)\s+inverter\b", low):
         if len(ins) != 1:
@@ -233,8 +170,6 @@ def _single_named_gate(text: str, ins, outs, top: str) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 def _wire_passthrough(text: str, ins, outs, top: str) -> Optional[str]:
     low = text.lower()
-    # "behave like a wire" (VE-human modal) or "behaves like a wire" (VE-v2 "a module
-    # that behaves like a wire"); accept both 3rd-person verb forms.
     is_wire = bool(re.search(r"\bbehaves?\s+like\s+a\s+wire\b", low))
     is_same = bool(
         re.search(
@@ -271,7 +206,7 @@ _RED_LINE = re.compile(
     r"""(?xi)
       ^\s*\(?\d*\)?\s*
       (?P<out>\w+)\s*[:\-]\s*
-      output\s+of\s+(?:a|an)\s+(?:\d+\s*-?\s*input\s+)?
+      output\s+of\s+(?:a|an)\s+(?:(?P<count>\d+)\s*-?\s*input\s+)?
       (?P<gate>and|or|nand|nor|xnor|xor)\s+gate\b
     """,
     re.M,
@@ -302,7 +237,6 @@ def _gate_bank(text: str, ins, outs, top: str) -> Optional[str]:
 
     assigns: Dict[str, str] = {}
 
-    # (a) reduction-over-the-single-input-bus bank (gates4 / gates100).
     red_hits = list(_RED_LINE.finditer(text))
     if red_hits:
         buses = [(n, w) for n, w in ins if w > 1]
@@ -314,6 +248,8 @@ def _gate_bank(text: str, ins, outs, top: str) -> Optional[str]:
         if bus_w < 2:
             return None
         for m in red_hits:
+            if m.group("count") and int(m.group("count")) != bus_w:
+                return None
             out = m.group("out")
             if out not in out_names or out in assigns:
                 return None
@@ -396,9 +332,10 @@ def _boolean_equation(text: str, ins, outs, top: str) -> Optional[str]:
         return None
     in_names = {n for n, _ in ins}
     out_names = {out_name}
-    m = _EQ_LINE.search(text)
-    if not m:
+    matches = list(_EQ_LINE.finditer(text))
+    if len(matches) != 1:
         return None
+    m = matches[0]
     lhs = m.group("lhs")
     if lhs != out_name:
         return None  # the equation must drive the declared output
