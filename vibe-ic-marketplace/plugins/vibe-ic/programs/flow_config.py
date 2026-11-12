@@ -458,13 +458,15 @@ def _resolve_rtl_inputs(project: Path, sources: dict) -> RTLInputs:
     l9 = _load(l9_path)
     l1 = _load(docs / "L1_DATASHEET.json")
     tapeout_metadata = l1.get("tapeout_metadata") or {}
+    modules = set().union(*(module_names_in_text(path.read_text(errors="replace"))
+                            for path in rtl))
     l9_top = l9.get("top_module")
-    if l9.get("top_module_extraction_strategy") == "l1_ic_name_fallback":
+    strategy = l9.get("top_module_extraction_strategy")
+    if (strategy == "l1_ic_name_fallback"
+            or (strategy == "rtl_authoring_yosys_hierarchy" and l9_top not in modules)):
         l9_top = None
     top = (_load(project / "plugin_output/declaration.json").get("top_module")
            or l9_top or tapeout_metadata.get("top_cell"))
-    modules = set().union(*(module_names_in_text(path.read_text(errors="replace"))
-                            for path in rtl))
     parameters = design_parameters(project)
     if not top:
         top = _authored_rtl_top(rtl)

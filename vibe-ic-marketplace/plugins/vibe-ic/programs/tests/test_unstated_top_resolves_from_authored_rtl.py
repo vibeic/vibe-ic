@@ -42,7 +42,7 @@ def test_real_module_declaration_wins_over_product_label(tmp_path, declaration):
     assert l9["no_top_module_in_input"] is False
 
 
-@pytest.fixture(params=["unstated", "legacy_product"])
+@pytest.fixture(params=["unstated", "legacy_product", "stale_authored"])
 def authored(tmp_path, request):
     path = emit(tmp_path)
     if request.param == "legacy_product":
@@ -50,6 +50,12 @@ def authored(tmp_path, request):
         l9.update(top_module="PulseBox",
                   top_module_extraction_strategy="l1_ic_name_fallback",
                   top_module_status="derived_from_chip_name")
+        path.write_text(json.dumps(l9))
+    if request.param == "stale_authored":
+        l9 = json.loads(path.read_text())
+        l9.update(top_module="previous_shell",
+                  top_module_extraction_strategy="rtl_authoring_yosys_hierarchy",
+                  top_module_status="resolved_from_rtl_authoring")
         path.write_text(json.dumps(l9))
     rtl = tmp_path / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)
@@ -149,3 +155,37 @@ def test_parameterized_child_is_not_an_additional_root(authored):
         "leaf #(.W(4)) u(a,z); endmodule\n")
     _, top, _ = resolve_rtl_inputs(project)
     assert top == "chip_top"
+
+
+def test_present_authored_top_is_reused(authored, monkeypatch):
+    project, path = authored
+    resolve_rtl_inputs(project)
+    before = path.read_bytes()
+
+    def unexpected_resolution(rtl):
+        pytest.fail("A present cached top does not need hierarchy resolution")
+
+    monkeypatch.setattr("flow_config._authored_rtl_top", unexpected_resolution)
+    assert resolve_rtl_inputs(project).top == "chip_top"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("declared", ["chip_top", "missing_shell"])
+def test_tapeout_declaration_wins_over_stale_authored_top(authored, declared):
+    project, path = authored
+    l9 = json.loads(path.read_text())
+    l9.update(top_module="previous_shell",
+              top_module_extraction_strategy="rtl_authoring_yosys_hierarchy",
+              top_module_status="resolved_from_rtl_authoring")
+    path.write_text(json.dumps(l9))
+    l1_path = path.with_name("L1_DATASHEET.json")
+    l1 = json.loads(l1_path.read_text())
+    l1["tapeout_metadata"] = {"top_cell": declared}
+    l1_path.write_text(json.dumps(l1))
+    before = path.read_bytes()
+    if declared == "missing_shell":
+        with pytest.raises(FileNotFoundError, match="Declared top module missing_shell"):
+            resolve_rtl_inputs(project)
+    else:
+        assert resolve_rtl_inputs(project).top == declared
+    assert path.read_bytes() == before
