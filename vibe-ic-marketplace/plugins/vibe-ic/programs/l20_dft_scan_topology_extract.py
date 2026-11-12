@@ -52,9 +52,9 @@ _INTENT_PENDING_RE = re.compile(
     r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decide|deciding|whether|if|options?)\b|\bunder\s+review\b|\bnot\s+(?:yet\s+)?decided\b"
     r"|待|未定|尚未|是否|未(?:确认|確認|确定|確定|决|決|说明|說明)", re.I)
 _INTENT_CARRY_RE = re.compile(
-    r"\b(?:include[sd]?|implement(?:s|ed)?|incorporate[sd]?|contain[sd]?|use[sd]?|carr(?:y|ies)|"
+    r"\b(?:include[sd]?|implement(?:s|ed)?|incorporate[sd]?|contain[sd]?|use[sd]?|support(?:s|ed)?|carr(?:y|ies)|"
     r"provide[sd]?|deliver(?:s|ed)?|insert(?:s|ed)?|replace[sd]?|stitch(?:es|ed)?)\b"
-    r"|采用|採用|包含|包括|实施|實施|具备|具備|交付|提供|纳入|納入|计入|計入|插入|替换|替換|串接", re.I)
+    r"|采用|採用|包含|包括|实施|實施|实现|實現|具备|具備|交付|提供|纳入|納入|计入|計入|插入|替换|替換|串接|支持|加入|进行|進行|做", re.I)
 _INTENT_NEGATIVE_RE = re.compile(
     r"\bnot\s+(?:(?:currently|explicitly|necessarily|yet)\s+)?(?:(?:be|to)\s+)?(?:require[sd]?|need(?:ed)?|include[sd]?|insert(?:ed)?|implement(?:ed)?|present|part|use[sd]?|carry|applicable|planned)\b"
     r"|\b(?:exclude[sd]?|omit(?:s|ted)?|remove[sd]?|out\s+of\s+scope|prohibited|forbidden)\b"
@@ -70,15 +70,15 @@ _INTENT_DELIVERY_RE = re.compile(
 _INTENT_SCOPE_RE = re.compile(
     r"\b(?:includ\w*|requir\w*|options?|scope|deliver\w*|revision|contract)\b|是否|需求|要求|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
-_POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
+_POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|\bnon[-\s]|-free\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
 _TEST_HEADS = {
     "chain", "chains", "insertion", "logic", "circuit", "circuits", "circuitry",
     "implementation", "netlist", "architecture", "topology", "access", "mode", "capability",
     "flop", "flops", "flip-flop", "flip-flops", "cell", "cells", "ff", "ffs",
     "test", "testing", "pattern", "patterns", "result", "results",
 }
-_CJK_TEST_HEAD_RE = re.compile(
-    r"(?:逻辑|邏輯|电路|電路|能力|网表|網表|架构|架構|结构|結構|拓扑|拓撲|链|鏈|正反器|触发器|觸發器|寄存器|暫存器|模式|测试|測試|向量|结果|結果)$")
+_CJK_TEST_HEAD = r"(?:逻辑|邏輯|电路|電路|能力|网表|網表|架构|架構|结构|結構|拓扑|拓撲|链|鏈|正反器|触发器|觸發器|寄存器|暫存器|模式|测试|測試|向量|结果|結果)"
+_CJK_TEST_HEAD_RE = re.compile(_CJK_TEST_HEAD + "$")
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
     "transition": (r"\btransition\s+faults?\b", "early_atpg"),
@@ -144,23 +144,28 @@ def _delivered_test_claim(text: str) -> bool:
     objects = _test_objects(text)
     if not objects:
         return False
+    modifiers = (r"(?:\s+(?:a|an|the|following|one|two|three|any|all|each|every|full|internal|functional|production|serial|necessary)"
+                 r"|\s+\d+|全|完整|内部|內部|压缩|壓縮|可)*\s*$")
+    complement = r"(?:\s+(?:with|by|as|into)|为|為)?"
+    method = r"(?:\s+(?:production|manufacturing)[-\s]+test(?:s|ing)?\s+(?:by|using|through|with))?"
+    subject = r"\s*(?:(?:scan|dft|atpg|" + "|".join(sorted(_TEST_HEADS)) + r")\s+|" + _CJK_TEST_HEAD + r"\s*){0,3}"
     for match in objects:
         before, after = text[:match.start()], text[match.end():]
-        if _INTENT_ADMIN_ACTION_RE.search(before):
+        if _INTENT_ADMIN_ACTION_RE.search(before) or _INTENT_ADMIN_OBJECT_RE.search(after):
             continue
-        if _INTENT_DELIVERY_RE.search(text):
+        if re.search("(?:" + _INTENT_CARRY_RE.pattern + ")" + complement + modifiers, before, re.I):
             return True
-        if _INTENT_CARRY_RE.search(before):
+        if re.search("(?:" + _REQUIREMENT_RE.pattern + r")(?:\s+be)?" + method + modifiers, before, re.I):
             return True
-        if _INTENT_CARRY_RE.search(after) and _REQUIREMENT_RE.search(text):
+        if re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will)\s+(?:be\s+)?)"
+                    r"(?:" + _INTENT_CARRY_RE.pattern + ")", after, re.I):
             return True
-        if re.search(r"\b(?:requires?|needs?|mandatory)\b[^.!?;]{0,96}$", before, re.I):
+        if re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will)\s+(?:be\s+)?)?"
+                    r"(?:required|mandatory|needed|present)\b", after, re.I):
             return True
-        if re.match(r"(?:[-\s]+[\w-]+){0,4}\s+(?:required|mandatory|needed)\b", after, re.I):
+        if re.match(subject + r"(?:是|为|為|必须|必須|需要|要求)\s*(?:被)?(?:" + _INTENT_CARRY_RE.pattern + ")", after):
             return True
-        if re.search(r"\b(?:must|shall)\s+be\s+(?:[\w-]+\s+){0,3}$", before, re.I):
-            return True
-        if re.search(r"必须|必須|应当|應當|應|应|要求|须|須|需|要|請|请", text):
+        if re.match(subject + r"(?:是|为|為)?(?:必需|必须|必須|需要|要求)(?:的)?[。.!]?\s*$", after):
             return True
     return False
 

@@ -111,3 +111,18 @@ def test_an_unselected_option_is_not_a_delivered_test_declaration(tmp_path, text
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == "UNDETERMINED"
     assert fields["dft_present"] is None
+
+
+@pytest.mark.parametrize("text", [
+    "The delivered chip must reject DFT.",
+    "The delivered implementation must require rejection of DFT.",
+    "The delivered netlist shall use a DFT-free implementation.",
+    "A non-DFT implementation is required.",
+])
+def test_delivery_words_do_not_replace_a_bound_test_requirement(tmp_path, text):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == "UNDETERMINED"
+    assert fields["dft_present"] is None
