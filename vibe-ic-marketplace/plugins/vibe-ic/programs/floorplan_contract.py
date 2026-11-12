@@ -345,7 +345,7 @@ def _iter_input_files(project: Path) -> List[Tuple[str, Path, str]]:
                 continue
             # §4.05 — skip any golden / oracle / reference-flow / solution tree.
             if _OFF_LIMITS_SEGMENTS.intersection(
-                    part.lower() for part in f.parts):
+                    part.lower() for part in f.relative_to(project).parts):
                 continue
             # …and whatever else the repo's one authority denies (FX_405:
             # `input/constraints/golden_timing.sdc` was read here).
