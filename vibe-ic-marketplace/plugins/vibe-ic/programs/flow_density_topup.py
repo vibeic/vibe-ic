@@ -9,7 +9,7 @@ import vibeic_temp as tempfile
 
 from librelane.common import Path as NativePath, get_script_dir
 from librelane.state import DesignFormat, State
-from librelane.steps import Step, StepError, StepException
+from librelane.steps import Step, StepException
 from librelane.steps.klayout import Density
 from librelane.steps.magic import MagicStep
 
@@ -124,14 +124,7 @@ class DensityTopUp(Density):
         if count <= 0:
             return {}, {}
         if not self.config.get("KLAYOUT_DENSITY_RUNSET"):
-            try:
-                views, metrics = self.run_magic(state_in, **kwargs)
-            except StepException as exc:
-                detail = str(exc).removeprefix("NOT_MEASURED: ")
-                raise StepError(f"Native density violations remain ({count} > 0): {detail}") from exc
-            if metrics["magic__density_error__count"] > 0:
-                raise StepError(f"Native Magic density violations: {metrics['magic__density_error__count']} > 0")
-            return views, metrics
+            return self.run_magic(state_in, **kwargs)
         root = Path(self.step_dir)
         engine = Path(os.environ.get("VIBEIC_KLAYOUT_TOOLS", "")) / "metal-fill/metal_fill.py"
         if not engine.is_file():

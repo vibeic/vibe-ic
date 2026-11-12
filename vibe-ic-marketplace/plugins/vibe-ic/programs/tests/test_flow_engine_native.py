@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -124,6 +125,161 @@ def test_missing_metadata_preserves_a_valid_native_database(tmp_path, lint_error
         assert disabled.native_steps[1]["ran"]
         assert disabled.metrics["design__lint_error__count"] == lint_errors
         assert engine.evaluate(disabled, []) == ("FAIL" if lint_errors else "PASS")
+
+
+@pytest.fixture
+def native_candidate_chain(tmp_path):
+    pytest.importorskip("librelane")
+    import flow_engine as engine
+    from librelane.common import Path as NativePath
+    from librelane.state import DesignFormat, State
+
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "unit.v").write_text("module unit(input clk, output q); assign q=clk; endmodule\n")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({"top_module": "unit"}))
+    (docs / "L8_TIMING_WAVEFORM.json").write_text(json.dumps({"clock_domains": [
+        {"domain_kind": "primary", "source_pin": "clk", "period_ns": 20}]}))
+    (docs / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps({"fields": {"pdk_target": "sky130A"}}))
+    chain = engine.NativeChain(tmp_path, {"delivery_target": "ip_hardmacro"})
+    chain.initialize()
+    views = {}
+    for view, name in ((DesignFormat.GDS, "prefill.gds"), (DesignFormat.ODB, "routed.odb"),
+                       (DesignFormat.DEF, "routed.def"), (DesignFormat.SPICE, "previous.spice")):
+        path = tmp_path / name
+        path.write_bytes(b"original candidate")
+        views[view] = NativePath(str(path))
+    chain.state = State(views, metrics={"upstream": 1})
+    return chain
+
+
+@pytest.mark.parametrize("failure,status", [
+    ("step_error", "FAIL"), ("step_exception", "NOT_MEASURED"),
+    ("missing_file", "NOT_MEASURED"), ("subprocess", "FAIL")])
+@pytest.mark.parametrize("restore_input", [False, True])
+def test_failed_inout_transform_cannot_reuse_candidate(
+        tmp_path, monkeypatch, native_candidate_chain, failure, status, restore_input):
+    import flow_engine as engine
+    from librelane.state import DesignFormat
+    from librelane.steps import Step, StepError, StepException
+
+    class Transform(Step):
+        id = "Test.CandidateTransform"
+        inputs = [DesignFormat.GDS]
+        outputs = [DesignFormat.GDS, DesignFormat.SPICE]
+        config_vars = []
+
+        def run(self, state_in, **kwargs):
+            if failure == "step_error":
+                raise StepError("native transform failed")
+            if failure == "step_exception":
+                raise StepException("NOT_MEASURED: incomplete native report")
+            if failure == "missing_file":
+                raise FileNotFoundError("native output is absent")
+            raise subprocess.CalledProcessError(7, ["native-transform"])
+
+    consumed = []
+
+    class Consumer(Step):
+        id = "Test.CandidateConsumer"
+        inputs = [DesignFormat.GDS]
+        outputs = []
+        config_vars = []
+
+        def run(self, state_in, **kwargs):
+            consumed.append(Path(str(state_in[DesignFormat.GDS])).read_bytes())
+            return {}, {}
+
+    monkeypatch.setattr(Step.factory, "get", {Transform.id: Transform, Consumer.id: Consumer}.get)
+    chain = native_candidate_chain
+    before = chain.state
+    directory = tmp_path / "failed"
+    result = chain.execute(directory, {"steps": [Transform.id],
+                                       "restore_input_on_failure": restore_input})
+    assert result.native_steps[0]["status"] == status
+    expected = before[DesignFormat.GDS] if restore_input else None
+    assert chain.state[DesignFormat.GDS] == expected
+    assert chain.state[DesignFormat.SPICE] == (before[DesignFormat.SPICE] if restore_input else None)
+    assert chain.state[DesignFormat.ODB] == before[DesignFormat.ODB]
+    assert chain.state[DesignFormat.DEF] == before[DesignFormat.DEF]
+    assert chain.state.metrics["upstream"] == 1
+    assert json.loads((directory / "state_out.json").read_text())["gds"] == expected
+
+    chain.state = before
+    chain.restore(directory)
+    assert chain.state.get_by_df(DesignFormat.GDS) == expected
+    downstream = chain.execute(tmp_path / "downstream", {"steps": [Consumer.id]})
+    assert consumed == ([b"original candidate"] if restore_input else [])
+    assert downstream.native_steps[0]["status"] == ("PASS" if restore_input else "NOT_MEASURED")
+    assert json.loads((tmp_path / "downstream/test_candidateconsumer/state_in.json").read_text()).get("gds") == expected
+
+
+def test_checker_failure_preserves_actual_candidate(tmp_path, native_candidate_chain):
+    import flow_engine as engine
+    from librelane.state import DesignFormat, State
+
+    chain = native_candidate_chain
+    chain.state = State(chain.state, metrics={"design__lint_error__count": 2})
+    before = chain.state
+    result = chain.execute(tmp_path / "checker", {"steps": ["Checker.LintErrors"]})
+
+    assert engine.evaluate(result, []) == "FAIL"
+    assert result.native_steps[0]["status"] == "FAIL"
+    assert dict(chain.state) == dict(before)
+    assert Path(str(chain.state[DesignFormat.GDS])).read_bytes() == b"original candidate"
+    assert json.loads((tmp_path / "checker/state_out.json").read_text())["gds"] == before[DesignFormat.GDS]
+
+
+@pytest.mark.parametrize("count,status", [(0, "PASS"), (98, "FAIL")])
+def test_measured_density_topup_commits_candidate_despite_remaining_violations(
+        tmp_path, monkeypatch, native_candidate_chain, count, status):
+    import flow_density_topup as density
+    import flow_engine as engine
+    from librelane.common import Path as NativePath
+    from librelane.state import DesignFormat, State
+    from librelane.steps import Step
+
+    filled = tmp_path / "filled.gds"
+    filled.write_bytes(b"actual filled candidate")
+    monkeypatch.setattr(density.DensityTopUp, "run_magic", lambda self, state, **kwargs: (
+        {DesignFormat.GDS: NativePath(str(filled))}, {density.MAGIC_METRIC: count}))
+    consumed = []
+
+    class Consumer(Step):
+        id = "Test.FilledCandidateConsumer"
+        inputs = [DesignFormat.GDS]
+        outputs = []
+        config_vars = []
+
+        def run(self, state_in, **kwargs):
+            consumed.append(Path(str(state_in[DesignFormat.GDS])).read_bytes())
+            return {}, {}
+
+    native_get = Step.factory.get
+    monkeypatch.setattr(Step.factory, "get", lambda name: Consumer if name == Consumer.id else native_get(name))
+    chain = native_candidate_chain
+    chain.owner.config = chain.owner.config.copy(KLAYOUT_DENSITY_RUNSET=None)
+    chain.config = chain.owner.config.to_raw_dict()
+    chain.state = State(chain.state, metrics={density.MAGIC_METRIC: 695})
+    before = chain.state
+    result = chain.execute(tmp_path / "density", {"steps": [density.DensityTopUp.id]})
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "metal_density_fill")
+    observed = engine.measure(row["checks"], result.metrics, chain.config, {"ic": True})
+
+    assert engine.evaluate(result, observed) == status
+    assert observed[0]["value"] == count and observed[0]["limit"] == 0
+    assert chain.state[DesignFormat.GDS] == str(filled)
+    assert chain.state[DesignFormat.ODB] == before[DesignFormat.ODB]
+    assert chain.state[DesignFormat.DEF] == before[DesignFormat.DEF]
+    assert json.loads((tmp_path / "density/state_out.json").read_text())["gds"] == str(filled)
+    chain.restore(tmp_path / "density")
+    downstream = chain.execute(tmp_path / "consumer", {"steps": [Consumer.id]})
+    assert downstream.native_steps[0]["status"] == "PASS"
+    assert consumed == [b"actual filled candidate"]
+    assert json.loads((tmp_path / "consumer/test_filledcandidateconsumer/state_in.json").read_text())["gds"] == str(filled)
 
 
 def test_failed_chip_preparation_charges_native_time_once(tmp_path):

@@ -13,7 +13,7 @@ pytest.importorskip("librelane")
 from librelane.common import Path as NativePath
 from librelane.config import Config
 from librelane.state import DesignFormat, State
-from librelane.steps import StepError, StepException
+from librelane.steps import StepException
 import flow_density_topup as density
 import flow_engine as engine
 
@@ -172,33 +172,37 @@ def test_native_positive_without_fill_engine_preserves_original_failure(driver, 
     assert measured[0]["limit"] == 0
 
 
-def test_native_positive_without_deck_or_helpers_still_fails(driver):
+def test_native_positive_without_deck_or_helpers_remains_unmeasured(driver):
     step, state, _ = driver
     state = State(state, metrics={density.METRIC: 2})
     step.config = {**step.config, "PDK_ROOT": None}
-    with pytest.raises(StepError, match="density violations remain") as failure:
+    with pytest.raises(StepException, match="NOT_MEASURED: no configured native density"):
         density.DensityTopUp.run(step, state)
-    assert not isinstance(failure.value, StepException)
-    assert "NOT_MEASURED" not in str(failure.value)
     assert state.metrics[density.METRIC] == 2
 
 
-def test_positive_magic_result_remains_failure_without_klayout_deck(driver):
+def test_positive_magic_result_keeps_filled_candidate_and_native_failure(driver):
     step, state, report = driver
-    state = State(state, metrics={density.METRIC: 2})
-    report(REPORT + "***Error: native conductor rule\nDone!\n")
-    with pytest.raises(StepError, match="Magic density violations"):
-        density.DensityTopUp.run(step, state)
+    state = State(state, metrics={density.MAGIC_METRIC: 695})
+    report(REPORT + "***Error: native conductor rule\n" * 98 + "Done!\n")
+    views, metrics = density.DensityTopUp.run(step, state)
+    filled = State(state, overrides=views, metrics={**state.metrics, **metrics})
+    assert Path(str(filled[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
+    assert filled[DesignFormat.GDS] != state[DesignFormat.GDS]
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "metal_density_fill")
+    observed = engine.measure(row["checks"], filled.metrics, step.config, {"ic": True})
+    assert observed[0]["status"] == "FAIL"
+    assert observed[0]["value"] == 98 and observed[0]["limit"] == 0
 
 
-def test_incomplete_magic_repair_cannot_erase_original_native_failure(driver):
-    step, state, report = driver
+@pytest.mark.parametrize("report,exit_code", [("Done!\n", 0), (REPORT + "Done!\n", 1)])
+def test_incomplete_or_failed_magic_repair_remains_unmeasured(driver, report, exit_code):
+    step, state, write_report = driver
     state = State(state, metrics={density.METRIC: 2})
-    report("Done!\n")
-    with pytest.raises(StepError, match="density violations remain") as failure:
+    write_report(report, exit_code=exit_code)
+    with pytest.raises(StepException, match="NOT_MEASURED: native Magic density report"):
         density.DensityTopUp.run(step, state)
-    assert not isinstance(failure.value, StepException)
-    assert "NOT_MEASURED" not in str(failure.value)
     assert state.metrics[density.METRIC] == 2
 
 

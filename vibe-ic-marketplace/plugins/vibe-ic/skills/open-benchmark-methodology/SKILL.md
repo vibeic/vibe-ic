@@ -657,6 +657,18 @@ Confirm input-only AI routing before Program authoring. Preserve independent
 blind review, prompt-derived challenges, AI backup, and official scoring.
 Native measurements and reaching a boundary alone are not a benchmark score.
 
+## Captured rule: keep the actual transformed candidate
+
+When a layout transformation completes with valid State views and a native
+count over its original limit, retain its produced candidate and report FAIL.
+Later tools measure that candidate. A transformation that enters `Step.run`
+but fails without a valid output State clears its declared outputs, including
+views declared as both inputs and outputs. A refusal before `Step.run`
+preserves shared inputs while clearing output-only views. A checker with no
+declared outputs preserves the candidate. Preserve explicit
+`restore_input_on_failure` behavior. Missing or incomplete native reports
+remain NOT_MEASURED.
+
 ## Captured rule — one named figure must agree wherever it is published
 
 A published page stating one named figure twice, with two different values,
