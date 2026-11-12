@@ -749,7 +749,8 @@
       "skills/formal-verify/SKILL.md"
     ],
     "early_fpga_verification": [
-      "skills/hw-debug-loop/SKILL.md"
+      "skills/hw-debug-loop/SKILL.md",
+      "skills/fpga-led-probe-allocation/SKILL.md"
     ],
     "pre_layout_mixed_signal_verification": [
       "skills/mixed-signal-cosim/SKILL.md"
@@ -786,7 +787,8 @@
     "safety_fault_injection_and_diagnostic_coverage": [],
     "early_transition_atpg": [],
     "final_fpga_verification": [
-      "skills/hw-debug-loop/SKILL.md"
+      "skills/hw-debug-loop/SKILL.md",
+      "skills/fpga-led-probe-allocation/SKILL.md"
     ],
     "netlist_handoff": [
       "skills/synth-doctor/SKILL.md"
@@ -948,7 +950,8 @@
     "final_test_pattern_replay": [],
     "implemented_security_and_debug_access": [],
     "analog_block_signoff": [
-      "skills/analog-output-verify/SKILL.md"
+      "skills/analog-output-verify/SKILL.md",
+      "skills/compliance-gate-spot-check/SKILL.md"
     ],
     "mixed_signal_signoff": [
       "skills/mixed-signal-cosim/SKILL.md"
