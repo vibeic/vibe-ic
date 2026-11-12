@@ -544,6 +544,15 @@ complete compiled suite. If no case can be produced, the existing whole-suite
 SDF fallback remains explicit. Keep every selected corner, signal pad path,
 original assertion, limit and complete compiled functional suite.
 
+The selection is the documents' and only theirs (2026-11-12): a bench is
+replayed with SDF when its file name is the name of a test case the
+verification plan declares (L10). The reader no longer picks benches by their
+language or length. When the documents declare no case that the suite
+delivers, the SDF arm replays the whole suite. Both gate-level rows replay
+every corner in native State, and the row names the benches replayed with SDF
+with the document line that declares each, the benches that ran at zero delay
+only, and the corners.
+
 Fix it in the design documents: declare short directed cases, one per
 timing-relevant transaction (a write to every register observed at an output,
 an output edge on every channel, reset release, each asynchronous input), as
