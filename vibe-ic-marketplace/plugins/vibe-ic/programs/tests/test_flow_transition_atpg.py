@@ -102,3 +102,12 @@ def test_generated_script_uses_local_files_in_native_yosys(tmp_path, monkeypatch
     okay, detail = tdf._gate_levelise(tmp_path, "cut.v", str(library), "core", "flat.v", None, 1800)
     assert okay, detail
     assert (tmp_path / "flat.v").is_file()
+
+
+def test_an_escaped_bit_named_net_is_spelt_as_yosys_names_the_flat_wire():
+    """`fb.\\c[0]` stops the whole SAT batch with a parse error; the flat wire is `\\fb.c[0]`."""
+    script = tdf._build_batch_script("flat.v", "miter.v", "core",
+                                     [("\\c[0]", "STR", "1'b0", "1'b0"), ("n1", "STF", "1'b1", "1'b1")], [], "")
+    assert "connect -nomap -set fb.c[0] 1'b0" in script and "-set f1.c[0] 1'b0" in script
+    assert "fb.\\c[0]" not in script and "f1.\\c[0]" not in script
+    assert "log VIBEICTDF c[0] STR" in script and "connect -nomap -set fb.n1 1'b1" in script
