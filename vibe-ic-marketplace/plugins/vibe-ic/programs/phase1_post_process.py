@@ -735,6 +735,10 @@ def declaration_corroboration(l_doc_code: str,
     layer with no registered term set answers None, and None runs the step.
     """
     code = str(l_doc_code or "").upper()
+    if code == "L20" and project_dir is not None and _l20_extract(Path(project_dir)) is not None:
+        # The source-owned intent reader handles both languages and preserves
+        # uncertainty. An English-only corroboration scan cannot overrule it.
+        return None
     return scan_input_for_terms(
         project_dir, _DECLARATION_CORROBORATION_TERMS.get(code), code)
 
@@ -804,6 +808,18 @@ def emit_l_doc_skeleton(l_doc_code: str,
                 # extraction visible to the runner and its authoring owner.
                 print(f"LAYER_EXTRACTION_FAILED {l_doc_code}: {exc}", file=sys.stderr)
                 extracted = None
+    if extracted and str(l_doc_code or "").upper() == "L20" and project_dir is not None:
+        # An expert may have resolved the pending layer through the existing
+        # Phase-1 authoring path. Retain that reading only for unchanged quotes.
+        previous_path = Path(project_dir) / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+        try:
+            previous = json.loads(previous_path.read_text()).get("fields", {})
+        except (OSError, ValueError, AttributeError):
+            previous = {}
+        if (extracted.get("dft_intent_status") == "UNDETERMINED"
+                and previous.get("dft_intent_status") in {"REQUIRED", "NOT_REQUIRED"}
+                and previous.get("dft_intent_evidence") == extracted.get("dft_intent_evidence")):
+            extracted = previous
     if extracted:
         if str(l_doc_code or "").upper() == "L25":
             fields_template.update(extracted.get("fields", {}))
@@ -823,6 +839,8 @@ def emit_l_doc_skeleton(l_doc_code: str,
         "evidence": [],
         "extraction_hints": hints,
         "extraction_status": ("DECLARED_ABSENT_FROM_INPUT" if absent
+                              else "NOT_YET_EXTRACTED" if extracted and extracted.get("dft_intent_status") == "UNDETERMINED"
+                              else "PARTIALLY_EXTRACTED" if extracted and str(l_doc_code).upper() == "L20" and extracted.get("scan_required") and not extracted.get("scan_chains")
                               else "PARTIALLY_EXTRACTED" if extracted and str(l_doc_code).upper() == "L23"
                               else "EXTRACTED" if (extracted or matrix)
                               else "NOT_YET_EXTRACTED"),
@@ -883,6 +901,14 @@ def emit_l_doc_skeleton(l_doc_code: str,
                 "label": (f"scan topology {source.get('section', '')} "
                           f"row {source.get('row_line', '')}").strip(),
             })
+        for record in extracted.get("dft_intent_evidence", []):
+            source = record.get("source", {})
+            document = source.get("document")
+            if document:
+                evidence.setdefault(document, []).append({
+                    "literal": record["literal"],
+                    "label": f"DFT intent ({document}:{source.get('row_line', '')})",
+                })
         out["evidence"] = evidence
         out["extraction_evidence_scan"] = extracted.get("scan_topology_scan")
     elif extracted:

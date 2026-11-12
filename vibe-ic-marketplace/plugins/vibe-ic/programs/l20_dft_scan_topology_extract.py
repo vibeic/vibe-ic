@@ -33,8 +33,21 @@ _ALIASES = {
 }
 _REQUIRED_COLUMNS = {"name", "length", "scan_in", "scan_out", "clock"}
 _IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
-_REQUIREMENT_RE = re.compile(r"\b(?:requires?|required|must|shall)\b", re.I)
-_FULL_SCAN_RE = re.compile(r"\bfull[- ]scan\b", re.I)
+_REQUIREMENT_RE = re.compile(
+    r"\b(?:requires?|required|must|shall|needs?|mandatory)\b|必须|必須|应当|應當|應|应|要求|须|須|需", re.I)
+_SCAN_RE = re.compile(r"\b(?:scan(?:nable)?\b|scan[_-])|扫描|掃描", re.I)
+_TEST_TOPIC_RE = re.compile(
+    r"\bscan(?:nable)?\b|\bscan(?=[_-])|\b(?:dft|atpg|(?:production|manufacturing)[-\s]+test(?:s|ing)?)\b"
+    r"|扫描|掃描|可测试性|可測試性|(?:量[产產]|生[产產]|[制製]造)[测測][试試]", re.I)
+_INTENT_OPTION_RE = re.compile(
+    r"\b(?:may|might|could|optional|future|later\s+revision|example|tutorial)\b"
+    r"|可选|可選|选配|選配|可能|未来|未來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
+_INTENT_PENDING_RE = re.compile(
+    r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decid(?:e|ed)|review|whether|if)\b"
+    r"|待|未定|尚未|是否", re.I)
+_INTENT_CARRY_RE = re.compile(
+    r"\b(?:includes?|implements?|incorporates?|contains?|uses?|is\s+inserted|are\s+inserted)\b"
+    r"|采用|採用|包含|实施|實施|具备|具備", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
@@ -51,7 +64,9 @@ def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
     def flush():
         if paragraph:
             citation = {"document": source, "section": section, "row_line": paragraph[0][0]}
-            for sentence in re.split(r"(?<=[.!?])\s+", " ".join(line for _, line in paragraph)):
+            for sentence in re.split(r"(?<=[.!?])\s+|(?<=[。！？])", " ".join(line for _, line in paragraph)):
+                if not sentence.strip():
+                    continue
                 statements.append((sentence, citation))
             paragraph.clear()
 
@@ -65,6 +80,7 @@ def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
                 flush()
                 if heading:
                     section = heading.group(2).strip()
+                    statements.append((section, {"document": source, "section": section, "row_line": number}))
             else:
                 paragraph.append((number, line.strip()))
     flush()
@@ -85,22 +101,70 @@ def _negated(text: str, start: int, end: int) -> bool:
 
 def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
                      table_chains: Optional[List[dict]] = None) -> Optional[dict]:
-    required = [(text, source) for text, source in statements
-                if (match := _FULL_SCAN_RE.search(text)) and _REQUIREMENT_RE.search(text)
-                and not _negated(text, match.start(), match.end())
-                and not _NON_CURRENT_RE.search(text)]
-    if not required:
+    mentions = [(text, source) for text, source in statements if _TEST_TOPIC_RE.search(text)]
+    if not mentions and not table_chains:
         return None
 
+    required, excluded, denied, pending = [], [], [], []
+    for text, source in mentions:
+        if text == source.get("section"):
+            continue
+        topics = list(_TEST_TOPIC_RE.finditer(text))
+        negative = any(_negated(text, match.start(), match.end()) for match in topics)
+        negative |= bool(re.search(
+            r"\b(?:shall|must|will|does?|is|are)\s+not\s+(?:be\s+)?(?:include|implement|insert|use|carry|need)\w*\b"
+            r"|\b(?:excluded|out\s+of\s+scope|not\s+applicable|prohibited|forbidden)\b"
+            r"|(?:不|无|無|毋)(?:需要|需|须|須|要求|采用|採用|包含|实施|實施|做)|不得|禁止", text, re.I))
+        if negative:
+            denied.append((text, source))
+            excluded.append((text, source))
+        elif _INTENT_OPTION_RE.search(text) or _INTENT_OPTION_RE.search(source.get("section", "")):
+            excluded.append((text, source))
+        elif _INTENT_PENDING_RE.search(text):
+            pending.append((text, source))
+        elif _REQUIREMENT_RE.search(text) or _INTENT_CARRY_RE.search(text):
+            required.append((text, source))
+        else:
+            pending.append((text, source))
+
+    # A typed topology table is a declaration even without a modal sentence.
+    # Prose exclusions still prevent an example/optional table becoming DFT.
+    if table_chains and not excluded:
+        required.extend(("", chain["source"]) for chain in table_chains)
+    status = ("UNDETERMINED" if required and denied
+              else "REQUIRED" if required
+              else "UNDETERMINED" if pending or not excluded
+              else "NOT_REQUIRED")
+    evidence = [{"literal": text, "source": source} for text, source in mentions]
+    sources = []
+    for _text, source in mentions:
+        if source not in sources:
+            sources.append(source)
+    fields = {
+        "dft_intent_status": status,
+        "dft_intent_evidence": evidence,
+        "dft_present": True if status == "REQUIRED" else False if status == "NOT_REQUIRED" else None,
+        "scan_required": (True if status == "REQUIRED" and (table_chains or any(_SCAN_RE.search(text) for text, _ in required))
+                          else False if status == "NOT_REQUIRED" else None),
+        "scan_chains": [],
+        "scan_topology_sources": sources,
+        "scan_topology_scan": {"documents_scanned": scanned, "documents_scanned_count": len(scanned),
+                               "declarations_found": len(required),
+                               "extracted_by": "l20_dft_scan_topology_extract.extract_dft_scan_topology"},
+    }
+    if status != "REQUIRED":
+        fields["dft_intent_reason"] = (
+            "DFT intent is undetermined from the source documents; Phase 1 expert reading is required."
+            if status == "UNDETERMINED" else
+            "The source mentions DFT only as an exclusion, option, future work or example.")
+        return fields
+
     controls = {key: set() for key in ("scan_enable", "scan_in", "scan_out", "clock")}
-    resets, chain_counts, models, sources = set(), set(), set(), []
-    fields = {"dft_present": True, "scan_required": True}
+    resets, chain_counts, models = set(), set(), set()
     conventional = {"scan_enable": ("scan_enable", "input"), "scan_in": ("scan_in", "input"),
                     "scan_out": ("scan_out", "output")}
     roles = {"scan_enable": "enable", "scan_in": "(?:in|input)", "scan_out": "(?:out|output)"}
     for text, source in statements:
-        if source not in sources and (text, source) in required:
-            sources.append(source)
         if not _NON_CURRENT_RE.search(text) and not re.search(r"\b(?:not|no|without)\b", text, re.I):
             for match in re.finditer(rf"`({_IDENTIFIER})`\s+is\s+([^,.;]+)", text, re.I):
                 known = conventional.get(match.group(1).lower())
@@ -139,10 +203,7 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     if len(resets) == 1:
         signal, value = next(iter(resets))
         fields["test_mode"] = {"reset": {"signal": signal, "shift_value": value}}
-    fields.update(fault_models=sorted(models), scan_topology_sources=sources,
-                  scan_topology_scan={"documents_scanned": scanned, "documents_scanned_count": len(scanned),
-                                      "declarations_found": len(required),
-                                      "extracted_by": "l20_dft_scan_topology_extract.extract_dft_scan_topology"})
+    fields["fault_models"] = sorted(models)
     return fields
 
 
@@ -286,7 +347,7 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
                 index += 1
                 continue
             section = " / ".join(name for _depth, name in headings)
-            if not in_fence and _SECTION_RE.search(section):
+            if not in_fence and _SECTION_RE.search(section) and not _INTENT_OPTION_RE.search(section):
                 parsed = _table_at(lines, index, source, section, digest)
                 if parsed:
                     rows, index = parsed

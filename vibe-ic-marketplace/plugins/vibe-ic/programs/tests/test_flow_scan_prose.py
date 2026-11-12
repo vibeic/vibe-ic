@@ -131,7 +131,12 @@ Required fault models are stuck-at faults and transition faults.
         models="stuck-at faults and transition faults") + "```\n",
 ])
 def test_nonrequirements_do_not_declare_production_scan(tmp_path, text):
-    assert extractor.extract_dft_scan_topology(project(tmp_path, text)) is None
+    result = extractor.extract_dft_scan_topology(project(tmp_path, text))
+    if text.startswith("```"):
+        assert result is None
+    else:
+        assert result["dft_intent_status"] == "NOT_REQUIRED"
+        assert result["dft_present"] is False and result["scan_required"] is False
 
 
 def test_negated_delay_models_do_not_enable_delay_rows(tmp_path, monkeypatch):
