@@ -6,7 +6,9 @@ from typing import Optional
 from librelane.config import Variable
 from librelane.state import DesignFormat
 from librelane.steps import Step
-from librelane.steps.openroad import RCX, ResizerStep
+from librelane.steps.openroad import (
+    RCX, DetailedRouting, FillInsertion, GlobalRouting, ResizerStep,
+)
 
 from .postroute_repair import PostRouteRepair
 
@@ -69,11 +71,56 @@ class PostRouteSizing(ResizerStep):
     def get_script_path(self):
         return str(Path(__file__).with_suffix(".tcl"))
 
+    change_metric = "vibeic__postroute__changed"
+    design_rules_only = False
+
     def run(self, state_in, **kwargs):
         kwargs, env = self.extract_env(kwargs)
         env["VIBEIC_ROUTED_SPEFS"] = self.value_to_tcl(state_in[DesignFormat.SPEF])
+        env["VIBEIC_PRR_CHANGE_METRIC"] = self.change_metric
+        env["VIBEIC_PRR_DESIGN_RULES_ONLY"] = str(int(self.design_rules_only))
         views, metrics = super().run(state_in, env=env, **kwargs)
-        if metrics.get("vibeic__postroute__changed") == 0:
+        if metrics.get(self.change_metric) == 0:
             # Keep the input's fillers, wires and extracted parasitics together.
-            return {}, {"vibeic__postroute__changed": 0}
+            return {}, {self.change_metric: 0}
         return views, metrics
+
+
+@Step.factory.register()
+class RoutedDesignRuleRepair(PostRouteSizing):
+    """Repairs what the last routing itself left over a design-rule limit.
+
+    Antenna repair inside detailed routing adds diode loads after the last
+    fanout repair, and a buffer inserted on routed parasitics gets its real
+    wire only from the reroute. This pass measures that final route, repairs
+    slew, capacitance and fanout only, and reopens only the nets it edits.
+    """
+
+    id = "Vibeic.RoutedDesignRuleRepair"
+    name = "Repair design rules on the final route"
+    change_metric = "vibeic__postroute__design_rules_changed"
+    design_rules_only = True
+
+
+@Step.factory.register()
+class GlobalRoutingAfterRuleRepair(GlobalRouting):
+    id = "Vibeic.GlobalRoutingAfterRuleRepair"
+    name = "Global routing of the reopened nets"
+
+
+@Step.factory.register()
+class DetailedRoutingAfterRuleRepair(DetailedRouting):
+    id = "Vibeic.DetailedRoutingAfterRuleRepair"
+    name = "Detailed routing of the reopened nets"
+
+
+@Step.factory.register()
+class FillInsertionAfterRuleRepair(FillInsertion):
+    id = "Vibeic.FillInsertionAfterRuleRepair"
+    name = "Fill insertion after design-rule repair"
+
+
+@Step.factory.register()
+class RCXAfterRuleRepair(RCX):
+    id = "Vibeic.RCXAfterRuleRepair"
+    name = "Extract parasitics after design-rule repair"

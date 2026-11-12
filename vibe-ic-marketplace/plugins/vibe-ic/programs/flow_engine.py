@@ -417,9 +417,9 @@ class NativeChain:
         for module in tool.get("imports", []):
             importlib.import_module(module)
         for name in tool.get("steps", []):
-            unchanged = tool.get("skip_when_unchanged", {})
-            if (name in unchanged.get("steps", [])
-                    and result.metrics.get(unchanged.get("metric")) == 0):
+            unchanged = tool.get("skip_when_unchanged", [])
+            if any(name in group["steps"] and result.metrics.get(group["metric"]) == 0
+                   for group in ([unchanged] if isinstance(unchanged, dict) else unchanged)):
                 result.native_steps.append({"name": name, "ran": False, "exit_code": None,
                                             "native_no_change": True})
                 continue

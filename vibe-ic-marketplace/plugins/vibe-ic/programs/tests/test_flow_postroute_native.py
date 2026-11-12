@@ -67,7 +67,9 @@ def test_refused_postroute_candidate_retains_every_incoming_view(tmp_path, monke
 
 @pytest.mark.parametrize("grt_repair", [False, True])
 @pytest.mark.parametrize("changed", [None, 0, 1])
-def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(tmp_path, monkeypatch, grt_repair, changed):
+@pytest.mark.parametrize("rules_changed", [0, 1])
+def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
+        tmp_path, monkeypatch, grt_repair, changed, rules_changed):
     events = []
 
     class State(dict):
@@ -114,9 +116,21 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(tmp_pat
             assert state['odb'] == 'repaired-rerouted-and-refilled'
             return {'spef': f"extracted:{state['odb']}"}, {}
 
+    class RuleRepair(NativeStep):
+        def run(self, state):
+            events.append('rule_repair')
+            return ({'odb': 'rules-repaired-nets-reopened'} if rules_changed else {},
+                    {'vibeic__postroute__design_rules_changed': rules_changed})
+
+    class ExtractRules(NativeStep):
+        def run(self, state):
+            events.append('rule_extract')
+            assert state['odb'] == 'rules-refilled'
+            return {'spef': f"extracted:{state['odb']}"}, {}
+
     class Timing(NativeStep):
         def run(self, state):
-            if changed == 0:
+            if changed == 0 and not rules_changed:
                 assert state['odb'] == 'routed-with-fillers'
                 assert state['spef'] == 'input-routed-spef'
             else:
@@ -135,6 +149,14 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(tmp_pat
         'OpenROAD.DetailedRouting': transform('detail_route',
             'grt-timing-repaired' if grt_repair else 'global-routed', 'detail-routed'),
         'OpenROAD.FillInsertion': transform('fill', 'detail-routed', 'repaired-rerouted-and-refilled'),
+        'Vibeic.RoutedDesignRuleRepair': RuleRepair,
+        'Vibeic.GlobalRoutingAfterRuleRepair': transform(
+            'rule_global_route', 'rules-repaired-nets-reopened', 'rules-global-routed'),
+        'Vibeic.DetailedRoutingAfterRuleRepair': transform(
+            'rule_detail_route', 'rules-global-routed', 'rules-detail-routed'),
+        'Vibeic.FillInsertionAfterRuleRepair': transform(
+            'rule_fill', 'rules-detail-routed', 'rules-refilled'),
+        'Vibeic.RCXAfterRuleRepair': ExtractRules,
     }
     steps = ModuleType('librelane.steps')
     steps.Step = SimpleNamespace(factory=SimpleNamespace(get=registry.get))
@@ -160,10 +182,14 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(tmp_pat
     result = chain.execute(tmp_path / 'step', row['tool'])
     assert result.exit_code == 0
     assert engine.evaluate(result, []) == 'PASS'
-    assert events == (['extract_before', 'repair', 'timing'] if changed == 0 else
+    # The closing design-rule pass always measures the final route; only its
+    # own edits reopen routing, and timing reads whichever extraction is last.
+    closing = ['rule_repair', *(['rule_global_route', 'rule_detail_route', 'rule_fill',
+                                 'rule_extract'] if rules_changed else []), 'timing']
+    assert events == (['extract_before', 'repair'] if changed == 0 else
                      ['extract_before', 'repair', 'place', 'global_route',
                       *(['repair_grt_design', 'repair_grt_timing'] if grt_repair else []),
-                      'detail_route', 'fill', 'extract', 'timing'])
+                      'detail_route', 'fill', 'extract']) + closing
     assert [step['name'] for step in result.native_steps] == row['tool']['steps']
     repaired = [step for step in result.native_steps if step['name'] in {
         'OpenROAD.RepairDesignPostGRT', 'OpenROAD.ResizerTimingPostGRT'}]
@@ -195,3 +221,23 @@ def test_routed_sizing_sizes_weak_drivers_left_by_routed_repair_design():
     from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
     variables = {var.name: var for var in PostRouteSizing.config_vars}
     assert variables["VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH"].default is True
+
+
+def test_closing_design_rule_pass_reopens_only_the_nets_it_edits():
+    """Antenna diodes of the last routing load nets after the last fanout repair."""
+    from pathlib import Path
+    script = (Path(engine.__file__).parent
+              / "librelane_plugins/librelane_plugin_vibeic/postroute_sizing.tcl").read_text()
+    rules = script.index("if {!$rules_only} {")
+    assert script.index("log_cmd repair_design") < rules < script.index("log_cmd repair_timing")
+    scoped = script.index("if {$changed && $rules_only} {")
+    full = script.index("if {$changed && !$rules_only} {")
+    assert "vic_scoped_unroute $before_sizing" in script[scoped:full]
+    assert "openroad/common/dpl.tcl" in script[scoped:full]
+    assert "foreach net [$::block getNets]" in script[full:]
+    row = next(row for row in engine.read_json(engine.TABLE)['steps']
+               if row['name'] == 'post_route_timing_repair')
+    steps = row['tool']['steps']
+    assert steps.index('OpenROAD.RCX') < steps.index('Vibeic.RoutedDesignRuleRepair') \
+        < steps.index('Vibeic.DetailedRoutingAfterRuleRepair') \
+        < steps.index('Vibeic.RCXAfterRuleRepair') < steps.index('OpenROAD.STAPostPNR')
