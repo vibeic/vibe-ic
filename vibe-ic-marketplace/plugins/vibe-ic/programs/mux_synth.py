@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""mux_synth.py — deterministic SOLVER for the MULTIPLEXER family (spec -> RTL).
-
-A multiplexer prompt that states its structure unambiguously is fully determined,
-blind: the number of data sources, the select width, the data width, and — when the
-select space is wider than the source count — the explicit out-of-range default.
-This solver reads the stated interface (via the SHARED port_parser) plus the prose
-that fixes the select->source mapping, and EMITS correct synthesizable RTL, or
-returns None (SKIP) on ANY ambiguity. It never guesses an unstated default.
-
-Two structural FORMS are recognized (keyed on stated STRUCTURE, not on names):
-
-  (A) individual-port mux — N separate data ports of equal width D, one select
-      port of width S, one output of width D. sel=0 picks the 1st port, sel=1 the
-      2nd, etc. (declaration order). Examples: 2:1 (`sel ? b : a`), a 6:1 with a
-      stated default of 0, a 9:1 with a stated all-ones default for sel 9..15.
-
-  (B) packed-bus mux — ONE wide data input of width N*D, one select port of width
-      S, one output of width D. Source k occupies in[k*D +: D]; out = in[sel*D +: D]
-      (the dataset's bit-reverse-free packed form). Example: a 256:1 1-bit and a
-      256:1 4-bit packed mux.
-
-§4.05 NO-LEAK — SKIP (return None) unless EVERY one of these is unambiguous:
-  * exactly one select port (a >1-bit bus, OR a 1-bit sel for a 2-source mux);
-  * a single, consistent data width D across all data ports / the bus slice;
-  * a definite source count N (== number of data ports for form A; == declared
-    bus_width/D for form B, and that division must be exact);
-  * if the select space (2**S) exceeds N, the out-of-range default MUST be stated
-    explicitly in the prose (all-zeros / all-ones); an UNSTATED default => SKIP;
-  * the prose must actually describe a multiplexer / select-one-of-N behavior
-    (not some other select-shaped function), and the sel->source order must be the
-    natural ascending one.
-
-API: synth(prompt_text, top="TopModule") -> str | None
-"""
+"""Multiplexers with an explicit complete selector-to-source mapping."""
 from __future__ import annotations
 
 import re
@@ -77,26 +44,6 @@ def _has_non_mux_select(text: str) -> bool:
     )
 
 
-def _stated_default(text: str, dwidth: int):
-    """Return the out-of-range default literal, or None if not unambiguously stated.
-
-    Recognizes the dataset's two explicit defaults, keyed on prose only:
-      * all-ones  : "set all output bits to '1'", "all ones", "output all 1s", ...
-      * all-zeros : "output 0", "output all zeros", "outputs 0", ...
-    Returns a Verilog literal string sized to dwidth, or None.
-    """
-    t = text.lower()
-    # all-ones forms
-    if re.search(r"all\s+output\s+bits?\s+to\s*['\"]?1", t) or re.search(
-        r"\ball\s+(?:1s|ones)\b", t
-    ) or re.search(r"output\s+all\s+1", t):
-        return f"{{{dwidth}{{1'b1}}}}"
-    # all-zeros forms — "output 0", "output zero", "set ... to 0", "all zeros"
-    if re.search(r"\ball\s+(?:0s|zeros)\b", t) or re.search(
-        r"\b(?:output|outputs|set\s+.{0,20}?to)\s+(?:all\s+)?(?:0|zero)\b", t
-    ):
-        return f"{dwidth}'b0"
-    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -141,25 +88,6 @@ def synth(prompt_text: str, top: str = "TopModule"):
     # ===================================================================== #
     # FORM B: single packed data bus.                                       #
     # ===================================================================== #
-    if len(data) == 1 and data[0][1] > 1 and data[0][1] != dwidth:
-        bus_name, bus_w = data[0]
-        if dwidth <= 0 or bus_w % dwidth != 0:
-            return None
-        n_src = bus_w // dwidth
-        if n_src < 2:
-            return None
-        # The packed map must be the natural ascending one: source k at k*D +: D
-        # (dataset prose: "sel=0 selects in[D-1:0], sel=1 selects ..."). Require
-        # the prose to actually describe selecting from the packed vector.
-        if not re.search(r"\bpacked\b|\bin\[", prompt_text.lower()) and \
-           not re.search(r"single\s+\d+-bit\s+input\s+vector", prompt_text.lower()):
-            return None
-        return _emit_packed(top, out_name, dwidth, sel_name, swidth,
-                            bus_name, n_src)
-
-    # ===================================================================== #
-    # FORM A: N individual equal-width data ports.                          #
-    # ===================================================================== #
     widths = {w for _, w in data}
     if len(widths) != 1:
         return None                       # inconsistent data width -> ambiguous
@@ -169,15 +97,14 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if n_src < 2:
         return None
 
-    default_lit = None
-    if (1 << swidth) > n_src:
-        # select space exceeds the number of sources: a default is REQUIRED.
-        default_lit = _stated_default(prompt_text, dwidth)
-        if default_lit is None:
-            return None                   # unstated out-of-range default -> SKIP
-
+    mapping = re.findall(rf"\b{re.escape(sel_name)}\s*=\s*(\d+)\s+(?:selects?|chooses?)\s+(\w+)", prompt_text, re.I)
+    bound = {int(code): name for code, name in mapping}
+    if (len(mapping) != n_src or (1 << swidth) != n_src
+            or set(bound) != set(range(n_src)) or set(bound.values()) != {n for n, _ in data}):
+        return None
     return _emit_individual(top, out_name, dwidth, sel_name, swidth,
-                            [n for n, _ in data], default_lit)
+                            [bound[code] for code in range(n_src)], None)
+
 
 
 # --------------------------------------------------------------------------- #
@@ -215,27 +142,6 @@ def _emit_individual(top, out_name, dwidth, sel_name, swidth, data_names,
     return "\n".join(lines)
 
 
-def _emit_packed(top, out_name, dwidth, sel_name, swidth, bus_name, n_src):
-    bus_w = n_src * dwidth
-    lines = [
-        "// program-SOLVED multiplexer (packed data bus); deterministic.",
-        f"module {top} (",
-        _decl(bus_name, bus_w, "input") + ",",
-        _decl(sel_name, swidth, "input") + ",",
-        _decl(out_name, dwidth, "output"),
-        ");",
-    ]
-    if dwidth == 1:
-        lines.append(f"    assign {out_name} = {bus_name}[{sel_name}];")
-    else:
-        # source k at k*D +: D.  Use the explicit *D form so it matches the
-        # dataset's packed convention exactly.
-        lines.append(
-            f"    assign {out_name} = {bus_name}[{sel_name}*{dwidth} +: {dwidth}];"
-        )
-    lines.append("endmodule")
-    lines.append("")
-    return "\n".join(lines)
 
 
 if __name__ == "__main__":

@@ -154,18 +154,9 @@ def _map_record(top="seg_decode"):
     return _make_record(top, f"rtl/{top}.v", MAP_PROMPT)
 
 
-def test_code_map_with_stated_default_solves():
+def test_partial_code_map_declines_without_per_output_parser():
     rec = _map_record()
-    rtl = S.solve(rec)
-    assert rtl is not None
-    assert S.variant_of(rec) == "map"
-    assert re.search(r"input\s+\[3:0\]\s+code", rtl)
-    assert re.search(r"output reg\s+\[7:0\]\s+seg", rtl)
-    # the four listed codes are present as decimal case labels...
-    assert "4'd0: begin seg = 8'd63" in rtl   # 8'h3F == 63
-    assert "4'd3: begin seg = 8'd79" in rtl   # 8'h4F == 79
-    # ...and the STATED default (0) covers every unlisted code.
-    assert "default: begin seg = 8'd0; end" in rtl
+    assert S.solve(rec) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -174,6 +165,7 @@ def test_code_map_with_stated_default_solves():
 # --------------------------------------------------------------------------- #
 SEL_PROMPT = """A combinational module `mux_lut` selects an output `y` from a 2-bit selector
 `sel`. The mapping is fully enumerated below.
+module mux_lut(input [1:0] sel, output [3:0] y);
 
 | sel    | y      |
 | ------ | ------ |
@@ -186,6 +178,7 @@ SEL_PROMPT = """A combinational module `mux_lut` selects an output `y` from a 2-
 
 def test_single_input_full_domain_solves():
     rec = _make_record("mux_lut", "rtl/mux_lut.v", SEL_PROMPT)
+    rec["input"]["context"] = {"rtl/mux_lut.v": "module mux_lut(input [1:0] sel, output [3:0] y); endmodule"}
     rtl = S.solve(rec)
     assert rtl is not None
     # full 2-bit domain => treated as a complete truth table.

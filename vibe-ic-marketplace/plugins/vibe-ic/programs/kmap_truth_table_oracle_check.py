@@ -83,6 +83,8 @@ def parse_truth_table(prompt: str, ins, outs):
             return None  # don't-care / garbage → SKIP
         if any(v not in (0, 1) for v in invals):
             continue
+        if invals in table and table[invals] != int(outval):
+            return None
         table[invals] = int(outval)
     if len(table) != 2 ** len(in_names):
         return None  # incomplete → SKIP

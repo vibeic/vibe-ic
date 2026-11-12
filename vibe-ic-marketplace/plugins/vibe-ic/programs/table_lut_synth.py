@@ -1,49 +1,5 @@
 #!/usr/bin/env python3
-"""table_lut_synth.py — a DETERMINISTIC solver for the CVDP TABLE-DRIVEN
-COMBINATIONAL family: a combinational function FULLY specified by an enumerated
-table stated IN THE PROMPT — a truth table, an input->output mapping table, a
-ROM/LUT with stated contents, a seven-segment / BCD-to-X code map, a stated
-case/lookup.
-
-WHY: when a CVDP "code generation" prompt embeds a COMPLETE enumerated table, the
-answer is fully determined by the prompt, blind: every input combination maps to a
-stated literal output (a truth table), OR the listed codes map to literal outputs
-and the prose states ONE default for every other code (a case/LUT/7-seg map). Such
-a function is a pure `case` over the inputs — zero authoring variance. The shipped
-registry's arithmetic ops (`+`/`-`/`*`/...) would MIS-EMIT it (a truth table is not
-an arithmetic identity), and the existing `oracle_table_synth` only parses the
-VerilogEval single-output truth-table / K-map dialect, so the CVDP markdown forms
-(multi-output, multi-bit columns, code-keyed maps with a default, hex/0x literals)
-slip through. This solver EMITS the table directly: a combinational `case` (truth
-table / map) honoring the stated default.
-
-REUSE: the shipped `record_prompt_context_bridge` supplies the INTERFACE — `toplevel_name`
-(the harness `.env` TOPLEVEL the testbench binds). We import + reuse it; we never
-re-derive the harness plumbing. (We do NOT edit the bridge — this solver is a
-standalone family solver exposing the same `solve(record)->Optional[str]` shape as
-the other `cvdp_*_synth` modules.) The literal-cell / table-row grammar is composed
-HERE, extending the markdown forms `spec_enumset_extract` / `oracle_table_synth`
-miss (multi-output literal columns + a per-table input/output split).
-
-§4.05 PARSE-OR-SKIP / NO-CHEAT (binding):
-  * EMIT only a COMPLETE enumerated table — one that is fully determined:
-      (a) a TRUTH TABLE: the input columns enumerate EVERY combination exactly once
-          (rows == 2**sum(input-col widths), all input keys distinct); OR
-      (b) a CASE/LUT/7-seg MAP: the listed codes map to literal outputs AND the
-          prose states a single outside-the-set / default behavior (a literal
-          default value) covering every unlisted code.
-  * SKIP (return None) an INCOMPLETE table (missing rows AND no stated default),
-    an ambiguous / parametric mapping, a non-literal output cell (a symbolic
-    bit-slice expression like `{D6, D5, ...}` — that is a composite router, not a
-    LUT), a SEQUENTIAL / waveform / test-vector table (clock / cycle / reset /
-    previous-state / Expected-vs-Actual columns), or a composite wrapper.
-  * NEVER interpolate a missing row, NEVER guess a width, NEVER read the golden RTL.
-    A complete table is emitted EXACTLY; an incomplete one is SKIPPED — a wrong or
-    interpolated emit is far worse than an honest skip.
-
-API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
-chip-AGNOSTIC (no design-name keys), pure-function, deterministic.
-"""
+"""Literal tables with a complete domain and source-bound port declarations."""
 from __future__ import annotations
 
 import re
@@ -55,7 +11,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import record_prompt_context_bridge as _bridge  # noqa: E402  harness TOPLEVEL / interface plumbing
+import record_prompt_context_bridge as _bridge  # noqa: E402
 
 Port = Tuple[str, int]  # (name, width)
 
@@ -256,44 +212,6 @@ _DEFAULT_CLAUSE_RE = re.compile(
     r"outside|out[- ]of[- ]range|default)\b")
 
 
-def _stated_default_value(prompt: str, out_w: int) -> Optional[int]:
-    """A stated single default value for unlisted codes, e.g. 'invalid inputs ...
-    output is set to 0' / 'defaults to 8'hFF'. Returns the literal value (masked to
-    out_w) ONLY when the prose unambiguously states ONE default value AND the
-    boundary clause is present; else None. The common 'set to 0' / 'output 0' case
-    is honored. chip-AGNOSTIC: generic boundary + value grammar, no design literal.
-
-    §4.05: this is the load-bearing completeness anchor for a MAP — without a
-    stated default a code-keyed map is INCOMPLETE and must SKIP. So the bar is
-    strict: a boundary token MUST co-occur with an explicit resulting value."""
-    if not _DEFAULT_CLAUSE_RE.search(prompt):
-        return None
-    # scan each boundary token; within the SAME sentence look for a stated value:
-    # an explicit literal (N'h.. / 0x.. / sized / >=2-bit binary) or a zero default.
-    for tok in _DEFAULT_CLAUSE_RE.finditer(prompt):
-        lo = max(prompt.rfind(".", 0, tok.start()),
-                 prompt.rfind("\n\n", 0, tok.start()))
-        lo = 0 if lo < 0 else lo
-        hi = prompt.find(".", tok.end())
-        hi = len(prompt) if hi < 0 else hi
-        clause = prompt[lo:hi]
-        # explicit literal value tied to a result verb.
-        m = re.search(
-            r"(?:set\s+to|output\w*\s+(?:is\s+|to\s+)?|defaults?\s+to|=|->|→)\s*"
-            r"(`?)((?:\d+'[bBhHdD][0-9A-Fa-f_xXzZ]+)|0[xX][0-9A-Fa-f]+|[01]{2,})\1",
-            clause)
-        if m:
-            lit = _parse_literal(m.group(2))
-            if lit is not None:
-                return lit[0] & ((1 << out_w) - 1)
-        # zero default ('set to 0', 'output 0', 'output is zero', 'are zero').
-        if re.search(r"(?i)\b(set\s+to|output\w*(?:\s+is|\s+to)?|are|to|be|"
-                     r"defaults?\s+to)\s+(?:`?0`?|zero)\b", clause):
-            return 0
-        if re.search(r"(?i)\bzero\b", clause) and re.search(
-                r"(?i)\b(output|outputs?|result)\b", clause):
-            return 0
-    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -422,20 +340,6 @@ def _solve_table(prompt: str, top: str) -> Optional[Tuple[str, str]]:
             rtl = _emit_case_rtl(top, in_cols, out_cols, rows_keys, rows_outs,
                                  "truth", default_vals=[0] * len(out_cols))
             return rtl, "truth"
-        # else require a stated default value per output column (the §4.05 anchor).
-        default_vals: List[int] = []
-        ok = True
-        for _on, ow in out_cols:
-            dv = _stated_default_value(prompt, ow)
-            if dv is None:
-                ok = False
-                break
-            default_vals.append(dv)
-        if not ok:
-            continue  # incomplete map, no stated default -> SKIP this table
-        rtl = _emit_case_rtl(top, in_cols, out_cols, rows_keys, rows_outs,
-                             "map", default_vals=default_vals)
-        return rtl, "map"
     return None
 
 
@@ -443,9 +347,7 @@ def _solve_table(prompt: str, top: str) -> Optional[Tuple[str, str]]:
 # entry point
 # --------------------------------------------------------------------------- #
 def solve(record: dict) -> Optional[str]:
-    """Emit deterministic combinational RTL (module named per harness TOPLEVEL) for
-    a CVDP problem whose function is FULLY specified by an enumerated table in the
-    prompt, or None (§4.05 SKIP)."""
+    """Emit a complete enumerated relation with its supplied interface, or None."""
     res = _solve_with_mode(record)
     return res[0] if res else None
 
@@ -464,7 +366,14 @@ def _solve_with_mode(record: dict) -> Optional[Tuple[str, str]]:
     # LUT — SKIP rather than emit a combinational table for a sequential function.
     if _COMPOSITE_RE.search(prompt) or _SEQ_PROSE_RE.search(prompt):
         return None
-    return _solve_table(prompt, top)
+    result = _solve_table(prompt, top)
+    iface = _bridge.extract_interface(record, top)
+    if not result or not iface:
+        return None
+    from port_parser import parse_ports
+    if [sorted(ports) for ports in parse_ports(result[0])] != [sorted(ports) for ports in iface]:
+        return None
+    return result
 
 
 def variant_of(record: dict) -> Optional[str]:
@@ -481,7 +390,7 @@ def main(argv=None) -> int:
     import argparse
     import json
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--jsonl", required=True, help="CVDP code-generation jsonl")
+    ap.add_argument("--jsonl", required=True, help="Input records as JSONL")
     ap.add_argument("--id", help="solve only this record id")
     ap.add_argument("--emit", action="store_true", help="print emitted RTL")
     a = ap.parse_args(argv)

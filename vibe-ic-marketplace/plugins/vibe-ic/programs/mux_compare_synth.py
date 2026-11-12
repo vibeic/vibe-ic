@@ -1,48 +1,5 @@
 #!/usr/bin/env python3
-"""mux_compare_synth.py — a DETERMINISTIC solver for the CVDP
-MULTIPLEXER / DEMUX  +  COMPARATOR / MIN-MAX family.
-
-WHY (owner directive 2026-06-23): the shipped registry has a `mux_synth` that fires
-only on VerilogEval / RTLLM bullet-port phrasing; on the CVDP "code generation"
-slice it fires on ~0 prompts because CVDP states the interface as a markdown
-test-case table / cocotb harness signal list / a non-empty module HEADER, not as a
-clean bullet-port block. This synth fills that gap for the SELECT/COMPARE family:
-it PARSES the stated operation (N:1 mux select map, 1:N demux routing, a>b/a==b/a<b
-comparator with the signed-ness PARSED, min/max of N inputs) and the stated widths,
-then emits a combinational datapath named per the PROMPT-stated module name. The
-module NAME and the port INTERFACE both come from the shipped `record_prompt_context_bridge`
-(`toplevel_name` / `extract_interface`), whose sole sources are `input.prompt` +
-`input.context`. When the bridge cannot resolve the name or the interface from that
-model-visible surface, this solver SKIPs (returns None) — never a harness peek.
-
-GENERAL — keyed on the stated SELECT / COMPARE / MIN-MAX SEMANTICS, never on a
-design name. The parsed select width / source count / comparison op / signed-ness
-drive the emit; nothing is hard-coded to a benchmark id.
-
-NO-CHEAT / §4.05 (binding) — the CVDP official rule (arXiv:2506.14074 §2 +
-README_NON_AGENTIC): the model sees ONLY `input.prompt` + `input.context`. The
-hidden test HARNESS (the cocotb `dut.<sig>` test and the `.env` TOPLEVEL /
-VERILOG_SOURCES) and the GOLDEN reference RTL are OFF-LIMITS oracle and are NEVER
-read here — not the module name, not the ports, not one bit of logic.
-  * The select width, source count, comparison operation and signed-ness are PARSED
-    from the PROMPT PROSE only; the module name + interface come from the bridge's
-    prompt+context-only readers.
-  * SKIP (return None) when:
-      - the select->source MAPPING is not the natural ascending order, or is
-        unstated, or the out-of-range select default is needed but unstated;
-      - a comparator's signed-ness is ambiguous (neither signed nor unsigned, and
-        not a mode-select that the prose fully pins);
-      - the design is clocked / a CDC synchronizer / a protocol or bus controller /
-        an area-or-latency-optimization task / a sort network / a flattened-array
-        binary tree / needs a NAMED sub-module — a SELECT/COMPARE noun appears but
-        the function is NOT a single combinational select/compare we can pin down;
-      - the interface cannot be unambiguously extracted.
-    NEVER emit a wrong op (a magnitude compare for a signed one, a mux for a demux);
-    "a wrong op is far worse than an honest skip."
-
-API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
-chip-AGNOSTIC, pure-function, deterministic.
-"""
+"""Uncontrolled comparisons and extrema from declared operands and signedness."""
 from __future__ import annotations
 
 import re
@@ -58,33 +15,24 @@ Port = Tuple[str, int]  # (name, width)
 
 # The module NAME and the port INTERFACE come ONLY from the shipped bridge's
 # prompt+context readers (`toplevel_name` / `extract_interface`). The bridge reads
-# `input.prompt` + `input.context` exclusively — the hidden harness (cocotb
-# `dut.<sig>`, `.env`) and the golden (`record["output"]`) are OFF-LIMITS oracle and
 # are never touched here. (The bridge's own `solve()` additionally strips the oracle
-# up front, so by the time a design reaches this family solver the harness/output
 # are already gone.)
 import record_prompt_context_bridge as _bridge  # noqa: E402  NAME + INTERFACE source
 
 # Clock / reset / async-control port names the datapath classifiers must ignore
 # (a purely COMBINATIONAL select/compare has no such ports). A plain constant set,
-# NOT a harness read.
 _SEQ_PORTS = {"clk", "clock", "rst", "reset", "rstn", "rst_n", "resetn",
               "reset_n", "areset", "aresetn", "clk_en", "clken", "srst",
               "nrst", "n_rst", "rst_ni", "clk_i"}
 
 
 def _toplevel_name(record: dict) -> Optional[str]:
-    """The target module name — from `input.prompt` + `input.context` ONLY (via the
-    bridge). None when the prompt/context does not name the module (an honest SKIP,
-    never a harness `.env` peek)."""
+    """Read the target module name from the supplied prompt/context."""
     return _bridge.toplevel_name(record)
 
 
 def _extract_interface(record: dict, top: str) -> Optional[Tuple[List[Port], List[Port]]]:
-    """The (inputs, outputs) port interface — from `input.prompt` + `input.context`
-    ONLY (via the bridge: skeleton header / prose `### Inputs:`/`### Outputs:` block /
-    test-case table). None when the interface is not stated on that model-visible
-    surface. The cocotb `dut.<sig>` harness and the golden are NEVER read."""
+    """Read the interface from the supplied prompt/context."""
     return _bridge.extract_interface(record, top)
 
 
@@ -177,6 +125,8 @@ def _cmp_classify_ports(ins: List[Port], outs: List[Port]):
     """Classify a comparator interface: the two equal-width data operands, an
     optional 1-bit enable, an optional 1-bit mode, and the gt/lt/eq outputs.
     Returns (a, b, width, enable|None, mode|None, gt, lt, eq) or None."""
+    if len(ins) != 2 or len(outs) != 3:
+        return None
     data = [(n, w) for n, w in ins if w > 1 and n.lower() not in _SEQ_PORTS]
     ctrl = [(n, w) for n, w in ins if w == 1 and n.lower() not in _SEQ_PORTS]
     if len(data) != 2:
@@ -311,110 +261,17 @@ def _emit_minmax(top: str, data: List[Port], out: str, kind: str, signed: bool) 
 # =========================================================================== #
 # MUX  (N:1, individual data ports, ascending sel->source map)
 # =========================================================================== #
-def _mux_classify(ins: List[Port], outs: List[Port], prompt: str):
-    """N:1 individual-port mux: N equal-width data ports, one select port of width
-    S (or a 1-bit sel for N==2), one output of the data width. Requires
-    2**S == N (no out-of-range default needed). Returns (datas, sel, out, w) or None."""
-    if len(outs) != 1:
-        return None
-    out_n, out_w = outs[0]
-    sels = [(n, w) for n, w in ins if re.search(r"(?i)^sel|select|_sel$|\bsel\b", n)
-            and n.lower() not in _SEQ_PORTS]
-    if len(sels) != 1:
-        return None
-    sel_n, sel_w = sels[0]
-    datas = [(n, w) for n, w in ins
-             if (n, w) != (sel_n, sel_w) and n.lower() not in _SEQ_PORTS
-             and not re.search(r"(?i)en(able)?$|valid|ready", n)]
-    if len(datas) < 2:
-        return None
-    w0 = datas[0][1]
-    if any(w != w0 for _, w in datas) or out_w != w0:
-        return None
-    n = len(datas)
-    # select space must exactly cover N (else an out-of-range default is needed,
-    # which we require to be stated -- keep it simple: SKIP unless exact).
-    if (1 << sel_w) != n:
-        return None
-    return datas, sel_n, out_n, w0
 
 
-def _emit_mux(top: str, datas: List[Port], sel: str, out: str, w: int) -> str:
-    n = len(datas)
-    sel_w = max(1, (n - 1).bit_length())
-    rng = f"[{w-1}:0]" if w > 1 else ""
-    srng = f"[{sel_w-1}:0]" if sel_w > 1 else ""
-    L: List[str] = [f"module {top} ("]
-    for nm, _ in datas:
-        L.append(f"    input  {rng} {nm},")
-    L.append(f"    input  {srng} {sel},")
-    L.append(f"    output reg {rng} {out}")
-    L.append(");")
-    L.append("    always @(*) begin")
-    L.append(f"        case ({sel})")
-    nm = datas[0][0]
-    for i, (nm, _) in enumerate(datas):
-        L.append(f"            {sel_w}'d{i}: {out} = {nm};")
-    L.append(f"            default: {out} = {nm};")
-    L.append("        endcase")
-    L.append("    end")
-    L.append("endmodule")
-    return "\n".join(L)
 
 
 # =========================================================================== #
 # DEMUX  (1:N, one data input routed to one of N outputs by sel; others 0)
 # =========================================================================== #
-def _demux_classify(ins: List[Port], outs: List[Port]):
-    """1:N demux: one data input of width D, one select of width S, N outputs each
-    of width D, 2**S == N. Returns (data, sel, outs_names, w) or None."""
-    sels = [(n, w) for n, w in ins if re.search(r"(?i)^sel|select|_sel$|\bsel\b", n)
-            and n.lower() not in _SEQ_PORTS]
-    if len(sels) != 1:
-        return None
-    sel_n, sel_w = sels[0]
-    datas = [(n, w) for n, w in ins
-             if (n, w) != (sel_n, sel_w) and n.lower() not in _SEQ_PORTS
-             and not re.search(r"(?i)en(able)?$|valid|ready", n)]
-    if len(datas) != 1:
-        return None
-    data_n, data_w = datas[0]
-    outs_d = [(n, w) for n, w in outs if w == data_w]
-    if len(outs_d) < 2 or any(w != data_w for _, w in outs_d):
-        return None
-    if (1 << sel_w) != len(outs_d):
-        return None
-    return data_n, sel_n, [n for n, _ in outs_d], data_w
 
 
-def _zero_lit(w: int) -> str:
-    return f"{w}'b0" if w > 1 else "1'b0"
 
 
-def _emit_demux(top: str, data: str, sel: str, outs: List[str], w: int) -> str:
-    n = len(outs)
-    sel_w = max(1, (n - 1).bit_length())
-    rng = f"[{w-1}:0]" if w > 1 else ""
-    srng = f"[{sel_w-1}:0]" if sel_w > 1 else ""
-    zero = _zero_lit(w)
-    L: List[str] = [f"module {top} ("]
-    L.append(f"    input  {rng} {data},")
-    L.append(f"    input  {srng} {sel},")
-    for i, nm in enumerate(outs):
-        comma = "," if i < n - 1 else ""
-        L.append(f"    output reg {rng} {nm}{comma}")
-    L.append(");")
-    L.append("    always @(*) begin")
-    for nm in outs:
-        L.append(f"        {nm} = {zero};")
-    L.append(f"        case ({sel})")
-    for i, nm in enumerate(outs):
-        L.append(f"            {sel_w}'d{i}: {nm} = {data};")
-    L.append("            default: ;")
-    L.append("        endcase")
-    L.append("    end")
-    L.append("endmodule")
-    return "\n".join(L)
 
 
 # =========================================================================== #
@@ -440,8 +297,7 @@ def _width_default(prompt: str, fallback: int) -> int:
 
 def solve(record: dict) -> Optional[str]:
     """Emit a deterministic combinational MUX / DEMUX / COMPARATOR / MIN-MAX
-    datapath (module named per harness TOPLEVEL), or None (SKIP) on any ambiguity
-    or non-pin-down-able design. Never reads golden RTL."""
+    datapath, or None when its behavior is unresolved."""
     if not isinstance(record, dict):
         return None
     prompt = (record.get("input") or {}).get("prompt") or ""
@@ -466,22 +322,6 @@ def solve(record: dict) -> Optional[str]:
     is_demux = bool(_DEMUX_RE.search(prompt))
     is_cmp = bool(_CMP_RE.search(prompt))
     is_minmax = bool(_MINMAX_RE.search(prompt))
-
-    # ---- DEMUX (check before MUX: a "demux" token also contains "mux") ----
-    if is_demux:
-        cls = _demux_classify(ins, outs)
-        if not cls:
-            return None
-        data, sel, onames, w = cls
-        return _emit_demux(top, data, sel, onames, w)
-
-    # ---- MUX ----
-    if is_mux and not is_demux:
-        cls = _mux_classify(ins, outs, prompt)
-        if not cls:
-            return None
-        datas, sel, out, w = cls
-        return _emit_mux(top, datas, sel, out, w)
 
     # ---- COMPARATOR (3-output gt/lt/eq) ----
     if is_cmp:
@@ -515,7 +355,7 @@ def solve(record: dict) -> Optional[str]:
         data = [(n, w) for n, w in ins if w > 1 and n.lower() not in _SEQ_PORTS
                 and not re.search(r"(?i)en(able)?$|valid|ready|sel|mode", n)]
         out_d = [(n, w) for n, w in outs if data and w == data[0][1]]
-        if len(data) < 2 or len(out_d) != 1:
+        if len(data) < 2 or len(out_d) != 1 or len(ins) != len(data) or len(outs) != 1:
             return None
         if any(w != data[0][1] for _, w in data):
             return None
@@ -531,7 +371,7 @@ def main(argv=None) -> int:
     import argparse
     import json
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--jsonl", required=True, help="CVDP code-generation jsonl")
+    ap.add_argument("--jsonl", required=True, help="Input records as JSONL")
     ap.add_argument("--id", help="solve only this record id")
     ap.add_argument("--emit", action="store_true", help="print emitted RTL")
     a = ap.parse_args(argv)
