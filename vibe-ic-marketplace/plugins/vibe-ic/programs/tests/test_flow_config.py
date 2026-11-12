@@ -294,6 +294,25 @@ def test_fsm_encoding_export_is_enabled_for_native_routes(project, route):
     assert config["VERILOG_FILES"] == [str(project / "phase2/stage1/rtl/unit.v")]
 
 
+def test_sparse_state_registers_are_kept_from_fsm_recoding(project):
+    unit = project / "phase2/stage1/rtl/unit.v"
+    plain = build_config(project, route="ip")
+    unit.write_text("""module unit(input clk, input go, output busy);
+  localparam [4:0] IDLE = 5'b01110, RUN = 5'b11000, ERROR = 5'b00001;
+  (* fsm_encoding = "none" *) reg [4:0] state_q;
+  always @(posedge clk) state_q <= go ? RUN : (state_q == RUN ? IDLE : ERROR);
+  assign busy = state_q == RUN;
+endmodule
+""")
+    config = build_config(project, route="ip")
+    sources = json.loads((project / "work/flow/config_sources.json").read_text())["sources"]
+
+    assert "SYNTH_PRESERVE_FSM_REGISTERS" not in plain
+    assert "SYNTH_PRESERVE_FSM_INSTANCES" not in plain
+    assert config["SYNTH_PRESERVE_FSM_REGISTERS"] == ["state_q"]
+    assert sources["SYNTH_PRESERVE_FSM_REGISTERS"] == [str(unit)]
+
+
 def test_cli_can_disable_fsm_export_and_restore_its_default(project):
     command = [sys.executable, str(Path(__file__).parents[1] / "flow_config.py"),
                "--project", str(project), "--route", "ip"]

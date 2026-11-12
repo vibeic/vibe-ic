@@ -84,7 +84,8 @@ SETTINGS = {
 }
 IMPLEMENTATION_SETTINGS = {"RUN_POST_GRT_RESIZER_TIMING", "RUN_POST_GRT_DESIGN_REPAIR",
                            "CLOCK_PORT", "FP_DEF_TEMPLATE", "FALLBACK_SDC", "PNR_SDC_FILE", "SIGNOFF_SDC_FILE",
-                           "SYNTH_STRATEGY", "SYNTH_FSM_ENCFILE", "EXTRA_EXCLUDED_CELLS", "DECAP_CELLS", "FP_CORE_UTIL", "PL_TARGET_DENSITY_PCT"}
+                           "SYNTH_STRATEGY", "SYNTH_FSM_ENCFILE", "SYNTH_PRESERVE_FSM_REGISTERS",
+                           "SYNTH_PRESERVE_FSM_INSTANCES", "EXTRA_EXCLUDED_CELLS", "DECAP_CELLS", "FP_CORE_UTIL", "PL_TARGET_DENSITY_PCT"}
 
 
 def implementation_setting(key: str) -> bool:
@@ -529,6 +530,17 @@ def build_config(project: Path | str, *, route: str | None = None, pdk: str | No
                               "SYNTH_FSM_ENCFILE": True}
     if parameters:
         config["SYNTH_PARAMETERS"] = [f"{name}={value}" for name, value in parameters.items()]
+    # Yosys `fsm_recode` re-encodes every state machine it extracts; a register
+    # the RTL declares sparse (or `fsm_encoding`-pinned) must keep its codes.
+    import sparse_fsm_detect
+
+    sparse = sparse_fsm_detect.detect_paths(rtl)
+    for key, field in (("SYNTH_PRESERVE_FSM_REGISTERS", "register_names"),
+                       ("SYNTH_PRESERVE_FSM_INSTANCES", "flop_instances")):
+        if sparse[field]:
+            config[key] = list(sparse[field])
+            sources[key] = sorted({source for row in sparse["sparse_state_registers"]
+                                   for source in row["sources"]})
     config["VERILOG_INCLUDE_DIRS"] = sorted({str(path.parent) for path in
                                            rtl_root.rglob("*") if path.is_file()})
     if any(re.search(r"\bpackage\s+\w+|\bimport\s+\w+::", path.read_text())
