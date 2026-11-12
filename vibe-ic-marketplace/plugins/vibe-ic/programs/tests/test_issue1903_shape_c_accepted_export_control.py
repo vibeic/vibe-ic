@@ -15,6 +15,7 @@ from pathlib import Path
 import benchmark_dispatch as dispatch
 import emit_attestation
 import flow_phase_attribution as fpa
+import test_benchmark_program_first_ai_review as review_fixture
 from _tool_probes import skip_not_verified
 
 
@@ -103,12 +104,6 @@ def _fixture(root: Path) -> tuple[Path, Path, str]:
         "program_routing": {"nature": "spec_generation",
                             "route": "phase1_entry", "source": "program",
                             "needs_ai_parse": True},
-        # ``_ai_review_task`` emits these two keys unconditionally (they are
-        # not optional in the producer), so a task without them models a
-        # handoff the runner cannot actually write.  PROGRAM functional
-        # evidence PASS is the ``confirmation_required=False`` branch; the
-        # required-confirmation branch is covered in
-        # ``test_benchmark_program_first_ai_review.py``.
         "program_verification": {
             "actor": "vibe_ic_one_shot_runner",
             "rtl_gen": "PASS",
@@ -116,7 +111,7 @@ def _fixture(root: Path) -> tuple[Path, Path, str]:
             "functional_evidence": "PASS",
             "functional_evidence_source":
                 "phase3_verifying.ran.step4_functional_evidence",
-            "functional_confirmation_required": False,
+            "functional_confirmation_required": True,
         },
         "program_review_obligations": (
             dispatch._program_review_obligation_contract(
@@ -125,6 +120,12 @@ def _fixture(root: Path) -> tuple[Path, Path, str]:
         "challenge_path": str(challenge.resolve()),
         "response_path": str(response.resolve()),
     }
+    confirmation = review_fixture._write_direct_assignment_challenge(task)
+    confirmation_source = challenge.read_text().replace(
+        "dut candidate", "TopModule candidate")
+    challenge.write_text(confirmation_source)
+    confirmation["sha256"] = _sha(confirmation_source)
+    confirmation["prompt_evidence"][0]["excerpt"] = "Assign y to a."
     review.write_text(json.dumps({
         "schema": "vibeic.benchmark.ai_review.v2",
         "id": task["id"],
@@ -135,6 +136,7 @@ def _fixture(root: Path) -> tuple[Path, Path, str]:
         "routing": {"verdict": "AGREE", "ai_nature": "spec_generation"},
         "semantic_review": {"verdict": "PASS", "findings": [],
                             "rationale": "The output continuously mirrors the input exactly as the prompt requires."},
+        "verification_test": confirmation,
     }) + "\n")
     (run / "needs_ai_review.jsonl").write_text(json.dumps(task) + "\n")
     report = project / "reports" / "orchestrator" / "phase2_one_shot.json"

@@ -226,7 +226,7 @@ endmodule
     }
 
 
-def _truth_table_task(tmp_path: Path) -> tuple[Path, dict]:
+def _truth_table_task(tmp_path: Path, *, program_phases=None) -> tuple[Path, dict]:
     """A two-row contract whose AI confirmation exercises only one row."""
     run = tmp_path / "run"
     (run / "responses").mkdir(parents=True)
@@ -253,7 +253,8 @@ endmodule
 """)
     got = bio.collect("rtllm", "p1", project)
     task = bd._make_ai_review_task(
-        "p1", project, got, ROUTING, 0, run, "PROGRAM")
+        "p1", project, got, ROUTING, 0, run, "PROGRAM",
+        program_phases=program_phases)
     return run, task
 
 
@@ -293,10 +294,13 @@ endmodule
 
 
 @_NEEDS_SIMULATOR
+@pytest.mark.parametrize("program_pass", [False, True])
 def test_semantic_pass_cannot_leave_a_structural_prompt_obligation_uncovered(
-        tmp_path):
+        tmp_path, program_pass):
     """One passing example is not whole-spec functional confirmation."""
-    _, task = _truth_table_task(tmp_path)
+    _, task = _truth_table_task(
+        tmp_path, program_phases={"phase3_verifying": {"ran": {
+            "step4_functional_evidence": "PASS"}}} if program_pass else None)
     review = _valid_review(task)
     review["verification_test"] = _write_one_row_challenge(task)
     review["semantic_review"]["prompt_evidence"] = [{
@@ -1533,26 +1537,147 @@ def test_static_ai_pass_is_blocked_without_program_functional_evidence(tmp_path)
 
     verdict = bd._validate_ai_review(task)
     assert verdict["status"] == "REJECTED"
-    assert any("semantic PASS without Program functional evidence" in reason
+    assert any("every semantic PASS" in reason
                for reason in verdict["reasons"])
 
 
-def test_program_functional_pass_does_not_require_a_duplicate_ai_test(tmp_path):
+def _limited_program_pass_task(tmp_path, *, constant_output=False):
     run = tmp_path / "run"
     (run / "responses").mkdir(parents=True)
     project = _project(tmp_path)
+    if constant_output:
+        (project / "phase2/stage1/rtl/dut.v").write_text(
+            "module dut(input wire a, output wire y); assign y = 1'b1; endmodule\n")
     got = bio.collect("rtllm", "p1", project)
+    unmeasured = bd._make_ai_review_task(
+        "p1", project, got, ROUTING, 0, run, "PROGRAM")
+    limited = _write_direct_assignment_challenge(unmeasured)
+    source = Path(limited["path"]).read_text().replace(
+        "    a = 1'b0; #1;\n"
+        '    if (y !== 1\'b0) begin $display("VIBEIC_AI_CHALLENGE=FAIL"); $fatal(1); end\n',
+        "")
+    limited["path"] = str(Path(limited["path"]).with_name("limited_program_tb.sv"))
+    Path(limited["path"]).write_text(source)
+    limited["sha256"] = bd._sha256_text(source)
+    limited["prompt_evidence"][0]["supports"] = (
+        "This limited Program test checks equality only when input a is one.")
+    measured = bd._run_verification_challenge(
+        unmeasured["candidate_snapshot"], limited)
+    assert measured["status"] == "PASS", measured
+    (run / "limited_program_native_result.json").write_text(json.dumps(measured))
     task = bd._make_ai_review_task(
         "p1", project, got, ROUTING, 0, run, "PROGRAM",
         program_phases={"phase3_verifying": {"ran": {
-            "step4_functional_evidence": "PASS"}}})
+            "step4_functional_evidence": measured["status"]}}})
+    return run, task
+
+
+@_NEEDS_SIMULATOR
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+def test_program_functional_pass_still_requires_independent_confirmation(
+        tmp_path, legacy_opt_out):
+    _, task = _limited_program_pass_task(tmp_path, constant_output=True)
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
     review = _valid_review(task)
-    assert "verification_test" not in review
+    review.pop("verification_test", None)
     _write_review(task, review)
 
     verdict = bd._validate_ai_review(task)
-    assert verdict["status"] == "ACCEPTED"
+    assert verdict["status"] == "REJECTED", verdict
     assert verdict["challenge_result"] is None
+    assert any("verification_test" in reason for reason in verdict["reasons"])
+
+
+@_NEEDS_SIMULATOR
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+def test_program_pass_cannot_hide_failing_independent_confirmation(
+        tmp_path, legacy_opt_out):
+    _, task = _limited_program_pass_task(tmp_path, constant_output=True)
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
+    review = _valid_review(task)
+    review["verification_test"] = _write_direct_assignment_challenge(task)
+    _write_review(task, review)
+
+    verdict = bd._validate_ai_review(task)
+    assert verdict["status"] == "REJECTED", verdict
+    assert verdict["challenge_result"]["status"] == "FAIL"
+    assert "VIBEIC_AI_CHALLENGE=FAIL" in verdict["challenge_result"]["output"]
+    assert any("AI semantic PASS is not confirmed" in reason
+               for reason in verdict["reasons"])
+
+
+@_NEEDS_SIMULATOR
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+def test_program_pass_and_fresh_independent_confirmation_accept_correct_rtl(
+        tmp_path, legacy_opt_out):
+    _, task = _limited_program_pass_task(tmp_path)
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
+    review = _valid_review(task)
+    review["verification_test"] = _write_direct_assignment_challenge(task)
+    _write_review(task, review)
+
+    verdict = bd._validate_ai_review(task)
+    assert verdict["status"] == "ACCEPTED", verdict
+    assert verdict["challenge_result"]["status"] == "PASS"
+    assert verdict["program_review_coverage"]["status"] == "PASS"
+
+
+@_NEEDS_SIMULATOR
+def test_program_pass_independent_failure_reaches_existing_repair_consumer(tmp_path):
+    run, task = _limited_program_pass_task(tmp_path, constant_output=True)
+    review = _valid_review(task)
+    review["verification_test"] = _write_direct_assignment_challenge(task)
+    _write_review(task, review)
+    refused = bd._validate_ai_review(task)
+    assert refused["status"] == "REJECTED", refused
+    assert refused["challenge_result"]["status"] == "FAIL"
+    review["semantic_review"] = {
+        "verdict": "FAIL",
+        "findings": [{"issue": "output remains one when input is zero"}],
+        "prompt_evidence": review["verification_test"]["prompt_evidence"],
+        "rationale": (
+            "The prompt requires y to track a. Native simulation observes y=1 "
+            "at a=0, proving the constant-output candidate violates that input."),
+    }
+    _write_review(task, review)
+    _solve_report(run, task)
+    challenge = Path(review["verification_test"]["path"]).read_bytes()
+
+    verdict = bd._validate_ai_review(task)
+    assert verdict["status"] == "REPAIR_REQUIRED", verdict
+    assert verdict["challenge_result"]["status"] == "FAIL"
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
+    repairs = bd._read_jsonl(run / bd._REPAIR_WORKLIST)
+    assert repairs[0]["status"] == "AI_SEMANTIC_REPAIR_REQUIRED"
+    assert repairs[0]["verified_challenge"]["sha256"] == \
+        review["verification_test"]["sha256"]
+    assert Path(repairs[0]["verified_challenge"]["path"]).read_bytes() == challenge
+    acceptance = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
+    assert acceptance["pending_repair"] == 1
+    assert acceptance["accepted_ids"] == []
+
+
+@_NEEDS_SIMULATOR
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+def test_program_pass_unavailable_independent_confirmation_is_not_measured(
+        tmp_path, monkeypatch, legacy_opt_out):
+    _, task = _limited_program_pass_task(tmp_path)
+    task["verification_execution"] = {
+        "backend": "host", "selection": "explicit unavailable host-tool control"}
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
+    review = _valid_review(task)
+    review["verification_test"] = _write_direct_assignment_challenge(task)
+    _write_review(task, review)
+    _no_simulator(monkeypatch)
+
+    verdict = bd._validate_ai_review(task)
+    assert verdict["status"] == bd._NOT_MEASURED, verdict
+    assert verdict["reasons"] == []
+    assert verdict["challenge_result"]["status"] == bd._CHALLENGE_UNAVAILABLE
 
 
 @_NEEDS_SIMULATOR

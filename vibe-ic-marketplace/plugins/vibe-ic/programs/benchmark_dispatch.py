@@ -1869,8 +1869,6 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
     if functional_evidence is None:
         functional_evidence = "NOT_RECORDED"
         functional_source = "no step4_functional_evidence record"
-    confirmation_required = functional_evidence != "PASS"
-
     return {
         "schema": _REVIEW_TASK_SCHEMA,
         "id": str(problem_id),
@@ -1906,7 +1904,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
             **({"runner_argv": list(runner_invocation["argv"])} if runner_invocation is not None else {}),
             "functional_evidence": functional_evidence,
             "functional_evidence_source": functional_source,
-            "functional_confirmation_required": confirmation_required,
+            "functional_confirmation_required": True,
         },
         "program_review_obligations": program_review_obligations,
         "review_path": str((run_p / "ai_reviews" / safe /
@@ -2006,9 +2004,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                 },
                 "verification_test": {
                     "_required_when": (
-                        "semantic_review.verdict is FAIL, OR semantic_review."
-                        "verdict is PASS while program_verification."
-                        "functional_confirmation_required is true; write the "
+                        "semantic_review.verdict is FAIL or PASS; write the "
                         "test file to the task challenge_path"),
                     "schema": _CHALLENGE_SCHEMA,
                     "path": challenge_file,
@@ -2168,21 +2164,27 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                 "the same structural contract through the normal repair consumer, "
                 "then return through Program gates and fresh hash-bound review"),
             "semantic_pass_action": (
-                "When PROGRAM has no PASS functional evidence, a semantic PASS "
+                "Every semantic PASS, including after PROGRAM functional PASS, "
                 "must include a self-contained prompt-derived executable test "
-                "at challenge_path. The frozen candidate must PASS that test, "
+                "at challenge_path. Derive the reference and obligations from "
+                "prompt_path independently of the candidate; cover the input's "
+                "explicit positive, negative, boundary, reset and parameter "
+                "behavior where specified. Never infer the correct reference "
+                "from the candidate. Execute the test and review its native "
+                "output. The frozen candidate must PASS that test, "
                 "and the current plus inherited active tests must cover every "
                 "block-eligible item in program_review_obligations; one passing "
                 "example is not whole-spec confirmation. An unrunnable test is "
                 "NOT_MEASURED and a failing or coverage-incomplete test cannot "
                 "authorize acceptance."),
             "semantic_pass_verification_test": {
-                "required": confirmation_required,
+                "required": True,
                 "required_result_on_reviewed_candidate": "PASS",
                 "required_program_coverage": "ALL_BLOCKING_OBLIGATIONS",
                 "program_review_obligations_sha256": (
                     program_review_obligations["sha256"]),
-                "reason": ("PROGRAM step4_functional_evidence is "
+                "reason": ("Independent confirmation is required; PROGRAM "
+                           "step4_functional_evidence is "
                            f"{functional_evidence!r}"),
                 "blind_source": "prompt_path only",
             },
@@ -4118,10 +4120,6 @@ def _validate_ai_review(task: dict, *,
     if not isinstance(confirmation_required, bool):
         reasons.append(
             "program_verification.functional_confirmation_required must be boolean")
-        confirmation_required = True
-    if confirmation_required != (functional_evidence != "PASS"):
-        reasons.append(
-            "functional confirmation requirement contradicts Program evidence")
     if semantic_verdict == "NEEDS_CLARIFICATION":
         from spec_review_lint import validate_spec_clarification
 
@@ -4232,14 +4230,13 @@ def _validate_ai_review(task: dict, *,
             elif challenge_result.get("status") != "FAIL":
                 reasons.append("AI finding is not proven: the reviewed candidate "
                                "must fail the prompt-derived verification test")
-    elif (semantic_verdict == "PASS"
-          and (confirmation_required or supersession_requested)):
+    elif semantic_verdict == "PASS":
         challenge, challenge_reasons = _challenge_from_review(
             task, review, prompt_text,
             required_for=(
                 "challenge supersession replacement"
                 if supersession_requested
-                else "semantic PASS without Program functional evidence"))
+                else "every semantic PASS"))
         reasons.extend(challenge_reasons)
         if challenge is not None:
             challenge_result = _run_verification_challenge(
@@ -4341,7 +4338,7 @@ def _validate_ai_review(task: dict, *,
             reasons.append("repair does not pass every immutable verification "
                            "test that proved its parent candidate wrong")
     program_review_coverage = None
-    if (((semantic_verdict == "PASS" and confirmation_required)
+    if ((semantic_verdict == "PASS"
          or (semantic_verdict == "FAIL" and prompt_structural))
             and (challenge_result or {}).get("status") == "PASS"):
         active_challenges = [challenge] if challenge is not None else []
