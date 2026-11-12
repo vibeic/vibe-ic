@@ -120,7 +120,7 @@ The canonical, machine-readable sources you MUST consult (never guess the flow):
 `benchmark/CAPTURE_ROUTING.json` (program → skill; its `flow_steps` map names, for
 every steps.json row, the skills that row's review reads). Use each row's current table
 position and `name`. Each `steps/<name>/result.json` carries `review_skills`: the routed
-skill files and every `## Captured rule` in them (line, heading, first sentence). Read
+skill files and every `## Captured rule` or `### Skill:` in them (line, heading, first sentence). Read
 those rules, then each native report, actual value and original limit, then AI review
 its meaning. A rule learned on a step goes into the skill that step routes to. Missing native data remains `NOT_MEASURED`; a
 summary or deferred obligation cannot establish PASS. The readable summary:

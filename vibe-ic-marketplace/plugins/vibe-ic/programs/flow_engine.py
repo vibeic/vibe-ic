@@ -53,7 +53,7 @@ def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
         lines = path.read_text().splitlines()
         rules = []
         for number, line in enumerate(lines, 1):
-            if re.match(r"#{2,3} .*Captured rule", line):
+            if re.match(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)", line):
                 paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
                 body = " ".join(paragraph.split())
                 rules.append({"line": number, "heading": line.lstrip("#").strip(),
