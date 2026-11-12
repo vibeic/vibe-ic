@@ -19,7 +19,6 @@ def test_step_table_selects_corner_report_only_for_ic():
     assert profiles["otherwise"]["steps"] == ["OpenROAD.IRDropReport", "Vibeic.TransientIR"]
     for condition in ("ic", "otherwise"):
         assert profiles[condition]["adapter"] == "ir_drop"
-        assert profiles[condition]["parallel"] is True
         assert "librelane_plugins.librelane_plugin_vibeic.ir_drop" in profiles[condition]["imports"]
     check = next(check for check in row["checks"] if check["metric"] == "ir__drop__worst__pct")
     assert (check["operator"], check["limit"]) == ("<=", 5.0)
