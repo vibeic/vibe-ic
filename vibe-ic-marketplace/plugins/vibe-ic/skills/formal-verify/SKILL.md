@@ -486,3 +486,21 @@ In a multi-task deck, put both markers under the same task prefix. The adapter
 preserves that condition on every generated native command. A scoped marked
 task must not run its preprocessing in an original whole-design task, nor clear
 that task's failure. Verify both native results through the normal consumer.
+
+## Captured rule — a period monitor that is never active
+
+A maximal-length check counts advances from the reset seed and is switched off
+by a sticky flag once the register is reseeded or perturbed. Before attempting
+any argument about the period, ask whether the register can advance at all
+while that flag is clear. In an integration that reseeds the generator before
+its first use it cannot, and then the period statements hold for a short
+reason: flag clear outside reset implies counter 0 and state equal to the
+reset seed.
+
+Add exactly that implication to the owned harness as a combinational
+assertion on the real flag, counter and state, next to the unchanged original
+statements, and let the task prove all of them together at the original
+bounds. It is never an assumption. If the tool refutes it, the register does
+advance unperturbed and the full period has to be argued instead. Report the
+result as what it is: the statements are proved for this integration because
+the monitored sequence never starts, not because 2^n-1 steps were covered.
