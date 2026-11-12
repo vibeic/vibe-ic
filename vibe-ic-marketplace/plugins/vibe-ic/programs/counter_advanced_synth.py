@@ -999,23 +999,30 @@ def _dia_freq_div(prompt, ins, outs, top):
     if is_odd and not (is_even and N % 2 == 0):
         # ODD divider: dual-edge counters cnt1/cnt2 each to NUM_DIV-1, toggle at
         # NUM_DIV/2, OR the two phase outputs (the prose's stated algorithm).
-        cw = max(2, N.bit_length())
+        from canonical_primitive_synth import _odd_declared_phase
+        phase = _odd_declared_phase(prompt)
+        if phase in {"conflict", "unsupported"}:
+            return None
+        width = _declared_counter_width(prompt)
+        cw = str(width) if width else "((NUM_DIV > 1) ? $clog2(NUM_DIV) : 1)"
+        count1 = "(cnt1 == NUM_DIV-1 ? 0 : cnt1 + 1'b1)" if phase == "post" else "cnt1"
+        count2 = "(cnt2 == NUM_DIV-1 ? 0 : cnt2 + 1'b1)" if phase == "post" else "cnt2"
         body = (
             f"  parameter NUM_DIV = {N};\n"
-            f"  reg [{cw-1}:0] cnt1, cnt2;\n"
+            f"  reg [{cw}-1:0] cnt1, cnt2;\n"
             f"  reg clk_div1, clk_div2;\n"
             f"  always @(posedge {clk} or {rst_edge})\n"
             f"    if ({rst_test}) cnt1 <= 0;\n"
             f"    else if (cnt1 < NUM_DIV-1) cnt1 <= cnt1 + 1'b1; else cnt1 <= 0;\n"
             f"  always @(posedge {clk} or {rst_edge})\n"
             f"    if ({rst_test}) clk_div1 <= 1'b1;\n"
-            f"    else if (cnt1 < NUM_DIV/2) clk_div1 <= 1'b1; else clk_div1 <= 1'b0;\n"
+            f"    else if ({count1} < NUM_DIV/2) clk_div1 <= 1'b1; else clk_div1 <= 1'b0;\n"
             f"  always @(negedge {clk} or {rst_edge})\n"
             f"    if ({rst_test}) cnt2 <= 0;\n"
             f"    else if (cnt2 < NUM_DIV-1) cnt2 <= cnt2 + 1'b1; else cnt2 <= 0;\n"
             f"  always @(negedge {clk} or {rst_edge})\n"
             f"    if ({rst_test}) clk_div2 <= 1'b1;\n"
-            f"    else if (cnt2 < NUM_DIV/2) clk_div2 <= 1'b1; else clk_div2 <= 1'b0;\n"
+            f"    else if ({count2} < NUM_DIV/2) clk_div2 <= 1'b1; else clk_div2 <= 1'b0;\n"
             f"  assign {q_name} = clk_div1 | clk_div2;\n"
         )
         return _emit(top, ports, body)
