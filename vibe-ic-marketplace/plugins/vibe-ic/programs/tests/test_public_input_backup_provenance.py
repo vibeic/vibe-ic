@@ -224,7 +224,7 @@ def test_output_changed_after_completion_does_not_run(tmp_path, monkeypatch):
     assert calls == []
 
 
-def _public_task(tmp_path, context=None):
+def _public_task(tmp_path, context=None, *, candidate=CHANGED):
     project, run = tmp_path / "project", tmp_path / "run"
     prompt = "Optimize the supplied module while preserving its behavior and interface."
     if context is None:
@@ -235,9 +235,9 @@ def _public_task(tmp_path, context=None):
     bio.stage("cvdp", {"id": record["id"], "record": record}, project)
     rtl = project / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)
-    (rtl / "unit.v").write_text(CHANGED)
+    (rtl / "unit.v").write_text(candidate)
     task = bd._make_ai_review_task(record["id"], project,
-        {"ok": True, "completion": CHANGED, "rtl_gen": "BOUNDARY_CONTROL_ONLY"},
+        {"ok": True, "completion": candidate, "rtl_gen": "BOUNDARY_CONTROL_ONLY"},
         {"nature": "optimization" if context else "spec_generation",
          "route": "plugin_loop", "source": "synthetic-public"},
         1, run, "PROGRAM")
@@ -267,7 +267,7 @@ def test_public_dependency_paths_survive_stage_and_review(tmp_path):
 
 @pytest.mark.parametrize("mutation", ["intact", "bytes", "missing", "task", "prompt", "allowlist"])
 def test_changed_original_is_rejected_at_review_consumer(tmp_path, mutation):
-    project, task = _public_task(tmp_path)
+    project, task = _public_task(tmp_path, candidate=ORIGINAL)
     review = {"schema": bd._AI_REVIEW_SCHEMA, "id": task["id"],
               "prompt_sha256": task["prompt_sha256"], "rtl_sha256": task["rtl_sha256"],
               "source_sha256": (task.get("public_original_input") or {}).get("source_sha256"),
@@ -276,9 +276,14 @@ def test_changed_original_is_rejected_at_review_consumer(tmp_path, mutation):
               "routing": {"verdict": "AGREE", "ai_nature": "optimization"},
               "semantic_review": {"verdict": "PASS", "findings": [],
                                   "rationale": "Synthetic consumer boundary control."}}
-    # A pre-existing functional PASS isolates provenance from simulator policy.
-    task["program_verification"]["functional_confirmation_required"] = False
     task["program_verification"]["functional_evidence"] = "PASS"
+    confirmation = review_fixture._write_direct_assignment_challenge(task)
+    challenge = Path(confirmation["path"])
+    source = challenge.read_text().replace("dut candidate", "TopModule candidate")
+    challenge.write_text(source)
+    confirmation["sha256"] = bd._sha256_text(source)
+    confirmation["prompt_evidence"][0]["excerpt"] = "preserving its behavior and interface"
+    review["verification_test"] = confirmation
     if mutation in {"bytes", "missing"}:
         path = Path((task.get("public_original_input_paths") or [project / "input/rtl/unit.v"])[0])
         if mutation == "bytes":

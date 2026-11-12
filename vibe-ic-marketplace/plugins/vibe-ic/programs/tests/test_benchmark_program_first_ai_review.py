@@ -1537,7 +1537,7 @@ def test_static_ai_pass_is_blocked_without_program_functional_evidence(tmp_path)
 
     verdict = bd._validate_ai_review(task)
     assert verdict["status"] == "REJECTED"
-    assert any("semantic PASS without Program functional evidence" in reason
+    assert any("every semantic PASS" in reason
                for reason in verdict["reasons"])
 
 
@@ -1559,6 +1559,8 @@ def _limited_program_pass_task(tmp_path, *, constant_output=False):
     limited["path"] = str(Path(limited["path"]).with_name("limited_program_tb.sv"))
     Path(limited["path"]).write_text(source)
     limited["sha256"] = bd._sha256_text(source)
+    limited["prompt_evidence"][0]["supports"] = (
+        "This limited Program test checks equality only when input a is one.")
     measured = bd._run_verification_challenge(
         unmeasured["candidate_snapshot"], limited)
     assert measured["status"] == "PASS", measured
@@ -1571,8 +1573,12 @@ def _limited_program_pass_task(tmp_path, *, constant_output=False):
 
 
 @_NEEDS_SIMULATOR
-def test_program_functional_pass_still_requires_independent_confirmation(tmp_path):
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+def test_program_functional_pass_still_requires_independent_confirmation(
+        tmp_path, legacy_opt_out):
     _, task = _limited_program_pass_task(tmp_path, constant_output=True)
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
     review = _valid_review(task)
     review.pop("verification_test", None)
     _write_review(task, review)
@@ -1584,8 +1590,12 @@ def test_program_functional_pass_still_requires_independent_confirmation(tmp_pat
 
 
 @_NEEDS_SIMULATOR
-def test_program_pass_cannot_hide_failing_independent_confirmation(tmp_path):
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+def test_program_pass_cannot_hide_failing_independent_confirmation(
+        tmp_path, legacy_opt_out):
     _, task = _limited_program_pass_task(tmp_path, constant_output=True)
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
     review = _valid_review(task)
     review["verification_test"] = _write_direct_assignment_challenge(task)
     _write_review(task, review)
@@ -1599,8 +1609,12 @@ def test_program_pass_cannot_hide_failing_independent_confirmation(tmp_path):
 
 
 @_NEEDS_SIMULATOR
-def test_program_pass_and_fresh_independent_confirmation_accept_correct_rtl(tmp_path):
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+def test_program_pass_and_fresh_independent_confirmation_accept_correct_rtl(
+        tmp_path, legacy_opt_out):
     _, task = _limited_program_pass_task(tmp_path)
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
     review = _valid_review(task)
     review["verification_test"] = _write_direct_assignment_challenge(task)
     _write_review(task, review)
@@ -1614,10 +1628,20 @@ def test_program_pass_and_fresh_independent_confirmation_accept_correct_rtl(tmp_
 @_NEEDS_SIMULATOR
 def test_program_pass_independent_failure_reaches_existing_repair_consumer(tmp_path):
     run, task = _limited_program_pass_task(tmp_path, constant_output=True)
-    review = _proven_fail_review(task)
-    review["semantic_review"]["rationale"] = (
-        "The prompt requires y to track a. Native simulation observes y=1 "
-        "at a=0, proving the constant-output candidate violates that input.")
+    review = _valid_review(task)
+    review["verification_test"] = _write_direct_assignment_challenge(task)
+    _write_review(task, review)
+    refused = bd._validate_ai_review(task)
+    assert refused["status"] == "REJECTED", refused
+    assert refused["challenge_result"]["status"] == "FAIL"
+    review["semantic_review"] = {
+        "verdict": "FAIL",
+        "findings": [{"issue": "output remains one when input is zero"}],
+        "prompt_evidence": review["verification_test"]["prompt_evidence"],
+        "rationale": (
+            "The prompt requires y to track a. Native simulation observes y=1 "
+            "at a=0, proving the constant-output candidate violates that input."),
+    }
     _write_review(task, review)
     _solve_report(run, task)
     challenge = Path(review["verification_test"]["path"]).read_bytes()
@@ -1637,9 +1661,14 @@ def test_program_pass_independent_failure_reaches_existing_repair_consumer(tmp_p
 
 
 @_NEEDS_SIMULATOR
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
 def test_program_pass_unavailable_independent_confirmation_is_not_measured(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, legacy_opt_out):
     _, task = _limited_program_pass_task(tmp_path)
+    task["verification_execution"] = {
+        "backend": "host", "selection": "explicit unavailable host-tool control"}
+    if legacy_opt_out:
+        task["program_verification"]["functional_confirmation_required"] = False
     review = _valid_review(task)
     review["verification_test"] = _write_direct_assignment_challenge(task)
     _write_review(task, review)
