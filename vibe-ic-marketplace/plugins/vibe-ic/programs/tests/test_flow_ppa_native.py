@@ -332,6 +332,33 @@ def test_level3_overall_requires_area_power_and_setup_but_does_not_score_hold(tm
         assert result['baseline'] is None
 
 
+@pytest.mark.parametrize('dies,delta', [((26000.0, 26360.1), '+1.38%'), ((None, 26360.1), 'NOT_MEASURED')])
+def test_level3_reports_the_die_footprint_without_scoring_it(tmp_path, dies, delta):
+    settings = {'PDK': 'process', 'STD_CELL_LIBRARY': 'cells',
+                'CLOCK_PERIOD': 20, 'STA_CORNERS': ['nominal']}
+
+    def trial(name, area, die):
+        metrics = {'design__instance__area': area, 'power__total': .01,
+                   'timing__setup__ws': 1, 'timing__hold__ws': .1}
+        if die is not None:
+            metrics['design__die__area'] = die
+        return {'name': name, 'project': str(tmp_path / name), 'all_pass': True,
+                'resolved_settings': settings, 'violation_metrics': {}, 'metrics': metrics,
+                'rows': [{'name': 'final_electrical_analysis', 'status': 'PASS'}]}
+
+    adopted, baseline = trial('adopted', 90, dies[0]), trial('native', 100, dies[1])
+    baseline.update(backend='librelane', native_settings={'SYNTH_STRATEGY': 'AREA 2'})
+    report = {'variants': [adopted, baseline], 'native_searches': [],
+              'weights': native.objective_weights(tmp_path)}
+    result = native.finish_report(report, {'variants': [adopted], 'selected': 'adopted',
+                                          'selected_project': adopted['project']}, tmp_path)
+    comparison = result['comparison_to_baseline']
+    assert comparison['metrics']['die_area'] == {'adopted': dies[0], 'baseline': dies[1],
+                                                 'baseline_delta_pct': delta}
+    assert 'verdict' not in comparison['metrics']['die_area']
+    assert '| Die area, macro footprint (µm²) |' in (tmp_path / 'RESULT.md').read_text()
+
+
 def test_orfs_make_consumes_resolved_librelane_path_values(tmp_path):
     rtl, include = tmp_path / 'rtl/top.v', tmp_path / 'rtl'
     text = tuner.make_config({'DESIGN_NAME': 'unit', 'VERILOG_FILES': [rtl],

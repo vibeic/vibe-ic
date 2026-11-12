@@ -30,7 +30,8 @@ ENTRY = Path(__file__).with_name("vibe_ic_one_shot_runner.py")
 OVERRIDES = Path("work/flow/native_overrides.json")
 METRICS = {
     "Cells": "design__instance__count", "Area (um2)": "design__instance__area",
-    "Core (um2)": "design__core__area", "Power (W)": "power__total",
+    "Core (um2)": "design__core__area", "Die (um2)": "design__die__area",
+    "Power (W)": "power__total",
     "Wirelength (um)": "route__wirelength",
     "Setup slack (ns)": "timing__setup__ws", "Hold slack (ns)": "timing__hold__ws",
     "Slew violations": "design__max_slew_violation__count",

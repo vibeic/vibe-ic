@@ -286,6 +286,15 @@ def finish_report(report, level2, output):
                 else:
                     change = f"{delta * scale:+.6g}" if delta is not None else "NOT_MEASURED"
                 lines.append(f"| {label} | {adopted_value} | {baseline_value} | {change} | {verdict} |")
+            # The die is the footprint an integrator places; reported beside the
+            # scored rows, not scored, so the adoption rule stays unchanged.
+            dies = [(row.get("metrics") or {}).get("design__die__area") for row in (adopted, winner)]
+            delta = (f"{(dies[1] / dies[0] - 1) * 100:+.2f}%" if all(numeric(v) for v in dies) and dies[0]
+                     else "NOT_MEASURED")
+            comparison["die_area"] = {"adopted": dies[0], "baseline": dies[1], "baseline_delta_pct": delta}
+            lines.append("| Die area, macro footprint (µm²) | "
+                         + " | ".join(f"{v:.7g}" if numeric(v) else "NOT_MEASURED" for v in dies)
+                         + f" | {delta} | reported, not scored |")
             outcomes = [comparison[key]["verdict"] for key in ("area", "power", "setup_slack")]
             if "NOT_MEASURED" not in outcomes:
                 overall = "better" if (adopted["all_pass"] and winner["all_pass"]
