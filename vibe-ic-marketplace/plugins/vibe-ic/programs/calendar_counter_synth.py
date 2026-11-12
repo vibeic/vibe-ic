@@ -1,31 +1,5 @@
 #!/usr/bin/env python3
-"""calendar_counter_synth.py — deterministic, chip-AGNOSTIC SOLVER for the CASCADED
-modulo-counter family (a perpetual calendar / digital clock: sec/min/hour, or any
-number of stated cascaded rollover fields), spec-prose -> structured JSON -> RTL.
-
-WHY (§4.2 "deterministic-program parse + emit"): a cascaded-counter prompt states the
-WHOLE machine in regular prose — a per-field rollover range and a cascade dependency
-("when Secs=59, Mins increases"). That structure is parseable by a deterministic
-program; once it is in a COMPLETE structured record, emitting cascaded modulo counters
-is a FORMULA, not an authoring judgment. Generalizes to any number of stated cascaded
-fields, ordered LSB..MSB (fastest first); field[i] increments on the wrap of all
-faster fields.
-
-This solver is the canonical owner of the cascaded-counter shape (no native
-VerilogEval twin exists). It fires ONLY on STATED structure:
-
-  * ports come from the shared prose-bridge -> port_parser chain (the dialect's
-    "Input ports:" prose);
-  * each counter-field output carries a STATED rollover range ("0 to 59", "0-23");
-    an UNSTATED range is an honest SKIP (§4.05) — never guess a rollover bound;
-  * the cascade order is read from the stated dependency prose ("when X=max, Y
-    increases"); an unresolvable order is an honest SKIP — never guess the direction.
-
-API:  synth(prompt_text, top=None) -> RTL string | None
-      (top defaults to the prompt's "Module name:" line — the name the testbench
-       instantiates by; an explicit top overrides it.)
-chip-AGNOSTIC, deterministic, pure parse + emit.
-"""
+"""Emit a fully described cascade of modulo counters."""
 from __future__ import annotations
 
 import re
@@ -44,22 +18,10 @@ except Exception:  # pragma: no cover - import guard for standalone smoke
     _bridge = None
     _pp = None
 
-# Reset-polarity + reset-name reconciliation are the SHARED general fixes owned by
-# the detector canonical; reuse them so the convention is identical everywhere.
-try:
-    from behavioral_fsm_synth import (  # noqa: E402
-        _reset_active_low as _shared_reset_active_low,
-        _dia_canonical_reset_name as _shared_canonical_reset_name,
-    )
-except Exception:  # pragma: no cover
-    _shared_reset_active_low = None
-    _shared_canonical_reset_name = None
+from behavioral_fsm_synth import _parse_reset_level
 
 
 def module_name(text: str) -> Optional[str]:
-    """The module name the testbench instantiates by — the token under the
-    'Module name:' header or 'module named `Foo`' prose. None if absent
-    (=> SKIP, never guess a name)."""
     # Standard header: "Module name: Foo" or "**Module Name**:\n`foo`"
     m = re.search(r"Module\s*name\s*[:：]\s*\n?\s*[`']?([A-Za-z_]\w*)[`']?", text, re.I)
     if m:
@@ -104,25 +66,6 @@ def _find_reset(inames: List[str]) -> Optional[str]:
     return None
 
 
-def _reset_active_low(name: str, text: str) -> bool:
-    if _shared_reset_active_low is not None:
-        return _shared_reset_active_low(name, text)
-    nm = name.lower()
-    if nm.endswith("_n") or nm.endswith("_b") or nm.endswith("_l"):
-        return True
-    if re.search(r"active[\s_-]*low", text, re.I):
-        return True
-    return False
-
-
-def _canonical_reset_name(name: str, active_low: bool) -> str:
-    if _shared_canonical_reset_name is not None:
-        return _shared_canonical_reset_name(name, active_low)
-    if active_low and name.lower() in ("reset_n", "resetn", "nreset", "nrst", "reset_b", "rstn"):
-        return "rst_n"
-    return name
-
-
 def _expand_name(name: str) -> str:
     """Expands shorthand port names (e.g., 'sec') to their full forms (e.g., 'seconds')."""
     if name.lower() == "sec":
@@ -143,55 +86,15 @@ def _name_pat(name: str) -> str:
     if stem.endswith("s") or stem.endswith("S"):
         stem = stem[:-1] # Strip trailing 's' once
     return r"\b" + re.escape(stem) + r"s?\b"
-    return r"\b" + re.escape(stem) + r"s?\b"
 
 
 def _field_modulo(text: str, name: str) -> Optional[int]:
-    """Modulo (wrap count) for a counter field, from a stated range tied to its name
-    or its role. Look for a range '<lo> to <hi>' / '<lo>-<hi>' and for the explicit
-    wrap value '=<hi>' the prose uses ('Secs=59', 'Hours ... 0-23')."""
-    # Use expanded name for pattern matching in the prose
-    expanded_name = _expand_name(name)
-    npat = _name_pat(expanded_name)
-
-    # Handle BCD-specific patterns: "24-hour format" or "Hours 0-23" implies ms_hr wraps at 3 (0-2)
-    if name.lower() in ("ms_hr", "hr_tens"):
-        if re.search(r"24\s*[-–]?\s*hour", text, re.I):
-            return 3  # 0-2
-        # BCD hours "0 to 23" / "0-23" → ms_hr is the tens digit (0-2)
-        if re.search(r"hour[^.\n]{0,40}?(?:from\s+)?0\s*(?:to|-|–|~)\s*23", text, re.I):
-            return 3  # 0-2
-
-    # Handle BCD-specific patterns: "reach(es) 5" implies ms_min/ms_sec wraps at 6 (0-5)
-    if name.lower() in ("ms_min", "min_tens"):
-        if re.search(r"reach(?:es)?\s+5", text, re.I) or re.search(r"5\s+minutes", text, re.I):
-            return 6  # 0-5
-    if name.lower() in ("ms_sec", "sec_tens"):
-        if re.search(r"reach(?:es)?\s+5", text, re.I) or re.search(r"5\s+seconds", text, re.I):
-            return 6  # 0-5
-
-    # Handle BCD-specific patterns: "reach(es) 9" implies ls_* fields wrap at 10 (0-9)
-    if name.lower().startswith("ls_"):
-        if re.search(r"\b9\b", text, re.I) or re.search(rf"{npat}\s*.*?\s+reach(?:es)?\s+9", text, re.I):
-            return 10  # 0-9
-
-    for m in re.finditer(npat + r"[^.\n]{0,40}?(?:from\s+)?(\d+)\s*(?:to|-|–|~|until)\s*(\d+)", text, re.I):
-        lo, hi = int(m.group(1)), int(m.group(2))
-        if lo == 0 and hi >= 1:
-            return hi + 1
-    # explicit modulo without range, e.g. "Secs counts up to 59"
-    for m in re.finditer(npat + r"[^.\n]{0,40}?(?:counts\s+up\s+to|wraps\s+at|reaches)\s*(\d+)", text, re.I):
-        hi = int(m.group(1))
-        if hi >= 1:
-            return hi + 1
-    hi_vals = set()
-    for m in re.finditer(npat + r"\s*(?:=|==|is|reaches)\s*(\d+)", text, re.I):
-        hi_vals.add(int(m.group(1)))
-    for m in re.finditer(npat + r"[^.\n]{0,40}?\bfrom\s+0\s+to\s+(\d+)", text, re.I):
-        hi_vals.add(int(m.group(1)))
-    if len(hi_vals) == 1:
-        return next(iter(hi_vals)) + 1
-    return None
+    ranges = {(int(lo), int(hi)) for lo, hi in re.findall(
+        _name_pat(name) + r"[^.\n]{0,40}?(?:from\s+)?(\d+)\s*(?:to|-|–|~|until)\s*(\d+)", text, re.I)}
+    if len(ranges) != 1:
+        return None
+    lo, hi = next(iter(ranges))
+    return hi + 1 if lo == 0 and hi >= 1 else None
 
 
 def _calendar_cascade_order(text: str, names: List[str]) -> Optional[List[str]]:
@@ -202,34 +105,6 @@ def _calendar_cascade_order(text: str, names: List[str]) -> Optional[List[str]]:
     sentences = re.split(r"(?<=[.\n])", text)
     for sent in sentences:
         for a in names:
-            # Handle BCD-specific patterns: "when seconds wrap, increment minutes"
-            if a.lower() in ("ms_min", "ls_min"):
-                if re.search(r"when\s+seconds\s+wrap", sent, re.I):
-                    depends[a].add("ms_sec")
-                    depends[a].add("ls_sec")
-            if a.lower() in ("ms_hr", "ls_hr"):
-                if re.search(r"when\s+minutes\s+wrap", sent, re.I):
-                    depends[a].add("ms_min")
-                    depends[a].add("ls_min")
-            # Handle multi-field dependencies (e.g., ls_min depends on ms_sec and ls_sec)
-            if a.lower() in ("ls_min", "ls_hr"):
-                if re.search(r"when\s+seconds\s+reach\s+59", sent, re.I):
-                    depends[a].add("ms_sec")
-                    depends[a].add("ls_sec")
-            if a.lower() in ("ms_hr"):
-                if re.search(r"when\s+minutes\s+reach\s+59", sent, re.I):
-                    depends[a].add("ms_min")
-                    depends[a].add("ls_min")
-            # Handle BCD-specific patterns: "when seconds reach 5, increment minutes"
-            if a.lower() in ("ms_min", "ls_min"):
-                if re.search(r"when\s+seconds\s+reach\s+5", sent, re.I):
-                    depends[a].add("ms_sec")
-                    depends[a].add("ls_sec")
-            # Handle BCD-specific patterns: "when minutes reach 5, increment hours"
-            if a.lower() in ("ms_hr", "ls_hr"):
-                if re.search(r"when\s+minutes\s+reach\s+5", sent, re.I):
-                    depends[a].add("ms_min")
-                    depends[a].add("ls_min")
             inc_re = re.compile(
                 r"(?:increase|increment|increases|increments|increased|incremented|overflow|overflows|rolls\s*over)"
                 r"(?P<gap>[^.\n]{0,24}?)"
@@ -272,29 +147,8 @@ def _calendar_cascade_order(text: str, names: List[str]) -> Optional[List[str]]:
                     depends[a].add(b)
     deps_count = {n: len(depends[n]) for n in names}
     order = sorted(names, key=lambda n: deps_count[n])
-    if len(set(deps_count[n] for n in names)) != len(names):
-        # Fallback: deterministic time-unit hierarchy. Handles BOTH the BCD split
-        # names (ls_/ms_ prefix, sec<min<hr) AND plain time-unit names
-        # (Secs<Mins<Hours) — the plain case previously fell to (99,99) for every
-        # field, so `sorted` kept the MSB-first PORT-DECLARATION order (Hours first)
-        # and INVERTED the cascade. chip-AGNOSTIC time-unit rank.
-        _UNIT = (("sec", 0), ("second", 0), ("min", 1), ("minute", 1),
-                 ("hr", 2), ("hour", 2), ("day", 3), ("date", 3),
-                 ("month", 4), ("year", 5))
-        def _bcd_rank(n: str):
-            parts = n.split("_")
-            if len(parts) == 2:
-                unit_order = {"sec": 0, "min": 1, "hr": 2}
-                base = unit_order.get(parts[1], 99)
-                offset = 0 if parts[0] == "ls" else 1
-                return (base, offset)
-            # plain time-unit name: rank by the longest unit substring it contains.
-            low = n.lower()
-            for stem, rank in sorted(_UNIT, key=lambda t: -len(t[0])):
-                if stem in low:
-                    return (rank, 0)
-            return (99, 99)
-        order = sorted(names, key=_bcd_rank)
+    if any(depends[name] != set(order[:i]) for i, name in enumerate(order)):
+        return None
     return order
 
 
@@ -318,19 +172,33 @@ def parse_calendar(text: str) -> Optional[dict]:
     name_to_mod: Dict[str, int] = {}
     for name, width in outs:
         mod = _field_modulo(text, name)
-        if mod is None:
+        if mod is None or mod > (1 << width):
             return None  # an unstated range -> SKIP (never guess a rollover bound)
         name_to_mod[name] = mod
     order = _calendar_cascade_order(text, [n for n, _ in outs])
     if order is None:
         return None
+    if not re.search(_name_pat(order[0]) + r"[^.\n]*(?:increments?|increases?)[^.\n]*(?:every|each) clock", text, re.I):
+        return None
+    if any(int(n) != 1 for n in re.findall(r"increments?\s+by\s+(\d+)", text, re.I)):
+        return None
     fields: List[Tuple[str, int, int]] = []
     for name in order:
         width = _width_of(outs, name)
         fields.append((name, width, name_to_mod[name]))
-    active_low = _reset_active_low(rst, text)
+    reset = _parse_reset_level(text)
+    edges = set(re.findall(r"\b(posedge|negedge)\s+" + re.escape(clk) + r"\b", text))
+    for words, edge in (("rising|positive", "posedge"), ("falling|negative", "negedge")):
+        if re.search(rf"\b(?:{words})[- ]edge(?:\s+of(?:\s+the)?)?\s+(?:clock|{re.escape(clk)})\b", text, re.I):
+            edges.add(edge)
+    if reset is None or len(edges) != 1 or not re.search(r"reset[^.\n]*all (?:fields|counters)[^.\n]*(?:zero|0\b)", text, re.I):
+        return None
+    for name, _, mod in fields:
+        if any(int(v) != mod-1 for v in re.findall(_name_pat(name) + r"\s*(?:=|==|reaches?|reaching)\s*(\d+)", text, re.I)):
+            return None
+    active_low = not reset[1]
     return {"kind": "calendar", "ports": {"clk": clk, "reset": rst, "fields": fields},
-            "reset_active_low": active_low}
+            "reset_active_low": active_low, "reset_async": reset[0], "clock_edge": next(iter(edges))}
 
 
 def _emit_calendar(rec: dict, top: str) -> str:
@@ -338,9 +206,11 @@ def _emit_calendar(rec: dict, top: str) -> str:
     clk, rst = p["clk"], p["reset"]
     fields = p["fields"]  # fastest -> slowest
     active_low = rec["reset_active_low"]
-    rst_name = _canonical_reset_name(rst, active_low)
+    rst_name = rst
     rst_lvl = f"!{rst_name}" if active_low else rst_name
-    edge = f"posedge {clk}" + (f" or negedge {rst_name}" if active_low else f" or posedge {rst_name}")
+    edge = f"{rec['clock_edge']} {clk}"
+    if rec["reset_async"]:
+        edge += f" or {'negedge' if active_low else 'posedge'} {rst_name}"
 
     L = [
         "// program-EMITTED cascaded modulo-counter calendar/clock from the STATED",
@@ -376,8 +246,6 @@ def _emit_calendar(rec: dict, top: str) -> str:
 
 
 def synth(prompt_text: str, top: Optional[str] = None) -> Optional[str]:
-    """Parse the prompt into a structured cascaded-counter record and EMIT RTL, or
-    None (SKIP). `top` defaults to the prompt's 'Module name:' line (the TB binds)."""
     try:
         rec = parse_calendar(prompt_text)
     except Exception:
