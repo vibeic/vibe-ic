@@ -66,6 +66,29 @@ def test_a_step_without_a_routed_skill_reads_the_default_expert_file(tmp_path):
     assert [rule["line"] for rule in result["review_skills"][0]["captured_rules"]] == rule_lines(default)
 
 
+@pytest.mark.parametrize("name, heading", [
+    ("structural_rtl_preflight", "Skill: port-name authority comes from the supplied interface contract"),
+    ("rtl_validation_and_lint", 'Skill: fix a "mixing blocking and non-blocking" lint warning IN PLACE'),
+    ("rtl_cdc_and_rdc", "Skill: carry a single-cycle event across clock domains as a HELD level"),
+    ("implemented_netlist_cdc_and_rdc", "Skill: a multi-clock bridge clocks each side's logic"),
+    ("analog_block_signoff", "Skill: flow signoff judgment"),
+    ("signoff_aggregation", "Skill: flow signoff judgment"),
+])
+def test_step_review_receives_existing_relevant_craft(tmp_path, name, heading):
+    result = finished(tmp_path, name)
+    expected = ("skills/compliance-gate-spot-check/SKILL.md" if "signoff" in name
+                else "skills/rtl-review/SKILL.md")
+    craft = next(entry for entry in result["review_skills"] if entry["skill"] == expected)
+    assert any(rule["heading"].startswith(heading) for rule in craft["captured_rules"])
+
+
+@pytest.mark.parametrize("name", ["early_fpga_verification", "final_fpga_verification"])
+def test_fpga_review_receives_existing_led_observation_craft(tmp_path, name):
+    result = finished(tmp_path, name)
+    assert "skills/fpga-led-probe-allocation/SKILL.md" in [
+        entry["skill"] for entry in result["review_skills"]]
+
+
 @pytest.mark.parametrize("heading", ["## Captured rule — wires", "### Skill: Wires"])
 def test_the_rule_lead_is_the_first_sentence_of_the_rule(tmp_path, heading):
     routing = tmp_path / "benchmark/CAPTURE_ROUTING.json"
