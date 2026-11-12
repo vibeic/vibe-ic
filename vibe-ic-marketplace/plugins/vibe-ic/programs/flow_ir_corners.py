@@ -113,32 +113,27 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     static = result.metrics.get("ir__drop__worst__pct")
     if static is not None:
         result.metrics["ir__drop__static__worst__pct"] = static
+    # The verdict stands on the static drop at every corner. Dynamic IR is its
+    # own figure: it is compared only when the documents declare a bound for
+    # ir__drop__dynamic__worst__pct, and then its absence is NOT_MEASURED.
     percentage = result.metrics.get("vibeic__ir_dynamic__drop__worst__pct")
-    reason = ""
-    if percentage is None:
-        reason = "Native transient IR produced no dynamic drop."
-    elif result.metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
+    dynamic = next((row for row in result.native_steps if row["name"] == "VibeIC.TransientIRCorners"), None)
+    if percentage is not None and not result.metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
+        result.metrics["dynamic_model"] = "transient"
+        result.metrics["ir__drop__dynamic__worst__pct"] = percentage
+        result.detail += " dynamic_model=transient."
+    elif percentage is not None:
         # No on-die decoupling capacitance is declared, so the solve is the
         # static drop times a constant: a bound, not a dynamic measurement.
         result.metrics["dynamic_model"] = "scaled_static_bound"
         result.metrics["ir__drop__scaled_static_bound__worst__pct"] = percentage
-        result.detail += (" dynamic_model=scaled_static_bound: dynamic IR is not measured (no on-die"
-                          " decoupling capacitance is declared); the figure is a bound scaled from the static drop.")
-    else:
-        result.metrics["dynamic_model"] = "transient"
-        result.metrics["ir__drop__dynamic__worst__pct"] = percentage
-        result.detail += " dynamic_model=transient."
-    if percentage is not None:
-        result.metrics["ir__drop__worst__pct"] = max(static, percentage) if static is not None else percentage
-    if reason:
-        dynamic = next((row for row in result.native_steps if row["name"] == "VibeIC.TransientIRCorners"), None)
-        if dynamic is None:
-            dynamic = {"name": "VibeIC.TransientIRCorners", "ran": False, "exit_code": None}
-            result.native_steps.append(dynamic)
-        if dynamic.get("status") != "FAIL":
-            detail = dynamic.get("detail", "")
-            dynamic.update(status="NOT_MEASURED", detail=detail + (" " if detail else "") + reason)
-        result.detail += " " + reason
+        result.detail += (" Dynamic IR not measured (no on-die decoupling capacitance is declared);"
+                          " dynamic_model=scaled_static_bound is reported, not compared.")
+    elif dynamic is None or dynamic.get("status") != "FAIL":
+        if dynamic is not None:
+            result.native_steps.remove(dynamic)
+        result.detail += (" Dynamic IR not measured: "
+                          + ((dynamic or {}).get("detail") or "native transient IR produced no dynamic drop."))
     return result.__dict__
 
 
