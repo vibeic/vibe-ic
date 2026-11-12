@@ -1070,6 +1070,9 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             native = ToolResult(detail=tool.get("gap", "Native adapter is not available"))
         context.update(config=chain.config, elapsed=time.perf_counter() - beginning + prepared.get(row["name"], (None, 0))[1])
         publish(context, native)
+        if refresh_author and results[row["name"]]["status"] != "PASS":
+            print(native.detail, flush=True)
+            return write_summary()
     ready_reports()
     return write_summary()
 
