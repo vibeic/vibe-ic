@@ -267,6 +267,21 @@ Two habits keep this section true:
 - **Quote a duration only after reading the step timestamps.** "Several hours
   per PR" was a guess, said to the owner before the first build had finished.
 
+## A tool patch is where a converged design's lesson lives
+
+The rule is stated once, in `gatekeeper-loop`, "What converging a design
+teaches goes into the product" (owner, 2026-11-12): a fix found while
+converging a design is finished only when what was learned is in the product,
+and a patch in our fork is the place when the tool is wrong or cannot do it.
+For that, each tool patch:
+
+- names the case that exposed the defect and the flow row it serves;
+- carries a regression test in the tool's own suite that fails without it;
+- has its plugin-side note where the flow depends on the fixed behaviour
+  (the step's skill or the program that calls the tool);
+- is listed as merged in the fork but not yet in a released image until a
+  release carries it (duty 3).
+
 ## What "verified" actually means before duty 1-4 execute
 
 The owner's "why ask me" directive raises the bar on WHAT gets shipped

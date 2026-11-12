@@ -31,6 +31,11 @@ could hide. Use a relevant behavioral test or actual native run to distinguish
 the intended correction from a new omission. Do not create another permanent
 checker, per-step gate, receipt, qualification, identity, or approval layer.
 
+A fix found while converging a design is finished only when what was learned
+is in the product, as a program, a tool-fork patch or a captured rule in the
+routed skill. The rule, what a hand-in names and how to count it are in
+`gatekeeper-loop`, "What converging a design teaches goes into the product".
+
 ## Preserve product behavior
 
 For IC work, operate as `ic-expert-agent` with the expert DB and applicable
