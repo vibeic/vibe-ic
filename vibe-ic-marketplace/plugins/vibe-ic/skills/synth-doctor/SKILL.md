@@ -209,3 +209,23 @@ accepted power closure. More importantly, native EQY disproves **288
 partitions** on a gated candidate with the existing single-clock preparation.
 Do not adopt any such candidate or count a newly closed design step until the
 checker-native clock model/equivalence proof and all original gates pass.
+
+### Sparse state registers keep their codes through native synthesis
+
+Yosys `fsm_recode` re-encodes every state machine `fsm_detect` extracts. A
+register the RTL declares sparse (a sparse-FSM flop, a Hamming-separated state
+enum, or an explicit `fsm_encoding` attribute) must keep its codes: the netlist
+would still be equivalent at its key points, but it would no longer be the
+specified design. The native flow config (`flow_config.build_config`) passes
+`sparse_fsm_detect`'s registers and flop instances to LibreLane's
+`SYNTH_PRESERVE_FSM_REGISTERS` / `SYNTH_PRESERVE_FSM_INSTANCES`; a design
+without such registers gets an unchanged config. Read the proof in the native
+synthesis log, not in the config: count the `Recoding FSM` lines and check
+that none names a declared sparse register.
+
+Measured on the OpenTitan AES hard macro (sky130A, stock 0.4.81, default
+settings): **15 -> 9** `Recoding FSM` lines, the six removed being the control
+and counter sparse state flops; **21,178 -> 21,022** cells and
+**170,442.2176 -> 171,560.7904 um2**. This does NOT close netlist equivalence
+on that design: the partition result is unchanged (90 -> 44 -> 18 partitions,
+one unproved cone), so do not expect an encoding fix to shrink a proof cone.
