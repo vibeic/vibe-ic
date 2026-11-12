@@ -160,7 +160,8 @@ their formulas and document sources. They are not acceptance limits. A native
 compare supply usage with that row's maximum current, never with its minimum
 load or a private allocation. Explicitly retained native results may be reused
 when the circuit and conditions have not changed; read the simulator log for
-the number. Otherwise run the declared OP points on the delivered circuit.
+the number. Otherwise run the declared analysis on the delivered circuit:
+OP for a static bias target, transient averaging for clocked operating current.
 
 For an ENOB bound, use SINAD = 6.02 * ENOB + 1.76 dB and the named documented
 full-scale amplitude, sampling rate and OSR to derive the allowed in-band noise.
@@ -235,3 +236,42 @@ the block name. The program's job stays "surface every name-keyword hit" (recall
 `analog-spec-extract`); the confirm-against-L5 judgment is the residual LLM step.
 
 _Captured by benchmark-enhancement-capture 2026-06-06 (#466B)._
+
+## Captured rule — a clock-stopped OP is not operating supply current
+
+Before comparing a clocked block's supply usage with its document bound, read
+which analysis produced the number. A static operating point with the clock
+held low does not measure average current during conversion. Digital nodes
+can also settle at a metastable DC root. Retain that OP as a bias diagnostic;
+do not use it to decide a clocked-operation current requirement.
+
+Use the delivered circuit and its declared operating stimulus. Read the native
+transient average over the declared steady conversion window, spanning whole
+clock cycles after startup. Compare only the corners and operating conditions
+actually measured, against the unchanged document limit. Missing operating
+measurements remain NOT_MEASURED.
+
+On the delta-sigma ADC at 1.3 V, clock-stopped FF/-40 C OP reported
+1.01247 mA against the 1 mA supply bound; FF/27 C reached a different DC root
+at 3.65155 mA. Neither is a conversion-current measurement. A completed
+TT/125 C transient at the declared 1.2823 MHz maximum clock reported
+0.581586 mA over 400.062 to 799.345 us. That result is one operating corner,
+not an FF comparison or a full-corner PASS. The clocked-current producer and
+remaining corner results belong to the analog implementation recovery.
+
+## Captured rule — an aborted transient's printed zero is not a measurement
+
+Read the native transient log and the measurement's actual interval before
+using its value. ngspice can exit 0, print a numeric zero and even print its
+normal completion banner after `Timestep too small` and `tran simulation(s)
+aborted`. An average whose reported end does not reach the declared window
+has not measured that window. Keep the abort and partial trace as diagnostics;
+report the operating quantity as NOT_MEASURED, not as zero current or a
+passing budget. This does not change a simulator option or the original bound.
+
+The ADC FF/-40 C, 1.3 V transient stopped at 68 us. Its native log reported
+`supply_current = 0.00000e+00 from=5.13000e-04 to=6.80000e-05` and
+`ngspice-47 done`, while the command returned 0. The requested average began
+at 513 us, after the analysis had already stopped. The zero therefore cannot
+be compared with the 1 mA limit. Diagnose the convergence failure separately;
+only a completed native interval can supply the operating measurement.
