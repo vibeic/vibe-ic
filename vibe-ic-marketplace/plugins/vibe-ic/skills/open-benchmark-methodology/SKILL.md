@@ -434,25 +434,23 @@ Record every problem, including failures, in a per-problem table:
 
 The aggregate counts must reconcile exactly to the dataset denominator.
 
-## Module-name source priority when prose and directory disagree (#482)
+## Module-name conflicts when prose and directory disagree (#482)
 
-Dataset-agnostic authoring rule. When the prompt's stated module name and the
-problem's directory / file leaf name DISAGREE, author the module under the
-**directory-leaf name** as the **TB-facing module name**. Hidden testbenches
-are generated against the file layout, and prose typos are common, so the
-literal prose name will fail to elaborate. Keep the prose name only when no
-directory/file convention exists, and note the conflict in the sample header
-comment.
+When the supplied prompt's module name and a supplied directory / file leaf
+DISAGREE, compare their declared roles against the whole INPUT: the interface
+header, instantiations and any explicit file-layout convention. A directory leaf
+is not automatically the required module name because a hidden TB might use it.
+Record the conflict and the input-supported interpretation in the sample header.
 
-Close-loop and re-author actors **MUST NOT** "fix" a passing directory-leaf
-module name back to the **prose typo**. A re-author regressed exactly this way,
-turning a passing problem into a failing one while believing it was correcting
-a mistake.
+Close-loop and re-author actors preserve the source-defined interface. Neither
+a prior PASS nor a FAIL establishes which supplied name is a typo. Do not rename
+a module merely to reproduce a scorer outcome. If the complete INPUT does not
+settle the conflict, send it to AI authoring with that ambiguity named.
 
-*why_not_bucket_a*: distinguishing a typo from a genuine intended wrapper name
-requires contextual judgment — reading the prose against the file layout — and
-no regex separates the two. The deterministic half is the priority order above;
-the judgment is which of the two the disagreement is.
+*why_not_bucket_a*: distinguishing a typo from an intended wrapper name needs
+contextual judgment about the supplied interface and file layout; no generic
+regex or hidden naming convention resolves it. Keep the selected source name
+consistent through emission and verification.
 
 ## Official scoring and tool disclosure
 
@@ -506,19 +504,24 @@ iverilog-rejecting VCS/Xcelium-only constructs — array-aggregate `'{...}` init
 `break;` / `continue;`, `std::randomize`, `$urandom_range`, `unique`/`priority
 case`, `join_none`, queue ops — and reports the offending line, the
 `FORK-FIXABLE` disposition and the `FIX_STATUS.md` route. Use it to
-auto-classify D; A/B/C and E-H stay judgement.
+auto-classify D; A/B/C and E-H stay judgement. This is scoring-side syntax
+inspection: keep hidden harness contents outside author/reviewer environments.
+Only a general capability diagnosis, not expected design behavior, returns to
+input-derived recovery.
 
-**Mandatory before you may even LABEL a residual Category D** — this is the
-`asyn_fifo` lesson: run the FLOOR-proof below. Build and run the GOLDEN under a
-tool that DOES support the missing feature.
+**Before labelling a residual Category D**, use the FLOOR-proof controls below.
+An authorized host-side scorer may build and run its unmodified reference under
+a tool that supports the feature. That result diagnoses the scoring/tool setup;
+it supplies no authoring requirement or permission to inspect golden RTL.
 
-* If the golden PASSES there, it is a confirmed genuine tool gap: open or
-  update the `FIX_STATUS.md` row and add the feature to the fork.
-* If the golden ALSO fails under the supporting tool, it was never a pure tool
-  gap. Re-triage it as a dataset/RTL floor, not D.
+* If the reference runs there while the substitute rejects the language feature,
+  isolate a general capability reproducer and open or update `FIX_STATUS.md`.
+  Use language semantics, not reference design values, to specify the tool fix.
+* If the reference also fails under the supporting tool, retain both logs and
+  re-triage tool/environment and dataset causes; failure alone proves no floor.
+  Do not feed an expected answer back to the author.
 
-Worked example: the RTLLM `asyn_fifo` official testbench uses `break;`, which
-stock iverilog 12 rejects. The golden compiles and passes under Verilator with
+Capability example: a testbench's `break;` is rejected by stock iverilog 12. The golden compiles and passes under Verilator with
 `--timing` and under the forked iverilog, so it was a confirmed tool gap and is
 now fork-closed.
 
@@ -532,7 +535,7 @@ tools it is Category D FORK-FIXABLE; it may be recorded as a real floor ONLY
 once it carries the deferred `FIX_STATUS.md` entry AND has passed the
 FLOOR-proof. Never "AI cannot".
 
-## FLOOR-proof: never declare a floor without the original-RTL-also-fails run (#724)
+## FLOOR-proof: assess a floor claim with native controls (#724)
 
 Across one campaign FIVE residuals were labelled "benchmark defect" and ALL
 FIVE were later overturned and PASSED — each was our own off-by-one, interface
@@ -544,30 +547,35 @@ A residual may be labelled FLOOR only after this three-step **FLOOR-proof**, in
 order:
 
 1. **Run the exact official scorer** on the candidate RTL — the real harness,
-   the real toolchain, the required env image — and read the real failing
-   assertion. Not a paraphrase, not your own testbench.
-2. **Run the ORIGINAL, unmodified reference/golden RTL through the SAME
-   scorer.** If the **original** also fails, it is a genuine benchmark/oracle
-   defect and a floor. **If the original passes, the defect is ours** — an
-   authoring or extraction bug. It is not a floor; go and fix it.
-3. **Only then confirm FLOOR**, and only when you can quote BOTH (a) the exact
-   harness assertion that fails AND (b) the exact prompt line mandating two
-   **mutually-exclusive** values for identical stimulus, AND you have shown in
-   step 2 that the original RTL also fails.
+   toolchain and required image. Preserve native failure logs in the scoring
+   environment. Authors/reviewers continue to read only supplied INPUT; a
+   failing hidden assertion cannot define a repair requirement.
+2. **Use the ORIGINAL, unmodified reference through the SAME scorer as an
+   authorized host-side control.** Preserve its actual verdict separately from
+   the candidate. Original failure can expose a scorer/environment defect;
+   original success shows a difference, not that the candidate violates INPUT.
+   Neither outcome tells an author what behavior to implement.
+3. **Only then assess FLOOR**, with the prompt clauses, exact official failure
+   evidence and controlled environment. A confirmed contradiction needs two
+   **mutually-exclusive** requirements for identical stimulus derived from
+   INPUT; a scorer's contrary expected value is not a source requirement.
+   If the cause is still unproved, retain an unresolved diagnosis, not a floor.
 
 Variant — the harness contradicts the given context itself. When the
 contradiction is provable from the given input alone, the floor-proof is (a) a
-cross-round expected-vs-got table, the testbench's asserted value for a
-stimulus against what the given mapping mandates, shown stable across at least
-two independent authoring rounds so it is not a one-off; and (b) a replay under
-the design's OWN testbench confirming the given behaviour is internally
-consistent while only the hidden oracle disagrees. The given context is then
-the whole evidence and no external information is needed.
+cross-round expected-vs-got table whose expected values come from the supplied
+mapping, shown stable across at least two independent authoring rounds so it
+is not a one-off; and (b) a replay under the design's OWN input-derived testbench
+checking that mapping. Keep the official disagreement in the host-side score.
+If INPUT is silent or ambiguous, AI authoring names that ambiguity instead of
+learning a value from the hidden oracle. Consistent candidates alone do not
+prove the dataset defective; preserve the unresolved alternative causes.
 
 *why_not_bucket_a*: deciding whether two assertions are truly mutually
 exclusive for identical stimulus is an open-ended meaning judgment no regex
 makes. The deterministic half — a floor claim MUST carry the
-original-RTL-also-fails scorer evidence — is the gate condition.
+host-side original-RTL control and exact official failure evidence — supports
+that diagnosis, never a requirement inferred from the reference answer.
 
 ## Capture enhancement
 

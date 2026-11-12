@@ -125,9 +125,9 @@ When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
 3. **Determine the module name**:
    - If `L9_INTEGRATION_SPEC.json` declares `top_module` (e.g. `"chip_top"`)
      AND that matches the description's stated module name, use that.
-   - Otherwise (common for RTLLM-class designs): use the **exact name the
-     prompt/description states** ("Module name: <name>"). The hidden TB
-     instantiates by that name. The runner's chip_top auto-emit (v0.1.32+)
+   - Otherwise: use the **exact name the
+     prompt/description states** ("Module name: <name>") as its supplied
+     interface contract. The runner's chip_top auto-emit (v0.1.32+)
      will wrap your module if L9.top_module differs.
 4. **Author synthesizable RTL** at the runner's expected path:
    ```
@@ -292,20 +292,21 @@ section.
 
 ## Output timing — same-cycle (Moore-combinational) vs registered pulse (#560)
 
-A recurring functional miss (CVDP FUNC_ALL family): a status / event / strobe
-output is implemented as a **registered** pulse (`out <= <event>;` under a
-clock), which makes it appear **one cycle late**, but the spec / testbench
-expects the output to be visible **in the same cycle as the event**. cocotb
-checks that sample the output **on the same edge the event occurs** then read 0
-and FAIL, even though the logic is otherwise correct.
+For an INPUT-defined same-cycle status / event / strobe, a **registered** pulse
+(`out <= <event>;` under a clock) can add a cycle that violates that requirement.
+A self-authored cocotb check must use the source-defined observation phase;
+a testbench's own sampling style cannot decide the required output timing.
 
-**Decide the output's timing from the prose, then encode it:**
+**Decide the output's timing from the complete supplied INPUT, then encode it:**
+Read prose, diagrams and timing tables together. The forms below are techniques,
+not a universal keyword rule. If timing remains silent or ambiguous, send it to
+AI authoring with that ambiguity named.
 
 - **same-cycle (Moore-combinational decode)** — when the spec describes the
   output and its triggering event in the **same breath** ("asserts `done` *when*
   the count reaches N", "drives `error` *on* an invalid command", "`valid` is
-  high *while* in state S"), OR the testbench style is a same-edge check, derive
-  the output **combinationally from state / inputs** and do NOT register it:
+  high *while* in state S") and the complete INPUT fixes that same-cycle
+  relation, derive the output **combinationally from state / inputs** and do NOT register it:
 
   ```verilog
   // Moore decode — same-cycle, no register delay
@@ -313,8 +314,8 @@ and FAIL, even though the logic is otherwise correct.
   always @(*) error = (cmd_valid && !cmd_legal);
   ```
 
-  This is the right default for FSM status outputs, single-cycle strobes whose
-  event is a combinational condition, and "output follows state" descriptions.
+  This serves source-defined state decodes and same-cycle event strobes;
+  an unprovided checker cannot make it the default for an ambiguous interface.
 
 - **registered / next-cycle** — ONLY when the prose explicitly says the output
   is **registered**, appears **one cycle after** the event, is **pipelined**, or
@@ -324,15 +325,15 @@ and FAIL, even though the logic is otherwise correct.
   always @(posedge clk) out <= <event>;   // intentional 1-cycle latency
   ```
 
-**Worked examples (round-5 CVDP recoveries):** a vending-machine `error`+`return`
-asserted the same cycle as the bad coin; an FSM output that follows the state
-transition in the same cycle; a simple-SPI output that tracks the transition
-when it happens. All three FAILed as registered pulses and PASSed once decoded
-combinationally from state.
+**Application examples:** an input-defined same-cycle vending-machine
+`error`+`return`, an output required to track an FSM state, or a source-defined
+same-cycle serial-interface event can use a combinational decode. Verify the
+specified phase with an input-derived check; previous benchmark FAIL/PASS
+outcomes do not establish which phase a new design requires.
 
 **why_not_bucket_a:** same-cycle vs registered is a reading of the spec prose
-("when"/"on"/"while" vs "registered"/"one cycle later"/"pipelined") and of the
-testbench's sampling convention. The identical event→output mapping is correct
+("when"/"on"/"while" vs "registered"/"one cycle later"/"pipelined") together
+with its supplied diagrams and edge relations, not a hidden testbench convention. The identical event→output mapping is correct
 as combinational in one problem and as registered in another; no regex over the
 RTL or the prompt reliably separates the two, so this stays an LLM authoring
 judgment.
@@ -400,7 +401,7 @@ not.
 When the prompt embeds a **literal simulation table** — rows of
 `time [clk] <input...> [internal...] <output>` under a "**Read the simulation
 waveforms to determine what the circuit does, then implement it**" instruction
-(the VerilogEval `circuitN` family) — the table **IS** a directed test vector you
+— the table **IS** a directed test vector you
 must reproduce **exactly**. Count pipeline depth from the **first DEFINED output
 transition**, not from the first `x`. Early X rows are not an extra register stage:
 an input-sampling NBA race (`@(posedge) a<=val`) can leave the input unknown at the
@@ -412,8 +413,10 @@ source conflict, pick by declared precedence, record it, and emit RTL without as
 a human or importing a hidden reference's implementation.
 
 `waveform_table_conformance_check.py` is the independent yard-stick. It parses the
-table, replays it the way the scorer compares (X in the table matches anything;
-X in the DUT only matches a table X), and **BLOCKS on any mismatch**:
+table and replays it with its implemented X-match (X in the table matches
+anything; X in the DUT only matches a table X). Confirm that this comparison
+convention matches INPUT; a scorer cannot supply missing X semantics. It
+**BLOCKS on any mismatch** under that convention:
 
 ```bash
 python3 plugins/vibe-ic/programs/waveform_table_conformance_check.py \
@@ -434,7 +437,7 @@ python3 plugins/vibe-ic/programs/waveform_table_conformance_check.py \
 - iverilog absent → `WTC_SKIP_no_tools` (rc 0), never a fabricated PASS.
 
 **why_not_bucket_a:** parsing the table, building the directed replay TB, running
-it under the scorer's X-match, and comparing every row IS the deterministic
+it under its documented X-match, and comparing every row IS the deterministic
 program. The LLM residual is reading the prose to confirm it is a
 "read-the-waveform" problem and, on a `WTC_FAIL`, deciding WHICH clause of the
 RTL (stage count, polarity, function) the mismatch implicates. This is the
