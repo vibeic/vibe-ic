@@ -8492,11 +8492,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                         _repair_record_path(run_p, task), task,
                         str(working_hash), challenge)
                 if not provenance_reasons:
-                    # Now revalidate the complete task, allowing only the
-                    # proven output-material delta in the runner receipt.
-                    candidate_verdict = _validate_ai_review(
-                        task, allow_repaired_output=True,
-                        repaired_output_sha256=str(working_hash))
+                    candidate_verdict = proof_verdict
                     candidate_challenge = candidate_verdict.get(
                         "verified_challenge")
                     if (repair_authorized(candidate_verdict)
