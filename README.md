@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Awesome](https://awesome.re/badge.svg)](https://github.com/vibeic/awesome-open-ic)
-[![Plugin v1.41.38](https://img.shields.io/badge/plugin-v1.41.38-brightgreen.svg)](vibe-ic-marketplace/README.md)
+[![Plugin v1.41.39](https://img.shields.io/badge/plugin-v1.41.39-brightgreen.svg)](vibe-ic-marketplace/README.md)
 [![MCP-EDA v1.0.0](https://img.shields.io/badge/mcp--eda-v1.0.0-brightgreen.svg)](vibe-ic-marketplace/plugins/vibe-ic/mcp-eda/README.md)
 
 > **Status: v1.41 — mature, benchmark-hardened.** The `vibe-ic` plugin is the
@@ -192,10 +192,11 @@ interleave with the digital phases:
   macro placement → M2 power-domain / level-shifter / isolation check →
   M3 AMS co-sim + interface signal-integrity → M4 top-level PV sign-off.
 
-Throughout, a **canonical-flow compliance gate** verifies that every
-required step actually ran (no skipped phases, no waived sign-off), and
-a **chip-AGNOSTIC source guard** keeps proprietary IC names out of the
-public source tree.
+Throughout, the EDA tools do the engineering and every step's verdict is
+the tool's native result against the original limit. AI runs the flow end
+to end and reviews every tool result; a problem it finds is fixed in the
+design, in the tool's fork or in the plugin. The design rules are in
+[CHARTER.md](vibe-ic-marketplace/plugins/vibe-ic/CHARTER.md).
 
 ---
 

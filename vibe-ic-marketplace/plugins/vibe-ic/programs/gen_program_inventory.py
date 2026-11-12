@@ -383,11 +383,9 @@ _NOT_A_POPULATION_COUNT: tuple[tuple[str, str, str], ...] = (
      "63 counts FLOW STEPS, not programs. The flow step count is owned by "
      "flow/phase1_phase2_phase3.yaml and flow_compliance_check.py."),
     ("plugins/vibe-ic/README.md",
-     "**70 skills** that back the programs up",
-     "70 counts SKILLS, not programs, so this gate does not own it. Its "
-     "owner is SKILL_INVENTORY.json .total (programs/gen_skill_inventory.py); "
-     "re-stated from 60 to 70 by the v1.25.0 consistency resync, when "
-     "skills/*/SKILL.md measured 70."),
+     "**71 skills** that back the programs up",
+     "71 counts SKILLS (skills/*/SKILL.md), not programs, so this gate "
+     "does not own it."),
     ("plugins/vibe-ic/README.md",
      "**9 agents**, and",
      "9 counts AGENTS, not programs. Out of this gate's scope."),
@@ -395,11 +393,11 @@ _NOT_A_POPULATION_COUNT: tuple[tuple[str, str, str], ...] = (
      "pytest -q --maxfail=10",
      "10 is a pytest flag value, not a count of anything."),
     ("README.md",
-     "and all 56 EDA/device tools",
-     "56 counts MCP-EDA TOOLS, not programs. That count already has its own "
-     "generator and drift gate (mcp-eda/tools/gen_mcp_tool_inventory.py + "
-     "mcp-eda/test/test_mcp_tool_inventory_no_drift.py) and is measured "
-     "correct; it is not this gate's population."),
+     "and all 28 EDA/device tools",
+     "28 counts MCP-EDA TOOLS, not programs. Its owner is "
+     "mcp-eda/MCP_TOOL_INVENTORY.json .total "
+     "(mcp-eda/tools/gen_mcp_tool_inventory.py); it is not this gate's "
+     "population."),
     ("plugins/vibe-ic/README.md",
      "moved from 41 at v0.40 to",
      "41 is a HISTORICAL program count at v0.40, deliberately frozen: it is "
