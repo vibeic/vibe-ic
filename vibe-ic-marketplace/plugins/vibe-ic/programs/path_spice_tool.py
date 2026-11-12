@@ -1507,8 +1507,8 @@ def native_sta_folder(project: Path, sta_step_dir: Optional[Path] = None) -> Pat
     return folder
 
 
-def worst_setup_corner(folder: Path) -> str:
-    """Read the worst setup scene from native metrics or the native summary."""
+def setup_slack_by_corner(folder: Path) -> Dict[str, float]:
+    """Read each analysed corner's worst setup slack from native metrics."""
     folder = Path(folder).resolve(strict=True)
     config = _load(folder / 'config.json')
     logs = {path.parent.name: path for path in folder.glob('*/sta.log') if path.is_file()}
@@ -1556,27 +1556,44 @@ def worst_setup_corner(folder: Path) -> str:
             or any(type(value) not in (int, float) or not math.isfinite(value)
                    for value in setup.values())):
         raise Refusal('LL_STEP30_CORNER_UNDECLARED', str(folder))
+    return setup
+
+
+def worst_setup_corner(folder: Path) -> str:
+    """Read the worst setup scene from native metrics or the native summary."""
+    setup = setup_slack_by_corner(folder)
     return min(setup, key=lambda name: (setup[name], name))
 
 
+#: Paths simulated per corner. Every register-to-register path of a design is
+#: not a SPICE workload, so the row keeps a sample and says so in its result.
+CASE_PATHS = 3
+
+
 def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
-    """Native path correlation. C9 does not requalify tools during a case."""
+    """Native path correlation at every analysed corner. C9 does not requalify
+    tools during a case."""
     started = time.monotonic()
     folder = native_sta_folder(project, sta_step_dir)
-    corner = worst_setup_corner(folder)
-    prepared = prepare_arm(project, image, folder / 'state_out.json', corner,
-        pdk_root=pdk_root, pdk=pdk, out_dir=project / 'phase3/tool_arms/30/ngspice/current',
-        simulator='ngspice', paths=3)
-    native = simulate_arm(prepared, workers=3, characterize=False)
-    rows = native['paths']
+    corners = sorted(setup_slack_by_corner(folder))
+    rows, sta_rc = [], 0
+    for corner in corners:
+        prepared = prepare_arm(project, image, folder / 'state_out.json', corner,
+            pdk_root=pdk_root, pdk=pdk, out_dir=project / 'phase3/tool_arms/30/ngspice/current' / corner,
+            simulator='ngspice', paths=CASE_PATHS)
+        sta_rc = sta_rc or prepared['sta_rc']
+        native = simulate_arm(prepared, workers=CASE_PATHS, characterize=False)
+        rows.extend({**row, 'corner': corner} for row in native['paths'])
     verdict = ('PASS' if rows and all(row.get('status') == 'MEASURED'
                and row.get('verdict') == 'CORRELATED' for row in rows) else
                'FAIL' if any(row.get('verdict') in ('MISMATCH', 'CRITICAL_MISMATCH')
                              for row in rows) else 'NOT_MEASURED')
-    result = {'verdict': verdict, 'corner': corner, 'simulator': 'ngspice',
-              'paths': rows, 'sta_rc': prepared['sta_rc'], 'sta_state': str(folder / 'state_out.json'),
+    result = {'verdict': verdict, 'corners': corners, 'simulator': 'ngspice',
+              'paths': rows, 'sta_rc': sta_rc, 'sta_state': str(folder / 'state_out.json'),
               'wall_seconds': time.monotonic() - started,
-              'scope': 'native extracted path SPICE vs STA at the original Liberty-grid tolerance'}
+              'scope': f'sample: the {CASE_PATHS} worst register-to-register setup paths at each of '
+                       f'{len(corners)} analysed corner(s); native extracted path SPICE vs STA at the '
+                       'original Liberty-grid tolerance. Other paths are not simulated.'}
     write_json(project / 'reports/phase3/spice_correlation.json', result)
     return result
 

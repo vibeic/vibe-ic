@@ -256,6 +256,6 @@ def test_native_case_runs_without_requalifying_the_tool(tmp_path, monkeypatch):
     result = PST.run_case_correlation(project, BF.IMAGE, project / 'fixture_pdk',
                                        'neutral', sta_step_dir=folder)
     assert result['verdict'] == 'PASS'
-    assert result['corner'] == 'slow_scene'
-    assert seen == [{'workers': 3, 'characterize': False}]
+    assert 'slow_scene' in result['corners']
+    assert seen == [{'workers': 3, 'characterize': False}] * len(result['corners'])
     assert (project / 'reports/phase3/spice_correlation.json').is_file()
