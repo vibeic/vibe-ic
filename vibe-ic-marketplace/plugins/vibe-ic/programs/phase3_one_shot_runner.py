@@ -2267,9 +2267,16 @@ def _declares_resolved_pdk(resolved: str, declared_tokens: set) -> bool:
             return True
         # Preserve the established unqualified-family -> registered revision
         # direction, never infer an unregistered revision or swap revisions.
-        return name[-1:].isupper() and any(
-            len(r) == len(t) + 1 and r.startswith(t)
-            for t in declared_tokens)
+        if name[-1:].isupper() and any(
+                len(r) == len(t) + 1 and r.startswith(t) for t in declared_tokens):
+            return True
+        # A bare family name the identity authority resolves to this one
+        # registered distribution ("GF180" -> gf180mcuD) declares it, as the
+        # run without --pdk already resolves it; another revision resolves to
+        # nothing there and stays refused.
+        from pdk_family_identity import canonical_family
+        return any(r.startswith(t) and any(c.isdigit() for c in t)
+                   and canonical_family(t) == name for t in declared_tokens)
     return False
 
 
