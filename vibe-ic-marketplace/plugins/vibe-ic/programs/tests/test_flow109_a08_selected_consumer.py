@@ -54,6 +54,6 @@ def forbid_native_launch(monkeypatch):
 
 def test_owned_registry_artifact_still_selects_position28():
     registry = json.loads(require_repo('vibe-ic-marketplace/plugins/vibe-ic/flow/flow109.json').read_text())
-    row = next(value for value in registry['rows'] if value['position'] == 28)
+    row = registry['rows'][28 - 1]  # step 28 in steps.json order
     assert row['profiles'][0]['dispatch']['native_step_id'] == 'flow109.A08'
     assert [v['metric'] for v in row['obligations']] == ['pvt_load_modes', 'prelayout_performance']
