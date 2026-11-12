@@ -34,7 +34,8 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
     # Without an encoding map, compare FSM behavior rather than raw state codes.
     gold_prep = ([f"hierarchy -top {top}", "proc", "opt -nosdff -nodffe", "fsm"]
                  if states else [])
-    split = _equiv_splitnets(encoding, states).replace("splitnets -ports", "splitnets", 1)
+    split = ("splitnets" if states else
+             _equiv_splitnets(encoding, states).replace("splitnets -ports", "splitnets", 1))
     rtl = [*rtl, *(model_verilog or [])]
     if synthesis is not None:
         from rtl_transitive_cone import topological_package_first

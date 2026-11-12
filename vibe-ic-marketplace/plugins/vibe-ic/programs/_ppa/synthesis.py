@@ -28,6 +28,9 @@ def strategy_config(base: dict, strategy: str, clock_gate_width: int | None = No
     config['SYNTH_STRATEGY'] = strategy
     if clock_gate_width is not None:
         config['SYNTH_CLOCKGATE_MIN_WIDTH'] = clock_gate_width
+        # A requested gated arm must include reset-over-enable banks rather
+        # than silently leaving the common synchronous-reset FFs ungated.
+        config['SYNTH_CLOCKGATE_SYNC_RESET'] = True
     return config
 
 

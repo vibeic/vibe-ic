@@ -485,7 +485,7 @@ def eqy(project, directory, tool, commands, *, state, config):
         # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
         # engines cannot compare them to an ungated enable FF. The native
         # generic clock-edge model preserves both latch and FF behavior.
-        source = source.replace("async2sync\n", "clk2fflogic\n")
+        source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nclk2fflogic\n")
     script.write_text(source)
     completed = commands.run(["eqy", "-j", str(min(8, container_cpus())), "-f", "-d", directory / "scratch", script])
     if completed is None:

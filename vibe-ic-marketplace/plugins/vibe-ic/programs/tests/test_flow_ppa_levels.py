@@ -314,3 +314,106 @@ def test_routed_slew_search_preserves_document_pinned_margin(tmp_path):
     candidates=native_candidates(tmp_path,{SLEW_REPAIR:30},{SLEW_REPAIR:30},level=2,
         activity={'steps':['Vibeic.PostRouteSizing']})
     assert all(SLEW_REPAIR not in choice for _,choice in candidates)
+
+
+def _disable_clock_gate_axis(monkeypatch):
+    from flow_ppa_variants import level_two_axes
+
+    def ordinary_axes(*args, **kwargs):
+        axes, skipped = level_two_axes(*args, **kwargs)
+        return {name: options for name, options in axes.items() if name != "clock_gate"}, skipped
+
+    monkeypatch.setattr("flow_ppa_variants.level_two_axes", ordinary_axes)
+
+
+def test_public_clock_gate_axis_keeps_ordinary_arms(tmp_path, monkeypatch):
+    from flow_ppa_variants import level_two_axes, native_candidates
+
+    original = {"FP_CORE_UTIL": 40, "SYNTH_CLOCKGATE_SYNC_RESET": False}
+    resolved = {"SYNTH_STRATEGY": "DELAY 2", "SYNTH_CLOCKGATE_SYNC_RESET": False}
+    activity = {"steps": ["Yosys.Synthesis"]}
+    axes, _ = level_two_axes(resolved, activity)
+    assert axes["clock_gate"] == [None, *[{
+        "SYNTH_STRATEGY": "DELAY 2", "SYNTH_CLOCKGATE_MIN_WIDTH": width,
+        "SYNTH_CLOCKGATE_SYNC_RESET": True} for width in (4, 8, 16)]]
+    candidates = native_candidates(tmp_path, original, resolved, level=2, activity=activity)
+    assert candidates[0] == ("reference", original)
+    assert dict(candidates)["clock_gate_1"] == {
+        **original, **axes["clock_gate"][1]}
+    assert len(candidates) <= 24
+    assert candidates == native_candidates(tmp_path, original, resolved, level=2, activity=activity)
+    for level in (0, 1):
+        ordinary = native_candidates(tmp_path, original, resolved, level=level, activity=activity)
+        with monkeypatch.context() as control:
+            _disable_clock_gate_axis(control)
+            expected = native_candidates(tmp_path, original, resolved, level=level, activity=activity)
+        assert ordinary == expected
+        assert not any(name.startswith("clock_gate_") for name, _ in ordinary)
+        assert all("SYNTH_CLOCKGATE_MIN_WIDTH" not in settings
+                   and settings["SYNTH_CLOCKGATE_SYNC_RESET"] is False for _, settings in ordinary)
+    assert original == {"FP_CORE_UTIL": 40, "SYNTH_CLOCKGATE_SYNC_RESET": False}
+    assert resolved == {"SYNTH_STRATEGY": "DELAY 2", "SYNTH_CLOCKGATE_SYNC_RESET": False}
+
+
+@pytest.mark.parametrize("strategy,exit_code", [(None, 0), ("unknown", 0), ("AREA 0", 1)])
+def test_clock_gate_axis_requires_successful_synthesis_and_its_resolved_strategy(strategy, exit_code):
+    from flow_ppa_variants import level_two_axes
+
+    activity = explorer.native_activity([{"native_steps": [{
+        "name": "Yosys.Synthesis", "ran": True, "exit_code": exit_code}]}])
+    axes, skipped = level_two_axes({"SYNTH_STRATEGY": strategy}, activity)
+    assert "clock_gate" not in axes
+    assert "clock gating" in skipped
+    assert "clock_gate" not in level_two_axes({"SYNTH_STRATEGY": "AREA 0"}, {"steps": []})[0]
+
+
+@pytest.mark.parametrize("token,value", [
+    ("SYNTH_CLOCKGATE_MIN_WIDTH", 8),
+    ("SYNTH_CLOCKGATE_SYNC_RESET", False),
+    ("SYNTH_CLOCKGATE_SYNC_RESET", True),
+])
+def test_document_pin_suppresses_the_whole_clock_gate_axis(tmp_path, token, value):
+    from flow_ppa_variants import native_candidates, pinned_settings
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps({"fields": {
+        "constraint_declarations": [{"kind": "flow_setting", "token": token, "value": value}]}}))
+    original = {"SYNTH_CLOCKGATE_MIN_WIDTH": 8, "SYNTH_CLOCKGATE_SYNC_RESET": False}
+    expected = {key: setting for key, setting in original.items() if key != token}
+    candidates = native_candidates(tmp_path, original, {"SYNTH_STRATEGY": "AREA 0"},
+        level=2, activity={"steps": ["Yosys.Synthesis"]})
+    assert token in pinned_settings(tmp_path)
+    assert not any(name.startswith("clock_gate_") for name, _ in candidates)
+    for _, settings in candidates:
+        assert token not in settings
+        assert {key: settings[key] for key in expected} == expected
+
+
+@pytest.mark.parametrize("recovery,has_gate", [(None, False), (50, True)])
+def test_clock_gate_probe_keeps_reserved_probes_and_the_existing_cap(tmp_path, monkeypatch, recovery, has_gate):
+    from flow_ppa_variants import RECOVERY, native_candidates
+
+    lef = tmp_path / "native.lef"
+    lef.write_text("MANUFACTURINGGRID 0.005 ;\n")
+    resolved = {"TECH_LEFS": {"*": str(lef)}, "DEFAULT_CORNER": "nominal",
+        "VDD_PIN": "P", "GND_PIN": "G", "PDN_VWIDTH": 1.6, "PDN_HWIDTH": 1.6,
+        "PDN_VSPACING": 1.7, "PDN_HSPACING": 1.7, "PDN_VPITCH": 153.6,
+        "PDN_HPITCH": 153.18, "PDN_CFG": None, "PDN_CORE_RING_CONNECT_TO_PADS": False,
+        "SYNTH_STRATEGY": "AREA 2", "EXTRA_EXCLUDED_CELLS": []}
+    if recovery is not None:
+        resolved[RECOVERY] = recovery
+    activity = {"steps": ["OpenROAD.GeneratePDN", "Vibeic.PostRouteSizing", "Yosys.Synthesis"],
+                "em_worst_utilization_pct": 664.63, "fanout_violations": 1,
+                "cts_preclustering": True}
+    with monkeypatch.context() as control:
+        _disable_clock_gate_axis(control)
+        before = native_candidates(tmp_path, {}, resolved, level=2, activity=activity)
+    after = native_candidates(tmp_path, {}, resolved, level=2, activity=activity)
+    reserved = lambda rows: [(name, settings) for name, settings in rows
+                             if name.startswith(("routed_slew_", "pdn_capacity_", "electrical_"))]
+    assert reserved(after) == reserved(before)
+    assert len(after) == len(before) == 24
+    assert any(name == "clock_gate_1" for name, _ in after) is has_gate
+    if not has_gate:
+        assert after == before

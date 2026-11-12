@@ -248,6 +248,92 @@ def test_plain_native_overrides_reach_native_configuration(project):
     assert build_config(project)["EXTRA_EXCLUDED_CELLS"] == value["EXTRA_EXCLUDED_CELLS"]
 
 
+@pytest.mark.parametrize("controls", [
+    {"SYNTH_CLOCKGATE_MIN_WIDTH": 8, "SYNTH_CLOCKGATE_SYNC_RESET": False},
+    {"SYNTH_CLOCKGATE_MIN_WIDTH": 16, "SYNTH_CLOCKGATE_SYNC_RESET": True},
+])
+def test_document_clock_gate_controls_reach_native_consumers_with_original_values(project, controls):
+    pytest.importorskip("librelane")
+    from librelane.config import Config
+    from flow_config import implementation_setting, native_defaults
+
+    declarations(project, [{"kind": "flow_setting", "token": key, "value": value}
+                           for key, value in controls.items()])
+    configured = build_config(project)
+    path = project / "work/flow/native_overrides.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"SYNTH_CLOCKGATE_MIN_WIDTH": 4,
+                               "SYNTH_CLOCKGATE_SYNC_RESET": not controls["SYNTH_CLOCKGATE_SYNC_RESET"]}))
+    actual = native_defaults(Config({"DESIGN_DIR": str(project), "PDK": "sky130A"}))
+    assert all(implementation_setting(key) for key in controls)
+    assert {key: configured[key] for key in controls} == controls
+    assert {key: actual[key] for key in controls} == controls
+    assert actual["SYNTH_CLOCKGATE_SYNC_RESET"] is controls["SYNTH_CLOCKGATE_SYNC_RESET"]
+
+
+def test_native_defaults_preserve_an_existing_width_only_clock_gate_request(tmp_path):
+    pytest.importorskip("librelane")
+    from librelane.config import Config
+    from flow_config import native_defaults
+
+    path = tmp_path / "work/flow/native_overrides.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"SYNTH_CLOCKGATE_MIN_WIDTH": 8}))
+    actual = native_defaults(Config({"DESIGN_DIR": str(tmp_path)}))
+    assert actual["SYNTH_CLOCKGATE_MIN_WIDTH"] == 8
+    assert "SYNTH_CLOCKGATE_SYNC_RESET" not in actual
+
+
+@pytest.mark.parametrize("route", ["ic", "ip"])
+def test_fsm_encoding_export_is_enabled_for_native_routes(project, route):
+    config = build_config(project, route=route)
+
+    assert config["SYNTH_FSM_ENCFILE"] is True
+    assert config["CLOCK_PORT"] == "clk"
+    assert config["CLOCK_PERIOD"] == 17.5
+    assert config["VERILOG_FILES"] == [str(project / "phase2/stage1/rtl/unit.v")]
+
+
+def test_cli_can_disable_fsm_export_and_restore_its_default(project):
+    command = [sys.executable, str(Path(__file__).parents[1] / "flow_config.py"),
+               "--project", str(project), "--route", "ip"]
+    disabled = subprocess.run([*command, "--set", "SYNTH_FSM_ENCFILE=false"],
+                              capture_output=True, text=True)
+
+    assert disabled.returncode == 0, disabled.stderr
+    declaration = project / "plugin_output/declaration.json"
+    assert json.loads(declaration.read_text())["SYNTH_FSM_ENCFILE"] is False
+    assert json.loads(Path(disabled.stdout.strip()).read_text())["SYNTH_FSM_ENCFILE"] is False
+    restored = subprocess.run([*command, "--unset", "SYNTH_FSM_ENCFILE"],
+                              capture_output=True, text=True)
+    assert restored.returncode == 0, restored.stderr
+    assert "SYNTH_FSM_ENCFILE" not in json.loads(declaration.read_text())
+    config = json.loads(Path(restored.stdout.strip()).read_text())
+    assert config["SYNTH_FSM_ENCFILE"] is True
+    assert config["CLOCK_PERIOD"] == 17.5
+
+
+def test_declared_false_fsm_export_overrides_an_implementation_choice(project):
+    declaration = project / "plugin_output/declaration.json"
+    declaration.parent.mkdir()
+    declaration.write_text(json.dumps({"SYNTH_FSM_ENCFILE": True}))
+    declarations(project, [{"kind": "flow_setting", "token": "SYNTH_FSM_ENCFILE",
+                            "value": False, "scope": "sky130A"}])
+
+    assert build_config(project, route="ip")["SYNTH_FSM_ENCFILE"] is False
+
+
+def test_native_override_can_disable_declared_fsm_export(project):
+    declarations(project, [{"kind": "flow_setting", "token": "SYNTH_FSM_ENCFILE",
+                            "value": True}])
+    path = project / "work/flow/native_overrides.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"SYNTH_FSM_ENCFILE": False}))
+
+    assert build_config(project, route="ip")["SYNTH_FSM_ENCFILE"] is False
+
+
+
 def power_document(project, text):
     path = project / "input/docs/verification_plan.md"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -52,3 +52,14 @@ def test_routed_same_scope_measurements_select_and_power_is_required_for_clock_g
     report(first, wns=1, cell_area=100, power=5)
     report(second, wns=2, cell_area=90, power=4)
     assert synthesis.select_postroute(arms, out, require_power=True)['selection'] == 'second'
+
+
+def test_gated_arm_requests_native_reset_aware_gating_without_mutating_baseline():
+    base = {"VERILOG_FILES": ["original.v"], "SYNTH_CLOCKGATE_SYNC_RESET": False}
+    plain = synthesis.strategy_config(base, "AREA 0")
+    assert plain["SYNTH_CLOCKGATE_SYNC_RESET"] is False
+    assert "SYNTH_CLOCKGATE_MIN_WIDTH" not in plain
+    gated = synthesis.strategy_config(base, "AREA 0", 8)
+    assert gated["SYNTH_CLOCKGATE_MIN_WIDTH"] == 8
+    assert gated["SYNTH_CLOCKGATE_SYNC_RESET"] is True
+    assert base == {"VERILOG_FILES": ["original.v"], "SYNTH_CLOCKGATE_SYNC_RESET": False}

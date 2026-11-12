@@ -71,9 +71,10 @@ PPA_SETTINGS = {
     "GPL_CELL_PADDING", "DPL_CELL_PADDING", "PL_TIMING_DRIVEN",
     "PL_ROUTABILITY_DRIVEN", "GRT_ADJUSTMENT", "GRT_LAYER_ADJUSTMENTS",
     "CTS_SINK_CLUSTERING_SIZE", "CTS_SINK_CLUSTERING_MAX_DIAMETER",
+    "SYNTH_CLOCKGATE_MIN_WIDTH", "SYNTH_CLOCKGATE_SYNC_RESET",
 }
 SETTINGS = {
-    "SYNTH_STRATEGY",
+    "SYNTH_STRATEGY", "SYNTH_FSM_ENCFILE",
     "MAX_FANOUT_CONSTRAINT", "MAX_TRANSITION_CONSTRAINT",
     "MAX_CAPACITANCE_CONSTRAINT", "FP_CORE_UTIL", "PL_TARGET_DENSITY_PCT",
     "PDN_VOFFSET", "PDN_HOFFSET", "PDN_SKIPTRIM", "PDN_CORE_RING",
@@ -83,7 +84,7 @@ SETTINGS = {
 }
 IMPLEMENTATION_SETTINGS = {"RUN_POST_GRT_RESIZER_TIMING", "RUN_POST_GRT_DESIGN_REPAIR",
                            "CLOCK_PORT", "FP_DEF_TEMPLATE", "FALLBACK_SDC", "PNR_SDC_FILE", "SIGNOFF_SDC_FILE",
-                           "SYNTH_STRATEGY", "EXTRA_EXCLUDED_CELLS", "DECAP_CELLS", "FP_CORE_UTIL", "PL_TARGET_DENSITY_PCT"}
+                           "SYNTH_STRATEGY", "SYNTH_FSM_ENCFILE", "EXTRA_EXCLUDED_CELLS", "DECAP_CELLS", "FP_CORE_UTIL", "PL_TARGET_DENSITY_PCT"}
 
 
 def implementation_setting(key: str) -> bool:
@@ -524,7 +525,8 @@ def build_config(project: Path | str, *, route: str | None = None, pdk: str | No
         raise FileNotFoundError("Top module and PDK must be declared in design documents")
     pdk = _pdk_name(pdk)
     config: dict[str, Any] = {"DESIGN_NAME": top, "PDK": pdk,
-                              "VERILOG_FILES": [str(path) for path in rtl]}
+                              "VERILOG_FILES": [str(path) for path in rtl],
+                              "SYNTH_FSM_ENCFILE": True}
     if parameters:
         config["SYNTH_PARAMETERS"] = [f"{name}={value}" for name, value in parameters.items()]
     config["VERILOG_INCLUDE_DIRS"] = sorted({str(path.parent) for path in

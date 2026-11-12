@@ -111,3 +111,34 @@ def test_variants_preserve_other_native_exclusions_and_settings(tmp_path):
     assert set(allowed) - set(excluded) == set()
     assert "custom*" in allowed
     assert all(value["FP_CORE_UTIL"] == 40 for value in variants.values())
+
+
+def test_generated_clock_gate_settings_reach_and_are_captured_from_the_public_child(tmp_path, monkeypatch):
+    project, output = tmp_path / "project", tmp_path / "variants"
+    project.mkdir()
+    candidate = next((name, settings) for name, settings in explorer.variants(project,
+        level=2, resolved={"SYNTH_STRATEGY": "DELAY 2"},
+        activity={"steps": ["Yosys.Synthesis"]}) if name == "clock_gate_1")
+    entry = tmp_path / "public.py"
+    entry.write_text('''import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+assert sys.argv[2:] == ['--route', 'ip', '--from', 'synthesis', '--to', 'netlist_equivalence', '--ppa-level', '0']
+settings = json.loads((p/'work/flow/native_overrides.json').read_text())
+assert settings['SYNTH_STRATEGY'] == 'DELAY 2'
+assert settings['SYNTH_CLOCKGATE_MIN_WIDTH'] == 4
+assert settings['SYNTH_CLOCKGATE_SYNC_RESET'] is True
+(p/'native').mkdir()
+(p/'native/config.json').write_text(json.dumps(settings))
+(p/'reports').mkdir()
+(p/'reports/flow_engine.json').write_text(json.dumps({'steps': [{
+    'name': 'synthesis', 'status': 'PASS', 'native_steps': [{
+        'name': 'Yosys.Synthesis', 'ran': True, 'exit_code': 0, 'reports': str(p/'native')}]}]}))
+''')
+    monkeypatch.setattr(explorer, "ENTRY", entry)
+    row = explorer.run_variant(project, output, candidate, [min(os.sched_getaffinity(0))],
+        ["--route", "ip", "--from", "synthesis", "--to", "netlist_equivalence"], ppa_level=2)
+    assert row["all_pass"] is True
+    assert row["resolved_settings"] == candidate[1]
+    assert row["native_activity"]["steps"] == ["Yosys.Synthesis"]
+    assert json.loads((output / candidate[0] / explorer.OVERRIDES).read_text()) == candidate[1]
