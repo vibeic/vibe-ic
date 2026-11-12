@@ -1,6 +1,7 @@
 """Invented source conflicts use the existing author and native-review path."""
 import copy
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -174,14 +175,20 @@ def test_actual_author_same_bytes_needs_native_regates_and_fresh_review(tmp_path
     assert task["verification_challenges"] == original["verification_challenges"]
     assert task["rtl_sha256"] == original["rtl_sha256"], "byte inequality is not authorship proof"
     assert task["backup_provenance"]["spec_clarification"] == finding()
-    repeated = fixture._valid_review(task)
-    repeated.pop("verification_test", None)
-    repeated["semantic_review"]["verdict"] = "NEEDS_CLARIFICATION"
-    repeated["spec_clarification"] = finding()
-    fixture._write_review(task, repeated)
-    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
-    assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
-    assert bd._validate_ai_review(task)["status"] == "REJECTED"
+    for reordered in (False, True):
+        repeated = fixture._valid_review(task)
+        repeated.pop("verification_test", None)
+        repeated["semantic_review"]["verdict"] = "NEEDS_CLARIFICATION"
+        repeated["spec_clarification"] = finding()
+        if reordered:
+            request = repeated["spec_clarification"]["requests"][0]
+            request["readings"].reverse()
+            request["question"] = "Choose one observable result at this same allowed input point."
+            request["missing_information"] = "The two quoted clauses disagree at the identical low input."
+        fixture._write_review(task, repeated)
+        assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
+        assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
+        assert bd._validate_ai_review(task)["status"] == "REJECTED"
     review = fixture._valid_review(task)
     proof = review["verification_test"]
     proof["prompt_evidence"] = record["prompt_evidence"]
@@ -221,3 +228,67 @@ def test_authoring_report_prevents_silent_deterministic_choice(tmp_path, monkeyp
     if damage is None:
         assert result.extras["fallback_skill"] == "spec-to-rtl"
         assert result.extras["spec_clarification"] == finding()
+
+
+@pytest.mark.parametrize("boundary", ["issue", "retire", "worklist"])
+def test_interrupted_handoff_recovers_the_same_existing_task(tmp_path, monkeypatch, boundary):
+    run, old, _ = case(tmp_path)
+    originals = {name: getattr(bd, name) for name in ("_write_immutable_json", "_write_jsonl")}
+    real_move = bd.shutil.move
+    fired = []
+
+    def write_immutable(path, value):
+        if boundary == "issue" and path.parent == run / "ai_backup_tasks" and not fired:
+            fired.append(boundary)
+            raise OSError("Injected failure before immutable task publication")
+        return originals["_write_immutable_json"](path, value)
+
+    def move(source, target):
+        result = real_move(source, target)
+        if boundary == "retire" and not fired:
+            fired.append(boundary)
+            raise OSError("Injected interruption after workcopy retirement")
+        return result
+
+    def write_worklist(path, value):
+        if boundary == "worklist" and path == run / bd._BACKUP_WORKLIST and not fired:
+            fired.append(boundary)
+            raise OSError("Injected interruption before worklist publication")
+        return originals["_write_jsonl"](path, value)
+
+    monkeypatch.setattr(bd, "_write_immutable_json", write_immutable)
+    monkeypatch.setattr(bd.shutil, "move", move)
+    monkeypatch.setattr(bd, "_write_jsonl", write_worklist)
+    try:
+        bd.cmd_resume("rtllm", "/unused", str(run))
+    except OSError:
+        pass
+    assert fired == [boundary]
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
+    tasks = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+    assert len(tasks) == 1, "an interrupted retirement must recover into the existing backup path"
+    issued = list((run / "ai_backup_tasks").glob("*.json"))
+    assert len(issued) == 1
+    assert tasks[0]["prior_review_task"] == old
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST) == []
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
+    assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == tasks
+
+
+@pytest.mark.parametrize("ancestor", ["phase2", "stage1", "input_alias"])
+def test_retirement_refuses_linked_ancestors_without_moving_user_data(tmp_path, ancestor):
+    run, task, _ = case(tmp_path)
+    project = Path(task["project"])
+    path = project / "phase2" if ancestor == "phase2" else project / "phase2/stage1"
+    external = (project / "input/original-owned-data" if ancestor == "input_alias"
+                else tmp_path / "user-owned-data")
+    shutil.move(str(path), str(external))
+    path.symlink_to(external, target_is_directory=True)
+    protected = {str(file): file.read_bytes() for file in external.rglob("*") if file.is_file()}
+    try:
+        bd.cmd_resume("rtllm", "/unused", str(run))
+    except ValueError:
+        pass
+    assert {str(file): file.read_bytes() for file in external.rglob("*") if file.is_file()} == protected
+    assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
+    assert path.is_symlink()
