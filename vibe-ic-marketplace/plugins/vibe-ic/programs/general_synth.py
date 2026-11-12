@@ -427,13 +427,15 @@ def _try_pulse_detect(prompt: str, ins: List[Port], outs: List[Port], top: str) 
     rst_cond = f"!{rst}" if rst_lo else rst
     body = f"""    reg d1, d2;
     always @(posedge {clk} or {rst_edge} {rst}) begin
-        if ({rst_cond}) begin d1 <= 0; d2 <= 0; end
-        else begin d2 <= d1; d1 <= {din}; end
+        if ({rst_cond}) begin d1 <= 0; d2 <= 0; {dout} <= 0; end
+        else begin
+            d2 <= d1; d1 <= {din};
+            {dout} <= (d2 == 1'b0 && d1 == 1'b1 && {din} == 1'b0);
+        end
     end
-    assign {dout} = (d2 == 1'b0 && d1 == 1'b1 && {din} == 1'b0);
 """
     return ("// program-SOLVED pulse detector (0->1->0; out high at return-to-0).\n"
-            + _ansi_header(top, ins, outs) + body + "endmodule\n")
+            + _ansi_header(top, ins, outs, out_regs={dout}) + body + "endmodule\n")
 
 
 # --------------------------------------------------------------------------- #
