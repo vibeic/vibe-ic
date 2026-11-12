@@ -676,3 +676,14 @@ the native 1.5 ns path delay. The actual nominal-TT FIPS-197 C.1 case then
 compiled and applied 127436 SDF delays with zero annotation errors, but its
 bus read still timed out after 20001 cycles. That case remains FAIL; compiler
 preparation and correct clock units do not establish functional acceptance.
+
+## Captured rule
+
+Apply a uniform, nonnegative SDC input-arrival offset to its declared input
+port even when the design declares several clocks. That offset is a boundary
+driver delay in the SDC time unit; it does not require choosing one clock
+period. Keep clocks undelayed and leave nonuniform bus or min/max offsets
+unbound. A delayed native clock can otherwise accept an undelayed request
+before the external bench expects the handshake, so the bench can miss a
+response that the netlist produced. Trace external and core valid/ready
+signals before attributing such a timeout to reset or peripheral readiness.
