@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""ff_truth_table_synth.py — deterministic SOLVER for a flip-flop truth table.
-
-A prompt that gives a clocked flip-flop's COMPLETE truth table whose output column
-is one of {Qold, ~Qold, 0, 1} (the next-state as a function of the current output
-Qold and the control inputs) fully determines the FF, blind — e.g. the JK-FF
-  J | K | Q
-  0 | 0 | Qold
-  0 | 1 | 0
-  1 | 0 | 1
-  1 | 1 | ~Qold
-Generalizes to D / T / SR flip-flops written in the same Qold notation. Emits a
-posedge-clk register whose next value is the looked-up expression.
-
-§4.05 SKIP (None) unless: a single clk input + the control inputs are 1-bit + a
-single 1-bit output + a COMPLETE table (every control combination once) + every
-output cell is one of the four allowed tokens.
-
-API: synth(prompt_text, top="TopModule") -> RTL | None
-"""
+"""Emit input-specified flip-flop truth table structures, or return None."""
 from __future__ import annotations
 import itertools
 import re
@@ -29,12 +11,15 @@ def _parse_ports(prompt):
     import os
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import port_parser   # bullet form OR Verilog module header (the v2/human twins)
+    import port_parser
     return port_parser.parse_ports(prompt)
 
 
 def synth(prompt_text: str, top: str = "TopModule"):
     if not re.search(r"flip.?flop", prompt_text, re.I):
+        return None
+    from dff_edge_synth import _clock_edge
+    if _clock_edge(prompt_text) != "posedge":
         return None
     ins, outs = _parse_ports(prompt_text)
     if len(outs) != 1 or outs[0][1] != 1:
@@ -47,6 +32,12 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if not ctrl or any(w != 1 for n, w in ins if n != clk):
         return None
     # header row: <ctrl...> | <out>  ; then 2^len(ctrl) rows of {0/1 ctrl} | <cell>
+    headers = [cells for line in prompt_text.splitlines()
+               if (cells := [part.strip() for part in line.split("|")])[-1] == out_name
+               and len(cells) == len(ctrl) + 1 and set(cells[:-1]) == set(ctrl)]
+    if len(headers) != 1:
+        return None
+    ctrl = headers[0][:-1]
     table = {}
     for ln in prompt_text.splitlines():
         cells = [c.strip() for c in ln.split("|")]
