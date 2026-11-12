@@ -10,13 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flow_ir_corners as ir
 
 
-def test_generated_table_selects_corner_report_only_for_ic():
-    from flow_steps_generate import ROOT, classify_checks, generate
-
-    native = json.loads((ROOT / "flow/native_limits.json").read_text())
-    registry = json.loads((ROOT / "flow/flow109.json").read_text())
-    table, _, _ = generate(registry, native)
-    classify_checks(table, native)
+def test_step_table_selects_corner_report_only_for_ic():
+    root = Path(__file__).resolve().parents[2]
+    table = json.loads((root / "flow/steps.json").read_text())
     row = next(row for row in table["steps"] if row["name"] == "candidate_ir_drop")
     profiles = {entry["when"]: entry["tool"] for entry in row["tool"]["profiles"]}
     assert profiles["ic"]["steps"] == ["VibeIC.IRDropCorners", "Vibeic.TransientIR"]

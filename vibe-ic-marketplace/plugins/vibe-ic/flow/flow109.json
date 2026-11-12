@@ -5,7 +5,7 @@
   "legacy_source_commit": "0c93c821aab6ebebaa1b90324d6c44fb49731b70",
   "legacy_flow_path": "flow/phase1_phase2_phase3.yaml",
   "legacy_flow_sha256": "adcb4452b5c9de6fde0b028cfef8c74297941175081884798e37d64af81d0943",
-  "identity_policy": "Stable proposal IDs and unfiltered positions; legacy evidence retains its original namespace. A completed selected native owner/checker verdict propagates through the shared step result. Partial component evidence, whole-flow acceptance and release remain distinct.",
+  "identity_policy": "Stable row IDs (D01..) are legacy aliases the Router accepts; the step number is the row's 1-based position in flow/steps.json, which this file follows in order. Legacy evidence retains its original namespace. A completed selected native owner/checker verdict propagates through the shared step result. Partial component evidence, whole-flow acceptance and release remain distinct.",
   "phases": [
     {
       "id": 1,
@@ -1381,7 +1381,6 @@
     {
       "id": "D01",
       "key": "base_01",
-      "position": 1,
       "name": "Requirements and delivery route",
       "phase": 1,
       "stage": 1,
@@ -1402,7 +1401,7 @@
           "id": "default",
           "select_when": "otherwise",
           "provider": "vibeic",
-          "tools": "Python + Codex IC Expert; Poppler/Tesseract intake",
+          "tools": "Python + IC expert agent; Poppler/Tesseract intake",
           "native_steps": [],
           "execution_status": "NATIVE_COMPONENT_ONLY_NOT_109_ACCEPTED",
           "dispatch": {
@@ -1502,7 +1501,6 @@
     {
       "id": "D02",
       "key": "base_02",
-      "position": 2,
       "name": "Submission and implementation interface",
       "phase": 1,
       "stage": 1,
@@ -1611,7 +1609,6 @@
     {
       "id": "D03",
       "key": "technology",
-      "position": 3,
       "name": "PDK library deck and tool-use qualification",
       "phase": 1,
       "stage": 1,
@@ -1741,7 +1738,6 @@
     {
       "id": "D04",
       "key": "safety_plan",
-      "position": 4,
       "name": "Functional safety plan and tool confidence",
       "phase": 1,
       "stage": 1,
@@ -1840,7 +1836,6 @@
     {
       "id": "D05",
       "key": "power_intent",
-      "position": 5,
       "name": "Power intent and domain rules",
       "phase": 1,
       "stage": 1,
@@ -1983,7 +1978,6 @@
     {
       "id": "D06",
       "key": "package_plan",
-      "position": 6,
       "name": "Package load and test-interface feasibility",
       "phase": 1,
       "stage": 1,
@@ -2140,7 +2134,6 @@
     {
       "id": "D07",
       "key": "multidie_plan",
-      "position": 7,
       "name": "Multi-die partition and interface budget",
       "phase": 1,
       "stage": 1,
@@ -2268,7 +2261,6 @@
     {
       "id": "A01",
       "key": "base_A1",
-      "position": 8,
       "name": "Analog specifications",
       "phase": 1,
       "stage": 1,
@@ -2303,7 +2295,7 @@
           "id": "default",
           "select_when": "otherwise",
           "provider": "vibeic",
-          "tools": "Python analog specification emitter + Codex IC Expert",
+          "tools": "Python analog specification emitter + IC expert agent",
           "native_steps": [
             "analog_a1_spec_emit",
             "analog_a1_spec_extract_check"
@@ -2395,7 +2387,6 @@
     {
       "id": "A02",
       "key": "base_A2",
-      "position": 9,
       "name": "Analog model qualification",
       "phase": 1,
       "stage": 1,
@@ -2531,7 +2522,6 @@
     {
       "id": "M01",
       "key": "base_M1",
-      "position": 10,
       "name": "Mixed-signal interface contract",
       "phase": 1,
       "stage": 1,
@@ -2583,7 +2573,7 @@
           "id": "default",
           "select_when": "otherwise",
           "provider": "vibeic",
-          "tools": "Python mixed-interface contract emitter + Codex IC Expert",
+          "tools": "Python mixed-interface contract emitter + IC expert agent",
           "native_steps": [
             "spec_analog_iface_extract",
             "l21_doc_supply_rail_synth",
@@ -2698,7 +2688,6 @@
     {
       "id": "A03",
       "key": "analog_testability",
-      "position": 11,
       "name": "Analog testability and trim plan",
       "phase": 1,
       "stage": 1,
@@ -2845,7 +2834,6 @@
     {
       "id": "A04",
       "key": "base_A3",
-      "position": 12,
       "name": "Analog topology",
       "phase": 2,
       "stage": 2,
@@ -2892,7 +2880,7 @@
           "id": "default",
           "select_when": "otherwise",
           "provider": "vibeic",
-          "tools": "Python topology/budget emitter + Codex IC Expert",
+          "tools": "Python topology/budget emitter + IC expert agent",
           "native_steps": [
             "analog_a2_topology_emit",
             "analog_a2_topology_select_check"
@@ -2985,7 +2973,6 @@
     {
       "id": "A05",
       "key": "base_A4",
-      "position": 13,
       "name": "Analog netlist and sizing",
       "phase": 2,
       "stage": 2,
@@ -3125,7 +3112,6 @@
     {
       "id": "A06",
       "key": "base_A5",
-      "position": 14,
       "name": "Analog measurement testbench",
       "phase": 2,
       "stage": 2,
@@ -3285,7 +3271,6 @@
     {
       "id": "A07",
       "key": "base_A6",
-      "position": 15,
       "name": "Analog pre-layout nominal performance",
       "phase": 2,
       "stage": 2,
@@ -3416,7 +3401,6 @@
     {
       "id": "D08",
       "key": "macro_views",
-      "position": 16,
       "name": "Macro logical and timing views",
       "phase": 2,
       "stage": 2,
@@ -3563,7 +3547,6 @@
     {
       "id": "D09",
       "key": "base_03",
-      "position": 17,
       "name": "RTL authoring",
       "phase": 2,
       "stage": 2,
@@ -3610,7 +3593,7 @@
           "id": "default",
           "select_when": "otherwise",
           "provider": "vibeic",
-          "tools": "Python catalog/generator + Codex spec-to-RTL",
+          "tools": "Python catalog/generator + IC expert agent (spec-to-rtl skill)",
           "native_steps": [],
           "execution_status": "NATIVE_COMPONENT_ONLY_NOT_109_ACCEPTED",
           "dispatch": {
@@ -3687,7 +3670,6 @@
     {
       "id": "D10",
       "key": "base_04",
-      "position": 18,
       "name": "Structural RTL preflight",
       "phase": 2,
       "stage": 2,
@@ -3833,7 +3815,6 @@
     {
       "id": "D11",
       "key": "base_05",
-      "position": 19,
       "name": "RTL validation and lint",
       "phase": 2,
       "stage": 2,
@@ -3961,7 +3942,6 @@
     {
       "id": "D12",
       "key": "base_06",
-      "position": 20,
       "name": "RTL CDC and RDC",
       "phase": 2,
       "stage": 2,
@@ -4121,7 +4101,6 @@
     {
       "id": "D13",
       "key": "base_07",
-      "position": 21,
       "name": "Functional simulation and coverage",
       "phase": 2,
       "stage": 2,
@@ -4320,7 +4299,6 @@
     {
       "id": "D14",
       "key": "base_08",
-      "position": 22,
       "name": "Formal verification",
       "phase": 2,
       "stage": 2,
@@ -4556,7 +4534,6 @@
     {
       "id": "D15",
       "key": "power_verify",
-      "position": 23,
       "name": "Power-aware state transitions",
       "phase": 2,
       "stage": 2,
@@ -4683,7 +4660,6 @@
     {
       "id": "D16",
       "key": "system_verify",
-      "position": 24,
       "name": "System and software scenarios",
       "phase": 2,
       "stage": 2,
@@ -4868,7 +4844,6 @@
     {
       "id": "D17",
       "key": "security_verify",
-      "position": 25,
       "name": "Requirement-derived security verification",
       "phase": 2,
       "stage": 2,
@@ -5042,7 +5017,6 @@
     {
       "id": "D18",
       "key": "base_09",
-      "position": 26,
       "name": "Early FPGA verification",
       "phase": 2,
       "stage": 2,
@@ -5144,7 +5118,6 @@
     {
       "id": "M02",
       "key": "base_M2",
-      "position": 27,
       "name": "Pre-layout mixed-signal verification",
       "phase": 2,
       "stage": 2,
@@ -5315,7 +5288,6 @@
     {
       "id": "A08",
       "key": "base_A7",
-      "position": 28,
       "name": "Analog pre-layout PVT and operating range",
       "phase": 2,
       "stage": 3,
@@ -5445,7 +5417,6 @@
     {
       "id": "A09",
       "key": "base_A8",
-      "position": 29,
       "name": "Analog pre-layout statistics",
       "phase": 2,
       "stage": 3,
@@ -5574,7 +5545,6 @@
     {
       "id": "A10",
       "key": "analog_calibration",
-      "position": 30,
       "name": "Calibration algorithm verification",
       "phase": 2,
       "stage": 3,
@@ -5731,7 +5701,6 @@
     {
       "id": "D19",
       "key": "base_10",
-      "position": 31,
       "name": "Mode corner and constraint plan",
       "phase": 2,
       "stage": 3,
@@ -5897,7 +5866,6 @@
     {
       "id": "D20",
       "key": "base_11",
-      "position": 32,
       "name": "Constraint validation",
       "phase": 2,
       "stage": 3,
@@ -6029,7 +5997,6 @@
     {
       "id": "D21",
       "key": "soft_ip_qualification",
-      "position": 33,
       "name": "Soft-IP synthesis and constraints",
       "phase": 2,
       "stage": 3,
@@ -6144,7 +6111,6 @@
     {
       "id": "D22",
       "key": "base_12",
-      "position": 34,
       "name": "Synthesis",
       "phase": 2,
       "stage": 3,
@@ -6329,7 +6295,6 @@
     {
       "id": "D23",
       "key": "base_14",
-      "position": 35,
       "name": "DFT architecture and insertion",
       "phase": 2,
       "stage": 3,
@@ -6465,7 +6430,6 @@
     {
       "id": "D24",
       "key": "base_15",
-      "position": 36,
       "name": "Post-DFT optimization",
       "phase": 2,
       "stage": 3,
@@ -6605,7 +6569,6 @@
     {
       "id": "D25",
       "key": "base_16",
-      "position": 37,
       "name": "Netlist equivalence",
       "phase": 2,
       "stage": 3,
@@ -6748,7 +6711,6 @@
     {
       "id": "D26",
       "key": "base_13",
-      "position": 38,
       "name": "Pre-layout timing",
       "phase": 2,
       "stage": 3,
@@ -6902,7 +6864,6 @@
     {
       "id": "D27",
       "key": "safety_validation",
-      "position": 39,
       "name": "Safety fault injection and diagnostic coverage",
       "phase": 2,
       "stage": 3,
@@ -7052,7 +7013,6 @@
     {
       "id": "D28",
       "key": "base_17",
-      "position": 40,
       "name": "Early transition ATPG",
       "phase": 2,
       "stage": 3,
@@ -7167,7 +7127,6 @@
     {
       "id": "D29",
       "key": "base_18",
-      "position": 41,
       "name": "Final FPGA verification",
       "phase": 2,
       "stage": 3,
@@ -7273,7 +7232,6 @@
     {
       "id": "D30",
       "key": "base_19",
-      "position": 42,
       "name": "Netlist handoff",
       "phase": 2,
       "stage": 3,
@@ -7420,7 +7378,6 @@
     {
       "id": "A11",
       "key": "base_A9",
-      "position": 43,
       "name": "Analog layout",
       "phase": 3,
       "stage": 4,
@@ -7570,7 +7527,6 @@
     {
       "id": "A12",
       "key": "base_A10",
-      "position": 44,
       "name": "Analog block physical verification",
       "phase": 3,
       "stage": 4,
@@ -7720,7 +7676,6 @@
     {
       "id": "A13",
       "key": "base_A11",
-      "position": 45,
       "name": "Analog parasitic extraction",
       "phase": 3,
       "stage": 4,
@@ -7855,7 +7810,6 @@
     {
       "id": "A14",
       "key": "base_A12",
-      "position": 46,
       "name": "Analog post-layout performance",
       "phase": 3,
       "stage": 4,
@@ -7999,7 +7953,6 @@
     {
       "id": "A15",
       "key": "base_A13",
-      "position": 47,
       "name": "Analog post-layout statistics",
       "phase": 3,
       "stage": 4,
@@ -8136,7 +8089,6 @@
     {
       "id": "A16",
       "key": "base_A14",
-      "position": 48,
       "name": "Analog reliability",
       "phase": 3,
       "stage": 4,
@@ -8291,7 +8243,6 @@
     {
       "id": "A17",
       "key": "base_A15",
-      "position": 49,
       "name": "Analog characterized views",
       "phase": 3,
       "stage": 4,
@@ -8479,7 +8430,6 @@
     {
       "id": "M03",
       "key": "base_M3",
-      "position": 50,
       "name": "Analog macro integration",
       "phase": 3,
       "stage": 4,
@@ -8642,7 +8592,6 @@
     {
       "id": "D31",
       "key": "base_20",
-      "position": 51,
       "name": "Die floorplan and macros",
       "phase": 3,
       "stage": 4,
@@ -8844,7 +8793,6 @@
     {
       "id": "D32",
       "key": "base_21",
-      "position": 52,
       "name": "IO pad ring and power distribution",
       "phase": 3,
       "stage": 4,
@@ -9067,7 +9015,6 @@
     {
       "id": "M04",
       "key": "base_M4",
-      "position": 53,
       "name": "Mixed-signal power domains",
       "phase": 3,
       "stage": 4,
@@ -9218,7 +9165,6 @@
     {
       "id": "D33",
       "key": "multidie_layout",
-      "position": 54,
       "name": "Assembly placement and redistribution",
       "phase": 3,
       "stage": 4,
@@ -9341,7 +9287,6 @@
     {
       "id": "D34",
       "key": "base_22",
-      "position": 55,
       "name": "Clock planning",
       "phase": 3,
       "stage": 4,
@@ -9467,7 +9412,6 @@
     {
       "id": "D35",
       "key": "base_23",
-      "position": 56,
       "name": "Placement and optimization",
       "phase": 3,
       "stage": 4,
@@ -9640,7 +9584,6 @@
     {
       "id": "D36",
       "key": "scan_physical",
-      "position": 57,
       "name": "Physical scan stitching",
       "phase": 3,
       "stage": 4,
@@ -9770,7 +9713,6 @@
     {
       "id": "D37",
       "key": "base_24",
-      "position": 58,
       "name": "Spare cells and ECO preparation",
       "phase": 3,
       "stage": 4,
@@ -9906,7 +9848,6 @@
     {
       "id": "D38",
       "key": "base_25",
-      "position": 59,
       "name": "Clock tree synthesis",
       "phase": 3,
       "stage": 4,
@@ -10056,7 +9997,6 @@
     {
       "id": "D39",
       "key": "base_26",
-      "position": 60,
       "name": "Post-CTS timing repair",
       "phase": 3,
       "stage": 4,
@@ -10193,7 +10133,6 @@
     {
       "id": "D40",
       "key": "base_27",
-      "position": 61,
       "name": "Routing and cell filler",
       "phase": 3,
       "stage": 4,
@@ -10362,7 +10301,6 @@
     {
       "id": "A18",
       "key": "analog_top_route",
-      "position": 62,
       "name": "Analog top interconnect pads and power",
       "phase": 3,
       "stage": 4,
@@ -10504,7 +10442,6 @@
     {
       "id": "D41",
       "key": "base_28",
-      "position": 63,
       "name": "Post-route timing repair",
       "phase": 3,
       "stage": 5,
@@ -10665,7 +10602,6 @@
     {
       "id": "D42",
       "key": "route_check",
-      "position": 64,
       "name": "Routed-candidate physical checks",
       "phase": 3,
       "stage": 5,
@@ -10850,7 +10786,6 @@
     {
       "id": "D43",
       "key": "base_35",
-      "position": 65,
       "name": "Antenna checks",
       "phase": 3,
       "stage": 5,
@@ -11028,7 +10963,6 @@
     {
       "id": "D44",
       "key": "final_lec",
-      "position": 66,
       "name": "Final adopted netlist equivalence",
       "phase": 3,
       "stage": 5,
@@ -11193,7 +11127,6 @@
     {
       "id": "D45",
       "key": "netlist_cdc",
-      "position": 67,
       "name": "Implemented netlist CDC and RDC",
       "phase": 3,
       "stage": 5,
@@ -11354,7 +11287,6 @@
     {
       "id": "D46",
       "key": "implemented_power",
-      "position": 68,
       "name": "Implemented power intent consistency",
       "phase": 3,
       "stage": 5,
@@ -11522,7 +11454,6 @@
     {
       "id": "D47",
       "key": "base_29",
-      "position": 69,
       "name": "Candidate parasitic extraction",
       "phase": 3,
       "stage": 5,
@@ -11745,7 +11676,6 @@
     {
       "id": "D48",
       "key": "base_36",
-      "position": 70,
       "name": "Candidate signal integrity",
       "phase": 3,
       "stage": 5,
@@ -11925,7 +11855,6 @@
     {
       "id": "D49",
       "key": "base_30",
-      "position": 71,
       "name": "Candidate timing closure",
       "phase": 3,
       "stage": 5,
@@ -12076,7 +12005,6 @@
     {
       "id": "D50",
       "key": "base_31",
-      "position": 72,
       "name": "Path-delay ATPG",
       "phase": 3,
       "stage": 5,
@@ -12241,7 +12169,6 @@
     {
       "id": "D51",
       "key": "base_32",
-      "position": 73,
       "name": "Small-delay-defect ATPG",
       "phase": 3,
       "stage": 5,
@@ -12400,7 +12327,6 @@
     {
       "id": "D52",
       "key": "activity_freeze",
-      "position": 74,
       "name": "Final test patterns and test activity",
       "phase": 3,
       "stage": 5,
@@ -12545,7 +12471,6 @@
     {
       "id": "D53",
       "key": "base_38",
-      "position": 75,
       "name": "Candidate gate-level simulation",
       "phase": 3,
       "stage": 5,
@@ -12716,7 +12641,6 @@
     {
       "id": "D54",
       "key": "base_39",
-      "position": 76,
       "name": "Post-layout SPICE correlation",
       "phase": 3,
       "stage": 5,
@@ -12904,7 +12828,6 @@
     {
       "id": "D55",
       "key": "functional_activity",
-      "position": 77,
       "name": "Functional activity and external loads",
       "phase": 3,
       "stage": 5,
@@ -13091,7 +13014,6 @@
     {
       "id": "D56",
       "key": "base_40",
-      "position": 78,
       "name": "Candidate power analysis",
       "phase": 3,
       "stage": 5,
@@ -13288,7 +13210,6 @@
     {
       "id": "D57",
       "key": "base_33",
-      "position": 79,
       "name": "Candidate IR drop",
       "phase": 3,
       "stage": 5,
@@ -13491,7 +13412,6 @@
     {
       "id": "D58",
       "key": "base_34",
-      "position": 80,
       "name": "Candidate electromigration",
       "phase": 3,
       "stage": 5,
@@ -13689,7 +13609,6 @@
     {
       "id": "D59",
       "key": "base_37",
-      "position": 81,
       "name": "Candidate reliability and ESD",
       "phase": 3,
       "stage": 5,
@@ -13844,7 +13763,6 @@
     {
       "id": "M05",
       "key": "substrate_noise",
-      "position": 82,
       "name": "Substrate and supply coupling",
       "phase": 3,
       "stage": 5,
@@ -14011,7 +13929,6 @@
     {
       "id": "M06",
       "key": "base_M5",
-      "position": 83,
       "name": "Candidate mixed-signal scenarios",
       "phase": 3,
       "stage": 5,
@@ -14203,7 +14120,6 @@
     {
       "id": "D60",
       "key": "base_41",
-      "position": 84,
       "name": "Stream-out",
       "phase": 4,
       "stage": 6,
@@ -14401,7 +14317,6 @@
     {
       "id": "M07",
       "key": "base_M6",
-      "position": 85,
       "name": "Complete top-level layout assembly",
       "phase": 4,
       "stage": 6,
@@ -14550,7 +14465,6 @@
     {
       "id": "D61",
       "key": "base_42",
-      "position": 86,
       "name": "Seal ring and die identification",
       "phase": 4,
       "stage": 6,
@@ -14693,7 +14607,6 @@
     {
       "id": "D62",
       "key": "base_43",
-      "position": 87,
       "name": "Metal density fill",
       "phase": 4,
       "stage": 6,
@@ -14940,186 +14853,8 @@
       "gate_matrix_status": "NOT_MEASURED_FOR_109"
     },
     {
-      "id": "D63",
-      "key": "base_44",
-      "position": 88,
-      "name": "Design for manufacturability",
-      "phase": 4,
-      "stage": 6,
-      "when": "physical",
-      "extension": "core",
-      "origin": "OLD70_REORDER_OR_SPLIT",
-      "legacy70": [
-        {
-          "position": 53,
-          "id": "35",
-          "name": "DFM screen (CMP density + redundant-via ratio + foundry-side OPC/RET disclosure)"
-        }
-      ],
-      "data_deps": [
-        {
-          "step": "D62",
-          "when": "always",
-          "output": "result"
-        },
-        {
-          "step": "D03",
-          "when": "always",
-          "output": "result"
-        }
-      ],
-      "acceptance_deps": [
-        "D03",
-        "D62"
-      ],
-      "profiles": [
-        {
-          "id": "default",
-          "select_when": "otherwise",
-          "provider": "other",
-          "tools": "Python dfm_screen_check (existing canonical native35); consumes upstream native density and route reports",
-          "native_steps": [
-            "dfm_screen_check"
-          ],
-          "execution_status": "NATIVE_COMPONENT_ONLY_NOT_109_ACCEPTED",
-          "dispatch": {
-            "kind": "native_adapter",
-            "native_step_id": "flow109.D63",
-            "producer": "librelane_fill_dfm.py:execute",
-            "engine_families": [
-              "python3"
-            ],
-            "consumer": "librelane_fill_dfm.py:execute native result",
-            "native_required_outputs": [
-              "reports/phase3/dfm_screen.json"
-            ],
-            "acceptance_scope": "existing_native_component_only",
-            "flow109_metrics_status": "UNIMPLEMENTED",
-            "engine_executables": {
-              "python3": "python3"
-            },
-            "engine_steps": {
-              "python3": [
-                "dfm_screen_check"
-              ]
-            },
-            "adapter": "librelane_fill_dfm",
-            "admission_policy": "source_owned_existing_native"
-          }
-        }
-      ],
-      "complementary_tools": [
-        {
-          "provider": "other",
-          "tools": "Siemens Calibre DFM",
-          "when": "requires_advanced_dfm",
-          "role": "complementary_required_work_not_candidate",
-          "license_required": [
-            "Siemens Calibre DFM"
-          ],
-          "availability_status": "NOT_INVENTORIED_NO_LICENSE_NO_SUPPORT",
-          "capability_status": "UNSUPPORTED_UNTIL_LICENSE_AND_QUALIFICATION"
-        }
-      ],
-      "capability_status": "SELECTED_NOT_ROUTE_QUALIFIED",
-      "availability_status": "NOT_INVENTORIED_THIS_UPDATE",
-      "source_components": [
-        "dfm_screen_check"
-      ],
-      "obligations": [
-        {
-          "id": "base_44.required_dfm_capabilities",
-          "metric": "required_dfm_capabilities",
-          "when": "physical",
-          "expectation": {
-            "operator": "covers_all",
-            "required_set_ref": "requirements/base_44/required_dfm_capabilities.json#/required_items",
-            "empty_set_policy": "requires validated absence/applicability evidence"
-          },
-          "binding_keys": [
-            "layout.final",
-            "provider.dfm_requirements",
-            "requirements.base_44.required_dfm_capabilities",
-            "checker.base_44.required_dfm_capabilities",
-            "producer.base_44.execution"
-          ],
-          "status": "UNIMPLEMENTED_METRIC_BINDING"
-        },
-        {
-          "id": "base_44.dfm_density_lithography_cmp_targets",
-          "metric": "dfm_density_lithography_cmp_targets",
-          "when": "physical",
-          "expectation": {
-            "operator": "within_declared_bounds",
-            "bounds_ref": "requirements/base_44/dfm_density_lithography_cmp_targets.json#/limits",
-            "unit_ref": "requirements/base_44/dfm_density_lithography_cmp_targets.json#/units",
-            "missing_bounds": "BLOCKED"
-          },
-          "binding_keys": [
-            "layout.final",
-            "provider.dfm_requirements",
-            "requirements.base_44.dfm_density_lithography_cmp_targets",
-            "checker.base_44.dfm_density_lithography_cmp_targets",
-            "producer.base_44.execution"
-          ],
-          "status": "UNIMPLEMENTED_METRIC_BINDING"
-        },
-        {
-          "id": "base_44.advanced_dfm_required_capabilities",
-          "metric": "advanced_dfm_required_capabilities",
-          "when": "physical and requires_advanced_dfm",
-          "expectation": {
-            "operator": "covers_all",
-            "required_set_ref": "requirements/base_44/advanced_dfm_required_capabilities.json#/required_items",
-            "empty_set_policy": "validated absence required"
-          },
-          "binding_keys": [
-            "layout.final",
-            "provider.dfm_requirements",
-            "requirements.base_44.advanced_dfm_required_capabilities",
-            "checker.base_44.advanced_dfm_required_capabilities",
-            "producer.base_44.execution"
-          ],
-          "status": "UNIMPLEMENTED_METRIC_BINDING"
-        },
-        {
-          "id": "base_44.advanced_dfm_provider_targets",
-          "metric": "advanced_dfm_provider_targets",
-          "when": "physical and requires_advanced_dfm",
-          "expectation": {
-            "operator": "within_declared_bounds",
-            "bounds_ref": "requirements/base_44/advanced_dfm_provider_targets.json#/limits",
-            "unit_ref": "requirements/base_44/advanced_dfm_provider_targets.json#/units",
-            "missing_bounds": "BLOCKED"
-          },
-          "binding_keys": [
-            "layout.final",
-            "provider.dfm_requirements",
-            "requirements.base_44.advanced_dfm_provider_targets",
-            "checker.base_44.advanced_dfm_provider_targets",
-            "producer.base_44.execution"
-          ],
-          "status": "UNIMPLEMENTED_METRIC_BINDING"
-        }
-      ],
-      "metric_acceptance_status": "UNIMPLEMENTED",
-      "gate_layer_ids": [
-        "G1",
-        "G2",
-        "G3",
-        "G4",
-        "G5",
-        "G6",
-        "G7",
-        "G8",
-        "G9"
-      ],
-      "gate_matrix_status": "NOT_MEASURED_FOR_109"
-    },
-    {
       "id": "D64",
       "key": "base_45",
-      "position": 89,
       "name": "Finishing geometry fidelity",
       "phase": 4,
       "stage": 6,
@@ -15293,7 +15028,6 @@
     {
       "id": "D65",
       "key": "base_46",
-      "position": 90,
       "name": "Final physical verification",
       "phase": 4,
       "stage": 6,
@@ -15495,7 +15229,6 @@
     {
       "id": "D66",
       "key": "final_perc",
-      "position": 91,
       "name": "Final PERC ESD and latch-up",
       "phase": 4,
       "stage": 6,
@@ -15657,7 +15390,6 @@
     {
       "id": "D67",
       "key": "package_electrical",
-      "position": 92,
       "name": "Package and external-load electrical models",
       "phase": 4,
       "stage": 6,
@@ -15808,7 +15540,6 @@
     {
       "id": "D68",
       "key": "multidie_extract",
-      "position": 93,
       "name": "Assembly parasitic extraction",
       "phase": 4,
       "stage": 6,
@@ -15917,7 +15648,6 @@
     {
       "id": "D69",
       "key": "final_extract",
-      "position": 94,
       "name": "Final geometry RC and PEX",
       "phase": 4,
       "stage": 6,
@@ -16136,7 +15866,6 @@
     {
       "id": "D70",
       "key": "final_electrical",
-      "position": 95,
       "name": "Final electrical analysis",
       "phase": 4,
       "stage": 6,
@@ -16590,9 +16319,184 @@
       "gate_matrix_status": "NOT_MEASURED_FOR_109"
     },
     {
+      "id": "D63",
+      "key": "base_44",
+      "name": "Design for manufacturability",
+      "phase": 4,
+      "stage": 6,
+      "when": "physical",
+      "extension": "core",
+      "origin": "OLD70_REORDER_OR_SPLIT",
+      "legacy70": [
+        {
+          "position": 53,
+          "id": "35",
+          "name": "DFM screen (CMP density + redundant-via ratio + foundry-side OPC/RET disclosure)"
+        }
+      ],
+      "data_deps": [
+        {
+          "step": "D62",
+          "when": "always",
+          "output": "result"
+        },
+        {
+          "step": "D03",
+          "when": "always",
+          "output": "result"
+        }
+      ],
+      "acceptance_deps": [
+        "D03",
+        "D62"
+      ],
+      "profiles": [
+        {
+          "id": "default",
+          "select_when": "otherwise",
+          "provider": "other",
+          "tools": "Python dfm_screen_check (existing canonical native35); consumes upstream native density and route reports",
+          "native_steps": [
+            "dfm_screen_check"
+          ],
+          "execution_status": "NATIVE_COMPONENT_ONLY_NOT_109_ACCEPTED",
+          "dispatch": {
+            "kind": "native_adapter",
+            "native_step_id": "flow109.D63",
+            "producer": "librelane_fill_dfm.py:execute",
+            "engine_families": [
+              "python3"
+            ],
+            "consumer": "librelane_fill_dfm.py:execute native result",
+            "native_required_outputs": [
+              "reports/phase3/dfm_screen.json"
+            ],
+            "acceptance_scope": "existing_native_component_only",
+            "flow109_metrics_status": "UNIMPLEMENTED",
+            "engine_executables": {
+              "python3": "python3"
+            },
+            "engine_steps": {
+              "python3": [
+                "dfm_screen_check"
+              ]
+            },
+            "adapter": "librelane_fill_dfm",
+            "admission_policy": "source_owned_existing_native"
+          }
+        }
+      ],
+      "complementary_tools": [
+        {
+          "provider": "other",
+          "tools": "Siemens Calibre DFM",
+          "when": "requires_advanced_dfm",
+          "role": "complementary_required_work_not_candidate",
+          "license_required": [
+            "Siemens Calibre DFM"
+          ],
+          "availability_status": "NOT_INVENTORIED_NO_LICENSE_NO_SUPPORT",
+          "capability_status": "UNSUPPORTED_UNTIL_LICENSE_AND_QUALIFICATION"
+        }
+      ],
+      "capability_status": "SELECTED_NOT_ROUTE_QUALIFIED",
+      "availability_status": "NOT_INVENTORIED_THIS_UPDATE",
+      "source_components": [
+        "dfm_screen_check"
+      ],
+      "obligations": [
+        {
+          "id": "base_44.required_dfm_capabilities",
+          "metric": "required_dfm_capabilities",
+          "when": "physical",
+          "expectation": {
+            "operator": "covers_all",
+            "required_set_ref": "requirements/base_44/required_dfm_capabilities.json#/required_items",
+            "empty_set_policy": "requires validated absence/applicability evidence"
+          },
+          "binding_keys": [
+            "layout.final",
+            "provider.dfm_requirements",
+            "requirements.base_44.required_dfm_capabilities",
+            "checker.base_44.required_dfm_capabilities",
+            "producer.base_44.execution"
+          ],
+          "status": "UNIMPLEMENTED_METRIC_BINDING"
+        },
+        {
+          "id": "base_44.dfm_density_lithography_cmp_targets",
+          "metric": "dfm_density_lithography_cmp_targets",
+          "when": "physical",
+          "expectation": {
+            "operator": "within_declared_bounds",
+            "bounds_ref": "requirements/base_44/dfm_density_lithography_cmp_targets.json#/limits",
+            "unit_ref": "requirements/base_44/dfm_density_lithography_cmp_targets.json#/units",
+            "missing_bounds": "BLOCKED"
+          },
+          "binding_keys": [
+            "layout.final",
+            "provider.dfm_requirements",
+            "requirements.base_44.dfm_density_lithography_cmp_targets",
+            "checker.base_44.dfm_density_lithography_cmp_targets",
+            "producer.base_44.execution"
+          ],
+          "status": "UNIMPLEMENTED_METRIC_BINDING"
+        },
+        {
+          "id": "base_44.advanced_dfm_required_capabilities",
+          "metric": "advanced_dfm_required_capabilities",
+          "when": "physical and requires_advanced_dfm",
+          "expectation": {
+            "operator": "covers_all",
+            "required_set_ref": "requirements/base_44/advanced_dfm_required_capabilities.json#/required_items",
+            "empty_set_policy": "validated absence required"
+          },
+          "binding_keys": [
+            "layout.final",
+            "provider.dfm_requirements",
+            "requirements.base_44.advanced_dfm_required_capabilities",
+            "checker.base_44.advanced_dfm_required_capabilities",
+            "producer.base_44.execution"
+          ],
+          "status": "UNIMPLEMENTED_METRIC_BINDING"
+        },
+        {
+          "id": "base_44.advanced_dfm_provider_targets",
+          "metric": "advanced_dfm_provider_targets",
+          "when": "physical and requires_advanced_dfm",
+          "expectation": {
+            "operator": "within_declared_bounds",
+            "bounds_ref": "requirements/base_44/advanced_dfm_provider_targets.json#/limits",
+            "unit_ref": "requirements/base_44/advanced_dfm_provider_targets.json#/units",
+            "missing_bounds": "BLOCKED"
+          },
+          "binding_keys": [
+            "layout.final",
+            "provider.dfm_requirements",
+            "requirements.base_44.advanced_dfm_provider_targets",
+            "checker.base_44.advanced_dfm_provider_targets",
+            "producer.base_44.execution"
+          ],
+          "status": "UNIMPLEMENTED_METRIC_BINDING"
+        }
+      ],
+      "metric_acceptance_status": "UNIMPLEMENTED",
+      "gate_layer_ids": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "gate_matrix_status": "NOT_MEASURED_FOR_109"
+    },
+    {
       "id": "D71",
       "key": "final_gls",
-      "position": 96,
       "name": "Final SDF gate-level replay",
       "phase": 4,
       "stage": 6,
@@ -16773,7 +16677,6 @@
     {
       "id": "M08",
       "key": "ams_final",
-      "position": 97,
       "name": "Final geometry mixed-signal scenarios",
       "phase": 4,
       "stage": 6,
@@ -16948,7 +16851,6 @@
     {
       "id": "D72",
       "key": "patterns_final",
-      "position": 98,
       "name": "Final test-pattern replay",
       "phase": 4,
       "stage": 6,
@@ -17115,7 +17017,6 @@
     {
       "id": "D73",
       "key": "implementation_security",
-      "position": 99,
       "name": "Implemented security and debug access",
       "phase": 4,
       "stage": 6,
@@ -17317,7 +17218,6 @@
     {
       "id": "A19",
       "key": "base_A16",
-      "position": 100,
       "name": "Analog block signoff",
       "phase": 4,
       "stage": 7,
@@ -17486,7 +17386,6 @@
     {
       "id": "M09",
       "key": "base_M7",
-      "position": 101,
       "name": "Mixed-signal signoff",
       "phase": 4,
       "stage": 7,
@@ -17534,7 +17433,7 @@
           "id": "default",
           "select_when": "otherwise",
           "provider": "vibeic",
-          "tools": "Python mixed signoff aggregator + independent Codex review",
+          "tools": "Python mixed signoff aggregator + independent IC expert review",
           "native_steps": [
             "mixed_signal_signoff_run",
             "mixed_signal_signoff_check",
@@ -17653,7 +17552,6 @@
     {
       "id": "D74",
       "key": "multidie_signoff",
-      "position": 102,
       "name": "Assembly physical and cross-die signoff",
       "phase": 4,
       "stage": 7,
@@ -17841,7 +17739,6 @@
     {
       "id": "D75",
       "key": "package_ready",
-      "position": 103,
       "name": "Package and test readiness",
       "phase": 4,
       "stage": 7,
@@ -18089,7 +17986,6 @@
     {
       "id": "D76",
       "key": "safety_case",
-      "position": 104,
       "name": "Design safety case",
       "phase": 4,
       "stage": 7,
@@ -18240,7 +18136,6 @@
     {
       "id": "D77",
       "key": "base_47",
-      "position": 105,
       "name": "Signoff aggregation",
       "phase": 4,
       "stage": 7,
@@ -18472,7 +18367,6 @@
     {
       "id": "D78",
       "key": "base_48",
-      "position": 106,
       "name": "Compliance and final adoption",
       "phase": 4,
       "stage": 7,
@@ -18617,7 +18511,6 @@
     {
       "id": "D79",
       "key": "base_49",
-      "position": 107,
       "name": "IP release views and documentation",
       "phase": 4,
       "stage": 7,
@@ -18768,7 +18661,6 @@
     {
       "id": "D80",
       "key": "base_50",
-      "position": 108,
       "name": "Tapeout precheck",
       "phase": 4,
       "stage": 7,
@@ -18918,7 +18810,6 @@
     {
       "id": "D81",
       "key": "base_51",
-      "position": 109,
       "name": "Design release",
       "phase": 4,
       "stage": 7,

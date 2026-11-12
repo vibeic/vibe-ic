@@ -27,7 +27,8 @@ python3 programs/vibe_ic_one_shot_runner.py PROJECT --route ic \
 
 Both window endpoints are current flow IDs, never positions and never former
 step numbers. The registry records D09/17, D11/19, D13/21, D22/34, D23/35,
-D30/42 and D50/72. Position is display/audit metadata only. A row without a
+D30/42 and D50/72. The step number is the row's position in `flow/steps.json`;
+`flow/flow109.json` rows carry no position of their own. A row without a
 registered dispatch refuses rather than entering another producer.
 
 Default uses each canonical producer's declared inputs, native outputs and
