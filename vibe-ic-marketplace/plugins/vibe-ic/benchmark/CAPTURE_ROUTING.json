@@ -423,12 +423,12 @@
       ]
     },
     "phase3.sta.architectural_residual": {
-      "description": "Architectural diagnosis of native setup violations is a re-authoring judgement in spec-to-rtl. The retired architectural-residual classifier has no replacement gate; native STA retains the original timing verdict.",
+      "description": "A proven architectural setup residual goes from native STA review back to spec-to-rtl. The full one-sided diagnosis is captured in sta-review; no architectural-residual checker is restored.",
       "bucket_A_program": null,
       "bucket_A_related": [
         "programs/sta_corner_record_completeness_check.py"
       ],
-      "bucket_B_skill_file": "skills/spec-to-rtl/SKILL.md"
+      "bucket_B_skill_file": "skills/sta-review/SKILL.md"
     },
     "phase3.ir_drop": {
       "bucket_A_program": "programs/flow_engine.py",
@@ -505,7 +505,7 @@
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
     "benchmark.verify_claim_done": {
-      "description": "Report the checks actually run and remaining failures under the current owner task. The retired full-pytest claim-done gate is not an acceptance requirement.",
+      "description": "Plugin-code changes during benchmark verification retain the full-suite testing rule in benchmark-verify. The retired claim-done program has no replacement gate.",
       "bucket_A_program": null,
       "bucket_B_skill_file": "skills/benchmark-verify/SKILL.md"
     },

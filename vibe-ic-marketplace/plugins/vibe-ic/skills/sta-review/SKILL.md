@@ -5,6 +5,17 @@ description: Read Static Timing Analysis reports, triage setup/hold/recovery/rem
 
 # STA Review
 
+## Captured rule — a proven architectural setup residual goes back to RTL
+
+A Phase-3 sign-off setup violation that exceeds every physical remedy's upper
+bound (re-buffering + a perfectly balanced clock) is a RE-AUTHORING request:
+placement and routing cannot remove a combinational depth the architecture
+implies, so it goes back to Spec-to-RTL. This is distinct from physical STA
+remedies. One-sided: it applies only when the residual is proven, and never
+certifies the converse. See vibe-ic#2081 and `spec-to-rtl`'s "Route an
+architectural timing failure" for the RTL remedy. Keep the original period
+and signoff corner.
+
 ## Captured rule - Close electrical rules after the last routing
 
 Detailed routing can add antenna diodes after fanout repair. Buffers inserted

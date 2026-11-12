@@ -153,8 +153,14 @@ A benchmark IC passes `benchmark-verify` iff its `BENCHMARK_VERIFICATION_REPORT.
 - `SOURCE_MANIFEST.md` present with GENERATED/REUSED-IP tagged.
 Anything short of that is **NOT complete** — keep working (closed-loop), do not claim done.
 
-If verification changes plugin code, run the relevant existing tests and the
-full suite when requested by the owner. Inspect the current `pytest.ini` and
+## Captured rule — plugin changes during verification require the full test suite
+
+If a verification run modified plugin code, DONE may not be claimed until
+the FULL pytest suite -- BOTH `programs/tests/` and `tests/` -- has passed.
+This is the Plugin-test hard rule (vibe-ic#1130); the retired
+`plugin_change_pytest_gate.py` is not required to enforce it.
+
+Inspect the current `pytest.ini` and
 `run_tests.sh` discovery so the report distinguishes configured pytest
 collection from other test directories. Use `./run_tests.sh --list-tiers` to
 inspect that discovery and `./run_tests.sh` for the requested full run. Report
