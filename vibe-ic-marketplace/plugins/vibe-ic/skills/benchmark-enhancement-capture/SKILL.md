@@ -9,6 +9,26 @@ Read `CHARTER.md`. Capture a recovery when AI review finds and resolves a real
 problem in a native result. The purpose is to make the responsible tool,
 producer, or expert craft better on the next applicable input.
 
+## Captured rule: only the input determines what may be learned
+
+Owner ruling, 2026-11-13: SKILL SHOULD BE GENERAL AND NO-CHEATING.
+For a benchmark recovery, only what the complete supplied INPUT states can
+justify a behavioral requirement. A testbench, scorer outcome or golden answer
+cannot establish intent, even after scoring or when its expected answer has
+been anonymized. A PASS is measurement evidence, never a source of requirements.
+
+Retain general engineering techniques with their input conditions. Put no
+benchmark or problem name, remembered answer or checker-derived default in
+author-facing knowledge. Where INPUT is silent or ambiguous, the capture is
+that the design goes to AI authoring with the exact ambiguity named. AI uses
+the complete input, records choices left free by it, and does not present a
+choice as a source requirement. A hidden checker cannot settle that choice.
+Measured chip cases, including their native tool, numbers and design identity,
+remain engineering evidence. This prohibition concerns benchmark problem
+answers in author-facing guidance, not hardware reference measurements.
+Review a proposed capture against newer file history and owner rulings before
+restoring an older rule; superseded instructions stay superseded.
+
 ## Establish the recovery
 
 1. Preserve the visible input, native tool command, original limit, observed failure, and actual corrected result outside the plugin repository.

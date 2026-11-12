@@ -593,6 +593,10 @@ produces the right behavior without benchmark-specific knowledge.
 Every result must include:
 
 - Summary/status and exact official score;
+- whether measurement was **before v1.41.82**, **at/after v1.41.82**, or
+  `VERSION_NOT_RECORDED`, with the measured plugin version/commit. Disclose
+  earlier results as pre-cleanup; do not relabel them input-only or rerun merely
+  to change the label. Keep the boundary explicit in historical comparisons;
 - the best earlier official raw score for the same problem population,
   denominator and counting method, beside the current result in the first
   sentence. Start that sentence with `REGRESSION` when the current score is
