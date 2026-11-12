@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""onehot_fsm_synth.py — DETERMINISTIC one-hot FSM next-state/output synthesizer
-(v1.1.38 clean-room §4.2 absorption).
-
-§4.05 NO-LEAK
--------------
-Fires ONLY when the prompt carries (a) an explicit one-hot encoding tuple mapping
-named states to bit indices, (b) a parseable ``<state> (out) --<cond>--> <next>``
-transition table, and (c) the requested ``*_next`` / Moore output ports — every
-piece read from the prompt itself. SKIPs (emits nothing) on any unparseable piece,
-so it can never ship a guess.
-
-USAGE
------
-    python3 onehot_fsm_synth.py --prompt <prompt.txt> --top TopModule [--out s.sv]
-
-EXIT CODES
-----------
-    0  synthesized + emitted    2  SKIP (outside the envelope)
-
-chip-AGNOSTIC: pure boolean synthesis from the prompt's own table/encoding.
-"""
 from __future__ import annotations
 
 import argparse
@@ -44,20 +23,31 @@ _ENC_NAMES = re.compile(r"\(\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*\)\s*=")
 
 def _state_index(prompt: str) -> Optional[Dict[str, int]]:
     """Map state-name -> one-hot bit index from the explicit encoding tuple."""
-    m = _ENC_NAMES.search(prompt)
-    if not m:
+    matches = list(_ENC_NAMES.finditer(prompt))
+    if len(matches) != 1:
         return None
+    m = matches[0]
     names = [n.strip() for n in m.group(1).split(",")]
-    if len(names) < 2:
+    rhs = re.match(r"\s*\(([^)]*)\)", prompt[m.end():])
+    literals = re.findall(r"(\d+)'([bBdDhH])([0-9a-fA-F]+)", rhs.group(1)) if rhs else []
+    if (len(names) != len(set(names)) or len(literals) != len(names)
+            or re.sub(r"\d+'[bBdDhH][0-9a-fA-F]+", "", rhs.group(1)).strip(" ,")):
         return None
-    return {n: i for i, n in enumerate(names)}
+    try:
+        values = [int(v, {"b": 2, "d": 10, "h": 16}[base.lower()]) for _, base, v in literals]
+    except ValueError:
+        return None
+    if len(set(values)) != len(values) or any(v <= 0 or v & (v-1) or v >= 2**int(w)
+                                             for (w, _, _), v in zip(literals, values)):
+        return None
+    return {n: v.bit_length()-1 for n, v in zip(names, values)}
 
 
 def _cond_expr(cond: str) -> Optional[str]:
     """Translate a transition condition to a Verilog expression over the inputs.
     `d=0`->~d, `done_counting=1`->done_counting, `(always …)`/unconditional->''."""
     c = cond.strip().strip("()").strip()
-    if not c or "always" in c.lower():
+    if c.lower() in {"always", "unconditional"}:
         return ""  # unconditional
     # comma/space separated equalities: sig=0 / sig=1
     lits = []
@@ -82,6 +72,8 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
         return None
     # parse transitions + per-state asserted outputs
     edges: List[Tuple[str, str, str]] = []   # (from, cond_expr, to)
+    declared_outputs = {n for n, p in ports.items() if p[0] == "output" and not n.endswith("_next")}
+    stated_outputs = {}
     asserts: Dict[str, List[str]] = {}       # output-name -> [state names]
     for ln in prompt.splitlines():
         m = _TRANS.match(ln)
@@ -106,12 +98,37 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
         ce = _cond_expr(cond)
         if ce is None:
             return None
+        values = {n.lower(): int(v) for n, v in re.findall(r"(\w+)\s*=\s*([01])", outs)}
+        if (set(values) != declared_outputs or len(values) != len(re.findall(r"\w+\s*=\s*[01]", outs))
+                or re.sub(r"\w+\s*=\s*[01]", "", outs).strip(" ,")
+                or frm in stated_outputs and values != stated_outputs[frm]):
+            return None
+        stated_outputs[frm] = values
+        signals = re.findall(r"[A-Za-z_]\w*", ce)
+        if (len(signals) != len(set(signals))
+                or any(n.lower() not in ports or ports[n.lower()][:2] != ("input", 1)
+                       for n in signals)):
+            return None
+        ce = re.sub(r"[A-Za-z_]\w*", lambda m: ports[m[0].lower()][2], ce)
         edges.append((frm, ce, to))
         for o in re.findall(r"([A-Za-z_]\w*)\s*=\s*1", outs):
             asserts.setdefault(o, [])
             if frm not in asserts[o]:
                 asserts[o].append(frm)
-    if not edges:
+    for state in idx:
+        cubes = [dict((n, not inv) for inv, n in re.findall(r"(~?)([A-Za-z_]\w*)", ce))
+                 for frm, ce, _ in edges if frm == state]
+        variables = set().union(*(set(c) for c in cubes))
+        if not cubes or sum(2**(len(variables)-len(c)) for c in cubes) != 2**len(variables):
+            return None
+        if any(not any(n in b and v != b[n] for n, v in a.items())
+               for i, a in enumerate(cubes) for b in cubes[i+1:]):
+            return None
+    if any(p[1] != 1 for p in ports.values() if p[0] == "output"):
+        return None
+    controls = {n for _, ce, _ in edges for n in re.findall(r"[A-Za-z_]\w*", ce)}
+    inputs = {p[2] for n, p in ports.items() if p[0] == "input" and n != "state"}
+    if controls != inputs:
         return None
     # The emit references `state[<bit>]`, so `state` MUST be a declared input port
     # WIDE ENOUGH for the highest one-hot index — else the RTL references an
@@ -123,7 +140,7 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
         return None
 
     def term(frm: str, ce: str) -> str:
-        s = f"state[{idx[frm]}]"
+        s = f"{ports['state'][2]}[{idx[frm]}]"
         return f"{s} & {ce}" if ce else s
 
     assigns = []
@@ -154,8 +171,8 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
                 assigns.append(f"  assign {op} = 1'b0;")
             else:
                 assigns.append("  assign " + op + " = " +
-                               " | ".join(f"state[{idx[s]}]" for s in st) + ";")
-    # emit — original-case (testbench-facing) port names
+                               " | ".join(f"{ports['state'][2]}[{idx[s]}]" for s in st) + ";")
+
     decl = []
     for nm, (d, w, orig) in ports.items():
         rng = f"[{w-1}:0] " if w > 1 else ""
