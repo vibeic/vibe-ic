@@ -1,5 +1,5 @@
 {
-  "_comment": "Maps each Vibe-IC flow step to the right Bucket-A program file + Bucket-B skill file. Used by enhancement_emit.py to route a captured recovery to the correct target. Step IDs match the canonical flow naming.",
+  "_comment": "Capture topics map to current program files and expert skills. Retired checkers with no current program owner have a null Bucket-A target; no replacement gate is implied. flow_steps maps native step reviews to their existing skills.",
   "steps": {
     "phase2.latch_intent": {
       "description": "Make an explicitly requested storage element visible to the native RTL content checker through its typed SystemVerilog construct.",
@@ -63,7 +63,6 @@
       "bucket_A_program": "programs/phase1_coverage_report_gen.py",
       "bucket_A_related": [
         "programs/extraction_coverage_check.py",
-        "programs/phase1_coverage_report_present_check.py",
         "programs/extraction_coverage_denominator_audit.py"
       ],
       "bucket_B_skill_file": "skills/phase1-output-verify/SKILL.md"
@@ -72,8 +71,7 @@
       "description": "Capture subtype for L9 implementation presence and L19 constraint-policy carry-through from layered design inputs; does not add a flow step.",
       "bucket_A_program": "programs/l9_l19_contract_carrythrough.py",
       "bucket_A_related": [
-        "programs/phase1_doc_one_shot_runner.py",
-        "programs/l9_submodule_conformance_check.py"
+        "programs/phase1_doc_one_shot_runner.py"
       ],
       "bucket_B_skill_file": "skills/layer-contract-doctrine/SKILL.md"
     },
@@ -119,7 +117,6 @@
       "description": "Phase 2: spec-to-RTL (the WAIVE \u2192 AI-author handoff path)",
       "bucket_A_program": "programs/rtl_hygiene_lint.py",
       "bucket_A_related": [
-        "programs/chip_top_gate_wrapper_gen.py",
         "programs/fsm_state_output_check.py",
         "programs/fsm_table_rtl_gen.py",
         "programs/spec_conformance_check.py",
@@ -158,10 +155,11 @@
       "bucket_B_skill_file": "skills/spec-to-rtl/SKILL.md"
     },
     "phase2.rtl_gen.reused_ip_local_derivative": {
-      "description": "Capture subtype for explicit local derivative source admission: independently verified official parent, finite exact patch, complete current source/proof/provenance, and consumer-event refusal before unavailable parent replay. The official checksum verifier remains strict.",
-      "bucket_A_program": "programs/ip_catalog_pull.py",
+      "description": "Source selection and explicit local IP derivatives are reviewed from visible inputs; the retired catalog-pull admission checker has no replacement gate. Catalog discovery remains in ip_catalog_query.py.",
+      "bucket_A_program": null,
       "bucket_A_related": [
-        "programs/design_one_shot_runner.py"
+        "programs/design_one_shot_runner.py",
+        "programs/ip_catalog_query.py"
       ],
       "bucket_B_skill_file": "agents/ic-expert-agent.md"
     },
@@ -193,19 +191,20 @@
         "programs/in_order_watchdog_synth.py",
         "programs/shape_b_sample_export.py",
         "programs/clock_divider_phase_form_check.py",
-        "programs/counter_decode_lookahead_phase_check.py",
-        "programs/buffer_occupancy_flag_latency_check.py"
+        "programs/counter_decode_lookahead_phase_check.py"
       ],
       "bucket_B_skill_file": "agents/ic-expert-agent.md",
       "bucket_B_section_anchor": "RTL Realization Principles",
       "ic_expert_db": "agents/ic_expert_db/ic_expert_db.json"
     },
     "phase2.chip_top_wrapper": {
-      "bucket_A_program": "programs/chip_top_gate_wrapper_gen.py",
+      "bucket_A_program": "programs/flow_chip_inputs.py",
       "bucket_A_related": [
-        "programs/design_one_shot_runner.py"
+        "programs/design_one_shot_runner.py",
+        "programs/_pad_ring.py"
       ],
-      "bucket_B_skill_file": "agents/ic-expert-agent.md"
+      "bucket_B_skill_file": "agents/ic-expert-agent.md",
+      "description": "Native chip preparation emits the pad-connected wrapper in flow_chip_inputs.prepare; integration choices remain IC expert craft."
     },
     "phase2.yosys_synth": {
       "bucket_A_program": "programs/design_one_shot_runner.py",
@@ -247,8 +246,7 @@
         "programs/formal_sampling_lemmas.py",
         "programs/formal_invariant_lemmas.py",
         "programs/flow_native_adapters.py",
-        "programs/design_one_shot_runner.py",
-        "programs/flow_compliance_check.py"
+        "programs/design_one_shot_runner.py"
       ],
       "bucket_B_skill_file": "skills/formal-verify/SKILL.md"
     },
@@ -331,9 +329,10 @@
       "bucket_B_skill_file": "agents/ic-expert-agent.md"
     },
     "phase2.lec": {
-      "description": "LEC / logical-equivalence checking \u2014 RTL <-> synthesized (and post-layout) gate netlist. Covers hierarchy staging (a hard-macro staged on only ONE side makes hierarchy -check abort with compared_points: 0, which must NOT be booked as a real FAIL) and PASS-vs-report-verdict consistency (a step must not report PASS over a report whose json verdict is FAIL).",
-      "bucket_A_program": "programs/lec_equivalence_check.py",
+      "description": "Native RTL/netlist equivalence is run by flow_native_verification.eqy using librelane_eqy; review the actual compared hierarchy, proof status and unproved partitions.",
+      "bucket_A_program": "programs/flow_native_verification.py",
       "bucket_A_related": [
+        "programs/librelane_eqy.py",
         "programs/lec_run.py",
         "programs/lec_post_layout_check.py"
       ],
@@ -345,8 +344,7 @@
       "bucket_A_related": [
         "programs/_docker_watchdog.py",
         "programs/_watchdog.py",
-        "programs/design_one_shot_runner.py",
-        "programs/lec_equivalence_check.py"
+        "programs/design_one_shot_runner.py"
       ],
       "bucket_B_skill_file": "skills/equivalence-check/SKILL.md"
     },
@@ -359,8 +357,8 @@
       "bucket_B_skill_file": "skills/checkpoint-gate/SKILL.md"
     },
     "phase2.final_audit.stage_on_pass_review.R2_INTENT_PIN_NOT_IN_NETLIST": {
-      "description": "Capture subtype for the stage-2 on-pass review of declared interface obligations against the emitted netlist; routing only, not a new flow step.",
-      "bucket_A_program": "programs/stage_on_pass_review.py",
+      "description": "AI review of declared interface obligations against the native emitted netlist; the retired stage-on-pass checker is not a flow step or gate.",
+      "bucket_A_program": null,
       "bucket_B_skill_file": "skills/phase2-rtl-verify/SKILL.md"
     },
     "phase3.io_pad_operating_mode": {
@@ -373,10 +371,9 @@
       "bucket_B_skill_file": "skills/synth-doctor/SKILL.md"
     },
     "phase3.pad_ring": {
-      "description": "Pad-ring site resolution, per-side fit and abutment for the self-tape-out path (flow step 15.5ic). Routed to the step's GATE: flow/phase1_phase2_phase3.yaml declares 15.5ic's verdict as `program_exit_zero: pad_ring_check`, so a rule recovered here belongs in the checker; the producer and the shared helper are named as related. Added because the step had no routing entry at all, so a capture taken here fell through to default_routing, whose bucket_A_program is null.",
-      "bucket_A_program": "programs/pad_ring_check.py",
+      "description": "Native chip preparation resolves pad sites, fit, abutment and wrapper connections through flow_chip_inputs.prepare and _pad_ring. The retired pad-ring checker and generator are not entry points.",
+      "bucket_A_program": "programs/flow_chip_inputs.py",
       "bucket_A_related": [
-        "programs/pad_ring_gen.py",
         "programs/_pad_ring.py"
       ],
       "bucket_B_skill_file": "skills/tapeout-checklist/SKILL.md"
@@ -422,15 +419,13 @@
       "bucket_A_program": "programs/flow_engine.py",
       "bucket_B_skill_file": "skills/sta-review/SKILL.md",
       "bucket_A_related": [
-        "programs/_ppa/timing.py",
         "programs/sdc_environment.py"
       ]
     },
     "phase3.sta.architectural_residual": {
-      "description": "A Phase-3 sign-off setup violation that exceeds every physical remedy's upper bound (re-buffering + a perfectly balanced clock). Distinct from phase3.sta, which routes the timing report to the STA runner and the sta-review skill \u2014 both PHYSICAL remedies. This finding is a RE-AUTHORING request: placement and routing cannot remove a combinational depth the architecture implies, so it routes to step 1 (Spec-to-RTL). One-sided: it fires only when the residual is proven, and never certifies the converse. vibe-ic#2081.",
-      "bucket_A_program": "programs/sta_architectural_residual_check.py",
+      "description": "Architectural diagnosis of native setup violations is a re-authoring judgement in spec-to-rtl. The retired architectural-residual classifier has no replacement gate; native STA retains the original timing verdict.",
+      "bucket_A_program": null,
       "bucket_A_related": [
-        "programs/sta_triage_classify.py",
         "programs/sta_corner_record_completeness_check.py"
       ],
       "bucket_B_skill_file": "skills/spec-to-rtl/SKILL.md"
@@ -510,17 +505,19 @@
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
     "benchmark.verify_claim_done": {
-      "description": "benchmark-verify's final 'Plugin-test hard rule' (vibe-ic#1130). If a verification run modified plugin code, DONE may not be claimed until the FULL pytest suite -- BOTH programs/tests/ and tests/ -- has passed. The gate turns that conditional into a mechanical verdict; before this entry the rule existed only as prose in the skill, so it ran when an agent remembered and produced no verdict when one did not.",
-      "bucket_A_program": "programs/plugin_change_pytest_gate.py",
+      "description": "Report the checks actually run and remaining failures under the current owner task. The retired full-pytest claim-done gate is not an acceptance requirement.",
+      "bucket_A_program": null,
       "bucket_B_skill_file": "skills/benchmark-verify/SKILL.md"
     },
     "capture.backlog_sanitize": {
-      "bucket_A_program": "programs/backlog_sanitize_check.py",
-      "bucket_B_skill_file": "skills/benchmark-enhancement-capture/SKILL.md"
+      "bucket_A_program": null,
+      "bucket_B_skill_file": "skills/benchmark-enhancement-capture/SKILL.md",
+      "description": "Prepare a general, de-identified capture under the current publication authorization; the retired sanitizer checker is not a gate."
     },
     "capture.emit": {
-      "bucket_A_program": "programs/enhancement_emit.py",
-      "bucket_B_skill_file": "skills/benchmark-enhancement-capture/SKILL.md"
+      "bucket_A_program": null,
+      "bucket_B_skill_file": "skills/benchmark-enhancement-capture/SKILL.md",
+      "description": "Capture a recovery in its responsible current program, tool fork or routed expert skill; the retired enhancement emitter is not used."
     },
     "mcp_eda.tool_resolution": {
       "description": "Capture subtype for container-side resolution of built-in legacy tool defaults; preserve executable legacy paths and explicit operator commands, otherwise discover the command on the container PATH. Metadata only; no new flow row or gate.",
@@ -542,8 +539,12 @@
       "bucket_B_skill_file": "skills/synth-doctor/SKILL.md"
     },
     "mixed_signal.M_top_merge": {
-      "bucket_A_program": "programs/mixed_signal_merge_check.py",
-      "bucket_B_skill_file": "skills/mixed-signal-cosim/SKILL.md"
+      "bucket_A_program": "programs/flow_native_mixed.py",
+      "bucket_B_skill_file": "skills/mixed-signal-cosim/SKILL.md",
+      "description": "Native mixed-signal assembly and signoff dispatch through flow_native_mixed.execute; its top-level LVS consumer reads the actual native comparison.",
+      "bucket_A_related": [
+        "programs/mixed_signal_top_lvs_run.py"
+      ]
     },
     "phase3.die_finishing": {
       "description": "Die finishing: the seal ring, driven through the PDK's own generator, and the die identification cells.",
@@ -555,12 +556,21 @@
       "bucket_B_skill_file": "skills/ppa-measure/SKILL.md"
     },
     "ppa.head_to_head": {
-      "bucket_A_program": "programs/ppa_head_to_head_check.py",
-      "bucket_B_skill_file": "skills/ppa-benchmark/SKILL.md"
+      "bucket_A_program": "programs/flow_ppa_comparison.py",
+      "bucket_B_skill_file": "skills/ppa-benchmark/SKILL.md",
+      "description": "Compare measured public trial fields through compare_fields and trial_fields, keeping losses, ties and unavailable values; native rows retain acceptance authority.",
+      "bucket_A_related": [
+        "programs/flow_explore.py"
+      ]
     },
     "ppa.search": {
-      "bucket_A_program": "programs/ppa_search_run.py",
-      "bucket_B_skill_file": "skills/ppa-optimize/SKILL.md"
+      "bucket_A_program": "programs/flow_explore.py",
+      "bucket_B_skill_file": "skills/ppa-optimize/SKILL.md",
+      "description": "The public PPA search uses flow_explore.explore_public and explore, with the native tool searches and unchanged native row limits.",
+      "bucket_A_related": [
+        "programs/flow_ppa_native.py",
+        "programs/flow_ppa_variants.py"
+      ]
     },
     "phase3.lec_post_layout": {
       "bucket_A_program": "programs/lec_post_layout_check.py",
@@ -579,20 +589,26 @@
       "bucket_B_skill_file": "skills/ppa-measure/SKILL.md"
     },
     "ppa.schema_coverage": {
-      "bucket_A_program": "programs/_ppa/schema_validation.py",
-      "bucket_B_skill_file": "skills/ppa-measure/SKILL.md"
+      "bucket_A_program": null,
+      "bucket_B_skill_file": "skills/ppa-measure/SKILL.md",
+      "description": "Review the requested metric population and missing native measurements; the retired standalone schema-coverage gate has no replacement."
     },
     "phase3.reference_flow_ingest": {
       "bucket_A_program": "programs/flow_engine.py",
       "bucket_B_skill_file": "skills/synth-doctor/SKILL.md"
     },
     "phase2.rewrite_equivalence": {
-      "bucket_A_program": "programs/crosslayer_rewrite_equivalence.py",
-      "bucket_B_skill_file": "skills/phase2-rtl-verify/SKILL.md"
+      "bucket_A_program": "programs/flow_native_verification.py",
+      "bucket_B_skill_file": "skills/phase2-rtl-verify/SKILL.md",
+      "description": "RTL rewrites use the ordinary native equivalence consumer flow_native_verification.eqy, not a separate cross-layer rewrite gate.",
+      "bucket_A_related": [
+        "programs/librelane_eqy.py"
+      ]
     },
     "ppa.timing_scope": {
-      "bucket_A_program": "programs/_ppa/timing.py",
-      "bucket_B_skill_file": "skills/sta-review/SKILL.md"
+      "bucket_A_program": null,
+      "bucket_B_skill_file": "skills/sta-review/SKILL.md",
+      "description": "Review timing comparisons at the actual mode, corner, clock and extraction scope. The retired standalone timing-scope gate is not used."
     },
     "benchmark.blindness_audit": {
       "description": "Transcript envelope inspection and blindness evidence census; capture routing only.",
@@ -600,16 +616,13 @@
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
     "benchmark.residual_triage": {
-      "description": "Source-bound residual population and shared absorption validation; capture routing only.",
-      "bucket_A_program": "programs/triage_record_check.py",
-      "bucket_A_related": [
-        "programs/benchmark_triage_absorption_audit.py"
-      ],
+      "description": "Source-bound expert triage of remaining benchmark cases; the retired triage record and absorption checkers are not acceptance gates.",
+      "bucket_A_program": null,
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
     "benchmark.aggregate_verdict": {
-      "description": "Aggregating many per-subject exit codes into one verdict for a corpus run",
-      "bucket_A_program": "programs/benchmark_run_manifest.py",
+      "description": "The dispatcher cmd_score invokes the official corpus scorer; the retired run-manifest gate is not a separate verdict authority.",
+      "bucket_A_program": "programs/benchmark_dispatch.py",
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
     "ppa.proof_group_equivalence": {
@@ -618,11 +631,8 @@
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
     "publish.figure_agreement": {
-      "description": "A published page stating one named figure twice, with two different values",
-      "bucket_A_program": "programs/page_states_one_figure_twice_check.py",
-      "bucket_A_related": [
-        "programs/ppa_page_claim_check.py"
-      ],
+      "description": "Review repeated published figures against their actual native sources; the retired figure-agreement and page-claim checkers are not publication gates.",
+      "bucket_A_program": null,
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
     "phase3.post_layout_spice_correlation": {
@@ -669,10 +679,9 @@
       "bucket_B_section_anchor": "Synchronous reset at an external memory interface"
     },
     "runtime.retained_integrity": {
-      "description": "Retention of runtime companion assets and read-only verification of historical producer bundles; capture routing only, not a new flow step or gate.",
-      "bucket_A_program": "programs/runtime_program_tree.py",
+      "description": "Review retained evidence under the current task; the retired runtime-tree and phase-one identity checkers have no replacement gate. Active retained handoff recovery is routed separately through benchmark.retained_handoff.",
+      "bucket_A_program": null,
       "bucket_A_related": [
-        "programs/phase1_gate_contract_check.py",
         "programs/benchmark_dispatch.py"
       ],
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
@@ -978,7 +987,7 @@
     ]
   },
   "default_routing": {
-    "_comment": "Fallback when a step has no entry above \u2014 used by enhancement_emit.py only as last resort. Bucket B catch-all is ic-expert-agent.md (general design judgment).",
+    "_comment": "Fallback for a capture topic without an explicit route: no program target is implied; use the core IC expert craft.",
     "bucket_A_program": null,
     "bucket_B_skill_file": "agents/ic-expert-agent.md"
   }
