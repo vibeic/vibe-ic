@@ -19,7 +19,8 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if not re.search(r"flip.?flop", prompt_text, re.I):
         return None
     from dff_edge_synth import _clock_edge
-    if _clock_edge(prompt_text) != "posedge":
+    if _clock_edge(prompt_text) != "posedge" or re.search(
+            r"\basynchronous\b|\basync\b", prompt_text, re.I):
         return None
     ins, outs = _parse_ports(prompt_text)
     if len(outs) != 1 or outs[0][1] != 1:

@@ -111,3 +111,24 @@ initial begin for(n=0;n<32;n=n+1)begin data=n;expected={expected};#1;
 ])
 def test_unsupported_mapping_declines(module, text):
     assert module.synth(text, 'unit') is None
+
+
+def test_async_reset_table_uses_existing_none_handoff():
+    from pathlib import Path
+    fixture = Path(__file__).parent / "fixtures/input_authority/async_ff"
+    assert ff.synth((fixture / "input.txt").read_text(), "temporal_unit") is None
+
+
+def test_synchronous_reset_table_retains_clocked_behavior(tmp_path):
+    from pathlib import Path
+    fixture = Path(__file__).parent / "fixtures/input_authority/async_ff"
+    rtl = ff.synth((fixture / "sync_input.txt").read_text(), "temporal_unit")
+    assert rtl is not None
+    design = tmp_path / "design.sv"
+    design.write_text(rtl)
+    executable = tmp_path / "check.vvp"
+    compiled = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", str(executable),
+                               str(design), str(fixture / "sync_check.sv")], capture_output=True, text=True)
+    assert compiled.returncode == 0, compiled.stderr
+    run = subprocess.run(["vvp", str(executable)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
