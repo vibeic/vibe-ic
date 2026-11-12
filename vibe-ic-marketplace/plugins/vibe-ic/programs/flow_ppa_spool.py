@@ -77,6 +77,28 @@ def memory_killed(row):
     return bool((row.get("resource_usage") or {}).get("memory_kills")) or row.get("exit_code") == 137
 
 
+def memory_limit():
+    """This container's own memory limit in bytes, or None when it has none."""
+    for path in (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")):
+        try:
+            value = int(path.read_text())
+        except (OSError, ValueError):
+            continue
+        return value if value < 2**60 else None
+    return None
+
+
+def larger_memory(row):
+    """Twice the request when the job filled its own limit and was killed there.
+
+    A kill below the limit came from the host, which a larger request cannot change.
+    """
+    usage, request = row.get("resource_usage") or {}, (row.get("resource_request") or {}).get("memory_gib")
+    if usage.get("memory_kills") and request and usage.get("memory_peak_bytes", 0) >= .99 * request * 2**30:
+        return 2 * request
+    return None
+
+
 def publish(project, outbox, variant, *, cpus, flow_args, level, image,
             entry_level=0, native_samples=150, avg_cpus=None, disk_gb=60, memory_gib=None):
     """Publish only after inputs, programs and the two contract files are ready."""
@@ -170,10 +192,15 @@ def worker(root):
     spec = json.loads((root / "job.json").read_text())
     row["resource_request"] = {key: spec[key] for key in ("cpus", "avg_cpus", "disk_gb", "memory_gib")}
     if kills:
-        # A tool killed at the job's own memory limit did not measure the design.
+        # A tool killed for memory did not measure the design.
+        ours = usage.get("memory_peak_bytes", 0) >= .99 * spec["memory_gib"] * 2**30
         row.update(state="NOT_MEASURED", all_pass=False, killed_rows=row.get("rows", []), rows=[],
-                   detail=f"{kills} process(es) were killed at the container memory limit "
-                          f"of {spec['memory_gib']} GiB; the native rows are not a verdict")
+                   detail=(f"Not measured: {kills} process(es) were stopped by our budget, the job's "
+                           f"container memory limit of {spec['memory_gib']} GiB (memory_gib in "
+                           "programs/flow_ppa_spool.py); the native rows are not a verdict" if ours else
+                           f"Not measured: {kills} process(es) were killed for memory below the job's "
+                           f"limit of {spec['memory_gib']} GiB, so the host ran out; the native rows "
+                           "are not a verdict"))
     (root / "metrics.json").write_text(json.dumps(row, indent=2) + "\n")
     return row["exit_code"] if row["exit_code"] is not None else 2
 
