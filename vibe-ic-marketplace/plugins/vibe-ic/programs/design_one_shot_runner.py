@@ -2992,7 +2992,7 @@ def step_analog_acceptance_tb_run(project: Path) -> StepResult:
 
 def step_rtl_lint_tool(project: Path, **kwargs) -> StepResult:
     from flow_engine_frontend import native_lint
-    return native_lint(project, kwargs.get("top_name"))
+    return native_lint(project, kwargs.get("top_name"), kwargs.get("container"))
 
 
 _FPGA_VENDOR_PRIMS = (
