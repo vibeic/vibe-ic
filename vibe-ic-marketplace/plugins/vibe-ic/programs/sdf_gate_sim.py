@@ -2107,7 +2107,7 @@ def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, s
     delay the clock itself, nor guess an arrival for a nonuniform min/max bus.
     """
     ts = _TB_TIMESCALE_RE.search(tb_text)
-    if ts is None or len(clocks['clocks_s']) != 1:
+    if ts is None:
         return {}
     unit = float(ts[1]) * _UNIT_S[ts[2]]
     delays = {}
