@@ -142,3 +142,55 @@ console.log(JSON.stringify(calls));
     assert [call[0] for call in calls] == ['pull', 'image', 'inspect', 'rm', 'run', 'exec']
     created = next(call for call in calls if call[0] == 'run')
     assert f'{tmp_path.resolve()}:{tmp_path}' in created
+
+
+def recreated_run_call(host_config, tmp_path):
+    script = r"""
+const { ensureContainerRuntime } = await import(process.argv[1]);
+const newest = 'sha256:' + '8'.repeat(64), old = 'sha256:' + '7'.repeat(64), calls = [];
+function run(_cmd, args) {
+  calls.push(args);
+  const ok = stdout => ({status: 0, stdout: stdout || ''});
+  if (args[0] === 'pull') return ok();
+  if (args[0] === 'image') return ok(JSON.stringify([{
+    Id: newest, RepoDigests: ['neutral.invalid/eda@' + newest]
+  }]));
+  if (args[0] === 'inspect') return ok(JSON.stringify([{
+    Image: old, Config: {Labels: {'org.vibeic.mcp-managed': 'true'}},
+    State: {Running: true}, Mounts: [], HostConfig: JSON.parse(process.argv[2])
+  }]));
+  if (['rm', 'run', 'exec'].includes(args[0])) return ok();
+  throw Error('unexpected call ' + JSON.stringify(args));
+}
+ensureContainerRuntime({env: {VIBEIC_EDA_AUTO_BOOTSTRAP: '1', VIBEIC_TMP: process.argv[3]}, run});
+console.log(JSON.stringify(calls));
+"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script, MODULE.as_uri(),
+                             json.dumps(host_config), str(tmp_path)],
+                            text=True, capture_output=True, check=True)
+    calls = json.loads(result.stdout)
+    assert [call[0] for call in calls] == ['pull', 'image', 'inspect', 'rm', 'run', 'exec']
+    return next(call for call in calls if call[0] == 'run')
+
+
+def flag(call, name):
+    return call[call.index(name) + 1] if name in call else None
+
+
+def test_a_recreated_runtime_keeps_the_ceilings_of_the_one_it_replaces(tmp_path):
+    created = recreated_run_call({'Memory': 34359738368, 'MemorySwap': 34359738368,
+                                  'NanoCpus': 8000000000, 'CpusetCpus': '0-7'}, tmp_path)
+    assert flag(created, '--memory') == '34359738368'
+    assert flag(created, '--memory-swap') == '34359738368'
+    assert flag(created, '--cpus') == '8'
+    assert flag(created, '--cpuset-cpus') == '0-7'
+    assert created[-3:] == ['neutral.invalid/eda@sha256:' + '8' * 64, 'sleep', 'infinity']
+
+
+def test_a_recreated_runtime_gets_no_ceiling_the_old_one_did_not_have(tmp_path):
+    created = recreated_run_call({'Memory': 0, 'MemorySwap': 0, 'NanoCpus': 0, 'CpusetCpus': ''}, tmp_path)
+    for name in ('--memory', '--memory-swap', '--cpus', '--cpuset-cpus'):
+        assert name not in created
+    only_memory = recreated_run_call({'Memory': 2147483648, 'MemorySwap': -1}, tmp_path)
+    assert flag(only_memory, '--memory') == '2147483648' and flag(only_memory, '--memory-swap') == '-1'
+    assert '--cpus' not in only_memory and '--cpuset-cpus' not in only_memory

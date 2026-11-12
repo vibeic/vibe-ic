@@ -49,6 +49,18 @@ iv_lib=$(dirname "$(dirname "$iv_real")")/lib
 if [ -d "$iv_lib" ]; then ln -sfn "$iv_lib" /foss/tools/iverilog/lib; else mkdir -p /foss/tools/iverilog/lib; fi
 ln -sfn "$PDK_ROOT" /foss/pdks`;
 
+// The resource ceilings the operator gave a container, as `docker run` flags.
+// Nothing is added for a ceiling the container did not have.
+function resourceCeilings(inspected) {
+  const host = inspected?.HostConfig || {};
+  const flags = [];
+  if (host.Memory) flags.push("--memory", String(host.Memory));
+  if (host.MemorySwap) flags.push("--memory-swap", String(host.MemorySwap));
+  if (host.NanoCpus) flags.push("--cpus", String(host.NanoCpus / 1e9));
+  if (host.CpusetCpus) flags.push("--cpuset-cpus", String(host.CpusetCpus));
+  return flags;
+}
+
 export function ensureContainerRuntime({ env = process.env, run = spawnSync } = {}) {
   if (env.VIBEIC_EDA_AUTO_BOOTSTRAP !== "1") return null;
 
@@ -74,6 +86,7 @@ export function ensureContainerRuntime({ env = process.env, run = spawnSync } = 
       mount => mount.Type === "bind" && mount.Source === source && mount.Destination === destination
     );
   });
+  let ceilings = [];
   if (current && (current.Image !== target.Id || needsTemporaryMount)) {
     if (current.Config?.Labels?.["org.vibeic.mcp-managed"] !== "true") {
       throw new Error(
@@ -81,13 +94,15 @@ export function ensureContainerRuntime({ env = process.env, run = spawnSync } = 
         `refusing to replace an unmanaged container`
       );
     }
+    // The replacement keeps the ceilings of the container it replaces.
+    ceilings = resourceCeilings(current);
     runDocker(["rm", "-f", container], run);
     current = null;
   }
 
   if (!current) {
     runDocker([
-      "run", ...temporary, "-d", "--name", container, "--restart", "unless-stopped",
+      "run", ...temporary, ...ceilings, "-d", "--name", container, "--restart", "unless-stopped",
       "--label", MANAGED_LABEL, "-v", `${homedir()}:${homedir()}`,
       immutable, "sleep", "infinity",
     ], run);
