@@ -152,3 +152,22 @@ def test_production_consumer_keeps_current_width_and_native_limit(density, curre
     assert verdict == expected, report
     assert report["summary"]["segments_screened"] == 1
     assert report["worst_segments"][0]["width_um"] == pytest.approx(.14)
+
+
+def test_sky130_cut_limit_is_the_foundry_current_per_via():
+    lef = ("LAYER met1\n TYPE ROUTING ;\n WIDTH 0.14 ;\n THICKNESS 0.35 ;\n"
+           " DCCURRENTDENSITY AVERAGE 2.8 ;\nEND met1\n"
+           "LAYER via\n TYPE CUT ;\n WIDTH 0.15 ;\n"
+           " DCCURRENTDENSITY AVERAGE 0.29 ; # mA per via Iavg_max at Tj = 90oC\nEND via\n"
+           "LAYER met2\n TYPE ROUTING ;\n WIDTH 0.14 ;\n THICKNESS 0.35 ;\n"
+           " DCCURRENTDENSITY AVERAGE 2.8 ;\nEND met2\n"
+           "VIA M1M2_PR DEFAULT\n LAYER via ;\n  RECT -0.075 -0.075 0.075 0.075 ;\n"
+           " LAYER met1 ;\n  RECT -0.16 -0.13 0.16 0.13 ;\n"
+           " LAYER met2 ;\n  RECT -0.13 -0.16 0.13 0.16 ;\nEND M1M2_PR\n")
+    table, authority = em.native_jmax_table(lef, "sky130A")
+    assert table["via"]["jmax_per_cut_A"] == pytest.approx(0.29e-3)
+    assert "jmax_areal_A_per_um2" not in table["via"]
+    assert authority["temperature_c"] == 90 and authority["source"]["sha256"]
+    assert "via per_cut 0.00029\n" in em.native_limits(lef, 0.0, "sky130A")
+    # Without a named PDK the raw LEF scalar keeps its literal areal reading.
+    assert "via 0.00029\n" in em.native_limits(lef, 0.0)
