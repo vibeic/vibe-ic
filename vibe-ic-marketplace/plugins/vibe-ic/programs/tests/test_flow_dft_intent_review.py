@@ -17,6 +17,10 @@ def project(tmp_path, text):
 
 @pytest.mark.parametrize("text,status", [
     ("The DFT report shall include area estimates.", "UNDETERMINED"),
+    ("Acceptance requires only a cost estimate for scan insertion.", "UNDETERMINED"),
+    ("Scan insertion is mandatory.\n\nWhether this revision includes scan is still undecided.", "UNDETERMINED"),
+    ("The chip shall include scan; the number of chains may be chosen by implementation.", "REQUIRED"),
+    ("Scan insertion is optional.\n\nWe have not decided whether to include it in this delivery.", "UNDETERMINED"),
     ("Do not deliver DFT in the implementation.", "NOT_REQUIRED"),
     ("Do not provide production ATPG patterns.", "NOT_REQUIRED"),
     ("Don't include scan in the delivered netlist.", "NOT_REQUIRED"),

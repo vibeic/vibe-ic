@@ -68,7 +68,7 @@ _INTENT_ADMIN_ACTION_RE = re.compile(
 _INTENT_DELIVERY_RE = re.compile(
     r"\b(?:acceptance|deliverables?|delivery\s+(?:items|scope|includes)|contract\s+(?:includes|covers))\b|验收|驗收|交付(?:项|項|内容|內容|清单|清單)", re.I)
 _INTENT_SCOPE_RE = re.compile(
-    r"\b(?:whether|includ\w*|option|scope|method|strategy|approach|decision|it|this)\b|是否|哪|方案|方式|范围|範圍|交付|这|這|其", re.I)
+    r"\b(?:includ\w*|requir\w*|option|scope|deliver\w*|revision|contract)\b|是否|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
@@ -87,12 +87,12 @@ def _delivered_test_claim(text: str) -> bool:
     objects = _test_objects(text)
     if not objects:
         return False
-    if _INTENT_DELIVERY_RE.search(text):
-        return True
     for match in objects:
         before, after = text[:match.start()], text[match.end():]
         if _INTENT_ADMIN_ACTION_RE.search(before):
             continue
+        if _INTENT_DELIVERY_RE.search(text):
+            return True
         if _INTENT_CARRY_RE.search(before):
             return True
         if _INTENT_CARRY_RE.search(after) and _REQUIREMENT_RE.search(text):
@@ -110,7 +110,10 @@ def _delivered_test_claim(text: str) -> bool:
 
 def _denied_test_claim(text: str) -> bool:
     objects = _test_objects(text)
-    return bool(objects and (_INTENT_NEGATIVE_RE.search(text) or any(
+    negated_action = re.search(
+        r"\b(?:not|\w+n['’]t)\s+(?:(?:be|to)\s+)?(?:" + _INTENT_CARRY_RE.pattern + ")",
+        text, re.I)
+    return bool(objects and (_INTENT_NEGATIVE_RE.search(text) or negated_action or any(
         re.search(r"\b(?:no|without)\s+(?:[\w-]+\s+){0,3}$", text[:match.start()], re.I)
         for match in objects)))
 
@@ -171,14 +174,14 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     required, excluded, denied, pending, contextual = [], [], [], [], []
     blocks = {}
     for text, source in statements:
-        blocks.setdefault((source["document"], source["section"], source["row_line"]), []).append(text)
+        blocks.setdefault((source["document"], source["section"]), []).append((text, source))
     for text, source in mentions:
-        context = blocks[(source["document"], source["section"], source["row_line"])]
-        unresolved = [sentence for sentence in context
+        context = blocks[(source["document"], source["section"])]
+        unresolved = [(sentence, citation) for sentence, citation in context
                       if _INTENT_PENDING_RE.search(sentence) and _INTENT_SCOPE_RE.search(sentence)]
         if unresolved and not source.get("heading"):
             pending.append((text, source))
-            contextual.extend((sentence, source) for sentence in unresolved)
+            contextual.extend(unresolved)
             continue
         if _INTENT_OPTION_RE.search(source.get("section", "")):
             excluded.append((text, source))
@@ -197,7 +200,7 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             elif _denied_test_claim(clause):
                 denied.append((text, source))
                 excluded.append((text, source))
-            elif _INTENT_OPTION_RE.search(text):
+            elif _INTENT_OPTION_RE.search(clause):
                 excluded.append((text, source))
             elif _delivered_test_claim(clause):
                 required.append((text, source))
@@ -208,7 +211,7 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     # Prose exclusions still prevent an example/optional table becoming DFT.
     if table_chains and not excluded:
         required.extend(("", chain["source"]) for chain in table_chains)
-    status = ("UNDETERMINED" if required and denied
+    status = ("UNDETERMINED" if contextual or required and denied
               else "REQUIRED" if required
               else "UNDETERMINED" if pending or not excluded
               else "NOT_REQUIRED")
