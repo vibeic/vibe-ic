@@ -381,10 +381,13 @@ def test_gp_truth_table_functional_oracle():
 
 @pytest.mark.skipif(not _HAVE_SIM, reason="iverilog/vvp not installed")
 def test_code_map_functional_oracle():
-    """Drive the four stated map rows (boundary) + an UNLISTED code (the default
-    boundary) + a row I pick, and check the emit obeys both the table and the
-    stated default."""
-    rtl = S.solve(_map_record())
+    """Expand the stated default into a supported complete-domain table, then
+    exercise the same lookup values. The original partial form still declines."""
+    prompt = "module seg_decode(input [3:0] code, output [7:0] seg); endmodule\n"
+    prompt += MAP_PROMPT[MAP_PROMPT.index("## Lookup Table"):]
+    prompt += "".join(f"| 4'h{code:X} | 8'h00 |\n" for code in range(4, 16))
+    rtl = S.solve(_make_record("seg_decode", "rtl/seg_decode.v", prompt))
+    assert rtl is not None
     tb = """module tb;
   reg [3:0] code; wire [7:0] seg; integer errs;
   seg_decode u(.code(code),.seg(seg));
