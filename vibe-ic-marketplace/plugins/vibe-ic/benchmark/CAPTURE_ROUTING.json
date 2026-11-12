@@ -1,5 +1,11 @@
 {
   "_comment": "Capture topics map to current program files and expert skills. Retired checkers with no current program owner have a null Bucket-A target; no replacement gate is implied. flow_steps maps native step reviews to their existing skills.",
+  "operating_entries": {
+    "agents/benchmark-agent.md": ["skills/benchmark-enhancement-capture/SKILL.md"],
+    "agents/repo-gatekeeper.md": ["skills/gatekeeper-loop/SKILL.md"],
+    "agents/gatekeeper-agent.md": ["skills/gatekeeper-loop/SKILL.md"],
+    "skills/gatekeeper-loop/SKILL.md": ["skills/fork-gatekeeper-loop/SKILL.md"]
+  },
   "steps": {
     "phase2.latch_intent": {
       "description": "Make an explicitly requested storage element visible to the native RTL content checker through its typed SystemVerilog construct.",
