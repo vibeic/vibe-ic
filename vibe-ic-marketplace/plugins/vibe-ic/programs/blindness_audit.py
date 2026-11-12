@@ -350,7 +350,7 @@ _FRAME_META_KEYS = frozenset({
 
 def _is_call_frame(node) -> bool:
     t = node.get("type") if isinstance(node, dict) else None
-    return isinstance(t, str) and bool(_CALL_TYPE_RE.search(t))
+    return isinstance(t, str) and (t == "command_execution" or bool(_CALL_TYPE_RE.search(t)))
 
 
 def _is_tool_result(node) -> bool:
@@ -515,6 +515,9 @@ def _harvest_frame_strings(node, depth: int = 0) -> list[str]:
         return []
     if _is_call_frame(node):
         kind = node["type"]
+        if kind == "command_execution":
+            command = node.get("command")
+            return [command] if isinstance(command, str) and command.strip() else []
         payload = node.get("input")
         if kind.endswith("function_call"):
             try:
