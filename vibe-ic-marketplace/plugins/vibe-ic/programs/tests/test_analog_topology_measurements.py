@@ -155,12 +155,14 @@ def test_clocked_supply_current_runs_the_delivered_transient_over_whole_clock_pe
     project, decks = clocked_project(tmp_path), []
     window = {'statistic': 'AVG', 'from_s': 3e-6, 'to_s': 7e-6}
     study = {**power(None), 'measurement': 'supply_current', 'points': [
-        {**point('TRAN', **window), 'stimulus': {'v_rail': 'pwl(0n 0 100n 1.3 9000n 1.3)'}}]}
+        {**point('TRAN', **window), 'stimulus': {'v_rail': 'pwl(0n 0 100n 1.3 9000n 1.3)'},
+         'simulator_options': ['klu', 'method=gear']}]}
     rows, _, reused = budgets.measure(project, {'budget_studies': [study]}, tmp_path / 'out',
         run_recording(decks, 'supply_current       =  9.00000e-04 from=  3.00000e-06 to=  7.00000e-06\n'))
     assert rows[0]['value'] == 0.0009 and rows[0]['native_executed'] and not reused
     assert '\ntran 5n 6.99' in decks[0] and '.save i(v_rail)' in decks[0]
     assert 'pwl(0n 0 100n 1.3 9000n 1.3)' in decks[0] and 'pulse(0 1.2 1000n' in decks[0]
+    assert '.options klu\n.options method=gear\n' in decks[0]
     assert 'meas tran old' not in decks[0] and '.temp -40' in decks[0].lower()
     assert checks(project_at(tmp_path / 'docs'), rows)[0]['status'] == 'PASS'
 

@@ -42,7 +42,7 @@ def _clock_period(text, block):
     return None
 
 
-def _transient_deck(text, block, measurements):
+def _transient_deck(text, block, measurements, options=()):
     """Clocked operation of the delivered deck over the declared windows."""
     from analog_meas_from_spec_gen import measurement_commands
     from analog_native_front import _circuit_cards
@@ -63,7 +63,11 @@ def _transient_deck(text, block, measurements):
         controls.extend(commands)
     if not saves:
         raise ValueError('transient measurement names no native vector')
-    return '\n'.join(_circuit_cards(text) + ['.save ' + ' '.join(sorted(saves)), '.control',
+    for option in options:
+        if not re.fullmatch(r'[A-Za-z_]\w*(=[-+.\w]+)?', option):
+            raise ValueError('simulator option must be one native name or name=value')
+    return '\n'.join(_circuit_cards(text) + [f'.options {option}' for option in options]
+        + ['.save ' + ' '.join(sorted(saves)), '.control',
         'set numdgt=15', f'tran {declared.group(2)} {stop:.17g}', *controls, 'quit', '.endc', '.end', ''])
 
 
@@ -91,7 +95,7 @@ def run_points(project, points, destination, run):
         if analyses == {'TRAN'}:
             if 'supply_v' in point:
                 raise ValueError('a transient point states its stimulus explicitly')
-            text = _transient_deck(text, point['block'], point['measurements'])
+            text = _transient_deck(text, point['block'], point['measurements'], point.get('simulator_options') or ())
         else:
             text = _op_deck(text, topology=json.loads((bdir / 'topology.json').read_text()),
                             subckt=point['block'], measurements=point['measurements'])
