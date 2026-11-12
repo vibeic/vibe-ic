@@ -2,32 +2,8 @@
 /**
  * MCP EDA Server — Wraps open-source EDA tools for AI-Native IC Design
  *
- * Tools provided:
- *   eda_synth        — Yosys synthesis (RTL → gate-level netlist)
- *   eda_lint         — Verilator lint (RTL quality check)
- *   eda_simulate     — Icarus Verilog simulation
- *   eda_formal       — SymbiYosys formal verification
- *   eda_pnr          — OpenROAD place & route
- *   eda_gds          — KLayout GDS generation from DEF
- *   eda_sta          — OpenSTA timing analysis
- *   eda_lvs          — Netgen LVS (Layout vs Schematic)
- *   eda_drc_klayout  — KLayout DRC with foundry rule decks
- *   eda_ir_drop      — OpenROAD power grid analysis
- *   eda_equiv        — Yosys equivalence check (RTL vs netlist)
- *   eda_spice        — ngspice SPICE simulation
- *   eda_xschem_netlist — xschem schematic → SPICE netlist (batch)
- *   eda_spice_corner — Multi-corner PVT SPICE sweep + yield table
- *   eda_analog_layout — Magic analog layout (matching/guard-ring/GDS/LEF)
- *   eda_dft          — Fault scan chain + ATPG + JTAG TAP
- *   eda_ic_search    — PostgreSQL IC Knowledge Base search
- *   eda_sta_mcorner  — Multi-corner STA (SS/TT/FF)
- *   eda_rtl_audit    — RTL deterministic audit (vibe-ic-d programs)
- *   eda_cocotb       — cocotb testbench runner (Verilator/Icarus)
- *   eda_fpga_compile — FPGA synthesis (Quartus/Vivado)
- *   eda_fpga_program — FPGA programming (SOF/BIT burn)
- *   eda_extraction   — Parasitic extraction (Magic)
- *   eda_fpga_adc_read — MAX10 internal 12-bit ADC read (JTAG)
- *   eda_spinalhdl_gen — SpinalHDL/sbt → Verilog (OpenJDK 17 + sbt in container)
+ * Tools provided: see MCP_TOOL_INVENTORY.json, generated from this file and the
+ * device registry by tools/gen_mcp_tool_inventory.py.
  *
  * Tools run inside IIC-OSIC-TOOLS Docker container unless noted.
  * FPGA tools (Quartus/Vivado), RTL audit, and ADC read run on host directly.

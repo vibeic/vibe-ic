@@ -15,10 +15,10 @@ and the contribution guides for extending it.
 | Plugins in this marketplace | **1** — [`plugins/vibe-ic`](plugins/vibe-ic/) |
 | Plugin version | **1.41.38** |
 | Deterministic programs | **798** top level (`plugins/vibe-ic/programs/*.py`), of which **688** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
-| Skills | **60** (`plugins/vibe-ic/skills/*/SKILL.md`, each with a `compliance.yaml`) |
+| Skills | **71** (`plugins/vibe-ic/skills/*/SKILL.md`) |
 | Slash commands | **7** (`plugins/vibe-ic/commands/*.md`) |
 | Agents | **9** (`plugins/vibe-ic/agents/*.md`) |
-| MCP-EDA tools | **56** (48 EDA + 7 lab-device + 1 health) |
+| MCP-EDA tools | **28** (20 EDA + 7 lab-device + 1 health) |
 | Executable flow | [`flow/steps.json`](plugins/vibe-ic/flow/steps.json), including conditional IC/IP, analog and hardware paths |
 | Test files | **2950** under `plugins/vibe-ic/programs/tests/` + **49** under `plugins/vibe-ic/mcp-eda/test/` (`test_*.py`, any depth) |
 | License | Apache-2.0 |
@@ -231,7 +231,7 @@ claude plugin install vibe-ic
 
 The MCP-EDA server lives **inside** the plugin
 (`plugins/vibe-ic/mcp-eda/`), so one install gets the skills, the agents,
-the 798 top-level programs, and all 56 EDA/device tools. See
+the 798 top-level programs, and all 28 EDA/device tools. See
 [`plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md`](plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md)
 for the container prerequisites.
 
@@ -310,25 +310,21 @@ output is auditable, not just plausible.
 
 ---
 
-## MCP-EDA server (56 tools)
+## MCP-EDA server (28 tools)
 
 Bundled at [`plugins/vibe-ic/mcp-eda/`](plugins/vibe-ic/mcp-eda/) and
 auto-registered on install. Inventory of record:
 [`MCP_TOOL_INVENTORY.json`](plugins/vibe-ic/mcp-eda/MCP_TOOL_INVENTORY.json)
-(48 EDA + 7 lab-device + 1 health check).
+(20 EDA + 7 lab-device + 1 health check). The flow runs the EDA tools
+through `programs/vibe_ic_one_shot_runner.py`; the MCP tools are the interactive side.
 
 | Category | Tools |
 |----------|-------|
-| Synthesis | Yosys (`eda_synth`) |
-| Verification | Verilator (`eda_lint`), iverilog (`eda_simulate`), SymbiYosys (`eda_formal`), cocotb (`eda_cocotb`), Yosys LEC (`eda_equiv`) |
-| Timing | OpenSTA (`eda_sta`, `eda_sta_mcorner`) |
-| Backend | OpenROAD (`eda_pnr`), KLayout (`eda_gds`, `eda_drc_klayout`), Magic (`eda_extraction`) |
-| Sign-off | Netgen (`eda_lvs`), OpenROAD PSM (`eda_ir_drop`), ATPG (`eda_dft`) |
-| Analog | ngspice / Xyce (`eda_spice`, `eda_spice_corner`), xschem (`eda_xschem_netlist`), `eda_analog_layout` |
-| Audit | `eda_rtl_audit`, `eda_spec_conformance`, `eda_phase23_completion_audit`, `eda_doctor` |
-| FPGA | `eda_fpga_compile`, `eda_fpga_program`, `eda_fpga_gds_reverify` |
-| Lab devices | oscilloscope capture / decode, DE10-Lite programming + ADC read, camera LED diff |
-| Search | `eda_ic_search` |
+| Flow and tool access | `eda_doctor`, `eda_run_tcl` (OpenROAD, Yosys, KLayout, Netgen, Magic, ngspice), `eda_workflow_run` (planner), `eda_phase23_completion_audit`, `eda_pdk_lint` |
+| Design input and RTL | `eda_doc_extract`, `eda_chip_top_gate_wrapper_gen`, `eda_rtl_name_semantic_check`, `eda_spinalhdl_gen` |
+| Analog and layout | `eda_analog_layout`, `eda_extraction` (Magic) |
+| FPGA | `eda_fpga_program`, `eda_fpga_adc_read`, `eda_fpga_gds_reverify`, `eda_fpga_gate_attestation_check`, `eda_rtl_signaltap_autogen`, `eda_oracle_bytewise_dump` |
+| Lab devices | `eda_scope_protocol_decode`, `eda_pass_reference_scope_diff`, `eda_device_list`, and 7 `device_*` tools (oscilloscope, DE10-Lite, camera) |
 
 ---
 
@@ -418,13 +414,13 @@ vibe-ic-marketplace/
         │   └── lessons/
         │       ├── ic_expert_L1..L9.md  ← prose lessons per layer
         │       └── manifests/L1_manifest.json  ← 40-fact Q-bank (PoC)
-        ├── skills/                      ← 70 skills, each + compliance.yaml
+        ├── skills/                      ← 71 skills, each with a SKILL.md
         ├── programs/                    ← 3884 *.py at any depth (798 top level)
         │   ├── vibe_ic_one_shot_runner.py ← public entry
         │   ├── flow_engine.py, flow_native_adapters.py
         │   ├── pdk_registry.json, ic_class_registry.json
         │   └── tests/                   ← 2950 test files
-        ├── mcp-eda/                     ← bundled MCP server, 56 tools
+        ├── mcp-eda/                     ← bundled MCP server, 28 tools
         ├── ip-catalog/                  ← reusable open-source IP index
         └── hooks/
 ```

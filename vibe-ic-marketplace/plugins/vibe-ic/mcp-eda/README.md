@@ -1,6 +1,6 @@
 # MCP EDA Server v2.0 — Open-Source IC Design Tools for AI Agents
 
-55 MCP tools wrapping open-source EDA tools and lab hardware. One Docker image. Any AI agent can design digital + analog ICs from spec to GDS.
+28 MCP tools around the open-source EDA tools and lab hardware. One Docker image. Any AI agent can design digital + analog ICs from spec to GDS.
 
 ```
 User: "Design an AID bus IC, 5MHz, 180nm, with OTP"
@@ -35,56 +35,54 @@ server. It uses the operator's normal Docker context and contains no host-specif
 socket or storage path. Do not create a second manual MCP registration. See
 [INSTALL_GUIDE.md](INSTALL_GUIDE.md) for policy, verification, and troubleshooting.
 
-## 55 MCP Tools (47 EDA + 7 Device + 1 health)
+## 28 MCP Tools (20 EDA + 7 Device + 1 health)
 
-> The tables below describe the primary tools. The full canonical list of
-> all 55 tools lives in `MCP_TOOL_INVENTORY.json` (CI-checked against the
-> live server by `test/test_mcp_tool_inventory_no_drift.py` to prevent drift).
+> The canonical list is `MCP_TOOL_INVENTORY.json`, generated from the server code by
+> `tools/gen_mcp_tool_inventory.py` (`--check` and `test/test_mcp_tool_inventory_no_drift.py`
+> fail when it drifts). The flow itself runs the EDA tools through
+> `programs/vibe_ic_one_shot_runner.py`; these MCP tools are the interactive side.
 
-### Phase 2 — RTL Design & Verification
+### Flow and tool access
 
-| Tool | EDA Engine | Description |
-|------|-----------|-------------|
-| `eda_lint` | Verilator 5.044 | RTL quality check (lint warnings/errors) |
-| `eda_simulate` | Icarus Verilog 13.0 | Verilog simulation (PASS/FAIL) |
-| `eda_formal` | SymbiYosys | Formal verification (SVA assertions) |
-| `eda_equiv` | Yosys | Equivalence check (RTL vs gate-level) |
-| `eda_cocotb` | cocotb 2.0.1 | Python testbench runner (Verilator/Icarus backend) |
-| `eda_rtl_audit` | vibe-ic programs | Deterministic RTL audit (11 checkers) |
-| `eda_fpga_compile` | Quartus/Vivado | FPGA synthesis & place-route |
-| `eda_fpga_program` | quartus_pgm | FPGA board programming (SOF/BIT burn) |
+| Tool | Description |
+|------|-------------|
+| `eda_doctor` | Pre-flight health check of the container, every tool binary and an optional custom PDK |
+| `eda_run_tcl` | Run a script in a native backend (OpenROAD, Yosys, KLayout Python, Netgen, Magic, ngspice) |
+| `eda_workflow_run` | Plan a sequence of MCP tool calls (planner only, it does not execute) |
+| `eda_phase23_completion_audit` | Read the Router-selected native flow results and their original limits |
+| `eda_pdk_lint` | Validate a PDK (Liberty, LEF, GDS-LEF cell names, cut resistance) before use |
 
-### Analog Design (v0.108)
+### Design input and RTL
 
-| Tool | EDA Engine | Description |
-|------|-----------|-------------|
-| `eda_xschem_netlist` | xschem | Generate SPICE netlist from schematic (.sch) |
-| `eda_spice_corner` | ngspice | Multi-corner PVT sweep (5 corners × 3 temps × supply) with yield table |
-| `eda_analog_layout` | Magic 8.3 | Analog layout with matching/guard-ring constraints → .mag + .gds |
-| `eda_spice` | ngspice / Xyce | SPICE simulation (single deck) |
+| Tool | Description |
+|------|-------------|
+| `eda_doc_extract` | Extract text and structured JSON from vendor documents for Phase 1 |
+| `eda_chip_top_gate_wrapper_gen` | Generate a synthesizable chip_top wrapper |
+| `eda_rtl_name_semantic_check` | Check active-low names against active-high values in RTL |
+| `eda_spinalhdl_gen` | Elaborate a SpinalHDL/sbt project to Verilog in the container |
 
-### Phase 3 — Backend & Signoff
+### Analog and layout
 
-| Tool | EDA Engine | Description |
-|------|-----------|-------------|
-| `eda_synth` | Yosys 0.62 | RTL synthesis (cell count, area) |
-| `eda_sta` | OpenSTA 2.7.0 | Static timing analysis (WNS/TNS) |
-| `eda_sta_mcorner` | OpenSTA | Multi-corner STA (SS/TT/FF simultaneously) |
-| `eda_pnr` | OpenROAD 26Q1 | Place & Route (floorplan → routing) |
-| `eda_gds` | KLayout 0.30.6 | GDS generation from DEF + cell GDS |
-| `eda_dft` | Fault | Scan chain insertion + ATPG |
-| `eda_drc_klayout` | KLayout | Design Rule Check |
-| `eda_lvs` | Netgen 1.5.316 | Layout vs Schematic |
-| `eda_ir_drop` | OpenROAD PSM | IR drop / power grid analysis |
-| `eda_extraction` | Magic 8.3.603 | Parasitic extraction (SPEF/SPICE) |
+| Tool | Description |
+|------|-------------|
+| `eda_analog_layout` | Run Magic on a sized SPICE netlist and stream GDS, LEF and the extracted netlist |
+| `eda_extraction` | Magic parasitic extraction (SPEF or extracted SPICE) |
 
-### Phase 1 — Specification
+### FPGA and lab
 
-| Tool | Engine | Description |
-|------|--------|-------------|
-| `eda_ic_search` | PostgreSQL | IC Knowledge Base search |
+| Tool | Description |
+|------|-------------|
+| `eda_fpga_program` | Program a SOF or BIT file with the native FPGA programmer |
+| `eda_fpga_adc_read` | Read the DE10-Lite MAX10 12-bit ADC over JTAG |
+| `eda_fpga_gds_reverify` | Run the FPGA gate-level reverify chain |
+| `eda_fpga_gate_attestation_check` | Check that Quartus compiled the gate-level netlist |
+| `eda_rtl_signaltap_autogen` | Instrument RTL for SignalTap / ILA |
+| `eda_oracle_bytewise_dump` | Program a known-good SOF and record the host tester's bytes |
+| `eda_scope_protocol_decode` | Decode a scope capture into protocol events |
+| `eda_pass_reference_scope_diff` | Compare two decoded scope timelines event by event |
+| `eda_device_list` | List the discovered lab devices |
 
-### Device Tools (auto-registered from vendor manifests)
+### Device tools (auto-registered from vendor manifests)
 
 | Tool | Hardware | Description |
 |------|----------|-------------|
@@ -95,7 +93,8 @@ socket or storage path. Do not create a second manual MCP registration. See
 | `device_fpga_de10lite_detect` | DE10-Lite | FPGA board detection via JTAG |
 | `device_fpga_de10lite_program` | DE10-Lite | FPGA SOF programming via JTAG |
 | `device_fpga_de10lite_adc_read` | DE10-Lite MAX10 ADC | 12-bit internal ADC read via JTAG |
-| `device_tester_usb_hid_tester_send_raw` | USB-HID tester | USB protocol tester raw command |
+
+`mcp_server_health_check` is the server's liveness probe.
 
 ## Supported PDKs
 
@@ -105,16 +104,7 @@ socket or storage path. Do not create a second manual MCP registration. See
 | **SKY130** | 130nm | Built into Docker | Open-source (SkyWater) |
 | **Custom** | Any | User-provided libs | `pdk: "custom"` + liberty/LEF/GDS paths |
 
-Custom PDK example:
-```javascript
-eda_synth({
-  pdk: "custom",
-  custom_lib: "/design/pdk/my_pdk_typ.lib",
-  custom_techlef: "/design/pdk/tech.lef",
-  custom_celllef: "/design/pdk/cells.lef",
-  ...
-})
-```
+Validate a custom PDK with `eda_pdk_lint` before use.
 
 ## Architecture
 
@@ -124,7 +114,7 @@ eda_synth({
 │           (with vibe-ic plugin skills)           │
 ├─────────────────────────────────────────────────┤
 │          MCP EDA Server v2.0 (Node.js)           │
-│        55 tools × result manifest tracking       │
+│        28 tools (see MCP_TOOL_INVENTORY.json)     │
 ├─────────────────────────────────────────────────┤
 │       IIC-OSIC-Tools Docker (hpretl/iic-osic)    │
 │  Yosys │ OpenROAD │ OpenSTA │ KLayout │ Magic    │

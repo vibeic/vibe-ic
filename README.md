@@ -192,10 +192,11 @@ interleave with the digital phases:
   macro placement → M2 power-domain / level-shifter / isolation check →
   M3 AMS co-sim + interface signal-integrity → M4 top-level PV sign-off.
 
-Throughout, a **canonical-flow compliance gate** verifies that every
-required step actually ran (no skipped phases, no waived sign-off), and
-a **chip-AGNOSTIC source guard** keeps proprietary IC names out of the
-public source tree.
+Throughout, the EDA tools do the engineering and every step's verdict is
+the tool's native result against the original limit. AI runs the flow end
+to end and reviews every tool result; a problem it finds is fixed in the
+design, in the tool's fork or in the plugin. The design rules are in
+[CHARTER.md](vibe-ic-marketplace/plugins/vibe-ic/CHARTER.md).
 
 ---
 
