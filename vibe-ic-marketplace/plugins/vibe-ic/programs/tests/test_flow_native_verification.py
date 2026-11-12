@@ -1251,6 +1251,71 @@ def test_chip_eqy_proves_fsm_behavior_across_native_state_encodings(tmp_path, en
     assert "u_core.state[" not in (tmp_path/"scratch/matched.ids").read_text()
 
 
+def test_later_netlist_uses_the_synthesis_fsm_encoding_report(tmp_path):
+    from flow_native_verification import synthesis_fsm_encoding
+    synthesis = tmp_path / "steps/synthesis/yosys_synthesis"
+    later = tmp_path / "steps/routing_and_cell_filler/openroad_fillinsertion"
+    for folder in (synthesis, later):
+        folder.mkdir(parents=True)
+    report = synthesis / "fsm_encoding.enc"
+    assert synthesis_fsm_encoding(tmp_path, later / "unit.nl.v") is None
+    report.write_text("")
+    assert synthesis_fsm_encoding(tmp_path, later / "unit.nl.v") is None
+    report.write_text(".fsm core \\state\n.map 00 01\n")
+    assert synthesis_fsm_encoding(tmp_path, later / "unit.nl.v") == str(report)
+    assert synthesis_fsm_encoding(tmp_path, synthesis / "unit.nl.v") is None
+    assert synthesis_fsm_encoding(tmp_path, tmp_path / "elsewhere/unit.nl.v") is None
+    (later / "fsm_encoding.enc").write_text("")
+    assert synthesis_fsm_encoding(tmp_path, later / "unit.nl.v") is None
+    (later / "fsm_encoding.enc").unlink()
+    second = tmp_path / "steps/synthesis/other"
+    second.mkdir()
+    (second / "fsm_encoding.enc").write_text(report.read_text())
+    assert synthesis_fsm_encoding(tmp_path, later / "unit.nl.v") is None
+
+
+@pytest.mark.parametrize("different", [False, True])
+def test_eqy_normalizes_gold_fsm_for_a_netlist_after_synthesis(tmp_path, different):
+    if not all(shutil.which(name) for name in ("yosys", "eqy")):
+        pytest.skip("Native Yosys and EQY are required")
+    reset_docs(tmp_path)
+    synthesis = tmp_path / "steps/synthesis/yosys_synthesis"
+    later = tmp_path / "steps/routing_and_cell_filler/openroad_fillinsertion"
+    for folder in (synthesis, later):
+        folder.mkdir(parents=True)
+    gold, source, cells = [tmp_path / n for n in ("gold.v", "gate_source.v", "cells.lib")]
+    rtl = ("module unit(input clk,rst_n,start,output done);reg [1:0] state;\n"
+        "always @(posedge clk) if(!rst_n) state<=0;else case(state)\n"
+        "0:if(start)state<=1;1:state<=2;2:state<=3;3:state<=0;endcase\n"
+        "assign done=(state==3);endmodule\n")
+    gold.write_text(rtl)
+    source.write_text(rtl.replace("done=(state==3)", "done=(state!=3)") if different else rtl)
+    cells.write_text("library(neutral) {}\n")
+    report = synthesis / "fsm_encoding.enc"
+    built = subprocess.run(["yosys", "-p", f"read_verilog {source}\nhierarchy -top unit\n"
+        f"proc\nopt -nosdff -nodffe\nfsm -encoding one-hot -encfile {report}\n"
+        f"synth -top unit -flatten -nofsm\nwrite_verilog -noattr -noexpr {synthesis / 'unit.nl.v'}\n"],
+        capture_output=True, text=True)
+    assert built.returncode == 0 and "Recoding FSM" in built.stdout, built.stdout + built.stderr
+    assert report.stat().st_size
+    gate = later / "unit.nl.v"
+    shutil.copyfile(synthesis / "unit.nl.v", gate)
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(cells)]}}
+    results = {}
+    for name, netlist in (("synthesis", synthesis / "unit.nl.v"), ("later", gate)):
+        directory = tmp_path / name
+        directory.mkdir()
+        result = eqy(tmp_path, directory, {}, Commands(directory), state={"nl": str(netlist)}, config=config)
+        rows = {row["name"]: row["status"] for row in result["native_steps"]}
+        assert rows["Yosys.EQY"] == ("FAIL" if different else "PASS"), result
+        results[name] = ((directory / "equivalence.eqy").read_text().replace(str(netlist), "NETLIST")
+                         .replace(str(directory), "VIEWS"),
+                         (directory / "scratch/partition.list").read_text())
+    assert "\nfsm\n" in results["later"][0]
+    assert results["later"] == results["synthesis"]
+
+
 @pytest.mark.parametrize("different", [False, True])
 @pytest.mark.parametrize("gated_clock", [False, True])
 @pytest.mark.parametrize("qualifier", ["and", "mux"])

@@ -370,6 +370,17 @@ def eqy_clock_gates(used, libraries):
     return sorted(found)
 
 
+def synthesis_fsm_encoding(project, netlist):
+    """The synthesis row's FSM encoding report for a later netlist of the same step tree."""
+    from lec_run import FSM_ENCFILE_NAME
+    steps = Path(project) / "steps"
+    if steps not in netlist.parents or (netlist.parent / FSM_ENCFILE_NAME).is_file():
+        return None
+    reports = [path for path in (steps / "synthesis").glob("*/" + FSM_ENCFILE_NAME)
+               if path.stat().st_size]
+    return str(reports[0]) if len(reports) == 1 else None
+
+
 def eqy(project, directory, tool, commands, *, state, config):
     from librelane_eqy import eqy_script, failed_partition_merges
     from flow_config import design_parameters
@@ -458,7 +469,8 @@ def eqy(project, directory, tool, commands, *, state, config):
     script = directory / "equivalence.eqy"
     source = eqy_script(top, rtl, Path(netlist), liberty[0], synthesis=config,
         views=directory, liberty_files=list(map(Path, liberty)), model_verilog=models,
-        parameters=design_parameters(project, config))
+        parameters=design_parameters(project, config),
+        encoding=synthesis_fsm_encoding(project, Path(netlist)))
     if physical:
         removal = "\n".join("delete */t:" + master for master in sorted(physical)) + "\n"
         source = source.replace("[gate]", removal + "[gate]", 1).replace("[script]", removal + "[script]", 1)

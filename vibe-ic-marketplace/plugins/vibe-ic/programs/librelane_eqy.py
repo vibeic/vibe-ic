@@ -24,12 +24,13 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
                *, synthesis: Optional[dict] = None, views: Optional[Path] = None,
                liberty_files: Optional[list[Path]] = None,
                model_verilog: Optional[list[Path]] = None,
-               timeout: Optional[int] = None, parameters=None) -> str:
+               timeout: Optional[int] = None, parameters=None,
+               encoding: Optional[str] = None) -> str:
     from flow_config import native_parameters, parameter_args
     parameters = native_parameters(synthesis or {}) if parameters is None else parameters
     from lec_run import (fsm_encfile_beside_netlist, fsm_signal_names,
                          _equiv_splitnets)
-    encoding = fsm_encfile_beside_netlist(str(netlist))
+    encoding = encoding or fsm_encfile_beside_netlist(str(netlist))
     states = fsm_signal_names(encoding)
     # Without an encoding map, compare FSM behavior rather than raw state codes.
     gold_prep = ([f"hierarchy -top {top}", "proc", "opt -nosdff -nodffe", "fsm"]
