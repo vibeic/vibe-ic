@@ -412,7 +412,8 @@ class OwnerSession:
                            "status": "PASS" if produced else "FAIL",
                            "detail": ("C7 reused existing canonical RTL; its authoring owner was not rerun."
                                       if self.reused_rtl else "Owner produced RTL.") if produced else
-                               "The owner produced no RTL." + (" " + handoff_detail if handoff_detail else ""),
+                               "The owner produced no RTL." + (
+                                   " " + handoff["detail"] if handoff and handoff.get("detail") else ""),
                            "source": source, "output_files": list(map(str, produced)),
                            **({"reused": True} if self.reused_rtl else {})}]
         metrics.update({row["name"]: row["status"] for row in own})
