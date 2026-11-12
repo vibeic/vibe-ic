@@ -97,8 +97,16 @@ plan about 800 GB for an Ibex-class chip.
 ## Captured rule — retain native FSM state correspondence
 
 Enable the existing native `SYNTH_FSM_ENCFILE` report by default while honoring
-explicit project overrides. Use only the report beside its actual producer's
-netlist; never borrow a mapping from another candidate or synthesis run.
+explicit project overrides. Use only the report of the netlist's own producer:
+the file beside the netlist, or, for a later netlist of the same step tree
+(placed, routed, final adopted), the one report written by that tree's
+synthesis row. Never borrow a mapping from another candidate or project.
+Without it the final adopted proof silently falls back to hidden state names
+and whole-core partitions: on SHA256 IP (2026-11-12) the same design proved in
+87 partitions and 81 s after synthesis but 49 partitions and 4,916 s at the
+final step, with 12 to 15 GB per candidate. When a later equivalence row is far
+slower than the synthesis one, compare the two generated `equivalence.eqy`
+files first.
 The EQY path uses that report to select native Gold FSM normalization, then
 splits the normalized state wires so the producer's emitted scalar names can
 match. Each correspondence remains a native proof obligation. Keep the
