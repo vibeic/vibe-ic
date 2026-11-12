@@ -118,7 +118,7 @@ _Captured by benchmark-enhancement-capture 2026-05-28._
 
 **Why this is GENERAL**: choosing a lint fix that preserves the design's cycle behaviour (rather than the first edit that silences the warning) is universal — deleting a register to quiet a linter is a real latency regression. *`why_not_bucket_a`*: the linter flags the mixing but cannot choose between two functionally-DIFFERENT remedies; deciding to keep the signal registered (because it is a latency-bearing pipeline stage the reference model samples) over hoisting it combinational requires understanding the signal's timing role, a reading judgment the lint message does not carry.
 
-_Captured by benchmark-enhancement-capture 2026-06-30 (CVDP 302 convergence; lint-fix that silently dropped a pipeline register). Deduped vs rtl_hygiene_lint width checks — this is a fix-CHOICE judgment, not a width rule._
+_Captured by benchmark-enhancement-capture 2026-06-30._
 
 ### Skill: carry a single-cycle event across clock domains as a HELD level, not a 1-cycle pulse
 

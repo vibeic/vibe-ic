@@ -49,8 +49,8 @@ test before repair. Rerun the affected native tools after the fix.
 
 ## Spot-check actions
 
-- Pull a random opcode from L3.opcodes that's NOT in {0x70, 0x72, 0x74}, send via host_emulator (or scope inject), confirm chip responds with the expected response opcode.
-- Diff this run's RTL vs known-good reference from a previously hardware-verified project. Identify structural deltas.
+- Select source-declared opcodes and boundary/default cases from L3.opcodes, exercise them through the applicable native interface, and compare with the response defined by the current input.
+- Compare RTL with a reference only when that reference is explicitly supplied for this task or independently derived from its source. Do not read a previous project's implementation to answer a clean-room task.
 
 ## When to escalate
 

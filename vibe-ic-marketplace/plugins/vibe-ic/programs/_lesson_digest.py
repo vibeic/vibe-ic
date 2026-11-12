@@ -1,55 +1,23 @@
 #!/usr/bin/env python3
-"""_lesson_digest.py — shared deterministic renderer of the captured-lesson
-digest from `agents/ic-expert-agent.md` `### Skill:` sections.
+"""Render captured IC craft for the normal authoring handoff.
 
-WHY THIS MODULE EXISTS (routing-gap fix)
-----------------------------------------
-The benchmark-enhancement-capture loop appends chip-AGNOSTIC general-pattern
-`### Skill:` sections to `agents/ic-expert-agent.md`. The Shape-C benchmark
-setup (`benchmark_dispatch._render_lesson_digest`) already renders them into a
-`lessons.md` that blind single-shot authors MUST read. But the PRODUCTION
-spec-to-rtl path — `design_one_shot_runner.step_rtl_gen` WAIVING to the AI
-author (Shape-B / runner-driven) — surfaced NO lessons, so a runner-driven
-author re-invented a genre-DETERMINED topology (e.g. the canonical
-odd/fractional clock-divider dual-edge-OR LEVEL form) and fell into a wording
-trap, mismatching the golden even though the GENERAL recovery was already
-captured in the corpus.
-
-This module hoists the digest renderer out of `benchmark_dispatch.py` so BOTH
-the benchmark setup AND the production runner WAIVE surface the SAME corpus.
-The render is fully deterministic (no LLM), and the corpus is by-construction
-chip-AGNOSTIC (no design identifiers, no oracle data) — so surfacing it
-preserves blindness while preventing already-captured recoveries from
-recurring. It is NOT a per-genre filter: it surfaces the WHOLE general corpus
-(every active `### Skill:`), so it can never leak a dataset-specific answer and
-can never mis-route by guessing a genre.
+Both benchmark setup and runner-issued AI authoring use the same active Skill
+sections and the same separate IC Expert DB digest. Rendering is deterministic;
+it does not establish that a lesson's claims are valid or free of prior answers.
+The owning knowledge sources must contain general craft, while current supplied
+input determines design behavior. Identifier normalization cannot remove hidden
+oracle authority from a sentence that still tells an author which answer to use.
 """
+
 from __future__ import annotations
 import re
 from pathlib import Path
 
 EXPERT_AGENT_MD = Path(__file__).resolve().parent.parent / "agents" / "ic-expert-agent.md"
 
-# §4.1 BLINDNESS — the author-facing digest must carry GENERAL topology/convention
-# patterns ONLY, never a "benchmark-design-X → use-structure-Y" association. Some
-# captured `### Skill:` sections cite the specific benchmark design they were
-# verified against as PROVENANCE (e.g. "the level form host-PASSes freq_divbyodd",
-# "Prob098_circuit7", "circuit7"). Surfacing those literal identifiers to a BLIND
-# author leaks a design-name→solution mapping (a sibling-knowledge blindness
-# violation). Scrub the dataset identifiers at render time — the general lesson
-# content is untouched; only the leaking provenance token is neutralised. This
-# protects BOTH the Shape-C and the production spec-to-rtl digests, and guards
-# future lessons that name a design.
-# Case-INSENSITIVE (Step-2.7: PROB099 / Circuit7 / FREQ_DIVBYODD case-variants
-# must scrub too). Robustly neutralising the STRUCTURED dataset identifiers also
-# defangs an oracle-value leak: a concrete value is only a cheat when BOUND to a
-# named design ("Prob099 expects 0xF2"); strip the name and "a benchmark design
-# expects 0xF2" carries no usable association. Bare ad-hoc design leafs (a raw
-# module name) and standalone general constants are deliberately NOT scrubbed
-# here — they cannot be enumerated mechanically and a value-class scrub would
-# over-scrub general protocol facts (e.g. the public eSPI error code 0x02); their
-# blindness is the CAPTURE-TIME policy's job (a `### Skill:` section is a GENERAL
-# pattern by construction, verified blindness-clean on the live 83-lesson corpus).
+# Legacy identifier normalization is retained for compatibility. It does not
+# certify source purity: anonymous prior answers and checker-derived behavior
+# still leak intent. Generalize such content at its owning knowledge source.
 _DESIGN_ID_RE = re.compile(
     r"\b(?:"
     r"cvdp_[A-Za-z0-9_]+"               # CVDP cid (cvdp_copilot_<x>_0007)
@@ -64,10 +32,7 @@ _DESIGN_ID_RE = re.compile(
 
 
 def _scrub_design_identifiers(text: str) -> str:
-    """Neutralise benchmark design identifiers so the author-facing digest carries
-    no design-name→solution association (blindness-preserving). See _DESIGN_ID_RE
-    for scope (structured dataset ids, case-insensitive) and its honest limit
-    (bare leafs / standalone constants are the capture-time policy's domain)."""
+    """Normalize structured identifiers without certifying the lesson content."""
     return _DESIGN_ID_RE.sub("a benchmark design", text)
 
 # The provenance line names a PLUGIN SOURCE file, and this head is written into
@@ -82,18 +47,18 @@ def _scrub_design_identifiers(text: str) -> str:
 # and the head now says outright that it is not in this tree.
 _DIGEST_HEAD = (
     "# Captured-lesson digest (READ BEFORE AUTHORING)\n\n"
-    "Rendered deterministically from the general-pattern `### Skill:` sections\n"
-    "of the IC-expert corpus — plugin source, NOT shipped in this run tree:\n"
+    "Rendered deterministically from active Skill sections in plugin source:\n"
     "vibe-ic-marketplace/plugins/vibe-ic/agents/ic-expert-agent.md\n"
-    "These are chip-AGNOSTIC patterns captured\n"
-    "from prior close-loop recoveries — no design identifiers, no oracle data —\n"
-    "so reading them preserves blindness while preventing already-captured\n"
-    "recoveries from recurring.\n\n"
-    "MANDATORY (#733 — staged != consumed): BEFORE authoring EACH design you MUST\n"
+    "These are advisory IC design techniques. Derive behavior from the complete\n"
+    "current supplied input. A prior case, checker result or remembered answer\n"
+    "cannot supply missing intent. Record implementation choices left free by\n"
+    "the source; do not reject other compatible choices.\n\n"
+    "MANDATORY (#733): BEFORE authoring EACH design you MUST\n"
     "(1) open this digest, (2) keyword-match the design GENRE against each\n"
     "section's '**When to apply**' line, and (3) APPLY every matched\n"
-    "genre-convention section. Section 4-E: apply ONLY unless the spec states\n"
-    "otherwise.\n\n")
+    "technique only where consistent with the current input. A documented default\n"
+    "applies unless the spec states otherwise; other source-compatible choices\n"
+    "remain valid.\n\n")
 
 
 def render_lesson_digest(run_p: Path,

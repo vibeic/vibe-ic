@@ -1,6 +1,6 @@
 ---
 name: spec-to-rtl
-description: "MANDATORY entry point when `design_one_shot_runner.step_rtl_gen` WAIVES with `fallback_skill='spec-to-rtl'`. This is invoked for every IC class with `rtl_gen=null` in `ic_class_registry.json`, which is the SOURCE OF TRUTH for that set and the thing the runner actually routes from -- at the time of writing the 11 such classes are bare_fpga, bus_interconnect_protocol, bus_peripheral, crypto_accelerator, data_converter, digital_arithmetic_primitive, digital_cmd_driven, processor_cpu, pure_analog, serial_peripheral_protocol, unknown_protocol_class. The runner has already (1) ingested the prompt into L1-L27, (2) detected the IC class, (3) set the expected RTL path. This skill authors synthesizable RTL into the runner's expected path so the runner's downstream gates (chip_top auto-emit, rtl_hygiene_lint --fix, eda_lint, eda_synth, rtl_repair_retry, spec_conformance_check, full_stack_tb_gen) can fire on it. Triggered automatically by the runner's WAIVE message; also fires on phrases like 'AI invokes spec-to-rtl', 'runner WAIVED rtl_gen', 'spec-to-rtl handoff'. THIS IS THE RUNNER'S INTENDED PATH — NOT BYPASS. Bypass means authoring with MCP outside the runner's pipeline (what the 2026-05-28 wrong-shape RTLLM 37/50 did)."
+description: "MANDATORY entry point when `design_one_shot_runner.step_rtl_gen` WAIVES with `fallback_skill='spec-to-rtl'`. This is invoked for every IC class with `rtl_gen=null` in `ic_class_registry.json`, which is the SOURCE OF TRUTH for that set and the thing the runner actually routes from -- at the time of writing the 11 such classes are bare_fpga, bus_interconnect_protocol, bus_peripheral, crypto_accelerator, data_converter, digital_arithmetic_primitive, digital_cmd_driven, processor_cpu, pure_analog, serial_peripheral_protocol, unknown_protocol_class. The runner has already (1) ingested the prompt into L1-L27, (2) detected the IC class, (3) set the expected RTL path. This skill authors synthesizable RTL into the runner's expected path so the runner's downstream gates (chip_top auto-emit, rtl_hygiene_lint --fix, eda_lint, eda_synth, rtl_repair_retry, spec_conformance_check, full_stack_tb_gen) can fire on it. Triggered automatically by the runner's WAIVE message; also fires on phrases like 'AI invokes spec-to-rtl', 'runner WAIVED rtl_gen', 'spec-to-rtl handoff'. THIS IS THE RUNNER'S INTENDED PATH — NOT BYPASS. Bypass means authoring outside the runner's intended pipeline."
 ---
 
 # spec-to-rtl — the runner-orchestrated AI authoring step
@@ -52,13 +52,12 @@ When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
    `### Skill:` genre/topology convention captured from prior recoveries.
    BEFORE you author, OPEN it, keyword-match THIS design's genre against each
    section's `**When to apply**` line, and APPLY every match. These are general
-   patterns (frequency/clock-divider dual-edge-OR LEVEL topology,
+   advisory patterns (frequency/clock-divider dual-edge-OR LEVEL topology,
    shifter logical-vs-rotate default, FIFO Gray-pointer, restoring-divider
    remainder width, overlapping-sequence FSM re-seed, valid/ready handshake
-   inference, …), **NOT per-problem answers** — applying them is REQUIRED, not
-   optional. A runner-driven author that skipped this re-invented a
-   genre-determined topology from the prompt's loose wording and failed; this is
-   the SAME digest Shape-C blind authors already MUST read.
+   inference, …), **not per-problem answers**. Use a matched technique only when it is
+   consistent with the complete current input. Record choices the source leaves
+   free; a prior checker or benchmark result cannot supply missing intent.
 
    **— and LIST THE OTHER ARTIFACTS THE SPEC MAKES MANDATORY (MANDATORY) —**
    The WAIVE handoff tells you two things: write the RTL here, and read
@@ -229,9 +228,7 @@ When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
   structural gates wrapping it.
 - **NOT a bypass of the runner**. Bypass = authoring with MCP outside the
   runner's pipeline (no phase1 L doc context, no chip_top auto-emit, no
-  hygiene `--fix`, no rtl_repair_retry, no conformance, no audit). The wrong-shape
-  RTLLM 37/50 baseline was bypass. Shape B done correctly invokes THIS
-  skill.
+  hygiene `--fix`, no rtl_repair_retry, no conformance, no audit). Use this skill for the runner-issued authoring handoff.
 - **NOT a free pass to ignore the blind rule**. The original benchmark's
   testbench / golden RTL are STILL HIDDEN during this authoring step. Only
   the host scorer (after all gates run) touches them.
@@ -254,14 +251,11 @@ your best honest reading and let the runner's downstream gates report the
 mismatch. Per the open-benchmark-methodology skill § 4 Cat B, that's
 documented as benchmark under-specification, not a skill failure.
 
-## Honest history
+## Runner handoff
 
-This skill was filed at v0.1.31 as fix (A) of three suggestions for
-`ORGANIC-20260528-null-rtl-gen-classes-need-bridge`. Before v0.1.32, the
-runner's WAIVE message referenced `spec-to-rtl` skill but no skill file
-existed — leading 5 disciplined RTLLM Shape B agents to interpret the
-absence as "no path forward" and emit 0/50 in the first attempt. v0.1.32
-ships this skill so the WAIVE → handoff is unambiguous + reproducible.
+The runner-issued authoring handoff names this skill and the required output path.
+Use that handoff to continue inside the normal product flow. An absent skill or
+input is a product handoff defect, not a benchmark answer or a design verdict.
 
 ## Error-flag behavior — classify recoverable vs fatal from L3/L5 (#468)
 
@@ -362,10 +356,9 @@ bounded test set does not establish complete correctness.
 When the spec states an **EXACT** latency — "output asserts **N cycles** after
 the start event", "**WIDTH+2**-cycle delay", "**1 cycle overhead** when
 transitioning IDLE→BUSY registering inputs" — **DO NOT trust your self-TB's
-measurement.** Empirically, across four blind authoring strategies agents scored
-**0/8** on off-by-one latency failures: each improvised a counting convention
-that happened to match its OWN (wrong) RTL, so the self-TB confirmed the wrong
-behaviour. There is no independent yard-stick in a single-self-TB flow.
+measurement.** An expected model derived from the same mistaken edge convention
+can confirm incorrect RTL. Derive the event, counting edge and observation point
+independently from the current supplied timing contract.
 
 `latency_conformance_check.py` IS that yard-stick. It generates its OWN canonical
 measurement testbench, **uses the documented canonical event/edge-counting DEFAULT** (pulse the event
