@@ -617,3 +617,24 @@ the frame (a marker layer reaches 101.6 um), pads set back 5 um, die
 2398x908 -> 2408x918 um; finishing XOR 2824 -> 0 and KLayout DRC 1152 -> 53 at
 the original limits. A die that grows also moves the density windows: read the
 density row of the same run before accepting the change.
+
+## Captured rule
+
+One bench clock generator can drive several DUT clock ports. Bind every port
+to its declared SDC period, but replace the generator's delay once. Retain
+each port in the binding report. If shared ports require different periods,
+the bench cannot supply both and the binding stays unmeasured. An undeclared
+clock port remains undeclared when it shares a generator with a declared one.
+`programs/sdf_gate_sim.py` keeps one replacement per original generator span
+and refuses conflicting periods before changing the bench text.
+
+Measured on an authored AES bench with two DUT clock ports connected to one
+generator: applying both edits to the original `#5` span produced `#255`, even
+though each port's binding metadata claimed `#25`. Native Icarus measured
+510 ns against the declared 50 ns. Editing that generator once produced
+`#25`, and native Icarus measured 50 ns against 50 ns. The matched generic
+clock checks improved from 15 of 19 to 19 of 19 with no new failures.
+
+This verifies clock preparation using the generator from the actual bench.
+The complete gate-level simulation still requires its native compilation,
+SDF and functional results.

@@ -2376,13 +2376,12 @@ def bind_bench_clock(tb_text: str, dut_instance: str, declared: Dict[str, object
     code = strip_hdl_comments_and_strings(tb_text)
     gens = {m.group(4): m for m in _CLOCK_GEN_RE.finditer(code)
             if m.group(4) == m.group(6)}
-    driven = {sig: port for port, sig in conns.items() if sig in gens}
-    stray = sorted(port for sig, port in driven.items()
-                   if port not in declared["clocks_s"])
+    stray = sorted(port for port, sig in conns.items()
+                   if sig in gens and port not in declared["clocks_s"])
     if stray:
         raise ValueError(f"BENCH_CLOCK_UNDECLARED: the bench free-runs DUT port(s) "
                          f"{stray}, on which {declared['sdc']} creates no clock")
-    edits, info = [], []
+    edits, info = {}, []
     for port, period_s in sorted(declared["clocks_s"].items()):
         sig = conns.get(port)
         if sig not in gens:
@@ -2397,10 +2396,15 @@ def bind_bench_clock(tb_text: str, dut_instance: str, declared: Dict[str, object
                              f"{prec_s:g} s")
         value = f"{half / unit_s:.9f}".rstrip("0").rstrip(".")
         m = gens[sig]
-        edits.append((m.start(2), m.end(2), value))
+        span = (m.start(2), m.end(2))
+        previous = edits.get(span)
+        if previous is not None and previous[0] != period_s:
+            raise ValueError(f"BENCH_CLOCK_PERIOD_CONFLICT: {declared['sdc']} assigns "
+                             f"incompatible periods to shared bench signal {sig!r}")
+        edits[span] = (period_s, value)
         info.append({"port": port, "signal": sig, "period_s": period_s,
                      "bench_half_period": value, "bench_default": m.group(2).strip("() ")})
-    for a, b, value in sorted(edits, reverse=True):
+    for (a, b), (_, value) in sorted(edits.items(), reverse=True):
         tb_text = tb_text[:a] + value + tb_text[b:]
     return tb_text, {"sdc": declared["sdc"], "unit_source": declared["unit_source"],
                      "clocks": info}
