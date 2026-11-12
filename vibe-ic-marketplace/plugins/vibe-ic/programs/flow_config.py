@@ -564,6 +564,10 @@ def build_config(project: Path | str, *, route: str | None = None, pdk: str | No
         assumptions.append("CLOCK_PORT is undeclared; timing is NOT_MEASURED.")
     if route in {"ic", "DIE"}:
         config.update(_chip_pdn(project, pdk))
+    decaps = next((row.get("decap_cells") for row in _load(PROGRAMS / "pdk_registry.json").get("pdks", [])
+                   if row.get("name") == pdk), None)
+    if decaps:
+        config["DECAP_CELLS"] = list(decaps)
     implementation = _load(project / "plugin_output/declaration.json")
     config.update({key: value for key, value in implementation.items()
                    if implementation_setting(key)})

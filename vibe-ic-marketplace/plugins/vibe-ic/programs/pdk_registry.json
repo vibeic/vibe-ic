@@ -12,6 +12,8 @@
       "cell_lef_glob": "libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef",
       "cell_gds_glob": "libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds",
       "site": "unithd",
+      "_decap_cells_comment": "Row filler decaps. The foundry sky130_fd_sc_hd__decap_3/4/6/8/12 cover 87 to 97 % of their own area with li1 (measured on the PDK GDS, layer 67/20, against the cell boundary), so rows packed with them cannot meet the PDK density check's li1 maximum of 60 %. open_pdks ships sky130_ef_sc_hd__decap_12 in the same library (LEF, GDS, Verilog, SPICE) with 52 % li1 for this purpose. Gaps narrower than 12 sites take FILL_CELLS.",
+      "decap_cells": ["sky130_ef_sc_hd__decap_12"],
       "em_current_limits": {
         "source": {
           "url": "https://github.com/google/skywater-pdk-libs-sky130_fd_sc_hd/blob/ac7fb61f06e6470b94e8afdf7c25268f62fbd7b1/tech/sky130_fd_sc_hd.tlef",
