@@ -4700,6 +4700,7 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
     This is BLOCKING: any returned reason prevents scorer export.
     """
     import emit_attestation as emit_attestation          # noqa: PLC0415
+    import benchmark_io_adapter as bio                    # noqa: PLC0415
 
     run_p = Path(run_p).resolve()
     pid = str(task.get("id") or "")
@@ -4777,31 +4778,10 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
             "runner rc is absent or not an integer in task or solve_report")
     elif task_rc != result_rc:
         reasons.append("runner rc differs from solve_report")
-    phases = solve_result.get("phases")
-    if not isinstance(phases, dict):
-        reasons.append("solve_report phases record is malformed")
-        phases = {}
-    phase3 = phases.get("phase3_verifying")
-    if not isinstance(phase3, dict):
-        reasons.append("solve_report verifying phase is malformed")
-        phase3 = {}
-    ran = phase3.get("ran")
-    if not isinstance(ran, dict):
-        reasons.append("solve_report Program gate record is malformed")
-        ran = {}
-    recorded_rtl_gen = ran.get("rtl_gen")
-    # A supplied-RTL re-entry does not *run* the upstream owner; attribution
-    # correctly records it under not_attempted as NOT_APPLICABLE. Looking
-    # only in ``ran`` made every repaired/backup candidate fail export even
-    # though the task and solve report carried the same honest gate status.
-    if recorded_rtl_gen is None:
-        not_attempted = phase3.get("not_attempted")
-        if not isinstance(not_attempted, dict):
-            reasons.append("solve_report skipped Program gate record is malformed")
-            not_attempted = {}
-        recorded_rtl_gen = not_attempted.get("rtl_gen")
+    owner = bio._rtl_gen_verdict(project)
+    recorded_rtl_gen = owner.get("status") if owner is not None else None
     if verification.get("rtl_gen") != recorded_rtl_gen:
-        reasons.append("RTL-owning Program gate differs from solve_report")
+        reasons.append("RTL-owning Program gate differs from the reviewed native result")
     # R-0915-85 — `SKIPPED-BY-ENTRY` is `NOT_APPLICABLE`. Dead as the old
     # word, this set refused every supplied-RTL export at the second door.
     if recorded_rtl_gen not in {_V.Verdict.PASS.value,
