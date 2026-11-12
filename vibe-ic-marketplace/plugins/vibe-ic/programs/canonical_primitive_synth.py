@@ -2303,7 +2303,7 @@ module asyn_fifo #(
     wire [AW-1:0] raddr = raddr_bin[AW-1:0];
 
     // Binary -> Gray
-    function [PW-1:0] bin2gray;
+    function automatic [PW-1:0] bin2gray;
         input [PW-1:0] b;
         bin2gray = b ^ (b >> 1);
     endfunction
