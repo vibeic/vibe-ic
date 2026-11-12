@@ -753,7 +753,9 @@
       "skills/formal-verify/SKILL.md"
     ],
     "power_aware_state_transitions": [],
-    "system_and_software_scenarios": [],
+    "system_and_software_scenarios": [
+      "skills/testbench-gen/SKILL.md"
+    ],
     "requirement_derived_security_verification": [
       "skills/formal-verify/SKILL.md"
     ],
@@ -939,7 +941,9 @@
     "final_perc_esd_and_latch_up": [
       "skills/drc-fix/SKILL.md"
     ],
-    "package_and_external_load_electrical_models": [],
+    "package_and_external_load_electrical_models": [
+      "skills/ams-sim/SKILL.md"
+    ],
     "assembly_parasitic_extraction": [],
     "final_geometry_rc_and_pex": [
       "skills/sta-review/SKILL.md"
@@ -957,7 +961,9 @@
       "skills/mixed-signal-cosim/SKILL.md"
     ],
     "final_test_pattern_replay": [],
-    "implemented_security_and_debug_access": [],
+    "implemented_security_and_debug_access": [
+      "skills/formal-verify/SKILL.md"
+    ],
     "analog_block_signoff": [
       "skills/analog-output-verify/SKILL.md",
       "skills/compliance-gate-spot-check/SKILL.md"
