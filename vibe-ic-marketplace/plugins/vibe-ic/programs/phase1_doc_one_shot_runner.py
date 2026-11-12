@@ -57036,7 +57036,7 @@ def emit_coverage_report(project: Path,
         try:
             cp = subprocess.run(
                 ["python3", str(gate), str(project)],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True)
             for line in (cp.stdout + cp.stderr).splitlines():
                 m = re.match(
                     r"\s*typed_field_coverage:\s*(\d+)\s*/\s*(\d+)\s*=\s*"
@@ -68176,7 +68176,7 @@ def main() -> int:
         if gate.is_file():
             try:
                 subprocess.run(["python3", str(gate), str(project)],
-                               capture_output=True, text=True, timeout=120)
+                               capture_output=True, text=True)
             except Exception:
                 pass
         auto = _pl.phase1_extraction_patterns_auto_file(project)
