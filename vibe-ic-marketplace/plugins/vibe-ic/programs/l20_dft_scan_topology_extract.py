@@ -49,7 +49,7 @@ _INTENT_OPTION_RE = re.compile(
     r"\b(?:may|might|could|optional(?:ly)?|future|later\s+revision|examples?|tutorials?)\b"
     r"|可选|可選|选配|選配|可能|未来|未來|将来|將來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
 _INTENT_PENDING_RE = re.compile(
-    r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decide|deciding|whether|if)\b|\bunder\s+review\b|\bnot\s+(?:yet\s+)?decided\b"
+    r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decide|deciding|whether|if|options?)\b|\bunder\s+review\b|\bnot\s+(?:yet\s+)?decided\b"
     r"|待|未定|尚未|是否|未(?:确认|確認|确定|確定|决|決|说明|說明)", re.I)
 _INTENT_CARRY_RE = re.compile(
     r"\b(?:include[sd]?|implement(?:s|ed)?|incorporate[sd]?|contain[sd]?|use[sd]?|carr(?:y|ies)|"
@@ -68,7 +68,7 @@ _INTENT_ADMIN_ACTION_RE = re.compile(
 _INTENT_DELIVERY_RE = re.compile(
     r"\b(?:acceptance|deliverables?|delivery\s+(?:items|scope|includes)|contract\s+(?:includes|covers))\b|验收|驗收|交付(?:项|項|内容|內容|清单|清單|范围|範圍)", re.I)
 _INTENT_SCOPE_RE = re.compile(
-    r"\b(?:includ\w*|requir\w*|option|scope|deliver\w*|revision|contract)\b|是否|需求|要求|范围|範圍|交付|本版|这版|這版", re.I)
+    r"\b(?:includ\w*|requir\w*|options?|scope|deliver\w*|revision|contract)\b|是否|需求|要求|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
 _TEST_HEADS = {
@@ -91,7 +91,8 @@ def _test_objects(text: str):
     objects = []
     for match in _DFT_OBJECT_RE.finditer(text):
         before = text[:match.start()]
-        if re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")\s+(?:of|for|about|on)\s+(?:[\w-]+\s+){0,6}$", before, re.I):
+        governor = re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")\s+(?:of|for|about|on)\s+(?:[\w-]+\s+){0,6}$", before, re.I)
+        if governor and not re.search(r"\b(?:requires?|needs?|must|shall)\s+", governor.group(0), re.I):
             continue
         if re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")(?:中(?:的)?|的|关于|關於)\s*$", before):
             continue
