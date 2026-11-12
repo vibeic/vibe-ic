@@ -249,3 +249,48 @@ $display("CHECKED");$finish;end
 ])
 def test_public_comb_unsupported_dispatch_declines(context, ports):
     assert advanced.synth(context + "\nmodule circuit_unit(" + ports + ");\nendmodule\n") is None
+
+
+@pytest.mark.parametrize("operation,out_width,expression", [("adder", 4, "x+y"), ("multiplier", 8, "x*y")])
+def test_plain_record_arithmetic_still_emits(tmp_path, operation, out_width, expression):
+    record = {"input": {"prompt": f"""Design a module named circuit_unit.
+Unsigned combinational {operation}.
+## Inputs
+- a (4 bits)
+- b (4 bits)
+## Outputs
+- result ({out_width} bits)
+"""}}
+    rtl = variants.solve(record)
+    assert rtl
+    simulate(tmp_path, rtl, f"""
+reg [3:0] a,b;wire [{out_width-1}:0] result;integer x,y;
+circuit_unit u(a,b,result);
+initial begin for(x=0;x<16;x=x+1)for(y=0;y<16;y=y+1)begin a=x;b=y;#1;
+if(result!==(({expression})&{(1<<out_width)-1}))$fatal(1,"plain arithmetic");end
+$display("CHECKED");$finish;end
+""")
+
+
+def saturation_spec(polarity):
+    return ("A saturating counter increments when enable=1 and up=1. "
+            "It decrements when enable=1 and up=0. Minimum of 1 and maximum of 6. "
+            f"The active-{polarity} synchronous reset resets the counter to 2.\n"
+            "module circuit_unit(input clk,input reset,input enable,input up,output [2:0] q);\nendmodule\n")
+
+
+def test_unsupported_saturating_reset_polarity_declines():
+    assert counters.synth(saturation_spec("low"), "circuit_unit") is None
+
+
+def test_supported_saturating_counter_remains_executable(tmp_path):
+    rtl = counters.synth(saturation_spec("high"), "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, """
+reg clk=0,reset=1,enable=0,up=1;wire[2:0]q;integer n;circuit_unit u(clk,reset,enable,up,q);
+task tick;begin #1;clk=1;#1;clk=0;end endtask
+initial begin tick;if(q!==2)$fatal(1,"reset");reset=0;enable=1;
+for(n=0;n<8;n=n+1)tick;if(q!==6)$fatal(1,"maximum clamp");
+up=0;for(n=0;n<8;n=n+1)tick;if(q!==1)$fatal(1,"minimum clamp");
+$display("CHECKED");$finish;end
+""")

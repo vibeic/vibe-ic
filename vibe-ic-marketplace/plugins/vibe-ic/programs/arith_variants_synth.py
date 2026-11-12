@@ -273,6 +273,43 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
                        f"architecture-agnostic; deterministic.")
 
 
+def _flag_exprs(a, b, res, cout, ovf, zero, neg, borrow, cin, is_sub, is_mul
+                ) -> List[str]:
+    """assign statements for ONLY the declared flag outputs, computed from a
+    full-width temp of the operation."""
+    out: List[str] = []
+    aw = a[1]
+    rname = res[0]
+    msb = aw - 1
+    if cout and not is_mul:
+        if is_sub:
+            out.append(f"    assign {cout[0]} = ({a[0]} < {b[0]});")
+        else:
+            addends = f"{a[0]} + {b[0]}" + (f" + {cin[0]}" if cin else "")
+            out.append(f"    wire [{aw}:0] _co = {addends};")
+            out.append(f"    assign {cout[0]} = _co[{aw}];")
+    if ovf:
+        if is_sub:
+            out.append(f"    wire [{aw-1}:0] _ov = {a[0]} - {b[0]};")
+            out.append(
+                f"    assign {ovf[0]} = "
+                f"({a[0]}[{msb}] & ~{b[0]}[{msb}] & ~_ov[{msb}]) | "
+                f"(~{a[0]}[{msb}] & {b[0]}[{msb}] & _ov[{msb}]);")
+        else:
+            out.append(f"    wire [{aw-1}:0] _ov = {a[0]} + {b[0]};")
+            out.append(
+                f"    assign {ovf[0]} = "
+                f"(~({a[0]}[{msb}] ^ {b[0]}[{msb}])) & "
+                f"({a[0]}[{msb}] ^ _ov[{msb}]);")
+    if zero:
+        out.append(f"    assign {zero[0]} = ({rname} == 0);")
+    if neg:
+        out.append(f"    assign {neg[0]} = {rname}[{res[1]-1}];")
+    if borrow:
+        out.append(f"    assign {borrow[0]} = ({a[0]} < {b[0]});")
+    return out
+
+
 def _emit_addsub_mode(top, ins, outs, a, b, res, mode, signed, zero, seq) -> Optional[str]:
     rname = res[0]
     sa, sb = _signed(a[0], signed), _signed(b[0], signed)

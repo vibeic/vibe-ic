@@ -178,14 +178,10 @@ def _try_saturating(prompt, ins, outs, top):
                 if re.search(r"reset|rst", n, re.I)), None)
     if rst is None:
         return None
-    is_async = bool(re.search(r"asynchronous|\basync\b|areset", low)) or \
-        bool(re.search(r"async", rst, re.I))
-    is_sync = bool(re.search(r"synchronous", low)) and not is_async
-    if not (is_async or is_sync):
+    from behavioral_fsm_synth import _parse_reset_level
+    if (level := _parse_reset_level(prompt)) is None or not level[1]:
         return None
-    if is_async and not re.search(r"positive edge|posedge|active[- ]high|"
-                                  r"resets? the counter", low):
-        return None
+    is_async = level[0]
 
     # reset VALUE must be STATED (e.g. "resets ... to 2'b01" / "to weakly ...").
     mrv = re.search(r"reset[^.]{0,120}?to\s+"
@@ -778,9 +774,7 @@ def _declared_counter_width(prompt: str) -> int | None:
 
 def _dia_freq_div(prompt, ins, outs, top):
     from canonical_primitive_synth import _odd_clock_contract, emit_rtl
-    if _odd_clock_contract(prompt) is None:
-        return None
-    return emit_rtl("odd_clock_divider", prompt)
+    return emit_rtl("odd_clock_divider", prompt) if _odd_clock_contract(prompt) else None
 
 
 _DIA_BUILDERS = (_dia_johnson, _dia_ring, _dia_modulo, _dia_up_down, _dia_freq_div)
