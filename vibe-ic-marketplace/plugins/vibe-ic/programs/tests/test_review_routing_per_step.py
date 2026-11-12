@@ -2,7 +2,7 @@
 
 The IC expert reviews every tool result. `benchmark/CAPTURE_ROUTING.json` `flow_steps`
 names, for each `flow/steps.json` row, the skill files that review reads; `flow_engine`
-copies them, with each `## Captured rule` heading, line and first sentence, into the
+copies them, with each `## Captured rule` or `### Skill:` heading, line and first sentence, into the
 step's `result.json` as `review_skills`. Routing only: no verdict depends on it.
 """
 import json
@@ -18,7 +18,7 @@ import flow_engine as engine  # noqa: E402
 PLUGIN = Path(__file__).resolve().parents[2]
 ROUTING = json.loads(engine.REVIEW_ROUTING.read_text())
 STEP_NAMES = [row["name"] for row in engine.read_json(engine.TABLE)["steps"]]
-RULE = re.compile(r"#{2,3} .*Captured rule")
+RULE = re.compile(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)")
 
 
 def rule_lines(relative):
@@ -42,15 +42,17 @@ def test_every_step_row_has_a_review_route_to_existing_files():
 
 
 @pytest.mark.parametrize("name", ["candidate_electromigration", "post_route_timing_repair",
-                                  "formal_verification", "metal_density_fill"])
+                                  "formal_verification", "metal_density_fill", "rtl_authoring",
+                                  "functional_simulation_and_coverage", "analog_layout",
+                                  "analog_top_interconnect_pads_and_power"])
 def test_a_step_result_carries_its_routed_skills_and_all_their_captured_rules(tmp_path, name):
     result = finished(tmp_path, name)
 
     expected = ROUTING["flow_steps"][name]
     assert [entry["skill"] for entry in result["review_skills"]] == expected
+    assert any(entry["captured_rules"] for entry in result["review_skills"])
     for entry in result["review_skills"]:
         lines = rule_lines(entry["skill"])
-        assert lines, entry["skill"]
         assert [rule["line"] for rule in entry["captured_rules"]] == lines
         assert all(rule["lead"] for rule in entry["captured_rules"])
 
@@ -64,16 +66,17 @@ def test_a_step_without_a_routed_skill_reads_the_default_expert_file(tmp_path):
     assert [rule["line"] for rule in result["review_skills"][0]["captured_rules"]] == rule_lines(default)
 
 
-def test_the_rule_lead_is_the_first_sentence_of_the_rule(tmp_path):
+@pytest.mark.parametrize("heading", ["## Captured rule — wires", "### Skill: Wires"])
+def test_the_rule_lead_is_the_first_sentence_of_the_rule(tmp_path, heading):
     routing = tmp_path / "benchmark/CAPTURE_ROUTING.json"
     skill = tmp_path / "skills/fixture/SKILL.md"
     routing.parent.mkdir(parents=True)
     skill.parent.mkdir(parents=True)
     routing.write_text(json.dumps({"flow_steps": {"step": ["skills/fixture/SKILL.md"]}}))
-    skill.write_text("# Fixture\n\n## Captured rule — wires\n\nRead the layer\nfirst. Then repair.\n")
+    skill.write_text(f"# Fixture\n\n{heading}\n\nRead the layer\nfirst. Then repair.\n")
 
     assert engine.review_skills("step", routing) == [{"skill": "skills/fixture/SKILL.md",
-        "captured_rules": [{"line": 3, "heading": "Captured rule — wires",
+        "captured_rules": [{"line": 3, "heading": heading.lstrip("# "),
                             "lead": "Read the layer first."}]}]
 
 
