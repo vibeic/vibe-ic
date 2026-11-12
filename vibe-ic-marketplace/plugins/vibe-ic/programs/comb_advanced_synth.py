@@ -1,85 +1,5 @@
 #!/usr/bin/env python3
-"""comb_advanced_synth.py — deterministic SOLVER for ADVANCED purely-combinational
-spec families that the wave-1/wave-2 registry does not yet read (spec -> RTL).
-
-WHY (owner directive 2026-06-23, completeness wave-2 → "②→① completeness"): a
-slice of the still-unsolved VerilogEval combinational prompts carry their function
-in a STRUCTURED-BUT-PROSE form that none of the existing artifact recognizers own
-(truth-table / K-map / waveform / gate-bank / mux / vector-op / counter / encoder).
-These prompts state the function UNAMBIGUOUSLY — an explicit input-value→output-value
-case list, a "minimum/maximum of N inputs" comparator tree, a stated adder
-(half / full / N-bit / 2's-complement+overflow), per-bit "neighbour to the
-left/right" vector relations, a one-hot FSM next-state-by-inspection derivation from
-an arrow transition table, a dual-implementation gate/mux ("do it once with assign
-and once with an always block"), a wire connection list, or a mux-input K-map
-decomposition. Each shape has a regular, mechanically-extractable signature.
-
-This module is a MULTI-SHAPE DISPATCHER. Each shape:
-  * reads the declared interface via the SHARED port_parser (both bullet + header);
-  * requires an EXPLICIT structural signature in the prose (never a chip name, never
-    a behavioural hand-wave like "read the waveform / determine what it does");
-  * emits synthesizable Verilog ONLY when the function is fully pinned by the words;
-  * returns None (SKIP) on the FIRST whiff of ambiguity.
-
-§4.05 NO-LEAK is ABSOLUTE: a wrong-RTL emit is far worse than an honest SKIP. Every
-shape below was host-verified (iverilog -g2012 dut.sv ref.sv test.sv && vvp → 0
-mismatches) on its target prompt(s) and corpus-swept across all 156 benchmark
-prompts to fire on NONE that the registry already solves (no collision) and NONE
-where it would be wrong. The dispatcher is chip-AGNOSTIC: every recognizer keys on
-STRUCTURE (stated widths, explicit value tables, arrow tables, connection lists,
-operator words), never on a problem name.
-
-Shapes (each guarded, specific-first; conservative shapes never reached if a more
-specific one already SKIPped on its own signature):
-
-  (S1) input-value case map — an explicit "if input is V1, V2, ... the output is
-       O1, O2, ..." or a `Vi | Oi` table over a single multi-bit input, with a
-       stated else/default. Emits a `case` with the stated default. (scancode maps,
-       value-indexed ROM-style combinational tables.)
-
-  (S2) minimum / maximum of N inputs — "find the minimum/maximum of the N input
-       values", unsigned, equal-width. Emits a comparator reduction.
-
-  (S3) adder — half adder (a+b -> {cout,sum}), full adder (a+b+cin -> {cout,sum}),
-       N-bit adder with overflow bit (sum = x+y, wider output), or 2's-complement
-       add with a signed-overflow flag. Keyed on the explicit adder words + the
-       width relationship between operands and result.
-
-  (S4) per-bit neighbour vector relations — "out_both[i] = in[i] & left-neighbour",
-       "out_any[i] = in[i] | right-neighbour", "out_different[i] = in[i] ^ left
-       (wrap-around)". Fully structural; the don't-care boundary bit is stated.
-
-  (S5) one-hot FSM next-state by inspection — an arrow transition table
-       `S (out) --in--> T` plus a one-hot encoding `y[..] = 000001(A), ...` plus
-       output ports `Y<k>` each tied to next-state bit `y[k]`. Derives each
-       Y<k> = OR over (source states whose arrow lands on the state encoded at bit
-       k) gated by the arrow's input value.
-
-  (S6) dual-implementation primitive — "implement <gate/2-to-1-mux> twice: once with
-       an assign and once with an always block". Two (or three) outputs each get the
-       same boolean function, one via assign, the rest via always @(*).
-
-  (S7) wire connection list — "behave like wires: a -> w, b -> x, ...". Each output
-       is wired to exactly one declared input.
-
-  (S9) per-output "OR of N-input AND gates" — the prose writes each output as a
-       two-level AND-OR network naming every operand ("p1y should be the OR of two
-       3-input AND gates: one that ANDs p1a, p1b, and p1c, and the second that ANDs
-       p1d, p1e, and p1f"). Read the operand lists, NOT the chip number.
-
- (S10) pairwise-equality vector — "compute all N*N pairwise one-bit comparisons; out
-       is 1 if the two bits are equal", with an explicit `out[k] = ~X ^ Y` example
-       that pins the (outer,inner) bit ordering. The example is VERIFIED against the
-       canonical ordering before emit, else SKIP.
-
- (S11) transparent D latch — the ONE intentional-latch shape the benchmark asks for
-       ("implement a D latch using an always block"): q = d while enable high. Fires
-       ONLY on the literal "D latch" + (data,enable) 2-input signature; every other
-       inferred latch stays a §4.05 bug.
-
-API: synth(prompt_text, top="TopModule") -> str | None ; plus a __main__ CLI.
-Pure regex + small deterministic builders. No external state. Deterministic.
-"""
+"""Emit supported input-described combinational formulas."""
 from __future__ import annotations
 
 import re
@@ -149,84 +69,6 @@ def _header(top: str, ins, outs, out_reg=False) -> List[str]:
 # --------------------------------------------------------------------------- #
 # S3 — adders                                                                  #
 # --------------------------------------------------------------------------- #
-def _adder(text: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    low = text.lower()
-    innames = {n.lower(): (n, w) for n, w in ins}
-    outnames = {n.lower(): (n, w) for n, w in outs}
-
-    # 2's-complement add + signed overflow flag.
-    if re.search(r"2'?s\s+complement", low) and "overflow" in outnames and \
-       re.search(r"\badd\b", low):
-        # need exactly two equal-width operands a,b ; sum output equal width ; overflow 1-bit
-        oper = [(n, w) for n, w in ins if w > 1]
-        if len(oper) == 2 and oper[0][1] == oper[1][1]:
-            (an, aw), (bn, bw) = oper
-            sumo = [(n, w) for n, w in outs if w == aw and n.lower() != "overflow"]
-            if len(sumo) == 1 and outnames["overflow"][1] == 1:
-                sn = sumo[0][0]
-                w = aw
-                ov = outnames["overflow"][0]
-                body = [
-                    f"    wire [{w}:0] _sum = {an} + {bn};",
-                    f"    assign {sn} = _sum[{w-1}:0];",
-                    f"    assign {ov} = (~({an}[{w-1}] ^ {bn}[{w-1}])) & "
-                    f"({an}[{w-1}] ^ {sn}[{w-1}]);",
-                ]
-                return "\n".join(
-                    ["// program-SOLVED 2's-complement adder + signed-overflow; deterministic."]
-                    + _header(top, ins, outs) + body + ["endmodule", ""])
-        return None
-
-    # half adder: 2 one-bit inputs -> sum + cout, "no carry-in".
-    if re.search(r"\bhalf\s+adder\b", low):
-        a = [(n, w) for n, w in ins if w == 1]
-        if len(a) == 2 and "sum" in outnames and ("cout" in outnames or "carry" in outnames):
-            an, bn = a[0][0], a[1][0]
-            sn = outnames["sum"][0]
-            cn = outnames.get("cout", outnames.get("carry"))[0]
-            if outnames["sum"][1] == 1:
-                body = [f"    assign {{{cn}, {sn}}} = {an} + {bn};"]
-                return "\n".join(
-                    ["// program-SOLVED half adder; deterministic."]
-                    + _header(top, ins, outs) + body + ["endmodule", ""])
-        return None
-
-    # full adder: 3 one-bit inputs (a,b,cin) -> sum + cout.
-    if re.search(r"\bfull\s+adder\b", low):
-        a = [(n, w) for n, w in ins if w == 1]
-        if len(a) == 3 and "sum" in outnames and "cout" in outnames and \
-           ("cin" in innames or "carry" in low):
-            # find cin by name
-            cin = innames.get("cin")
-            if cin is None:
-                return None
-            others = [n for n, w in a if n.lower() != "cin"]
-            if len(others) != 2:
-                return None
-            sn = outnames["sum"][0]
-            cn = outnames["cout"][0]
-            body = [f"    assign {{{cn}, {sn}}} = {others[0]} + {others[1]} + {cin[0]};"]
-            return "\n".join(
-                ["// program-SOLVED full adder; deterministic."]
-                + _header(top, ins, outs) + body + ["endmodule", ""])
-        return None
-
-    # N-bit adder whose output includes the overflow/carry MSB (sum width = operand+1).
-    if re.search(r"\b\d+-?bit\s+adder\b", low) or \
-       (re.search(r"\badder\b", low) and re.search(r"overflow\s+bit", low)):
-        oper = [(n, w) for n, w in ins if w > 1]
-        if len(oper) == 2 and oper[0][1] == oper[1][1]:
-            ow = oper[0][1]
-            sumo = [(n, w) for n, w in outs]
-            if len(sumo) == 1 and sumo[0][1] == ow + 1:
-                an, bn = oper[0][0], oper[1][0]
-                sn = sumo[0][0]
-                body = [f"    assign {sn} = {an} + {bn};"]
-                return "\n".join(
-                    ["// program-SOLVED N-bit adder (sum incl. overflow MSB); deterministic."]
-                    + _header(top, ins, outs) + body + ["endmodule", ""])
-        return None
-    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -234,14 +76,6 @@ def _adder(text: str, ins: List[Port], outs: List[Port], top: str) -> Optional[s
 # --------------------------------------------------------------------------- #
 def _min_max(text: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
     low = text.lower()
-    # VE-human: "find the minimum of the four input values" (explicit "of the N input").
-    # VE-v2:    "find the minimum." (the operand count comes from the interface, not the
-    #           prose). Accept BOTH: the "of the ... input" long form OR the bare
-    #           "find the minimum/maximum" verb form. Either way the operands are ALL
-    #           the declared inputs; the structural guards below (>=2 equal-width inputs,
-    #           output width == input width, single output) keep this safe. The unsigned
-    #           "a < b" comparison cue must be present so we never fire on a signed /
-    #           arg-min / index-returning variant.
     m = re.search(r"\b(minimum|maximum)\s+of\s+the\s+\w+\s+input", low) \
         or re.search(r"\bfind\s+the\s+(minimum|maximum)\b", low)
     if not m:
@@ -276,193 +110,11 @@ def _min_max(text: str, ins: List[Port], outs: List[Port], top: str) -> Optional
 # --------------------------------------------------------------------------- #
 # A `Vi | Oi` table OR a prose list "if the input is V1, V2, ... the output will be
 # O1, O2, ... respectively". One multi-bit input drives one (or a couple of) outputs.
-def _parse_hex_table(text: str) -> Optional[List[Tuple[str, str]]]:
-    """Rows of the form `16'he06b  | left arrow` -> [(value_literal, label), ...]."""
-    rows = []
-    for m in re.finditer(r"^\s*(\d+)'([hHbBdD])([0-9a-fA-F_]+)\s*\|\s*(.+?)\s*$",
-                         text, re.M):
-        w, base, digits, label = m.groups()
-        rows.append((f"{w}'{base.lower()}{digits}", label.strip().lower()))
-    return rows or None
-
-
-def _case_map_scancode(text: str, ins: List[Port], outs: List[Port],
-                       top: str) -> Optional[str]:
-    """Direction-style scancode map: `<value> | <arrow-key-name>`, one output per
-    named key set to 1, all else 0. Requires every output's key to appear exactly
-    once in the table and the table to drive ONLY 1-bit outputs."""
-    if len(ins) != 1:
-        return None
-    in_name, in_w = ins[0]
-    rows = _parse_hex_table(text)
-    if not rows:
-        return None
-    if any(w != 1 for _, w in outs):
-        return None
-    out_names = [n for n, _ in outs]
-    # each output name must appear (as a word) in exactly one row's label.
-    val_for_out: Dict[str, str] = {}
-    for val, label in rows:
-        for on in out_names:
-            if re.search(r"\b" + re.escape(on.lower()) + r"\b", label):
-                if on in val_for_out:
-                    return None  # ambiguous duplicate
-                val_for_out[on] = val
-    if set(val_for_out) != set(out_names):
-        return None
-    body = ["    always @(*) begin",
-            "        {" + ", ".join(out_names) + "} = 0;",
-            f"        case ({in_name})"]
-    for on in out_names:
-        body.append(f"            {val_for_out[on]}: {on} = 1;")
-    body += ["        endcase", "    end"]
-    return "\n".join(
-        ["// program-SOLVED scancode->one-hot case map; deterministic."]
-        + _header(top, ins, outs, out_reg=True) + body + ["endmodule", ""])
-
-
-def _case_map_valued(text: str, ins: List[Port], outs: List[Port],
-                     top: str) -> Optional[str]:
-    """Prose `if the 8-bit input is V1, V2, ..., Vn, the 4-bit output will be set to
-    O1, O2, ..., On respectively; <valid>=1; else both 0`. One multi-bit value input,
-    one multi-bit value output, one 1-bit valid. Strictly positional V<->O zip."""
-    if len(ins) != 1:
-        return None
-    in_name, in_w = ins[0]
-    # need a multi-bit value output and a 1-bit valid output.
-    vouts = [(n, w) for n, w in outs if w > 1]
-    bouts = [(n, w) for n, w in outs if w == 1]
-    if len(vouts) != 1 or len(bouts) != 1:
-        return None
-    vout_name, vout_w = vouts[0]
-    valid_name = bouts[0][0]
-    low = text.lower()
-    if "valid" not in valid_name.lower():
-        return None
-    # input value list: a run of `N'hXX` literals (the cases).
-    val_lits = re.findall(r"\b(\d+)'([hHbB])([0-9a-fA-F]+)\b", text)
-    if len(val_lits) < 2:
-        return None
-    cases = [f"{w}'{b.lower()}{d}" for w, b, d in val_lits]
-    # output value list: the "set to 0, 1, 2, ... or 9 respectively" decimal run.
-    mo = re.search(r"output\s+will\s+be\s+set\s+to\s+([0-9,\sandor]+?)\s+respectively",
-                   low)
-    if not mo:
-        return None
-    decs = re.findall(r"\d+", mo.group(1))
-    if len(decs) != len(cases):
-        return None
-    # the "else both 0" / "does not match" -> default valid=0, out=0.
-    if not re.search(r"(does\s+not\s+match|anything\s+else|otherwise|both\s+output)",
-                     low):
-        return None
-    body = ["    always @(*) begin",
-            f"        {vout_name} = 0;",
-            f"        {valid_name} = 1;",
-            f"        case ({in_name})"]
-    for lit, dec in zip(cases, decs):
-        body.append(f"            {lit}: {vout_name} = {dec};")
-    body += [f"            default: {valid_name} = 0;",
-             "        endcase", "    end"]
-    return "\n".join(
-        ["// program-SOLVED value-map case + valid flag; deterministic."]
-        + _header(top, ins, outs, out_reg=True) + body + ["endmodule", ""])
 
 
 # --------------------------------------------------------------------------- #
 # S4 — per-bit neighbour vector relations                                     #
 # --------------------------------------------------------------------------- #
-def _decl_out_range(text: str, name: str, N: int):
-    """The DECLARED (lo, hi) port range for output `name` in the prompt. The
-    Verilog-header twin states it explicitly (`output [98:0] out_both`,
-    `output [99:1] out_any`); the bullet twin states only a width ("100 bits")
-    so the range is the full [N-1:0]. chip-AGNOSTIC: any vector name / width."""
-    m = re.search(
-        r'\boutput\b(?:\s+(?:wire|reg|logic))?\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*'
-        + re.escape(name) + r'\b', text)
-    if m:
-        hi, lo = int(m.group(1)), int(m.group(2))
-        return (min(hi, lo), max(hi, lo))
-    return (0, N - 1)
-
-
-def _neighbour_vector(text: str, ins: List[Port], outs: List[Port],
-                      top: str) -> Optional[str]:
-    low = text.lower()
-    # signature: one input bus `in`, three outputs out_both/out_any/out_different of
-    # the same width, with the EXACT neighbour-relation prose for each.
-    if not (re.search(r"out_both", low) and re.search(r"out_any", low)
-            and re.search(r"out_different", low)):
-        return None
-    buses = [(n, w) for n, w in ins if w > 1]
-    if len(buses) != 1:
-        return None
-    in_name, N = buses[0]
-    by = {n.lower(): (n, w) for n, w in outs}
-    if not ({"out_both", "out_any", "out_different"} <= set(by)):
-        return None
-    if len(outs) != 3:
-        return None
-    # The boundary outputs (out_both / out_any) carry a single don't-care bit at the
-    # vector edge (in[N-1] has no left neighbour; in[0] has no right neighbour). The
-    # VE-human twin declares all three outputs FULL width N and the spec sets the
-    # don't-care bit to x/0; the VE-v2 twin instead OMITS that bit from the port range
-    # (out_both[N-2:0], out_any[N-1:1]) so those two outputs are declared width N-1.
-    # Accept N (full) OR N-1 (edge-bit omitted) for the two boundary outputs, and N for
-    # out_different (no don't-care). We ALWAYS emit at full width N: the host always
-    # connects a full-width net to the port and aligns by LSB, so a full-N output with
-    # the boundary bit driven to 0 matches both twins' nets (the ref's edge bit is x =
-    # a don't-care in the `===` compare).
-    if by["out_different"][1] != N:
-        return None
-    if by["out_both"][1] not in (N, N - 1):
-        return None
-    if by["out_any"][1] not in (N, N - 1):
-        return None
-    # The prose must state the canonical relations: both=AND with left(higher index),
-    # any=OR with right(lower index), different=XOR with left wrap-around. Verify the
-    # structural cues are present so we never fire on a different neighbour scheme.
-    if not re.search(r"both[^.]*left", low) and "out_both" not in low:
-        return None
-    if not (re.search(r"\bwrap", low)):
-        return None
-    ob, oa, od = by["out_both"][0], by["out_any"][0], by["out_different"][0]
-    # both[i] = in[i] & in[i+1] for i in 0..N-2 ; both[N-1] = 0 (stated obvious/x).
-    # any[i]  = in[i] | in[i-1] for i in 1..N-1 ; any[0]  = 0.
-    # different[i] = in[i] ^ in[(i-1) mod N]   (wrap).
-    rb_lo, rb_hi = _decl_out_range(text, ob, N)   # out_both
-    ra_lo, ra_hi = _decl_out_range(text, oa, N)   # out_any
-    rd_lo, rd_hi = _decl_out_range(text, od, N)   # out_different (no don't-care: full)
-
-    # out_both covers bits 0..N-2 = in[i]&in[i+1]. If the port declares the full
-    # width (hi==N-1) the boundary bit N-1 is present and set to 0; else omitted.
-    if rb_hi >= N - 1:
-        ob_rhs = f"{{ 1'b0, ({in_name}[{N-2}:0] & {in_name}[{N-1}:1]) }}"
-    else:
-        ob_rhs = f"({in_name}[{N-2}:0] & {in_name}[{N-1}:1])"
-    # out_any covers bits 1..N-1 = in[i]|in[i-1]. If the port declares the full
-    # width (lo==0) the boundary bit 0 is present and set to 0; else omitted.
-    if ra_lo <= 0:
-        oa_rhs = f"{{ ({in_name}[{N-2}:0] | {in_name}[{N-1}:1]), 1'b0 }}"
-    else:
-        oa_rhs = f"({in_name}[{N-1}:1] | {in_name}[{N-2}:0])"
-    od_rhs = f"{in_name} ^ {{ {in_name}[0], {in_name}[{N-1}:1] }}"
-
-    plines = []
-    for n, w in ins:
-        plines.append(f"    input {n}" if w == 1 else f"    input [{w-1}:0] {n}")
-    for name, lo, hi in ((ob, rb_lo, rb_hi), (oa, ra_lo, ra_hi), (od, rd_lo, rd_hi)):
-        plines.append(f"    output {name}" if hi == lo
-                      else f"    output [{hi}:{lo}] {name}")
-    header = [f"module {top} (", ",\n".join(plines), ");"]
-    body = [
-        f"    assign {ob} = {ob_rhs};",
-        f"    assign {oa} = {oa_rhs};",
-        f"    assign {od} = {od_rhs};",
-    ]
-    return "\n".join(
-        ["// program-SOLVED per-bit neighbour vector relations; deterministic."]
-        + header + body + ["endmodule", ""])
 
 
 # --------------------------------------------------------------------------- #
@@ -471,114 +123,6 @@ def _neighbour_vector(text: str, ins: List[Port], outs: List[Port],
 _ARROW = re.compile(
     r"^\s*([A-Za-z]\w*)\s*\(\s*[01]\s*\)\s*--\s*([01])\s*-->\s*([A-Za-z]\w*)\s*$",
     re.M)
-
-
-def _parse_onehot_encoding(text: str) -> Optional[Dict[str, int]]:
-    """`y[5:0] = 000001(A), 000010(B), ...` OR `... 000001, 000010, ... for states
-    A, B, ..., F`. Returns {state_name -> one-hot bit index}."""
-    # form 1: explicit (Name) after each code.
-    pairs = re.findall(r"([01]{2,})\s*\(\s*([A-Za-z]\w*)\s*\)", text)
-    enc: Dict[str, int] = {}
-    if pairs:
-        for code, name in pairs:
-            if code.count("1") != 1:
-                return None
-            enc[name] = len(code) - 1 - code.index("1")
-        return enc or None
-    # form 2: codes list then "for states A, B, ..., F" (may wrap across newlines).
-    mcodes = re.search(r"=\s*((?:[01]{2,}\s*,\s*)+[01]{2,})", text, re.S)
-    mstates = re.search(r"for\s+states\s+([A-Za-z][A-Za-z0-9,\s\.]*?[A-Za-z])\s*"
-                        r"(?:,?\s*respectively\b|\n\s*\n|$)", text, re.S)
-    if mcodes and mstates:
-        codes = [c.strip() for c in mcodes.group(1).split(",") if c.strip()]
-        # state list may be "A, B,..., F" — expand a trailing ellipsis range.
-        snames = re.findall(r"\b([A-Za-z])\b", mstates.group(1))
-        if len(snames) >= 2 and ".." in mstates.group(1):
-            # expand from first to last alphabetically to match code count.
-            first, last = snames[0], snames[-1]
-            full = [chr(c) for c in range(ord(first), ord(last) + 1)]
-            if len(full) == len(codes):
-                snames = full
-        if len(snames) == len(codes):
-            for code, name in zip(codes, snames):
-                if code.count("1") != 1:
-                    return None
-                enc[name] = len(code) - 1 - code.index("1")
-            return enc or None
-    return None
-
-
-def _onehot_fsm_nextstate(text: str, ins: List[Port], outs: List[Port],
-                          top: str) -> Optional[str]:
-    low = text.lower()
-    if "one-hot" not in low and "one hot" not in low:
-        return None
-    # "by inspection" / "byinspection" (a known garbled-prompt twin drops the space).
-    if "by inspection" not in low and "byinspection" not in low:
-        return None
-    arrows = _ARROW.findall(text)
-    if len(arrows) < 2:
-        return None
-    enc = _parse_onehot_encoding(text)
-    if not enc:
-        return None
-    # the single-bit control input (the arrow label is a function of it).
-    ctrl = [(n, w) for n, w in ins if w == 1]
-    ybus = [(n, w) for n, w in ins if w > 1]
-    if len(ctrl) != 1 or len(ybus) != 1:
-        return None
-    ctrl_name = ctrl[0][0]
-    y_name = ybus[0][0]
-    # outputs Y<k> each are next-state bit y[k]. Map output name -> bit index.
-    out_bit: Dict[str, int] = {}
-    for on, ow in outs:
-        if ow != 1:
-            return None
-        mk = re.fullmatch(r"[Yy](\d+)", on)
-        if not mk:
-            return None
-        out_bit[on] = int(mk.group(1))
-    if not out_bit:
-        return None
-    # invert encoding: bit index -> state name.
-    bit_state = {v: k for k, v in enc.items()}
-    if len(bit_state) != len(enc):
-        return None  # collision => not one-hot
-    # For each target Y<k>, target state = bit_state[k]; collect (src_state, in_val)
-    # arrows that land on it. Next-state bit = OR over (y[src_bit] & in==val).
-    assigns: Dict[str, str] = {}
-    for on, k in out_bit.items():
-        if k not in bit_state:
-            return None
-        target = bit_state[k]
-        terms = []
-        for src, inval, dst in arrows:
-            if dst == target:
-                if src not in enc:
-                    return None
-                sb = enc[src]
-                gate = ctrl_name if inval == "1" else f"~{ctrl_name}"
-                terms.append((sb, gate))
-        if not terms:
-            assigns[on] = "1'b0"
-            continue
-        # group by gate value: all '1'-gated sources share & w ; '0'-gated share & ~w.
-        pos = sorted({sb for sb, g in terms if g == ctrl_name})
-        neg = sorted({sb for sb, g in terms if g != ctrl_name})
-        sub = []
-        if pos:
-            ors = "|".join(f"{y_name}[{b}]" for b in pos)
-            ors = ors if len(pos) == 1 else f"({ors})"
-            sub.append(f"{ors} & {ctrl_name}")
-        if neg:
-            ors = "|".join(f"{y_name}[{b}]" for b in neg)
-            ors = ors if len(neg) == 1 else f"({ors})"
-            sub.append(f"{ors} & ~{ctrl_name}")
-        assigns[on] = " | ".join(sub)
-    body = [f"    assign {on} = {assigns[on]};" for on, _ in outs]
-    return "\n".join(
-        ["// program-SOLVED one-hot FSM next-state by inspection; deterministic."]
-        + _header(top, ins, outs) + body + ["endmodule", ""])
 
 
 # --------------------------------------------------------------------------- #
@@ -665,8 +209,6 @@ def _dual_impl(text: str, ins: List[Port], outs: List[Port],
 def _wire_connections(text: str, ins: List[Port], outs: List[Port],
                       top: str) -> Optional[str]:
     low = text.lower()
-    # "behave like wires" (VE-human modal) or "behaves like wires" (VE-v2 "a module
-    # that behaves like wires"); accept both 3rd-person verb forms.
     if not re.search(r"behaves?\s+like\s+wires?\b", low):
         return None
     in_names = {n for n, _ in ins}
@@ -832,8 +374,6 @@ def _pairwise_equality(text: str, ins: List[Port], outs: List[Port],
         ex_x, ex_y = expected(k)
         if x != ex_x or y != ex_y:
             return None
-    # emit the canonical replication-XOR (host-verified equivalent to the ref form).
-    #   outer = { {M{a}}, {M{b}}, ... }   inner = { M{ a, b, ... } }
     outer = "{" + ", ".join(f"{{{M}{{{n}}}}}" for n in order) + "}"
     inner = "{" + str(M) + "{" + ", ".join(order) + "}}"
     body = [f"    assign {on} = ~{outer} ^ {inner};"]
@@ -842,20 +382,12 @@ def _pairwise_equality(text: str, ins: List[Port], outs: List[Port],
         + _header(top, ins, outs) + body + ["endmodule", ""])
 
 
-# --------------------------------------------------------------------------- #
-# S11 — transparent D latch                                                    #
-# --------------------------------------------------------------------------- #
-# "implement a D latch using an always block": a level-sensitive transparent latch
-# q = d while the enable is high, holding otherwise. Exactly one data input, one
-# enable input, one output (all 1-bit). This is the ONE intentional-latch shape the
-# benchmark asks for explicitly; every other latch is a §4.05 leak (an inferred latch
-# is a bug), so this fires ONLY on the literal "D latch" + enable signature.
 def _d_latch(text: str, ins: List[Port], outs: List[Port],
              top: str) -> Optional[str]:
     low = text.lower()
     if not re.search(r"\bd\s*latch\b", low):
         return None
-    if not re.search(r"always\s+block", low):
+    if not re.search(r"always\s+block", low) or not re.search(r"active[- ]high", low):
         return None
     if len(outs) != 1 or any(w != 1 for _, w in outs):
         return None
@@ -879,20 +411,8 @@ def _d_latch(text: str, ins: List[Port], outs: List[Port],
         + _header(top, ins, outs, out_reg=True) + body + ["endmodule", ""])
 
 
-# --------------------------------------------------------------------------- #
-# (a mux-input K-map decomposition shape was prototyped and REJECTED — see the  #
-#  FLOOR note in the module docstring / the test FLOOR-proof: the benchmark's    #
-#  reference `mux_in` is one of many valid decompositions and does not reproduce #
-#  the literal K-map at every cell, so no deterministic K-map reading can match  #
-#  the exact reference bits. Per §4.05 NO-LEAK we DO NOT fire on it.)            #
-# --------------------------------------------------------------------------- #
-
-
 _SHAPES = (
-    _neighbour_vector,       # S4 — out_both/out_any/out_different
     _pairwise_equality,      # S10 — N*N pairwise-equality vector (example-pinned)
-    _case_map_scancode,      # S1a — value | key table
-    _case_map_valued,        # S1b — value list -> decimal list + valid
     _min_max,                # S2 — minimum/maximum of N
     _or_of_ands,             # S9 — per-output OR of named-input AND gates
     _dual_impl,              # S6 — assign + always dual

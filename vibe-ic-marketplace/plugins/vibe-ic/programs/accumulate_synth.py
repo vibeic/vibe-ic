@@ -1,47 +1,5 @@
 #!/usr/bin/env python3
-"""accumulate_synth.py — deterministic SOLVER for the CVDP sequential
-ACCUMULATOR / running-op family:
-
-  RUNNING ACCUMULATOR   acc <= acc + data   (on enable; reset clears to 0)
-  INTEGER MAC           acc <= acc + a*b    (plain integer multiply only)
-  RUNNING MIN / MAX     acc <= (data </> acc) ? data : acc   (on enable)
-  POWER-OF-2 MOVING AVG sum of the last N samples, divided by N via a >>log2(N)
-                        shift — ONLY when N is a power of two (no general divider)
-
-WHY a dedicated CVDP solver (and not the registry / the other family solvers):
-  * The registry's plain +/-/* synths key on VerilogEval / RTLLM bullet ports and
-    emit a COMBINATIONAL `result = a + b`. A running accumulator is SEQUENTIAL
-    (state across clocks, reset, enable) — a different shape the registry never
-    emits. record_prompt_context_bridge.py ALSO SKIPs this family: its cocotb-driven port
-    extractor mis-tokenizes the clocked interface and its _SPECIAL_ALGEBRA_RE skips
-    the saturate cue. So neither path covers running-sum / running-MAC / running
-    min-max / power-of-2 moving-average.
-  * This solver builds ONLY a CVDP-native interface reader (the dataset's own
-    `### Inputs/Outputs` markdown list, incl. the `- **[11:0] data_in**:` form) and
-    four deterministic SEQUENTIAL emitters, each PARSE-or-SKIP.
-
-§4.05 NO-LEAK / NO-CHEAT (binding):
-  * NEVER read the hidden harness (cocotb TB, .env TOPLEVEL) or the golden/reference
-    RTL. Ports AND the module name come ONLY from input.prompt + input.context (the
-    latter via the bridge) — never from the harness and never from output['context']
-    bodies (which are empty in CVDP v1.1.0 anyway, but the guard holds regardless).
-  * NEVER guess a width, a reset polarity/sync, an operation, a divisor, or a
-    window. ANY unstated / ambiguous governing fact -> return None (SKIP). A wrong
-    accumulate silently passes lint+synth and only a clocked testbench catches it,
-    so a skip is always safer than a guess.
-  * SKIP every: unstated reset/width; a stated NON-power-of-2 divide (needs a real
-    divider); a GF / fixed-point / floating-point accumulate; a windowed average
-    whose window logic isn't pinned; a composite / protocol / FSM-gated / pipelined
-    design; a "modify the existing RTL" DELTA task (prior code in input.context).
-
-GENERAL + CHIP-AGNOSTIC: recognition keys on the OPERATION / STRUCTURE semantics
-and role-conventional port names ONLY — never a design name or a record id. The
-SAME prompt solves identically; the emitted module is named per the prompt/context
-module designation (rename-invariant), never per the hidden harness TOPLEVEL.
-
-API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
-deterministic, pure-function.
-"""
+"""Emit supported streamed arithmetic with explicit reset facts."""
 from __future__ import annotations
 
 # --- sibling-import path (vibe-ic#2104) ------------------------------------
@@ -81,13 +39,6 @@ _NOT_A_PORT_NAME = {
 }
 
 
-# --------------------------------------------------------------------------- #
-# module NAME — from `input.prompt` + `input.context` ONLY (via the bridge).
-# The harness `.env` TOPLEVEL and the cocotb testbench are the hidden test
-# HARNESS = OFF-LIMITS oracle; when the name is stated in NEITHER the prompt nor
-# the provided context the bridge returns None and this solver SKIPs (honest
-# floor, never a harness peek).
-# --------------------------------------------------------------------------- #
 def _toplevel(record: dict) -> Optional[str]:
     try:
         import record_prompt_context_bridge as _bridge
@@ -99,24 +50,6 @@ def _toplevel(record: dict) -> Optional[str]:
     return None
 
 
-# --------------------------------------------------------------------------- #
-# CVDP-native interface reader: the `### Inputs` / `### Outputs` markdown list.
-# Forms handled (all from the dataset prose, never the golden RTL):
-#   - **`data_in`** (8-bits, [7:0]): ...
-#   - **`i_data`** (logic [`DATA_WIDTH`-1:0]): ...   (parameterized -> stated default)
-#   - **[11 : 0] data_in**: 12-bit input data.       (range PREFIXED before the name)
-#   - **clk**: Clock signal.                          (width-less control -> 1-bit)
-# Width resolution order: an explicit [hi:lo] (suffix OR prefix); a parameterized
-# [`P`-1:0] whose default P is stated; an `N-bit(s)` token. An unresolved width on a
-# non-control data port -> the port is dropped, which forces a §4.05 SKIP rather
-# than a phantom width.
-# --------------------------------------------------------------------------- #
-#: A prompt is written by a person, and a person states a RETIRED value as
-#: readily as a live one. `sentence_scope` breaks on ". " and a blank line;
-#: a prompt also ends sentences at a line end, so these are ADDED -- it
-#: cannot remove from the shared set. Not "\n" alone: a prompt wraps
-#: mid-sentence, and breaking there misses a denial written across two
-#: lines, which is the under-reach that publishes the denied value.
 _PROMPT_LINE_BREAKS = (".\n", "!\n", "?\n")
 
 
@@ -229,7 +162,7 @@ def _interface(prompt: str) -> Optional[Tuple[List[Port], List[Port]]]:
     params = _param_defaults(prompt)
     ins = _dedup(_section_ports(prompt, ("inputs", "input"), params))
     outs = _dedup(_section_ports(prompt, ("outputs", "output"), params))
-    if ins and outs:
+    if ins and outs and not _enable(ins):
         return ins, outs
     return None
 
@@ -257,24 +190,9 @@ def _decl(direction, name, width, reg=False):
 # or None when the polarity/sync is not unambiguously stated.
 # --------------------------------------------------------------------------- #
 def _reset_semantics(prompt: str, rst_name: str) -> Optional[Tuple[str, bool, bool]]:
-    low = prompt.lower()
-    nm = rst_name.lower()
-    # active-low iff the name says so OR the prose says so; active-high iff stated.
-    name_low = nm.endswith("_n") or nm in ("resetn", "rstn", "arstn", "aresetn")
-    prose_low = bool(re.search(r"active[-\s]?low", low))
-    prose_high = bool(re.search(r"active[-\s]?high", low))
-    if name_low or prose_low:
-        active_low = True
-    elif prose_high:
-        active_low = False
-    else:
-        return None  # polarity not stated -> SKIP
-    asynch = bool(re.search(r"asynchronous|\basync\b|areset", low)) or "async" in nm
-    synch = bool(re.search(r"synchronous", low)) and not asynch
-    # require an explicit sync/async statement (or an areset-style name) — never guess.
-    if not (asynch or synch):
-        return None
-    return rst_name, active_low, asynch
+    from behavioral_fsm_synth import _parse_reset_level
+    parsed = _parse_reset_level(prompt)
+    return (rst_name, not parsed[1], parsed[0]) if parsed else None
 
 
 # --------------------------------------------------------------------------- #
@@ -321,7 +239,7 @@ def _try_accumulator(prompt: str, ins, outs, top) -> Optional[str]:
     if not re.search(r"accumulat|running\s+sum|running\s+total|keeps?\s+(?:a\s+)?"
                      r"running|adds?\s+(?:each|every|the\s+incoming)", low):
         return None
-    if re.search(r"average|mean|multiply[-\s]?accumulate|\bmac\b|\bmin(?:imum)?\b|"
+    if re.search(r"(?<!un)\bsigned\b|saturat|clamp|average|mean|multiply[-\s]?accumulate|\bmac\b|\bmin(?:imum)?\b|"
                  r"\bmax(?:imum)?\b|product", low):
         return None
     clk = _clk(ins)
@@ -346,7 +264,7 @@ def _try_accumulator(prompt: str, ins, outs, top) -> Optional[str]:
         return None  # more than one wide output -> not a single accumulator -> SKIP
 
     rs = _reset_semantics(prompt, rst[0])
-    if rs is None:
+    if rs is None or not re.search(r"reset[^.\n]*?(?:to\s+)?(?:zero|0\b)", low):
         return None
     rst_name, active_low, asynch = rs
 
@@ -412,7 +330,7 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
         return None
     # plain INTEGER multiply only — a GF/fixed-point/pipelined/window MAC is disqualified
     # by _DISQUALIFY_RE (checked in solve()). Also SKIP a per-N windowed result.
-    if re.search(r"after\s+`?n`?\s+(?:valid\s+)?inputs|every\s+`?n`?\s+cycles|"
+    if re.search(r"(?<!un)\bsigned\b|saturat|clamp|after\s+`?n`?\s+(?:valid\s+)?inputs|every\s+`?n`?\s+cycles|"
                  r"window|dot\s*product|\bstage\b|two[-\s]stage|2[-\s]stage", low):
         return None
     clk = _clk(ins)
@@ -438,7 +356,7 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
         return None
 
     rs = _reset_semantics(prompt, rst[0])
-    if rs is None:
+    if rs is None or not re.search(r"reset[^.\n]*?(?:to\s+)?(?:zero|0\b)", low):
         return None
     rst_name, active_low, asynch = rs
 
@@ -508,7 +426,7 @@ def _try_minmax(prompt: str, ins, outs, top) -> Optional[str]:
         return None
 
     rs = _reset_semantics(prompt, rst[0])
-    if rs is None:
+    if rs is None or not re.search(r"reset[^.\n]*?(?:to\s+)?(?:zero|0\b)", low):
         return None
     rst_name, active_low, asynch = rs
 
@@ -564,123 +482,11 @@ def _try_minmax(prompt: str, ins, outs, top) -> Optional[str]:
         f"endmodule\n")
 
 
-# =========================================================================== #
-# FAMILY 4 — power-of-2 moving average  (sum of last N, /N via >>log2(N))
-# Pinned model (matches the CVDP moving_average harness exactly): a ring buffer of
-# the last N samples + a running sum; on each clock the OLD sum is published as the
-# output (>>log2 N => 1-cycle latency), then sum <= sum + data_in - oldest. The
-# partial-fill phase divides by N too (buffer inits to 0 at reset). §4.05: ONLY
-# when N is a power of two (a non-power-of-2 divide needs a real divider -> SKIP).
-# =========================================================================== #
-def _try_moving_average(prompt: str, ins, outs, top) -> Optional[str]:
-    low = prompt.lower()
-    if not re.search(r"moving\s+average|running\s+average|sliding\s+(?:window\s+)?"
-                     r"average", low):
-        return None
-    # window size N — must be a single stated power of two.
-    n = None
-    for m in re.finditer(r"(?:last|recent|window(?:\s+size)?(?:\s+of)?|past)\s+"
-                         r"(?:`?)(\d+)(?:`?)\s*(?:input\s+)?samples?", low):
-        n = int(m.group(1))
-        break
-    if n is None:
-        m = re.search(r"(\d+)[-\s]point\s+moving\s+average", low)
-        if m:
-            n = int(m.group(1))
-    if n is None or n < 2 or (n & (n - 1)) != 0:
-        return None  # window not stated, or not a power of two -> SKIP
-    shift = int(math.log2(n))
-
-    clk = _clk(ins)
-    rst = _rst(ins)
-    if clk is None or rst is None:
-        return None
-    data_in = _find_re(ins, r"(data_?in|\bdin\b|sample|\bin\b|i_data)")
-    data_out = _find_re(outs, r"(data_?out|average|avg|result|\bout\b|o_data)")
-    if data_in is None or data_out is None:
-        return None
-    if data_in[1] < 1 or data_out[1] < 1:
-        return None
-    if len([o for o in outs if o[1] > 1]) != 1:
-        return None
-
-    rs = _reset_semantics(prompt, rst[0])
-    if rs is None:
-        return None
-    rst_name, active_low, asynch = rs
-    # the pinned ring-buffer model is for a SYNCHRONOUS reset; an async-reset shape
-    # is not what this harness pins -> SKIP.
-    if asynch:
-        return None
-    # must clear the output (and the buffer/sum) on reset — stated.
-    if not re.search(r"reset[^.]{0,120}?(?:clear|zero|0\b)", low):
-        return None
-
-    ena = _enable(ins)
-    used = {clk[0], rst[0]}
-    ports = [_decl("input", clk[0], 1), _decl("input", rst_name, 1)]
-    guard = ""
-    if ena and ena[0] not in used:
-        ports.append(_decl("input", ena[0], ena[1]))
-        used.add(ena[0])
-        guard = f"if ({ena[0]}) "
-    ports.append(_decl("input", data_in[0], data_in[1]))
-    used.add(data_in[0])
-    if any(nm not in used for nm, _ in ins):
-        return None
-    ports.append(_decl("output", data_out[0], data_out[1], reg=True))
-
-    din, dout, W = data_in[0], data_out[0], data_in[1]
-    OW = data_out[1]
-    # sum must hold N*(2^W-1): W + log2(N) bits suffices.
-    SW = W + shift
-    ptr_w = max(1, shift)
-    # The harness applies data_in[k] on the SAME edge the DUT registers it, then on the
-    # NEXT iteration compares data_out against the average that INCLUDES sample k. So the
-    # registered output published on each edge must be the NEXT running sum (the one that
-    # folds in the just-sampled input), >> log2(N) — NOT the old sum (that lags one extra
-    # cycle: harness `Mismatch ... got 0`). Compute the next-sum once and both publish its
-    # quotient and store it.
-    next_sum = f"(sum + {din} - buffer[wr_ptr])"
-    # average = next_sum >> log2(N) = the high (SW-shift) bits, truncated to the output's
-    # declared width OW (a wider sum-quotient is masked to OW bits).
-    quot_bits = SW - shift                       # == W
-    take = min(OW, quot_bits)
-    avg_slice = f"sum_next[{shift + take - 1}:{shift}]"
-    pad = "" if take >= OW else f"{{{OW - take}{{1'b0}}}}, "
-    avg_expr = avg_slice if take >= OW else f"{{{pad}{avg_slice}}}"
-    rst_test = f"!{rst_name}" if active_low else rst_name
-    return (
-        f"// program-SOLVED power-of-2 moving average (last {n} samples, >>{shift}); "
-        f"window & divisor PARSED; ring buffer + running sum; deterministic, no AI.\n"
-        f"module {top} (\n    " + ",\n    ".join(ports) + "\n);\n"
-        f"    reg [{W-1}:0] buffer [0:{n-1}];\n"
-        f"    reg [{ptr_w-1}:0] wr_ptr;\n"
-        f"    reg [{SW-1}:0] sum;\n"
-        f"    wire [{SW-1}:0] sum_next = {next_sum};\n"
-        f"    integer k;\n"
-        f"    always @(posedge {clk[0]}) begin\n"
-        f"        if ({rst_test}) begin\n"
-        f"            sum <= 0;\n"
-        f"            wr_ptr <= 0;\n"
-        f"            {dout} <= 0;\n"
-        f"            for (k = 0; k < {n}; k = k + 1) buffer[k] <= 0;\n"
-        f"        end else {guard}begin\n"
-        f"            {dout} <= {avg_expr};\n"  # average INCLUDING the just-sampled input
-        f"            sum <= sum_next;\n"
-        f"            buffer[wr_ptr] <= {din};\n"
-        f"            wr_ptr <= wr_ptr + 1;\n"
-        f"        end\n"
-        f"    end\n"
-        f"endmodule\n")
-
-
 # --------------------------------------------------------------------------- #
 # public API
 # --------------------------------------------------------------------------- #
-_BUILDERS = (_try_moving_average, _try_mac, _try_minmax, _try_accumulator)
+_BUILDERS = (_try_mac, _try_minmax, _try_accumulator)
 _NAMES = {
-    "_try_moving_average": "moving_average_pow2",
     "_try_mac": "integer_mac",
     "_try_minmax": "running_minmax",
     "_try_accumulator": "running_accumulator",
@@ -688,11 +494,6 @@ _NAMES = {
 
 
 def solve(record: dict) -> Optional[str]:
-    """Emit deterministic SEQUENTIAL RTL (module named per the harness TOPLEVEL)
-    for a CVDP running accumulator / integer-MAC / running min-max / power-of-2
-    moving-average, or None (SKIP) on ANY unstated/ambiguous governing fact, a
-    DELTA modify-task, or a disqualified (GF / fixed-point / non-pow2-divide /
-    composite / pipelined / FSM-gated) design."""
     if not isinstance(record, dict):
         return None
     top = _toplevel(record)

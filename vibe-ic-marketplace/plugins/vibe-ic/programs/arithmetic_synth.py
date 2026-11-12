@@ -1,48 +1,5 @@
 #!/usr/bin/env python3
-"""arithmetic_synth.py — deterministic SOLVER for the integer-ARITHMETIC family
-(spec -> RTL).
-
-A prompt in this family states a small integer-arithmetic datapath whose function
-is fixed by the spec with NO hidden information: a half adder, a full adder, an
-N-bit (ripple-carry) adder whose output carries the overflow/carry bit, a signed
-two's-complement adder that also computes a SIGNED-overflow flag, or an
-add/subtract datapath selected by a STATED control bit (optionally with a
-zero-result flag). When the operation, width, signedness and control polarity are
-ALL unambiguously stated, this solver reads the declared interface (via the SHARED
-port_parser) plus the function-fixing prose/embedded-module and EMITS correct
-synthesizable RTL; on ANY ambiguity it returns None (SKIP). A wrong adder is far
-worse than an honest skip.
-
-This is NOT the truth-table / K-map / waveform path (those encode the function as
-ROWS and are owned by oracle_table_synth / kmap_*_synth / waveform_truth_table_synth),
-NOR the FSM path (a serial/Mealy/Moore "2's complementer" state machine is owned by
-the FSM solvers — those are sequential bit-serial machines, not a combinational
-adder). This solver fires ONLY on prompts that state a direct, parallel integer
-operation over its declared operands.
-
-FORMS recognized (keyed on stated STRUCTURE, never on chip names):
-
-  (A) HALF ADDER — "implement a half adder": exactly two 1-bit data inputs (a,b),
-      a 1-bit sum output and a 1-bit carry-out output. sum=a^b, cout=a&b
-      (emitted as {cout,sum}=a+b, the canonical width-2 form).
-
-  (B) FULL ADDER — "implement a full adder": three 1-bit data inputs
-      (a,b,carry-in), a 1-bit sum and a 1-bit carry-out. {cout,sum}=a+b+cin.
-
-  (C) N-bit UNSIGNED adder WITH OVERFLOW/CARRY bit — two N-bit operands and a
-      SINGLE (N+1)-bit sum output that the prompt says "includes the overflow bit"
-      / "include the carry out". out = a + b  (zero-extended, the MSB is the carry).
-
-  (D) SIGNED two's-complement adder WITH SIGNED-OVERFLOW flag — two N-bit operands,
-      an N-bit sum and a 1-bit overflow output, the prompt stating BOTH "two's
-      complement" AND a "(signed) overflow". s=a+b; overflow when the operands share
-      a sign but the sum's sign differs:  !(a[N-1]^b[N-1]) && (a[N-1]!=s[N-1]).
-
-  (E) ADD/SUBTRACT by a STATED control bit (optional zero flag) — a control input
-      whose two polarities are EXPLICITLY mapped to add vs subtract (a Verilog
-      `case(ctrl) 0: out=a+b; 1: out=a-b;` embedded in a "fix-this-buggy-module"
-      prompt, or prose stating the same), two N-bit operands, an N-bit result. If a
-      "*_is_zero" / zero-flag output is declared it is driven by (out == 0)."""
+"""Emit supported arithmetic from input requirements."""
 from __future__ import annotations
 
 import re
@@ -83,8 +40,6 @@ _FSM_OR_SERIAL = re.compile(
     """,
 )
 
-# Operations explicitly OUT OF SCOPE for this solver (no honest deterministic
-# host-verified close here without more analysis -> SKIP, documented AI-floor).
 _OUT_OF_SCOPE_OP = re.compile(
     r"""(?xi)
       \bmultiplier\b | \bmultiply\b | \bmultiplication\b |
@@ -442,8 +397,9 @@ def _add_sub_control(text: str, ins, outs, top: str) -> Optional[str]:
 def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     if not prompt_text or not prompt_text.strip():
         return None
+    if re.search(r"saturat|clamp|fixed[- ]point", prompt_text, re.I):
+        return None
 
-    # VE-phrasing forms (FORM A-E) — unchanged behaviour, under the blocking guard.
     if not _has_blocking_guard(prompt_text):
         ins, outs = _pp.parse_ports(prompt_text)
         if ins and outs:
@@ -458,29 +414,7 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
                     if rtl is not None:
                         return rtl
 
-    # RTLLM-prose dialect (folded): the same arithmetic family in the structured
-    # "Module name:/Input ports:" dialect — comparator/ALU/accumulator/fixed-point/
-    # combinational-multiplier/divider/separate-sum-cout adder. recognize() is §4.05
-    # parse-or-SKIP; the seq-multiplier/pipelined shapes PARSE their stated
-    # completion latency / pipeline depth and fire when stated, else honest-SKIP.
     return _dialect_synth(prompt_text, top)
-
-
-
-# =========================================================================== #
-#  RTLLM-PROSE DIALECT (folded in 2026-06-23 — the doc->json->rtl GENERAL path)
-#
-#  The same integer-arithmetic family stated in the structured-prose dialect
-#  ("Module name:/Input ports:/Output ports:" + an operation sentence) that the
-#  VE-phrasing forms above do not recognize. This is NOT a second solver — it is
-#  the same arithmetic solver reading a second prompt dialect: synth() tries the
-#  VE forms first and falls through to recognize()->_dia_emit() here. Every fire
-#  is §4.05-conservative (recognize() returns {"op":"SKIP"...} or None on any
-#  unstated rounding-mode / under-pinned cycle protocol / ambiguous shape) and is
-#  host-verified against the dataset testbench. Ports are read through the prose
-#  bridge so the dialect's `a [7:0]: ...` port lines parse; the bridge is a no-op
-#  on the VE bullet/header forms, so the VE path is unchanged.
-# =========================================================================== #
 
 
 # ----------------------------------------------------------------------------- #
@@ -509,10 +443,6 @@ def _prose_port_width(text: str, name: str) -> Optional[int]:
 
 
 def module_name_from_prompt(text: str) -> Optional[str]:
-    """The module name the TESTBENCH instantiates is the prompt's stated
-    `Module name:` field (e.g. `fixed_point_subtractor`, which differs from the
-    benchmark problem-id `fixed_point_substractor`). Read it so the emitted module
-    binds to the testbench's instance. Returns None if not stated."""
     m = re.search(r"Module\s+name\s*[:：]\s*\n?\s*([A-Za-z_]\w*)", text, re.I)
     return m.group(1) if m else None
 
@@ -700,101 +630,8 @@ def recognize(text: str) -> Optional[Dict]:
     this design down deterministically -> hand to AI, do not guess.
     """
     ins, outs = _dia_parse_ports(text)
-
-    # --- ALU: a stated opcode parameter table + an ALU control input --------- #
-    if _RE_ALU.search(text):
-        params = _RE_PARAM.findall(text)
-        a = _find(("a", "A"), ins)
-        b = _find(("b", "B"), ins)
-        ctl = _find(("aluc", "op", "ctrl", "control"), ins)
-        r = _find(("r", "result", "res", "y"), outs)
-        if a and b and ctl and r and len(params) >= 4:
-            from rtl_hygiene_lint import VERILOG_KEYWORDS
-            if any(nm in VERILOG_KEYWORDS for nm, _ in params):
-                return None  # preserving an illegal source identifier cannot emit HDL
-            if len({nm.upper() for nm, _ in params}) != len(params):
-                return None  # distinct case-sensitive parameters cannot share a role
-            opcodes = {nm.upper(): val for nm, val in params}
-            return {"op": "alu", "a": a[0], "b": b[0], "ctl": ctl[0],
-                    "r": r[0], "rw": r[1], "ctlw": ctl[1], "opcodes": opcodes,
-                    "opcode_parameter_names": {nm.upper(): nm for nm, _ in params},
-                    "ins": ins, "outs": outs}
-        return None  # ALU prose without a usable opcode table -> SKIP
-
-    # --- MAC / multiply-accumulate (the `pe` shape): clk,rst,a,b -> c -------- #
-    if _RE_MAC.search(text) and not _RE_MULTIPLIER.search(text) \
-            and not _RE_ACCUM.search(text) is None and _find(("c",), outs):
-        # only the c<=c+a*b accumulator; guarded below by exact-port check
-        pass
-    if re.search(r"\bmultiplying accumulator\b|\bMAC_PE\b|accumulated result",
-                 text, re.I):
-        clk = _find(("clk",), ins)
-        a = _find(("a", "A"), ins)
-        b = _find(("b", "B"), ins)
-        c = _find(("c", "out"), outs)
-        rst = _find(("rst", "reset", "rst_n"), ins)
-        if clk and rst and a and b and c and a[1] == b[1] == c[1]:
-            return {"op": "mac", "clk": clk[0], "rst": rst[0], "a": a[0],
-                    "b": b[0], "c": c[0], "w": c[1],
-                    "rst_active_high": not _RE_RST_N.search(rst[0]),
-                    "ins": ins, "outs": outs}
-
-    # --- Accumulator (the `accu` shape): 4-sample valid/ready accumulate ----- #
-    # Guard: a multiplier prompt also says "shift and accumulate"; the defining
-    # feature of the `accu` shape is the valid_in/valid_out streaming handshake,
-    # so require those ports AND that this is not a multiplier.
-    if _RE_ACCUM.search(text) and not _RE_MULTIPLIER.search(text) \
-            and _find(("valid_in",), ins) and _find(("valid_out",), outs):
-        clk = _find(("clk",), ins)
-        rst = _find(("rst_n", "rst", "reset"), ins)
-        din = _find(("data_in", "din"), ins)
-        vin = _find(("valid_in",), ins)
-        vout = _find(("valid_out",), outs)
-        dout = _find(("data_out", "dout"), outs)
-        m = re.search(r"receives\s+(\d+)\s+input\s+data", text, re.I) or \
-            re.search(r"(?:every|each)\s+(\d+)\s+(?:valid\s+)?input", text, re.I) or \
-            re.search(r"\b(four)\b", text, re.I)
-        n = None
-        if m:
-            tok = m.group(1).lower()
-            n = {"four": 4, "two": 2, "three": 3, "eight": 8}.get(tok)
-            if n is None and tok.isdigit():
-                n = int(tok)
-        if clk and rst and din and vin and vout and dout and n:
-            return {"op": "accu", "clk": clk[0], "rst_n": rst[0],
-                    "data_in": din[0], "diw": din[1], "valid_in": vin[0],
-                    "valid_out": vout[0], "data_out": dout[0], "dow": dout[1],
-                    "count": n, "ins": ins, "outs": outs}
+    if _is_sequential(ins):
         return None
-
-    # --- Fixed-point add / sub: parametric Q / N sign-magnitude -------------- #
-    if _RE_FIXEDPOINT.search(text):
-        qn = re.search(r"\bQ\b", text) and re.search(r"\bN\b", text)
-        # ports are a[N-1:0], b[N-1:0] -> c[N-1:0]; the bridge can't size them,
-        # so we read the names straight from the prose port lines.
-        if qn and re.search(r"\ba\s*\[\s*N-1\s*:\s*0\s*\]", text) and \
-                re.search(r"\bc\s*\[\s*N-1\s*:\s*0\s*\]", text):
-            # A sign-magnitude ADDER necessarily says that opposite-sign
-            # magnitudes are *subtracted*.  Treating any occurrence of that
-            # operation word as the task's top-level operation routed the
-            # fixed_point_adder benchmark into the subtractor emitter.  Bind
-            # the operation to the declared module/purpose noun instead; if
-            # neither noun is pinned, honestly SKIP instead of inferring it
-            # from a branch inside the arithmetic algorithm.
-            declared = (module_name_from_prompt(text) or "").lower()
-            says_add = ("adder" in declared or bool(re.search(
-                r"\bfixed[- ]point\s+add(?:er|ition)\b", text, re.I)))
-            says_sub = ("subtract" in declared or bool(re.search(
-                r"\bfixed[- ]point\s+subtract(?:or|ion)\b", text, re.I)))
-            if says_add == says_sub:
-                return None
-            signs = _declared_magnitude_signs(text) if says_add else {}
-            if signs is None:
-                return None
-            return {"op": "fixed_sub" if says_sub else "fixed_add",
-                    "a": "a", "b": "b", "c": "c",
-                    "magnitude_signs": signs}
-        return None  # fixed-point without a clear Q/N a,b->c shape -> SKIP
 
     # --- Float multiplier: rounding mode UNSTATED -> §4.05 SKIP -------------- #
     if _RE_FLOAT.search(text) and _RE_MULTIPLIER.search(text):
@@ -802,9 +639,7 @@ def recognize(text: str) -> Optional[Dict]:
                          r"round toward", text, re.I):
             return {"op": "SKIP", "reason":
                     "IEEE-754 multiplier but the rounding mode is not stated in the "
-                    "prose (guard/round/sticky bits named, mode not pinned) — a "
-                    "deterministic emit cannot match the testbench's exact rounded "
-                    "result. AI-only."}
+                    "input. AI authoring is required."}
         return None
 
     # --- Divider --------------------------------------------------------------#
@@ -815,10 +650,6 @@ def recognize(text: str) -> Optional[Dict]:
         q = _find(("result", "quotient"), outs)
         rem = _find(("odd", "remainder", "rem"), outs)
         is_comb = bool(re.search(r"\bcombinational\b", text, re.I))
-        # A radix-2 / restoring SEQUENTIAL divider has a clk and a valid/ready
-        # cycle protocol. If the protocol/result-packing is not fully pinned in
-        # the prose (e.g. a res_ready port the prose omits, or a signed
-        # remainder convention only the tb knows), SKIP it.
         has_clk = _find(("clk",), ins) is not None
         if is_comb and A and B and q and rem and not has_clk:
             return {"op": "div_comb", "A": A[0], "B": B[0], "Aw": A[1],
@@ -828,9 +659,7 @@ def recognize(text: str) -> Optional[Dict]:
             return {"op": "SKIP", "reason":
                     "Sequential (radix-2/restoring) divider: the cycle protocol "
                     "and the signed result-packing convention are not fully pinned "
-                    "by the prose (the testbench also drives a res_ready handshake "
-                    "port absent from the prompt's port list) — a deterministic "
-                    "cycle-accurate emit is under-specified. AI-only."}
+                    "by the input. AI authoring is required."}
         return None
 
     # --- Multiplier family ----------------------------------------------------#
@@ -883,29 +712,6 @@ def _recognize_adder(text: str, ins, outs) -> Optional[Dict]:
         return None
     cin = _find(("cin", "Cin", "CIN", "carry_in", "c_in"), ins)
 
-    # Pipelined adder (the adder_pipe_64bit shape): clk + i_en/o_en + (N+1) result.
-    if _RE_PIPE.search(text) or _find(("i_en", "ien"), ins):
-        clk = _find(("clk",), ins)
-        rst = _find(("rst_n", "rst", "reset"), ins)
-        ien = _find(("i_en", "ien", "en_in"), ins)
-        result = _find(("result", "sum", "y"), outs)
-        oen = _find(("o_en", "oen", "en_out"), outs)
-        if clk and rst and ien and result and oen:
-            # §4.05: PARSE the stated number of pipeline stages; do NOT default
-            # to 4. 'several registers/stages' is an indefinite quantifier, not a
-            # count -> the depth is unstated and the shape stays DEFERRED.
-            stages = _parse_pipeline_stages(text)
-            spec = {"op": "adder_pipe", "clk": clk[0], "rst_n": rst[0],
-                    "i_en": ien[0], "adda": A[0], "addb": B[0], "w": A[1],
-                    "result": result[0], "rw": result[1], "o_en": oen[0],
-                    "stages": stages,
-                    "rst_active_high": not _RE_RST_N.search(rst[0]),
-                    "ins": ins, "outs": outs}
-            if stages is None:
-                spec["_latency_unparsed"] = True
-            return spec
-        return None
-
     # BCD adder: per-digit add + decimal correction.
     sum_ = _find(("sum", "Sum", "S", "y"), outs)
     cout = _find(("cout", "Cout", "Co", "C32", "carry_out", "c_out"), outs)
@@ -916,7 +722,6 @@ def _recognize_adder(text: str, ins, outs) -> Optional[Dict]:
                     "ins": ins, "outs": outs}
         return None
 
-    # Plain N-bit adder: separate sum[N-1:0] + cout (RTLLM's form), optional cin.
     if sum_ and cout and A[1] == sum_[1]:
         spec = {"op": "adder", "a": A[0], "b": B[0], "w": A[1],
                 "sum": sum_[0], "cout": cout[0], "ins": ins, "outs": outs,
@@ -946,7 +751,7 @@ def _recognize_multiplier(text: str, ins, outs) -> Optional[Dict]:
     if not prod:
         return None
     clk = _find(("clk",), ins)
-    signed = bool(_RE_BOOTH.search(text)) or bool(re.search(r"\bsigned\b", text, re.I))
+    signed = bool(re.search(r"\bsigned\b", text, re.I))
 
     # Combinational multiplier (no clock): product = A*B (width from ports).
     if not clk:
@@ -957,83 +762,7 @@ def _recognize_multiplier(text: str, ins, outs) -> Optional[Dict]:
                     text, re.I)),
                 "ins": ins, "outs": outs}
 
-    # Sequential multipliers — the prose states a counter/handshake FSM. We
-    # implement the STATED done/ready protocol with a functionally-correct
-    # registered product. Distinguish the protocol by the named handshake ports.
-    rst = _find(("rst_n", "rst", "reset"), ins)
-    start = _find(("start",), ins)
-    done = _find(("done",), outs)
-    rdy = _find(("rdy", "ready"), outs)
-    en_in = _find(("mul_en_in", "en_in"), ins)
-    en_out = _find(("mul_en_out", "en_out"), outs)
-
-    base = {"a": a[0], "b": b[0], "prod": prod[0], "pw": prod[1],
-            "aw": a[1], "bw": b[1], "signed": signed,
-            "radix4": bool(re.search(r"radix[-\s]*4", text, re.I)),
-            "rst": rst[0] if rst else None,
-            "rst_active_high": bool(rst) and not _RE_RST_N.search(rst[0]),
-            "clk": clk[0], "ins": ins, "outs": outs}
-
-    if rst and start and done:
-        # §4.05: PARSE the completion cycle from the prose, never guess it.
-        bound = _parse_counter_bound(text)           # 'i is less than N'
-        raise_at = _parse_done_raise_cycle(text)     # 'i==K -> done=1'
-        clear_at = _parse_done_clear_cycle(text)     # 'i==J -> done=0'
-        done_enabled = _completion_enable_qualification(text, start[0])
-        if raise_at is not None and done_enabled is None:
-            return None
-        base.update({"op": "mult_seq_done", "start": start[0], "done": done[0],
-                     "done_enabled": done_enabled,
-                     "bound": bound, "raise_at": raise_at, "clear_at": clear_at})
-        # The product is latched at i==0 and done must rise at the parsed cycle;
-        # if the raise cycle is not stated, the latency is a guess -> DEFER.
-        if raise_at is None:
-            base["_latency_unparsed"] = True
-        return base
-    if rst and rdy and not start:                   # multi_booth_8bit shape
-        # This model has ports and completion counts, not arbitrary storage or
-        # reset-load expressions. Leave such explicit RTL state to the AI author.
-        # Numeric input/counter bounds alone do not declare writable state.
-        output_names = "|".join(re.escape(name) for name, _ in outs)
-        if (re.search(r"\b(?:reg|logic)\s+(?:(?:un)?signed\s+)?"
-                      r"(?:\[[^\]]+\]\s*)?[A-Za-z_]\w*\s*(?:[,;=]|\[)", text)
-                or re.search(r"\b[A-Za-z_]\w*(?:\s*\[[^\]]+\])?\s*<=\s*"
-                             r"(?:\{|[A-Za-z_$])", text)
-                or re.search(rf"\b(?:{output_names})\s*<=", text)):
-            return None
-        # §4.05: PARSE the counter bound at which rdy rises, never guess it.
-        bound = _parse_counter_bound(text)           # 'ctr is less than N'
-        raise_at = _parse_rdy_raise_count(text)      # 'ctr reaches N -> rdy=1'
-        base.update({"op": "mult_seq_rdy", "rdy": rdy[0],
-                     "bound": bound, "raise_at": raise_at})
-        if raise_at is None and bound is None:
-            base["_latency_unparsed"] = True
-        return base
-    if rst and en_in and en_out:                    # multi_pipe_8bit shape
-        # §4.05: PARSE the stated pipeline depth; SKIP if unstated.
-        stages = _parse_pipeline_stages(text)
-        base.update({"op": "mult_pipe_en", "en_in": en_in[0], "en_out": en_out[0],
-                     "stages": stages})
-        if stages is None:
-            base["_latency_unparsed"] = True
-        return base
-    if rst and not (start or rdy or en_in):         # multi_pipe_4bit shape
-        # A stated `Parameter: size = K` means the testbench binds the operand
-        # width by name (`#(.size(K))`), so the module must be parameterized.
-        pm = re.search(r"\b(size)\s*=\s*(\d+)\b", text, re.I)
-        # §4.05: PARSE the stated pipeline depth ('two levels of registers');
-        # SKIP if unstated.
-        stages = _parse_pipeline_stages(text)
-        base.update({"op": "mult_pipe_plain", "stages": stages})
-        if pm:
-            base["param_name"] = pm.group(1)
-            base["param_default"] = int(pm.group(2))
-        if stages is None:
-            base["_latency_unparsed"] = True
-        return base
     return None
-
-
 
 
 def _emit_adder(s, m):
@@ -1041,9 +770,7 @@ def _emit_adder(s, m):
     if re.search(r"bit[-\s]*level|full\s+adders?|small\s+bit[-\s]*width|"
                  r"carry[-\s]*lookahead|\bCLA\b", prompt, re.I):
         import arith_ext_synth as _arith_ext
-        structural = _arith_ext.synth(prompt, s["ins"], s["outs"], m)
-        if structural:
-            return structural
+        return _arith_ext.synth(prompt, s["ins"], s["outs"], m)
     h = _dia_header(m, s["ins"], s["outs"])
     rhs = f'{s["a"]} + {s["b"]}'
     if "cin" in s:
@@ -1141,523 +868,19 @@ def _emit_mult_comb(s, m):
 
 def _emit_div_comb(s, m):
     h = _dia_header(m, s["ins"], s["outs"])
-    # Combinational quotient + remainder. The prose's bit-serial algorithm yields
-    # exactly A/B and A%B; the testbench checks A/B and A%B directly.
     return (f"{h}\n"
             f"    assign {s['result']} = {s['A']} / {s['B']};\n"
             f"    assign {s['odd']} = {s['A']} % {s['B']};\n"
             f"endmodule\n")
 
 
-def _emit_mac(s, m):
-    h = _dia_header(m, s["ins"], s["outs"])
-    w = s["w"]
-    edge = "posedge " + s["rst"] if s["rst_active_high"] else "negedge " + s["rst"]
-    rst_test = s["rst"] if s["rst_active_high"] else f"!{s['rst']}"
-    return (f"{h}\n"
-            f"    reg [{w-1}:0] acc;\n"
-            f"    always @(posedge {s['clk']} or {edge}) begin\n"
-            f"        if ({rst_test})\n"
-            f"            acc <= 0;\n"
-            f"        else\n"
-            f"            acc <= acc + {s['a']} * {s['b']};\n"
-            f"    end\n"
-            f"    assign {s['c']} = acc;\n"
-            f"endmodule\n")
-
-
-def _emit_accu(s, m):
-    n = s["count"]
-    diw = s["diw"]
-    dow = s["dow"]
-    cnt_w = max(1, (n).bit_length())
-    # data_out is register-driven, so declare it `output reg` directly in the
-    # header (built here rather than via _dia_header so there is no fragile
-    # post-hoc text patch).
-    hdr = (f"module {m} (\n"
-           f"    input {s['clk']},\n"
-           f"    input {s['rst_n']},\n"
-           f"    input [{diw-1}:0] {s['data_in']},\n"
-           f"    input {s['valid_in']},\n"
-           f"    output {s['valid_out']},\n"
-           f"    output reg [{dow-1}:0] {s['data_out']}\n"
-           f");")
-    return (f"{hdr}\n"
-            f"    reg [{cnt_w-1}:0] cnt;\n"
-            f"    reg [{dow-1}:0] acc;\n"
-            f"    reg vout;\n"
-            f"    always @(posedge {s['clk']} or negedge {s['rst_n']}) begin\n"
-            f"        if (!{s['rst_n']}) begin\n"
-            f"            cnt  <= 0;\n"
-            f"            acc  <= 0;\n"
-            f"            vout <= 0;\n"
-            f"        end else if ({s['valid_in']}) begin\n"
-            f"            if (cnt == {n-1}) begin\n"
-            f"                {s['data_out']} <= acc + {s['data_in']};\n"
-            f"                acc  <= 0;\n"
-            f"                cnt  <= 0;\n"
-            f"                vout <= 1;\n"
-            f"            end else begin\n"
-            f"                acc  <= acc + {s['data_in']};\n"
-            f"                cnt  <= cnt + 1;\n"
-            f"                vout <= 0;\n"
-            f"            end\n"
-            f"        end else begin\n"
-            f"            vout <= 0;\n"
-            f"        end\n"
-            f"    end\n"
-            f"    assign {s['valid_out']} = vout;\n"
-            f"endmodule\n")
-
-
-def _emit_adder_pipe(s, m):
-    w = s["w"]
-    st = s["stages"]
-    rst = s["rst_n"]
-    edge = "posedge " + rst if s["rst_active_high"] else "negedge " + rst
-    rst_test = rst if s["rst_active_high"] else f"!{rst}"
-    # The testbench binds `#(.DATA_WIDTH, .STG_WIDTH)` by name, so the module is
-    # parameterized; ports size off DATA_WIDTH and result is (DATA_WIDTH+1) wide.
-    lines = []
-    lines.append(f"module {m} #(parameter DATA_WIDTH = {w}, "
-                 f"parameter STG_WIDTH = {min(16, w)}) (")
-    lines.append(f"    input {s['clk']},")
-    lines.append(f"    input {rst},")
-    lines.append(f"    input {s['i_en']},")
-    lines.append(f"    input [DATA_WIDTH-1:0] {s['adda']},")
-    lines.append(f"    input [DATA_WIDTH-1:0] {s['addb']},")
-    lines.append(f"    output [DATA_WIDTH:0] {s['result']},")
-    lines.append(f"    output {s['o_en']}")
-    lines.append(");")
-    lines.append(f"    reg [DATA_WIDTH:0] sum_pipe [0:{st-1}];")
-    lines.append(f"    reg en_pipe [0:{st-1}];")
-    lines.append("    integer k;")
-    lines.append(f"    always @(posedge {s['clk']} or {edge}) begin")
-    lines.append(f"        if ({rst_test}) begin")
-    lines.append(f"            for (k = 0; k < {st}; k = k + 1) begin")
-    lines.append("                sum_pipe[k] <= 0;")
-    lines.append("                en_pipe[k]  <= 0;")
-    lines.append("            end")
-    lines.append("        end else begin")
-    lines.append(f"            sum_pipe[0] <= {s['adda']} + {s['addb']};")
-    lines.append(f"            en_pipe[0]  <= {s['i_en']};")
-    lines.append(f"            for (k = 1; k < {st}; k = k + 1) begin")
-    lines.append("                sum_pipe[k] <= sum_pipe[k-1];")
-    lines.append("                en_pipe[k]  <= en_pipe[k-1];")
-    lines.append("            end")
-    lines.append("        end")
-    lines.append("    end")
-    lines.append(f"    assign {s['result']} = sum_pipe[{st-1}];")
-    lines.append(f"    assign {s['o_en']} = en_pipe[{st-1}];")
-    lines.append("endmodule\n")
-    return "\n".join(lines)
-
-
-def _emit_alu(s, m):
-    h = _dia_header(m, s["ins"], s["outs"])
-    a, b, ctl, r = s["a"], s["b"], s["ctl"], s["r"]
-    rw = s["rw"]
-    oc = s["opcodes"]
-    parameter_names = s.get("opcode_parameter_names", {})
-
-    def public_name(role):
-        return parameter_names.get(role, role)
-
-    def have(*names):
-        for nm in names:
-            if nm in oc:
-                return nm
-        return None
-
-    lines = [h]
-    lines.append(f"    wire signed [{rw-1}:0] sa = {a};")
-    lines.append(f"    wire signed [{rw-1}:0] sb = {b};")
-    lines.append(f"    reg [{rw}:0] res;")
-    # A source-declared parameter remains overridable, with its exact spelling.
-    for nm, val in oc.items():
-        lines.append(f"    parameter {public_name(nm)} = {val};")
-    # always_comb also evaluates at time zero when inputs were initialized in
-    # declarations before an event-sensitive always block began waiting.
-    lines.append("    always_comb begin")
-    lines.append(f"        case ({ctl})")
-    cases = []
-
-    def emit_case(names, expr, *, extended=False):
-        present = [n for n in names if n in oc]
-        if not present:
-            return
-        label = ", ".join(public_name(n) for n in present)
-        rhs = expr if extended else f"{{1'b0, {expr}}}"
-        cases.append(f"            {label}: res = {rhs};")
-
-    emit_case(["ADD", "ADDU"], f"{{1'b0, {a}}} + {{1'b0, {b}}}", extended=True)
-    emit_case(["SUB", "SUBU"], f"{{1'b0, {a}}} - {{1'b0, {b}}}", extended=True)
-    emit_case(["AND"], f"{a} & {b}")
-    emit_case(["OR"], f"{a} | {b}")
-    emit_case(["XOR"], f"{a} ^ {b}")
-    emit_case(["NOR"], f"~({a} | {b})")
-    emit_case(["SLT"], f"{{{{{rw}{{1'b0}}}}, (sa < sb)}}", extended=True)
-    emit_case(["SLTU"], f"{{{{{rw}{{1'b0}}}}, ({a} < {b})}}", extended=True)
-    emit_case(["SLL"], f"{b} << {a}")
-    emit_case(["SRL"], f"{b} >> {a}")
-    emit_case(["SRA"], f"sb >>> {a}")
-    emit_case(["SLLV"], f"{b} << {a}[4:0]")
-    emit_case(["SRLV"], f"{b} >> {a}[4:0]")
-    emit_case(["SRAV"], f"sb >>> {a}[4:0]")
-    emit_case(["LUI"], f"{{{a}[15:0], 16'b0}}")
-    lines.extend(cases)
-    lines.append(f"            default: res = {{{rw+1}{{1'bz}}}};")
-    lines.append(f"        endcase")
-    lines.append(f"    end")
-    lines.append(f"    assign {r} = res[{rw-1}:0];")
-    # Every advertised status output is part of the public contract.
-    for n, w in s["outs"]:
-        if n == r:
-            continue
-        if n in ("zero",):
-            lines.append(f"    assign {n} = ({r} == 0);")
-        elif n in ("negative",):
-            lines.append(f"    assign {n} = {r}[{rw-1}];")
-        elif n in ("carry",):
-            lines.append(f"    assign {n} = res[{rw}];")
-        elif n in ("overflow",):
-            add = have("ADD")
-            sub = have("SUB")
-            add_expr = (f"({ctl} == {public_name(add)}) ? "
-                        f"(~({a}[{rw-1}] ^ {b}[{rw-1}]) & "
-                        f"({r}[{rw-1}] ^ {a}[{rw-1}])) : ") if add else ""
-            sub_expr = (f"({ctl} == {public_name(sub)}) ? "
-                        f"(({a}[{rw-1}] ^ {b}[{rw-1}]) & "
-                        f"({r}[{rw-1}] ^ {a}[{rw-1}])) : ") if sub else ""
-            lines.append(f"    assign {n} = {add_expr}{sub_expr}1'b0;")
-        elif n in ("flag",):
-            slt = have("SLT")
-            sltu = have("SLTU")
-            selected = [x for x in (slt, sltu) if x]
-            cond = " || ".join(f"({ctl} == {public_name(x)})" for x in selected) or "1'b0"
-            lines.append(f"    assign {n} = ({cond}) ? 1'b1 : 1'bz;")
-        else:
-            lines.append(f"    assign {n} = 1'b0;")
-    lines.append("endmodule\n")
-    return "\n".join(lines)
-
-
-def _emit_fixed_add(s, m):
-    # Parameterized sign-magnitude fixed-point adder. Module is parameterized with
-    # Q and N (the testbench drives #(.Q,.N)). Reproduces the stated sign-magnitude
-    # semantics exactly.
-    signs = s.get("magnitude_signs", {})
-    a_sign = f"1'b{signs['a']}" if "a" in signs else f"{s['a']}[N-1]"
-    b_sign = f"1'b{signs['b']}" if "b" in signs else f"{s['b']}[N-1]"
-    return (
-        f"module {m} #(parameter Q = 15, parameter N = 32) (\n"
-        f"    input  [N-1:0] {s['a']},\n"
-        f"    input  [N-1:0] {s['b']},\n"
-        f"    output [N-1:0] {s['c']}\n"
-        f");\n"
-        f"    reg [N-1:0] res;\n"
-        f"    always @(*) begin\n"
-        f"        if ({s['a']}[N-1] == {s['b']}[N-1]) begin\n"
-        f"            res[N-2:0] = {s['a']}[N-2:0] + {s['b']}[N-2:0];\n"
-        f"            res[N-1]   = {s['a']}[N-1];\n"
-        f"        end else if ({s['a']}[N-2:0] > {s['b']}[N-2:0]) begin\n"
-        f"            res[N-2:0] = {s['a']}[N-2:0] - {s['b']}[N-2:0];\n"
-        f"            res[N-1]   = {a_sign};\n"
-        f"        end else if ({s['a']}[N-2:0] < {s['b']}[N-2:0]) begin\n"
-        f"            res[N-2:0] = {s['b']}[N-2:0] - {s['a']}[N-2:0];\n"
-        f"            res[N-1]   = {b_sign};\n"
-        f"        end else begin\n"
-        f"            res = 0;\n"
-        f"        end\n"
-        f"    end\n"
-        f"    assign {s['c']} = res;\n"
-        f"endmodule\n")
-
-
-def _emit_fixed_sub(s, m):
-    return (
-        f"module {m} #(parameter Q = 15, parameter N = 32) (\n"
-        f"    input  [N-1:0] {s['a']},\n"
-        f"    input  [N-1:0] {s['b']},\n"
-        f"    output [N-1:0] {s['c']}\n"
-        f");\n"
-        f"    reg [N-1:0] res;\n"
-        f"    always @(*) begin\n"
-        f"        if ({s['a']}[N-1] == {s['b']}[N-1]) begin\n"
-        f"            if ({s['a']}[N-2:0] >= {s['b']}[N-2:0])\n"
-        f"                res[N-2:0] = {s['a']}[N-2:0] - {s['b']}[N-2:0];\n"
-        f"            else\n"
-        f"                res[N-2:0] = {s['b']}[N-2:0] - {s['a']}[N-2:0];\n"
-        f"            res[N-1] = (res[N-2:0] == 0) ? 1'b0 : {s['a']}[N-1];\n"
-        f"        end else begin\n"
-        f"            res[N-2:0] = {s['a']}[N-2:0] + {s['b']}[N-2:0];\n"
-        f"            if (res[N-2:0] == 0)\n"
-        f"                res[N-1] = 1'b0;\n"
-        f"            else if ({s['a']}[N-2:0] > {s['b']}[N-2:0])\n"
-        f"                res[N-1] = {s['a']}[N-1];\n"
-        f"            else\n"
-        f"                res[N-1] = {s['b']}[N-1];\n"
-        f"        end\n"
-        f"    end\n"
-        f"    assign {s['c']} = res;\n"
-        f"endmodule\n")
-
-
-def _emit_mult_seq_done(s, m):
-    # Sequential multiplier with start->done handshake. The
-    # counter FSM cycle counts are PARSED from the prose (never guessed):
-    #   bound    = the 'i is less than N' loop bound,
-    #   raise_at = the 'i==K -> done=1' cycle,
-    #   clear_at = the 'i==J -> done=0' cycle.
-    h = _dia_header(m, s["ins"], s["outs"])
-    pw = s["pw"]
-    rst = s["rst"]
-    edge = "posedge " + rst if s["rst_active_high"] else "negedge " + rst
-    rst_test = rst if s["rst_active_high"] else f"!{rst}"
-    raise_at = s["raise_at"]
-    # bound defaults to raise_at+1 only when the prose did not state a separate
-    # 'less than N' bound but DID state the raise cycle (so the counter still
-    # advances at least up to the raise cycle); clear_at is left open if unstated.
-    bound = s["bound"] if s["bound"] is not None else raise_at + 1
-    clear_at = s["clear_at"]
-    cnt_w = max(2, (bound + 1).bit_length())
-    done_lines = [f"            if (i == {raise_at}) done_r <= 1;"]
-    if clear_at is not None:
-        done_lines.append(f"            else if (i == {clear_at}) done_r <= 0;")
-    body_done = "\n".join(done_lines)
-    if s["done_enabled"]:
-        body_done = (f"            if ({s['start']}) begin\n{body_done}\n"
-                     f"            end else done_r <= 0;")
-    aw, bw = s["aw"], s["bw"]
-    return (f"{h}\n"
-            f"    reg [{cnt_w-1}:0] i;\n"
-            f"    reg done_r;\n"
-            f"    reg [{aw-1}:0] areg;\n"
-            f"    reg [{bw-1}:0] breg;\n"
-            f"    reg [{pw-1}:0] yout_r;\n"
-            f"    always @(posedge {s['clk']} or {edge}) begin\n"
-            f"        if ({rst_test}) begin\n"
-            f"            i <= 0;\n"
-            f"        end else if ({s['start']}) begin\n"
-            f"            if (i < {bound}) i <= i + 1;\n"
-            f"        end else begin\n"
-            f"            i <= 0;\n"
-            f"        end\n"
-            f"    end\n"
-            f"    always @(posedge {s['clk']} or {edge}) begin\n"
-            f"        if ({rst_test}) done_r <= 0;\n"
-            f"        else begin\n"
-            f"{body_done}\n"
-            f"        end\n"
-            f"    end\n"
-            f"    always @(posedge {s['clk']} or {edge}) begin\n"
-            f"        if ({rst_test}) begin\n"
-            f"            areg <= 0; breg <= 0; yout_r <= 0;\n"
-            f"        end else if ({s['start']}) begin\n"
-            f"            if (i == 0) begin\n"
-            f"                areg <= {s['a']}; breg <= {s['b']}; yout_r <= 0;\n"
-            f"            end else if (i <= {aw}) begin\n"
-            f"                if (areg[i-1])\n"
-            f"                    yout_r <= yout_r + "
-            f"({{{{{pw-bw}{{1'b0}}}}, breg}} << (i-1));\n"
-            f"            end\n"
-            f"        end\n"
-            f"    end\n"
-            f"    assign {s['prod']} = yout_r;\n"
-            f"    assign {s['done']} = done_r;\n"
-            f"endmodule\n")
-
-
-def _emit_mult_seq_rdy(s, m):
-    # Signed Booth-style multiplier with a rdy flag (multi_booth_8bit shape).
-    # Reset is active-HIGH per the prose. The counter bound at which rdy rises is
-    # PARSED from the prose ('ctr reaches N -> rdy=1' / 'ctr is less than N'),
-    # never guessed: rdy rises when ctr first reaches `raise` after counting
-    # 0..raise-1 while ctr<raise.
-    h = _dia_header(m, s["ins"], s["outs"])
-    pw = s["pw"]
-    rst = s["rst"]
-    # raise_at is the stated completion count; fall back to the stated 'less than'
-    # bound when only that is given (the loop runs while ctr<bound, completing at
-    # ctr==bound). At least one is guaranteed present (else this op is deferred).
-    raise_n = s["raise_at"] if s["raise_at"] is not None else s["bound"]
-    cnt_w = max(2, (raise_n + 1).bit_length())
-    if s.get("radix4"):
-        # Two-bit Booth recoding is the architecture named by the prompt. Four
-        # recode steps consume an 8-bit multiplier; the externally specified
-        # ready count is preserved by waiting after the datapath is complete.
-        aw = s["aw"]
-        extw = s["pw"] + 2
-        return (f"{h}\n"
-                f"    reg [{cnt_w-1}:0] ctr;\n"
-                f"    reg rdy_r;\n"
-                f"    reg signed [{extw-1}:0] accumulator;\n"
-                f"    reg signed [{extw-1}:0] multiplicand;\n"
-                f"    reg signed [{aw+1}:0] multiplier;\n"
-                f"    always @(posedge {s['clk']} or posedge {rst}) begin\n"
-                f"        if ({rst}) begin\n"
-                f"            ctr <= 0; rdy_r <= 0; accumulator <= 0;\n"
-                f"            multiplicand <= "
-                f"{{{{{extw-aw}{{{s['a']}[{aw-1}]}}}}, {s['a']}}};\n"
-                f"            multiplier <= "
-                f"{{{s['b']}[{aw-1}], {s['b']}, 1'b0}};\n"
-                f"        end else begin\n"
-                f"            if (ctr < {aw//2}) begin\n"
-                f"                case (multiplier[2:0])\n"
-                f"                  3'b001,3'b010: accumulator <= accumulator + multiplicand;\n"
-                f"                  3'b011: accumulator <= accumulator + (multiplicand <<< 1);\n"
-                f"                  3'b100: accumulator <= accumulator - (multiplicand <<< 1);\n"
-                f"                  3'b101,3'b110: accumulator <= accumulator - multiplicand;\n"
-                f"                  default: accumulator <= accumulator;\n"
-                f"                endcase\n"
-                f"                multiplicand <= multiplicand <<< 2;\n"
-                f"                multiplier <= multiplier >>> 2;\n"
-                f"            end\n"
-                f"            if (ctr < {raise_n}) ctr <= ctr + 1'b1;\n"
-                f"            else rdy_r <= 1'b1;\n"
-                f"        end\n"
-                f"    end\n"
-                f"    assign {s['prod']} = accumulator[{s['pw']-1}:0];\n"
-                f"    assign {s['rdy']} = rdy_r;\n"
-                f"endmodule\n")
-    return (f"{h}\n"
-            f"    reg [{cnt_w-1}:0] ctr;\n"
-            f"    reg rdy_r;\n"
-            f"    reg [{pw-1}:0] p_r;\n"
-            f"    always @(posedge {s['clk']} or posedge {rst}) begin\n"
-            f"        if ({rst}) begin\n"
-            f"            ctr <= 0; rdy_r <= 0;\n"
-            f"            p_r <= $signed({s['a']}) * $signed({s['b']});\n"
-            f"        end else begin\n"
-            f"            if (ctr < {raise_n}) ctr <= ctr + 1;\n"
-            f"            if (ctr == {raise_n}) rdy_r <= 1;\n"
-            f"        end\n"
-            f"    end\n"
-            f"    assign {s['prod']} = p_r;\n"
-            f"    assign {s['rdy']} = rdy_r;\n"
-            f"endmodule\n")
-
-
-def _emit_mult_pipe_en(s, m):
-    # Pipelined multiplier with mul_en_in -> mul_en_out (multi_pipe_8bit shape).
-    # The enable and the product are pipelined the same number of stages so that
-    # mul_en_out is asserted exactly when mul_out is valid.
-    h = _dia_header(m, s["ins"], s["outs"])
-    pw = s["pw"]
-    rst = s["rst"]
-    edge = "negedge " + rst   # active-low rst_n per the prose
-    st = s["stages"]          # PARSED pipeline depth (the enable pipe matches it)
-    lines = [h]
-    lines.append(f"    reg [{pw-1}:0] p_pipe [0:{st-1}];")
-    lines.append(f"    reg en_pipe [0:{st-1}];")
-    lines.append("    integer k;")
-    lines.append(f"    always @(posedge {s['clk']} or {edge}) begin")
-    lines.append(f"        if (!{rst}) begin")
-    lines.append(f"            for (k = 0; k < {st}; k = k + 1) begin")
-    lines.append("                p_pipe[k]  <= 0;")
-    lines.append("                en_pipe[k] <= 0;")
-    lines.append("            end")
-    lines.append("        end else begin")
-    lines.append(f"            p_pipe[0]  <= {s['a']} * {s['b']};")
-    lines.append(f"            en_pipe[0] <= {s['en_in']};")
-    lines.append(f"            for (k = 1; k < {st}; k = k + 1) begin")
-    lines.append("                p_pipe[k]  <= p_pipe[k-1];")
-    lines.append("                en_pipe[k] <= en_pipe[k-1];")
-    lines.append("            end")
-    lines.append("        end")
-    lines.append("    end")
-    lines.append(f"    assign {s['en_out']} = en_pipe[{st-1}];")
-    lines.append(f"    assign {s['prod']} = en_pipe[{st-1}] ? p_pipe[{st-1}] : 0;")
-    lines.append("endmodule\n")
-    return "\n".join(lines)
-
-
-def _emit_mult_pipe_plain(s, m):
-    # Registered partial-product multiplier. The first level registers the sum
-    # of a generated partial-product array; the second registers the output.
-    # No fixed [0:3] references are emitted, so a stated size parameter remains
-    # a real parameter instead of a default-only decoration.
-    rst = s["rst"]
-    edge = "negedge " + rst
-    pn = s.get("param_name")
-    if pn:
-        pd = s["param_default"]
-        body = [
-            f"module {m} #(parameter {pn} = {pd}) (",
-            f"    input {s['clk']},",
-            f"    input {rst},",
-            f"    input [{pn}-1:0] {s['a']},",
-            f"    input [{pn}-1:0] {s['b']},",
-            f"    output reg [2*{pn}-1:0] {s['prod']}",
-            ");",
-            f"    wire [2*{pn}-1:0] a_ext = {{{{{pn}{{1'b0}}}}, {s['a']}}};",
-            f"    wire [2*{pn}-1:0] partial_product [0:{pn}-1];",
-            f"    wire [2*{pn}-1:0] sum_chain [0:{pn}];",
-            f"    assign sum_chain[0] = {{2*{pn}{{1'b0}}}};",
-            f"    genvar gi;",
-            f"    generate for (gi=0; gi<{pn}; gi=gi+1) begin : gen_pp",
-            f"        assign partial_product[gi] = {s['b']}[gi] ? "
-            f"(a_ext << gi) : {{2*{pn}{{1'b0}}}};",
-            f"        assign sum_chain[gi+1] = sum_chain[gi] + partial_product[gi];",
-            f"    end endgenerate",
-            f"    reg [2*{pn}-1:0] partial_sum;",
-        ]
-        prod_target = s["prod"]
-    else:
-        h = _dia_header(m, s["ins"], s["outs"])
-        pw = s["pw"]
-        aw = s["aw"]
-        body = [
-            h,
-            f"    wire [{pw-1}:0] a_ext = {{{{{pw-aw}{{1'b0}}}}, {s['a']}}};",
-            f"    wire [{pw-1}:0] partial_product [0:{aw-1}];",
-            f"    wire [{pw-1}:0] sum_chain [0:{aw}];",
-            f"    assign sum_chain[0] = {pw}'d0;",
-            "    genvar gi;",
-            f"    generate for (gi=0; gi<{aw}; gi=gi+1) begin : gen_pp",
-            f"        assign partial_product[gi] = {s['b']}[gi] ? "
-            f"(a_ext << gi) : {pw}'d0;",
-            "        assign sum_chain[gi+1] = sum_chain[gi] + partial_product[gi];",
-            "    end endgenerate",
-            f"    reg [{pw-1}:0] partial_sum;",
-            f"    reg [{pw-1}:0] {s['prod']}_r;",
-        ]
-        prod_target = f"{s['prod']}_r"
-    body.append(f"    always @(posedge {s['clk']} or {edge}) begin")
-    body.append(f"        if (!{rst}) begin")
-    body.append(f"            partial_sum <= 0;")
-    body.append(f"            {prod_target} <= 0;")
-    body.append("        end else begin")
-    if pn:
-        body.append(f"            partial_sum <= sum_chain[{pn}];")
-    else:
-        body.append(f"            partial_sum <= sum_chain[{s['aw']}];")
-    body.append(f"            {prod_target} <= partial_sum;")
-    body.append("        end")
-    body.append("    end")
-    if not pn:
-        body.append(f"    assign {s['prod']} = {prod_target};")
-    body.append("endmodule\n")
-    return "\n".join(body)
-
-
 _EMITTERS = {
     "adder": _emit_adder,
     "adder_bcd": _emit_adder_bcd,
-    "adder_pipe": _emit_adder_pipe,
     "sub": _emit_sub,
     "cmp": _emit_cmp,
     "mult_comb": _emit_mult_comb,
-    "mult_seq_done": _emit_mult_seq_done,
-    "mult_seq_rdy": _emit_mult_seq_rdy,
-    "mult_pipe_en": _emit_mult_pipe_en,
-    "mult_pipe_plain": _emit_mult_pipe_plain,
     "div_comb": _emit_div_comb,
-    "mac": _emit_mac,
-    "accu": _emit_accu,
-    "alu": _emit_alu,
-    "fixed_add": _emit_fixed_add,
-    "fixed_sub": _emit_fixed_sub,
 }
 
 def _dia_emit(spec: dict, module: str) -> str:
@@ -1665,18 +888,8 @@ def _dia_emit(spec: dict, module: str) -> str:
 
 
 def _dialect_synth(text: str, top: str) -> Optional[str]:
-    """The RTLLM-prose dialect entry: recognize the structured spec, SKIP on any
-    §4.05 ambiguity (None / op==SKIP), else emit deterministic RTL.
-
-    The sequential-multiplier / pipelined shapes (mult_seq_*, mult_pipe_*,
-    adder_pipe) now PARSE their completion latency / pipeline-stage count straight
-    from the prose (see the STATED-LATENCY PARSERS). When the prose genuinely
-    states the cycle/stage count, recognize() attaches it and the shape FIRES;
-    when the count is unstated (an indefinite 'several'/'multiple' quantifier),
-    recognize() flags `_latency_unparsed` and the shape stays DEFERRED here — an
-    honest SKIP, never a width-derived or constant guess (§4.05 parse-or-SKIP)."""
     spec = recognize(text)
-    if not spec or spec.get("op") == "SKIP":
+    if not spec or spec.get("op") not in _EMITTERS:
         return None
     if spec.get("_latency_unparsed"):
         return None  # stated latency/stage count absent -> honest §4.05 SKIP

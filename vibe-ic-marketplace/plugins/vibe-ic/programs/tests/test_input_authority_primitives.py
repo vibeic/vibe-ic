@@ -1,0 +1,212 @@
+"""Development specifications authored from public circuit semantics."""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import accumulate_synth as acc
+import arith_ext_synth as ext
+import arith_variants_synth as variants
+import arithmetic_synth as arithmetic
+import behavioral_fsm_synth as fsm
+import canonical_primitive_synth as primitive
+import comb_advanced_synth as advanced
+import counter_advanced_synth as counters
+
+
+def brief(body, inputs, outputs, top="circuit_unit"):
+    return (f"Module name: {top}\n{body}\nInput ports:\n"
+            + "\n".join(f"    {n} [{w-1}:0]: input signal" for n, w in inputs)
+            + "\nOutput ports:\n"
+            + "\n".join(f"    {n} [{w-1}:0]: output signal" for n, w in outputs))
+
+
+def simulate(tmp_path, rtl, body):
+    compiler = shutil.which("iverilog")
+    assert compiler, "native Icarus is required for these development checks"
+    src = tmp_path / "case.sv"
+    src.write_text(rtl + "\nmodule tb;\n" + body + "\nendmodule\n")
+    out = tmp_path / "sim"
+    subprocess.run([compiler, "-g2012", "-s", "tb", "-o", str(out), str(src)],
+                   capture_output=True, text=True, check=True)
+    run = subprocess.run(["vvp", str(out)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "CHECKED" in run.stdout
+
+
+@pytest.mark.parametrize("width", [3, 5])
+def test_sum_is_derived_from_declared_operands(tmp_path, width):
+    ins = [("left", width), ("right", width), ("cin", 1)]
+    outs = [("sum", width), ("cout", 1)]
+    rtl = ext.synth("Unsigned combinational adder with carry in and carry out.",
+                    ins, outs, "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, f"""
+reg [{width-1}:0] a,b; reg ci; wire [{width-1}:0] s; wire co;
+circuit_unit d(a,b,ci,s,co); integer x,y,c;
+initial begin
+for(x=0;x<{1<<width};x=x+1) for(y=0;y<{1<<width};y=y+1)
+for(c=0;c<2;c=c+1) begin a=x; b=y; ci=c; #1;
+if ({{co,s}} !== x+y+c) $fatal(1,"sum mismatch"); end
+$display("CHECKED"); $finish; end
+""")
+
+
+def test_saturation_does_not_become_wrapping_addition():
+    ins, outs = [("a", 4), ("b", 4)], [("sum", 4), ("cout", 1)]
+    text = brief("Combinational unsigned adder. Saturate at 9.", ins, outs)
+    assert ext.synth(text, ins, outs) is None
+    assert arithmetic.synth(text) is None
+
+
+def test_construction_without_carry_input_computes_plain_sum(tmp_path):
+    rtl = ext.synth("Unsigned adder built using full adders.",
+                    [("a", 6), ("b", 6)], [("sum", 6), ("cout", 1)], "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, """
+reg [5:0] a,b; wire [5:0] sum; wire cout;
+circuit_unit d(a,b,sum,cout);
+integer x,y; initial begin
+for(x=0;x<64;x=x+1) for(y=0;y<64;y=y+1) begin a=x; b=y; #1;
+if({cout,sum}!==x+y) $fatal(1,"sum"); end
+$display("CHECKED"); $finish; end
+""")
+
+
+def test_latched_sequence_keeps_stated_reset_style(tmp_path):
+    text = brief("Detect sequence 101. Set result to 1 forever until reset. "
+                 "Synchronous active-high reset.",
+                 [("clk", 1), ("reset", 1), ("sample", 1)], [("result", 1)])
+    rtl = fsm.synth(text, "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, """
+reg clk=0,reset=0,sample=0; wire result;
+circuit_unit d(clk,reset,sample,result);
+task tick; begin #1; clk=1; #1; clk=0; end endtask
+initial begin reset=1; tick; reset=0; sample=1; tick;
+sample=0; tick; sample=1; tick;
+if(result!==1) $fatal(1,"missing sequence");
+sample=0; tick; if(result!==1) $fatal(1,"not latched");
+reset=1; #1; if(result!==1) $fatal(1,"reset was asynchronous");
+tick; if(result!==0) $fatal(1,"reset failed");
+$display("CHECKED"); $finish; end
+""")
+
+
+def test_sequence_headers_do_not_determine_reset_or_overlap():
+    text = brief("Detect binary sequence 101 with a Moore output.",
+                 [("clk", 1), ("reset", 1), ("sample", 1)], [("result", 1)])
+    assert fsm.synth(text) is None
+
+
+def test_parameter_defaults_are_not_invented():
+    text = """Module name: precision_sum
+Fixed-point adder, Q fractional bits and N total sign-magnitude bits.
+Input ports:
+- a [N-1:0]: first operand
+- b [N-1:0]: second operand
+Output ports:
+- c [N-1:0]: sum
+"""
+    assert arithmetic.synth(text) is None
+
+
+def test_completion_port_does_not_authorize_a_latency():
+    record = {"input": {"prompt": """Design module named sampled_sum.
+Unsigned adder with a completion output.
+## Inputs
+- clk (1 bit)
+- rst_n (1 bit)
+- start (1 bit)
+- a (5 bits)
+- b (5 bits)
+## Outputs
+- result (5 bits)
+- done (1 bit)
+"""}}
+    assert variants.solve(record) is None
+
+
+def test_combinational_mode_formula_remains_executable(tmp_path):
+    record = {"input": {"prompt": """Design module named circuit_unit.
+Unsigned combinational adder-subtractor. 0: add. 1: subtract.
+## Inputs
+- a (5 bits)
+- b (5 bits)
+- mode (1 bit)
+## Outputs
+- result (5 bits)
+"""}}
+    rtl = variants.solve(record)
+    assert rtl
+    simulate(tmp_path, rtl, """
+reg [4:0] a,b; reg mode; wire [4:0] result; integer x,y,m;
+circuit_unit d(a,b,mode,result);
+initial begin
+for(x=0;x<32;x=x+1) for(y=0;y<32;y=y+1) for(m=0;m<2;m=m+1)
+begin a=x; b=y; mode=m; #1;
+if(result!==((m ? x-y : x+y)&31)) $fatal(1,"mode formula"); end
+$display("CHECKED"); $finish; end
+""")
+
+
+def test_running_sum_requires_a_reset_value():
+    text = "Running sum accumulator with synchronous active-high reset."
+    assert acc._try_accumulator(text, [("clk", 1), ("reset", 1), ("sample", 5)],
+                                [("total", 7)], "circuit_unit") is None
+
+
+def test_running_sum_formula_remains_executable(tmp_path):
+    text = ("Unsigned running sum accumulator at each rising clock edge. "
+            "Synchronous active-high reset sets total to zero.")
+    rtl = acc._try_accumulator(text, [("clk", 1), ("reset", 1), ("sample", 5)],
+                               [("total", 7)], "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, """
+reg clk=0,reset=1; reg [4:0] sample=0; wire [6:0] total;
+circuit_unit d(clk,reset,sample,total);
+task tick; begin #1; clk=1; #1; clk=0; end endtask
+initial begin tick; reset=0; sample=17; tick; sample=5; tick;
+if(total!==22) $fatal(1,"running sum");
+$display("CHECKED"); $finish; end
+""")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def test_latch_enable_polarity_is_not_defaulted():
+    assert advanced._d_latch("D latch using an always block.",
+                              [("en", 1), ("data", 1)], [("result", 1)], "circuit_unit") is None
+
+
+def test_odd_ratio_alone_is_not_a_complete_phase_contract():
+    text = brief("Frequency divider divides the input clock by 7, an odd number. "
+                 "Parameter NUM_DIV defaults to 7. Asynchronous active-low reset.",
+                 [("clk", 1), ("rst_n", 1)], [("divided", 1)])
+    assert counters.synth(text) is None
+
+
+def test_no_shape_key_bypasses_the_source_contract():
+    with pytest.raises((KeyError, ValueError)):
+        primitive.emit_rtl("odd_clock_divider")
+
+
+@pytest.mark.parametrize("module", [acc, ext, variants, arithmetic, fsm, primitive, advanced, counters])
+def test_public_cli_help_remains_usable(module):
+    path = Path(module.__file__)
+    result = subprocess.run([sys.executable, str(path.parent/"vibeic_temp.py"), "exec", "--",
+                             sys.executable, str(path), "--help"], capture_output=True, text=True)
+    assert result.returncode == 0 and "usage:" in result.stdout, result.stderr

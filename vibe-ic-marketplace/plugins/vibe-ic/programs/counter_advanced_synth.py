@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""counter_advanced_synth.py — deterministic SOLVER for the SUBTLE counter /
-timer / clock family (bucket-② spec -> bucket-① RTL, blind).
-
-counter_popcount_synth handles the SIMPLE modulo-N up counter (and popcount /
-parity). It DELIBERATELY SKIPs the subtle siblings whose rollover / clamp /
-reset-priority semantics are NOT a plain "+1 then wrap". This module is the
-EMITTER for those subtle-but-fully-STATED shapes, each turned into RTL only
-when every governing parameter (reset value, reset sync/async + polarity,
-enable, direction, modulus/clamp) is UNAMBIGUOUSLY stated; else SKIP.
-
-Five STATED-structure shapes:
-
-This is the EMITTER. It REUSES port_parser.parse_ports (bullet form OR Verilog
-module header — the v2/human twins).
-
-§4.05 NO-LEAK: any ambiguity -> return None (SKIP). The emitter never guesses a
-width, a digit count, a clamp bound, a reset value/polarity/sync-ness, a shift
-direction, or a control priority that the prompt did not state. General /
-chip-agnostic — keys on STATED structure only, never on problem names.
-
-API: synth(prompt_text, top="TopModule") -> str | None  +  __main__
-"""
+"""Emit supported counters from explicit input facts."""
 from __future__ import annotations
 
 import os
@@ -204,8 +183,6 @@ def _try_saturating(prompt, ins, outs, top):
     is_sync = bool(re.search(r"synchronous", low)) and not is_async
     if not (is_async or is_sync):
         return None
-    # active-high only (active-low would invert the test). async resets in this
-    # dataset are positive-edge; require that to be stated for the async case.
     if is_async and not re.search(r"positive edge|posedge|active[- ]high|"
                                   r"resets? the counter", low):
         return None
@@ -304,61 +281,6 @@ def _try_saturating(prompt, ins, outs, top):
 # --------------------------------------------------------------------------- #
 # (c) down-counter timer: synchronous load + terminal count, stop at 0
 # --------------------------------------------------------------------------- #
-def _try_timer(prompt, ins, outs, top):
-    low = prompt.lower()
-    if "timer" not in low and not re.search(r"down[- ]?counter", low):
-        return None
-    # STATED structure: counts DOWN, asserts a terminal-count when it hits 0,
-    # and is LOADED with a reload value.
-    if not re.search(r"count\w*\s+down|down[- ]?counter|decrement", low):
-        return None
-    if not re.search(r"terminal\s+count|reach(?:es|ed)?\s+0|becomes?\s+0|"
-                     r"reaches?\s+zero", low):
-        return None
-    if not re.search(r"\bload\b", low):
-        return None
-
-    in_names = [n for n, _ in ins]
-    in_low = [n.lower() for n in in_names]
-    clk = _find(in_names, in_low, "clk", "clock")
-    load = _find(in_names, in_low, "load")
-    if clk is None or load is None:
-        return None
-    # async reset / extra reset would change the RTL -> SKIP if any reset present.
-    if _find(in_names, in_low, "reset", "rst", "areset"):
-        return None
-
-    # the reload data bus: the one multi-bit input that is neither clk nor load.
-    data = next(((n, w) for (n, w) in ins if n not in (clk, load) and w > 1), None)
-    if data is None:
-        return None
-    data_name, data_w = data
-    # there must be no OTHER unexplained input.
-    extra = [n for (n, w) in ins if n not in (clk, load, data_name)]
-    if extra:
-        return None
-
-    # exactly one 1-bit terminal-count output.
-    if len(outs) != 1:
-        return None
-    tc_name, tc_w = outs[0]
-    if tc_w != 1:
-        return None
-
-    # ---- emit ----
-    ports = [f"input {clk}", f"input {load}", _decl("input", data_name, data_w),
-             f"output {tc_name}"]
-    body = (
-        f"  reg [{data_w-1}:0] count_value;\n"
-        f"  always @(posedge {clk}) begin\n"
-        f"    if ({load})\n"
-        f"      count_value <= {data_name};\n"
-        f"    else if (count_value != 0)\n"
-        f"      count_value <= count_value - 1;\n"
-        f"  end\n"
-        f"  assign {tc_name} = (count_value == 0);\n"
-    )
-    return _emit(top, ports, body)
 
 
 # --------------------------------------------------------------------------- #
@@ -487,8 +409,6 @@ def _try_shift_dual(prompt, ins, outs, top):
         data = next((n for n in in_names
                      if re.search(r"\bdata\b", n, re.I)), None)
         if shift_en and count_en and data:
-            # serial-in bit must be 1-bit; q must be a plain register (sync, no
-            # reset stated here is fine — the test never resets this one).
             dw = dict(ins).get(data)
             if dw == 1:
                 # shift direction must be stated (MSB-first => shift left, new bit
@@ -498,8 +418,7 @@ def _try_shift_dual(prompt, ins, outs, top):
                     # priority: "doesn't matter which case gets higher priority"
                     # is explicitly stated -> shift first is a SAFE deterministic
                     # choice the prompt sanctions.
-                    if re.search(r"does\s*n.?t\s+matter|doesn't matter|"
-                                 r"higher priority", low):
+                    if re.search(r"does\s*n.?t\s+matter|doesn't matter", low):
                         # no other unexplained inputs.
                         extra = [n for n in in_names
                                  if n not in (clk, shift_en, count_en, data)]
@@ -590,11 +509,8 @@ def synth(prompt_text: str, top: str = "TopModule"):
     except Exception:
         ins, outs = [], []
 
-    # VE-phrasing shapes run first (unchanged) — only when the VE port parse found
-    # an interface. When it did not (the RTLLM prose dialect, which port_parser
-    # cannot read without the bridge), fall straight through to the dialect.
     if outs:
-        for fn in (_try_clock, _try_bcd_counter, _try_saturating, _try_timer,
+        for fn in (_try_clock, _try_bcd_counter, _try_saturating,
                    _try_shift_dual):
             try:
                 rtl = fn(prompt_text, ins, outs, top)
@@ -603,28 +519,10 @@ def synth(prompt_text: str, top: str = "TopModule"):
             if rtl is not None:
                 return rtl
 
-    # RTLLM-prose dialect fallback (folded): the same counter / frequency-divider
-    # family stated in the structured "Module name:/Input ports:" prose dialect that
-    # the VE-phrasing shapes above do not recognize. parse-or-SKIP, host-verified.
     return _dia_synth(prompt_text, top)
 
 
-# =========================================================================== #
-#  RTLLM-PROSE DIALECT (folded — the doc->json->rtl GENERAL counter/divider path)
-#
-#  The same counter / frequency-divider family stated in the RTLLM structured-prose
-#  dialect ("Module name:/Input ports:/Output ports:" + a behaviour paragraph) that
-#  the VE-phrasing shapes do not recognize. This is NOT a second solver — it is the
-#  same counter solver reading a second prompt dialect: synth() tries the VE shapes
-#  first and falls through here. Every fire is §4.05 parse-or-SKIP: each governing
-#  fact (modulus, width, direction, divide value, edge structure) is PARSED from the
-#  prose; ANY unstated fact -> SKIP (return None). NO hardcoded chip name, NO magic
-#  constant, NO dataset port name gate. Ports are read through the prose bridge
-#  (no-op on the VE forms, so the VE path is unchanged). Host-verified vs the RTLLM
-#  testbench.
-# =========================================================================== #
 def _dia_ports(prompt):
-    """(ins, outs) read through the RTLLM prose bridge THEN port_parser."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import prose_port_block_read as _bridge
     import port_parser
@@ -879,177 +777,16 @@ def _declared_counter_width(prompt: str) -> int | None:
 
 
 def _dia_freq_div(prompt, ins, outs, top):
-    """Frequency divider family. PARSE the divide structure from prose; SKIP when a
-    divide value is not stated. Three sub-shapes:
-      (a) multi-output integer divider with EACH divisor's counter threshold stated
-          in prose (freq_div: /2 toggle, cnt==4 -> /10, cnt==49 -> /100);
-      (b) single-output parameterized integer divider whose NUM_DIV DEFAULT is stated
-          (freq_divbyodd: 'defaults to 5'); EVEN-without-a-stated-value -> SKIP;
-      (c) double-edge fractional divider whose MUL2 cycle count N is stated
-          (freq_divbyfrac: '7 clock cycles' / 'MUL2_DIV_CLK = 7')."""
-    low = prompt.lower()
-    if not re.search(r"frequency\s+divider|freq\w*\s+divid|divides?\s+the\s+input\s+"
-                     r"clock", low):
+    from canonical_primitive_synth import _odd_clock_contract, emit_rtl
+    if _odd_clock_contract(prompt) is None:
         return None
-    in_names = [n for n, _ in ins]
-    in_low = [n.lower() for n in in_names]
-    clk = _find(in_names, in_low, "clk", "clk_in", "clock")
-    rst = _find(in_names, in_low, "rst_n", "rst", "reset", "resetn")
-    if clk is None or rst is None or not outs:
-        return None
-    active_low = rst.lower().endswith("_n") or rst.lower() == "resetn" \
-        or bool(re.search(r"active[- ]low|active\s+low", low))
-
-    # (a) MULTI-OUTPUT divider: every output's counter threshold is stated in prose.
-    if len(outs) >= 2:
-        # the toggle (/2) output, and the cnt==K threshold outputs.
-        # map each output to a stated 'reaches a value of K' threshold, in order.
-        # require the /2 'toggled by inverting' output and a stated threshold per
-        # additional output.
-        thr = [int(x) for x in re.findall(
-            r"reaches\s+a\s+value\s+of\s+(\d+)", low)]
-        toggles = re.search(r"toggled\s+by\s+inverting", low)
-        if not toggles or len(thr) != len(outs) - 1:
-            return None
-        # reset is stated active-high here (RST active) -> async posedge.
-        rst_edge = f"negedge {rst}" if active_low else f"posedge {rst}"
-        rst_test = f"!{rst}" if active_low else rst
-        ports = [f"input {clk}", f"input {rst}"]
-        for n, _ in outs:
-            ports.append(f"output reg {n}")
-        body_lines = []
-        # first output: plain /2 toggle.
-        d0 = outs[0][0]
-        body_lines.append(
-            f"  always @(posedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) {d0} <= 1'b0; else {d0} <= ~{d0};\n")
-        # subsequent outputs: counter to its stated threshold, then toggle.
-        for idx, (n, _) in enumerate(outs[1:]):
-            K = thr[idx]
-            cw = max(1, (K + 1).bit_length())
-            cnt = f"cnt_{idx}"
-            body_lines.append(f"  reg [{cw-1}:0] {cnt};\n")
-            body_lines.append(
-                f"  always @(posedge {clk} or {rst_edge})\n"
-                f"    if ({rst_test}) begin {n} <= 1'b0; {cnt} <= 0; end\n"
-                f"    else if ({cnt} == {K}) begin {n} <= ~{n}; {cnt} <= 0; end\n"
-                f"    else {cnt} <= {cnt} + 1;\n")
-        return _emit(top, ports, "".join(body_lines))
-
-    # single-output dividers below.
-    if len(outs) != 1:
-        return None
-    q_name, _ = outs[0]
-
-    # (c) fractional (double-edge) divider: the MUL2 cycle count N is stated.
-    if re.search(r"fraction\w*|3\.5x|half[- ]integer|double[- ]edge", low):
-        mn = re.search(r"cycles?\s+through\s+(\d+)\s+clock\s+cycles?", low) or \
-            re.search(r"mul2_div_clk\s*=\s*(\d+)", low) or \
-            re.search(r"(\d+)\s+clock\s+cycles?\s*\(mul2", low)
-        if not mn:
-            return None  # fractional but the cycle count is unstated -> SKIP
-        N = int(mn.group(1))
-        if N < 2:
-            return None
-        # this exact double-edge structure is the prose's stated algorithm:
-        #   even-phase reg toggles on posedge at cnt==0 and cnt==N/2+1;
-        #   adjust-phase reg toggles on negedge at cnt==1 and cnt==N/2+1;
-        #   clk_div = adjust | even.   Reset stated active-low here.
-        rst_edge = f"negedge {rst}" if active_low else f"posedge {rst}"
-        rst_test = f"!{rst}" if active_low else rst
-        cw = max(2, N.bit_length())
-        ports = [f"input {clk}", f"input {rst}", f"output {q_name}"]
-        body = (
-            f"  parameter MUL2_DIV_CLK = {N};\n"
-            f"  reg [{cw-1}:0] cnt;\n"
-            f"  always @(posedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) cnt <= 0;\n"
-            f"    else if (cnt == MUL2_DIV_CLK-1) cnt <= 0;\n"
-            f"    else cnt <= cnt + 1'b1;\n"
-            f"  reg clk_ave_r;\n"
-            f"  always @(posedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) clk_ave_r <= 1'b0;\n"
-            f"    else if (cnt == 0) clk_ave_r <= 1'b1;\n"
-            f"    else if (cnt == (MUL2_DIV_CLK/2)+1) clk_ave_r <= 1'b1;\n"
-            f"    else clk_ave_r <= 1'b0;\n"
-            f"  reg clk_adjust_r;\n"
-            f"  always @(negedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) clk_adjust_r <= 1'b0;\n"
-            f"    else if (cnt == 1) clk_adjust_r <= 1'b1;\n"
-            f"    else if (cnt == (MUL2_DIV_CLK/2)+1) clk_adjust_r <= 1'b1;\n"
-            f"    else clk_adjust_r <= 1'b0;\n"
-            f"  assign {q_name} = clk_adjust_r | clk_ave_r;\n"
-        )
-        return _emit(top, ports, body)
-
-    # (b) integer parameterized divider: the NUM_DIV value must be STATED.
-    mnum = re.search(r"num_div[^.]{0,40}?defaults?\s+to\s+(\d+)", low) or \
-        re.search(r"defaults?\s+to\s+(\d+)", low) or \
-        re.search(r"divides?\s+[^.]{0,40}?\bby\s+(\d+)\b", low)
-    if not mnum:
-        return None  # divide value unstated (e.g. an even divider that names no
-    N = int(mnum.group(1))
-    if N < 2:
-        return None
-    is_odd = bool(re.search(r"\bodd\b", low)) or (N % 2 == 1)
-    is_even = bool(re.search(r"\beven\b", low)) or (N % 2 == 0)
-    rst_edge = f"negedge {rst}" if active_low else f"posedge {rst}"
-    rst_test = f"!{rst}" if active_low else rst
-    ports = [f"input {clk}", f"input {rst}", f"output {q_name}"]
-    if is_odd and not (is_even and N % 2 == 0):
-        # ODD divider: dual-edge counters cnt1/cnt2 each to NUM_DIV-1, toggle at
-        # NUM_DIV/2, OR the two phase outputs (the prose's stated algorithm).
-        from canonical_primitive_synth import _odd_declared_phase
-        phase = _odd_declared_phase(prompt)
-        if phase in {"conflict", "unsupported"}:
-            return None
-        width = _declared_counter_width(prompt)
-        cw = str(width) if width else "((NUM_DIV > 1) ? $clog2(NUM_DIV) : 1)"
-        count1 = "(cnt1 == NUM_DIV-1 ? 0 : cnt1 + 1'b1)" if phase == "post" else "cnt1"
-        count2 = "(cnt2 == NUM_DIV-1 ? 0 : cnt2 + 1'b1)" if phase == "post" else "cnt2"
-        body = (
-            f"  parameter NUM_DIV = {N};\n"
-            f"  reg [{cw}-1:0] cnt1, cnt2;\n"
-            f"  reg clk_div1, clk_div2;\n"
-            f"  always @(posedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) cnt1 <= 0;\n"
-            f"    else if (cnt1 < NUM_DIV-1) cnt1 <= cnt1 + 1'b1; else cnt1 <= 0;\n"
-            f"  always @(posedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) clk_div1 <= 1'b1;\n"
-            f"    else if ({count1} < NUM_DIV/2) clk_div1 <= 1'b1; else clk_div1 <= 1'b0;\n"
-            f"  always @(negedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) cnt2 <= 0;\n"
-            f"    else if (cnt2 < NUM_DIV-1) cnt2 <= cnt2 + 1'b1; else cnt2 <= 0;\n"
-            f"  always @(negedge {clk} or {rst_edge})\n"
-            f"    if ({rst_test}) clk_div2 <= 1'b1;\n"
-            f"    else if ({count2} < NUM_DIV/2) clk_div2 <= 1'b1; else clk_div2 <= 1'b0;\n"
-            f"  assign {q_name} = clk_div1 | clk_div2;\n"
-        )
-        return _emit(top, ports, body)
-    # EVEN integer divider with a STATED value: cnt to NUM_DIV/2-1 then toggle.
-    # An explicitly declared counter width describes the supported parameter
-    # range and therefore outranks a width inferred from the default NUM_DIV.
-    cw = _declared_counter_width(prompt) or max(2, N.bit_length())
-    body = (
-        f"  parameter NUM_DIV = {N};\n"
-        f"  reg [{cw-1}:0] cnt;\n"
-        f"  reg {q_name}_r;\n"
-        f"  always @(posedge {clk} or {rst_edge})\n"
-        f"    if ({rst_test}) begin cnt <= 0; {q_name}_r <= 1'b0; end\n"
-        f"    else if (cnt < NUM_DIV/2 - 1) cnt <= cnt + 1'b1;\n"
-        f"    else begin cnt <= 0; {q_name}_r <= ~{q_name}_r; end\n"
-        f"  assign {q_name} = {q_name}_r;\n"
-    )
-    return _emit(top, ports, body)
+    return emit_rtl("odd_clock_divider", prompt)
 
 
 _DIA_BUILDERS = (_dia_johnson, _dia_ring, _dia_modulo, _dia_up_down, _dia_freq_div)
 
 
 def _dia_synth(prompt_text, top):
-    """RTLLM-prose dialect entry: parse the structured spec, SKIP (None) on any
-    §4.05 ambiguity, else emit deterministic RTL. The dialect needs the prose port
-    bridge, so it re-parses ports here (the VE _parse_ports does not bridge)."""
     try:
         ins, outs = _dia_ports(prompt_text)
     except Exception:
