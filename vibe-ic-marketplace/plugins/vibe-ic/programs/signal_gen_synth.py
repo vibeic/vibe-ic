@@ -1,32 +1,5 @@
 #!/usr/bin/env python3
-"""signal_gen_synth.py — deterministic SOLVER for the waveform/clock GENERATOR and
-CDC SYNCHRONIZER family (signal_generator triangle wave, square_wave, free-running
-clock generator, N-FF MUX synchronizer), spec prose -> RTL.
-
-Same flow as the VerilogEval-v2 solvers: PARSE the stated structure of the prompt
-into a small structured record, then EMIT correct RTL deterministically, then
-HOST-VERIFY against the dataset testbench. The body is NEVER guessed — every shape
-fires ONLY when the prompt states the structure (period/range/toggle rule)
-unambiguously, and returns None (SKIP) on any §4.05 ambiguity. In particular an
-asynchronous-FIFO whose gray-pointer CDC protocol the prose under-pins is NOT one
-of this module's shapes, so it SKIPs (falls through to None) rather than being
-fabricated.
-
-This is a clean prose-parsed canonical solver: it reads the interface through the
-SHARED reader chain `prose_port_block_read.bridge_prompt -> port_parser.parse_ports`
-(a no-op on VerilogEval bullet/header prompts), so the port names/widths come from
-the prompt's "Input ports:/Output ports:" prose, never from a hard-coded table.
-
-SHAPES (each keyed on STATED structure, never on the design name):
-
-API:  synth(prompt_text, top="TopModule") -> str | None
-      `top` is used verbatim; when it is the caller default ("TopModule") the
-      prompt's "Module name:" token is used instead (the RTLLM TB instance name).
-      Returns None on any §4.05 ambiguity.
-
-chip-AGNOSTIC, deterministic, pure parsing over the prompt. Every fire is
-host-verified against the dataset testbench.
-"""
+"""Signal generators with explicit initialization and complete counting or clock equations."""
 from __future__ import annotations
 
 import re
@@ -85,184 +58,6 @@ def _has(text: str, *subs: str) -> bool:
     return any(s.lower() in low for s in subs)
 
 
-# ============================================================ synchronizer
-def _try_synchronizer(text: str, top: str, ins, outs) -> Optional[str]:
-    """MUX-based two-clock-domain CDC synchronizer. Keys on the CDC STRUCTURE the
-    prose states (two clock domains, 2+ flop resync stages of the enable between
-    them, a data register and a mux on the resampled enable) — NOT on dataset port
-    names. Port roles are resolved from the prose, so renaming the ports still
-    fires (chip-agnostic). SKIPs on any under-pinned role."""
-    low = text.lower()
-    if "synchronizer" not in low:
-        return None
-    # --- CDC structure must be stated: two clock domains + a multi-stage flop
-    #     resync ("two D flip-flops" / "delays two cycles" / "2-stage"). ---
-    inames = _names(ins)
-    onames = _names(outs)
-    clocks = [n for n in inames if re.search(r"clk|clock", n, re.I)]
-    if len(clocks) < 2:
-        return None  # need >=2 clock domains for a CDC synchronizer
-    resets = [n for n in inames if re.search(r"rst|reset", n, re.I)]
-    # the enable is resampled through >=2 flop stages -> require the prose to
-    # state the multi-stage resync structure.
-    if not _has(text, "two d flip-flops", "two d flip flops", "two flip-flops",
-                "delays two cycles", "delay two cycles", "2-stage", "two-stage",
-                "two cycles"):
-        return None
-    if not _has(text, "mux", "select", "synchronize", "synchronized", "synchronizer"):
-        return None
-    # role resolution from prose (chip-agnostic): the data bus is the widest
-    # multi-bit input; the enable is a 1-bit input that controls the selection;
-    # the output is the (single) wide output.
-    data_in = next((n for n, w in ins if w and w > 1), None)
-    if data_in is None:
-        return None
-    w = _width_of(ins, data_in)
-    en = next((n for n, ww in ins
-               if ww == 1 and n not in clocks and n not in resets and
-               re.search(r"en\b|enable", n, re.I)), None)
-    if en is None:
-        # fall back: a 1-bit non-clock non-reset control input named in an
-        # "enable" sentence still counts.
-        en = next((n for n, ww in ins
-                   if ww == 1 and n not in clocks and n not in resets), None)
-    if en is None:
-        return None
-    dataout = next((n for n, ww in outs if ww and ww >= (w or 1)), None)
-    if dataout is None and outs:
-        dataout = outs[0][0]
-    if dataout is None:
-        return None
-    # map the two clock domains: the SOURCE domain captures data_in/enable, the
-    # DESTINATION domain runs the resync flops + the output. The prose binds the
-    # data-capture clock to the source ("data_in is refer to clock a") and the
-    # resync/output clock to the destination ("enable ... delays two cycles ...
-    # reference to clock b"). Resolve by association; default to declaration order.
-    src_clk, dst_clk = clocks[0], clocks[1]
-    src_rst = _domain_reset(resets, src_clk, text)
-    dst_rst = _domain_reset(resets, dst_clk, text)
-    if src_rst is None or dst_rst is None or src_rst == dst_rst:
-        return None  # need a distinct reset per domain (async CDC)
-    wd = (w or 1) - 1
-    body = [f"module {top} (",
-            f"    input              {src_clk},",
-            f"    input              {dst_clk},",
-            f"    input              {src_rst},",
-            f"    input              {dst_rst},",
-            f"    input  [{wd}:0]        {data_in},",
-            f"    input              {en},",
-            f"    output reg [{wd}:0]    {dataout}",
-            ");",
-            f"    reg [{wd}:0] data_reg;",
-            "    reg en_data_reg;",
-            "    reg en_clap_one, en_clap_two;",
-            f"    always @(posedge {src_clk} or negedge {src_rst}) begin",
-            f"        if (!{src_rst}) data_reg <= 0;",
-            f"        else        data_reg <= {data_in};",
-            "    end",
-            f"    always @(posedge {src_clk} or negedge {src_rst}) begin",
-            f"        if (!{src_rst}) en_data_reg <= 0;",
-            f"        else        en_data_reg <= {en};",
-            "    end",
-            f"    always @(posedge {dst_clk} or negedge {dst_rst}) begin",
-            f"        if (!{dst_rst}) begin",
-            "            en_clap_one <= 0;",
-            "            en_clap_two <= 0;",
-            "        end else begin",
-            "            en_clap_one <= en_data_reg;",
-            "            en_clap_two <= en_clap_one;",
-            "        end",
-            "    end",
-            f"    always @(posedge {dst_clk} or negedge {dst_rst}) begin",
-            f"        if (!{dst_rst})            {dataout} <= 0;",
-            f"        else if (en_clap_two)  {dataout} <= data_reg;",
-            f"        else                   {dataout} <= {dataout};",
-            "    end",
-            "endmodule"]
-    return "\n".join(body) + "\n"
-
-
-def _domain_reset(resets, clk, text):
-    """The active-low reset belonging to the given clock domain. Pairs by a shared
-    domain letter/suffix (clk_a<->arstn / rst_a), else by the reset whose name the
-    prose mentions alongside the clock; else None when it cannot be pinned."""
-    if not resets:
-        return None
-    cl = clk.lower()
-    # domain tag: trailing letter of the clock name (clk_a -> 'a', clk_b -> 'b').
-    mtag = re.search(r"[_\W]?([a-z])$", cl)
-    tag = mtag.group(1) if mtag else None
-    if tag:
-        for r in resets:
-            rl = r.lower()
-            # arstn/brstn (leading tag) or rst_a/reset_a (trailing tag)
-            if rl.startswith(tag) or re.search(r"[_\W]" + tag + r"$|" + tag + r"$", rl):
-                return r
-    # single-reset designs cannot disambiguate two domains -> None.
-    if len(resets) == 1:
-        return resets[0]
-    return None
-
-
-# ============================================================ signal_generator (triangle)
-def _try_signal_generator(text: str, top: str, ins, outs) -> Optional[str]:
-    if "signal_generator" not in text.lower() and "signal generator" not in text.lower():
-        return None
-    inames = _names(ins)
-    onames = _names(outs)
-    if not {"clk", "rst_n"}.issubset(set(inames)):
-        return None
-    if "wave" not in onames:
-        return None
-    w = _width_of(outs, "wave")
-    if w is None:
-        return None
-    if not _has(text, "triangle"):
-        return None  # only the stated triangle shape; else SKIP
-    # The peak/bound MUST be stated in prose. §4.05 NO-LEAK: fabricating the bound
-    # (e.g. full-scale 2**w-1) when the prose is silent is strictly worse than a
-    # SKIP, so an unstated peak returns None (HONORS the docstring promise).
-    hi = _int_after(text, r"cycles between 0 and (\d+)", r"between 0 and (\d+)",
-                    r"increment(?:ed|s)?\s+(?:up\s+)?to\s+(\d+)",
-                    r"reaches\s+(\d+)", r"peak\s+(?:of\s+|value\s+(?:of\s+)?)?(\d+)")
-    if hi is None:
-        return None  # unstated peak/bound -> SKIP (no fabricated full-scale)
-    # The per-cycle timing MUST also be stated: the prose names the up/down ramp
-    # by 1 each cycle and the bound switch. An unstated counting rule is a SKIP.
-    if not _has(text, "increment", "incrementing", "decrement", "decrementing",
-                "counts up", "counts down", "count up", "count down"):
-        return None
-    # STATED triangle: state 0 counts up to `hi` then (at the bound) switches to
-    # state 1 WITHOUT incrementing that cycle (holds the peak one cycle); state 1
-    # counts down to 0 then switches back. This timing is the one the prose states
-    # ("if wave reaches <hi>, switch state; else increment/decrement by 1").
-    body = [f"module {top} (",
-            "    input               clk,",
-            "    input               rst_n,",
-            f"    output reg [{w-1}:0]    wave",
-            ");",
-            "    reg [1:0] state;",
-            "    always @(posedge clk or negedge rst_n) begin",
-            "        if (!rst_n) begin",
-            "            state <= 0;",
-            "            wave  <= 0;",
-            "        end else begin",
-            "            case (state)",
-            "                2'b00: begin",
-            f"                    if (wave == {hi}) state <= 2'b01;",
-            "                    else            wave  <= wave + 1;",
-            "                end",
-            "                2'b01: begin",
-            "                    if (wave == 0) state <= 2'b00;",
-            "                    else           wave  <= wave - 1;",
-            "                end",
-            "            endcase",
-            "        end",
-            "    end",
-            "endmodule"]
-    return "\n".join(body) + "\n"
-
-
 # ============================================================ square_wave
 def _try_square_wave(text: str, top: str, ins, outs) -> Optional[str]:
     if "square wave" not in text.lower() and "square_wave" not in text.lower():
@@ -271,20 +66,18 @@ def _try_square_wave(text: str, top: str, ins, outs) -> Optional[str]:
     onames = _names(outs)
     if "clk" not in inames:
         return None
-    # The RTLLM prompt declares freq inline as "[7:0]freq" (NOT in the prose port
-    # block the bridge reads), so read its width directly from that declaration and
-    # require its presence here — never guess that the port exists.
-    fm = re.search(r"\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*freq\b", text)
-    if not fm and "freq" not in inames:
+    if set(inames) != {"clk", "freq"} or outs != [("wave_out", 1)]:
         return None
-    if "wave_out" not in onames:
+    fw = _width_of(ins, "freq")
+    cm = re.search(r"\breg\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*count\b", text)
+    from _reset_input_semantics import event_declarations
+    if not fw or not cm or abs(int(cm[1]) - int(cm[2])) + 1 != fw:
         return None
-    if fm:
-        fw = abs(int(fm.group(1)) - int(fm.group(2))) + 1
-    else:
-        fw = _width_of(ins, "freq") or 8
-    # require the stated toggle-at-(freq-1) rule
-    if not _has(text, "freq - 1", "freq-1", "reaches (freq", "reaches freq"):
+    if {e["edge"] for e in event_declarations(text, clock_name="clk") if e["name"] == "clk"} != {"posedge"}:
+        return None
+    if any(set(re.findall(rf"\binitial\s+{name}\s*=\s*(\d+)\b", text, re.I)) != {"0"} for name in ("count", "wave_out")):
+        return None
+    if not re.search(r"count\s*==\s*freq\s*-\s*1\s*:\s*count\s*=\s*0\s*,\s*wave_out\s*=\s*~wave_out\s*;\s*otherwise\s*:\s*count\s*=\s*count\s*\+\s*1\s*,\s*wave_out\s+holds\b", text, re.I):
         return None
     body = [f"module {top} (",
             "    input            clk,",
@@ -312,20 +105,18 @@ def _try_square_wave(text: str, top: str, ins, outs) -> Optional[str]:
 def _try_clkgenerator(text: str, top: str, ins, outs) -> Optional[str]:
     if "clock generator" not in text.lower() and "clkgenerator" not in text.lower():
         return None
-    onames = _names(outs)
-    # clk is an OUTPUT for this module; the prompt declares only an output clk.
-    if "clk" not in onames and "clk" not in _names(ins):
-        # the bridge may not surface an output-only clk; accept the stated name.
-        if "Output ports" not in text:
-            return None
-    period = _int_after(text, r"PERIOD\s*=\s*(\d+)")
-    if period is None:
+    if ins or outs != [("clk", 1)]:
         return None
+    period = _int_after(text, r"PERIOD\s*=\s*(\d+)")
+    phases = set(re.findall(r"\binitial\s+clk\s*=\s*([01])\b", text, re.I))
+    if period is None or period < 2 or len(phases) != 1 or not re.search(r"#\s*\(\s*PERIOD\s*/\s*2\s*\)\s*clk\s*=\s*~clk", text):
+        return None
+    phase = phases.pop()
     body = [f"module {top} (",
             "    output reg clk",
             ");",
             f"    parameter PERIOD = {period};",
-            "    initial clk = 0;",
+            f"    initial clk = {phase};",
             "    always begin",
             "        #(PERIOD/2) clk = ~clk;",
             "    end",
@@ -334,7 +125,7 @@ def _try_clkgenerator(text: str, top: str, ins, outs) -> Optional[str]:
 
 
 # ============================================================ dispatcher
-_SHAPES = [_try_synchronizer, _try_signal_generator, _try_square_wave, _try_clkgenerator]
+_SHAPES = [_try_square_wave, _try_clkgenerator]
 
 
 def synth(prompt_text: str, top: str = _DEFAULT_TOP) -> Optional[str]:
