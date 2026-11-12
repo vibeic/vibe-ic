@@ -1,5 +1,6 @@
 """Native fallback scratch belongs to an invocation, never its input tree."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -109,3 +110,65 @@ endmodule
             assert not path.exists(), f"native build scratch was retained: {path}"
     finally:
         inputs.chmod(0o755)
+
+
+@pytest.mark.parametrize("rung", ["text", "candidate", "fork"])
+def test_project_only_mount_keeps_native_verdict_and_cleans_scratch(
+        scorer, monkeypatch, tmp_path, rung):
+    container = os.environ.get("VIBEIC_SCRATCH_PROJECT_CONTAINER")
+    project = os.environ.get("VIBEIC_SCRATCH_PROJECT_HOST")
+    if not container or not project:
+        pytest.skip("set the synthetic project-only container and project")
+    project = Path(project)
+    scorer._IV13_CONTAINER = container
+    monkeypatch.setenv("VIBEIC_DESIGNS_HOST_ROOT", str(project))
+    inspected = subprocess.run(["docker", "inspect", container],
+                               capture_output=True, text=True, check=True)
+    mounts = json.loads(inspected.stdout)[0]["Mounts"]
+    assert len(mounts) == 1 and mounts[0]["Source"] == str(project)
+    before = {str(p.relative_to(project)): p.read_bytes()
+              for p in project.rglob("*") if p.is_file()}
+    before_dirs = {str(p.relative_to(project)) for p in project.rglob("*") if p.is_dir()}
+    commands = []
+    actual_run = subprocess.run
+
+    def native_run(argv, *args, **kwargs):
+        result = actual_run(argv, *args, **kwargs)
+        commands.append(argv)
+        if result.returncode:
+            print(result.stdout, result.stderr)
+        return result
+
+    monkeypatch.setattr(scorer.subprocess, "run", native_run)
+    for name, expected in [("good", True), ("bad", False)]:
+        sample = tmp_path / "sample.sv"
+        sample.write_text((project / (name + ".sv")).read_text())
+        if rung == "text":
+            result = scorer._verilator_run_text(
+                sample.read_text(), "unit", project / "check.sv", project,
+                re.compile("CHECK_PASS"), "mount")
+            assert result == (True, expected), result
+        elif rung == "candidate":
+            result = scorer._verilator_compile_run(
+                "unit", str(sample), project / "check.sv", project,
+                re.compile("CHECK_PASS"), re.compile("CHECK_FAIL"))
+            assert result["verdict"] == ("PASS" if expected else "FAIL"), result
+        else:
+            tb = tmp_path / "fork.sv"
+            tb.write_text((project / "check.sv").read_text().replace(
+                '"data.hex"', '"' + scorer._to_container(str(project / "data.hex"), project) + '"'))
+            result = scorer._fork_iverilog_compile_run([str(sample), str(tb)], "check")
+            assert result is not None
+            assert ("CHECK_PASS" in result) == expected, result
+            assert "__FORKRC=0" in result, result
+    assert before == {str(p.relative_to(project)): p.read_bytes()
+                      for p in project.rglob("*") if p.is_file()}
+    assert before_dirs == {str(p.relative_to(project)) for p in project.rglob("*") if p.is_dir()}
+    cleaned = [argv[-1] for argv in commands if argv[-3:-1] == ["rm", "-rf"]]
+    assert len(cleaned) == 2 and len(set(cleaned)) == 2
+    for path in cleaned:
+        assert Path(path).is_relative_to("/home/reyerchu/vibe-ic-temp")
+        assert not Path(path).is_relative_to(mounts[0]["Destination"])
+        exists = actual_run(["docker", "exec", container, "test", "-e", path],
+                            capture_output=True, text=True)
+        assert exists.returncode == 1, (path, exists.stdout, exists.stderr)
