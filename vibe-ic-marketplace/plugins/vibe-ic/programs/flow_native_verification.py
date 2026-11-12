@@ -1316,15 +1316,36 @@ def gls(project, directory, tool, commands, *, state, config):
                 tb_text, module[1], instance, str(sdf), runtime=True))
             def simulate():
                 def build_hdl():
+                    from flow_native_adapters import simulation_sources
+                    sources, include_dirs = simulation_sources(
+                        project, list(map(Path, models)), top, [injected])
+                    model_paths = {Path(path).resolve() for path in models}
+                    support = [path for path in sources if path not in model_paths]
+                    row["testbench_support"] = list(map(str, support))
+                    compile_flags = [*flags]
+                    for parent in include_dirs:
+                        compile_flags.extend(["-I" + str(parent)] if compiled_simulator
+                                             else ["-I", str(parent)])
                     if compiled_simulator:
                         binary = work / "build/sim_gls"
                         built = commands.run(["verilator", "--binary", "--timing", "-j", str(min(4, container_cpus())),
-                            *flags, "-DUNIT_DELAY=", "--Mdir", work / "build", "-o", "sim_gls",
-                            "--top-module", module[1], injected, *models], cwd=work)
+                            *compile_flags, "-DUNIT_DELAY=", "--Mdir", work / "build", "-o", "sim_gls",
+                            "--top-module", module[1], *sources, injected], cwd=work)
                     else:
                         binary = work / "sim.vvp"
-                        built = commands.run(["iverilog", *flags, "-s", module[1], "-o", binary,
-                                              injected, *models], cwd=work)
+                        bench_source = injected
+                        if support:
+                            lowered = commands.run(["sv2v", *["-I" + str(path) for path in include_dirs],
+                                                    *support, injected], cwd=work)
+                            if lowered is None or lowered.returncode:
+                                return lowered, binary
+                            bench_source = work / "bench_support.v"
+                            timescale = native._TB_TIMESCALE_RE.search(injected.read_text())
+                            bench_source.write_text((timescale[0] + "\n" if timescale else "")
+                                                    + lowered.stdout)
+                            reports.append(bench_source)
+                        built = commands.run(["iverilog", *compile_flags, "-s", module[1], "-o", binary,
+                                              bench_source, *models], cwd=work)
                     return built, binary
                 built, binary = compile_once(
                     ("hdl", injected.read_text(), tuple(flags), tuple(models)), build_hdl)
@@ -1341,7 +1362,7 @@ def gls(project, directory, tool, commands, *, state, config):
         def execute_case():
             completed, clock_unmeasured, failures, passed, total = simulate()
             if completed is None:
-                row["detail"] = "The native Icarus or cocotb executable is unavailable."
+                row["detail"] = "A native GLS compiler, SystemVerilog converter or simulator executable is unavailable."
                 return row, reports, commands
             transcript = completed.stdout + completed.stderr
             applied = len(native._SDF_APPLIED_RE.findall(transcript))

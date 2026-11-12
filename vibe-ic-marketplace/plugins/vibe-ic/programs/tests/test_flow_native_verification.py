@@ -1727,6 +1727,86 @@ def gls_fixture(project, *, different=False, annotated=True, cocotb=False):
     return state, config
 
 
+@pytest.mark.parametrize("simulator", ["icarus", "verilator"])
+@pytest.mark.parametrize("different", [False, True])
+def test_gls_reads_bench_packages_and_helpers_without_replacing_native_dut(tmp_path, simulator, different):
+    needed = ("iverilog", "vvp", "sv2v") if simulator == "icarus" else ("verilator",)
+    if not all(shutil.which(name) for name in needed):
+        pytest.skip("Native GLS compilers and SystemVerilog converter are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, different=different)
+    rtl = project / "phase2/stage1/rtl"
+    rtl.mkdir()
+    package = rtl / "control_pkg.sv"
+    package.write_text("package control_pkg;\n"
+        "typedef enum logic {CLEAR, SET} state_t;\n"
+        "typedef struct packed {state_t state;} packet_t;\n"
+        "function automatic logic enabled(packet_t packet);\n"
+        "return packet.state inside {SET}; endfunction\nendpackage\n")
+    conflicting = rtl / "unit.v"
+    conflicting.write_text("module unit(input a,output y);assign y="
+                           + ("a" if different else "~a") + ";endmodule\n")
+    supplied = project / "input/vendor_rtl/auxiliary"
+    supplied.mkdir(parents=True)
+    helper = supplied / "bench_driver.sv"
+    helper.write_text("module bench_driver(input control_pkg::packet_t packet,output a);\n"
+                      "assign a=control_pkg::enabled(packet); endmodule\n")
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text("`timescale 1ns/1ps\nmodule tb_unit;\n"
+        "control_pkg::packet_t packet; wire a,y;\n"
+        "bench_driver source(.packet(packet),.a(a));\n"
+        "unit dut(.a(a),.y(y));\n"
+        "initial begin packet.state=control_pkg::CLEAR; #5;\n"
+        "packet.state=control_pkg::SET; #5;\n"
+        "if(y!==1) begin $display(\"ORACLE_TB_DONE pass=0/1\"); $fatal(1,\"functional mismatch\"); end\n"
+        "$display(\"ORACLE_TB_DONE pass=1/1\"); $finish; end\nendmodule\n")
+    originals = {path: path.read_bytes() for path in (package, conflicting, helper, bench, Path(state["nl"]))}
+    result = gls(project, directory, {"simulator": simulator}, Commands(directory), state=state, config=config)
+    diagnostic = json.dumps({"detail": result["detail"], "native_steps": result["native_steps"]}, indent=2)
+    assert [row["status"] for row in result["native_steps"]] == ["FAIL" if different else "PASS"], diagnostic
+    assert result["native_steps"][0]["tests"] == 1, result
+    assert result["native_steps"][0]["failures"] == int(different), result
+    assert result["metrics"]["gls_failures"] == int(different), result
+    if simulator == "icarus":
+        assert result["metrics"]["sdf_delays_applied"] > 0, result
+        assert result["metrics"]["sdf_annotation_errors"] == 0, result
+    assert all(path.read_bytes() == body for path, body in originals.items())
+
+
+def test_gls_lowered_bench_preserves_declared_time_unit_and_native_path_delay(tmp_path):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "sv2v")):
+        pytest.skip("Native Icarus and SystemVerilog converter are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    supplied = project / "input/vendor_rtl/auxiliary"
+    supplied.mkdir(parents=True)
+    support = supplied / "support.sv"
+    support.write_text("package payload_pkg;\n"
+        "typedef struct packed {logic value;} word_t; endpackage\n"
+        "module bench_driver(input payload_pkg::word_t word,output a);\n"
+        "assign a=word.value; endmodule\n")
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text("`timescale 1ns/1ps\nmodule tb_unit;\n"
+        "payload_pkg::word_t word; wire a,y; realtime start;\n"
+        "bench_driver source(.word(word),.a(a));\n"
+        "unit dut(.a(a),.y(y));\n"
+        "initial begin word.value=0; #10; start=$realtime; word.value=1; @(posedge y);\n"
+        "$display(\"NATIVE_PATH_DELAY_NS %.3f\",$realtime-start);\n"
+        "if ($realtime-start != 1.5) begin $display(\"ORACLE_TB_DONE pass=0/1\"); $fatal; end\n"
+        "$display(\"ORACLE_TB_DONE pass=1/1\"); $finish; end\nendmodule\n")
+    originals = {path: path.read_bytes() for path in (support, bench, Path(state["nl"]))}
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    diagnostic = json.dumps({"detail": result["detail"], "native_steps": result["native_steps"]}, indent=2)
+    assert result["native_steps"][0]["status"] == "PASS", diagnostic
+    assert result["native_steps"][0]["tests"] == 1, diagnostic
+    assert result["metrics"]["gls_failures"] == 0, result
+    assert result["metrics"]["sdf_delays_applied"] > 0, result
+    assert result["metrics"]["sdf_annotation_errors"] == 0, result
+    assert all(path.read_bytes() == body for path, body in originals.items())
+
+
 @pytest.mark.parametrize("failure", ["functional", "sdf"])
 def test_gls_known_native_failure_does_not_launch_bulk_functional_replay(tmp_path, failure):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config")):
