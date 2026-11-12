@@ -46,8 +46,8 @@ _TEST_TOPIC_RE = re.compile(
     r"|\bdesign[-\s]+for[-\s]+test(?:ability)?\b"
     r"|扫描|掃描|可测试性|可測試性|(?:量[产產]|生[产產]|[制製]造)[测測][试試]", re.I)
 _INTENT_OPTION_RE = re.compile(
-    r"\b(?:may|might|could|optional(?:ly)?|future|later\s+revision|example|tutorial)\b"
-    r"|可选|可選|选配|選配|可能|未来|未來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
+    r"\b(?:may|might|could|optional(?:ly)?|future|later\s+revision|examples?|tutorials?)\b"
+    r"|可选|可選|选配|選配|可能|未来|未來|将来|將來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
 _INTENT_PENDING_RE = re.compile(
     r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decide|deciding|whether|if)\b|\bunder\s+review\b|\bnot\s+(?:yet\s+)?decided\b"
     r"|待|未定|尚未|是否|未(?:确认|確認|决|決|说明|說明)", re.I)
@@ -60,16 +60,17 @@ _INTENT_NEGATIVE_RE = re.compile(
     r"|\b(?:exclude[sd]?|omit(?:s|ted)?|remove[sd]?|out\s+of\s+scope|prohibited|forbidden)\b"
     r"|(?:不|无|無|毋)(?:应|應|需要|需|须|須|要求|采用|採用|包含|包括|实施|實施|做|交付|交)|不得|禁止|删除|刪除|取消|省略", re.I)
 _INTENT_ADMIN_OBJECT_RE = re.compile(
-    r"^[-\s]*(?:(?:area|cost|insertion|coverage)\s+)?(?:reports?|plans?|strateg(?:y|ies)|estimates?|stud(?:y|ies)|analys[ie]s|proposals?)\b"
-    r"|^(?:方案|策略|报告|報告|说明|說明|成本|估算|计划|計畫)", re.I)
+    r"\b(?:reports?|plans?|strateg(?:y|ies)|estimates?|stud(?:y|ies)|analys[ie]s|proposals?)\b"
+    r"|方案|策略|报告|報告|说明|說明|成本|估算|计划|計畫", re.I)
 _INTENT_ADMIN_ACTION_RE = re.compile(
     r"\b(?:reports?|stud(?:y|ies)|estimates?|proposals?|evaluat\w*|consider\w*|discuss\w*)\b"
-    r"|评估|評估|研究|估算|讨论|討論|比較|比较|分析|提案|咨询|諮詢|询问|詢問", re.I)
+    r"|评估|評估|研究|估算|讨论|討論|比較|比较|分析|提案|咨询|諮詢|询问|詢問|报告|報告", re.I)
 _INTENT_DELIVERY_RE = re.compile(
-    r"\b(?:acceptance|deliverables?|delivery\s+(?:items|scope|includes)|contract\s+(?:includes|covers))\b|验收|驗收|交付(?:项|項|内容|內容|清单|清單)", re.I)
+    r"\b(?:acceptance|deliverables?|delivery\s+(?:items|scope|includes)|contract\s+(?:includes|covers))\b|验收|驗收|交付(?:项|項|内容|內容|清单|清單|范围|範圍)", re.I)
 _INTENT_SCOPE_RE = re.compile(
     r"\b(?:includ\w*|requir\w*|option|scope|deliver\w*|revision|contract)\b|是否|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
+_POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|不|无|無|毋|未|没|沒|非|排除", re.I)
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
     "transition": (r"\btransition\s+faults?\b", "early_atpg"),
@@ -79,8 +80,26 @@ _FAULT_MODELS = {
 
 
 def _test_objects(text: str):
-    return [match for match in _DFT_OBJECT_RE.finditer(text)
-            if not _INTENT_ADMIN_OBJECT_RE.search(text[match.end():])]
+    objects = []
+    for match in _DFT_OBJECT_RE.finditer(text):
+        after = text[match.end():]
+        boundary = re.search(r"[.,;!?，。；！？]|" + _REQUIREMENT_RE.pattern + "|" + _INTENT_CARRY_RE.pattern, after, re.I)
+        head = after[:boundary.start()] if boundary else after
+        if not _INTENT_ADMIN_OBJECT_RE.search(head):
+            objects.append(match)
+    return objects
+
+
+def _clauses(text: str):
+    return re.split(r"[;；,，]|\s+(?:and|but|however)\s+|并且|並且|且|但是|但", text, flags=re.I)
+
+
+def _unsettled_polarity(text: str) -> bool:
+    if _INTENT_OPTION_RE.search(text):
+        return False
+    return any(_POLARITY_RE.search(clause)
+               and (_test_objects(clause) or _INTENT_DELIVERY_RE.search(text))
+               and not _denied_test_claim(clause) for clause in _clauses(text))
 
 
 def _delivered_test_claim(text: str) -> bool:
@@ -178,7 +197,8 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     for text, source in mentions:
         context = blocks[(source["document"], source["section"])]
         unresolved = [(sentence, citation) for sentence, citation in context
-                      if _INTENT_PENDING_RE.search(sentence) and _INTENT_SCOPE_RE.search(sentence)]
+                      if (_INTENT_PENDING_RE.search(sentence) and _INTENT_SCOPE_RE.search(sentence))
+                      or _unsettled_polarity(sentence)]
         if unresolved and not source.get("heading"):
             pending.append((text, source))
             contextual.extend(unresolved)
@@ -193,13 +213,16 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             continue
         # Polarity belongs to the claim about the delivered test object,
         # rather than to another obligation in the same sentence.
-        clauses = re.split(r"[;；,，]|\s+(?:and|but|however)\s+", text, flags=re.I)
+        clauses = _clauses(text)
         leading = []
         for clause in clauses:
             if _test_objects(clause):
                 break
             leading.append(clause)
         frame = " ".join(leading)
+        if _INTENT_ADMIN_ACTION_RE.search(frame):
+            pending.append((text, source))
+            continue
         qualifiers = list(_INTENT_OPTION_RE.finditer(frame))
         if any(match.group(0).lower() not in {"may", "might", "could"}
                and re.fullmatch(r"\W*(?:(?:for|as|in)\s+)?(?:(?:an?|the|this)\s+)?",

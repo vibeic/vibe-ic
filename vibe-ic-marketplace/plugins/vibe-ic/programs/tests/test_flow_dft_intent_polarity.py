@@ -1,0 +1,23 @@
+"""Unbound polarity and administrative objects need expert reading."""
+import pytest
+import l20_dft_scan_topology_extract as extractor
+
+
+@pytest.mark.parametrize("text,status", [
+    ("本版扫描必须交付；批准的范围同时说不加入DFT。", "UNDETERMINED"),
+    ("本次需要scan与ATPG研究；交付范围不包括这些硬件。", "UNDETERMINED"),
+    ("The delivered device must never include DFT.", "UNDETERMINED"),
+    ("本版必须插入扫描逻辑，且不得影响正常功能。", "REQUIRED"),
+    ("DFT可行性报告必须随资料交付。", "UNDETERMINED"),
+    ("The DFT feasibility report shall be submitted.", "UNDETERMINED"),
+    ("# Examples\n## Production test\nThe design shall include DFT.", "NOT_REQUIRED"),
+    ("# Tutorials\n## Production test\nThe design shall include DFT.", "NOT_REQUIRED"),
+])
+def test_unsettled_polarity_is_not_a_hardware_declaration(tmp_path, text, status):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == status
+    assert fields["dft_present"] is (True if status == "REQUIRED" else False if status == "NOT_REQUIRED" else None)
+    assert fields["dft_intent_evidence"]
