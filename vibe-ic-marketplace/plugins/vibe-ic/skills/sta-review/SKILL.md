@@ -5,6 +5,32 @@ description: Read Static Timing Analysis reports, triage setup/hold/recovery/rem
 
 # STA Review
 
+## Captured rule - Close electrical rules after the last routing
+
+Detailed routing can add antenna diodes after fanout repair. Buffers inserted
+on an earlier SPEF also receive their actual wires only from the reroute.
+When final slew or fanout checks fail, compare the native step reports and
+load counts before and after that routing.
+
+`Vibeic.RoutedDesignRuleRepair` measures the final routed SPEFs, runs native
+clock-net and design-rule repair plus the existing bounded drive-strength
+pass, and legalizes its edits. It reopens only nets whose cells or connectivity
+changed. Native routing, fill and extraction follow only when it edits the
+design. This closing pass applies no slew or capacitance repair margin and
+runs no timing repair. Repeat while it changes the design, for at most three
+rounds. That cap is a run budget. Final native STA and physical checks still
+judge the result against the original limits, including after the cap or a
+refused legalization.
+
+SHA256 IP, default settings, full public entry, stock image 0.4.81, changes
+final electrical analysis from FAIL to PASS. Maximum slew violations fall
+from 8 to 0 and fanout violations from 4 to 0, with capacitance violations
+remaining 0 across all nine corners. Two rounds insert 6 then 2 buffers and
+reopen 33 then 5 routed nets. The third round makes no edit. Final routing
+DRC remains 0 and applicable rows improve from 40/44 to 41/44. Default power
+still exceeds the original < 5 mW limit. Clock-gated candidates and the IC
+route require their own full-entry results.
+
 ## Captured rule — Repair clock nets on routed SPEFs
 
 `repair_design` skips clock nets. After loading the routed SPEFs for every
