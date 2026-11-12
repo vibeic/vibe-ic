@@ -23,6 +23,51 @@ programs, FPGA steps, and the MCP tools. For benchmarks, preserve Program First,
 independent blind AI review and backup, clean-room actor environments, and the
 official scorer. Do not read hidden oracle, harness, or golden contents.
 
+## What converging a design teaches goes into the product
+
+Owner, 2026-11-12: the time spent converging a benchmark IC or IP, finding the
+real root cause and then its solution, is kept only when it is extracted into
+the plugin, the `vibeic-eda` fork, or an IC expert or PPA skill. This section
+is the one statement of that rule; `agents/repo-gatekeeper.md`,
+`agents/gatekeeper-agent.md` and `fork-gatekeeper-loop` refer to it.
+
+A fix found while converging a design is not finished until what was learned
+is in the product, in this order of preference:
+
+1. a program in the plugin, when a program can decide it;
+2. a patch in our fork of the tool, when the tool is wrong or cannot do it;
+3. a captured rule in the skill the step routes to, when it needs judgement:
+   the IC expert's skills, or `ppa-optimize` for PPA. A `## Captured rule`
+   states the symptom, the cause, the fix and the measured numbers.
+
+`benchmark-enhancement-capture` says where each kind goes.
+
+A change that makes a row pass, improves a PPA number or removes a wrong
+measurement lands only when its hand-in names the capture and its level.
+Check that the step's review reaches the rule: the skill is listed for the
+step under `flow_steps` in `benchmark/CAPTURE_ROUTING.json`, and the rule's
+heading appears in `review_skills` of the step's `result.json`. When a root
+cause is later shown wrong, correct the rule; do not leave it beside a new
+one. A tool patch carries what `fork-gatekeeper-loop` lists.
+
+"Was it captured" is answered with a count from the repository. Landings
+since a date by the deepest capture they changed, from the repository root:
+
+    git log --first-parent --since=2026-11-10 --format=@%h --name-only origin/main \
+      | awk '/^@/{if(h)print c; h=$0; c="none"; next}
+             /\/(programs|flow|mcp-eda)\//{c="program"; next}
+             /\/(skills\/[^/]+\/SKILL\.md|agents\/ic-expert-agent\.md)$/ && c!="program"{c="rule"}
+             END{print c}' | sort | uniq -c
+
+Captured rules each step's review receives, from the plugin directory:
+
+    python3 -c "import json,sys; sys.path.insert(0,'programs'); import flow_engine as f
+    for i,s in enumerate(json.load(open('flow/steps.json'))['steps'],1):
+        print(i, sum(len(k['captured_rules']) for k in f.review_skills(s['name'])), s['name'])"
+
+Read a `none` landing to see whether it fixed a root cause. A tool patch shows
+up as its fork pull request, not in this repository.
+
 ## Landing and reporting
 
 Use `~/claude-leader/land_one.sh` according to its actual instructions. Retain

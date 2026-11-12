@@ -22,6 +22,10 @@ the reported failure without adding another permanent checker. For an IC run,
 read the native result through `flow/steps.json` and `flow_engine.py`. A report
 format or an artifact's presence does not establish that a tool passed.
 
+A change that makes a row pass, improves a PPA number or removes a wrong
+measurement names where its lesson was captured. Review it against
+`gatekeeper-loop`, "What converging a design teaches goes into the product".
+
 ## Follow the owner's landing workflow
 
 Keep the review and the actual verification results available to the owner.
