@@ -152,6 +152,16 @@ def search_native(reference_project, output, *, cpus, samples):
         config = baseline_config(reference_project)
     else:
         config = build_native_config(reference_project, route="ip")
+        if not (config.get("PNR_SDC_FILE") or config.get("SIGNOFF_SDC_FILE")):
+            floorplan = next((call for step in _load(reference_project / "reports/flow_engine.json").get("steps", [])
+                              for call in step.get("native_steps", [])
+                              if call["name"] == "OpenROAD.Floorplan" and call.get("ran")
+                              and call.get("exit_code") == 0), None)
+            sdc = _load(Path(floorplan["reports"]) / "state_out.json").get("sdc") if floorplan else None
+            if sdc:
+                # Native write_sdc has resolved the reference's fallback Tcl,
+                # before CTS introduces implementation-specific clock pins.
+                config.update(FALLBACK_SDC=sdc, PNR_SDC_FILE=sdc, SIGNOFF_SDC_FILE=sdc)
     # Resolve platform defaults once; both imported arms use these same corners
     # and electrical constraints, never the tuner's default single corner.
     from flow_config import create_native_flow

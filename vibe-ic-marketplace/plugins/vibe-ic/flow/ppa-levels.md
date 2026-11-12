@@ -66,6 +66,10 @@ IP and its footprint/global-connection/PDN chip hooks for IC. The chip hooks
 consume the PDK views and native Chip pad/PDN scripts; pad placement is not
 reimplemented. Both IC arms retain the adopted design's pad wrapper, ordered
 pad lists, die/core and SDC, without inheriting its free Level 2 tuning knobs.
+IP arms retain an explicit SDC; otherwise both use the Level 2 reference's
+native floorplan `write_sdc` output. It resolves LibreLane's fallback Tcl before
+CTS adds implementation-specific clock pins, retaining the reference's clock,
+I/O delays, loads and uncertainty without generating new constraints.
 GF180 ORFS uses the declared PDK's standard-cell timing views for optimization
 and signoff. Its native stage hooks refresh the shared SDC after cell insertion
 and before final reporting, retaining constraints on newly inserted pins.
@@ -80,6 +84,9 @@ saved best-trial selection; another candidate is not substituted if that result
 fails fresh signoff. No plugin sampler proposes
 Level 3 trials. Document-fixed axes are removed from the shipped space. A clock
 and SDC pin does not also fix utilization, aspect ratio or density addon.
+Only a declaration whose scope matches the run's PDK fixes an axis. A declared
+utilization range bounds the shipped utilization distribution (both endpoints
+included) instead of removing it; a single declared value fixes it.
 
 How the `native_NNN` trials are drawn: the free axes present for this
 reference (after document pins and options without a native effect are

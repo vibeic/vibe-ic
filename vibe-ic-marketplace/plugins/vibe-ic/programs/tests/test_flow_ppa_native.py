@@ -30,8 +30,7 @@ def test_import_has_no_carried_corner_metrics_or_spef(tmp_path):
     assert 'spef' not in imported
 
 
-def test_document_pins_do_not_freeze_undeclared_floorplan(tmp_path, monkeypatch):
-    monkeypatch.setattr(tuner, 'pinned_settings', lambda project: set())
+def test_document_pins_do_not_freeze_undeclared_floorplan(tmp_path):
     shipped = {'CORE_UTILIZATION': {'type': 'int', 'minmax': [20, 60]},
                'CORE_ASPECT_RATIO': {'type': 'float', 'minmax': [.5, 2]},
                'PLACE_DENSITY_LB_ADDON': {'type': 'float', 'minmax': [0, .2]},
@@ -42,10 +41,45 @@ def test_document_pins_do_not_freeze_undeclared_floorplan(tmp_path, monkeypatch)
         assert result[key] == shipped[key]
     assert removed == ['_SDC_CLK_PERIOD']
     assert result['_SDC_FILE_PATH'] == 'constraint.sdc'
-    monkeypatch.setattr(tuner, 'pinned_settings', lambda project: {'PL_TARGET_DENSITY_PCT', 'GRT_ADJUSTMENT'})
+    declarations = tmp_path / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json'
+    declarations.parent.mkdir(parents=True)
+    declarations.write_text(json.dumps({'fields': {'constraint_declarations': [
+        {'kind': 'flow_setting', 'token': 'PL_TARGET_DENSITY_PCT', 'value': 50},
+        {'kind': 'flow_setting', 'token': 'GRT_ADJUSTMENT', 'value': .4}]}}))
     shipped['_FR_LAYER_ADJUST'] = {'type': 'float', 'minmax': [.1, .3]}
     result, removed = tuner.pinned_space(tmp_path, {'DIE_AREA': [0, 0, 20, 20]}, shipped, 'constraint.sdc')
     assert not {'CORE_UTILIZATION', 'CORE_ASPECT_RATIO', 'PLACE_DENSITY_LB_ADDON', '_FR_LAYER_ADJUST'} & result.keys()
+
+
+@pytest.mark.parametrize('pdk,sky_value,allowed,density_free', [
+    ('sky130A', '35-45%(Plugin 自選範圍)', list(range(35, 46)), True),
+    ('gf180mcuD', '35-45%(Plugin 自選範圍)', list(range(30, 41)), False),
+    ('sky130A', 40, None, True),
+])
+def test_native_search_preserves_document_ranges_and_pdk_scopes(tmp_path, pdk, sky_value, allowed, density_free):
+    declarations = tmp_path / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json'
+    declarations.parent.mkdir(parents=True)
+    declarations.write_text(json.dumps({'fields': {'constraint_declarations': [
+        {'kind': 'flow_setting', 'token': 'FP_CORE_UTIL', 'value': sky_value, 'scope': 'SKY130'},
+        {'kind': 'flow_setting', 'token': 'FP_CORE_UTIL', 'value': '30-40%', 'scope': 'GF180MCU'},
+        {'kind': 'flow_setting', 'token': 'PL_TARGET_DENSITY', 'value': '預設', 'scope': 'SKY130'},
+        {'kind': 'flow_setting', 'token': 'PL_TARGET_DENSITY', 'value': .5, 'scope': 'GF180MCU'},
+    ]}}))
+    shipped = {'CORE_UTILIZATION': {'type': 'int', 'minmax': [20, 50], 'step': 1},
+               'CORE_ASPECT_RATIO': {'type': 'float', 'minmax': [.5, 2], 'step': 0},
+               'PLACE_DENSITY_LB_ADDON': {'type': 'float', 'minmax': [0, .2], 'step': 0},
+               '_SDC_CLK_PERIOD': {'type': 'float', 'minmax': [1, 20], 'step': 0}}
+    result, removed = tuner.pinned_space(tmp_path, {'PDK': pdk, 'CLOCK_PERIOD': 10}, shipped, 'reference.sdc')
+    if allowed is None:
+        assert 'CORE_UTILIZATION' not in result
+    else:
+        assert list(range(*result['CORE_UTILIZATION']['minmax'], result['CORE_UTILIZATION']['step'])) == allowed
+        assert result['CORE_UTILIZATION']['type'] == shipped['CORE_UTILIZATION']['type']
+    assert result['CORE_ASPECT_RATIO'] == shipped['CORE_ASPECT_RATIO']
+    assert ('PLACE_DENSITY_LB_ADDON' in result) == density_free
+    assert '_SDC_CLK_PERIOD' in removed
+    assert result['_SDC_FILE_PATH'] == 'reference.sdc'
+    assert shipped['CORE_UTILIZATION']['minmax'] == [20, 50]
 
 
 def test_missing_native_runtime_reports_the_import_error(tmp_path, monkeypatch):
@@ -60,6 +94,74 @@ def test_missing_native_runtime_reports_the_import_error(tmp_path, monkeypatch):
     assert result['trials'] == []
     assert 'image dependency absent' in (tmp_path / 'out/runtime.log').read_text()
     assert not (tmp_path / 'out/orfs').exists()
+
+
+@pytest.mark.parametrize('queued', [False, True])
+@pytest.mark.parametrize('explicit', [False, True])
+def test_ip_search_shares_reference_sdc_locally_and_through_spool(tmp_path, monkeypatch, queued, explicit):
+    import flow_ppa_spool as spool
+
+    project = tmp_path / 'reference'
+    floorplan = project / 'steps/floorplan/native'
+    floorplan.mkdir(parents=True)
+    text = ('create_clock -name i_clk -period 10 [get_ports i_clk]\n'
+            'set_input_delay 2 -clock i_clk [get_ports i_rst]\n'
+            'set_output_delay 2 -clock i_clk [get_ports o_gpio]\n'
+            'set_clock_uncertainty 0.25 [get_clocks i_clk]\n'
+            'set_load 0.0334 [all_outputs]\n')
+    sdc = floorplan / 'reference.sdc'
+    sdc.write_text(text)
+    (floorplan / 'state_out.json').write_text(json.dumps({'sdc': str(sdc)}))
+    cts = project / 'steps/cts/native'
+    cts.mkdir(parents=True)
+    routed = cts / 'clock-tree.sdc'
+    routed.write_text(text + 'set_propagated_clock [all_clocks]\n')
+    (cts / 'state_out.json').write_text(json.dumps({'sdc': str(routed)}))
+    reports = project / 'reports'
+    reports.mkdir()
+    (reports / 'flow_engine.json').write_text(json.dumps({
+        'route': {'delivery_target': 'ip_hardmacro'},
+        'steps': [{'native_steps': [{'name': 'OpenROAD.Floorplan', 'ran': True,
+            'exit_code': 0, 'reports': str(floorplan)}, {'name': 'OpenROAD.CTS',
+            'ran': True, 'exit_code': 0, 'reports': str(cts)}]}]}))
+    settings = {'DESIGN_NAME': 'reference', 'PDK': 'process', 'CLOCK_PERIOD': 10}
+    if explicit:
+        custom = project / 'input.sdc'
+        text += 'set_false_path -from [get_ports i_rst]\n'
+        custom.write_text(text)
+        settings.update(PNR_SDC_FILE=str(custom), SIGNOFF_SDC_FILE=str(custom))
+    (project / 'config.json').write_text(json.dumps(settings))
+    monkeypatch.setattr(native, 'build_native_config', lambda p, **kw:
+                        json.loads((p / 'config.json').read_text()))
+    monkeypatch.setattr(flow_config, 'create_native_flow', lambda kind, config, **kw:
+                        SimpleNamespace(config=SimpleNamespace(to_raw_dict=lambda: dict(config))))
+    calls = []
+
+    def check(backend, config):
+        assert config.get('PNR_SDC_FILE')
+        assert config.get('SIGNOFF_SDC_FILE') == config['PNR_SDC_FILE']
+        assert Path(config['PNR_SDC_FILE']).read_text() == text
+        calls.append(backend)
+
+    def librelane(p, output, config, **kw):
+        check('librelane', config)
+        return {'backend': 'librelane', 'state': 'FAILED'}
+
+    def orfs(p, output, config, **kw):
+        check('orfs', config)
+        assert config['PNR_SDC_FILE'] == kw['document_config']['PNR_SDC_FILE']
+        assert kw['samples'] == 150
+        return {'backend': 'orfs', 'state': 'NOT_MEASURED', 'trials': []}
+
+    monkeypatch.setattr(native, 'librelane_search', librelane)
+    monkeypatch.setattr(tuner, 'run', orfs)
+    if queued:
+        job = spool.publish(project, tmp_path / 'outbox', ('native-level3', {}),
+            cpus=2, flow_args=(), level=3, image='eda:unit', entry_level=3)
+        assert spool.worker(tmp_path / 'outbox' / job) == 0
+    else:
+        native.search_native(project, tmp_path / 'output', cpus=2, samples=150)
+    assert calls == ['librelane', 'orfs']
 
 
 @pytest.mark.parametrize('runtime,adopted', [(True, True), (False, True), (True, False)])
