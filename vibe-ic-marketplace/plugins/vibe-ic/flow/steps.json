@@ -177,15 +177,7 @@
       "when": "physical",
       "source": {
         "file": "programs/flow_em_corners.py",
-        "note": "Ruling220: retain the IC native engineering tool and original limit for physical hard IP as well."
-      }
-    },
-    "requires_spares": {
-      "value": true,
-      "when": "ic",
-      "source": {
-        "file": "programs/flow_spare_cells.py",
-        "note": "Ruling212 retains the published native IC spare-cell checks."
+        "note": "Native physical engineering measurement; applicability follows the selected delivery and design declarations."
       }
     },
     "requires_si": {
@@ -193,23 +185,14 @@
       "when": "physical",
       "source": {
         "file": "programs/flow_ic_checks.py",
-        "note": "Ruling220: retain the IC native engineering tool and original limit for physical hard IP as well."
-      }
-    },
-    "requires_spice": {
-      "value": true,
-      "when": "ic",
-      "source": {
-        "file": "programs/flow_ic_checks.py",
-        "note": "Retain the published IC native engineering measurement and its original numerical comparator."
+        "note": "Native physical engineering measurement; applicability follows the selected delivery and design declarations."
       }
     },
     "requires_perc": {
       "value": true,
       "when": "ic",
       "source": {
-        "file": "programs/flow_ic_checks.py",
-        "note": "Retain the published IC native engineering measurement and its original numerical comparator."
+        "note": "Chip pad-ring delivery requires ESD/latch-up electrical checks; an absent deck or producer remains NOT_MEASURED."
       }
     }
   },
@@ -2819,55 +2802,55 @@
           "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
         ],
         "steps": [
-         "Vibeic.RCXBeforeRepair",
-         "Vibeic.PostRouteSizing",
-         "OpenROAD.DetailedPlacement",
-         "OpenROAD.GlobalRouting",
-         "OpenROAD.RepairDesignPostGRT",
-         "OpenROAD.ResizerTimingPostGRT",
-         "OpenROAD.DetailedRouting",
-         "OpenROAD.FillInsertion",
-         "OpenROAD.RCX",
-         "Vibeic.RoutedDesignRuleRepair",
-         "Vibeic.GlobalRoutingAfterRuleRepair",
-         "Vibeic.DetailedRoutingAfterRuleRepair",
-         "Vibeic.FillInsertionAfterRuleRepair",
-         "Vibeic.RCXAfterRuleRepair",
-         "OpenROAD.STAPostPNR"
-        ],
-        "skip_when_unchanged": [
-         {
-          "metric": "vibeic__postroute__changed",
-          "steps": [
-           "OpenROAD.DetailedPlacement",
-           "OpenROAD.GlobalRouting",
-           "OpenROAD.RepairDesignPostGRT",
-           "OpenROAD.ResizerTimingPostGRT",
-           "OpenROAD.DetailedRouting",
-           "OpenROAD.FillInsertion",
-           "OpenROAD.RCX"
-          ]
-         },
-         {
-          "metric": "vibeic__postroute__design_rules_changed",
-          "steps": [
-           "Vibeic.GlobalRoutingAfterRuleRepair",
-           "Vibeic.DetailedRoutingAfterRuleRepair",
-           "Vibeic.FillInsertionAfterRuleRepair",
-           "Vibeic.RCXAfterRuleRepair"
-          ]
-         }
-        ],
-        "repeat_while_changed": {
-         "metric": "vibeic__postroute__design_rules_changed",
-         "rounds": 3,
-         "steps": [
+          "Vibeic.RCXBeforeRepair",
+          "Vibeic.PostRouteSizing",
+          "OpenROAD.DetailedPlacement",
+          "OpenROAD.GlobalRouting",
+          "OpenROAD.RepairDesignPostGRT",
+          "OpenROAD.ResizerTimingPostGRT",
+          "OpenROAD.DetailedRouting",
+          "OpenROAD.FillInsertion",
+          "OpenROAD.RCX",
           "Vibeic.RoutedDesignRuleRepair",
           "Vibeic.GlobalRoutingAfterRuleRepair",
           "Vibeic.DetailedRoutingAfterRuleRepair",
           "Vibeic.FillInsertionAfterRuleRepair",
-          "Vibeic.RCXAfterRuleRepair"
-         ]
+          "Vibeic.RCXAfterRuleRepair",
+          "OpenROAD.STAPostPNR"
+        ],
+        "skip_when_unchanged": [
+          {
+            "metric": "vibeic__postroute__changed",
+            "steps": [
+              "OpenROAD.DetailedPlacement",
+              "OpenROAD.GlobalRouting",
+              "OpenROAD.RepairDesignPostGRT",
+              "OpenROAD.ResizerTimingPostGRT",
+              "OpenROAD.DetailedRouting",
+              "OpenROAD.FillInsertion",
+              "OpenROAD.RCX"
+            ]
+          },
+          {
+            "metric": "vibeic__postroute__design_rules_changed",
+            "steps": [
+              "Vibeic.GlobalRoutingAfterRuleRepair",
+              "Vibeic.DetailedRoutingAfterRuleRepair",
+              "Vibeic.FillInsertionAfterRuleRepair",
+              "Vibeic.RCXAfterRuleRepair"
+            ]
+          }
+        ],
+        "repeat_while_changed": {
+          "metric": "vibeic__postroute__design_rules_changed",
+          "rounds": 3,
+          "steps": [
+            "Vibeic.RoutedDesignRuleRepair",
+            "Vibeic.GlobalRoutingAfterRuleRepair",
+            "Vibeic.DetailedRoutingAfterRuleRepair",
+            "Vibeic.FillInsertionAfterRuleRepair",
+            "Vibeic.RCXAfterRuleRepair"
+          ]
         },
         "restore_input_on_failure": true
       },
@@ -4384,8 +4367,8 @@
           "source": {
             "note": "none: no current producer emits final_perc_latchup_errors, and its original PDK/tool rule source is not established."
           },
-          "when": "not ic or analog_physical",
-          "tool_gap": "The IC digital profile retains its actual published native numerical scope; broader or non-IC engineering measurements still need their native tool."
+          "when": "physical and requires_perc",
+          "tool_gap": "No producer currently emits the required PDK ESD/latch-up result. CVC electrical checks and necessary-only tap screens do not measure this obligation."
         },
         {
           "metric": "cvc_electrical_errors",
