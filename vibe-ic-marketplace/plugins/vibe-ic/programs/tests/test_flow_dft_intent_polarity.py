@@ -75,3 +75,28 @@ def test_a_required_dft_drawing_is_not_required_dft_hardware(tmp_path):
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == "UNDETERMINED"
     assert fields["dft_present"] is None
+
+
+@pytest.mark.parametrize("text,status", [
+    ("A drawing of the DFT architecture shall be delivered.", "UNDETERMINED"),
+    ("A specification of the DFT implementation is required.", "UNDETERMINED"),
+    ("The production specification requires DFT in the chip.", "REQUIRED"),
+])
+def test_the_governing_object_distinguishes_document_delivery_from_hardware(tmp_path, text, status):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == status
+    assert fields["dft_present"] is (True if status == "REQUIRED" else None)
+
+
+@pytest.mark.parametrize("text", ["DFT_EN allocation remains undecided.", "ATPG_MODE remains under review."])
+def test_a_topic_inside_a_control_identifier_is_not_silent(tmp_path, text):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields is not None
+    assert fields["dft_intent_status"] == "UNDETERMINED"
+    assert fields["dft_present"] is None

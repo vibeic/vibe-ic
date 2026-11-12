@@ -42,7 +42,7 @@ _DFT_OBJECT_RE = re.compile(
     _SCAN_TERM + "|" + _DFT_TERM + r"|\bdesign[-\s]+for[-\s]+test(?:ability)?\b"
     r"|扫描|掃描|可测试性|可測試性", re.I)
 _TEST_TOPIC_RE = re.compile(
-    _SCAN_TERM + "|" + _DFT_TERM + r"|(?<![A-Za-z0-9_])scan(?=[_-])|\b(?:production|manufacturing)[-\s]+test(?:s|ing)?\b"
+    _SCAN_TERM + "|" + _DFT_TERM + r"|(?<![A-Za-z0-9_])(?:scan|dft|atpg)(?=[_-])|\b(?:production|manufacturing)[-\s]+test(?:s|ing)?\b"
     r"|\bdesign[-\s]+for[-\s]+test(?:ability)?\b"
     r"|扫描|掃描|可测试性|可測試性|(?:量[产產]|生[产產]|[制製]造)[测測][试試]", re.I)
 _INTENT_OPTION_RE = re.compile(
@@ -60,8 +60,8 @@ _INTENT_NEGATIVE_RE = re.compile(
     r"|\b(?:exclude[sd]?|omit(?:s|ted)?|remove[sd]?|out\s+of\s+scope|prohibited|forbidden)\b"
     r"|(?:不|无|無|毋)(?:需要|需|须|須|要求|采用|採用|包含|包括|实施|實施|做|交付|交)|删除|刪除|取消|省略|排除", re.I)
 _INTENT_ADMIN_OBJECT_RE = re.compile(
-    r"\b(?:reports?|plans?|strateg(?:y|ies)|estimates?|stud(?:y|ies)|analys[ie]s|proposals?)\b"
-    r"|方案|策略|报告|報告|说明|說明|成本|估算|计划|計畫", re.I)
+    r"\b(?:reports?|plans?|strateg(?:y|ies)|estimates?|stud(?:y|ies)|analys[ie]s|proposals?|drawings?|diagrams?|doc(?:ument)?s?|spec(?:ification)?s?)\b"
+    r"|方案|策略|报告|報告|说明|說明|成本|估算|计划|計畫|图纸|圖紙|图表|圖表|绘图|繪圖|图解|圖解|框图|框圖|方块图|方塊圖|文档|文檔|文件", re.I)
 _INTENT_ADMIN_ACTION_RE = re.compile(
     r"\b(?:reports?|stud(?:y|ies)|estimates?|proposals?|evaluat\w*|consider\w*|discuss\w*)\b"
     r"|评估|評估|研究|估算|讨论|討論|比較|比较|分析|提案|咨询|諮詢|询问|詢問|报告|報告", re.I)
@@ -75,10 +75,10 @@ _TEST_HEADS = {
     "chain", "chains", "insertion", "logic", "circuit", "circuits", "circuitry",
     "implementation", "netlist", "architecture", "topology", "access", "mode", "capability",
     "flop", "flops", "flip-flop", "flip-flops", "cell", "cells", "ff", "ffs",
-    "test", "testing", "pattern", "patterns",
+    "test", "testing", "pattern", "patterns", "result", "results",
 }
 _CJK_TEST_HEAD_RE = re.compile(
-    r"(?:逻辑|邏輯|电路|電路|能力|网表|網表|架构|架構|结构|結構|拓扑|拓撲|链|鏈|正反器|触发器|觸發器|寄存器|暫存器|模式|测试|測試|向量)$")
+    r"(?:逻辑|邏輯|电路|電路|能力|网表|網表|架构|架構|结构|結構|拓扑|拓撲|链|鏈|正反器|触发器|觸發器|寄存器|暫存器|模式|测试|測試|向量|结果|結果)$")
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
     "transition": (r"\btransition\s+faults?\b", "early_atpg"),
@@ -90,6 +90,11 @@ _FAULT_MODELS = {
 def _test_objects(text: str):
     objects = []
     for match in _DFT_OBJECT_RE.finditer(text):
+        before = text[:match.start()]
+        if re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")\s+(?:of|for|about|on)\s+(?:[\w-]+\s+){0,6}$", before, re.I):
+            continue
+        if re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")(?:中(?:的)?|的|关于|關於)\s*$", before):
+            continue
         after = text[match.end():]
         boundary = re.search(r"[.,;!?:()，。；！？：（）]|或|和|與|与|並|并|是|為|为|\b(?:and|or|of|for|with|in|at|to|by|from|is|are|was|were|has|have|will|would|can|could|may|might|should|not|never)\b|"
                              + _REQUIREMENT_RE.pattern + "|" + _INTENT_CARRY_RE.pattern, after, re.I)
