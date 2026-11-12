@@ -238,3 +238,56 @@ the per-PDK decap master belongs in `programs/pdk_registry.json`
 (`decap_cells`). With it the row passed (608 errors, 105 after fill, to 0) on
 the same die, rows and fill script, and the limit is unchanged. A die with few
 standard cells is filled almost entirely by this choice, so check it first.
+
+## Captured rule — after failed fill, identify the layout the next row reads
+
+When density top-up fails, read its native error and the GDS paths in that
+step's input, successful output if any, and the downstream verification input.
+A step that raises before returning a new GDS leaves the earlier layout in
+LibreLane State. A later DRC count or XOR result on that retained layout does
+not verify the attempted fill. Preserve both results with their actual scope;
+do not describe the failed candidate as density-clean or DRC-clean.
+
+On the Subservient pad-keepout attempt, `VibeIC.DensityTopUp` reported
+`Native Magic density violations: 98 > 0` and raised before publishing its
+GDS. The row retained the pre-fill density metric, 695. Its output State and
+the final physical-check input still named the seal-stage, pre-fill GDS.
+Consequently the later XOR 0 and Magic DRC 9,480 described that retained
+layout under pad abstraction. They did not validate the attempted top-up or
+its interactions with the pads. The fill repair remains open against the
+original density and physical-verification limits.
+
+## Captured rule — repeated via DRC can come from the platform's cut pitch
+
+When native DRC repeats cut-size, overlap and off-grid findings at supply
+stacks, compare the generated via boxes and their placement pitch with the
+selected platform's PDN commands before changing import or cell geometry.
+Distinct legal cuts can merge into an illegal polygon when the placement
+pitch is smaller than a cut. Match the native markers to those stacks;
+the number of repeated hierarchical markers is not a count of independent
+design mistakes.
+
+The GF180 native-platform output measured in image 0.4.76 used
+`-split_cuts {Metal3 0.128}` with 0.26 by 0.26 um Via2/Via3 cuts. Adjacent
+cuts overlapped by 0.132 um, and the pitch did not follow the 0.005 um grid.
+Actual GDS and ODB geometry identified the source of the repeated V2.1/V3.1,
+off-grid and Magic subcell-overlap findings. Cell geometry and the metal-stack
+mapping had already been checked. The platform repair belongs in its owning
+tool fork; this diagnosis supplies no clean-layout after result and permits
+no change to the PDK's rules or marker filtering.
+
+## Captured rule — present taps can still violate the required distance
+
+For native well/substrate tap-distance violations, read the declared deck's
+distance and the platform's actual tapcell command, then inspect tap locations
+in the layout. Counting nonzero tap instances does not establish coverage.
+Core-wide markers should not be attributed to a die-margin change without
+locating them.
+
+The same GF180 native-platform outputs contained 82, 82 and 83 welltap cells,
+yet the platform used `tapcell -distance 100` um against 15 um DF.13_MV and
+DF.14_MV requirements. The three layouts retained hundreds of each marker
+family inside the core. A separate SPM native baseline retained 661 such
+findings despite having taps. These are diagnosed platform failures, not
+evidence of absent cell geometry or a passing baseline. Fix and measure the
+responsible platform; retain the original distance and failed results.
