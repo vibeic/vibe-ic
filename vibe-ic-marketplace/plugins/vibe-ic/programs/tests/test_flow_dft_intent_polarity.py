@@ -44,3 +44,12 @@ def test_unrelated_qualifiers_and_formatting_cannot_settle_ambiguous_scope(tmp_p
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == "UNDETERMINED"
     assert fields["dft_present"] is None
+
+
+def test_negative_functional_state_is_not_a_test_presence_denial(tmp_path):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text("No functional state in the DFT implementation may be removed.")
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == "UNDETERMINED"
+    assert fields["dft_present"] is None

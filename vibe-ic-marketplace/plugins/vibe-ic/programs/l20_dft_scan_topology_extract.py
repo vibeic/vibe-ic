@@ -153,7 +153,7 @@ def _denied_test_claim(text: str) -> bool:
         before, after = text[:match.start()], text[match.end():]
         if re.search("(?:" + _INTENT_NEGATIVE_RE.pattern + "|" + action + ")" + modifiers, before, re.I):
             return True
-        if re.search(r"\b(?:no|without)\s+(?:[\w-]+\s+){0,3}$", before, re.I):
+        if re.search(r"\b(?:no|without)" + modifiers, before, re.I):
             return True
         if re.match(r"\s*(?:[\w-]+\s+){0,3}(?:(?:is|are|must|shall|will|should)\s+)?not\s+(?:be\s+)?"
                     r"(?:required|planned|needed|included|present|implemented)\b", after, re.I):
