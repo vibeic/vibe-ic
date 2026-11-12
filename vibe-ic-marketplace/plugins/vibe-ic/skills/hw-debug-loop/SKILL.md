@@ -32,8 +32,9 @@ C. Two classes of failure remain:
 
   - **Category B** — vendor doc disagrees with silicon (e.g. v099
     oracle returns 18 bytes for 0xE6 but the doc says 22). Plugin
-    extractor cannot detect this from L1-L27 alone; the only ground
-    truth is silicon.
+    extractor cannot detect this from L1-L27 alone. Silicon is measured
+    evidence of the discrepancy; required behavior still comes from the
+    specification or an explicitly accepted input amendment.
 
   - **Category C residual** — sub-microsecond pad / FPGA-pad-inference
     details that surface only when a particular agent's RTL pattern
@@ -147,7 +148,8 @@ Scope-pulse-trains identical (within tolerance)?
         Save under input/oracle/<name>_bytewise_dump.json.
         Diff vs L3.command_table.fields_tx for every opcode the
         rig exercises. For each delta:
-          - patch L3 to match silicon
+          - record the spec/silicon conflict; patch L3 only after an
+            explicitly accepted specification amendment
           - record in waivers.json["oracle_referenced_fix"]:
               {"opcode": "0xE6", "field": "tx_len",
                "spec": 22, "silicon": 18,
@@ -172,7 +174,7 @@ Each fix has a corresponding plugin gate (or needs one created):
 | `id_bus_oe = a \| b` in top wrapper | route everything through tx_phy | LL-16 |
 | `oe ? 0 : 1'bz` wrapper | split into `(oe && !tx) ? 0 : 1'bz` | LL-17 |
 | Pad fan-out > 1 | reduce internal taps on bus_oe | LL-23 |
-| 0xE6 length 22→18 | patch L3.fields_tx + waiver | LL-22 |
+| 0xE6 length 22→18 | record conflict; amend L3.fields_tx only after specification acceptance, with evidence | LL-22 |
 | Symbolic VID / SN in fields_tx | resolve to OTP byte addresses in L11 | LL-19 |
 
 If the symptom is new, write a structural gate for it BEFORE
@@ -233,8 +235,9 @@ Phase 2+3 obligations. Missing native evidence is `NOT_MEASURED`.
 
 2. **Silently copying oracle bytes** — every spec → silicon delta
    must land in `waivers.json` with a link to the dump file. The
-   waiver IS the spec correction; the agent who reads the spec
-   next must see why the L1-L27 → RTL flow needed a delta.
+   waiver records the discrepancy and measurement; it is not itself
+   authority to correct the spec. An accepted input amendment must state
+   the changed requirement before the next author follows that delta.
 
 3. **Adding fixes without verifying the behavior** — reproduce each C-class
    defect with an input-derived executable challenge, fix its cause in the
@@ -264,6 +267,6 @@ for an unexecuted native tool. A missing value or original limit remains
   RTL + waivers form the Phase-3 input.
 - After FAIL with bounded retries exhausted: stop and report
   honestly. The silicon disagrees with the spec in ways the plugin
-  cannot detect; either patch the spec from oracle, or accept that
-  this IC class needs a different methodology (e.g., black-box
-  copy of a known-good SOF).
+  cannot detect from the input alone. Report the conflict and its
+  measurement; change required behavior only through an accepted input
+  amendment, not by copying a known-good SOF.
