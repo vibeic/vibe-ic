@@ -363,6 +363,8 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         return None
     if _is_sequential(ins):
         return None
+    if _EQ_LINE.search(prompt_text):
+        return _boolean_equation(prompt_text, ins, outs, top)
 
     # try the forms in order of decreasing specificity; the FIRST to fire wins.
     for builder in (_single_named_gate, _wire_passthrough, _gate_bank,

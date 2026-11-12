@@ -101,3 +101,31 @@ def test_public_cli_help_remains_usable(module):
                              sys.executable, str(path), "--help"], capture_output=True, text=True)
     assert result.returncode == 0 and "usage:" in result.stdout, result.stderr
 
+
+@pytest.mark.parametrize("expression", ["(~left) & right", "left & (~right)"])
+def test_complete_equation_supplies_gate_input_transform(tmp_path, expression):
+    text = ("The module implements an AND gate with an input inversion.\n"
+            f"The complete Boolean function result = {expression}.\n"
+            "module circuit_unit(input left,input right,output result);\nendmodule\n")
+    rtl = gates.synth(text, "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, f"""
+reg left,right;wire result;integer n;circuit_unit u(left,right,result);
+initial begin for(n=0;n<4;n=n+1)begin {{left,right}}=n;#1;
+if(result!==({expression}))$fatal(1,"input transform");end
+$display("CHECKED");$finish;end
+""")
+
+
+def test_conflicting_equations_do_not_fall_back_to_a_gate_label():
+    text = ("The module implements an AND gate. Boolean function result = left & right.\n"
+            "Boolean function result = left | right.\n"
+            "module circuit_unit(input left,input right,output result);\nendmodule\n")
+    assert gates.synth(text) is None
+
+
+def test_grid_load_action_is_not_inferred_from_ignored_data():
+    text = grid_brief("Rising edge clock. When load is low, data is copied to q; "
+                      "when load is high, data is ignored and the rule advances.")
+    assert grid.synth(text) is None
+

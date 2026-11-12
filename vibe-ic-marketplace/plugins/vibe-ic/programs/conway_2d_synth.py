@@ -273,6 +273,7 @@ def _extract_birth_survival(low: str) -> Optional[Tuple[Set[int], Set[int]]]:
 # gate 7 — per-clock single-step advance + sync active-high load
 # --------------------------------------------------------------------------- #
 def _control_ok(low: str) -> bool:
+    loads = set(re.findall(r"\bload\s+(?:is\s+)?(high|low|1|0)\s+cop(?:y|ies)\s+data\b", low))
     advance = ("each clock cycle" in low or "every clock cycle" in low
                or "per clock" in low or "one timestep every clock" in low
                or "one time step every clock" in low
@@ -283,7 +284,7 @@ def _control_ok(low: str) -> bool:
     step = ("time step" in low or "timestep" in low or "advance" in low
             or "next state" in low or "next step" in low)
     return (advance and step and bool(re.search(r"rising edge|positive edge|posedge", low))
-            and bool(re.search(r"load[^.]*?(?:high|1)[^.]*?data", low)))
+            and bool(loads) and loads <= {"high", "1"})
 
 
 # --------------------------------------------------------------------------- #
