@@ -1311,7 +1311,8 @@ def test_eqy_normalizes_gold_fsm_for_a_netlist_after_synthesis(tmp_path, differe
         assert rows["Yosys.EQY"] == ("FAIL" if different else "PASS"), result
         results[name] = ((directory / "equivalence.eqy").read_text().replace(str(netlist), "NETLIST")
                          .replace(str(directory), "VIEWS"),
-                         (directory / "scratch/partition.list").read_text())
+                         sorted(tuple(sorted(line.split())) for line in
+                                (directory / "scratch/partition.list").read_text().splitlines()))
     assert "\nfsm\n" in results["later"][0]
     assert results["later"] == results["synthesis"]
 
