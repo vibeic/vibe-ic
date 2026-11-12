@@ -158,7 +158,8 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     baseline = variants(project, level=0)[0]
     report_path = output / "results.json"
     if spool:
-        from flow_ppa_spool import collect, deadline, discard_job, not_returned, publish
+        from flow_ppa_spool import (collect, deadline, discard_job, memory_killed, not_returned,
+                                    publish, trial_resources)
         from _eda_pin import image_reference
         outbox, result_directory = (Path(path).resolve() for path in spool)
         if outbox == result_directory or any(path.is_relative_to(project)
@@ -167,12 +168,13 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         image = os.environ.get("VIBEIC_EDA_IMAGE") or image_reference()
         reference = None
 
-        def submit_spool(candidate):
+        def submit_spool(candidate, measured=True):
             average = None
             if reference and reference.get("cpu_seconds") and reference.get("wall_seconds"):
                 average = max(1, min(cpus, reference["cpu_seconds"] / reference["wall_seconds"]))
             return publish(project, outbox, candidate, cpus=cpus,
-                           flow_args=flow_args, level=level, image=image, avg_cpus=average)
+                           flow_args=flow_args, level=level, image=image, avg_cpus=average,
+                           **(trial_resources(reference) if measured else {}))
 
         reference_deadline = deadline()
         reference_job = submit_spool(baseline)
@@ -219,7 +221,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         report.update(knob_families=report["knob_families"] + sorted(axes), skipped_knobs=skipped)
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     if spool:
-        pending_jobs = {}
+        pending_jobs, first_attempts = {}, {}
         report.update(spool_output=str(outbox), spool_results=str(result_directory),
                       cpu_budget_per_job=cpus, jobs=None)
         for index, candidate in enumerate(candidates[1:], 1):
@@ -234,7 +236,26 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
                 completed = collect(job, result_directory, output / rows[index]["name"])
                 if completed is None and time.monotonic() >= expires:
                     completed = not_returned(job, output / rows[index]["name"], candidates[index])
+                if (completed is not None and index not in first_attempts and memory_killed(completed)
+                        and "memory_gib" in trial_resources(reference)):
+                    # The measured declaration set this container's limit: the
+                    # kill is not a result. Run once more at the reference's request.
+                    first_attempts[index] = {"spool_job": job, **{key: completed.get(key) for key in (
+                        "exit_code", "state", "detail", "resource_request", "resource_usage")}}
+                    discard_job(outbox, job)
+                    discard_job(result_directory, job)
+                    shutil.rmtree(output / rows[index]["name"], ignore_errors=True)
+                    job = submit_spool(candidates[index], measured=False)
+                    pending_jobs[index] = (job, deadline())
+                    rows[index] = {"name": rows[index]["name"], "project": str(output / rows[index]["name"]),
+                                   "overrides": candidates[index][1], "state": "QUEUED", "exit_code": None,
+                                   "rows": [], "metrics": {}, "all_pass": False, "spool_job": job,
+                                   "memory_limit_first_attempt": first_attempts[index]}
+                    report_path.write_text(json.dumps(report, indent=2) + "\n")
+                    continue
                 if completed is not None:
+                    if index in first_attempts:
+                        completed["memory_limit_first_attempt"] = first_attempts[index]
                     rows[index] = completed
                     del pending_jobs[index]
                     report_path.write_text(json.dumps(report, indent=2) + "\n")

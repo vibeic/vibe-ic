@@ -125,6 +125,22 @@ same CPU count is declared per job and concurrency belongs to the external
 dispatcher. Every proposal invokes the ordinary public entry with the same
 forwarded route/window arguments. Reports include each child's kernel CPU time
 and wall time; spool waiting/packaging is visible in total exploration wall time.
+The spool reference retains a conservative 60 GB disk and 4 GiB per CPU memory
+request. Subsequent Level 2 trial jobs request twice the reference's returned
+job-plus-owned-scratch size (including its collection archive), plus 2 GB,
+rounded up to GB. This is a size at completion with a margin for transient
+scratch and candidate growth, not a measured disk peak. When the container's
+native cgroup memory peak is available, trials request 1.5 times that peak plus
+1 GiB, rounded up with a 4 GiB floor; otherwise memory stays conservative.
+The same memory request controls the container limit; the disk request is a
+scheduler reservation and limits nothing. A candidate can need more memory
+than its reference did. The worker reads the kernel's `oom_kill` count for its
+container: a trial in which a process was killed at the limit returns
+NOT_MEASURED (its rows are kept apart as `killed_rows`), never a failed row.
+The driver reruns such a trial, or one whose container ended by SIGKILL without
+a report, once with the reference's conservative request and records the first
+attempt on the row. Missing disk measurements retain 60 GB. The grouped Level 3 search retains its conservative request;
+one Level 2 reference does not size a full native search population.
 
 Only an all-PASS result with comparable native PPA can win. The objective retains
 raw area, power and slack, and computes percentage improvement against the

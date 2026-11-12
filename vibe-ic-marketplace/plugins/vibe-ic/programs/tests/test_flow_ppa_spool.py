@@ -11,19 +11,22 @@ import flow_ppa_spool as spool
 import flow_explore
 
 
-def test_spool_driver_collects_after_dispatcher_consumed_the_outbox(tmp_path, monkeypatch):
+@pytest.mark.parametrize('measured', [False, True])
+def test_spool_driver_collects_after_dispatcher_consumed_the_outbox(tmp_path, monkeypatch, measured):
     project = tmp_path / 'project'
     project.mkdir()
     outbox, results = tmp_path / 'outbox', tmp_path / 'returned'
     outbox.mkdir()
     published = []
     averages = []
+    requests = []
 
     def publish(project, output, variant, **kwargs):
         name, overrides = variant
         job = 'job-' + name
         published.append(name)
         averages.append(kwargs['avg_cpus'])
+        requests.append({key: kwargs[key] for key in ('disk_gb', 'memory_gib') if key in kwargs})
         # A dispatcher may consume the author copy before returning a result.
         folder = output / job
         folder.mkdir()
@@ -37,6 +40,8 @@ def test_spool_driver_collects_after_dispatcher_consumed_the_outbox(tmp_path, mo
         return {'name': job.removeprefix('job-'), 'project': str(destination),
                 'overrides': {}, 'exit_code': 0, 'all_pass': True, 'state': 'COMPLETED',
                 'cpu_seconds': 3, 'wall_seconds': 2,
+                'resource_usage': {'disk_bytes': 1_600_000_000,
+                    'memory_peak_bytes': 3 * 2**30} if measured else {},
                 'rows': [{'name': 'native_mapping', 'status': 'PASS'}], 'metrics': {},
                 'resolved_settings': {}, 'native_activity': {}}
 
@@ -53,6 +58,7 @@ def test_spool_driver_collects_after_dispatcher_consumed_the_outbox(tmp_path, mo
     assert report['selected'] == 'reference'
     assert published == ['reference', 'candidate']
     assert averages == [None, 1.5]
+    assert requests == [{}, {'disk_gb': 6, 'memory_gib': 6} if measured else {}]
     assert list(outbox.iterdir()) == []
     assert list(results.iterdir()) == []
 
@@ -112,6 +118,9 @@ sys.exit(CODE)
     assert row["all_pass"] == (native_exit == 0)
     assert row["metrics"]["power__total"] == 1
     assert row["cpu_seconds"] > 0
+    assert row['resource_usage']['disk_bytes'] > len(complete)
+    assert row['resource_request'] == {'cpus': 2, 'avg_cpus': 1.5, 'disk_gb': 60, 'memory_gib': 8}
+    assert row['resource_usage'] == json.loads((returned / 'reports/trial.json').read_text())['resource_usage']
     assert row["project"] == str(output)
     state = json.loads((output / "steps/native_mapping/state_out.json").read_text())
     assert Path(state["odb"]).read_text() == "neutral native view"
@@ -198,8 +207,10 @@ def test_spool_launch_uses_the_callers_scratch_directory(tmp_path, monkeypatch, 
     project = tmp_path / 'source'
     project.mkdir()
     job = spool.publish(project, tmp_path / 'outbox', ('reference', {}), cpus=2,
-                        flow_args=(), level=2, image='eda:unit')
+                        flow_args=(), level=2, image='eda:unit', disk_gb=9, memory_gib=6)
     folder = tmp_path / 'outbox' / job
+    spec = json.loads((folder / 'job.json').read_text())
+    assert (spec['disk_gb'], spec['memory_gib']) == (9, 6)
     binaries = tmp_path / 'bin'
     binaries.mkdir()
     docker = binaries / 'docker'
@@ -219,6 +230,84 @@ def test_spool_launch_uses_the_callers_scratch_directory(tmp_path, monkeypatch, 
     result = subprocess.run(['bash', str(folder / 'run.sh')], capture_output=True, text=True)
     assert result.returncode == 125
     assert f'{scratch}:/scratch:rw' in capture.read_text().splitlines()
+    assert capture.read_text().splitlines().count('6g') == 2
     assert (folder / 'exit-code.txt').read_text().strip() == '125'
     assert (folder / 'reports/project.tar.gz').is_file()
     assert json.loads((folder / 'reports/trial.json').read_text())['state'] == 'NOT_MEASURED'
+
+
+def test_disk_measurement_does_not_invent_a_missing_memory_peak():
+    request = spool.trial_resources({'resource_usage': {'disk_bytes': 3_200_000_000}})
+    assert request == {'disk_gb': 9}
+
+
+@pytest.mark.parametrize('counter,kills', [('low 0\noom 3\noom_kill 2\n', 2), ('oom_kill 0\n', 0), (None, None)])
+def test_worker_reports_a_memory_limit_kill_as_not_measured(tmp_path, monkeypatch, counter, kills):
+    project = tmp_path / 'source'
+    project.mkdir()
+    job = spool.publish(project, tmp_path / 'outbox', ('candidate', {}), cpus=2,
+                        flow_args=(), level=2, image='eda:unit', disk_gb=9, memory_gib=6)
+    folder = tmp_path / 'outbox' / job
+    events = tmp_path / 'memory.events'
+    if counter is not None:
+        events.write_text(counter)
+    monkeypatch.setattr(spool, 'OOM_COUNTERS', (events,))
+    failed = [{'name': 'final_adopted_netlist_equivalence', 'status': 'FAIL'}]
+    monkeypatch.setattr(flow_explore, 'run_variant', lambda *a, **kw: {
+        'exit_code': 1, 'all_pass': False, 'state': 'COMPLETED', 'rows': list(failed), 'metrics': {}})
+    assert spool.worker(folder) == 1
+    row = json.loads((folder / 'metrics.json').read_text())
+    assert row['resource_usage'].get('memory_kills') == kills
+    if kills:
+        assert row['state'] == 'NOT_MEASURED' and row['rows'] == [] and row['killed_rows'] == failed
+        assert '6 GiB' in row['detail']
+        assert spool.memory_killed(row)
+    else:
+        assert row['state'] == 'COMPLETED' and row['rows'] == failed
+        assert not spool.memory_killed(row)
+
+
+@pytest.mark.parametrize('first', ['counter', 'sigkill', 'clean'])
+@pytest.mark.parametrize('measured', [False, True])
+def test_memory_limit_kill_reruns_once_at_the_reference_request(tmp_path, monkeypatch, first, measured):
+    project = tmp_path / 'project'
+    project.mkdir()
+    published = []
+
+    def publish(project, outbox, variant, **kwargs):
+        published.append((variant[0], kwargs.get('memory_gib')))
+        return f'{variant[0]}-{len(published)}'
+
+    def collect(job, results, destination):
+        row = {'name': job.rsplit('-', 1)[0], 'project': str(destination), 'overrides': {},
+               'exit_code': 0, 'all_pass': True, 'state': 'COMPLETED',
+               'resource_usage': {'disk_bytes': 10**9, 'memory_peak_bytes': 3 * 2**30} if measured else {},
+               'rows': [{'name': 'native_mapping', 'status': 'PASS'}], 'metrics': {},
+               'resolved_settings': {}, 'native_activity': {}}
+        if job == 'candidate-2' and first == 'counter':
+            row.update(exit_code=1, all_pass=False, state='NOT_MEASURED', rows=[],
+                       resource_usage={'memory_kills': 1})
+        if job == 'candidate-2' and first == 'sigkill':
+            row.update(exit_code=137, all_pass=False, state='NOT_MEASURED', rows=[], resource_usage={})
+        return row
+
+    monkeypatch.setattr(spool, 'publish', publish)
+    monkeypatch.setattr(spool, 'collect', collect)
+    monkeypatch.setattr(flow_explore, 'variants', lambda *a, **kw:
+                        [('reference', {}), ('candidate', {'FP_CORE_UTIL': 35})])
+    report = flow_explore.explore(project, tmp_path / 'output', ppa_level=2,
+                                  spool=(tmp_path / 'outbox', tmp_path / 'returned'))
+    row = report['variants'][1]
+    limit = 6 if measured else None
+    if measured and first != 'clean':
+        # The kill came from the measured declaration: one rerun at the reference's request.
+        assert published == [('reference', None), ('candidate', limit), ('candidate', None)]
+        assert row['all_pass'] and row['rows']
+        assert row['memory_limit_first_attempt']['spool_job'] == 'candidate-2'
+    else:
+        # Already at the reference's request (or no kill): the returned result stands.
+        assert published == [('reference', None), ('candidate', limit)]
+        assert 'memory_limit_first_attempt' not in row
+        assert row['all_pass'] == (first == 'clean')
+        if first != 'clean':
+            assert row['state'] == 'NOT_MEASURED'
