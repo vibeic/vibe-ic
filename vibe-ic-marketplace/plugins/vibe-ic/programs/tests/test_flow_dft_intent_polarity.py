@@ -21,3 +21,26 @@ def test_unsettled_polarity_is_not_a_hardware_declaration(tmp_path, text, status
     assert fields["dft_intent_status"] == status
     assert fields["dft_present"] is (True if status == "REQUIRED" else False if status == "NOT_REQUIRED" else None)
     assert fields["dft_intent_evidence"]
+
+
+def test_noninterference_does_not_declare_scan_absent(tmp_path):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text("扫描逻辑不得影响正常功能。")
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == "UNDETERMINED"
+    assert fields["dft_present"] is None
+
+
+@pytest.mark.parametrize("text", [
+    "The delivered device must never include DFT; the chain count is optional.",
+    "The DFT implementation shall remove no functional state.",
+    "## Hardware\nScan is required.\n## Open decisions\nWe have not decided whether to include it in this delivery.",
+])
+def test_unrelated_qualifiers_and_formatting_cannot_settle_ambiguous_scope(tmp_path, text):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == "UNDETERMINED"
+    assert fields["dft_present"] is None

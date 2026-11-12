@@ -58,7 +58,7 @@ _INTENT_CARRY_RE = re.compile(
 _INTENT_NEGATIVE_RE = re.compile(
     r"\bnot\s+(?:(?:currently|explicitly|necessarily|yet)\s+)?(?:(?:be|to)\s+)?(?:require[sd]?|need(?:ed)?|include[sd]?|insert(?:ed)?|implement(?:ed)?|present|part|use[sd]?|carry|applicable|planned)\b"
     r"|\b(?:exclude[sd]?|omit(?:s|ted)?|remove[sd]?|out\s+of\s+scope|prohibited|forbidden)\b"
-    r"|(?:不|无|無|毋)(?:应|應|需要|需|须|須|要求|采用|採用|包含|包括|实施|實施|做|交付|交)|不得|禁止|删除|刪除|取消|省略", re.I)
+    r"|(?:不|无|無|毋)(?:需要|需|须|須|要求|采用|採用|包含|包括|实施|實施|做|交付|交)|删除|刪除|取消|省略|排除", re.I)
 _INTENT_ADMIN_OBJECT_RE = re.compile(
     r"\b(?:reports?|plans?|strateg(?:y|ies)|estimates?|stud(?:y|ies)|analys[ie]s|proposals?)\b"
     r"|方案|策略|报告|報告|说明|說明|成本|估算|计划|計畫", re.I)
@@ -70,7 +70,7 @@ _INTENT_DELIVERY_RE = re.compile(
 _INTENT_SCOPE_RE = re.compile(
     r"\b(?:includ\w*|requir\w*|option|scope|deliver\w*|revision|contract)\b|是否|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
-_POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|不|无|無|毋|未|没|沒|非|排除", re.I)
+_POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
     "transition": (r"\btransition\s+faults?\b", "early_atpg"),
@@ -94,12 +94,30 @@ def _clauses(text: str):
     return re.split(r"[;；,，]|\s+(?:and|but|however)\s+|并且|並且|且|但是|但", text, flags=re.I)
 
 
+def _leading_frame(clauses):
+    leading = []
+    for clause in clauses:
+        if _test_objects(clause):
+            break
+        leading.append(clause)
+    return " ".join(leading)
+
+
+def _optional_frame(frame):
+    return any(match.group(0).lower() not in {"may", "might", "could"}
+               and re.fullmatch(r"\W*(?:(?:for|as|in)\s+)?(?:(?:an?|the|this)\s+)?",
+                                frame[:match.start()].rsplit(":", 1)[-1], re.I)
+               for match in _INTENT_OPTION_RE.finditer(frame))
+
+
 def _unsettled_polarity(text: str) -> bool:
-    if _INTENT_OPTION_RE.search(text):
+    clauses = _clauses(text)
+    if _optional_frame(_leading_frame(clauses)):
         return False
     return any(_POLARITY_RE.search(clause)
                and (_test_objects(clause) or _INTENT_DELIVERY_RE.search(text))
-               and not _denied_test_claim(clause) for clause in _clauses(text))
+               and not _INTENT_OPTION_RE.search(clause)
+               and not _denied_test_claim(clause) for clause in clauses)
 
 
 def _delivered_test_claim(text: str) -> bool:
@@ -128,13 +146,22 @@ def _delivered_test_claim(text: str) -> bool:
 
 
 def _denied_test_claim(text: str) -> bool:
-    objects = _test_objects(text)
-    negated_action = re.search(
-        r"\b(?:not|\w+n['’]t)\s+(?:(?:be|to)\s+)?(?:" + _INTENT_CARRY_RE.pattern + ")",
-        text, re.I)
-    return bool(objects and (_INTENT_NEGATIVE_RE.search(text) or negated_action or any(
-        re.search(r"\b(?:no|without)\s+(?:[\w-]+\s+){0,3}$", text[:match.start()], re.I)
-        for match in objects)))
+    action = (r"(?:\b(?:not|\w+n['’]t)\s+(?:(?:be|to)\s+)?|(?:不(?:应|應)?|不得|禁止)\s*)"
+              r"(?:" + _INTENT_CARRY_RE.pattern + ")")
+    modifiers = r"(?:\s+(?:the|any|all|internal|production|full|serial)|全|内部|內部|任何)*\s*$"
+    for match in _test_objects(text):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search("(?:" + _INTENT_NEGATIVE_RE.pattern + "|" + action + ")" + modifiers, before, re.I):
+            return True
+        if re.search(r"\b(?:no|without)\s+(?:[\w-]+\s+){0,3}$", before, re.I):
+            return True
+        if re.match(r"\s*(?:[\w-]+\s+){0,3}(?:(?:is|are|must|shall|will|should)\s+)?not\s+(?:be\s+)?"
+                    r"(?:required|planned|needed|included|present|implemented)\b", after, re.I):
+            return True
+        if re.match(r"\s*(?:[\w-]+\s+){0,3}(?:(?:is|are)\s+|(?:must|shall|will|should)\s+be\s+)"
+                    r"(?:excluded|removed|omitted|prohibited|forbidden|out\s+of\s+scope)\b", after, re.I):
+            return True
+    return False
 
 
 def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
@@ -193,18 +220,19 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     required, excluded, denied, pending, contextual = [], [], [], [], []
     blocks = {}
     for text, source in statements:
-        blocks.setdefault((source["document"], source["section"]), []).append((text, source))
+        if not _INTENT_OPTION_RE.search(source["section"]):
+            blocks.setdefault(source["document"], []).append((text, source))
     for text, source in mentions:
-        context = blocks[(source["document"], source["section"])]
+        if _INTENT_OPTION_RE.search(source.get("section", "")):
+            excluded.append((text, source))
+            continue
+        context = blocks[source["document"]]
         unresolved = [(sentence, citation) for sentence, citation in context
                       if (_INTENT_PENDING_RE.search(sentence) and _INTENT_SCOPE_RE.search(sentence))
                       or _unsettled_polarity(sentence)]
         if unresolved and not source.get("heading"):
             pending.append((text, source))
             contextual.extend(unresolved)
-            continue
-        if _INTENT_OPTION_RE.search(source.get("section", "")):
-            excluded.append((text, source))
             continue
         if source.get("heading"):
             continue
@@ -214,20 +242,11 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
         # Polarity belongs to the claim about the delivered test object,
         # rather than to another obligation in the same sentence.
         clauses = _clauses(text)
-        leading = []
-        for clause in clauses:
-            if _test_objects(clause):
-                break
-            leading.append(clause)
-        frame = " ".join(leading)
+        frame = _leading_frame(clauses)
         if _INTENT_ADMIN_ACTION_RE.search(frame):
             pending.append((text, source))
             continue
-        qualifiers = list(_INTENT_OPTION_RE.finditer(frame))
-        if any(match.group(0).lower() not in {"may", "might", "could"}
-               and re.fullmatch(r"\W*(?:(?:for|as|in)\s+)?(?:(?:an?|the|this)\s+)?",
-                                frame[:match.start()].rsplit(":", 1)[-1], re.I)
-               for match in qualifiers):
+        if _optional_frame(frame):
             excluded.append((text, source))
             continue
         if re.search(r"\b(?:if|unless|whether)\b|如果|假如|若|是否", frame, re.I):
