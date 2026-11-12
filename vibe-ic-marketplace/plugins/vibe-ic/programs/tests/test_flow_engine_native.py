@@ -209,11 +209,11 @@ def test_failed_inout_transform_cannot_reuse_candidate(
 
     chain.state = before
     chain.restore(directory)
-    assert chain.state[DesignFormat.GDS] == expected
+    assert chain.state.get_by_df(DesignFormat.GDS) == expected
     downstream = chain.execute(tmp_path / "downstream", {"steps": [Consumer.id]})
     assert consumed == ([b"original candidate"] if restore_input else [])
     assert downstream.native_steps[0]["status"] == ("PASS" if restore_input else "NOT_MEASURED")
-    assert json.loads((tmp_path / "downstream/test_candidateconsumer/state_in.json").read_text())["gds"] == expected
+    assert json.loads((tmp_path / "downstream/test_candidateconsumer/state_in.json").read_text()).get("gds") == expected
 
 
 def test_checker_failure_preserves_actual_candidate(tmp_path, native_candidate_chain):
