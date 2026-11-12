@@ -7,11 +7,6 @@ import re
 import sys
 
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _reset_input_semantics import event_declarations
-from _specrtl_common import _detect_reset
-
-
 def _parse_ports(prompt):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import port_parser
@@ -192,6 +187,7 @@ def _try_rotator(text, ins, outs, top):
 
 
 def _try_load_shift(text, ins, outs, top):
+    from _specrtl_common import _detect_reset
     clk = _find(ins, "clk", "clock")
     if not clk:
         return None
@@ -270,6 +266,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if not _is_shift_family(prompt_text):
         return None
     ins, outs = _parse_ports(prompt_text)
+    from _reset_input_semantics import event_declarations
     # dialect, which port_parser cannot read without the bridge), fall straight
     # through to the dialect.
     if ins and outs and len(outs) == 1:
@@ -277,6 +274,10 @@ def synth(prompt_text: str, top: str = "TopModule"):
         if not clk or {e["edge"] for e in event_declarations(prompt_text, clock_name=clk[0]) if e["name"] == clk[0]} != {"posedge"}:
             return None
         if not re.search(r"load\s+(?:input\s+)?(?:has\s+higher|takes)\s+priority", prompt_text, re.I):
+            return None
+        controls = [_find(ins, "load", "ld"), _find(ins, "ena", "enable", "en")]
+        if any(port and not re.search(rf"\b{re.escape(port[0])}\s+is\s+active[- ]high\b", prompt_text, re.I)
+               for port in controls):
             return None
         for fn in (_try_barrel, _try_rotator, _try_load_shift):
             try:

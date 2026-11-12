@@ -41,7 +41,6 @@ _NOT_A_PORT_NAME = {
 
 
 # --------------------------------------------------------------------------- #
-# Module name comes from the supplied prompt/context through the bridge.
 # --------------------------------------------------------------------------- #
 def _toplevel(record: dict) -> Optional[str]:
     try:
@@ -311,7 +310,6 @@ def _try_barrel_rotate(prompt: str, ins, outs, top) -> Optional[str]:
         # no clock and not stated combinational -> can't decide timing -> SKIP
         return None
 
-    # Output roles must be fully represented.
     status = None
     for n, w in outs:
         if (n, w) != data_out and w == 1 and re.search(r"status|active|state", n, re.I):
@@ -362,9 +360,6 @@ def _try_barrel_rotate(prompt: str, ins, outs, top) -> Optional[str]:
         lines += ["endmodule", ""]
         return "\n".join(lines)
 
-
-
-
 # =========================================================================== #
 # FAMILY 2 — saturating / specialized counter
 # =========================================================================== #
@@ -404,7 +399,6 @@ def _try_saturating_counter(prompt: str, ins, outs, top) -> Optional[str]:
                      r"does\s+not\s+exceed|does\s+not\s+wrap|without\s+wrap|capped", low):
         return None
 
-    # Reset value must be stated.
     rv = None
     mrv = re.search(r"reset[^.]{0,80}?to\s+(\d+)", low)
     if mrv:
@@ -487,9 +481,6 @@ _BUILDERS = (_try_barrel_rotate, _try_saturating_counter)
 
 
 def solve(record: dict) -> Optional[str]:
-    """Emit deterministic RTL (module named per the prompt/context) for a
-    barrel-shift / rotate or saturating / specialized-counter design, or None
-    (SKIP) on ANY ambiguity / unstated governing fact / non-member design."""
     if not isinstance(record, dict):
         return None
     top = _toplevel(record)

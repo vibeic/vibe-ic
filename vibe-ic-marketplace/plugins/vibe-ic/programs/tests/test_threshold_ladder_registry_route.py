@@ -47,7 +47,7 @@ module TopModule (
 """
 
 UNQUALIFIED_LADDER = LADDER
-LADDER += "\nUpdate on the rising clk edge. When zone does not change, boost holds its value.\n"
+LADDER += "\nUpdate on the rising clk edge. When zone does not change, boost holds its value. Above the highest sensor, boost is deasserted.\n"
 
 
 def test_missing_clock_and_hold_facts_route_to_existing_fallback():

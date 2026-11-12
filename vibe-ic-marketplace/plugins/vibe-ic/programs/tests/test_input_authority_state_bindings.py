@@ -110,6 +110,7 @@ module ShiftUnit(input clk, input E, input R, input L, input w, output q);
 def test_explicit_shift_codes_and_priority_remain_supported():
     text = """
 Arithmetic shift register. load has higher priority than ena.
+load is active-high. ena is active-high.
 Update on the rising clk edge.
 2'b0: shift left by 1 bit.
 2'b1: shift right by 1 bit.
@@ -117,6 +118,7 @@ module ShiftUnit(input clk, input load, input ena, input amount,
 input [3:0] data, output [3:0] q);
 """
     assert shift.synth(text, "ShiftUnit") is not None
+    assert shift.synth(text.replace("load is active-high", "load is active-low"), "ShiftUnit") is None
 
 
 def test_explicit_saturating_unit_step_remains_supported():

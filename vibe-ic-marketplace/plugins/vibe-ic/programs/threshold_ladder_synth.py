@@ -183,11 +183,16 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         return None
     direction, comparison = relation
     counts = [str(len(out_names))] + [w for w, n in _NUMBER_WORD.items() if n == len(out_names)]
-    bottom_override = bool(re.search(
+    reset_bottom = bool(re.search(
         rf"reset[^.]*no sensors?\s+asserted,? and all ({'|'.join(counts)}) outputs? asserted",
         prompt_text, re.I))
-    if not bottom_override or not re.search(rf"\b{re.escape(direction)}\b[^.]*\b(?:retain|hold)\w*\b", prompt_text, re.I):
+    if not reset_bottom or not re.search(rf"\b{re.escape(direction)}\b[^.]*\b(?:retain|hold)\w*\b", prompt_text, re.I):
         return None
+    normal = ".".join(clause for clause in re.split(r"[.;]", prompt_text) if not re.search(r"\breset\b", clause, re.I))
+    bottom_override = bool(re.search(
+        rf"\bbelow\b[^.]*\b{re.escape(direction)}\b[^.]*\b(?:enabled|asserted)\b", normal, re.I))
+    top_override = bool(re.search(
+        rf"\babove\b[^.]*\b{re.escape(direction)}\b[^.]*\b(?:disabled|deasserted)\b", normal, re.I))
     rst = _reset(prompt_text, in_names)
     if rst is None:
         return None
@@ -222,7 +227,7 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
                 # Explicit extremes override only their own rows.
                 if k == 0 and bottom_override:
                     assigns.append(f"{o} = 1'b1;")
-                elif k == n_zones - 1 and not zone_outs[k]:
+                elif k == n_zones - 1 and top_override:
                     assigns.append(f"{o} = 1'b0;")
                 else:
                     assigns.append(f"{o} = direction_asserted;")
