@@ -294,3 +294,40 @@ for(n=0;n<8;n=n+1)tick;if(q!==6)$fatal(1,"maximum clamp");
 up=0;for(n=0;n<8;n=n+1)tick;if(q!==1)$fatal(1,"minimum clamp");
 $display("CHECKED");$finish;end
 """)
+
+
+def test_signed_add_overflow_includes_carry_operand(tmp_path):
+    record = {"input": {"prompt": """Design a module named circuit_unit.
+Signed two's-complement combinational adder, result is a+b+cin truncated to4bits.
+Overflow is1 when the mathematical sum is outside the signed4bit range, otherwise0.
+## Inputs
+- a (4 bits)
+- b (4 bits)
+- cin (1 bit)
+## Outputs
+- result (4 bits)
+- overflow (1 bit)
+"""}}
+    rtl = variants.solve(record)
+    assert rtl
+    simulate(tmp_path, rtl, """
+reg[3:0]a,b;reg cin;wire[3:0]result;wire overflow;integer x,y,c,sa,sb,total;
+circuit_unit u(a,b,cin,result,overflow);
+initial begin for(x=0;x<16;x=x+1)for(y=0;y<16;y=y+1)for(c=0;c<2;c=c+1)begin
+a=x;b=y;cin=c;sa=(x<8)?x:x-16;sb=(y<8)?y:y-16;total=sa+sb+c;#1;
+if(result!==(total&15)||overflow!==((total < -8)||(total > 7)))$fatal(1,"signed carry overflow");end
+$display("CHECKED");$finish;end
+""")
+
+
+def test_unimplemented_multiply_flags_decline():
+    record = {"input": {"prompt": """Design a module named circuit_unit.
+Signed combinational multiplier with mathematical product overflow.
+## Inputs
+- a (4 bits)
+- b (4 bits)
+## Outputs
+- result (4 bits)
+- overflow (1 bit)
+"""}}
+    assert variants.solve(record) is None

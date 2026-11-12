@@ -229,7 +229,7 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
     if aw != bw or aw < 1:
         return None
 
-    if is_sat:
+    if is_sat or (is_mul and (cin or cout or ovf or borrow)):
         return None
 
     if is_addsub_mode:
@@ -296,7 +296,7 @@ def _flag_exprs(a, b, res, cout, ovf, zero, neg, borrow, cin, is_sub, is_mul
                 f"({a[0]}[{msb}] & ~{b[0]}[{msb}] & ~_ov[{msb}]) | "
                 f"(~{a[0]}[{msb}] & {b[0]}[{msb}] & _ov[{msb}]);")
         else:
-            out.append(f"    wire [{aw-1}:0] _ov = {a[0]} + {b[0]};")
+            out.append(f"    wire [{aw-1}:0] _ov = {a[0]} + {b[0]}{' + ' + cin[0] if cin else ''};")
             out.append(
                 f"    assign {ovf[0]} = "
                 f"(~({a[0]}[{msb}] ^ {b[0]}[{msb}])) & "
