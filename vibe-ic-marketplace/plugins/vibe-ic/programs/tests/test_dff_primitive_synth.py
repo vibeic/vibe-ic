@@ -144,7 +144,7 @@ def test_bare_dff_emits_register():
 
 
 def test_sync_reset_dff_emits_reset_to_zero():
-    rtl = D.synth(_SYNC_RESET_DFF, "TopModule")
+    rtl = D.synth(_SYNC_RESET_DFF + "\nClock clk triggers on its positive edge.", "TopModule")
     assert rtl is not None
     assert "input r" in rtl
     assert "if (r)" in rtl
@@ -180,3 +180,7 @@ def test_dff_skips_when_no_dff_cue():
 # Explicit directions remain authoritative for a familiar primitive.
 def test_dff_declines_an_input_declared_as_the_state_output():
     assert D.synth(_BARE_DFF.replace(" - output q", " - input q"), "Storage") is None
+
+
+def test_sync_reset_without_clock_edge_declines():
+    assert D.synth(_SYNC_RESET_DFF, "TopModule") is None

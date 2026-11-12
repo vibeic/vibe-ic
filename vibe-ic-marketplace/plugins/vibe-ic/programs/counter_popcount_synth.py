@@ -1,21 +1,5 @@
 #!/usr/bin/env python3
-"""counter_popcount_synth.py — deterministic SOLVER for the counter / popcount /
-parity-reduction family (bucket-② spec -> bucket-① RTL, blind).
-
-Three STATED-structure shapes are fully determined by the prompt, so they can be
-EMITTED deterministically without any model judgment:
-
-This is the EMITTER. parametric_spec_extractor may hold counter FACTS; this
-module turns the stated structure into RTL. It REUSES port_parser.parse_ports
-(bullet form OR Verilog module header — the VerilogEval v2/human twins).
-
-§4.05 NO-LEAK: any ambiguity -> return None (SKIP). The emitter never guesses a
-width, a modulus, a reset value, a count direction, or a parity sense that the
-prompt did not state. General / chip-agnostic — keys on STATED structure only,
-never on problem names.
-
-API: synth(prompt_text, top="TopModule") -> str | None  +  __main__
-"""
+"""Emit input-specified counter and reduction structures, or return None."""
 from __future__ import annotations
 
 import math
@@ -58,6 +42,8 @@ def _try_popcount(prompt, ins, outs, top):
     out_name, out_w = outs[0]
     if in_w < 1 or out_w < 1:
         return None
+    if not re.fullmatch(rf"Return the population count of (?:the input vector|{re.escape(in_name)})\.", prompt, re.I):
+        return None
     # output must be able to hold 0..N (N = in_w). Required width = bits to hold N.
     need = max(1, math.ceil(math.log2(in_w + 1)))
     if out_w < need:
@@ -85,7 +71,7 @@ def _try_popcount(prompt, ins, outs, top):
 # (b) parity / reduction XOR
 # ---------------------------------------------------------------------------
 def _try_parity(prompt, ins, outs, top):
-    if not re.search(r"parity|reduction|XOR\s+of\s+all|exclusive[- ]or\s+of\s+all",
+    if not re.search(r"parity|reduction|XN?OR\s+of\s+all|exclusive[- ]or\s+of\s+all",
                      prompt, re.I):
         return None
     # exactly one input bus, exactly one 1-bit output.
@@ -95,24 +81,10 @@ def _try_parity(prompt, ins, outs, top):
     out_name, out_w = outs[0]
     if out_w != 1 or in_w < 1:
         return None
-    # even-vs-odd SENSE must be unambiguously stated.
-    has_even = bool(re.search(r"\beven\b", prompt, re.I))
-    has_odd = bool(re.search(r"\bodd\b", prompt, re.I))
-    if has_even and not has_odd:
-        op = "^"          # even parity == XOR of all bits
-    elif has_odd and not has_even:
-        op = "~^"         # odd parity == XNOR of all bits
-    elif not has_even and not has_odd:
-        # No even/odd word: only safe if the prompt LITERALLY says it is the XOR
-        # of all the data bits (== even parity). Any "reduction" without the
-        # operator named is ambiguous (could be AND/OR/XOR) -> SKIP.
-        if re.search(r"\bXOR\b\s+of\s+all|\^\s*{?\s*" + re.escape(in_name),
-                     prompt, re.I):
-            op = "^"
-        else:
-            return None
-    else:
-        return None       # both "even" and "odd" present -> ambiguous -> SKIP
+    match = re.fullmatch(rf"{re.escape(out_name)}\s*=\s*(XOR|XNOR) of all bits of {re.escape(in_name)}\.", prompt, re.I)
+    if not match:
+        return None
+    op = "^" if match[1].upper() == "XOR" else "~^"
     in_decl = f"input [{in_w-1}:0] {in_name}" if in_w > 1 else f"input {in_name}"
     out_decl = f"output {out_name}"
     body = f"  assign {out_name} = {op}{in_name};\n"
@@ -131,6 +103,9 @@ def _i(s):
 
 def _try_counter(prompt, ins, outs, top):
     low = prompt.lower()
+    from dff_edge_synth import _clock_edge
+    if _clock_edge(prompt) != "posedge":
+        return None
     if "counter" not in low and "counts" not in low and "count " not in low:
         return None
     # Direction must be UP. Any down/decrement language -> not this shape -> SKIP.
@@ -162,23 +137,8 @@ def _try_counter(prompt, ins, outs, top):
             r"active\s+high|active-high", low):
         return None  # reset polarity / sync-ness not unambiguously stated -> SKIP
 
-    # optional single count-enable: any 1-bit input that is neither clk nor reset.
-    enables = [(n, w) for (n, w) in ins
-               if n != clk and n != rst]
-    if len(enables) > 1:
-        return None  # more than one extra control -> ambiguous -> SKIP
-    ena = None
-    if enables:
-        en_name, en_w = enables[0]
-        if en_w != 1:
-            return None
-        # the prompt must describe it as an increment-enable / pause control.
-        if not re.search(
-                re.escape(en_name) + r"[^.]{0,120}?(increment|count|enable|pause)|"
-                r"(increment|count|enable|pause)[^.]{0,120}?" + re.escape(en_name),
-                prompt, re.I | re.S):
-            return None
-        ena = en_name
+    if len(ins) != 2:
+        return None
 
     # ---- modulus + reset value, from STATED range/period ----
     start = end = reset_val = None
@@ -220,48 +180,15 @@ def _try_counter(prompt, ins, outs, top):
     if (1 << q_w) <= end:
         return None
 
-    # ---- emit ----
-    ports = [f"input {clk}", f"input {rst}"]
-    if ena:
-        ports.append(f"input {ena}")
-    ports.append(f"output reg [{q_w-1}:0] {q_name}" if q_w > 1
-                 else f"output reg {q_name}")
-
-    # wrap when q == end (or reset) -> start; else q+1. reset has top priority.
-    inc = f"if ({q_name} == {end})\n        {q_name} <= {start};\n      else\n        {q_name} <= {q_name} + 1;"
-    if ena:
-        body = (
-            f"  always @(posedge {clk}) begin\n"
-            f"    if ({rst})\n"
-            f"      {q_name} <= {reset_val};\n"
-            f"    else if ({ena}) begin\n"
-            f"      {inc}\n"
-            f"    end\n"
-            f"  end\n"
-        )
-    else:
-        # fold reset and wrap into one branch (reset value may differ from start,
-        # so keep them separate when they differ).
-        if reset_val == start:
-            body = (
-                f"  always @(posedge {clk}) begin\n"
-                f"    if ({rst} || {q_name} == {end})\n"
-                f"      {q_name} <= {start};\n"
-                f"    else\n"
-                f"      {q_name} <= {q_name} + 1;\n"
-                f"  end\n"
-            )
-        else:
-            body = (
-                f"  always @(posedge {clk}) begin\n"
-                f"    if ({rst})\n"
-                f"      {q_name} <= {reset_val};\n"
-                f"    else if ({q_name} == {end})\n"
-                f"      {q_name} <= {start};\n"
-                f"    else\n"
-                f"      {q_name} <= {q_name} + 1;\n"
-                f"  end\n"
-            )
+    if not re.fullmatch(rf"A counter counts from {start} through {end}\. "
+                        rf"On the positive edge of {re.escape(clk)} it increments\. "
+                        rf"The synchronous active-high {re.escape(rst)} resets to {reset_val}\.", prompt, re.I):
+        return None
+    ports = [f"input {clk}", f"input {rst}", f"output reg [{q_w-1}:0] {q_name}"]
+    body = (f"  always @(posedge {clk}) begin\n"
+            f"    if ({rst}) {q_name} <= {reset_val};\n"
+            f"    else if ({q_name} == {end}) {q_name} <= {start};\n"
+            f"    else {q_name} <= {q_name} + 1;\n  end\n")
     return _emit(top, ports, body)
 
 
@@ -280,6 +207,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if not outs:
         return None
 
+    prompt_text = re.sub(r"\bmodule\s+\w+\s*\([^;]*\)\s*;\s*endmodule\b", "", prompt_text).strip()
     # Try each shape; the prompt structure makes them mutually exclusive in
     # practice (popcount has a multi-bit out, parity a 1-bit out + parity word,
     # counter is clocked). Order popcount -> parity -> counter.
