@@ -1,54 +1,5 @@
 #!/usr/bin/env python3
-"""memory_synth.py — a DETERMINISTIC solver for the CVDP parameterized MEMORY
-family of "code generation" problems: synchronous FIFO, LIFO / stack, single- and
-dual-port RAM, ROM (stated contents), and the register file.
-
-WHY a dedicated CVDP memory solver (and not memory_array_synth):
-  * programs/memory_array_synth.py is the RTLLM/VerilogEval-phrased memory solver:
-    it reads ports through `prose_port_block_read.bridge_prompt -> port_parser`, keys on
-    RTLLM phrasings ("register array", "locations 0 through K", "up to N entries",
-    "instruction register"), and notably has NO synchronous-FIFO shape at all.
-  * A CVDP "code generation" memory prompt instead states its interface as a clean
-    `### Input Ports` / `### Output Ports` markdown list (`**data_in** (DATA_WIDTH
-    bits)`, `**`empty`** (1 bit)`) with `ADDR_WIDTH`/`DEPTH` parameter defaults, and
-    its protocol as prose + an example-vector table — none of which the RTLLM reader
-    fires on. So memory_array_synth fires on 0 CVDP memory records.
-
-This solver builds ONLY what those do not cover: a CVDP-native interface reader (the
-`### Inputs/Outputs` markdown list, shared with shift_counter_synth's dialect)
-plus five deterministic emitters, each gated by its STATED structure:
-
-  SYNC FIFO   — a single-clock circular-buffer FIFO with write/read pointers, full /
-                empty flags (and an optional element count), depth + width PARSED.
-                §4.05: SKIP an ASYNC / dual-clock / gray-pointer-CDC FIFO unless the
-                gray-code pointer-synchronizer CDC is FULLY stated (in practice this
-                always SKIPs — a wrong CDC is a silicon hazard, never a guess).
-  LIFO/STACK  — push/pop stack with a stack pointer, full / empty, depth + width
-                PARSED; combinational top-of-stack read (data_out = last pushed).
-  RAM         — single- or dual-port register-array RAM, depth + width PARSED, sync
-                or async read PARSED. Write on enable+addr+data; read by addr.
-  ROM         — a stated-contents read-only memory: address in, data out, the
-                contents table ENUMERATED in the prompt (one literal per location).
-  REGISTER    — a register file: #regs (depth) + #read ports + #write ports PARSED,
-  FILE          with per-port addr/data/enable. Combinational read.
-
-§4.05 PARSE-OR-SKIP / NO-CHEAT (binding):
-  * NEVER read the golden/reference RTL. Ports come from the PROMPT's own interface
-    section (and the module name from input.prompt/context via the bridge) — never
-    from the OFF-LIMITS harness (.env TOPLEVEL, cocotb TB) or output bodies.
-  * SKIP (return None) on ANY unstated/ambiguous governing fact: unstated depth or
-    width, an unstated/ambiguous read/write protocol, an async-CDC FIFO whose
-    gray-pointer synchronizer is not fully pinned, OR a composite design (the memory
-    is one block inside a cache/AXI/APB/SoC) / an extra-feature variant (BIST,
-    clock-gating, collision side-outputs, ping-pong, error codes) the bare primitive
-    cannot honestly cover. A wrong memory/stack silently passes lint+synth and only a
-    testbench catches it, so a skip is always safer than a guess.
-  * A "modify the existing RTL" delta task (prior code in input['context']) is not a
-    single-function emit -> SKIP.
-
-API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
-chip-AGNOSTIC (keys on STATED structure only, never on a design name), deterministic.
-"""
+"""Emit input-specified RAM and complete ROM structures, or return None."""
 from __future__ import annotations
 
 import os
@@ -70,9 +21,7 @@ _NOT_A_PORT_NAME = {
 
 # --------------------------------------------------------------------------- #
 # module name — from input.prompt + input.context ONLY (via the bridge). The
-# harness `.env` TOPLEVEL is OFF-LIMITS oracle, so there is NO harness fallback:
 # when the name is stated in neither the prompt nor the context, return None
-# (honest SKIP), never a peek at the hidden testbench.
 # --------------------------------------------------------------------------- #
 def _toplevel(record: dict) -> Optional[str]:
     try:
@@ -83,8 +32,6 @@ def _toplevel(record: dict) -> Optional[str]:
 
 
 # --------------------------------------------------------------------------- #
-# CVDP-native interface reader: the `### Inputs` / `### Outputs` markdown list.
-# Forms (all from the dataset prose, never the golden RTL):
 #   - **`data_in`** (DATA_WIDTH bits): ...
 #   - **`data_in`** (8-bits, [7:0]): ...
 #   - **`full`** (1 bit): ...
@@ -278,111 +225,16 @@ def _addr_width(depth: int) -> int:
     return max(1, (depth - 1).bit_length()) if depth > 1 else 1
 
 
-def _active_low(rst_name: str, prompt: str) -> bool:
-    low = prompt.lower()
-    return (rst_name.lower().endswith("_n") or rst_name.lower() in ("resetn", "rstn")
-            or bool(re.search(r"active[- ]low\s+(?:asynchronous\s+)?reset", low))
-            or bool(re.search(rf"{re.escape(rst_name)}[^.\n]{{0,40}}active[- ]low",
-                              low)))
-
-
-def _async_reset(rst_name: str, prompt: str) -> bool:
-    low = prompt.lower()
-    return (bool(re.search(r"areset", rst_name, re.I))
-            or bool(re.search(
-                r"asynchronous(?:\s+active[- ]\w+)?\s+reset|async\s+reset|"
-                r"reset[^.\n]{0,40}asynchronous", low)))
-
-
 def _decl(direction: str, name: str, width: int, reg=False) -> str:
     kw = f"{direction} reg" if reg else direction
     return f"{kw} [{width-1}:0] {name}" if width > 1 else f"{kw} {name}"
 
 
-def _w_hi(wexpr) -> str:
-    """High bit of a width that may be an int (literal) or a `NAME` parameter id."""
-    return f"{wexpr}-1" if isinstance(wexpr, str) else str(int(wexpr) - 1)
-
-
-def _decl_sym(direction: str, name: str, wexpr, reg=False) -> str:
-    """Like _decl but the width may be a PARAMETER identifier (symbolic), so the
-    emitted port is `[DATA_WIDTH-1:0]` (overridable) rather than a baked literal."""
-    if isinstance(wexpr, str):
-        kw = f"{direction} reg" if reg else direction
-        return f"{kw} [{wexpr}-1:0] {name}"
-    return _decl(direction, name, int(wexpr), reg=reg)
-
-
-# Width parameter names this dataset uses (NOT the address/depth params).
 _WIDTH_PARAM_RE = re.compile(r"(?:^|_)(?:DATA_)?WIDTH$|^WIDTH$|DWIDTH$|_DW$", re.I)
 # Depth-by-entries vs depth-by-address-bits parameter names.
 _DEPTH_PARAM_NAMES = ("DEPTH", "FILO_DEPTH", "FIFO_DEPTH", "LIFO_DEPTH",
                       "STACK_DEPTH", "MEM_DEPTH", "RAM_DEPTH", "BUFFER_DEPTH",
                       "NUM_ENTRIES", "ENTRIES")
-
-
-def _lifo_param_decls(prompt: str, params: Dict[str, int], W: int,
-                      depth: int):
-    """Resolve the SPEC'S OWN parameter names so the emit is a genuinely
-    parameterized module the harness can `-P<top>.NAME=...` override.
-
-    Returns (param_decl_lines, width_expr, depth_expr):
-      * param_decl_lines : ["parameter DATA_WIDTH = 8", "parameter FILO_DEPTH = 16"]
-      * width_expr       : "DATA_WIDTH" (str, symbolic) or W (int, when no width param)
-      * depth_expr       : "FILO_DEPTH" / "(1 << ADDR_WIDTH)" / str(depth)
-    GENERAL — every value read from the parsed param defaults; never invented."""
-    decls: List[str] = []
-
-    # --- width parameter: a *WIDTH param whose default == the resolved data width.
-    width_name = None
-    for nm, val in params.items():
-        if _WIDTH_PARAM_RE.search(nm) and val == W:
-            width_name = nm
-            break
-    if width_name is None:  # accept any param named exactly DATA_WIDTH even if W parse differs
-        for nm in ("DATA_WIDTH", "WIDTH", "DWIDTH"):
-            if nm in params:
-                width_name = nm
-                break
-    if width_name is not None:
-        decls.append(f"parameter {width_name} = {params[width_name]}")
-        width_expr = width_name
-    else:
-        width_expr = W
-
-    # --- depth: prefer an explicit *_DEPTH entry-count param; else 2**ADDR_WIDTH.
-    #     Exclude the already-chosen width_name from address candidacy so a single
-    #     param that matched BOTH (e.g. a spec that names only `ADDR_WIDTH` and whose
-    #     default happens to equal W) is never declared twice (a duplicate `parameter`
-    #     is an iverilog error). The width binding wins; depth then falls back to the
-    #     literal. The final dedupe below is the airtight backstop.
-    depth_param = next((nm for nm in _DEPTH_PARAM_NAMES
-                        if nm in params and nm != width_name), None)
-    addr_param = None
-    if depth_param is None:
-        # 2^{ADDR_WIDTH} form — declare ADDR_WIDTH, depth = (1 << ADDR_WIDTH)
-        m = re.search(r"2\s*[\^*]{1,2}\s*\{?\s*`?([A-Za-z_]\w*)`?\s*\}?", prompt)
-        if m and m.group(1) in params and m.group(1) != width_name:
-            addr_param = m.group(1)
-    if depth_param is not None:
-        decls.append(f"parameter {depth_param} = {params[depth_param]}")
-        depth_expr = depth_param
-    elif addr_param is not None:
-        decls.append(f"parameter {addr_param} = {params[addr_param]}")
-        depth_expr = f"(1 << {addr_param})"
-    else:
-        depth_expr = str(depth)  # literal-only depth (no param stated) — still valid
-
-    # Backstop: never emit the same `parameter NAME` twice (a duplicate decl is an
-    # iverilog compile error), preserving first-seen order.
-    seen, deduped = set(), []
-    for d in decls:
-        key = d.split("=", 1)[0].strip()
-        if key not in seen:
-            seen.add(key)
-            deduped.append(d)
-    decls = deduped
-    return decls, width_expr, depth_expr
 
 
 # --------------------------------------------------------------------------- #
@@ -430,27 +282,6 @@ _ASYNC_RESET_PHRASE_RE = re.compile(
     r"(?i)asynchronous(?:\s+active[-\s]?\w+)?\s+reset")
 
 
-def _async_fifo_cue(prompt: str) -> bool:
-    """True only for a genuine dual-clock / async-CDC FIFO cue — NOT for a plain
-    asynchronous-reset single-clock design."""
-    # strip async-reset phrases first so 'Asynchronous ... reset' never fires.
-    scrubbed = _ASYNC_RESET_PHRASE_RE.sub(" ", prompt)
-    return bool(_ASYNC_FIFO_RE.search(scrubbed))
-
-
-def _gray_cdc_fully_stated(prompt: str) -> bool:
-    """An async FIFO is solvable ONLY if BOTH the gray-code pointer encoding AND a
-    multi-flop pointer synchronizer are explicitly stated. Anything less -> not
-    fully pinned -> SKIP (return False)."""
-    low = prompt.lower()
-    has_gray = bool(re.search(r"gray[-\s]?code|gray\s+pointer|binary[-\s]?to[-\s]?gray",
-                              low))
-    has_sync = bool(re.search(
-        r"(?:two|2|double|multi)[-\s]?(?:flop|stage|ff)\s+synchroniz|"
-        r"pointer\s+synchroniz|synchroniz[^.\n]{0,30}pointer", low))
-    return has_gray and has_sync
-
-
 def _is_modify_task(record: dict) -> bool:
     ic = (record.get("input") or {}).get("context")
     return isinstance(ic, dict) and any(
@@ -460,261 +291,11 @@ def _is_modify_task(record: dict) -> bool:
 # =========================================================================== #
 # FAMILY 1 — synchronous FIFO (single-clock circular buffer, full/empty)
 # =========================================================================== #
-def _try_sync_fifo(prompt: str, ins, outs, params, top) -> Optional[str]:
-    low = prompt.lower()
-    if not re.search(r"\bfifo\b|first[-\s]?in[-\s]?first[-\s]?out|circular\s+buffer", low):
-        return None
-    # §4.05: an ASYNC / dual-clock / gray-pointer FIFO must be FULLY pinned; else SKIP.
-    if _async_fifo_cue(prompt) and not _gray_cdc_fully_stated(prompt):
-        return None
-
-    clk = _clk(ins)
-    rst = _rst(ins)
-    if clk is None or rst is None:
-        return None
-    # A truly async FIFO has two distinct clocks — never single-emit here.
-    clks = [p for p in ins if re.search(r"cl(?:k|ock)", p[0], re.I)]
-    if len(clks) > 1:
-        return None
-
-    # write-side: enable + data-in; read-side: enable; data-out + full + empty.
-    # Anchored so a write-side name (wr_en) can NEVER be mis-claimed by the read
-    # regex (a bare `ren` would substring-match `wr_en`); each role is word-bounded.
-    wen = _find_re(ins, r"^(wr_?en|write_?en|w_?inc|wen|w_en|push|we)$|^wr$",
-                   width=lambda w: w == 1)
-    ren = _find_re(ins, r"^(rd_?en|read_?en|r_?inc|ren|r_en|pop|re)$|^rd$",
-                   width=lambda w: w == 1)
-    if wen is not None and ren is not None and wen[0] == ren[0]:
-        return None
-    din = _find_re(ins, r"(w_?data|wr_?data|write_?data|data_?in|din|push_?data)",
-                   width=lambda w: w > 1)
-    dout = _find_re(outs, r"(r_?data|rd_?data|read_?data|data_?out|dout|pop_?data)",
-                    width=lambda w: w > 1)
-    full = _find_re(outs, r"full", width=lambda w: w == 1)
-    empty = _find_re(outs, r"empty", width=lambda w: w == 1)
-    if None in (wen, ren, din, dout, full, empty):
-        return None
-    if din[1] != dout[1]:
-        return None
-    W = din[1]
-    depth = _depth(prompt, params)
-    if depth is None or depth < 2:
-        return None
-
-    clk_n, rst_n = clk[0], rst[0]
-    wen_n, ren_n = wen[0], ren[0]
-    din_n, dout_n = din[0], dout[0]
-    full_n, empty_n = full[0], empty[0]
-    # an optional element-count output (data-count), sized to count 0..depth.
-    cnt = _find_re(outs, r"(count|data_?count|fill|occupancy|num_?entries|level)",
-                   width=lambda w: w > 1)
-    cw = max(1, depth.bit_length())  # bits to represent 0..depth inclusive
-    aw = _addr_width(depth)
-
-    active_low = _active_low(rst_n, prompt)
-    async_rst = _async_reset(rst_n, prompt)
-    rst_test = f"!{rst_n}" if active_low else rst_n
-    sens = f"posedge {clk_n}"
-    if async_rst:
-        sens += f", {'negedge' if active_low else 'posedge'} {rst_n}"
-
-    ports = [_decl("input", clk_n, 1), _decl("input", rst_n, 1),
-             _decl("input", wen_n, 1), _decl("input", ren_n, 1),
-             _decl("input", din_n, W),
-             _decl("output", dout_n, W, reg=True),
-             _decl("output", full_n, 1), _decl("output", empty_n, 1)]
-    if cnt:
-        ports.append(_decl("output", cnt[0], cnt[1], reg=True))
-
-    lines = [
-        "// program-SOLVED synchronous circular-buffer FIFO "
-        "(stated depth/width, full/empty flags); deterministic, no AI.",
-        f"module {top} (",
-        "    " + ",\n    ".join(ports),
-        ");",
-        f"    localparam DEPTH = {depth};",
-        f"    reg [{W-1}:0] mem [0:DEPTH-1];",
-        f"    reg [{aw}:0] wr_ptr;",
-        f"    reg [{aw}:0] rd_ptr;",
-        f"    reg [{cw}:0] count;",
-        f"    wire do_wr = {wen_n} && !{full_n};",
-        f"    wire do_rd = {ren_n} && !{empty_n};",
-        f"    assign {full_n}  = (count == DEPTH);",
-        f"    assign {empty_n} = (count == 0);",
-        f"    always @({sens}) begin",
-        f"        if ({rst_test}) begin",
-        "            wr_ptr <= 0;",
-        "            rd_ptr <= 0;",
-        "            count  <= 0;",
-        f"            {dout_n} <= 0;",
-    ]
-    if cnt:
-        lines.append(f"            {cnt[0]} <= 0;")
-    lines += [
-        "        end else begin",
-        "            if (do_wr) begin",
-        f"                mem[wr_ptr[{aw-1}:0]] <= {din_n};",
-        "                wr_ptr <= (wr_ptr == DEPTH-1) ? 0 : wr_ptr + 1;",
-        "            end",
-        "            if (do_rd) begin",
-        f"                {dout_n} <= mem[rd_ptr[{aw-1}:0]];",
-        "                rd_ptr <= (rd_ptr == DEPTH-1) ? 0 : rd_ptr + 1;",
-        "            end",
-        "            case ({do_wr, do_rd})",
-        "                2'b10: count <= count + 1;",
-        "                2'b01: count <= count - 1;",
-        "                default: count <= count;",
-        "            endcase",
-    ]
-    if cnt:
-        lines.append(f"            {cnt[0]} <= count + (do_wr ? 1 : 0) - (do_rd ? 1 : 0);")
-    lines += ["        end", "    end", "endmodule", ""]
-    return "\n".join(lines)
 
 
 # =========================================================================== #
 # FAMILY 2 — LIFO / stack (push/pop, full/empty, combinational top read)
 # =========================================================================== #
-def _try_lifo(prompt: str, ins, outs, params, top) -> Optional[str]:
-    low = prompt.lower()
-    if not re.search(r"\blifo\b|\bfilo\b|\bstack\b|last[-\s]?in[-\s]?first[-\s]?out|"
-                     r"first[-\s]?in[-\s]?last[-\s]?out", low):
-        return None
-    # §4.05: an ASYNC / dual-clock stack must be fully pinned (it never is) -> SKIP.
-    if _async_fifo_cue(prompt):
-        return None
-
-    clk = _clk(ins)
-    rst = _rst(ins)
-    if clk is None or rst is None:
-        return None
-    clks = [p for p in ins if re.search(r"cl(?:k|ock)", p[0], re.I)]
-    if len(clks) > 1:
-        return None
-
-    # Anchored so write-side (wr_en) and read-side (rd_en) names can't cross-claim.
-    push = _find_re(ins, r"^(push|wr_?en|write_?en|wen|w_en|we|w_inc)$",
-                    width=lambda w: w == 1)
-    pop = _find_re(ins, r"^(pop|rd_?en|read_?en|ren|r_en|re|r_inc)$",
-                   width=lambda w: w == 1)
-    if push is not None and pop is not None and push[0] == pop[0]:
-        return None
-    din = _find_re(ins, r"(data_?in|din|push_?data|w_?data|wr_?data)",
-                   width=lambda w: w > 1)
-    dout = _find_re(outs, r"(data_?out|dout|pop_?data|r_?data|rd_?data)",
-                    width=lambda w: w > 1)
-    full = _find_re(outs, r"full", width=lambda w: w == 1)
-    empty = _find_re(outs, r"empty", width=lambda w: w == 1)
-    if None in (push, pop, din, dout, full, empty):
-        return None
-    if din[1] != dout[1]:
-        return None
-    W = din[1]
-    depth = _depth(prompt, params)
-    if depth is None or depth < 2:
-        return None
-
-    clk_n, rst_n = clk[0], rst[0]
-    push_n, pop_n = push[0], pop[0]
-    din_n, dout_n = din[0], dout[0]
-    full_n, empty_n = full[0], empty[0]
-
-    active_low = _active_low(rst_n, prompt)
-    async_rst = _async_reset(rst_n, prompt)
-    rst_test = f"!{rst_n}" if active_low else rst_n
-    sens = f"posedge {clk_n}"
-    if async_rst:
-        sens += f", {'negedge' if active_low else 'posedge'} {rst_n}"
-    # feedthrough: push+pop simultaneously on an empty stack passes data straight
-    # through (stated for the CVDP FILO). Only emitted when explicitly stated.
-    feedthrough = bool(re.search(r"feed[-\s]?through", low))
-
-    # GENERAL parameterization (§9 GENERAL-not-OVERFIT): the cocotb harness drives
-    # this module with `-P<top>.DATA_WIDTH=...` / `-P<top>.FILO_DEPTH=...` /
-    # `-P<top>.ADDR_WIDTH=...` overrides, so the emit MUST declare those parameters
-    # (a literal-baked width/depth has nothing to override -> iverilog compile fail).
-    # Resolve the spec's OWN parameter NAMES; never invent a width/depth constant.
-    pblock, wexpr, depth_expr = _lifo_param_decls(prompt, params, W, depth)
-
-    ports = [_decl_sym("input", din_n, wexpr), _decl("input", push_n, 1),
-             _decl("input", pop_n, 1), _decl("input", rst_n, 1),
-             _decl("input", clk_n, 1),
-             _decl_sym("output", dout_n, wexpr, reg=True),
-             _decl("output", full_n, 1, reg=True),
-             _decl("output", empty_n, 1, reg=True)]
-    head = f"module {top} (" if not pblock else (
-        f"module {top} #(\n    " + ",\n    ".join(pblock) + "\n) (")
-    lines = [
-        "// program-SOLVED synchronous LIFO/stack "
-        "(stated depth/width, push/pop, full/empty); deterministic, no AI.",
-        head,
-        "    " + ",\n    ".join(ports),
-        ");",
-        # When the spec ALREADY declares a `DEPTH` parameter, depth_expr is the
-        # bare name "DEPTH"; re-declaring `localparam DEPTH = DEPTH` collides with
-        # that parameter (iverilog: "DEPTH has already been declared") — use the
-        # parameter directly. Only alias to a local `DEPTH` for a differently
-        # named / derived depth (e.g. FILO_DEPTH, `(1 << ADDR_WIDTH)`).
-        (f"    localparam DEPTH = {depth_expr};" if depth_expr != "DEPTH"
-         else "    // DEPTH is a module parameter (declared above), used directly"),
-        "    localparam AW = $clog2(DEPTH);",
-        f"    reg [{_w_hi(wexpr)}:0] mem [0:DEPTH-1];",
-        "    reg [AW:0] sp;",  # stack pointer / count = number of valid entries (0..DEPTH)
-        # DECREMENT THEN TRUNCATE. `sp` is [AW:0] — one bit wider than the
-        # address — so it can represent the full count DEPTH. Writing
-        # `sp[AW-1:0] - 1'b1` truncates FIRST, and on a FULL stack
-        # (sp == DEPTH, e.g. 4'b1000) that leaves 3'b000 and then subtracts 1,
-        # which only reaches the top entry if the subtraction wraps inside AW
-        # bits. Whether it does is NOT ours to decide: an array index is a
-        # SELF-DETERMINED expression, so its evaluation width is the simulator's
-        # call. Icarus 11 evaluates it wider, `0 - 1` is -1, and mem[-1] reads X
-        # (#1415); Icarus 13/14 wrap and read the right entry. Computing
-        # `sp - 1'b1` in an assignment whose context width spans sp's own [AW:0]
-        # gives 8 - 1 = 7 BEFORE the narrowing — one value, every simulator, and
-        # right for every sp in 1..DEPTH.
-        "    wire [AW-1:0] top_idx = sp - 1'b1;",
-        f"    wire do_push = {push_n} && !{full_n};",
-        f"    wire do_pop  = {pop_n} && !{empty_n};",
-        f"    always @({sens}) begin",
-        f"        if ({rst_test}) begin",
-        "            sp <= 0;",
-        f"            {dout_n} <= 0;",
-        f"            {full_n} <= 1'b0;",
-        f"            {empty_n} <= 1'b1;",
-        "        end else begin",
-    ]
-    if feedthrough:
-        lines += [
-            f"            if (({push_n} && {pop_n}) && ({empty_n} == 1'b1)) begin",
-            f"                {dout_n} <= {din_n};",  # feedthrough: pass straight out
-            "            end else if (do_push && !do_pop) begin",
-        ]
-    else:
-        lines += [
-            "            if (do_push && !do_pop) begin",
-        ]
-    lines += [
-        f"                mem[sp[AW-1:0]] <= {din_n};",
-        "                sp <= sp + 1;",
-        "            end else if (do_pop && !do_push) begin",
-        f"                {dout_n} <= mem[top_idx];",
-        "                sp <= sp - 1;",
-        "            end else if (do_push && do_pop) begin",
-        # simultaneous push+pop on a non-empty stack: replace the top element.
-        f"                mem[top_idx] <= {din_n};",
-        f"                {dout_n} <= mem[top_idx];",
-        "            end",
-        "            // flags reflect the post-update occupancy",
-        f"            {empty_n} <= ((sp + (do_push && !do_pop ? 1 : 0)"
-        f" - (do_pop && !do_push ? 1 : 0)) == 0);",
-        f"            {full_n}  <= ((sp + (do_push && !do_pop ? 1 : 0)"
-        f" - (do_pop && !do_push ? 1 : 0)) == DEPTH);",
-        "        end",
-        "    end",
-        "endmodule",
-        "",
-    ]
-    return "\n".join(lines)
 
 
 # =========================================================================== #
@@ -754,12 +335,12 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         return None
     aw = _addr_width(depth)
 
-    wen = _find_re(ins, r"(write_?en|wr_?en|wen|w_en|^we$|write$)",
+    wen = _find_re(ins, r"^(write_?en|wr_?en|wen|w_en|we|write)$",
                    width=lambda w: w == 1)
     waddr = _find_re(ins, r"(write_?addr|wr_?addr|w_?addr|waddr)")
     raddr = _find_re(ins, r"(read_?addr|rd_?addr|r_?addr|raddr)")
     addr = _find_re(ins, r"(^addr$|^address$|^a$)")
-    ren = _find_re(ins, r"(read_?en|rd_?en|ren|r_en|^re$|read$)",
+    ren = _find_re(ins, r"^(read_?en|rd_?en|ren|r_en|re|read)$",
                    width=lambda w: w == 1)
     rst = _rst(ins)
 
@@ -772,7 +353,7 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         return None
 
     sync_read = bool(re.search(
-        r"synchronous\s+read|registered\s+read|read\s+is\s+synchronous|"
+        r"\bsynchronous\s+read|registered\s+read|read\s+is\s+synchronous|"
         r"read\s+data\s+is\s+registered|on\s+(?:the\s+)?(?:rising|clock)\s+edge"
         r"[^.\n]{0,60}read", low))
     async_read = bool(re.search(
@@ -783,6 +364,15 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         # neither (or both) clearly stated -> SKIP (never guess read timing).
         return None
 
+    from dff_edge_synth import _clock_edge
+    edge_prompt = re.sub(r"\brising(?:\s+clock)?\s+edge\b", "posedge", prompt, flags=re.I)
+    edge_prompt = re.sub(r"\bfalling(?:\s+clock)?\s+edge\b", "negedge", edge_prompt, flags=re.I)
+    if rst or ren or _clock_edge(edge_prompt) != "posedge" or len(outs) != 1 or len(ins) != (5 if dual else 4):
+        return None
+    if not re.search(rf"\b{re.escape(wen[0])}\s*(?:=\s*1|is\s+high)\b", prompt) or re.search(r"initial|power.up", low):
+        return None
+    if sync_read and not re.search(r"read[- ]before[- ]write", low):
+        return None
     clk_n = clk[0]
     wdata_n, rdata_n = wdata[0], rdata[0]
     waddr_n = (waddr or addr)[0]
@@ -854,10 +444,14 @@ def _try_rom(prompt: str, ins, outs, params, top) -> Optional[str]:
     contents: Dict[int, int] = {}
     for m in re.finditer(r"(?:mem|rom|data)?\s*\[\s*(\d+)\s*\]\s*[:=]\s*"
                          r"(?:\d+'h)?([0-9A-Fa-f]+)", prompt):
+        if int(m.group(1)) in contents:
+            return None
         contents[int(m.group(1))] = int(m.group(2), 16)
     if not contents:
         for m in re.finditer(r"(?:address|addr|location)\s*`?(\d+)`?\s*[:=\-]\s*"
                              r"(?:\d+'h)?`?([0-9A-Fa-f]+)`?", prompt, re.I):
+            if int(m.group(1)) in contents:
+                return None
             contents[int(m.group(1))] = int(m.group(2), 16)
     if not contents:
         rng = re.search(r"locations?\s+(\d+)\s+through\s+(\d+)", prompt, re.I)
@@ -872,12 +466,17 @@ def _try_rom(prompt: str, ins, outs, params, top) -> Optional[str]:
     if not contents:
         return None  # §4.05: contents not enumerated -> never fabricate
     depth = 1 << aw
-    if max(contents) >= depth:
+    if sorted(contents) != list(range(depth)) or any(value >= (1 << dw) for value in contents.values()):
         return None
 
-    sync = bool(re.search(r"synchronous|registered|clocked|on\s+(?:the\s+)?"
+    sync = bool(re.search(r"\bsynchronous|registered|clocked|on\s+(?:the\s+)?"
                           r"(?:rising|clock)\s+edge", low))
     clk = _clk(ins)
+    from dff_edge_synth import _clock_edge
+    if len(outs) != 1 or len(ins) != (2 if sync else 1) or (sync and (not clk or _clock_edge(prompt) != "posedge")):
+        return None
+    if not sync and not re.search(r"combinational|asynchronous\s+read", low):
+        return None
     body = [f"// program-SOLVED ROM (stated contents table); deterministic, no AI.",
             f"module {top} ("]
     decls = []
@@ -888,9 +487,7 @@ def _try_rom(prompt: str, ins, outs, params, top) -> Optional[str]:
     body.append("    " + ",\n    ".join(decls))
     body.append(");")
     body.append(f"    reg [{dw-1}:0] mem [0:{depth-1}];")
-    body.append("    integer i;")
     body.append("    initial begin")
-    body.append(f"        for (i = 0; i < {depth}; i = i + 1) mem[i] = 0;")
     for a in sorted(contents):
         body.append(f"        mem[{a}] = {dw}'h{contents[a]:0{(dw+3)//4}X};")
     body.append("    end")
@@ -906,130 +503,19 @@ def _try_rom(prompt: str, ins, outs, params, top) -> Optional[str]:
 # =========================================================================== #
 # FAMILY 5 — register file (#regs + #read/#write ports parsed, combinational read)
 # =========================================================================== #
-def _try_regfile(prompt: str, ins, outs, params, top) -> Optional[str]:
-    low = prompt.lower()
-    if not re.search(r"register\s+file|regfile", low):
-        return None
-
-    clk = _clk(ins)
-    if clk is None:
-        return None
-    rst = _rst(ins)
-
-    # number of registers (depth) + register width.
-    nregs = _depth(prompt, params)
-    if nregs is None:
-        m = re.search(r"(\d+)\s*(?:general[-\s]?purpose\s+)?registers?\b", low)
-        if m:
-            nregs = int(m.group(1))
-    if nregs is None or nregs < 2:
-        return None
-    aw = _addr_width(nregs)
-    W = None
-    for pkey in ("DATA_WIDTH", "WIDTH", "REG_WIDTH", "DWIDTH"):
-        if pkey in params:
-            W = params[pkey]
-            break
-
-    # write ports: (wen, waddr, wdata) triples. read ports: (raddr -> rdata) pairs.
-    waddrs = [(n, w) for n, w in ins if re.search(r"(write_?addr|wr_?addr|w_?addr|"
-                                                  r"waddr|wad)\d*", n, re.I)]
-    wdatas = [(n, w) for n, w in ins if re.search(r"(write_?data|wr_?data|w_?data|"
-                                                  r"wdata|din)\d*", n, re.I)]
-    wens = [(n, w) for n, w in ins if re.search(r"(write_?en|wr_?en|wen|w_en)\d*",
-                                                n, re.I)]
-    raddrs = [(n, w) for n, w in ins if re.search(r"(read_?addr|rd_?addr|r_?addr|"
-                                                 r"raddr|rad)\d*", n, re.I)]
-    rdatas = [(n, w) for n, w in outs if re.search(r"(read_?data|rd_?data|r_?data|"
-                                                  r"rdata|dout|q)\d*", n, re.I)]
-    if not (waddrs and wdatas and raddrs and rdatas):
-        return None
-    # one write port and >=1 read port (the canonical NR-read / 1-write file).
-    if len(waddrs) != 1 or len(wdatas) != 1 or len(wens) != 1:
-        return None
-    if len(raddrs) != len(rdatas):
-        return None
-    if W is None:
-        W = wdatas[0][1]
-    if wdatas[0][1] != W or any(w != W for _, w in rdatas):
-        return None
-
-    clk_n = clk[0]
-    waddr_n, wdata_n, wen_n = waddrs[0][0], wdatas[0][0], wens[0][0]
-
-    active_low = _active_low(rst[0], prompt) if rst else True
-    async_rst = _async_reset(rst[0], prompt) if rst else False
-
-    decls = [_decl("input", clk_n, 1)]
-    if rst:
-        decls.append(_decl("input", rst[0], 1))
-    decls.append(_decl("input", wen_n, 1))
-    decls.append(_decl("input", waddr_n, aw))
-    decls.append(_decl("input", wdata_n, W))
-    # pair read addr/data by their trailing index when present, else by order.
-    def _idx(nm):
-        m = re.search(r"(\d+)$", nm)
-        return int(m.group(1)) if m else 0
-    raddrs_s = sorted(raddrs, key=lambda p: _idx(p[0]))
-    rdatas_s = sorted(rdatas, key=lambda p: _idx(p[0]))
-    for (rn, _), (dn, _) in zip(raddrs_s, rdatas_s):
-        decls.append(_decl("input", rn, aw))
-    for (dn, _) in rdatas_s:
-        decls.append(_decl("output", dn, W))
-
-    lines = [
-        f"// program-SOLVED register file ({len(rdatas)}-read/1-write, "
-        f"{nregs} regs); deterministic, no AI.",
-        f"module {top} (",
-        "    " + ",\n    ".join(decls),
-        ");",
-        f"    reg [{W-1}:0] rf [0:{nregs-1}];",
-        "    integer i;",
-    ]
-    if rst:
-        rst_test = f"!{rst[0]}" if active_low else rst[0]
-        sens = f"posedge {clk_n}"
-        if async_rst:
-            sens += f", {'negedge' if active_low else 'posedge'} {rst[0]}"
-        lines += [
-            f"    always @({sens}) begin",
-            f"        if ({rst_test}) begin",
-            f"            for (i = 0; i < {nregs}; i = i + 1) rf[i] <= 0;",
-            f"        end else if ({wen_n}) begin",
-            f"            rf[{waddr_n}] <= {wdata_n};",
-            "        end",
-            "    end",
-        ]
-    else:
-        lines += [
-            f"    always @(posedge {clk_n}) begin",
-            f"        if ({wen_n}) rf[{waddr_n}] <= {wdata_n};",
-            "    end",
-        ]
-    # combinational read ports.
-    for (rn, _), (dn, _) in zip(raddrs_s, rdatas_s):
-        lines.append(f"    assign {dn} = rf[{rn}];")
-    lines += ["endmodule", ""]
-    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------- #
 # public API
 # --------------------------------------------------------------------------- #
-_BUILDERS = (_try_sync_fifo, _try_lifo, _try_ram, _try_rom, _try_regfile)
+_BUILDERS = (_try_ram, _try_rom)
 _BUILDER_FAMILY = {
-    "_try_sync_fifo": "sync_fifo",
-    "_try_lifo": "lifo_stack",
     "_try_ram": "ram",
     "_try_rom": "rom",
-    "_try_regfile": "register_file",
 }
 
 
 def solve(record: dict) -> Optional[str]:
-    """Emit deterministic RTL (module named per the prompt/context) for a CVDP
-    sync-FIFO / LIFO / RAM / ROM / register-file design, or None (SKIP) on ANY
-    ambiguity / unstated governing fact / non-member / composite design."""
     if not isinstance(record, dict):
         return None
     top = _toplevel(record)
@@ -1089,7 +575,7 @@ def main(argv=None) -> int:
     import argparse
     import json
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--jsonl", required=True, help="CVDP code-generation jsonl")
+    ap.add_argument("--jsonl", required=True, help="Input records in JSONL")
     ap.add_argument("--id", help="solve only this record id")
     ap.add_argument("--emit", action="store_true", help="print emitted RTL")
     a = ap.parse_args(argv)
