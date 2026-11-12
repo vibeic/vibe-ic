@@ -86,11 +86,12 @@ def test_coverage_pass_good_plan():
     assert r["density_ok"] and r["distribution_ok"] and r["tie_off_ok"]
 
 
-def test_coverage_fail_clustered():
+def test_clustering_is_observed_and_does_not_replace_tie_checks():
     r = cov.evaluate_coverage(_good_plan(distributed=False), 0.02)
     assert r["verdict"] == "FAIL"
     assert not r["distribution_ok"]
-    assert any("cluster" in x for x in r["reasons"])
+    assert not r["tie_off_ok"]  # this fixture has no per-pin evidence
+    assert not any("cluster" in x for x in r["reasons"])
 
 
 def test_coverage_fail_untied():

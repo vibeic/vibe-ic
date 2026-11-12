@@ -452,7 +452,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
             return finish('FAIL', 'A05_NATIVE_OP_NONFINITE: ' + str(exc))
         if not values:
             return finish('NOT_MEASURED', 'A05_NATIVE_OP_VALUES_ABSENT: successful exit alone is not convergence evidence')
-        from analog_a3_netlist_emit import dc_op_rail_excursions
+        from analog_a3_netlist_emit import dc_op_rail_excursions, pdk_rail_screen
         supply = cfg.get('supply_v')
         if supply is None:
             tb_record = _read(provenance).get('testbench', {})
@@ -462,9 +462,12 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                     if match:
                         supply = float(match[1])
                         break
-        rails = dc_op_rail_excursions(text, supply, values=values)
+        rail_spec = pdk_rail_screen(netlist.read_text(), testbench.read_text())
+        rails = dc_op_rail_excursions(text, supply, values=values,
+                                     device_limits=rail_spec['devices'])
         if rails:
-            return finish('FAIL', 'A05_NATIVE_OP_RAIL_EXCURSION', metrics={'rail_excursions': rails})
+            return finish('FAIL', 'A05_NATIVE_OP_RAIL_EXCURSION', metrics={
+                'rail_excursions': rails, 'rail_defect_screen_bound': rail_spec})
         outputs.extend(str(p) for p in (netlist, testbench, provenance) if p.is_file())
         from analog_real_corner_sweep import _MEAS_LINE_RE, _KV_RE
         measured = {kv[1]: float(kv[2]) for line in _MEAS_LINE_RE.finditer(text)
@@ -474,6 +477,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                       metrics={'operating_point': values, 'op_measurements': measured,
                                'op_units': {key: binding.get('unit') for key, binding in measurements.items()},
                                'performance_acceptance': 'NOT_MEASURED',
+                               'rail_defect_screen_bound': rail_spec,
                                'rail_invariant': 'CHECKED' if supply is not None else 'NOT_MEASURED'})
 
     return finish('NOT_MEASURED', 'ANALOG_FRONT_STEP_UNSUPPORTED: ' + str(step_id))

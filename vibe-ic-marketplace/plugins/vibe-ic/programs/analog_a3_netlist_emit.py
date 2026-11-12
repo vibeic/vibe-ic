@@ -1976,6 +1976,59 @@ def _docker_ok(container: str) -> bool:
 
 DC_OP_RAIL_MARGIN_FRACTION = 0.25
 
+
+def pdk_rail_screen(sp_text: str, tb_text: str = "") -> dict:
+    """Read device-specific breakdown limits; never apply VDS to a whole node.
+
+    The specification values are breakdown minima at stated test conditions,
+    not operating ratings. This screen does not measure full device SOA.
+    """
+    registry = json.loads(Path(__file__).with_name('pdk_registry.json').read_text())
+    limits = {row['model'].casefold(): {**row, 'source': screen['source']}
+              for entry in registry['pdks']
+              for screen in [entry.get('analog_rail_breakdown_screen', {})]
+              for row in screen.get('devices', [])}
+    header = re.search(r'(?im)^\s*\.subckt\s+(\S+)\s+([^\n]+)', sp_text)
+    ports = {}
+    if header:
+        for line in tb_text.splitlines():
+            fields = line.split()
+            if fields and fields[0].casefold() == _TB_DUT_INSTANCE.casefold() and header[1] in fields:
+                ports = dict(zip(header[2].split(), fields[1:fields.index(header[1])]))
+                break
+    def node(name):
+        return ports.get(name, '0' if name == '0' else _TB_DUT_INSTANCE + '.' + name).casefold()
+    devices = []
+    for line in sp_text.splitlines():
+        fields = line.split()
+        if not fields or fields[0][0].lower() not in {'x', 'm'}:
+            continue
+        match = next(((i, limits[f.casefold()]) for i, f in enumerate(fields)
+                      if i >= 5 and f.casefold() in limits), None)
+        if match is None:
+            continue
+        i, limit = match
+        drain, _, source, _ = fields[i-4:i]
+        positive, negative = (drain, source) if limit['polarity'] == 'n' else (source, drain)
+        devices.append({**limit, 'instance': fields[0],
+            'metric': 'vds_' + re.sub(r'[^a-z0-9_]', '_', fields[0].lower()),
+            'positive': node(positive), 'negative': node(negative)})
+    return {'devices': devices, 'kind': 'device VDS breakdown defect screen; not full SOA',
+            'missing_document_targets': [] if devices else ['PDK device electrical limits']}
+
+
+def pdk_rail_measurements(sp_text: str, tb_text: str) -> str:
+    """Ask ngspice for each bound device's VDS rather than a node maximum."""
+    if not _control_runs_a_transient(tb_text.splitlines()):
+        return tb_text
+    cards = [f"meas tran {_RAIL_MEAS_PREFIX}_max_{r['metric']} max v({r['positive']},{r['negative']})"
+             for r in pdk_rail_screen(sp_text, tb_text)['devices']
+             if f"{_RAIL_MEAS_PREFIX}_max_{r['metric']} " not in tb_text]
+    return re.sub(
+        r'(?im)^\s*(?:quit\b[^\n]*|\.endc)\s*$',
+        lambda m: '\n'.join(cards) + '\n' + m[0], tb_text, count=1)
+
+
 #: `<name> <value>` rows of the operating-point table ngspice prints on every
 #: `-b` run ("Initial Transient Solution" / the `op` node table). A branch
 #: current row (`v_vdd#branch`) is NOT a node voltage and is excluded by name.
@@ -1984,7 +2037,7 @@ _OP_ROW_RE = re.compile(
     r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*$")
 
 
-def dc_op_rail_excursions(log_text: str, supply_v: Optional[float], *, values=None
+def dc_op_rail_excursions(log_text: str, supply_v: Optional[float], *, values=None, device_limits=None
                           ) -> List[Tuple[str, float]]:
     """INTERNAL node voltages the OPERATING POINT put outside the block's rails.
 
@@ -2015,7 +2068,18 @@ def dc_op_rail_excursions(log_text: str, supply_v: Optional[float], *, values=No
     rows = (values.items() if values is not None else
             ((m.group(1), m.group(2)) for raw in (log_text or "").splitlines()
              if (m := _OP_ROW_RE.match(raw))))
+    rows = list(rows)
+    native_values = {str(name).lower(): float(value) for name, value in rows}
+    native_values["0"] = 0.0
+    covered = {r[k] for r in (device_limits or []) for k in ("positive", "negative")}
+    for r in device_limits or []:
+        if all(r[k] in native_values for k in ("positive", "negative")):
+            vds = native_values[r["positive"]] - native_values[r["negative"]]
+            if vds > r["breakdown_min_v"]:
+                worst[r["metric"]] = vds
     for name, value in rows:
+        if name.lower() in covered:
+            continue
         if "#branch" in name or name.lower() in ("temp", "tnom"):
             continue
         # INTERNAL TO THE BLOCK, which is what the invariant is about. A node
@@ -2088,7 +2152,7 @@ def rail_meas_nodes_requested(tb_text: Optional[str]) -> List[str]:
 
 
 def tran_rail_report(log_text: str, supply_v: Optional[float],
-                     requested: Optional[List[str]] = None
+                     requested: Optional[List[str]] = None, *, device_limits=None
                      ) -> Dict[str, Any]:
     """INTERNAL nodes the TRANSIENT put outside the block's rails.
 
@@ -2114,6 +2178,9 @@ def tran_rail_report(log_text: str, supply_v: Optional[float],
                 "nodes_measured": [], "nodes_not_measured": sorted(req)}
     margin = abs(float(supply_v)) * TRAN_RAIL_MARGIN_FRACTION
     hi, lo = float(supply_v) + margin, -margin
+    per_device = {r["metric"]: r["breakdown_min_v"] for r in device_limits or []}
+    covered = {r[k].removeprefix(_TB_DUT_INSTANCE + ".") for r in device_limits or [] for k in ("positive", "negative")}
+    req = [n for n in req if n not in covered]
     answered: Dict[str, None] = {}
     worst: Dict[str, float] = {}
     for raw in (log_text or "").splitlines():
@@ -2125,8 +2192,11 @@ def tran_rail_report(log_text: str, supply_v: Optional[float],
             v = float(m.group(3))
         except ValueError:
             continue
+        if node in covered:
+            continue
         answered.setdefault(node, None)
-        if v > hi or v < lo:
+        outside = v > per_device[node] if node in per_device else v > hi or v < lo
+        if outside:
             # `max` and `min` of the same node are two rows; keep the one that
             # is further outside, so the node is reported once with its worst.
             if abs(v) > abs(worst.get(node, 0.0)):
@@ -2295,6 +2365,7 @@ def verify_with_ngspice(container: str, block: str, sp_text: str,
         return {"simulation_verified": False,
                 "simulation_status": "NOT_VERIFIED_NO_SIMULATOR",
                 "detail": f"container `{container}` is not reachable"}
+    tb_text = pdk_rail_measurements(sp_text, tb_text)
     # THE SAME SHAPE AS THE OTHER STAGING SITE. The deck used to be dropped
     # into a FLAT directory here, so an absolute `.lib` resolved by accident
     # and a deck-relative one could not resolve at all. The deck now sits at
@@ -2474,7 +2545,8 @@ def verify_with_ngspice(container: str, block: str, sp_text: str,
         # THE RAIL INVARIANT. The simulator prints an operating-point node
         # table on every `-b` run; reading it costs nothing and answers a
         # question no other gate asks -- see `dc_op_rail_excursions`.
-        rails = dc_op_rail_excursions(out, supply_v)
+        rail_spec = pdk_rail_screen(sp_text, tb_text)
+        rails = dc_op_rail_excursions(out, supply_v, device_limits=rail_spec['devices'])
         # THE TRANSIENT RAIL INVARIANT (vibe-ic#2077), a DIFFERENT question
         # from the one above and one the table above cannot answer: the block
         # this was written for had a clean operating point on every node and
@@ -2482,8 +2554,9 @@ def verify_with_ngspice(container: str, block: str, sp_text: str,
         # return below, including the ones that refuse for another reason, so
         # the node is named whether or not the run also failed to converge.
         tran = tran_rail_report(out, supply_v,
-                                rail_meas_nodes_requested(tb_text))
+                                rail_meas_nodes_requested(tb_text), device_limits=rail_spec['devices'])
         tran_fields = {
+            "rail_defect_screen_bound": rail_spec,
             "tran_rail_excursions": tran["excursions"],
             "tran_rail_invariant": tran["invariant"],
             "tran_rail_nodes_measured": len(tran["nodes_measured"]),
@@ -2940,6 +3013,8 @@ def emit_for_block(project: Path, entry: Dict[str, Any], pdk: str,
                    gap_path=str(gap.relative_to(project)), reason=str(exc))
         return rec
     tb_text, tb_env, tb_notes = render_testbench(ir, pdkctx, env, prov_lines, spec)
+    if tb_text:
+        tb_text = pdk_rail_measurements(sp_text, tb_text)
     if tb_text is None and any(note.startswith("CURRENT_LOAD_UNBOUND:") for note in tb_notes):
         gap = write_gap(bdir, project, name, btype, "TESTBENCH_LOAD_UNBOUND", "; ".join(tb_notes))
         rec.update(action="gap", emitted=False, status="TESTBENCH_LOAD_UNBOUND",

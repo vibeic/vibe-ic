@@ -10,6 +10,15 @@ import time
 from types import SimpleNamespace
 
 
+def coverage_target(project, metric):
+    """Read the design's coverage limit, with no plugin floor."""
+    from flow_engine import document_value
+    value = document_value(project, {"metric": metric})
+    if isinstance(value, dict):
+        value = value.get("min")
+    return value if type(value) in (int, float) else None
+
+
 def transition(project, directory, *, state, config):
     from flow_native_adapters import Commands
 
@@ -25,10 +34,12 @@ def transition(project, directory, *, state, config):
     commands = Commands(directory)
     report = directory / "transition_fault_atpg_run.json"
     relative = lambda path: os.path.relpath(path, project)
+    target = coverage_target(project, "early_fault_coverage")
     process = commands.run([sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
         project, "--netlist", relative(netlist), "--clock", clocks[0], "--top", config["DESIGN_NAME"],
         "--liberty", libraries[0], "--cut-netlist", relative(directory / "cut_netlist.v"),
-        "--max-faults", "0", "--json", report])
+        "--max-faults", "0", "--json", report,
+        *(["--floor", str(target)] if target is not None else [])])
     data = json.loads(report.read_text()) if report.is_file() else {}
     metrics = {key: data[key] for key in ("tdf_test_coverage_pct", "tdf_fault_coverage_pct",
                "tdf_faults_total", "tdf_faults_sampled", "tdf_faults_graded", "detected", "redundant", "aborted")
@@ -74,6 +85,9 @@ def stuck_at(project, directory, *, state, config):
         "--reset", reset["signal"], "--cell-model-path", " ".join(map(str, models)), "--json", report]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
+    target = coverage_target(project, "final_test_pattern_coverage")
+    if target is not None:
+        argv += ["--min-coverage", str(target)]
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
     metrics = {key: data[key] for key in ("coverage_pct", "test_coverage_pct", "faults_total", "faults_detected")
@@ -139,7 +153,7 @@ def path_delay(project, directory, *, state, config):
         cut_rel=relative(directory / "cut_netlist.v"), flat_rel=relative(directory / "flat_core.v"),
         sta_netlist=relative(state["nl"]), sdc=relative(state["sdc"]), spef=relative(spef),
         liberty=main[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
-        k=0, floor=producer.PDF_FLOOR_DEFAULT,
+        k=0, floor=coverage_target(project, "path_fault_coverage"),
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
         timing_source={"corner": corner, "liberties": selected})
     report = directory / "path_delay_coverage.json"
@@ -163,6 +177,7 @@ def path_delay(project, directory, *, state, config):
 
 def small_delay(project, directory, *, config):
     import sdd_atpg_run as producer
+    from flow_engine import document_value
 
     source = project / "reports/phase2/dft/path_delay_coverage.json"
     clock = (config or {}).get("CLOCK_PORT")
@@ -170,8 +185,12 @@ def small_delay(project, directory, *, config):
     if not source.is_file() or len(clocks) != 1:
         return {"ran": False, "exit_code": None,
                 "detail": "Small-delay grading needs the native path-delay report and one functional clock."}
+    fraction = document_value(project, {"metric": "sdd_margin_fraction"})
+    margin = document_value(project, {"metric": "sdd_margin_ns"})
     args = SimpleNamespace(clock=clocks[0], top=config["DESIGN_NAME"], dt2_json=str(source),
-        dt1_json=None, no_run_dt1=True, margin_fraction=producer.SDD_MARGIN_FRACTION_DEFAULT, margin_ns=None)
+        dt1_json=None, no_run_dt1=True,
+        margin_fraction=fraction if fraction is not None else producer.SDD_MARGIN_FRACTION_DEFAULT,
+        margin_ns=margin)
     started = time.perf_counter()
     code, data = producer.run_sdd_atpg(project, args, None)
     report = directory / "sdd_coverage.json"
@@ -181,7 +200,13 @@ def small_delay(project, directory, *, config):
     metrics = {key: data[key] for key in ("graded_faults", "strong", "weak", "undetected_at_speed",
                "sdd_binary_strong_coverage_pct", "sdd_slack_weighted_coverage_pct", "margin_ns", "clock_period_ns")
                if data.get(key) is not None}
-    if data.get("sdd_slack_weighted_coverage_pct") is not None:
+    declared_model_measured = (margin is not None and data.get("margin_ns") == margin
+        or margin is None and fraction is not None and data.get("margin_fraction") == fraction)
+    metrics["missing_document_targets"] = (["SDD defect margin/model"]
+        if fraction is None and margin is None else [])
+    metrics["sdd_model_scope"] = ("document model" if declared_model_measured else
+        "diagnostic model only; requested model is undeclared or not measured")
+    if declared_model_measured and data.get("sdd_slack_weighted_coverage_pct") is not None:
         metrics["sdd_graded_fault_coverage"] = data["sdd_slack_weighted_coverage_pct"]
     status = "NOT_MEASURED" if code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"} else "FAIL" if code else "PASS"
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(source), str(report)],

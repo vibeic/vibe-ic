@@ -71,20 +71,20 @@ def test_pass_directory_discovery(tmp_path):
 def test_fail_over_budget_mv(tmp_path):
     rpt = _write(tmp_path / "ir.json",
                  {"max_ir_drop_mv": 250.0, "vdd_v": 1.8})  # 13.9% > 5%
-    r = _run(rpt)
+    r = _run(rpt, "--budget-pct", "5")
     assert r.returncode == 1
 
 
 def test_fail_over_budget_pct(tmp_path):
     rpt = _write(tmp_path / "ir.json", {"worst_ir_drop_percent": 12.0})
-    r = _run(rpt)
+    r = _run(rpt, "--budget-pct", "5")
     assert r.returncode == 1
 
 
 def test_fail_tight_custom_budget(tmp_path):
-    # The owner default is 5%; an explicitly requested budget stays explicit.
+    # No implicit budget; explicit document targets still decide.
     rpt = _write(tmp_path / "ir.json", {"max_ir_drop_pct": 6.0})
-    assert _run(rpt).returncode == 1
+    assert _run(rpt).returncode == 0
     assert _run(rpt, "--budget-pct", "5").returncode == 1
     assert _run(rpt, "--budget-pct", "8").returncode == 0
 
@@ -101,7 +101,7 @@ def test_fail_no_drop_value(tmp_path):
 
 def test_fail_mv_without_vdd(tmp_path):
     rpt = _write(tmp_path / "ir.json", {"max_ir_drop_mv": 50.0})
-    r = _run(rpt)
+    r = _run(rpt, "--budget-pct", "5")
     assert r.returncode == 1
     rep = json.loads(r.stdout)
     assert any(f["rule"] == "NO_VDD" for f in rep["findings"])

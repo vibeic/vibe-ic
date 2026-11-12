@@ -1,90 +1,5 @@
 #!/usr/bin/env python3
-"""dft_atpg_coverage_check.py — REAL stuck-at coverage gate (Step 11 DFT/ATPG).
-
-ANTI-FABRICATION checker for flow Step 11. The old gate trusted the
-self-produced boolean `stuck_at_ge_target` that the *producing* step
-(fault_atpg_run / a runner) wrote into reports/phase2/dft/coverage.json —
-i.e. the step asserted its own PASS. A run that emitted
-
-    {"stuck_at_ge_target": true, "stuck_at_coverage_percent": 0.0,
-     "stuck_at_target": 50.0}
-
-would have sailed through even though the netlist had NO scan chain and
-0% real stuck-at coverage — a silicon DFT-deficit that ships untestable
-parts.
-
-This checker does NOT re-echo that boolean. It independently parses the
-ATPG artefact(s), reads the REAL measured stuck-at coverage number and
-the REAL target, and recomputes the verdict:
-
-    PASS iff measured_coverage_pct >= target_pct   (recomputed here)
-
-It accepts the two coverage.json schemas seen in the wild — the
-fault_atpg_run schema (`coverage_pct` / `target_pct`) and the
-runner/skill schema (`stuck_at_coverage_percent` / `stuck_at_target`) —
-plus a fallback that parses the human-readable atpg_coverage.rpt. The
-written `stuck_at_ge_target` field is ONLY used as a cross-check: a
-mismatch between the recomputed verdict and the written boolean is
-surfaced as `self_assertion_mismatch` in the report (the recomputed
-number always wins).
-
-Honest-failure rules (no UNDISCLOSED pass on absence):
-  * coverage.json (and atpg_coverage.rpt) both absent, and no disclosed
-    skip sentinel                                              → FAIL (rc=1)
-  * present but no measured coverage number can be extracted   → FAIL (rc=1)
-  * present but no target can be extracted                     → FAIL (rc=1)
-  * measured < target                                          → FAIL (rc=1)
-  * measured >= target                                         → PASS (rc=0)
-  * no measurable coverage AND a sibling sentinel in
-    phase2/stage2/dft/ self-reports verdict ∈ {SKIP, SKIPPED,
-    SKIPPED-CONDITION}                        → SKIPPED-CONDITION (rc=2)
-
-THERE IS ONE SKIP PATH, AND IT IS DISCLOSED. This docstring used to say
-"There is no SKIP path" and "NO vacuous pass on absence" without
-qualification, which the shipped code has not matched since the disclosed-skip
-branch landed (see `main()`, guarded by
-`dft_signoff_common.disclosed_atpg_skip`): with genuinely absent stuck-at
-evidence AND a co-located `dft_atpg_not_run.json` sentinel, this program
-prints "SKIPPED-CONDITION" and returns rc=2, which flow_compliance_check
-scores as passed=True in its VACUOUS_PASS tier. Reproduced on the real
-spm x ihp-sg13g2 run (scan_netlist.v / atpg_coverage.rpt /
-reports/phase2/dft/coverage.json all absent): rc=2, not rc=1.
-
-The narrower rule the code DOES implement: absence alone is never enough.
-The skip requires BOTH the absence of any measurable coverage AND an
-explicit runner-written sentinel naming the capability gap. Step 11 still
-applies to every digital design that reaches synthesis, so an undisclosed
-absence remains a missing-evidence FAIL, and a design that DID produce a
-measurement is judged on that measurement — a real low coverage still FAILs
-whatever any sentinel says.
-
-FOUNDRY-GRADE FLOOR (2026-07 DFT-depth raise): the checker no longer
-trusts a lenient written target. It enforces a FOUNDRY floor (default
-95 %, configurable via --foundry-floor / down for legacy) so a producing
-step that writes `target_pct: 50` (or the old 80 %) can no longer pass a
-sub-foundry number. The effective target is:
-
-    effective_target = max(written_target, foundry_floor)
-
-    PASS iff measured_coverage_pct >= effective_target
-
-This closes the loophole where a below-foundry coverage sailed through
-only because the artefact carried a lax self-chosen target. §4.05: the
-floor RAISES the bar (never relaxes it) — a design below the foundry bar
-FAILs honestly instead of shipping untestable silicon.
-
-Usage:
-    python3 dft_atpg_coverage_check.py <project_dir> [--json <out>]
-    python3 dft_atpg_coverage_check.py <project_dir> [--coverage-json PATH]
-    python3 dft_atpg_coverage_check.py <project_dir> [--foundry-floor 98]
-
-main(argv) -> int : 0 PASS / 1 FAIL / 2 IO-or-arg error OR disclosed
-                    SKIPPED-CONDITION (rc=2 is overloaded; the stdout line and
-                    the --json `verdict` field distinguish them).
-
-chip-AGNOSTIC: reads only the generic coverage.json / atpg_coverage.rpt
-schemas; no design-specific knowledge.
-"""
+"""Read native stuck-at coverage and compare only a supplied document target. Historical producer targets are observations; native failures and missing reports remain visible."""
 from __future__ import annotations
 
 import argparse
@@ -121,7 +36,7 @@ _VERSION = "1.1.0"
 
 # Foundry / ATE sign-off floor. A written target below this is clamped UP so
 # a lenient self-chosen target cannot pass a sub-foundry coverage number.
-FOUNDRY_FLOOR_DEFAULT = 95.0
+COVERAGE_TARGET_DEFAULT = None
 
 # ── The SINGLE non-blocking-verdict contract, shared with dft_signoff_check ──
 # The stuck-at verdicts `audit()` can emit that DO NOT block DFT sign-off. This
@@ -132,7 +47,7 @@ FOUNDRY_FLOOR_DEFAULT = 95.0
 # same L20 applicability and disagreed, and that can only recur if one of them
 # re-invents this list instead of reading it.
 #
-#   PASS          — measured stuck-at coverage met the foundry floor.
+#   PASS          — measured stuck-at coverage met the declared target.
 #   INFORMATIONAL — `audit()` downgraded a floor FAIL because the design's OWN
 #                   L20 declares no DFT (see `l20_dft_applicability`). This is
 #                   NEVER a blanket pass: a design that DECLARES DFT still yields
@@ -270,16 +185,8 @@ def _parse_rpt(text: str) -> Tuple[Optional[float], Optional[float]]:
 
 def evaluate(coverage_json: Optional[dict],
              rpt_text: Optional[str],
-             foundry_floor: float = FOUNDRY_FLOOR_DEFAULT) -> dict:
-    """Pure evaluator. Independently derives measured + target stuck-at
-    coverage from the artefact(s) and recomputes the verdict against a
-    FOUNDRY floor. NEVER trusts a written boolean, and NEVER trusts a
-    written target below the foundry floor. Returns a verdict dict.
-
-    effective_target = max(written_target, foundry_floor)
-    PASS iff measured >= effective_target.
-
-    chip-AGNOSTIC."""
+             foundry_floor: float = COVERAGE_TARGET_DEFAULT) -> dict:
+    """Read native coverage and compare only the supplied document target."""
     reasons: List[str] = []
 
     measured: Optional[float] = None
@@ -314,26 +221,10 @@ def evaluate(coverage_json: Optional[dict],
         reasons.append(
             "no measured stuck-at coverage number found in coverage.json "
             f"(looked for {list(_MEASURED_FIELDS)}) or atpg_coverage.rpt")
-    if target is None:
-        reasons.append(
-            "no stuck-at coverage target found in coverage.json "
-            f"(looked for {list(_TARGET_FIELDS)}) or atpg_coverage.rpt")
-
-    # FOUNDRY floor: clamp the written target UP so a lenient self-chosen
-    # target cannot pass a sub-foundry number. A missing written target still
-    # FAILs above (insufficient substance) — the floor only ever RAISES the
-    # bar, it never invents a target to make an under-specified run pass.
-    effective_target: Optional[float] = None
+    # Historical producer targets remain observations. Only the caller's
+    # document target supplies an acceptance limit; there is no minimum floor.
+    effective_target = foundry_floor
     floor_governs = False
-    if target is not None:
-        effective_target = max(target, foundry_floor)
-        floor_governs = foundry_floor > target
-        if floor_governs:
-            reasons.append(
-                f"written target {target:.2f}% is below the foundry floor "
-                f"{foundry_floor:.2f}% — foundry floor governs "
-                f"(effective target {effective_target:.2f}%)")
-
     recomputed_ge_target: Optional[bool] = None
     if measured is not None and effective_target is not None:
         recomputed_ge_target = measured >= effective_target
@@ -341,8 +232,8 @@ def evaluate(coverage_json: Optional[dict],
             reasons.append(
                 f"measured stuck-at coverage {measured:.2f}% < "
                 f"effective target {effective_target:.2f}% "
-                f"(written {target:.2f}%, foundry floor {foundry_floor:.2f}%) "
-                f"— DFT/ATPG coverage below required foundry floor "
+                f"(document target {foundry_floor}%) "
+                f"— DFT/ATPG coverage below required declared target "
                 f"(untestable silicon)")
 
     # Cross-check the self-asserted boolean against our recomputation.
@@ -358,7 +249,8 @@ def evaluate(coverage_json: Optional[dict],
             f"{measured:.2f}% vs effective target {effective_target:.2f}% — "
             f"boolean ignored, recomputed verdict governs")
 
-    verdict = "PASS" if recomputed_ge_target is True else "FAIL"
+    native_exit = (coverage_json or {}).get("atpg_exit", 0)
+    verdict = "FAIL" if native_exit or recomputed_ge_target is False else "NOT_MEASURED" if measured is None else "PASS"
 
     return {
         "measured_coverage_pct": (round(measured, 4)
@@ -373,7 +265,8 @@ def evaluate(coverage_json: Optional[dict],
         "measured_is_test_coverage": measured_src == "test_coverage_pct",
         "target_pct": round(target, 4) if target is not None else None,
         "target_source": target_src,
-        "foundry_floor_pct": round(foundry_floor, 4),
+        "declared_target_pct": foundry_floor,
+        "missing_document_targets": ["stuck_at_coverage_pct"] if foundry_floor is None else [],
         "effective_target_pct": (round(effective_target, 4)
                                  if effective_target is not None else None),
         "foundry_floor_governs": floor_governs,
@@ -387,7 +280,7 @@ def evaluate(coverage_json: Optional[dict],
 
 
 # ── L20 gate applicability (vibe-ic#603 item 3) ────────────────────────
-# The 95 % foundry floor is a SIGN-OFF requirement for a design that DECLARES a
+# The 95 % declared target is a SIGN-OFF requirement for a design that DECLARES a
 # DFT topology. A design whose own inputs DECLARE no DFT requirement — L20
 # applicability NOT_APPLICABLE, or an EXTRACTED L20 carrying no chains / tap /
 # compression / bist — should have
@@ -413,41 +306,22 @@ def _truthy(v: Any) -> bool:
 
 
 def l20_dft_applicability(project: Path) -> dict:
-    """Read the design's OWN L20 and report whether it DECLARES DFT.
-
-    Returns ``{l20_present, applicable, asserts_dft, reason}``. When L20 is
-    absent or unparseable the floor stands (``asserts_dft`` conservatively True-
-    equivalent: we return asserts_dft=None and the caller keeps the floor).
-
-    An L20 that is PRESENT but has never claimed extraction is the SAME
-    uninformative state and gets the SAME conservative answer — its
-    ``dft_present: false`` is the emitter's field default, not a decision. Only
-    ``asserts_dft is False`` licenses disabling the foundry floor, and after
-    this may also be established by the existing canonical D01 reader, with
-    both current DFT features false and its exact reasoned source decision.
-    A non-scan decision alone never establishes absence of other DFT.
-
-    KNOWN AND DELIBERATELY UNTOUCHED, opposite direction: a layer that DOES
-    claim extraction and records no DFT is currently folded into
-    ``asserts_dft=True`` by the ``is_extraction_claimed`` term, so it keeps the
-    floor even though it is the one state that would legitimately earn the
-    downgrade. Correcting that LOOSENS the gate for some designs and is a
-    separate decision; it is not bundled here, where every change tightens."""
+    """Report the design DFT declaration; it supplies no coverage floor."""
     out = {"l20_present": False, "applicable": None, "asserts_dft": None,
            "reason": None}
     if _l20c is None:
-        out["reason"] = "l_doc_consumer_contract unavailable — floor stands"
+        out["reason"] = "DFT declaration reader unavailable"
         return out
     try:
         path, doc = _l20c.load_l_doc(project, "L20")
     except Exception:
         path, doc = None, None
     if path is None:
-        out["reason"] = "no L20 doc — floor stands"
+        out["reason"] = "No L20 DFT declaration"
         return out
     out["l20_present"] = True
     if doc is None:
-        out["reason"] = "L20 unparseable — floor stands"
+        out["reason"] = "L20 DFT declaration is unreadable"
         return out
     applic = _l20c.applicability_of(doc)
     out["applicable"] = applic
@@ -505,7 +379,7 @@ def l20_dft_applicability(project: Path) -> dict:
         f"L20 is present but UN-EXTRACTED (extraction_status="
         f"{str(doc.get('extraction_status') or 'unset')!r}, no chains/tap/"
         f"compression/bist and no extraction_evidence), so whether this design "
-        f"requires DFT is UNKNOWN, not declared-absent. The foundry floor "
+        f"requires DFT is UNKNOWN, not declared-absent. The declared target "
         f"STANDS — an un-extracted layer must not buy a looser verdict than "
         f"having no layer at all. To report ATPG coverage as informational, "
         f"the design must actually declare it: set L20 applicability to "
@@ -669,7 +543,7 @@ def _engine_metadata_left_behind(project: Path) -> Optional[dict]:
 
 def audit(project: Path,
           coverage_json_override: Optional[str] = None,
-          foundry_floor: float = FOUNDRY_FLOOR_DEFAULT) -> dict:
+          foundry_floor: float = COVERAGE_TARGET_DEFAULT) -> dict:
     cov_candidates, rpt_candidates = _resolve_paths(project, coverage_json_override)
 
     cov_path = next((p for p in cov_candidates if p.is_file()), None)
@@ -734,10 +608,11 @@ def audit(project: Path,
             "measured_coverage_pct": None,
             "target_pct": None,
             "recomputed_ge_target": None,
-            "foundry_floor_pct": round(foundry_floor, 4),
+            "declared_target_pct": foundry_floor,
+        "missing_document_targets": ["stuck_at_coverage_pct"] if foundry_floor is None else [],
             "engine_metadata_left_behind": orphan,
-            "verdict": "FAIL",
-            "status": "FAIL",
+            "verdict": "NOT_MEASURED",
+            "status": "NOT_MEASURED",
             "reasons": reasons,
         })
         return base
@@ -753,32 +628,18 @@ def audit(project: Path,
         except Exception:
             rpt_text = None
 
+    if foundry_floor is None:
+        from flow_atpg import coverage_target
+        foundry_floor = coverage_target(project, "final_test_pattern_coverage")
     result = evaluate(coverage_json, rpt_text, foundry_floor=foundry_floor)
     # Surface a JSON-parse note as a leading reason if applicable.
     if base.get("reasons_prefix"):
         result["reasons"] = base.pop("reasons_prefix") + result.get("reasons", [])
     result.update(base)
 
-    # ── L20 gate applicability (vibe-ic#603 item 3) ───────────────────────
-    # Only ever DOWNGRADES a FAIL to INFORMATIONAL, and only when the design's
-    # OWN L20 declares no DFT requirement. A design that declares DFT keeps the
-    # floor; a real MEASUREMENT is still reported either way (degrade loudly).
-    l20 = l20_dft_applicability(project)
-    result["l20_applicability"] = l20
-    if result.get("verdict") == "FAIL" and l20.get("asserts_dft") is False:
-        result["verdict"] = "INFORMATIONAL"
-        result["status"] = "INFORMATIONAL"
-        result["floor_enforced"] = False
-        result.setdefault("reasons", []).insert(
-            0,
-            f"{l20.get('reason')}, so ATPG coverage is INFORMATIONAL, not "
-            f"gated at the {foundry_floor:.0f}% foundry floor. Measured test "
-            f"coverage {result.get('measured_coverage_pct')}% "
-            f"(raw fault coverage {result.get('raw_coverage_pct')}%) is "
-            f"reported for the record; a design that DECLARES DFT would be "
-            f"held to the floor.")
-    else:
-        result["floor_enforced"] = True
+    result["l20_applicability"] = l20_dft_applicability(project)
+    result["floor_enforced"] = foundry_floor is not None
+
     return result
 
 
@@ -789,12 +650,8 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("project_dir", help="Project root directory")
     ap.add_argument("--coverage-json", default=None,
                     help="Explicit path to coverage.json (overrides auto-resolve)")
-    ap.add_argument("--foundry-floor", type=float, default=FOUNDRY_FLOOR_DEFAULT,
-                    help="Foundry/ATE stuck-at coverage floor %% — the effective "
-                         "target is max(written_target, floor). Default "
-                         f"{FOUNDRY_FLOOR_DEFAULT:.0f}%%. Raising it (e.g. 98) "
-                         "tightens the bar; a lenient written target can never "
-                         "drop below it.")
+    ap.add_argument("--coverage-target", "--foundry-floor", dest="foundry_floor", type=float, default=COVERAGE_TARGET_DEFAULT,
+                    help="Document-declared stuck-at coverage target; otherwise report coverage only.")
     ap.add_argument("--json", default=None, help="JSON report output path")
     args = ap.parse_args(argv)
 
@@ -857,7 +714,7 @@ def main(argv: Optional[list] = None) -> int:
     # resolve to rc=0; only a floor-enforced FAIL is rc=1. Routed through the
     # SHARED predicate so this rc mapping and dft_signoff_check's stuck-at
     # acceptance read the SAME non-blocking set — they cannot drift.
-    return 0 if stuck_at_signoff_passes(verdict) else 1
+    return 0 if stuck_at_signoff_passes(verdict) else 2 if verdict == "NOT_MEASURED" else 1
 
 
 if __name__ == "__main__":

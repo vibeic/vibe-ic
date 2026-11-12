@@ -750,6 +750,39 @@
         "dpantenna",
         "SVaricap"
       ],
+      "analog_rail_breakdown_screen": {
+        "source": {
+          "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_process_spec.pdf",
+          "document": "SG13G2 Process Specification Rev. 1.2 (2023_12_20)",
+          "note": "Breakdown minima at the stated test geometry/conditions; not operating ratings or a full SOA deck."
+        },
+        "devices": [
+          {
+            "model": "sg13_lv_nmos",
+            "breakdown_min_v": 2.0,
+            "polarity": "n",
+            "figure": "\u00a72.1 BVDSSN013, p.8, A.f1, W/L=10/0.13 um"
+          },
+          {
+            "model": "sg13_lv_pmos",
+            "breakdown_min_v": 2.2,
+            "polarity": "p",
+            "figure": "\u00a72.2 BVDSSP013, p.8, A.f1, W/L=10/0.13 um"
+          },
+          {
+            "model": "sg13_hv_nmos",
+            "breakdown_min_v": 5.3,
+            "polarity": "n",
+            "figure": "\u00a72.4 BVDSSNHV045, p.9, A.f2, W/L=10/0.45 um"
+          },
+          {
+            "model": "sg13_hv_pmos",
+            "breakdown_min_v": 5.3,
+            "polarity": "p",
+            "figure": "\u00a72.5 BVDSSPHV04, p.10, A.f2, W/L=10/0.4 um"
+          }
+        ]
+      },
       "analog_device_params": {
         "vth_n_v": 0.42,
         "vth_p_v": 0.47,

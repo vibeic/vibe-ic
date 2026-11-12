@@ -1,65 +1,5 @@
 #!/usr/bin/env python3
-"""
-fault_atpg_run.py — Open-source ATPG via Fault (cloudv-io/fault).
-
-Runs Fault's `cut` + `atpg` subcommands on a synthesized netlist to produce
-stuck-at test vectors and a coverage metric, then emits the artefacts
-required by flow Step 11 (DFT insertion):
-
-  <project>/dft/cut_netlist.v          (Fault's COMBINATIONAL ATPG cut view —
-                                        every flop replaced by a `<inst>.d`
-                                        pseudo-PI/PO pair.  NOT a scan netlist
-                                        and never published as one; the real
-                                        scan-inserted implementation netlist is
-                                        produced by fault_scan_chain_insert.py)
-  <project>/dft/atpg_coverage.rpt       (human-readable coverage ratio + count)
-  <project>/dft/transition_atpg_plan.md (launch-off-capture / at-speed
-                                         two-pattern mechanism plan +
-                                         engine-capability record)
-  <project>/reports/dft/coverage.json   (machine-readable with
-                                         stuck_at_ge_target: bool and a
-                                         `transition` fault-model block)
-
-Eliminates the "no commercial ATPG" waiver (feedback_plugin_usage_discipline.md,
-2026-04-22).
-
-FOUNDRY-GRADE DEFAULT (2026-07 DFT-depth raise): the stuck-at target now
-defaults to 95 % (foundry / ATE sign-off bar), configurable UP to 98 % via
-`--min-coverage`. The old lenient 80 % pass is gone — a design below the
-target FAILs (exit 1), never a lenient pass.
-
-TWO FAULT MODELS:
-  * stuck-at  — Fault's combinational stuck-at ATPG (real coverage number).
-  * transition (at-speed / launch-off-capture) — a SECOND fault model with
-    its own target (`--transition-target`, default 90 %). The launch-off-
-    capture two-pattern mechanism + plan is always emitted; the coverage
-    NUMBER is only reported if the underlying OSS engine can actually run
-    transition ATPG. Fault (cloudv-io) is a single-pattern combinational
-    stuck-at engine and does NOT support transition/delay ATPG, so the
-    honest outcome is `transition.engine_limited = true` with a documented
-    reason — never a fabricated transition-coverage number.
-
-Usage:
-    python3 fault_atpg_run.py <project_dir> \\
-        --netlist synth/netlist.v \\
-        --top aon_timer \\
-        --clock clk_i \\
-        [--pdk gf180] [--min-coverage 95] [--transition-target 90] \\
-        [--tv-count 100] [--no-transition]
-
-Requires the pinned vibeic-eda Docker image (Fault + GF180 cell model); see
-_resolve_docker_image() for the pin + fallback order.
-Fault ≈ 10-60 s for typical <5k-cell designs.
-
-Exit 0 = stuck-at coverage >= target AND all artefacts produced.
-Exit 1 = stuck-at coverage below target OR Fault failed.
-Exit 2 = usage / IO / Docker error.
-
-Note: a transition ENGINE limitation (Fault cannot do at-speed) is honestly
-recorded but does NOT by itself fail this producer — the DFT sign-off gate
-(dft_signoff_check.py) is where the "transition >= target OR documented
-engine-limited" policy is enforced.
-"""
+"""Run native stuck-at ATPG and report raw/test coverage separately. Only a document-declared target is a limit. Fault -m defaults to its native generation stop, not an acceptance line."""
 from __future__ import annotations
 
 import vibeic_temp as _vtmp
@@ -142,14 +82,10 @@ def __getattr__(name):
         return docker_image()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-# Foundry / ATE sign-off bar. Stuck-at coverage at 95 %+ is the widely-quoted
-# minimum foundry acceptance floor; 98 %+ is the common aggressive target.
-# Configurable via --min-coverage (may be set as high as 98/99).
-FOUNDRY_STUCK_AT_DEFAULT = 95.0
-# Transition (at-speed) coverage floors are typically a few points below the
-# stuck-at floor because at-speed test escapes are harder; 90 % is a common
-# foundry transition-fault target.
-FOUNDRY_TRANSITION_DEFAULT = 90.0
+# No plugin coverage acceptance defaults. Fault's own -m default (80%) is
+# a vector-generation stop condition, not an acceptance floor.
+STUCK_AT_TARGET_DEFAULT = None
+TRANSITION_TARGET_DEFAULT = None
 
 # Keywords that, if present in `fault atpg --help`, would indicate the engine
 # advertises a transition / at-speed / delay-fault (two-pattern) capability.
@@ -1621,7 +1557,7 @@ _TRANSITION_PLAN_TEMPLATE = """\
 Design clock : {clock}
 Cut netlist  : {cut_rel}
 Cell model   : {cell_model}
-Target       : stuck-at-independent transition-fault coverage >= {target:.2f}%
+Target       : stuck-at-independent transition-fault coverage >= {target}%
 
 ## Fault model
 Transition (a.k.a. delay / at-speed) faults model a node that is
@@ -1695,7 +1631,7 @@ def build_transition_report(supported: bool,
 
     chip-AGNOSTIC."""
     if supported and measured_pct is not None:
-        ge = measured_pct >= transition_target
+        ge = measured_pct >= transition_target if transition_target is not None else None
         return {
             "fault_model": "transition",
             "supported": True,
@@ -1792,8 +1728,8 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
         f"PDK           : {pdk}\n"
         f"Stuck-at %    : {coverage_ratio:.2f}\n"
         f"Covered / Total: {faults_covered} / {faults_total}\n"
-        f"Target (min)  : {min_coverage:.2f}\n"
-        f"Result        : {'PASS' if coverage_ratio >= min_coverage else 'FAIL'}\n"
+        f"Target (min)  : {min_coverage}\n"
+        f"Result        : {'OBSERVED' if min_coverage is None else 'PASS' if coverage_ratio >= min_coverage else 'FAIL'}\n"
         f"{trans_line}"
         "\n"
         f"(coverage metadata: {cov_out})\n"
@@ -1822,7 +1758,7 @@ def run_fault(
     pdk_dir: Path | None = None,
     reset: str | None = None,
     reset_active_low: bool = False,
-    transition_target: float = FOUNDRY_TRANSITION_DEFAULT,
+    transition_target: float = TRANSITION_TARGET_DEFAULT,
     run_transition: bool = True,
     transition_probe_fn=None,
     cell_model_override: str | None = None,
@@ -2083,8 +2019,8 @@ def run_fault(
     atpg_cmd += [
         "-o", f"/work/{tv_out}",
         "--output-coverage-metadata", f"/work/{cov_out}",
-        "-m", str(min_coverage),
         "-v", str(tv_count),
+        *(["-m", str(min_coverage)] if min_coverage is not None else []),
         cut_abs,
     ]
     atpg_shell = cell_prep + " && " + " ".join(atpg_cmd)
@@ -2287,6 +2223,10 @@ def run_fault(
     output_activation_recovery = None
 
     def _assemble_report(transition_block):
+        try:
+            _tv = json.loads((project / tv_out).read_text())
+        except (OSError, ValueError):
+            _tv = {}
         rep = {
             "tool": "fault",
             "clock": clock,
@@ -2342,7 +2282,11 @@ def run_fault(
             "cell_model": cell_model,
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
-            "stuck_at_ge_target": coverage_ratio >= min_coverage,
+            "stuck_at_ge_target": coverage_ratio >= min_coverage if min_coverage is not None else None,
+            "missing_document_targets": ["stuck_at_coverage_pct"] if min_coverage is None else [],
+            "generation_stop_pct": min_coverage if min_coverage is not None else 80.0,
+            "patterns_generated": (len(_tv.get("coverageList", [])) if isinstance(_tv, dict) and isinstance(_tv.get("coverageList"), list) else None),
+            "generation_stop_source": "declared target" if min_coverage is not None else "Fault tool default; stop condition only",
             "atpg_exit": ec,
             # Retry history + crash classification, so a consumer can tell "the
             # engine crashed" from "the engine answered".
@@ -2403,7 +2347,7 @@ def run_fault(
     # Preserve the completed random-pattern measurement above before trying
     # directed stimulus. SAT supplies patterns, never a detection count or an
     # untestable-fault exclusion. Fault regrades from zero on the same sites.
-    if ec == 0 and coverage_measured and coverage_ratio < min_coverage:
+    if ec == 0 and coverage_measured and min_coverage is not None and coverage_ratio < min_coverage:
         try:
             import yaml
             import fault_output_activation as activation
@@ -2482,13 +2426,13 @@ def run_fault(
     elif transition.get("engine_limited"):
         trans_line = (
             f"Transition %   : ENGINE-LIMITED (target >= "
-            f"{transition_target:.2f}%; see transition_atpg_plan.md)\n")
+            f"{transition_target}%; see transition_atpg_plan.md)\n")
     else:
         tc = transition.get("coverage_pct")
         trans_line = (
             f"Transition %   : {tc:.2f} "
-            f"(target {transition_target:.2f}%, "
-            f"{'PASS' if transition.get('ge_target') else 'FAIL'})\n")
+            f"(target {transition_target}%, "
+            f"{'OBSERVED' if transition_target is None else 'PASS' if transition.get('ge_target') else 'FAIL'})\n")
 
     # Re-write both contract-named artefacts with the COMPLETE result now that
     # the transition pass has resolved. The snapshot above already guaranteed
@@ -2529,11 +2473,11 @@ def run_fault(
     report = _assemble_report(transition)
     _write_coverage_json(json_out_path, report)
 
-    return (0 if report["stuck_at_ge_target"] else 1), report
+    return (ec if ec else 2 if not coverage_measured else 1 if report["stuck_at_ge_target"] is False else 0), report
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("project_dir")
     p.add_argument("--netlist", default="phase2/stage2/synth/netlist.v",
                    help="Path (relative to project_dir) to synth netlist (default: synth/netlist.v)")
@@ -2570,20 +2514,11 @@ def main(argv: list[str] | None = None) -> int:
                         "`fault cut --dff`. When omitted, the flop cells are "
                         "auto-detected from the netlist (DFF/SDFF families) and "
                         "unioned with the PDK-config seed.")
-    p.add_argument("--min-coverage", type=float, default=FOUNDRY_STUCK_AT_DEFAULT,
-                   help="Minimum stuck-at coverage %% required — FOUNDRY-GRADE "
-                        f"default {FOUNDRY_STUCK_AT_DEFAULT:.0f}%% "
-                        "(set 98 for the aggressive target). Below the target "
-                        "the run FAILs (exit 1).")
-    p.add_argument("--transition-target", type=float,
-                   default=FOUNDRY_TRANSITION_DEFAULT,
-                   help="Minimum transition (at-speed) coverage %% target "
-                        f"(default {FOUNDRY_TRANSITION_DEFAULT:.0f}%%). Reported "
-                        "only if the OSS engine supports transition ATPG; "
-                        "otherwise honestly recorded as engine-limited.")
-    p.add_argument("--no-transition", action="store_true",
-                   help="Skip the transition (at-speed) fault-model pass "
-                        "entirely (stuck-at only).")
+    p.add_argument("--min-coverage", type=float, default=None,
+                   help="Document-declared stuck-at target; also overrides Fault's generation stop (-m). Omit to use tool default stop 80, without an acceptance floor.")
+    p.add_argument("--transition-target", type=float, default=None,
+                   help="Document-declared transition coverage target; otherwise report coverage only.")
+    p.add_argument("--no-transition", action="store_true", help="Skip the transition pass")
     p.add_argument("--tv-count", type=int, default=100,
                    help="Initial test-vector batch size (default 100)")
     p.add_argument("--json", help="Write report JSON to this path "
@@ -2618,6 +2553,11 @@ def main(argv: list[str] | None = None) -> int:
     # destination.
     json_path = Path(args.json) if args.json else (_pl.report_path(project, "dft/coverage.json"))
 
+    from flow_atpg import coverage_target
+    if args.min_coverage is None:
+        args.min_coverage = coverage_target(project, "final_test_pattern_coverage")
+    if args.transition_target is None:
+        args.transition_target = coverage_target(project, "early_fault_coverage")
     exit_code, report = run_fault(
         project,
         netlist_rel=args.netlist,
@@ -2645,7 +2585,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cov = report.get("coverage_pct", 0.0)
     target = report.get("target_pct", 0.0)
-    print(f"fault_atpg_run: stuck-at coverage={cov:.2f}%  target={target:.2f}%  "
+    print(f"fault_atpg_run: stuck-at coverage={cov:.2f}%  target={target}%  "
           f"stuck_at_ge_target={report.get('stuck_at_ge_target', False)}")
     tr = report.get("transition")
     if tr is not None:

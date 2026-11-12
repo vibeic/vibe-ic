@@ -1570,6 +1570,24 @@ def worst_setup_corner(folder: Path) -> str:
 CASE_PATHS = 3
 
 
+def declared_setup_period(project):
+    """Read the physical clock declaration; never use an SDC/tool default."""
+    from flow_engine import document_value, read_json
+    from sdc_gen import _l8_declared_clocks, _project_target_scope
+    periods = set()
+    for path in (project / 'phase1/generated_docs').glob('L8*.json'):
+        doc = read_json(path)
+        for _, value in _l8_declared_clocks(doc.get('fields', doc), _project_target_scope(project)):
+            if value is not None:
+                periods.add(value)
+    # A scalar declaration is also used by single-clock design documents.
+    if not periods:
+        value = document_value(project, {'metric': 'clock_period_ns'})
+        if type(value) in (int, float) and math.isfinite(value) and value > 0:
+            periods.add(value)
+    return next(iter(periods)) if len(periods) == 1 else None
+
+
 def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
     """Native path correlation at every analysed corner. C9 does not requalify
     tools during a case."""
@@ -1584,16 +1602,25 @@ def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
         sta_rc = sta_rc or prepared['sta_rc']
         native = simulate_arm(prepared, workers=CASE_PATHS, characterize=False)
         rows.extend({**row, 'corner': corner} for row in native['paths'])
-    verdict = ('PASS' if rows and all(row.get('status') == 'MEASURED'
-               and row.get('verdict') == 'CORRELATED' for row in rows) else
-               'FAIL' if any(row.get('verdict') in ('MISMATCH', 'CRITICAL_MISMATCH')
-                             for row in rows) else 'NOT_MEASURED')
+    period = declared_setup_period(project)
+    for row in rows:
+        delay = row.get('spice_ns')
+        row['setup_period_ns'] = period
+        row['setup_verdict'] = ('PASS' if delay <= period else 'FAIL') if (
+            row.get('status') == 'MEASURED' and type(delay) in (int, float)
+            and math.isfinite(delay) and period is not None) else 'NOT_MEASURED'
+    verdict = ('FAIL' if any(row['setup_verdict'] == 'FAIL' for row in rows) else
+               'PASS' if rows and all(row['setup_verdict'] == 'PASS' for row in rows)
+               else 'NOT_MEASURED')
     result = {'verdict': verdict, 'corners': corners, 'simulator': 'ngspice',
               'paths': rows, 'sta_rc': sta_rc, 'sta_state': str(folder / 'state_out.json'),
+              'setup_period_ns': period,
+              'missing_document_targets': ['unambiguous physical clock period'] if period is None else [],
               'wall_seconds': time.monotonic() - started,
               'scope': f'sample: the {CASE_PATHS} worst register-to-register setup paths at each of '
                        f'{len(corners)} analysed corner(s); native extracted path SPICE vs STA at the '
-                       'original Liberty-grid tolerance. Other paths are not simulated.'}
+                       'document-declared clock period. Correlation percentages are observations; '
+                       'other paths and hold are not simulated.'}
     write_json(project / 'reports/phase3/spice_correlation.json', result)
     return result
 

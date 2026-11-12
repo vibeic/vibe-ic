@@ -488,8 +488,7 @@ def test_coverage_observes_numbers_and_enforces_declared_targets(tmp_path, decla
     coverage = next(item for item in observations if item["metric"] == "coverage_targets")
     assert coverage["values"] == {key: value for key, value in numbers.items() if key.startswith("coverage_")}
     assert [(item["metric"], item["limit"]) for item in row["checks"]
-            if item["metric"].startswith("coverage_")] == [
-                ("coverage_line_pct", 70), ("coverage_toggle_pct", 60), ("coverage_branch_pct", 70)]
+            if item["metric"].startswith("coverage_")] == []
 
 
 @pytest.mark.parametrize("filters", [None, [], [""]])

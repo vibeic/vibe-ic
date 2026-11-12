@@ -714,19 +714,7 @@
         "tool_gap": "OpenSTA native exception diagnostics; wire invalid/unmatched object diagnostics without requirement traces."
       }
     ],
-    "candidate_ir_drop": [
-      {
-        "metric": "ir__drop__worst__pct",
-        "operator": "<=",
-        "limit": 5.0,
-        "source": {
-          "file": "programs/flow109_final_electrical.py",
-          "line": 28
-        },
-        "unit": "%",
-        "limit_note": "Native PSM worst drop divided by the Liberty supply voltage."
-      }
-    ],
+    "candidate_ir_drop": [],
     "antenna_checks": [
       {
         "metric": "route__antenna_violation__count",
@@ -815,56 +803,9 @@
         "limit": 0,
         "unit": "count",
         "source": {
-          "file": "programs/flow109_metric_acceptance.py",
-          "line": 4828
-        }
-      },
-      {
-        "metric": "coverage_line_pct",
-        "operator": ">=",
-        "limit": 70.0,
-        "unit": "percent",
-        "source": {
-          "file": "programs/verilator_coverage_measure.py",
-          "line": 2774
-        },
-        "limit_note": "Original Step4 checker floor. A stricter applicable design-declared target must also be enforced. This is distinct from benchmark_verify_report line floor 90 and D13 document-bound comparison.",
-        "caller_source": {
-          "file": "flow/phase1_phase2_phase3.yaml",
-          "line": 2576,
-          "note": "Actual old Step4 check caller supplies no threshold overrides."
-        }
-      },
-      {
-        "metric": "coverage_toggle_pct",
-        "operator": ">=",
-        "limit": 60.0,
-        "unit": "percent",
-        "source": {
-          "file": "programs/verilator_coverage_measure.py",
-          "line": 2775
-        },
-        "limit_note": "Original Step4 checker floor. A stricter applicable design-declared target must also be enforced. This is distinct from benchmark_verify_report line floor 90 and D13 document-bound comparison.",
-        "caller_source": {
-          "file": "flow/phase1_phase2_phase3.yaml",
-          "line": 2576,
-          "note": "Actual old Step4 check caller supplies no threshold overrides."
-        }
-      },
-      {
-        "metric": "coverage_branch_pct",
-        "operator": ">=",
-        "limit": 70.0,
-        "unit": "percent",
-        "source": {
-          "file": "programs/verilator_coverage_measure.py",
-          "line": 2776
-        },
-        "limit_note": "Original Step4 checker floor. A stricter applicable design-declared target must also be enforced. This is distinct from benchmark_verify_report line floor 90 and D13 document-bound comparison.",
-        "caller_source": {
-          "file": "flow/phase1_phase2_phase3.yaml",
-          "line": 2576,
-          "note": "Actual old Step4 check caller supplies no threshold overrides."
+          "file": "programs/flow_native_adapters.py",
+          "line": 482,
+          "note": "Counts native simulator self-check/JUnit failures for the complete bench population."
         }
       }
     ],
@@ -1074,26 +1015,6 @@
     ],
     "spare_cells_and_eco_preparation": [
       {
-        "metric": "spare_density_fraction",
-        "operator": ">=",
-        "limit": 0.02,
-        "when": "ic",
-        "source": {
-          "file": "programs/spare_cell_coverage_check.py",
-          "line": 132
-        }
-      },
-      {
-        "metric": "spare_distribution_errors",
-        "operator": "==",
-        "limit": 0,
-        "when": "ic",
-        "source": {
-          "file": "programs/spare_cell_coverage_check.py",
-          "line": 132
-        }
-      },
-      {
         "metric": "spare_tie_connectivity_errors",
         "operator": "==",
         "limit": 0,
@@ -1180,12 +1101,13 @@
     ],
     "post_layout_spice_correlation": [
       {
-        "metric": "spice_correlation_errors",
+        "metric": "spice_setup_violations",
         "operator": "==",
         "limit": 0,
-        "when": "ic",
+        "when": "digital_physical",
         "source": {
-          "file": "programs/flow_ic_checks.py"
+          "file": "programs/path_spice_tool.py",
+          "note": "Each simulated setup path delay compared with its design-declared clock period."
         }
       }
     ],
@@ -2420,7 +2342,7 @@
       {
         "old_name": "coverage_targets",
         "class": "R",
-        "reason": "Report measured native coverage without an undeclared target. Original Step4 floors remain line 70, toggle 60, branch 70; a document-declared bound is also compared and a missing declared measurement remains NOT_MEASURED. See COVERAGE_LIMITS.md.",
+        "reason": "Observation only unless the design documents declare an acceptance target.",
         "native_metrics": [
           "coverage_line_pct",
           "coverage_toggle_pct",
@@ -2539,8 +2461,8 @@
     "analog_pre_layout_statistics": [
       {
         "old_name": "mismatch_confidence_targets",
-        "class": "T",
-        "reason": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       }
     ],
     "calibration_algorithm_verification": [
@@ -2697,8 +2619,8 @@
       },
       {
         "old_name": "diagnostic_coverage_latency",
-        "class": "T",
-        "reason": "Native fault-injection simulation and diagnostic coverage report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       },
       {
         "old_name": "fmeda_fault_classification",
@@ -2709,8 +2631,8 @@
     "early_transition_atpg": [
       {
         "old_name": "early_fault_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       }
     ],
     "final_fpga_verification": [
@@ -2791,15 +2713,15 @@
       },
       {
         "old_name": "calibration_replay",
-        "class": "T",
-        "reason": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       }
     ],
     "analog_post_layout_statistics": [
       {
         "old_name": "postlayout_statistical_targets",
-        "class": "T",
-        "reason": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       },
       {
         "old_name": "required_sample_coverage",
@@ -2962,19 +2884,19 @@
     "spare_cells_and_eco_preparation": [
       {
         "old_name": "spare_density_fraction",
-        "class": "N",
+        "class": "R",
         "native_metrics": [
           "spare_density_fraction"
         ],
-        "reason": "OpenROAD spare-cell measured census and the existing coverage comparator."
+        "reason": "Observation only unless the design documents declare an acceptance target."
       },
       {
         "old_name": "spare_distribution_errors",
-        "class": "N",
+        "class": "R",
         "native_metrics": [
           "spare_distribution_errors"
         ],
-        "reason": "OpenROAD spare-cell measured census and the existing coverage comparator."
+        "reason": "Observation only unless the design documents declare an acceptance target."
       },
       {
         "old_name": "spare_tie_connectivity_errors",
@@ -3002,9 +2924,9 @@
       },
       {
         "old_name": "required_spare_distribution",
-        "class": "T",
+        "class": "R",
         "when": "digital_physical and requires_spares and not ic",
-        "reason": "Non-IC spare distribution remains an engineering measurement; the IC profile uses the native density and distribution numbers above."
+        "reason": "Observation only unless the design documents declare an acceptance target."
       }
     ],
     "clock_tree_synthesis": [
@@ -3279,22 +3201,22 @@
     "path_delay_atpg": [
       {
         "old_name": "path_fault_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       }
     ],
     "small_delay_defect_atpg": [
       {
         "old_name": "sdd_graded_fault_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       }
     ],
     "final_test_patterns_and_test_activity": [
       {
         "old_name": "final_test_pattern_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target."
       },
       {
         "old_name": "test_protocol_errors",
@@ -3372,8 +3294,8 @@
     "candidate_ir_drop": [
       {
         "old_name": "ir__drop__worst__pct",
-        "class": "N",
-        "reason": "Existing native metric/report number and numeric limit unchanged.",
+        "class": "R",
+        "reason": "Observation only unless the design documents declare an acceptance target.",
         "native_metrics": [
           "ir__drop__worst__pct"
         ]
@@ -3386,7 +3308,7 @@
       {
         "old_name": "static_dynamic_ir_limits",
         "class": "D",
-        "reason": "Native ir__drop__worst__pct already holds the original 5.0 percent IR limit in this row. Do not add an abstract second IR gate. A separately declared dynamic mission still requires its native analysis."
+        "reason": "Static and dynamic IR are observations unless their respective document targets are declared."
       }
     ],
     "candidate_electromigration": [

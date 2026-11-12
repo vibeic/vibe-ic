@@ -129,7 +129,7 @@ def test_resolve_spec_missing_value_falls_back_static_disclosed(tmp_path):
     _write_l5(tmp_path, "u_reg", "ldo", partial)
     r = m.resolve_spec(tmp_path, "u_reg", "ldo")
     assert r["target"] == m.TARGETS["ldo"]["target"]   # static 1.8
-    assert r["target_source"] == "static_default"
+    assert r["target_source"] == "not_declared"
     assert "target(vout)" in r["fields_fallback"]
     assert "deck.vref" in r["fields_fallback"]
     assert "fallback" in r["disclosure"].lower()
@@ -145,8 +145,8 @@ def test_resolve_spec_missing_value_falls_back_static_disclosed(tmp_path):
 def test_resolve_spec_no_l5_file_is_static(tmp_path):
     m = _load_module()
     r = m.resolve_spec(tmp_path, "u_reg", "ldo")   # no phase1 dir at all
-    assert r["target_source"] == "static_default"
-    assert r["target"] == 1.8
+    assert r["target_source"] == "not_declared"
+    assert r["target"] is None
     assert r["deck_overrides"] == {}
 
 
@@ -163,8 +163,8 @@ def test_no_leak_only_reads_l5_not_golden(tmp_path):
         {"name": "Vout", "target": 0.8, "unit": "V"}]}))
     (a / "harness.env").write_text("VOUT=0.8\n")
     r = m.resolve_spec(tmp_path, "u_reg", "ldo")
-    assert r["target"] == 1.8               # static default, NOT the golden 0.8
-    assert r["target_source"] == "static_default"
+    assert r["target"] is None               # static default, NOT the golden 0.8
+    assert r["target_source"] == "not_declared"
     assert m.l5_block_specs(tmp_path, "u_reg", "ldo") == {}
 
 
@@ -175,7 +175,7 @@ def test_l5_bare_string_spec_is_not_structured(tmp_path):
     _write_l5(tmp_path, "u_mod", "delta_sigma", "1.8 V, 1.2 V, 125 C")
     assert m.l5_block_specs(tmp_path, "u_mod", "delta_sigma") == {}
     r = m.resolve_spec(tmp_path, "u_mod", "delta_sigma")
-    assert r["target_source"] == "static_default"
+    assert r["target_source"] == "not_declared"
 
 
 def test_resolve_spec_is_chip_agnostic_by_schema(tmp_path):

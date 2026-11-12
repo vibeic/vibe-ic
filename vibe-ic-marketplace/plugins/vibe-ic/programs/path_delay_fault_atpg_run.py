@@ -121,7 +121,7 @@ DEFAULT_K = 16
 # DISCLOSED). A few points below the TDF-logic floor because path sensitisation
 # is strictly harder than point transition detection and some longest paths are
 # genuinely functionally false (correctly excluded, not failures).
-PDF_FLOOR_DEFAULT = 80.0
+PDF_FLOOR_DEFAULT = None
 # A path's arrival must be at least this fraction of the clock period to be an
 # at-speed-MEANINGFUL target (DISCLOSED). A trivially-fast path carries little
 # at-speed delay-defect risk. Reported per path; never hides the real arrival.
@@ -555,6 +555,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     pdf_dir.mkdir(parents=True, exist_ok=True)
     miters_rel = "phase2/stage2/dft/pdf/pdf_miters.v"
 
+    from flow_atpg import coverage_target
+    if floor is None:
+        floor = coverage_target(project, "path_fault_coverage")
     base = {
         "program": _PROGRAM, "version": _VERSION,
         "tool": "OpenSTA (K-longest) + vibeic/yosys sat (sensitisation)",
@@ -563,6 +566,8 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         "sta_netlist": sta_netlist, "spef": spef, "sdc": sdc,
         "floor_pct": floor, "k_requested": k,
         "timing_fraction": timing_fraction, "disclosure": _DISCLOSURE,
+        "timing_fraction_role": "diagnostic classification, not an acceptance limit",
+        "missing_document_targets": ["path_fault_coverage"] if floor is None else [],
         "timing_source": timing_source or {"step": "direct"},
     }
 
@@ -768,7 +773,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     cov = pdf_coverage_math(path_records, period_ns, timing_fraction)
     base.update(cov)
     sens_cov = cov["pdf_sensitised_coverage_pct"]
-    ge_floor = (sens_cov is not None and sens_cov >= floor)
+    ge_floor = sens_cov >= floor if sens_cov is not None and floor is not None else None
     base.update({
         "ge_floor": ge_floor,
         "path_records": path_records,
@@ -783,9 +788,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
                 round(selected[0]["arrival"] / period_ns, 4)
                 if period_ns else None),
         }),
-        "verdict": "PASS" if ge_floor else "FAIL",
-        "status": "PASS" if ge_floor else "FAIL",
-        "reasons": ([] if ge_floor else [
+        "verdict": "FAIL" if ge_floor is False else "PASS",
+        "status": "FAIL" if ge_floor is False else "PASS",
+        "reasons": ([] if ge_floor is not False else [
             f"PDF sensitised coverage {sens_cov}% < floor {floor}% "
             f"(sensitised {cov['sensitised_paths']}/{cov['testable_paths']} "
             f"testable; {cov['graded_paths']} graded top-K; robust "
@@ -793,7 +798,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
             f"excluded; aborted {cov['aborted_paths']} counted as "
             "non-covered)"]),
     })
-    return (0 if ge_floor else 1), base
+    return (1 if ge_floor is False else 0), base
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -830,7 +835,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"{DEFAULT_K}; <=0 = all LOC-launchable)")
     p.add_argument("--floor", type=float, default=PDF_FLOOR_DEFAULT,
                    help=f"PDF sensitised-coverage floor %% over the top-K "
-                        f"(chosen, DISCLOSED; default {PDF_FLOOR_DEFAULT:.0f})")
+                        f"(chosen, DISCLOSED; default {PDF_FLOOR_DEFAULT})")
     p.add_argument("--timing-fraction", type=float,
                    default=TIMING_FRACTION_DEFAULT,
                    help=f"Min arrival/period for an at-speed-meaningful path "

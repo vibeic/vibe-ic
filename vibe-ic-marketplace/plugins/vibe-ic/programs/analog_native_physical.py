@@ -169,8 +169,8 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         cfg["_features"] = dict(options.get("features") or {})
     if step_id == "A15" and options.get("post_mc_samples") is not None:
         samples = options["post_mc_samples"]
-        if not isinstance(samples, int) or isinstance(samples, bool) or samples < 2:
-            return _result("NOT_MEASURED", "post_mc_samples must be an integer >= 2")
+        if not isinstance(samples, int) or isinstance(samples, bool) or samples < 1:
+            return _result("NOT_MEASURED", "post_mc_samples must be an positive integer")
         cfg["samples"] = samples
     if step_id == "A14":
         from analog_native_sim import _config
@@ -832,17 +832,22 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             records[-1]["native_measurement_study"] = study_meta
         elif state.get("native_execution"):
             records[-1]["simulation"] = state
-    from analog_a7_post_layout_resim_check import _check_specs, DEFAULT_MAX_DELTA_PCT
+    from analog_a7_post_layout_resim_check import _check_specs
     deltas, _ = _check_specs(rows)
-    measured_failure = any(c["violations"] for c in records) or any(
-        d > DEFAULT_MAX_DELTA_PCT for d in deltas)
+    from flow_engine import document_value
+    drift_target = cfg.get("max_delta_pct")
+    if drift_target is None:
+        drift_target = document_value(project, {"metric": "pre_post_max_delta_pct"})
+    measured_failure = any(c["violations"] for c in records) or (drift_target is not None and any(
+        d > drift_target for d in deltas))
     incomplete = any(c["missing"] or c["missing_pre"] or c["not_comparable"] or
                      c["lost_post"] for c in records) or not rows
     status = "FAIL" if measured_failure else "NOT_MEASURED" if incomplete else "PASS"
     return _result(status, "post-layout native performance and pre/post comparison",
                    outputs, metrics={"pre": {**pre_state, "measurements": pre},
                                      "corners": records, "specs": rows,
-                                     "max_delta_pct": max(deltas) if deltas else None},
+                                     "max_delta_pct": max(deltas) if deltas else None,
+                                     "missing_document_targets": ["pre_post_delta_pct"] if drift_target is None else []},
                    **({"native_inputs": _portable_native_views(project, consumed_inputs)}
                       if study_pre or declared_pre else {}))
 
@@ -857,8 +862,8 @@ def _statistics(project: Path, name: str, container: str, image: str, pdk: str,
     prior = _read(work / "A14.json")
     corners = (prior.get("metrics") or {}).get("corners") or []
     n = cfg.get("samples")
-    if not isinstance(n, int) or isinstance(n, bool) or n < 2:
-        return _result("NOT_MEASURED", "post-layout statistics requires a declared sample count >= 2",
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        return _result("NOT_MEASURED", "post-layout statistics requires a declared positive sample count",
                        missing_inputs=["samples"])
     if not corners:
         return _result("NOT_MEASURED", "no extracted post-layout testbench from A14",

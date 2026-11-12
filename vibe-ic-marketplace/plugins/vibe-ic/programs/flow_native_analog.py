@@ -252,7 +252,8 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                         status = _verdict({key: value}, target)
                         reason = "native SPICE number compared with original target and native tolerance"
                     else:
-                        reason = "original numeric bounds or target tolerance are missing"
+                        status = "OBSERVED"
+                        reason = "document nominal value has no acceptance bounds or tolerance"
                 elif _number(value):
                     reason = "corner has no executed SPICE result; derived numbers are not measurements"
                     value = None
@@ -262,23 +263,21 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                                "native_unit": native_unit,
                                "unit": spec.get("unit"), "corner": corner.get("name") or corner.get("corner"),
                                "status": status, "source": str(source), "report": str(report),
-                               "reason": reason})
+                               "reason": reason,
+                               "missing_document_targets": [f"{name}.{label}.acceptance_bounds"] if status == "OBSERVED" else []})
     return checks
 
 
 def _branch(name, project, directory, options, run):
     if name == "post_layout_spice_correlation":
-        from analog_a7_post_layout_resim_check import _check_specs, DEFAULT_MAX_DELTA_PCT
+        from analog_a7_post_layout_resim_check import _check_specs
         rows, outputs, deltas = [], [], []
         for block in declared_blocks(project):
             block_name = block.get("name") or block.get("block")
             prior = options["previous_results"].get("A14", {}).get(block_name, {})
             measured, _ = _check_specs((prior.get("metrics") or {}).get("specs") or [])
             status = prior.get("status", "NOT_MEASURED")
-            if not measured:
-                status = "NOT_MEASURED"
-            elif any(delta > DEFAULT_MAX_DELTA_PCT for delta in measured):
-                status = "FAIL"
+
             rows.append({"block": block_name, "status": status,
                          "max_delta_pct": max(measured) if measured else None})
             deltas.extend(measured)

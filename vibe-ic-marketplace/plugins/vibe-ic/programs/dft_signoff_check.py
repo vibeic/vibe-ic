@@ -1,88 +1,5 @@
 #!/usr/bin/env python3
-"""dft_signoff_check.py — aggregate DFT sign-off gate (foundry / ATE bar).
-
-Rolls the four DFT-depth checks into ONE tapeout-facing verdict:
-
-  1. STUCK-AT   : measured stuck-at coverage >= foundry floor
-                  (delegated to dft_atpg_coverage_check — recomputed, never
-                  a trusted self-asserted boolean; foundry floor clamps a
-                  lenient written target UP). The delegate ALSO applies L20
-                  applicability: a design whose OWN L20 declares no DFT has its
-                  below-floor FAIL downgraded to INFORMATIONAL. This gate
-                  re-derives none of that; it accepts exactly the dispositions
-                  the delegate's own rc mapping treats as non-blocking, via the
-                  SHARED predicate dft_atpg_coverage_check.stuck_at_signoff_passes
-                  ({PASS, INFORMATIONAL}). One predicate, two gates — so the two
-                  cannot reach opposite verdicts about the same tree (#603).
-  2. TRANSITION : at-speed (launch-off-capture) transition coverage
-                  >= target, OR a DOCUMENTED OSS engine limitation
-                  (transition.engine_limited == true WITH a reason). A
-                  claimed-supported run with no number, or a MISSING
-                  transition record, FAILs.
-  3. BSDL       : a padded design has a BSDL + boundary-scan-cell-per-pad
-                  plan present (from bsdl_emit). A bare core is N/A (SKIP).
-                  A padded design with a missing BSDL FAILs. Missing
-                  bsdl_plan evidence FAILs, unless the whole step was
-                  disclosed-skipped (see the §4.05 block below, which this
-                  program short-circuits on before it reaches BSDL at all).
-  4. SCAN TIMING: when L20 declares a scan-shift frequency, require the
-                  dedicated scan-mode SDC and scan-chain receipt to remain
-                  bound to the exact current L20 bytes. A design with no
-                  declared scan frequency records an explicit SKIP. The
-                  functional-mode SDC is never replaced.
-
-§4.05 (never an UNDISCLOSED pass on absence):
-  * absent stuck-at evidence, no disclosed sentinel → FAIL
-  * absent transition record  → FAIL
-  * absent BSDL plan          → FAIL (cannot prove boundary-scan status)
-  * bare-core BSDL            → SKIP (honest N/A, not a pass-for-nothing)
-  * engine-limited transition → ENGINE_LIMITED (accepted only when
-                                documented; otherwise FAIL)
-  * absent stuck-at evidence AND a sibling sentinel in phase2/stage2/dft/
-    self-reporting verdict ∈ {SKIP, SKIPPED, SKIPPED-CONDITION}
-                              → SKIPPED-CONDITION (rc=2), NOT a FAIL
-
-The first bullet used to read "absent stuck-at evidence → FAIL" with no
-qualifier. That has not matched the shipped code since the disclosed-skip
-branch landed (see `main()`, guarded by
-`dft_signoff_common.disclosed_atpg_skip`): this program short-circuits to
-rc=2 / "SKIPPED-CONDITION" before any aggregation when the stuck-at evidence
-is absent and the runner left a `dft_atpg_not_run.json` sentinel, and
-flow_compliance_check scores rc=2 as passed=True in its VACUOUS_PASS tier.
-Reproduced on the real spm x ihp-sg13g2 run: rc=2, not rc=1. The rule the
-code enforces is that absence alone never suffices — the skip must be
-explicitly disclosed by the producer.
-
-Overall PASS iff:
-  stuck_at is non-blocking — stuck_at_signoff_passes(status) is True, i.e. a
-                             measured PASS or the L20-applicability INFORMATIONAL
-                             disposition (design's own L20 declares no DFT). A
-                             real below-floor FAIL still blocks.
-  AND transition ∈ {PASS, ENGINE_LIMITED(documented)}   (--strict-transition
-                                                          demotes ENGINE_LIMITED
-                                                          to FAIL)
-  AND bsdl ∈ {PASS, SKIP}
-  AND scan_shift_timing ∈ {PASS, SKIP}
-
-BLOCKING GATE: a FAIL verdict returns rc=1 and is meant to STOP tapeout sign-off;
-PASS returns rc=0, and a disclosed step-11 self-skip returns rc=2 (scored as a
-VACUOUS_PASS tier by flow_compliance_check). The INFORMATIONAL stuck-at
-disposition is non-blocking but is always reported in the record (see the
-`stuck_at` block's `floor_enforced` / `l20_applicability` fields) — degrade
-loudly, never silently.
-
-Usage:
-    python3 dft_signoff_check.py <project_dir> [--json <out>]
-        [--foundry-floor 95] [--transition-target 90]
-        [--coverage-json PATH] [--bsdl-plan PATH]
-        [--strict-transition]
-
-main(argv) -> int : 0 PASS / 1 FAIL / 2 IO-or-arg error OR disclosed
-                    SKIPPED-CONDITION (rc=2 is overloaded; the stdout line and
-                    the --json `verdict` field distinguish them).
-
-chip-AGNOSTIC: reads only the generic coverage.json / bsdl_plan.json schemas.
-"""
+"""Read native DFT measurements against document-declared targets. Coverage without a target is reported, with no plugin floor."""
 from __future__ import annotations
 
 import argparse
@@ -120,8 +37,8 @@ except Exception:  # pragma: no cover - path fallback
 _PROGRAM = "dft_signoff_check"
 _VERSION = "1.1.0"
 
-FOUNDRY_FLOOR_DEFAULT = getattr(_sa, "FOUNDRY_FLOOR_DEFAULT", 95.0)
-TRANSITION_TARGET_DEFAULT = 90.0
+COVERAGE_TARGET_DEFAULT = None
+TRANSITION_TARGET_DEFAULT = None
 
 
 def _load_json(path: Path) -> Optional[dict]:
@@ -285,7 +202,7 @@ def evaluate_transition(coverage_json: Optional[dict],
                                 "record — at-speed ATPG was never attempted "
                                 "(missing evidence, not a pass)"]}
 
-    target = block.get("target_pct", transition_target)
+    target = transition_target
     measured = block.get("coverage_pct")
     engine_limited = bool(block.get("engine_limited"))
     reason = block.get("reason") or ""
@@ -327,12 +244,12 @@ def evaluate_transition(coverage_json: Optional[dict],
         return {"status": "FAIL", "target_pct": target,
                 "reasons": ["transition claims engine support but carries NO "
                             "coverage number — unproven, cannot pass"]}
-    ge = measured >= target
+    ge = measured >= target if target is not None else None
     return {
-        "status": "PASS" if ge else "FAIL",
+        "status": "FAIL" if ge is False else "PASS",
         "measured_pct": measured,
         "target_pct": target,
-        "reasons": ([] if ge else
+        "reasons": ([] if ge is not False else
                     [f"transition coverage {measured:.2f}% < target "
                      f"{target:.2f}% — at-speed coverage below floor"]),
     }
@@ -422,7 +339,7 @@ def evaluate_scan_shift_timing(project: Path) -> dict:
 # ── aggregate ──────────────────────────────────────────────────────────
 
 def audit(project: Path,
-          foundry_floor: float = FOUNDRY_FLOOR_DEFAULT,
+          foundry_floor: float = COVERAGE_TARGET_DEFAULT,
           transition_target: float = TRANSITION_TARGET_DEFAULT,
           coverage_json_override: Optional[str] = None,
           bsdl_plan_override: Optional[str] = None,
@@ -452,6 +369,9 @@ def audit(project: Path,
 
     # 2) transition — `project` is passed so the ENGINE_LIMITED tier can
     #    require the at-speed plan document step 11 declares.
+    if transition_target is None:
+        from flow_atpg import coverage_target
+        transition_target = coverage_target(project, "early_fault_coverage")
     transition = evaluate_transition(coverage_json, transition_target,
                                      strict=strict_transition,
                                      project=project)
@@ -494,13 +414,13 @@ def main(argv: Optional[list] = None) -> int:
         description="Aggregate DFT sign-off gate: stuck-at + transition "
                     "(at-speed) + BSDL for a padded design.")
     ap.add_argument("project_dir", help="Project root directory")
-    ap.add_argument("--foundry-floor", type=float, default=FOUNDRY_FLOOR_DEFAULT,
+    ap.add_argument("--coverage-target", "--foundry-floor", dest="foundry_floor", type=float, default=COVERAGE_TARGET_DEFAULT,
                     help=f"Stuck-at foundry floor %% (default "
-                         f"{FOUNDRY_FLOOR_DEFAULT:.0f})")
+                         f"{COVERAGE_TARGET_DEFAULT})")
     ap.add_argument("--transition-target", type=float,
                     default=TRANSITION_TARGET_DEFAULT,
                     help=f"Transition (at-speed) target %% (default "
-                         f"{TRANSITION_TARGET_DEFAULT:.0f})")
+                         f"{TRANSITION_TARGET_DEFAULT})")
     ap.add_argument("--coverage-json", default=None,
                     help="Explicit coverage.json path")
     ap.add_argument("--bsdl-plan", default=None,

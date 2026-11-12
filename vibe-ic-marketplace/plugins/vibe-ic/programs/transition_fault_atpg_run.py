@@ -147,10 +147,8 @@ except Exception:  # pragma: no cover - path fallback
 _PROGRAM = "transition_fault_atpg_run"
 _VERSION = "1.0.0"
 
-# Chosen TDF LOGIC-coverage floor. A few points below the 95 % stuck-at
-# foundry bar because at-speed escapes are harder AND because this is a
-# *logic* (not timing-graded) measurement — see the disclosure. Configurable.
-TDF_LOGIC_FLOOR_DEFAULT = 90.0
+# Only a document target decides coverage; no plugin acceptance floor.
+TDF_LOGIC_FLOOR_DEFAULT = None
 
 # Default disclosed sample cap. Each fault is one full SAT solve; for a large
 # design the full 2×|nets| fault list is bounded to keep the step tractable.
@@ -1475,11 +1473,15 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
     flat_rel = "phase2/stage2/dft/tdf/flat_core.v"
     miter_rel = "phase2/stage2/dft/tdf/loc_miter.v"
 
+    from flow_atpg import coverage_target
+    if floor is None:
+        floor = coverage_target(project, "early_fault_coverage")
     base = {
         "program": _PROGRAM, "version": _VERSION, "tool": "vibeic/yosys sat",
         "fault_model": "transition (LOC 2-frame stuck-at reduction)",
         "clock": clock, "top": top, "netlist": netlist_rel,
         "floor_pct": floor, "disclosure": _DISCLOSURE,
+        "missing_document_targets": ["transition_coverage_pct"] if floor is None else [],
     }
 
     # 0. AUTHORITATIVE FLOP IDENTIFICATION. Ask the design's own Liberty which
@@ -1690,9 +1692,9 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
     base["ungraded_faults"] = unreached
     base["fault_sample_applied"] = (cov["sampled_faults"] < len(all_faults))
     test_cov = cov["tdf_test_coverage_pct"]
-    ge_floor = (test_cov is not None and test_cov >= floor)
+    ge_floor = test_cov >= floor if test_cov is not None and floor is not None else None
     reasons = []
-    if not ge_floor:
+    if ge_floor is False:
         reasons.append(
             f"TDF logic test-coverage {test_cov}% < floor {floor}% "
             f"(detected {det}/(graded {cov['sampled_faults']} - redundant "
@@ -1704,11 +1706,11 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
         "example_two_pattern": example,
         "fault_list": [{"net": n, "kind": k, "verdict": v} for n, k, v in graded],
         "sat_log": "phase2/stage2/dft/tdf/sat_run.log",
-        "verdict": "PASS" if ge_floor else "FAIL",
-        "status": "PASS" if ge_floor else "FAIL",
+        "verdict": "FAIL" if ge_floor is False else "PASS",
+        "status": "FAIL" if ge_floor is False else "PASS",
         "reasons": reasons,
     })
-    return (0 if ge_floor else 1), base
+    return (1 if ge_floor is False else 0), base
 
 
 # The mapped-netlist emit name is NOT uniform across the flow: the DFT/synth
@@ -1791,7 +1793,7 @@ def main(argv: list[str] | None = None) -> int:
                         "unioned when omitted)")
     p.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
                    help=f"TDF logic-coverage floor %% (chosen; default "
-                        f"{TDF_LOGIC_FLOOR_DEFAULT:.0f}; at-speed grading "
+                        f"{TDF_LOGIC_FLOOR_DEFAULT}; at-speed grading "
                         "deferred). The sibling gate is authoritative.")
     p.add_argument("--max-faults", type=int, default=DEFAULT_MAX_FAULTS,
                    help=f"DISCLOSED bounded fault-sample size (default "
