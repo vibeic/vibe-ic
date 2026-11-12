@@ -39,6 +39,8 @@ state   (output)   --input--> next state
   C     (go=0)     --always--> C
 
 one-hot encoding: (A, B, C) = (3'b001, 3'b010, 3'b100)
+A_next = (next_state == A)
+B_next = (next_state == B)
 """
 
 

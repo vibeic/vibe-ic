@@ -70,9 +70,15 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
     idx = _state_index(prompt)
     if not idx:
         return None
+    rows = re.findall(r"\b([A-Za-z_]\w*)\s*=\s*\(\s*next_state\s*==\s*([A-Za-z_]\w*)\s*\)", prompt)
+    bindings = {name.lower(): state for name, state in rows}
+    if (len(bindings) != len(rows)
+            or any(name not in ports or ports[name][0] != "output" or state not in idx
+                   for name, state in bindings.items())):
+        return None
     # parse transitions + per-state asserted outputs
     edges: List[Tuple[str, str, str]] = []   # (from, cond_expr, to)
-    declared_outputs = {n for n, p in ports.items() if p[0] == "output" and not n.endswith("_next")}
+    declared_outputs = {n for n, p in ports.items() if p[0] == "output" and n not in bindings}
     stated_outputs = {}
     asserts: Dict[str, List[str]] = {}       # output-name -> [state names]
     for ln in prompt.splitlines():
@@ -146,17 +152,8 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
     assigns = []
     out_ports = [ports[n][2] for n, v in ports.items() if v[0] == "output"]
     for op in out_ports:
-        # next-state output: `X_next` asserts when next-state is X
-        mn = re.fullmatch(r"(.+?)_next", op, re.IGNORECASE)
-        if mn:
-            stname = None
-            # match the state name case-insensitively against the encoding
-            for nm in idx:
-                if nm.lower() == mn.group(1).lower():
-                    stname = nm
-                    break
-            if stname is None:
-                return None
+        if op.lower() in bindings:
+            stname = bindings[op.lower()]
             terms = [term(f, ce) for (f, ce, t) in edges if t == stname]
             rhs = " | ".join(terms) if terms else "1'b0"
             assigns.append(f"  assign {op} = {rhs};")

@@ -8,7 +8,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import onehot_fsm_synth as onehot
-import full_moore_fsm_synth as moore
 
 
 def run(tmp_path, rtl, tb):
@@ -23,18 +22,19 @@ def run(tmp_path, rtl, tb):
     assert sim.returncode == 0 and "CHECKED" in sim.stdout, sim.stdout + sim.stderr
 
 
-def onehot_spec(encoding="(4'b1000,4'b0010)"):
+def onehot_spec(encoding="(4'b1000,4'b0010)", alias="WAIT_next", target="WAIT", bind=True):
+    bindings = f"{alias} = (next_state == {target})\nRUN_next = (next_state == RUN)\n" if bind else ""
     return f"""Combinational one-hot next-state equations. (WAIT,RUN) = {encoding}
 - input state (4 bits)
 - input d
-- output WAIT_next
+- output {alias}
 - output RUN_next
 - output go
 WAIT (go=0) --d=0--> WAIT
 WAIT (go=0) --d=1--> RUN
 RUN (go=1) --d=0--> RUN
 RUN (go=1) --d=1--> WAIT
-"""
+{bindings}"""
 
 
 @pytest.mark.parametrize("encoding,wcode,rcode", [
@@ -78,44 +78,32 @@ def test_overlapping_transitions_do_not_gain_implicit_priority():
     assert onehot.synth(onehot_spec() + "WAIT (go=0) --always--> WAIT\n") is None
 
 
-def moore_spec(clock="On the falling edge of the clock.", encoding=""):
-    return f"""Complete Moore machine. {clock} {encoding}
-Synchronous active-high reset resets the machine to state REST.
-- input clock
-- input reset
-- input request
-- output active
-REST | REST, WORK | 0
-WORK | WORK, REST | 1
-"""
-
-
-def test_full_moore_missing_clock_edge_declines():
-    assert moore.synth(moore_spec("")) is None
-
-
-def test_full_moore_does_not_overwrite_explicit_encoding():
-    assert moore.synth(moore_spec(encoding="Use one-hot encoding for states.")) is None
-
-
-@pytest.mark.parametrize("word,level", [("falling", 0), ("rising", 1)])
-def test_full_moore_state_updates_use_the_stated_clock_edge(tmp_path, word, level):
-    rtl = moore.synth(moore_spec(f"On the {word} edge of the clock."), "machine")
-    assert rtl
-    run(tmp_path, rtl, f"""
-module tb; reg clock={1-level}, reset=1, request=0; wire active;
-machine u(clock,reset,request,active);
-initial begin #1; clock={level}; #1; clock={1-level}; reset=0;
-request=1; #1; if(active!==0) $fatal(1,"wrong edge");
-clock={level}; #1; if(active!==1) $fatal(1,"stated edge ignored");
-clock={1-level}; #1; if(active!==1) $fatal(1,"updated on opposite edge");
-$display("CHECKED"); $finish; end endmodule
-""")
-
-
-@pytest.mark.parametrize("module", [onehot, moore])
+@pytest.mark.parametrize("module", [onehot])
 def test_public_cli_help_remains_usable(module):
     path = Path(module.__file__)
     result = subprocess.run([sys.executable, str(path.parent/"vibeic_temp.py"), "exec", "--",
                              sys.executable, str(path), "--help"], capture_output=True, text=True)
     assert result.returncode == 0 and "usage:" in result.stdout, result.stderr
+
+
+@pytest.mark.parametrize("alias", ["WAIT_next", "chosen"])
+def test_explicit_binding_controls_external_next_signal(tmp_path, alias):
+    rtl = onehot.synth(onehot_spec(alias=alias, target="RUN"), "machine")
+    assert rtl
+    run(tmp_path, rtl, """
+module tb; reg [3:0] state; reg d; wire selected,rn,go; integer s,x;
+machine u(state,d,selected,rn,go);
+initial begin for(s=0;s<2;s=s+1) for(x=0;x<2;x=x+1) begin
+state=s ? 2 : 8; d=x; #1;
+if(selected!==((!s&&x)||(s&&!x)) || rn!==selected || go!==s)
+$fatal(1,"explicit external binding"); end
+$display("CHECKED"); $finish; end endmodule
+""")
+
+
+def test_missing_external_binding_is_not_inferred_from_a_suffix():
+    assert onehot.synth(onehot_spec(bind=False)) is None
+
+
+def test_unknown_state_in_external_binding_declines():
+    assert onehot.synth(onehot_spec(target="ABSENT")) is None

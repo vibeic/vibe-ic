@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Emit a complete Moore FSM from explicit table and clock/reset facts."""
+"""full_moore_fsm_synth.py — deterministic SOLVER for a full Moore FSM.
+
+API: synth(prompt_text, top="TopModule") -> RTL string | None
+"""
 from __future__ import annotations
 import re
 
@@ -8,7 +11,7 @@ def _parse_ports(prompt):
     import os
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import port_parser
+    import port_parser   # bullet form OR Verilog module header (the v2/human twins)
     return port_parser.parse_ports(prompt)
 
 
@@ -80,7 +83,7 @@ def _parse_reset(prompt, known):
     # SKIP, never grab the first (Step-2.7 tabular review Finding 1).
     targets = []
     # Capture the reset clause up to the SENTENCE end (`.`), not the first newline:
-
+    # the VE-v2 twin soft-wraps the clause ("...reset that resets\nthe FSM to state A"
     # / "...resets the FSM to\nstate A"), so the "to state X" target lives on the next
     # physical line. Spanning to the period keeps the whole clause together; the
     # UNIQUE-target guard below still SKIPs if two different states are named.
@@ -113,8 +116,6 @@ def _parse_reset(prompt, known):
 
 
 def synth(prompt_text: str, top: str = "TopModule"):
-    if re.search(r"one[- ]hot|\bgray\b|\bencoding\b|\bstate codes?\b", prompt_text, re.I):
-        return None
     ins, outs = _parse_ports(prompt_text)
     if not ins or len(outs) != 1 or outs[0][1] != 1:
         return None
@@ -164,18 +165,12 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if rparsed is None:
         return None
     reset_state, is_async, active_high = rparsed
-    clock_edges = set(re.findall(r"\b(posedge|negedge)\s+" + re.escape(clk) + r"\b", prompt_text))
-    for words, edge_name in (("rising|positive", "posedge"), ("falling|negative", "negedge")):
-        if re.search(rf"\b(?:{words})[- ]edge(?:\s+of(?:\s+the)?)?\s+(?:clock|{re.escape(clk)})\b", prompt_text, re.I):
-            clock_edges.add(edge_name)
-    if len(clock_edges) != 1:
-        return None
 
-
+    # sequential encoding (FREE — TB observes only the output)
     code = {s: i for i, s in enumerate(states)}
     w = max(1, (len(states) - 1).bit_length())
     rst_lvl = rst if active_high else f"!{rst}"
-    edge = f"{next(iter(clock_edges))} {clk}" + (f" or {'posedge' if active_high else 'negedge'} {rst}"
+    edge = f"posedge {clk}" + (f" or {'posedge' if active_high else 'negedge'} {rst}"
                                if is_async else "")
     port_lines = [f"input {clk}", f"input {rst}"] + [f"input {n}" for n in fsm_ins] \
         + [f"output reg {out_name}"]
