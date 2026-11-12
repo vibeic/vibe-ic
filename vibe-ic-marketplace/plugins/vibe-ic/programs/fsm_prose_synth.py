@@ -90,6 +90,24 @@ def _parse_onehot_map(prompt, states, *, codes=False):
             return None
         width = w
         idx[s] = len(bits) - 1 - bits.index("1")
+    # A numeric range states the correspondence independently of table row order.
+    ranges = re.findall(
+        r"state\[(\d+)\]\s+(?:through|to)\s+state\[(\d+)\]"
+        r"\s+correspond\w*\s+to\s+(?:the\s+)?states?\s+"
+        r"([A-Za-z_]\w*?)(\d+)\s+(?:through|though|to)\s+([A-Za-z_]\w*?)(\d+)"
+        r"\s*,?\s*respectively", prompt, re.I)
+    for first, last, prefix, lo, end_prefix, hi in ranges:
+        first, last, lo, hi = map(int, (first, last, lo, hi))
+        if prefix != end_prefix or abs(last-first) != n-1 or abs(hi-lo) != n-1:
+            return None
+        bits = range(first, last + (1 if last >= first else -1), 1 if last >= first else -1)
+        numbers = range(lo, hi + (1 if hi >= lo else -1), 1 if hi >= lo else -1)
+        stated = {f"{prefix}{s}": bit for s, bit in zip(numbers, bits)}
+        if set(stated) != set(states) or set(stated.values()) != set(range(n)):
+            return None
+        if idx and idx != stated:
+            return None
+        idx, width = stated, n
     if idx:
         if len(idx) != n or len(set(idx.values())) != n:
             return None

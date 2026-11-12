@@ -19,7 +19,8 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if not re.search(r"flip.?flop", prompt_text, re.I):
         return None
     from dff_edge_synth import _clock_edge
-    if _clock_edge(prompt_text) != "posedge" or re.search(
+    event_text = re.sub(r"\b(positive|negative)\s+clock\s+edge\b", r"\1 edge", prompt_text, flags=re.I)
+    if _clock_edge(event_text) != "posedge" or re.search(
             r"\basynchronous\b|\basync\b", prompt_text, re.I):
         return None
     ins, outs = _parse_ports(prompt_text)
@@ -33,12 +34,15 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if not ctrl or any(w != 1 for n, w in ins if n != clk):
         return None
     # header row: <ctrl...> | <out>  ; then 2^len(ctrl) rows of {0/1 ctrl} | <cell>
+    names = {n.lower(): n for n in ctrl}
+    if len(names) != len(ctrl):
+        return None
     headers = [cells for line in prompt_text.splitlines()
-               if (cells := [part.strip() for part in line.split("|")])[-1] == out_name
-               and len(cells) == len(ctrl) + 1 and set(cells[:-1]) == set(ctrl)]
+               if (cells := [part.strip().lower() for part in line.split("|")])[-1] == out_name.lower()
+               and len(cells) == len(ctrl) + 1 and set(cells[:-1]) == set(names)]
     if len(headers) != 1:
         return None
-    ctrl = headers[0][:-1]
+    ctrl = [names[n] for n in headers[0][:-1]]
     table = {}
     for ln in prompt_text.splitlines():
         cells = [c.strip() for c in ln.split("|")]
