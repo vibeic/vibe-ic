@@ -579,8 +579,10 @@ repair that Program missed:
    enforcement point;
 3. prove the new test fails on the unfixed product and passes after the fix;
 4. run no-leak and false-positive controls on non-benchmark/general inputs;
-5. issue a version-less PR and wait for it to land;
-6. upgrade the installed plugin/MCP and run a new full clean-room benchmark.
+5. submit the general fixes through the owner's landing workflow and wait for
+   every required fix to land; branch-only hand-in does not authorize a PR;
+6. refresh main and the installed plugin/MCP, then run ONE new complete,
+   memory-off clean-room cohort. Do not rerun intermediate trees before landing.
 
 Do not encode problem IDs, dataset labels, hidden expected values, or a lookup
 table. Capture is successful only when the next ordinary Program First run
@@ -591,12 +593,26 @@ produces the right behavior without benchmark-specific knowledge.
 Every result must include:
 
 - Summary/status and exact official score;
+- the best earlier official raw score for the same problem population,
+  denominator and counting method, beside the current result in the first
+  sentence. Start that sentence with `REGRESSION` when the current score is
+  lower. Keep local fixed-tree controls distinct from product scores;
+- Program-solved and AI-solved counts beside their recorded earlier counts.
+  Mark missing historical attribution `NOT_RECORDED`; do not infer it from a
+  model name. A lower Program count remains a regression even if AI recovers
+  the aggregate score. Apply the owner's official-score and Program-count
+  non-regression targets before declaring the requested evaluation complete;
 - clean-room/blindness statement;
 - environment and official scorer evidence;
 - full per-problem four-stage CSV/JSON path and reconciled aggregates;
 - all failures with evidence-backed triage;
 - captured enhancements/PRs and what they do not claim;
 - reproducible next action.
+
+Historical comparison is host-side result reporting. Read saved verdicts,
+counts and input identities, never old answers into the fresh authors' context.
+Do not change the denominator, exclude failures, or splice previous candidates
+to reach a historical target.
 
 **No RESULT means the run FAILED.** Never publish a number without the result
 that backs it. The load-bearing failure is the launch-and-idle abandon bug: the
