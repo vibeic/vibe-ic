@@ -818,7 +818,10 @@ def _passive_js_document_view(fragment: str, context: list[str]) -> str:
         token = prefix + str(len(strings))
         strings[token] = json.loads(match.group(0))
         return token
-    masked = _JSON_STRING_RE.sub(literal, masked)
+    try:
+        masked = _JSON_STRING_RE.sub(literal, masked)
+    except json.JSONDecodeError:
+        return fragment
     if re.search(r"['\x60\"/]", masked):
         return fragment
     string = prefix + r"\d+"
