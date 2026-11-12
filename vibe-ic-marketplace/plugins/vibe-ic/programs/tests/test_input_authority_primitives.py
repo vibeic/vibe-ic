@@ -210,3 +210,42 @@ def test_public_cli_help_remains_usable(module):
     result = subprocess.run([sys.executable, str(path.parent/"vibeic_temp.py"), "exec", "--",
                              sys.executable, str(path), "--help"], capture_output=True, text=True)
     assert result.returncode == 0 and "usage:" in result.stdout, result.stderr
+
+
+@pytest.mark.parametrize("width", [3, 5])
+def test_public_comb_minimum_dispatch(tmp_path, width):
+    text = ("Find the minimum of two unsigned inputs; a < b is unsigned.\n"
+            f"module circuit_unit(input [{width-1}:0] a,input [{width-1}:0] b,"
+            f"output [{width-1}:0] result);\nendmodule\n")
+    rtl = advanced.synth(text, "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, f"""
+reg [{width-1}:0] a,b;wire [{width-1}:0] result;integer x,y;
+circuit_unit u(a,b,result);
+initial begin for(x=0;x<{1<<width};x=x+1) for(y=0;y<{1<<width};y=y+1)
+begin a=x;b=y;#1;if(result!==((x<y)?x:y))$fatal(1,"minimum");end
+$display("CHECKED");$finish;end
+""")
+
+
+def test_public_comb_dual_construction_dispatch(tmp_path):
+    text = ("Implement an XOR gate using both an assign statement and an always block.\n"
+            "module circuit_unit(input a,input b,output assign_out,output comb_out);\nendmodule\n")
+    rtl = advanced.synth(text, "circuit_unit")
+    assert rtl
+    simulate(tmp_path, rtl, """
+reg a,b;wire assign_out,comb_out;integer n;circuit_unit u(a,b,assign_out,comb_out);
+initial begin for(n=0;n<4;n=n+1)begin {a,b}=n;#1;
+if(assign_out!==(a^b) || comb_out!==(a^b))$fatal(1,"dual construction");end
+$display("CHECKED");$finish;end
+""")
+
+
+@pytest.mark.parametrize("context,ports", [
+    ("No relation is specified.", "input a,input b,output result"),
+    ("A clocked state machine is requested.", "input clk,input d,output result"),
+    ("A waveform specifies the result.", "input a,input b,output result"),
+    ("A Karnaugh map specifies the result.", "input a,input b,output result"),
+])
+def test_public_comb_unsupported_dispatch_declines(context, ports):
+    assert advanced.synth(context + "\nmodule circuit_unit(" + ports + ");\nendmodule\n") is None

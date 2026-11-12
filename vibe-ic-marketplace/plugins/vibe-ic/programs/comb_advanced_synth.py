@@ -431,16 +431,8 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     waveform = bool(_WAVEFORM_GUARD.search(prompt_text))
     kmap = bool(_KMAP_CUE.search(prompt_text))
     for shape in _SHAPES:
-        # the one-hot FSM shape is the ONLY one allowed to see clocked-FSM prose
-        # (its ports are y/w, purely combinational next-state logic); it derives the
-        # next-state by inspection, not the state register. Every other shape SKIPs
-        # on any sequential / waveform / K-map cue (those are other paths' territory).
-        if shape is _onehot_fsm_nextstate:
-            if waveform or kmap:
-                continue
-        else:
-            if seq or waveform or kmap:
-                continue
+        if seq or waveform or kmap:
+            continue
         try:
             rtl = shape(prompt_text, ins, outs, top)
         except Exception:
