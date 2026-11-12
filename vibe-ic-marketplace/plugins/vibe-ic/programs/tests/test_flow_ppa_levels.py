@@ -467,3 +467,26 @@ def test_measured_grid_overload_gets_one_followup_trial(tmp_path, monkeypatch, c
     else:
         assert names == ["reference", "dense"]
         assert report["selected"] == "reference"
+
+
+def test_adding_an_axis_leaves_the_other_coordinates_of_every_draw(tmp_path, monkeypatch):
+    import flow_ppa_variants as proposer
+
+    placement = {"placement": [None, {"GPL_CELL_PADDING": 2}, {"GPL_CELL_PADDING": 4}],
+                 "routing": [None, {"GRT_ADJUSTMENT": 0.1}, {"GRT_ADJUSTMENT": 0.5}]}
+    added = {"routed_slew": [None, {proposer.SLEW_REPAIR: 20}, {proposer.SLEW_REPAIR: 40}]}
+
+    def draws(axes):
+        monkeypatch.setattr(proposer, "level_two_axes", lambda resolved, activity: (dict(axes), {}))
+        return {name: settings for name, settings in
+                proposer.native_candidates(tmp_path, {}, {}, level=2) if name.startswith("native_")}
+
+    before, after = draws(placement), draws({**placement, **added})
+    shared = before.keys() & after.keys()
+    assert len(shared) >= 3
+    for name in shared:
+        kept = {key: value for key, value in after[name].items() if key != proposer.SLEW_REPAIR}
+        assert kept == before[name], name
+    # The new axis is really drawn, and a draw keeps its number as its name.
+    assert any(proposer.SLEW_REPAIR in settings for settings in after.values())
+    assert draws(placement) == before

@@ -7,7 +7,6 @@ flow_explore owns execution, native results and adoption.
 from __future__ import annotations
 
 import random
-import math
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -281,24 +280,22 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
                         and setting not in filtered):
                     filtered.append(setting)
             values[axis] = filtered
-        axes = sorted(values)
-        total = math.prod(len(values[axis]) for axis in axes)
-        # Sample Cartesian indices without materializing a large product.
-        indices = random.Random(seed).sample(range(1, total), min(total - 1, 96))
+        # Each axis has its own stream: draw i takes, on every axis, the option
+        # random.Random(f"{seed}:{axis}:{i}") picks. Adding an axis therefore
+        # leaves every other coordinate of every draw unchanged.
         rest = []
-        for index in indices:
-            point = {}
-            for axis in reversed(axes):
-                index, digit = divmod(index, len(values[axis]))
-                point[axis] = values[axis][digit]
-            rest.append(point)
+        for draw in range(1, 97):
+            point = {axis: options[random.Random(f"{seed}:{axis}:{draw}").randrange(len(options))]
+                     for axis, options in sorted(values.items())}
+            if any(point.values()):
+                rest.append((draw, point))
         # Keep the high-value Level1 moves and one isolated move per new axis.
         for axis, options in sorted(values.items()):
             proposals.extend((f"{axis}_{i}", value) for i, value in enumerate(options[1:2], 1))
-        for i, point in enumerate(rest, 1):
+        for draw, point in rest:
             settings = {key: value for axis in sorted(point)
                         for key, value in (point[axis] or {}).items()}
-            proposals.append((f"native_{i:03d}", settings))
+            proposals.append((f"native_{draw:03d}", settings))
     candidates = []
     effective_seen = []
     for name, settings in proposals:
