@@ -1,4 +1,4 @@
-"""Inactive pad directions need a declared direction and native constant controls."""
+"""Inactive pad directions need structural direction and native constant controls."""
 import json
 from pathlib import Path
 import shutil
@@ -108,6 +108,75 @@ def test_real_native_controls_and_document_declarations_both_required(tmp_path, 
         assert all(Path(s["report"]).is_file() for s in native)
     assert source.read_text() == "# Authored timing deck remains untouched\n"
     assert result["tool_seconds"] > 0
+
+
+@pytest.mark.parametrize("missing,remaining,excluded", [
+    ("none", 0, {"payload[1]", "tx"}),
+    ("preparation", 2, set()),
+    ("direction", 1, {"tx"}),
+    ("control_rx", 1, {"tx"}),
+    ("active_rx", 1, {"tx"}),
+    ("control_tx", 1, {"payload[1]"}),
+    ("active_tx", 1, {"payload[1]"}),
+    ("document_conflict", 1, {"payload[1]"}),
+    ("active_findings", 2, {"payload[1]", "tx"}),
+])
+def test_native_chip_ports_supply_directions_missing_from_l9(tmp_path, missing, remaining, excluded):
+    if not shutil.which("sta"):
+        pytest.skip("native OpenSTA required")
+    liberty, netlist = project_inputs(tmp_path, "document")
+    text = netlist.read_text().replace("inout rx, tx, input mode", "inout [1:0] payload, inout tx, input mode")
+    text = text.replace(".BOND(rx)", ".BOND(payload[1])")
+    if missing in {"control_rx", "active_rx"}:
+        value = "mode" if missing == "control_rx" else "1'b1"
+        text = text.replace(".DRIVE(1'b0)", f".DRIVE({value})")
+    elif missing in {"control_tx", "active_tx"}:
+        value = "mode" if missing == "control_tx" else "1'b1"
+        text = text.replace(".RECEIVE_ENABLE(1'b0)", f".RECEIVE_ENABLE({value})")
+    netlist.write_text(text)
+    if missing == "document_conflict":
+        document = tmp_path / "input/docs/interface.md"
+        document.write_text(document.read_text() + "| `tx` | in | 1 | Receive data |\n")
+        phase1.gen_l1_datasheet(tmp_path, {document.name: document.read_text()})
+        phase1.gen_l9_integration_spec(tmp_path, {document.name: document.read_text()}, {})
+    l9 = tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    original_l9 = l9.read_bytes()
+    preparation = tmp_path / "work/flow/chip/preparation.json"
+    if missing != "preparation":
+        preparation.parent.mkdir(parents=True)
+        preparation.write_text(json.dumps({"ports": [
+            {"name": "payload", "direction": "inout" if missing == "direction" else "input",
+             "width": 2, "msb": 1, "lsb": 0, "indexed": True},
+            {"name": "tx", "direction": "output", "width": 1, "msb": 0, "lsb": 0, "indexed": False},
+        ]}))
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "pre_layout_timing")
+    directory = tmp_path / "steps/pre_layout_timing/openroad_staprepnr"
+    corner = directory / "tt"
+    corner.mkdir(parents=True)
+    source = tmp_path / "source.sdc"
+    source.write_text("# Authored timing deck remains untouched\n")
+    listed = "  tx\n  payload[1]\n" if missing == "active_findings" else None
+    (corner / "checks.rpt").write_text(
+        f"check_setup -verbose\nWarning: There {'are 2 input ports' if listed else 'is 1 input port'} missing set_input_delay.\n"
+        + (listed or "  tx\n")
+        + f"Warning: There {'are 2 unconstrained endpoints' if listed else 'is 1 unconstrained endpoint'}.\n"
+        + (listed or "  payload[1]\n"))
+    (corner / "sta.log").write_text(f"Reading design constraints file at '{source}'\n")
+    (directory / "state_in.json").write_text(json.dumps({"nl": str(netlist)}))
+    config = {"DESIGN_NAME": "unit_chip", "LIB": [str(liberty)], "DEFAULT_CORNER": "tt",
+              "PNR_SDC_FILE": str(source)}
+    result = engine.finish_step(tmp_path, row, row["tool"], engine.ToolResult(True, 0), config,
+                               {"always": True, "digital_netlist": True}, elapsed=0)
+    assert result["native_metrics"]["unconstrained_required_paths"] == remaining, result
+    assert result["status"] == ("FAIL" if remaining else "PASS"), result
+    records = [o for o in result["observations"] if o.get("kind") == "inactive_pad_direction"]
+    assert {o["port"] for o in records} == excluded
+    for record in records:
+        assert any(s.get("file") == str(preparation) and s.get("field", "").startswith("ports[")
+                   for s in record["sources"])
+        assert any(s.get("controls") for s in record["sources"])
+    assert l9.read_bytes() == original_l9
+    assert source.read_text() == "# Authored timing deck remains untouched\n"
 
 
 @pytest.mark.parametrize("missing,remaining", [
