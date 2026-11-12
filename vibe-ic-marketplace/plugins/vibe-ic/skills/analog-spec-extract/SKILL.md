@@ -101,3 +101,13 @@ Classify the analog block from its actual source function and electrical require
 
 - `analog/<block>/spec.json` → `/analog-topology-select` (Step A2)
 - `analog/analog_block_list.json` → triggers the analog track in the flow
+
+## Captured rule
+
+Carry the structured pin attributes supplied by Phase 1 through L9 into the
+analog spec consumer, including the voltage-domain name and source description.
+Names, order, missing fields and stated/derived authority must survive.
+The IC expert records a chip's source-backed pin values in its Phase 1 result;
+quoted prose does not authorize a program to infer electrical attributes.
+Keep unresolved pin questions open and native noise/supply measurements separate
+from interface documentation completeness.

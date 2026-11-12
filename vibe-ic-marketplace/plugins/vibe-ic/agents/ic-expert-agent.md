@@ -117,9 +117,12 @@ design INPUT — prompt + provided context — never the oracle / harness / gold
 The canonical, machine-readable sources you MUST consult (never guess the flow):
 `flow/steps.json` (the ordered table for the sole engine path),
 `reports/flow_engine.json` from the normal public runner, and
-`benchmark/CAPTURE_ROUTING.json` (program → skill). Use each row's current table
-position and `name`. Read each native report, actual value and original limit,
-then AI review its meaning. Missing native data remains `NOT_MEASURED`; a
+`benchmark/CAPTURE_ROUTING.json` (program → skill; its `flow_steps` map names, for
+every steps.json row, the skills that row's review reads). Use each row's current table
+position and `name`. Each `steps/<name>/result.json` carries `review_skills`: the routed
+skill files and every `## Captured rule` in them (line, heading, first sentence). Read
+those rules, then each native report, actual value and original limit, then AI review
+its meaning. A rule learned on a step goes into the skill that step routes to. Missing native data remains `NOT_MEASURED`; a
 summary or deferred obligation cannot establish PASS. The readable summary:
 
 | Phase / step | Trigger a PROGRAM (deterministic, first) | then a GATE / SKILL (verify / judge / repair) |
@@ -3820,106 +3823,8 @@ about spending, external or irreversible actions and host security.
 
 ## Captured rule
 
-When a verification step has several engines, each engine declares its role in
-one data table, and tests exercise every input kind on every declared engine.
-Do not infer timing ownership from the compiler or bench kind. Measured GLS
-example: SHA256's plain bench passed, but SPM's generated scenario and
-serial_parallel benches sent Verilator's routed-core functional arm into the
-chip/STA observation path (Steps 75/96 NOT_MEASURED in v1.40.57). Icarus owns
-chip SDF/STA timing; Verilator owns zero-delay functional coverage. Both must
-pass, with the same checks, limits and transaction populations.
-
-## Captured rule
-
-A hex-valued command-code column is not a register-address column. Preserve
-that distinction in the documentary L4 identity parser, just as for value,
-encoding, and reset columns; do not add command names to the register map to
-satisfy a mistaken population. On PWM4 main v1.40.62 / image 0.4.76,
-`pwm4-phase1-diagnostics-v14062-i0476-oai` measured 9/18 bindings and Phase 1
-FAIL because nine SPI opcodes were misclassified. With explicit opcode-header
-classification, `pwm4-phase1-table-fix-i0476-oai` measured the actual 9/9
-register bindings and Phase 1 PASS (4.566 s). Limits and waivers are unchanged.
-`pwm4-table-parser-outcomes-unit-i0476-oai` passed 35 tests, including command
-header variants, address/offset/non-English register headers, and a genuinely
-missing register that remains ABSENT_FROM_L4.
-
-## Captured rule
-
 Before RTL authoring, an unspecified top name need not stop UPF preparation:
 let the existing emitter apply its naming default. Preserve a declared top or
 the top resolved from produced RTL. Successful UPF emission is preparation,
 not a measurement of power-state legality; keep that row NOT_MEASURED until
 the native analysis reports its violation count against the original limit.
-
-## Captured rule
-
-Keep a mixed-signal interface documentation audit as input diagnostics. Complete
-or incomplete pin metadata does not measure an electrical noise or supply
-budget: preserve the findings, but keep that row NOT_MEASURED until a native
-electrical result can be compared with its original limit. Do not publish the
-document's error count as an electrical metric. Actual native LVS, power-domain
-and electrical violations still propagate as FAIL.
-
-
-## Captured rule
-
-Carry the structured pin attributes supplied by Phase 1 through L9 into the
-analog spec consumer, including the voltage-domain name and source description.
-Names, order, missing fields and stated/derived authority must survive.
-The IC expert records a chip's source-backed pin values in its Phase 1 result;
-quoted prose does not authorize a program to infer electrical attributes.
-Keep unresolved pin questions open and native noise/supply measurements separate
-from interface documentation completeness.
-
-
-## Captured rule
-
-When model qualification has no declared deck, the producer writes one per
-PDK device the delivered netlist instantiates, per process corner and
-temperature of the analog corner grid: the device, terminal count and geometry
-of its first instance, biased at the block's delivered rail value. The IC
-expert reviews those decks instead of writing them, and declares only what does
-not follow mechanically: a model library whose corner sections carry no
-process-corner name (for example worst/best-case passives) gets its sections
-named in `model_corner_sections`, otherwise that device stays at its nominal
-section. A device with no declared role or defining library leaves the row
-NOT_MEASURED with that reason. Read every simulator measurement; do not fill in
-a result or add a performance limit to obtain a model-qualification PASS.
-
-Keep a requested DC measurement point inside the simulator's actual sweep.
-A descending decimal sweep can stop just above a nominal zero endpoint;
-starting at the requested zero preserves the bias and measurement target.
-Repair the project deck and rerun the native measurement, rather than
-substituting the nearby trace value. A successful model/device check does not
-measure converter accuracy, supply rejection or electrical noise budgets.
-
-## Captured rule
-
-Before changing a power grid for a via electromigration failure, read what the
-report compared. A foundry states a via limit as a current per cut; a density
-over the cut area against that same number is a different, far stricter rule.
-The native report says which it used ("Vias judged per cut", and the basis
-column of the per-segment rows). When a PDK's cut limits are per via, its cited
-per-via table belongs in `programs/pdk_registry.json` (`em_current_limits`,
-with source, temperature and cut size), and the same per-cut comparison then
-serves every design on that PDK. Measured on SKY130 (the technology LEF says
-"mA per via"): a hard macro's rail-to-strap crossings carried at most 0.109 mA
-through 10 cuts. Read as a density that was 19 violations, worst 166.44 %; per
-cut it is 3.7 % of the 0.29 mA limit, and the row passed with 0 violations,
-worst 8.08 % (met1), on identical segment currents. The limit itself is
-unchanged. Widening the straps does not address such a finding.
-
-## Captured rule
-
-When a density check fails after the PDK's own fill, read which layer and which
-direction is left. A maximum-density error that is already present before fill
-comes from the placed cells, not from the fill script: measure the layer's
-coverage of each filler master on the PDK GDS before touching the floorplan or
-the fill recipe. Measured on SKY130: the foundry decap cells cover 87 to 97 %
-of their own area with li1, so rows packed with them read 66 to 70 % against
-the 60 % li1 maximum in every window of a pad-limited die, and the PDK fill
-cannot lower it. The same library ships a decap with 52 % li1 for this purpose;
-the per-PDK decap master belongs in `programs/pdk_registry.json`
-(`decap_cells`). With it the row passed (608 errors, 105 after fill, to 0) on
-the same die, rows and fill script, and the limit is unchanged. A die with few
-standard cells is filled almost entirely by this choice, so check it first.

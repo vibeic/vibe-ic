@@ -75,3 +75,17 @@ The complete IP reference is 44/44 PASS, including Step 105 Signoff aggregation
 and Step 106 Compliance and final adoption. The IC candidate GLS suite also
 passes all four Icarus and four compiled cases; its later rows are still open.
 Reference results do not qualify a completed PPA search.
+
+## Captured rule
+
+A hex-valued command-code column is not a register-address column. Preserve
+that distinction in the documentary L4 identity parser, just as for value,
+encoding, and reset columns; do not add command names to the register map to
+satisfy a mistaken population. On PWM4 main v1.40.62 / image 0.4.76,
+`pwm4-phase1-diagnostics-v14062-i0476-oai` measured 9/18 bindings and Phase 1
+FAIL because nine SPI opcodes were misclassified. With explicit opcode-header
+classification, `pwm4-phase1-table-fix-i0476-oai` measured the actual 9/9
+register bindings and Phase 1 PASS (4.566 s). Limits and waivers are unchanged.
+`pwm4-table-parser-outcomes-unit-i0476-oai` passed 35 tests, including command
+header variants, address/offset/non-English register headers, and a genuinely
+missing register that remains ABSENT_FROM_L4.
