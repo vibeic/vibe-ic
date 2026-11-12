@@ -201,7 +201,10 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             leading.append(clause)
         frame = " ".join(leading)
         qualifiers = list(_INTENT_OPTION_RE.finditer(frame))
-        if any(match.group(0).lower() not in {"may", "might", "could"} for match in qualifiers):
+        if any(match.group(0).lower() not in {"may", "might", "could"}
+               and re.fullmatch(r"\W*(?:(?:for|as|in)\s+)?(?:(?:an?|the|this)\s+)?",
+                                frame[:match.start()].rsplit(":", 1)[-1], re.I)
+               for match in qualifiers):
             excluded.append((text, source))
             continue
         if re.search(r"\b(?:if|unless|whether)\b|如果|假如|若|是否", frame, re.I):

@@ -25,3 +25,12 @@ def test_a_question_is_not_a_delivered_test_declaration(tmp_path):
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == "UNDETERMINED"
     assert fields["dft_present"] is None
+
+
+def test_prior_optional_implementation_detail_does_not_cancel_dft(tmp_path):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text("The chain count is optional; the chip shall include DFT.")
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == "REQUIRED"
+    assert fields["dft_present"] is True
