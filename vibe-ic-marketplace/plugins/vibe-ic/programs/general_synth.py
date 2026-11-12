@@ -466,13 +466,13 @@ def _try_pipe_adder(prompt: str, ins: List[Port], outs: List[Port], top: str) ->
     # so a parameter override elaborates, while the behaviour stays width-driven.
     params = f"#(parameter DATA_WIDTH = {aw}, parameter STG_WIDTH = 16) "
     body = f"""    reg [{aw}:0] sum_r;
-    reg en1, en2;
+    reg en1;
     always @(posedge {clk} or {rst_edge} {rst}) begin
-        if ({rst_cond}) begin {result} <= 0; {oen} <= 0; en1 <= 0; en2 <= 0; sum_r <= 0; end
+        if ({rst_cond}) begin {result} <= 0; {oen} <= 0; en1 <= 0; sum_r <= 0; end
         else begin
             sum_r <= {a} + {b};
             {result} <= sum_r;
-            en1 <= {ien}; en2 <= en1; {oen} <= en2;
+            en1 <= {ien}; {oen} <= en1;
         end
     end
 """
