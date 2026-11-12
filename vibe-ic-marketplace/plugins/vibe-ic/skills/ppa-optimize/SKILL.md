@@ -235,3 +235,31 @@ The merged tool head additionally retains explicit clock-gate latch init;
 the consumer measurements above remain bound to the qualified 945506e
 binary. Original post-route feasibility and power checks still apply.
 OpenSTA PR #24 is absent from this image, so no new power result is claimed.
+
+### A dense candidate over the supply-grid current-density limit gets the grid its own measurement asks for
+
+A smaller floorplan puts more current on each rail between two straps, so a
+candidate can exceed the electromigration limit while the reference does not.
+Read the candidate's own report before judging the floorplan: the net, layer,
+segment, current and limit per corner. When the grid settings are free, the
+remedy is the grid, not the larger floorplan. `flow_explore.explore` does this
+after the planned population returns: a trial that is not all-PASS, whose own
+worst utilization is above 100 % and whose PPA would beat the best passing
+trial, gets one `<name>_grid` trial with `flow_ppa_pdn.capacity_options`
+computed from its own measurement. Limits and checks are unchanged and the
+first trial stays in the report.
+
+Evidence (SPM hard macro, GF180, stock image 0.4.81, main v1.41.35 plus this
+change): the reference grid has one VDD strap (pitch 153.6 um on a 140 um
+core) and measures 94.4 %. Every 19,208 um2 candidate measured 112-173 % on
+Metal1 at max_ff_n40C_5v50 and failed. With pitch 76.8 um the same candidates
+measure 49-66 % and pass all 44 rows; the chain delivers `native_002_grid` at
+19,208 um2 instead of 24,937.5 um2.
+
+On GF180 the worst Metal1 link in these reports is 0.23 um wide and lies in a
+cell's supply-pin finger, not in the 0.6 um rail, which carries the same
+current at about 40 %. The solver joins the rectangles of one pin through
+virtual edges, so rail current under a cell is reported on the finger. Until
+the tool reports it on the rail, treat a finger-width worst link next to a
+rail at a fraction of the limit as this effect, and still let the native
+result decide.
