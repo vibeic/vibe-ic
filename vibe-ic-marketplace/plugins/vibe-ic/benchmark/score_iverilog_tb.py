@@ -664,8 +664,6 @@ def _strip_waveform_dumps(text: str) -> str:
     return "".join(out)
 
 
-_FORK_IV_COUNTER = [0]
-
 # ─── ORGANIC #643 — the timeout has to reach the SIMULATION, not the client ───
 #
 # Every scored simulation below is bounded the ordinary way:
@@ -838,16 +836,13 @@ def _fork_iverilog_compile_run(sources, top: str, preserve=()):
     Mismatches>0 — the verdict is never inflated (proven: an all-zero stub on
     VerilogEval Prob151 reports Mismatches 4152/5069 through this exact path)."""
     container = _IV13_CONTAINER
-    _FORK_IV_COUNTER[0] += 1
-    tagdir = f"/tmp/vibeic_forkiv_{os.getpid()}_{_FORK_IV_COUNTER[0]}"
+    scratch = tempfile.TemporaryDirectory(prefix="vibeic_forkiv_")
+    context = Path(sources[0]).parent if sources else None
+    tagdir = _to_container(scratch.name, context)
     preserve = {str(Path(p)) for p in preserve}
     host_tmps = []
     try:
-        # opportunistic sweep of stale sibling dirs (a SIGKILLed scorer never
-        # reaches its finally) before creating this invocation's dir
-        if subprocess.run(_ce.docker_exec_argv(container, "bash", "-lc", f"find /tmp -maxdepth 1 -name 'vibeic_forkiv_*' "
-                           f"-mmin +240 -exec rm -rf {{}} + 2>/dev/null; "
-                           f"rm -rf {tagdir} && mkdir -p {tagdir}"),
+        if subprocess.run(_ce.docker_exec_argv(container, "mkdir", "-p", tagdir),
                           capture_output=True, timeout=60).returncode != 0:
             return None
         cont_srcs = []
@@ -862,8 +857,8 @@ def _fork_iverilog_compile_run(sources, top: str, preserve=()):
                               capture_output=True, timeout=60).returncode != 0:
                 return None
             cont_srcs.append(f"{tagdir}/{base}")
-        srcs = " ".join(f"'{x}'" for x in cont_srcs)
-        build = (f"cd {tagdir} && (iverilog -g2012 -s {top} -o bin {srcs} 2>err "
+        srcs = " ".join(shlex.quote(x) for x in cont_srcs)
+        build = (f"cd {shlex.quote(tagdir)} && (iverilog -g2012 -s {top} -o bin {srcs} 2>err "
                  f"|| iverilog -g2012 -o bin {srcs} 2>err) && echo __FBUILT__ "
                  f"&& {{ timeout {int(_FORK_VVP_TIMEOUT)} vvp bin 2>&1; "
                  f"echo __FORKRC=$?; }}")
@@ -890,10 +885,12 @@ def _fork_iverilog_compile_run(sources, top: str, preserve=()):
             # cleanup must never raise past the verdict (a docker-less host would
             # otherwise crash the WHOLE scoring run with FileNotFoundError here —
             # Step-2.7 reproduced finding)
-            subprocess.run(_ce.docker_exec_argv(container, "bash", "-lc", f"rm -rf {tagdir}"),
+            subprocess.run(_ce.docker_exec_argv(container, "rm", "-rf", tagdir),
                            capture_output=True, timeout=30)
         except Exception:
             pass
+        finally:
+            scratch.cleanup()
 
 
 def _iverilog_toolgap_signature(text: str) -> bool:
@@ -987,7 +984,7 @@ def _build_zero_stub(sample_text: str) -> Optional[str]:
 
 def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
                         pass_re, tag: str):
-    """Stage arbitrary RTL text under the designs root and build+run it under
+    """Stage arbitrary RTL text in owned scratch and build+run it under
     container Verilator against `tb`. Returns (built: bool, pass_marker: bool)."""
     # Ladder step 2: derive the root from the project we were handed.
     root = _host_designs_root(design_dir)
@@ -1000,19 +997,26 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
             _warned_no_designs_root = True
             print(f"[score_iverilog_tb] {_DESIGNS_ROOT_HELP}", file=sys.stderr)
         return (False, False)
-    stage_dir = root / ".vibeic_scorer_tmp"
-    stage_dir.mkdir(parents=True, exist_ok=True)
+    scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
+    stage_dir = Path(scratch.name)
+    container_stage = _to_container(scratch.name, design_dir) + "_container"
     p = stage_dir / f"{re.sub(r'[^A-Za-z0-9_]', '_', design.split('/')[-1])}_{tag}.v"
     try:
         p.write_text(text)
-        cs = _to_container(str(p.resolve()), design_dir)
+        if subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
+                          capture_output=True, timeout=60).returncode != 0:
+            return (False, False)
+        cs = f"{container_stage}/{p.name}"
+        if subprocess.run(["docker", "cp", str(p), f"{_IV13_CONTAINER}:{cs}"],
+                          capture_output=True, timeout=60).returncode != 0:
+            return (False, False)
         cd = _to_container(str(Path(design_dir).resolve()), design_dir)
         ctb = _to_container(str(Path(tb).resolve()), design_dir)
-        mdir = f"/tmp/vobj_{tag}_" + re.sub(r"\W", "_", design.split("/")[-1])
-        cmd = (f"export PATH=/foss/tools/bin:$PATH && cd '{cd}' && rm -rf {mdir} && "
+        mdir = f"{container_stage}/obj"
+        cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
-               f"-Mdir {mdir} '{cs}' '{ctb}' 2>&1 && echo __VBUILT__ && "
-               f"timeout 90 {mdir}/V* 2>&1")
+               f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
+               f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
         r = subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
         out = "\n".join(l for l in (r.stdout + r.stderr).splitlines()
@@ -1024,9 +1028,13 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
         return (False, False)
     finally:
         try:
-            p.unlink()
-        except OSError:
+            subprocess.run(_ce.docker_exec_argv(
+                _IV13_CONTAINER, "rm", "-rf", container_stage),
+                capture_output=True, timeout=30)
+        except Exception:
             pass
+        finally:
+            scratch.cleanup()
 
 
 def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
@@ -1079,7 +1087,6 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
     container/Verilator is unavailable. A Verilator BUILD failure (the TB exceeds
     even Verilator) → SKIP (genuine tool-gap, excluded from the denominator); a
     successful build with no pass marker → real functional FAIL."""
-    staged = None
     # Ladder step 2: derive the root from the project we were handed.
     root = _host_designs_root(design_dir)
     if root is None:
@@ -1087,29 +1094,30 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
         # than exiting or inventing (and creating) a workspace directory.
         return _designs_root_undecided(
             "cannot resolve a designs root for this run.")
+    scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
+    container_stage = _to_container(scratch.name, design_dir) + "_container"
     try:
-        # The power-up-fixed sample lives in a host /tmp dir the container can't
-        # see (only the designs root is bind-mounted). Stage it UNDER the designs
-        # root so _to_container maps it to a path Verilator-in-container can read.
+        if subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
+                          capture_output=True, timeout=60).returncode != 0:
+            return None
         sample_c = Path(sample_c)
+        cs = _to_container(str(sample_c.resolve()), design_dir)
         if str(root) not in str(sample_c.resolve()):
-            stage_dir = root / ".vibeic_scorer_tmp"
-            stage_dir.mkdir(parents=True, exist_ok=True)
-            staged = stage_dir / f"{re.sub(r'[^A-Za-z0-9_]', '_', design.split('/')[-1])}.v"
-            shutil.copyfile(sample_c, staged)
-            sample_c = staged
+            cs = f"{container_stage}/sample.v"
+            if subprocess.run(["docker", "cp", str(sample_c), f"{_IV13_CONTAINER}:{cs}"],
+                              capture_output=True, timeout=60).returncode != 0:
+                return None
         # Resolve to ABSOLUTE host paths first — the dataset/run args are often
         # relative (e.g. _extbench/RTLLM/...), and _to_container only rewrites the
         # absolute designs-root prefix. A relative `cd` would fail inside the
         # container (different default cwd) → spurious build failure → false SKIP.
         cd = _to_container(str(Path(design_dir).resolve()), design_dir)
-        cs = _to_container(str(Path(sample_c).resolve()), design_dir)
         ctb = _to_container(str(Path(tb).resolve()), design_dir)
-        mdir = "/tmp/vobj_" + re.sub(r"\W", "_", design.split("/")[-1])
-        cmd = (f"export PATH=/foss/tools/bin:$PATH && cd '{cd}' && rm -rf {mdir} && "
+        mdir = f"{container_stage}/obj"
+        cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
-               f"-Mdir {mdir} '{cs}' '{ctb}' 2>&1 && echo __VBUILT__ && "
-               f"timeout 90 {mdir}/V* 2>&1")
+               f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
+               f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
         r = subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
         out = "\n".join(l for l in (r.stdout + r.stderr).splitlines()
@@ -1132,11 +1140,14 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
     except Exception:
         return None
     finally:
-        if staged is not None:
-            try:
-                staged.unlink()
-            except OSError:
-                pass
+        try:
+            subprocess.run(_ce.docker_exec_argv(
+                _IV13_CONTAINER, "rm", "-rf", container_stage),
+                capture_output=True, timeout=30)
+        except Exception:
+            pass
+        finally:
+            scratch.cleanup()
 
 
 def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
