@@ -236,3 +236,29 @@ def test_malformed_additional_target_is_not_dropped_when_original_bound_passes(t
     assert result["status"] == "NOT_MEASURED"
     assert any(c["metric"] == "extra_target" and c["status"] == "NOT_MEASURED"
                for c in result["metrics"])
+
+
+def test_security_row_reads_decks_shipped_with_the_documents(tmp_path, monkeypatch):
+    shipped = tmp_path / "input/verification/formal/security"
+    produced = tmp_path / "phase2/stage1/formal/security"
+    shipped.mkdir(parents=True)
+    produced.mkdir(parents=True)
+    (shipped / "supplied.sby").write_text("")
+    (produced / "produced.sby").write_text("")
+    seen = []
+
+    def formal(project, directory, tool, commands):
+        seen.extend(tool["properties"])
+        return {"ran": True, "exit_code": 0, "metrics": {"unproved_required_properties": 0}, "detail": "Native SBY result"}
+
+    monkeypatch.setattr(adapters, "formal", formal)
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "requirement_derived_security_verification")
+    tool = engine.choose_tool(row["tool"], {"has_analog": False, "has_digital": True})
+    result = adapters.execute(tmp_path, tmp_path / "step", tool, {})
+    assert seen == [shipped / "supplied.sby", produced / "produced.sby"]
+    assert result["metrics"]["security_counterexample_failures"] == 0
+    (produced / "supplied.sby").write_text("")
+    seen.clear()
+    clash = adapters.execute(tmp_path, tmp_path / "step2", tool, {})
+    assert not seen and not clash["ran"] and clash["metrics"] == {}

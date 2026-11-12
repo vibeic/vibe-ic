@@ -1,4 +1,9 @@
-"""Run supplied security property decks through the existing native formal adapter."""
+"""Run supplied security property decks through the existing native formal adapter.
+
+Decks are read from the design input (input/verification/formal/...) and from the
+project's own formal folder. A deck names its sources relative to its own folder,
+which is where SymbiYosys is started.
+"""
 import json
 from collections import Counter
 from pathlib import Path
@@ -149,12 +154,17 @@ def requirements(project, directory, tool):
     commands = Commands(directory)
     implemented = tool.get("adapter") == "implemented_security"
     root = "phase3/stage3/formal/security" if implemented else "phase2/stage1/formal/security"
+    shipped = "input/verification/formal/" + ("implemented_security" if implemented else "security")
     paths = [Path(path) if Path(path).is_absolute() else project / path
              for path in tool.get("properties", [])]
     if not paths:
-        paths = sorted((project / root).glob("*.sby"))
+        # Verification collateral shipped with the design documents is design input.
+        paths = sorted((project / shipped).glob("*.sby")) + sorted((project / root).glob("*.sby"))
     if not paths:
-        return commands.result(detail=f"No produced security property .sby decks in {root}; a generic reset proof does not measure security.")
+        return commands.result(detail=f"No security property .sby decks in {shipped} or {root}; a generic reset proof does not measure security.")
+    names = [path.name for path in paths]
+    if len(set(names)) != len(names):
+        return commands.result(detail=f"Security decks in {shipped} and {root} share a file name; their task results cannot be told apart.")
     result = formal(project, directory, {**tool, "properties": paths}, commands)
     failures = result.get("metrics", {}).get("unproved_required_properties")
     if failures is not None:
