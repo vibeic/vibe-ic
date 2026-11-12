@@ -71,6 +71,14 @@ def test_ca_does_not_supply_missing_or_conflicting_facts(old, new):
     assert ca.synth(ca_spec().replace(old, new)) is None
 
 
+def test_ca_load_action_is_not_inferred_from_an_ignored_data_clause():
+    text = ca_spec(105, 6).replace(
+        "load high copies data, otherwise advance",
+        "load is active-low: when load is low, data is copied to q; "
+        "when load is high, data is ignored and the rule advances")
+    assert ca.synth(text) is None
+
+
 def table_spec():
     return """Combinational state transition and Moore output table.
 - input state (2 bits)

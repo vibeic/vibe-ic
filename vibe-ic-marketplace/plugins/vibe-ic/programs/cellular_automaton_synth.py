@@ -90,10 +90,11 @@ def _single_step(prompt: str) -> bool:
     """True for the per-clock single-step advance. The spec must say it advances
     one time step each clock cycle (not a multi-step / shift / count variant)."""
     low = _flat(prompt)
+    loads = set(re.findall(r"\bload\s+(?:is\s+)?(high|low|1|0)\s+cop(?:y|ies)\s+data\b", low))
     return ("each clock cycle" in low or "every clock cycle" in low
             or "per clock" in low) and "time step" in low \
         and bool(re.search(r"rising edge|positive edge|posedge", low)) \
-        and bool(re.search(r"load[^.]*?(?:high|1)[^.]*?data", low))
+        and bool(loads) and loads <= {"high", "1"}
 
 
 def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
