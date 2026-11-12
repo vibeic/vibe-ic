@@ -131,16 +131,18 @@ def test_unresolved_rows_select_and_refuse_before_any_tool(tmp_path, monkeypatch
     assert not {"early_atpg", "requires_path_atpg", "requires_sdd"}.intersection(layer["fields"])
 
 
-def test_expert_resolved_layer_is_retained_on_continuation(tmp_path, monkeypatch):
+def test_prior_layer_does_not_replace_the_input_reading(tmp_path, monkeypatch):
     source = project(tmp_path, "DFT scope remains under review.")
-    monkeypatch.setattr(expert, "ai_subtrack", lambda *args, **kwargs: {"status": "HANDOFF_EMITTED"})
+    calls = []
+    monkeypatch.setattr(expert, "ai_subtrack", lambda *args, **kwargs:
+                        calls.append(args) or {"status": "HANDOFF_EMITTED"})
     layer = emit(source, monkeypatch)
     layer["fields"].update(dft_intent_status="NOT_REQUIRED", dft_present=False,
-                           scan_required=False, dft_intent_reason="Expert reading: no delivered DFT obligation.")
+                           scan_required=False, dft_intent_reason="Unverified prior result.")
     layer["extraction_status"] = "EXTRACTED"
     path = source / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
     path.write_text(json.dumps(layer))
-    monkeypatch.setattr(expert, "ai_subtrack", lambda *args, **kwargs: pytest.fail("resolved layer was overwritten"))
     current = emit(source, monkeypatch)
-    assert current["fields"]["dft_intent_status"] == "NOT_REQUIRED"
-    assert current["fields"]["dft_present"] is False
+    assert current["fields"]["dft_intent_status"] == "UNDETERMINED"
+    assert current["fields"]["dft_present"] is None
+    assert len(calls) == 2

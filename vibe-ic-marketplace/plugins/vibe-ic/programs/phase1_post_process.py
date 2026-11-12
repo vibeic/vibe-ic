@@ -808,18 +808,6 @@ def emit_l_doc_skeleton(l_doc_code: str,
                 # extraction visible to the runner and its authoring owner.
                 print(f"LAYER_EXTRACTION_FAILED {l_doc_code}: {exc}", file=sys.stderr)
                 extracted = None
-    if extracted and str(l_doc_code or "").upper() == "L20" and project_dir is not None:
-        # An expert may have resolved the pending layer through the existing
-        # Phase-1 authoring path. Retain that reading only for unchanged quotes.
-        previous_path = Path(project_dir) / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
-        try:
-            previous = json.loads(previous_path.read_text()).get("fields", {})
-        except (OSError, ValueError, AttributeError):
-            previous = {}
-        if (extracted.get("dft_intent_status") == "UNDETERMINED"
-                and previous.get("dft_intent_status") in {"REQUIRED", "NOT_REQUIRED"}
-                and previous.get("dft_intent_evidence") == extracted.get("dft_intent_evidence")):
-            extracted = previous
     if extracted:
         if str(l_doc_code or "").upper() == "L25":
             fields_template.update(extracted.get("fields", {}))

@@ -46,7 +46,7 @@ _TEST_TOPIC_RE = re.compile(
     r"|\bdesign[-\s]+for[-\s]+test(?:ability)?\b"
     r"|扫描|掃描|可测试性|可測試性|(?:量[产產]|生[产產]|[制製]造)[测測][试試]", re.I)
 _INTENT_OPTION_RE = re.compile(
-    r"\b(?:may|might|could|optional|future|later\s+revision|example|tutorial)\b"
+    r"\b(?:may|might|could|optional(?:ly)?|future|later\s+revision|example|tutorial)\b"
     r"|可选|可選|选配|選配|可能|未来|未來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
 _INTENT_PENDING_RE = re.compile(
     r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decide|deciding|whether|if)\b|\bunder\s+review\b|\bnot\s+(?:yet\s+)?decided\b"
@@ -194,8 +194,21 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
         # Polarity belongs to the claim about the delivered test object,
         # rather than to another obligation in the same sentence.
         clauses = re.split(r"[;；,，]|\s+(?:and|but|however)\s+", text, flags=re.I)
+        leading = []
+        for clause in clauses:
+            if _test_objects(clause):
+                break
+            leading.append(clause)
+        frame = " ".join(leading)
+        qualifiers = list(_INTENT_OPTION_RE.finditer(frame))
+        if any(match.group(0).lower() not in {"may", "might", "could"} for match in qualifiers):
+            excluded.append((text, source))
+            continue
+        if re.search(r"\b(?:if|unless|whether)\b|如果|假如|若|是否", frame, re.I):
+            pending.append((text, source))
+            continue
         for clause in (clause for clause in clauses if _test_objects(clause)):
-            if _INTENT_PENDING_RE.search(clause):
+            if _INTENT_PENDING_RE.search(clause) or clause.rstrip().endswith(("?", "？")):
                 pending.append((text, source))
             elif _denied_test_claim(clause):
                 denied.append((text, source))
