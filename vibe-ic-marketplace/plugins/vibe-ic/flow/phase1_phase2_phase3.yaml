@@ -2381,6 +2381,13 @@ steps:
         path: "phase1/generated_docs/L10_TEST_CASES.json"
       - from: D1
         path: "phase1/generated_docs/L12_BEHAVIORAL_SEQUENCES.json"
+    input_contracts:
+      original:
+        required_inputs:
+          - from: 1
+            path: "phase2/stage1/rtl/*.sv OR phase2/stage1/rtl/*.v"
+          - from: external
+            path: "input/phase1_prompt.md"
     closed_loop:
       fallback_to: 1
       trigger: "Test fail traceable to RTL"
