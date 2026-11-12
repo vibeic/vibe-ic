@@ -180,6 +180,11 @@ def native_lint(project, top_name=None, container=None):
             text = result.stdout + result.stderr
             log.write_text(text)
             outputs.append(str(log))
+            if container and result.returncode and text.startswith((
+                    "Error response from daemon:", "OCI runtime exec failed:")):
+                runs.append({"name": name, "ran": False, "exit_code": None,
+                             "status": "NOT_MEASURED", "tool_seconds": 0.0})
+                continue
             runs.append({"name": name, "ran": True, "exit_code": result.returncode,
                          "status": "PASS" if result.returncode == 0 else "FAIL",
                          "tool_seconds": time.monotonic() - beginning if name == "verilator" else 0.0,

@@ -122,3 +122,64 @@ def test_unselected_lint_preserves_host_launch_errors(tmp_path, monkeypatch):
     monkeypatch.setattr(frontend.subprocess, "run", unavailable)
     with pytest.raises(FileNotFoundError, match="host executable is unavailable"):
         frontend.native_lint(tmp_path)
+
+
+@pytest.mark.parametrize("native_rc,stdout,stderr", [
+    (1, "", "Error response from daemon: No such container: selected-tools\n"),
+    (127, 'OCI runtime exec failed: exec failed: unable to start container process: '
+          'exec: "verilator": executable file not found in $PATH\n', ""),
+], ids=["daemon-missing-container", "oci-missing-executable"])
+def test_selected_container_nonlaunch_does_not_emit_native_metrics(
+        tmp_path, monkeypatch, native_rc, stdout, stderr):
+    rtl = tmp_path / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit(input a, output y); assign y = a; endmodule\n")
+    declaration = tmp_path / "plugin_output/declaration.json"
+    declaration.parent.mkdir()
+    declaration.write_text(json.dumps({"top_module": "unit"}))
+    monkeypatch.setenv("VIBEIC_EDA_CONTAINER", "selected-tools")
+    monkeypatch.setattr(frontend.shutil, "which", lambda command: None)
+    calls = []
+
+    def unavailable(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, native_rc, stdout, stderr)
+
+    monkeypatch.setattr(frontend.subprocess, "run", unavailable)
+    result = frontend.native_lint(tmp_path)
+    assert len(calls) == 3
+    assert all(command[:2] == ["docker", "exec"] for command in calls)
+    assert result.status == "NOT_MEASURED"
+    assert result.extras["metrics"] == {}
+    assert result.extras["exit_code"] is None
+    assert all(not row["ran"] and row["exit_code"] is None
+               and row["status"] == "NOT_MEASURED" for row in result.extras["native_steps"])
+    for path in (tmp_path / "reports/phase2/lint").glob("native-*.log"):
+        assert path.read_text() == stdout + stderr
+
+
+def test_selected_container_preserves_native_design_failure(tmp_path, monkeypatch):
+    rtl = tmp_path / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit(input a, output y); assign y = a; endmodule\n")
+    declaration = tmp_path / "plugin_output/declaration.json"
+    declaration.parent.mkdir()
+    declaration.write_text(json.dumps({"top_module": "unit"}))
+    monkeypatch.setenv("VIBEIC_EDA_CONTAINER", "selected-tools")
+    monkeypatch.setattr(frontend.shutil, "which", lambda command: None)
+
+    def execute(command, **kwargs):
+        assert command[:2] == ["docker", "exec"]
+        if "verilator" in command:
+            diagnostic = f"%Error: {rtl}:1: syntax error\n%Error: Exiting due to 1 error(s)\n"
+            return subprocess.CompletedProcess(command, 1, "", diagnostic)
+        Path(command[command.index("--json") + 1]).write_text("[]")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(frontend.subprocess, "run", execute)
+    result = frontend.native_lint(tmp_path)
+    assert result.status == "FAIL"
+    assert result.extras["exit_code"] == 1
+    assert result.extras["metrics"]["design__lint_error__count"] == 1
+    assert result.extras["native_steps"][0]["ran"] is True
+    assert result.extras["native_steps"][0]["exit_code"] == 1
