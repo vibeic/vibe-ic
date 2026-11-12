@@ -188,6 +188,13 @@ def read_sta_reports(directory: Path, config: dict, *, project: Path | None = No
                 body.get("top_module") or hierarchy.get("top_module"), port_sources=sources)
             declarations = {port.name: {"direction": port.direction, "sources": sources[port.name]}
                             for port in selected}
+        path = Path(project) / "work/flow/chip/preparation.json"
+        if path.is_file():
+            reports.append(str(path))
+            for index, port in enumerate(json.loads(path.read_text())["ports"]):
+                if port["direction"] in {"input", "output"}:
+                    declarations.setdefault(port["name"], {"direction": port["direction"], "sources": [
+                        {"file": str(path), "field": f"ports[{index}].direction", "value": port["direction"]}]})
     resolved = dict(config)
     state = {}
     output = {}

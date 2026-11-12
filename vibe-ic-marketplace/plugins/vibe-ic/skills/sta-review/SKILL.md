@@ -629,3 +629,29 @@ this replay. Matched QA covered 157 unique IDs: 109 PASS/48 FAIL before and
 baseline failures retained. These
 results establish this row and the separate helper controls, not whole-IC
 acceptance.
+
+## Captured rule
+
+For a generated chip wrapper, use the elaborated core port directions in
+`work/flow/chip/preparation.json` when L9 does not declare the corresponding
+scalar or bus. The pad generator already consumes these native directions.
+An interface declaration in L9 may describe a bundled protocol without listing
+its request, response, reset, and alert ports separately.
+
+Keep explicit L9 directions. A structural direction alone does not remove a
+timing obligation. OpenSTA must also report constant pad controls, and the
+selected Liberty functions must prove that the reported reverse direction is
+disabled. A live or unknown control leaves the finding open. Missing input
+delay on an active input and missing output timing on an active output remain
+failures at the original zero limit. The existing reader
+`programs/flow_native_timing.py` combines these producer directions with its
+native pad-control query and records both sources.
+
+Measured on the 196-pad AES chip at 50 ns with stock image 0.4.81: each of
+three native STA corners listed 122 input-pad endpoints. The existing reader
+recognized only two clock directions from L9 and reported 360 required
+endpoints. Reusing the elaborated directions and querying the same netlist's
+constant controls changed the retained-report consumer from FAIL at 360 to
+PASS at zero, with the original zero limit. Other native metrics stayed
+unchanged. This measurement covers the report consumer, not a fresh full
+implementation or a selected PPA trial.
