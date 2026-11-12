@@ -220,71 +220,102 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         axes, skipped = level_two_axes(reference["resolved_settings"], activity)
         report.update(knob_families=report["knob_families"] + sorted(axes), skipped_knobs=skipped)
     report_path.write_text(json.dumps(report, indent=2) + "\n")
-    if spool:
-        pending_jobs, first_attempts = {}, {}
-        report.update(spool_output=str(outbox), spool_results=str(result_directory),
-                      cpu_budget_per_job=cpus, jobs=None)
-        for index, candidate in enumerate(candidates[1:], 1):
-            job = submit_spool(candidate)
-            pending_jobs[index] = (job, deadline())
-            rows[index].update(state="QUEUED", spool_job=job)
-            report_path.write_text(json.dumps(report, indent=2) + "\n")
-        discard_job(outbox, reference_job)
-        discard_job(result_directory, reference_job)
-        while pending_jobs:
-            for index, (job, expires) in list(pending_jobs.items()):
-                completed = collect(job, result_directory, output / rows[index]["name"])
-                if completed is None and time.monotonic() >= expires:
-                    completed = not_returned(job, output / rows[index]["name"], candidates[index])
-                if (completed is not None and index not in first_attempts and memory_killed(completed)
-                        and "memory_gib" in trial_resources(reference)):
-                    # The measured declaration set this container's limit: the
-                    # kill is not a result. Run once more at the reference's request.
-                    first_attempts[index] = {"spool_job": job, **{key: completed.get(key) for key in (
-                        "exit_code", "state", "detail", "resource_request", "resource_usage")}}
-                    discard_job(outbox, job)
-                    discard_job(result_directory, job)
-                    shutil.rmtree(output / rows[index]["name"], ignore_errors=True)
-                    job = submit_spool(candidates[index], measured=False)
-                    pending_jobs[index] = (job, deadline())
-                    rows[index] = {"name": rows[index]["name"], "project": str(output / rows[index]["name"]),
-                                   "overrides": candidates[index][1], "state": "QUEUED", "exit_code": None,
-                                   "rows": [], "metrics": {}, "all_pass": False, "spool_job": job,
-                                   "memory_limit_first_attempt": first_attempts[index]}
-                    report_path.write_text(json.dumps(report, indent=2) + "\n")
-                    continue
-                if completed is not None:
-                    if index in first_attempts:
-                        completed["memory_limit_first_attempt"] = first_attempts[index]
-                    rows[index] = completed
-                    del pending_jobs[index]
-                    report_path.write_text(json.dumps(report, indent=2) + "\n")
-                    discard_job(outbox, job)
-                    discard_job(result_directory, job)
-            if pending_jobs:
-                time.sleep(1)
-    else:
-        pending = iter(enumerate(candidates[1:], 1))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            active = {}
-
-            def submit(budget):
-                item = next(pending, None)
-                if item is not None:
-                    index, candidate = item
-                    active[pool.submit(run_variant, project, output, candidate,
-                                       budget, flow_args, level)] = (index, budget)
-
-            for budget in budgets:
-                submit(budget)
-            while active:
-                finished, _ = wait(active, return_when=FIRST_COMPLETED)
-                for future in finished:
-                    index, budget = active.pop(future)
-                    rows[index] = future.result()
-                    submit(budget)
+    def run_population(indices):
+        if spool:
+            pending_jobs, first_attempts = {}, {}
+            report.update(spool_output=str(outbox), spool_results=str(result_directory),
+                          cpu_budget_per_job=cpus, jobs=None)
+            for index in indices:
+                job = submit_spool(candidates[index])
+                pending_jobs[index] = (job, deadline())
+                rows[index].update(state="QUEUED", spool_job=job)
                 report_path.write_text(json.dumps(report, indent=2) + "\n")
-            report_path.write_text(json.dumps(report, indent=2) + "\n")
+            discard_job(outbox, reference_job)
+            discard_job(result_directory, reference_job)
+            while pending_jobs:
+                for index, (job, expires) in list(pending_jobs.items()):
+                    completed = collect(job, result_directory, output / rows[index]["name"])
+                    if completed is None and time.monotonic() >= expires:
+                        completed = not_returned(job, output / rows[index]["name"], candidates[index])
+                    if (completed is not None and index not in first_attempts and memory_killed(completed)
+                            and "memory_gib" in trial_resources(reference)):
+                        # The measured declaration set this container's limit: the
+                        # kill is not a result. Run once more at the reference's request.
+                        first_attempts[index] = {"spool_job": job, **{key: completed.get(key) for key in (
+                            "exit_code", "state", "detail", "resource_request", "resource_usage")}}
+                        discard_job(outbox, job)
+                        discard_job(result_directory, job)
+                        shutil.rmtree(output / rows[index]["name"], ignore_errors=True)
+                        job = submit_spool(candidates[index], measured=False)
+                        pending_jobs[index] = (job, deadline())
+                        rows[index] = {"name": rows[index]["name"], "project": str(output / rows[index]["name"]),
+                                       "overrides": candidates[index][1], "state": "QUEUED", "exit_code": None,
+                                       "rows": [], "metrics": {}, "all_pass": False, "spool_job": job,
+                                       "memory_limit_first_attempt": first_attempts[index]}
+                        report_path.write_text(json.dumps(report, indent=2) + "\n")
+                        continue
+                    if completed is not None:
+                        if index in first_attempts:
+                            completed["memory_limit_first_attempt"] = first_attempts[index]
+                        rows[index] = completed
+                        del pending_jobs[index]
+                        report_path.write_text(json.dumps(report, indent=2) + "\n")
+                        discard_job(outbox, job)
+                        discard_job(result_directory, job)
+                if pending_jobs:
+                    time.sleep(1)
+        else:
+            pending = iter([(index, candidates[index]) for index in indices])
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                active = {}
+
+                def submit(budget):
+                    item = next(pending, None)
+                    if item is not None:
+                        index, candidate = item
+                        active[pool.submit(run_variant, project, output, candidate,
+                                           budget, flow_args, level)] = (index, budget)
+
+                for budget in budgets:
+                    submit(budget)
+                while active:
+                    finished, _ = wait(active, return_when=FIRST_COMPLETED)
+                    for future in finished:
+                        index, budget = active.pop(future)
+                        rows[index] = future.result()
+                        submit(budget)
+                    report_path.write_text(json.dumps(report, indent=2) + "\n")
+                report_path.write_text(json.dumps(report, indent=2) + "\n")
+    run_population(range(1, len(candidates)))
+    # A trial whose own measured supply-grid current density is over the limit
+    # gets one more ordinary trial with the grid its measurement asks for,
+    # when its PPA would beat the best passing trial. The same native checks
+    # and limits decide; the first result stays in the report.
+    from flow_ppa_pdn import capacity_options
+    # The score a trial would have without its failed rows and violation counts.
+    scores = {index: compare_native(reference, {**row, "rows": [], "violation_metrics": {}}, weights)["score"]
+              for index, row in enumerate(rows)}
+    passing = [scores[index] for index, row in enumerate(rows) if row["all_pass"] and scores[index] is not None]
+    followups = []
+    for index, row in enumerate(rows[1:], 1):
+        if row["all_pass"] or not row["rows"] or scores[index] is None:
+            continue
+        if passing and scores[index] >= min(passing):
+            continue
+        grids, _ = capacity_options(row.get("resolved_settings") or {}, row.get("native_activity") or {})
+        if len(grids) > 1 and not set(grids[1]) & document_pins:
+            followups.append((row["name"] + "_grid", {**row["overrides"], **grids[1]}, row["name"]))
+    if followups:
+        first = len(candidates)
+        for name, overrides, source in followups:
+            candidates.append((name, overrides))
+            rows.append({"name": name, "project": str(output / name), "overrides": overrides,
+                         "state": "PROPOSED", "exit_code": None, "rows": [], "metrics": {},
+                         "all_pass": False, "grid_followup_of": source})
+        report["planned_trials"] = len(candidates)
+        run_population(range(first, len(candidates)))
+        for index, (name, overrides, source) in enumerate(followups, first):
+            rows[index]["grid_followup_of"] = source
     for row in rows:
         row["objective"] = compare_native(reference, row, weights)
         row["comparison_to_reference"] = compare_fields(trial_fields(row), trial_fields(reference))

@@ -417,3 +417,53 @@ def test_clock_gate_probe_keeps_reserved_probes_and_the_existing_cap(tmp_path, m
     assert any(name == "clock_gate_1" for name, _ in after) is has_gate
     if not has_gate:
         assert after == before
+
+
+@pytest.mark.parametrize("case", ["overload", "no_gain", "pinned", "within_limit"])
+def test_measured_grid_overload_gets_one_followup_trial(tmp_path, monkeypatch, case):
+    project = tmp_path / "project"
+    if case == "pinned":
+        docs = project / "phase1/generated_docs"
+        docs.mkdir(parents=True)
+        (docs / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps({"fields": {"constraint_declarations": [
+            {"kind": "flow_setting", "token": "PDN_VPITCH", "value": 150}]}}))
+    lef = tmp_path / "tech.lef"
+    lef.write_text("MANUFACTURINGGRID 0.005 ;\n")
+    grid = {"PDN_VWIDTH": 1.6, "PDN_HWIDTH": 1.6, "PDN_VPITCH": 150, "PDN_HPITCH": 150,
+            "PDN_VSPACING": 1.7, "PDN_HSPACING": 1.7}
+    monkeypatch.setattr(explorer, "variants", lambda project, **kwargs:
+                        [("reference", {}), ("dense", {"FP_CORE_UTIL": 45})])
+    ran = []
+
+    def run(project, output, variant, *args):
+        name, overrides = variant
+        ran.append((name, overrides))
+        dense = name != "reference"
+        overloaded = dense and "PDN_VPITCH" not in overrides and case != "within_limit"
+        failed = name == "dense"
+        return {"name": name, "project": str(output / name), "overrides": overrides,
+                "rows": [{"name": "native_grid", "status": "FAIL" if failed else "PASS"}],
+                "exit_code": 1 if failed else 0, "all_pass": not failed,
+                "native_activity": {"steps": ["OpenROAD.GeneratePDN"],
+                                    "em_worst_utilization_pct": 160 if overloaded else 80},
+                "resolved_settings": {"CLOCK_PERIOD": 10, "PDK": "process", "STD_CELL_LIBRARY": "cells",
+                    "STA_CORNERS": ["nominal"], "DEFAULT_CORNER": "nominal", "TECH_LEFS": {"nominal": str(lef)},
+                    "VDD_NETS": ["VDD"], "GND_NETS": ["VSS"], **grid,
+                    **{key: value for key, value in overrides.items() if key in grid}},
+                "metrics": {"design__instance__area": (120 if case == "no_gain" else 80) if dense else 100,
+                            "power__total": 10, "timing__setup__ws": 2}}
+
+    monkeypatch.setattr(explorer, "run_variant", run)
+    report = explorer.explore(project, tmp_path / "output", cpus=2, jobs=2)
+    names = [name for name, _ in ran]
+    if case == "overload":
+        # Its own measured overload of 160 % asks for twice the strap density.
+        assert names == ["reference", "dense", "dense_grid"]
+        assert ran[2][1] == {"FP_CORE_UTIL": 45, "PDN_VWIDTH": 1.6, "PDN_VPITCH": 75.0, "PDN_HPITCH": 75.0}
+        followup = report["variants"][2]
+        assert followup["grid_followup_of"] == "dense" and followup["all_pass"]
+        assert report["selected"] == "dense_grid" and report["planned_trials"] == 3
+        assert report["variants"][1]["all_pass"] is False
+    else:
+        assert names == ["reference", "dense"]
+        assert report["selected"] == "reference"

@@ -81,6 +81,31 @@ fails fresh signoff. No plugin sampler proposes
 Level 3 trials. Document-fixed axes are removed from the shipped space. A clock
 and SDC pin does not also fix utilization, aspect ratio or density addon.
 
+How the `native_NNN` trials are drawn: the free axes present for this
+reference (after document pins and options without a native effect are
+removed) are sorted by name and form one Cartesian grid. `random.Random(42)`
+samples up to 96 distinct grid indices without replacement; each index is
+decoded as a mixed-radix number over the sorted axes, and the points are
+named `native_001` onward in that order. They fill the slots the fixed
+proposals leave in the 24-trial budget, after duplicates by native effect
+are dropped. The draw is therefore a pure function of the axis set: the same
+plugin version and the same reference give the same trials, while adding an
+axis, an option or a fixed proposal changes every sampled point. A run in a
+project that holds its earlier adopted overrides (`work/flow/native_overrides.json`)
+starts from them: its reference is the earlier adopted setting.
+
+The supply-grid capacity proposals come from a measured electromigration
+overload. The reference supplies them for the planned population. A trial's
+own measurement supplies one more: when a returned trial is not all-PASS, its
+own worst supply-grid current-density utilization is above 100 %, and its PPA
+without the failed rows would beat the best passing trial, one follow-up trial
+`<name>_grid` reruns its settings with the first capacity proposal computed
+from that measurement (strap pitch divided by the power of two that covers the
+overload). It is an ordinary trial under the same native checks and limits;
+the first trial stays in the report and `grid_followup_of` names it. A
+document-pinned grid setting suppresses the follow-up. These trials are in
+addition to the planned population.
+
 `flow_ppa_handoff.prepare_import` uses the surviving State-copy kernel to copy
 native final views. Imported metrics and single-corner SPEF are not signoff
 inputs. The ordinary engine runs fresh declared-corner RCX, antenna, Magic and
