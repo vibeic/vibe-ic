@@ -26,6 +26,16 @@ append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_AREA -limit_sizing
 append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_LEAKAGE -limit_sizing_leakage
 if {[llength $sizing_args]} {log_cmd set_opt_config {*}$sizing_args}
 
+# A closing pass after the last routing repairs design rules only: timing was
+# repaired on the previous extraction and a timing edit would reopen the route.
+# The repair headroom covers a full reroute; this pass reroutes only its own
+# edits, so it repairs what the final route measures over the limit.
+set rules_only [expr {[info exists ::env(VIBEIC_PRR_DESIGN_RULES_ONLY)]
+    && $::env(VIBEIC_PRR_DESIGN_RULES_ONLY)}]
+if {$rules_only} {
+    unset -nocomplain ::env(VIBEIC_PRR_SLEW_MARGIN_PCT) ::env(VIBEIC_PRR_CAP_MARGIN_PCT)
+}
+
 set rd_args [list -verbose]
 append_if_exists_argument rd_args VIBEIC_PRR_MAX_WIRE_LENGTH -max_wire_length
 append_if_exists_argument rd_args VIBEIC_PRR_SLEW_MARGIN_PCT -slew_margin
@@ -68,33 +78,87 @@ if {[info exists ::env(VIBEIC_PRR_BOUNDED_DRIVE_STRENGTH)]
     vic_bounded_drive_strength
 }
 
-if {[info exists ::env(VIBEIC_PRR_RECOVER_POWER_PCT)]} {
-    set power_args [list -recover_power $::env(VIBEIC_PRR_RECOVER_POWER_PCT)]
-    append_if_exists_argument power_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
-    log_cmd repair_timing {*}$power_args
-}
-set setup_args [list -setup -verbose \
-    -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
-    -max_buffer_percent $::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT)]
-if {$::env(VIBEIC_PRR_SETUP_SEQUENCE) ne "default"} {
-    lappend setup_args -sequence $::env(VIBEIC_PRR_SETUP_SEQUENCE)
-}
-append_if_exists_argument setup_args VIBEIC_PRR_SETUP_REPAIR_TNS_PCT -repair_tns
-append_if_exists_argument setup_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
-log_cmd repair_timing {*}$setup_args
+if {!$rules_only} {
+    if {[info exists ::env(VIBEIC_PRR_RECOVER_POWER_PCT)]} {
+        set power_args [list -recover_power $::env(VIBEIC_PRR_RECOVER_POWER_PCT)]
+        append_if_exists_argument power_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
+        log_cmd repair_timing {*}$power_args
+    }
+    set setup_args [list -setup -verbose \
+        -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
+        -max_buffer_percent $::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT)]
+    if {$::env(VIBEIC_PRR_SETUP_SEQUENCE) ne "default"} {
+        lappend setup_args -sequence $::env(VIBEIC_PRR_SETUP_SEQUENCE)
+    }
+    append_if_exists_argument setup_args VIBEIC_PRR_SETUP_REPAIR_TNS_PCT -repair_tns
+    append_if_exists_argument setup_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
+    log_cmd repair_timing {*}$setup_args
 
-set hold_args [list -hold -verbose \
-    -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
-    -hold_margin $::env(VIBEIC_PRR_HOLD_MARGIN) \
-    -max_buffer_percent $::env(VIBEIC_PRR_HOLD_MAX_BUFFER_PCT)]
-append_if_exists_argument hold_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
-log_cmd repair_timing {*}$hold_args
+    set hold_args [list -hold -verbose \
+        -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
+        -hold_margin $::env(VIBEIC_PRR_HOLD_MARGIN) \
+        -max_buffer_percent $::env(VIBEIC_PRR_HOLD_MAX_BUFFER_PCT)]
+    append_if_exists_argument hold_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
+    log_cmd repair_timing {*}$hold_args
+}
 
 set changed [expr {$before_sizing ne [vic_sizing_state]}]
-utl::metric_integer vibeic__postroute__changed $changed
+
+# The closing pass keeps the routed design: it legalizes its own edits and
+# drops the wires of the nets those edits touch, so the native router routes
+# those nets alone and antenna repair cannot load a net this pass did not open.
+proc vic_scoped_unroute {before} {
+    lassign $before cells_before nets_before
+    set cell_at [dict create]
+    foreach cell $cells_before {dict set cell_at [lindex $cell 0] $cell}
+    set net_at [dict create]
+    foreach net $nets_before {dict set net_at [lindex $net 0] $net}
+    lassign [vic_sizing_state] cells_after nets_after
+    set dirty [dict create]
+    foreach cell $cells_after {
+        set name [lindex $cell 0]
+        if {[dict exists $cell_at $name] && [dict get $cell_at $name] eq $cell} {continue}
+        foreach pin [[$::block findInst $name] getITerms] {
+            set net [$pin getNet]
+            if {$net ne "NULL"} {dict set dirty [$net getName] 1}
+        }
+    }
+    foreach net $nets_after {
+        set name [lindex $net 0]
+        if {![dict exists $net_at $name] || [dict get $net_at $name] ne $net} {
+            dict set dirty $name 1
+        }
+    }
+    set dropped 0
+    dict for {name _} $dirty {
+        set net [$::block findNet $name]
+        if {[$net isSpecial] || [$net getSigType] in {POWER GROUND}} {continue}
+        set wire [$net getWire]
+        if {$wire ne "NULL"} {
+            odb::dbWire_destroy $wire
+            incr dropped
+        }
+    }
+    return [list [dict size $dirty] $dropped]
+}
+
+if {$changed && $rules_only} {
+    if {[catch {source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl} err]} {
+        vic_say "design-rule repair not adopted: its cells have no legal placement: $err"
+        # The step keeps its input views when it reports no change.
+        utl::metric_integer $::env(VIBEIC_PRR_CHANGE_METRIC) 0
+        unset_dont_touch_objects
+        write_views
+        exit 0
+    }
+    lassign [vic_scoped_unroute $before_sizing] touched dropped
+    vic_say "design-rule repair touched $touched net(s); $dropped routed net(s) reopened"
+    utl::metric_integer vibeic__postroute__reopened_nets $dropped
+}
+utl::metric_integer $::env(VIBEIC_PRR_CHANGE_METRIC) $changed
 
 # A full reroute lets the router move neighbors that a scoped ECO route freezes.
-if {$changed} {
+if {$changed && !$rules_only} {
     foreach net [$::block getNets] {
         if {![$net isSpecial] && [$net getSigType] ni {POWER GROUND}} {
             set wire [$net getWire]

@@ -4265,18 +4265,45 @@
         "OpenROAD.DetailedRouting",
         "OpenROAD.FillInsertion",
         "OpenROAD.RCX",
+        "Vibeic.RoutedDesignRuleRepair",
+        "Vibeic.GlobalRoutingAfterRuleRepair",
+        "Vibeic.DetailedRoutingAfterRuleRepair",
+        "Vibeic.FillInsertionAfterRuleRepair",
+        "Vibeic.RCXAfterRuleRepair",
         "OpenROAD.STAPostPNR"
       ],
-      "skip_when_unchanged": {
-        "metric": "vibeic__postroute__changed",
+      "skip_when_unchanged": [
+        {
+          "metric": "vibeic__postroute__changed",
+          "steps": [
+            "OpenROAD.DetailedPlacement",
+            "OpenROAD.GlobalRouting",
+            "OpenROAD.RepairDesignPostGRT",
+            "OpenROAD.ResizerTimingPostGRT",
+            "OpenROAD.DetailedRouting",
+            "OpenROAD.FillInsertion",
+            "OpenROAD.RCX"
+          ]
+        },
+        {
+          "metric": "vibeic__postroute__design_rules_changed",
+          "steps": [
+            "Vibeic.GlobalRoutingAfterRuleRepair",
+            "Vibeic.DetailedRoutingAfterRuleRepair",
+            "Vibeic.FillInsertionAfterRuleRepair",
+            "Vibeic.RCXAfterRuleRepair"
+          ]
+        }
+      ],
+      "repeat_while_changed": {
+        "metric": "vibeic__postroute__design_rules_changed",
+        "rounds": 3,
         "steps": [
-          "OpenROAD.DetailedPlacement",
-          "OpenROAD.GlobalRouting",
-          "OpenROAD.RepairDesignPostGRT",
-          "OpenROAD.ResizerTimingPostGRT",
-          "OpenROAD.DetailedRouting",
-          "OpenROAD.FillInsertion",
-          "OpenROAD.RCX"
+          "Vibeic.RoutedDesignRuleRepair",
+          "Vibeic.GlobalRoutingAfterRuleRepair",
+          "Vibeic.DetailedRoutingAfterRuleRepair",
+          "Vibeic.FillInsertionAfterRuleRepair",
+          "Vibeic.RCXAfterRuleRepair"
         ]
       },
       "restore_input_on_failure": true

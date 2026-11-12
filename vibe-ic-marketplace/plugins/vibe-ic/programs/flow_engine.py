@@ -416,10 +416,23 @@ class NativeChain:
         from librelane.steps import Step, StepError, StepException
         for module in tool.get("imports", []):
             importlib.import_module(module)
-        for name in tool.get("steps", []):
-            unchanged = tool.get("skip_when_unchanged", {})
-            if (name in unchanged.get("steps", [])
-                    and result.metrics.get(unchanged.get("metric")) == 0):
+        def planned():
+            # A repair whose own reroute can leave new work repeats, as the
+            # native antenna repair does, until it reports no edit.
+            repeat = tool.get("repeat_while_changed", {})
+            for name in tool.get("steps", []):
+                yield name, 1
+                if repeat and name == repeat["steps"][-1]:
+                    for round_number in range(2, repeat["rounds"] + 1):
+                        if result.metrics.get(repeat["metric"]) != 1 or result.exit_code:
+                            break
+                        for again in repeat["steps"]:
+                            yield again, round_number
+
+        for name, round_number in planned():
+            unchanged = tool.get("skip_when_unchanged", [])
+            if any(name in group["steps"] and result.metrics.get(group["metric"]) == 0
+                   for group in ([unchanged] if isinstance(unchanged, dict) else unchanged)):
                 result.native_steps.append({"name": name, "ran": False, "exit_code": None,
                                             "native_no_change": True})
                 continue
@@ -455,7 +468,8 @@ class NativeChain:
             if metric_name:
                 result.metrics.update({key: value for key, value in self.state.metrics.items()
                                        if key == metric_name or key.startswith(metric_name + "__corner:")})
-            destination = directory / name.lower().replace(".", "_")
+            destination = directory / (name.lower().replace(".", "_")
+                                       + (f"_round{round_number}" if round_number > 1 else ""))
             started = time.perf_counter()
             code, ran, detail = 0, True, ""
             status = "PASS"
