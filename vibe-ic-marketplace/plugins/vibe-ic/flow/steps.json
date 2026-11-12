@@ -3467,6 +3467,7 @@
             }
           }
         ],
+        "corners": "all",
         "stop_on_failure": true,
         "functional_simulator": "verilator"
       },
