@@ -142,7 +142,7 @@ def _galois_synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
 
     # --- taps: fully-numeric position list, every position in 1..N ------------
     taps = _stated_taps(text)
-    if not taps:
+    if not taps or n not in taps:
         return None
     if any(p < 1 or p > n for p in taps):
         return None

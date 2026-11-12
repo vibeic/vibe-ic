@@ -40,7 +40,7 @@ end
 
 
 def test_counter_retains_stated_range_reset_and_edge(tmp_path):
-    text = spec("A counter counts from 3 through 13. On the positive edge of clk it increments. The synchronous active-high reset resets to 3.", "input clk, input reset, output [3:0] q")
+    text = spec("A counter counts from 3 through 13. On the positive edge of clk it increments. The synchronous active-high reset resets to 3. After 13, wrap to 3.", "input clk, input reset, output [3:0] q")
     run_native(tmp_path, counter.synth(text, "unit"), """
 reg clk=0, reset=1; wire [3:0] q; integer step, expected=3;
 unit dut(clk,reset,q);
@@ -134,3 +134,15 @@ def test_unsupported_facts_use_existing_none_handoff(module, text):
 def test_popcount_with_unparsed_output_constraint_declines(extra):
     assert counter.synth(spec("Return the population count of the input vector. " + extra,
                               "input [6:0] data, output [3:0] result"), "unit") is None
+
+
+def test_counter_without_stated_wrap_declines():
+    text = spec("A counter counts from 3 through 13. On the positive edge of clk it increments. The synchronous active-high reset resets to 3.",
+                "input clk, input reset, output [3:0] q")
+    assert counter.synth(text, "unit") is None
+
+
+def test_lfsr_without_top_feedback_tap_declines():
+    text = spec("A 7-bit Galois LFSR shifts right. Taps at bit positions 5 and 3. The synchronous active-high reset sets output to 7'h2. Update on the positive edge of clk.",
+                "input clk, input reset, output [6:0] q")
+    assert lfsr.synth(text, "unit") is None

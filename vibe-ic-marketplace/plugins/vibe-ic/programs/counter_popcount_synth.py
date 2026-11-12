@@ -182,7 +182,7 @@ def _try_counter(prompt, ins, outs, top):
 
     if not re.fullmatch(rf"A counter counts from {start} through {end}\. "
                         rf"On the positive edge of {re.escape(clk)} it increments\. "
-                        rf"The synchronous active-high {re.escape(rst)} resets to {reset_val}\.", prompt, re.I):
+                        rf"The synchronous active-high {re.escape(rst)} resets to {reset_val}\. After {end}, wrap to {start}\.", prompt, re.I):
         return None
     ports = [f"input {clk}", f"input {rst}", f"output reg [{q_w-1}:0] {q_name}"]
     body = (f"  always @(posedge {clk}) begin\n"

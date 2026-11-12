@@ -401,9 +401,7 @@ def _fsm_ports(ins, outs):
 
 def synth(prompt_text: str, top: str = "TopModule"):
     from dff_edge_synth import _clock_edge
-    if _clock_edge(prompt_text) != "posedge":
-        return None
-    if _is_moore(prompt_text):                # never steal a Moore problem
+    if _clock_edge(prompt_text) != "posedge" or _is_moore(prompt_text):
         return None
     ins, outs = _parse_ports(prompt_text)
     ports = _fsm_ports(ins, outs)
