@@ -332,6 +332,15 @@ def solve(record: dict) -> Optional[str]:
         if not cp:
             return None
         a, b, w, enable, mode, gt, lt, eq = cp
+        bindings = []
+        for output, operator in [(gt, ">"), (lt, "<"), (eq, "==")]:
+            match = re.search(rf"\b{re.escape(output)}\s+is\s+1\s+exactly\s+when\s+(\w+)\s*{operator}\s*(\w+)\b", prompt, re.I)
+            if not match or set(match.groups()) != {a, b}:
+                return None
+            bindings.append(match.groups())
+        if len(set(bindings)) != 1:
+            return None
+        a, b = bindings[0]
         if signedness == "mode" and not mode:
             return None
         # `w` is the CONCRETE operand width the bridge resolved from the prompt

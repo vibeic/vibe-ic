@@ -68,6 +68,8 @@ output gt, output lt, output eq);
 
 def test_uncontrolled_unsigned_compare_remains_available():
     text = """An unsigned combinational comparator.
+gt is 1 exactly when left > right; lt is 1 exactly when left < right;
+eq is 1 exactly when left == right. These flags are otherwise zero.
 module CompareUnit(input [2:0] left, input [2:0] right, output gt, output lt, output eq);
 """
     assert compare.solve({"input":{"prompt":text}}) is not None
