@@ -355,14 +355,14 @@ def test_modern_sv_construct_probe_covers_a_dot_v_file():
     assert need is False
 
 
-def test_read_text_blob_is_bounded_and_survives_unreadable_files(tmp_path):
+def test_read_text_blob_reads_whole_files_and_survives_unreadable_files(tmp_path):
     good = tmp_path / "a.sv"
     good.write_text("module a; endmodule\n")
     blob = SF.read_text_blob([good, tmp_path / "missing.sv", tmp_path])
     assert "module a" in blob
     big = tmp_path / "big.sv"
     big.write_text("x" * 5000)
-    assert len(SF.read_text_blob([big], cap_bytes=1000)) <= 1000
+    assert SF.read_text_blob([big, good]) == big.read_text() + "\n" + good.read_text()
 
 
 # ═══════════════════════════════════════════════════════════════════════════

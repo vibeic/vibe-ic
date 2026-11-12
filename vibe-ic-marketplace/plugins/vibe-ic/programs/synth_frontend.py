@@ -67,31 +67,19 @@ from typing import List, Sequence, Tuple, Union
 # ---------------------------------------------------------------------------
 _EXPLANATORY_ONLY = "not a control predicate — reason-string colouring only"
 
-# Bound on how much RTL text a design-property probe will read. A closure can
-# be hundreds of files; the directives/constructs we look for appear early and
-# often, so a cap keeps the probe O(1) without changing any verdict.
-_BLOB_SCAN_CAP_BYTES = 2_000_000
+def read_text_blob(files: Sequence[Union[str, Path]]) -> str:
+    """Read complete sources for frontend and macro-selection decisions.
 
-
-def read_text_blob(files: Sequence[Union[str, Path]],
-                   cap_bytes: int = _BLOB_SCAN_CAP_BYTES) -> str:
-    """Concatenate `files` into one text blob for a DESIGN-PROPERTY probe.
-
-    Unreadable / binary files are skipped rather than raising: a design-property
-    probe is advisory input to a retry decision, never a verdict, so a partial
-    blob must degrade to "property not observed" (fail-safe: no retry) instead
-    of exploding the caller."""
+    Unreadable paths are skipped rather than raising, as with the other
+    design-property probes.
+    """
     out: List[str] = []
-    total = 0
     for f in files:
-        if total >= cap_bytes:
-            break
         try:
             txt = Path(f).read_text(errors="replace")
         except (OSError, ValueError):
             continue
-        out.append(txt[:cap_bytes - total])
-        total += len(txt)
+        out.append(txt)
     return "\n".join(out)
 
 
@@ -824,7 +812,7 @@ def staged_macro_cells(
         if rex is None:
             continue
         try:
-            txt = p.read_text(errors="replace")[:_BLOB_SCAN_CAP_BYTES]
+            txt = p.read_text(errors="replace")
         except (OSError, ValueError):
             continue
         for name in rex.findall(_strip_comments(txt)):
