@@ -255,7 +255,7 @@ def _refusals(prompt_text: str, rtl: str,
     if verify is not None:
         try:
             if not verify(rtl):
-                return ["verify: candidate failed caller verification"]
+                return ["verify: candidate failed the caller's oracle"]
         except Exception as exc:                       # noqa: BLE001
             return [f"verify raised ({type(exc).__name__}): treated as a failure"]
     if not check:
