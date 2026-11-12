@@ -71,6 +71,12 @@ _INTENT_SCOPE_RE = re.compile(
     r"\b(?:includ\w*|requir\w*|option|scope|deliver\w*|revision|contract)\b|是否|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
+_TEST_HEADS = {
+    "chain", "chains", "insertion", "logic", "circuit", "circuits", "circuitry",
+    "implementation", "netlist", "architecture", "access", "mode", "capability",
+    "flop", "flops", "flip-flop", "flip-flops", "cell", "cells", "ff", "ffs",
+    "test", "testing", "pattern", "patterns",
+}
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
     "transition": (r"\btransition\s+faults?\b", "early_atpg"),
@@ -83,10 +89,17 @@ def _test_objects(text: str):
     objects = []
     for match in _DFT_OBJECT_RE.finditer(text):
         after = text[match.end():]
-        boundary = re.search(r"[.,;!?，。；！？]|" + _REQUIREMENT_RE.pattern + "|" + _INTENT_CARRY_RE.pattern, after, re.I)
+        boundary = re.search(r"[.,;!?:()，。；！？：（）]|\b(?:is|are|was|were|has|have|will|would|can|could|may|might|should|not|never)\b|"
+                             + _REQUIREMENT_RE.pattern + "|" + _INTENT_CARRY_RE.pattern, after, re.I)
         head = after[:boundary.start()] if boundary else after
-        if not _INTENT_ADMIN_OBJECT_RE.search(head):
-            objects.append(match)
+        if _INTENT_ADMIN_OBJECT_RE.search(head):
+            continue
+        if re.match(r"\s*(?:of|for|with|in|at|to|by)\b", head, re.I):
+            head = ""
+        words = re.findall(r"[A-Za-z][A-Za-z0-9-]*", head)
+        if words and words[-1].lower() not in _TEST_HEADS:
+            continue
+        objects.append(match)
     return objects
 
 
@@ -154,10 +167,11 @@ def _denied_test_claim(text: str) -> bool:
             return True
         if re.search(r"\b(?:no|without)" + modifiers, before, re.I):
             return True
-        if re.match(r"\s*(?:[\w-]+\s+){0,3}(?:(?:is|are|must|shall|will|should)\s+)?not\s+(?:be\s+)?"
+        subject = r"\s*(?:(?:" + "|".join(sorted(_TEST_HEADS)) + r")\s+)?"
+        if re.match(subject + r"(?:(?:is|are|must|shall|will|should)\s+)?not\s+(?:be\s+)?"
                     r"(?:required|planned|needed|included|present|implemented)\b", after, re.I):
             return True
-        if re.match(r"\s*(?:[\w-]+\s+){0,3}(?:(?:is|are)\s+|(?:must|shall|will|should)\s+be\s+)"
+        if re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will|should)\s+be\s+)"
                     r"(?:excluded|removed|omitted|prohibited|forbidden|out\s+of\s+scope)\b", after, re.I):
             return True
     return False

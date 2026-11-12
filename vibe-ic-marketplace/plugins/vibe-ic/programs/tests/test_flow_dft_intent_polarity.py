@@ -53,3 +53,16 @@ def test_negative_functional_state_is_not_a_test_presence_denial(tmp_path):
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == "UNDETERMINED"
     assert fields["dft_present"] is None
+
+
+@pytest.mark.parametrize("prefix,status", [
+    ("", "UNDETERMINED"),
+    ("The chip shall include full scan. ", "REQUIRED"),
+])
+def test_an_interface_detail_does_not_deny_the_test_implementation(tmp_path, prefix, status):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(prefix + "The scan enable pin is not required.")
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == status
+    assert fields["dft_present"] is (True if status == "REQUIRED" else None)
