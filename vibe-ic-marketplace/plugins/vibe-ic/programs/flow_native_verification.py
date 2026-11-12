@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_EVEN
 import fnmatch
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -499,7 +500,8 @@ def eqy(project, directory, tool, commands, *, state, config):
         # generic clock-edge model preserves both latch and FF behavior.
         source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nclk2fflogic\n")
     script.write_text(source)
-    completed = commands.run(["eqy", "-j", str(min(8, container_cpus())), "-f", "-d", directory / "scratch", script])
+    jobs = min(container_cpus(), max(1, int(os.environ.get("VIBEIC_EDA_THREADS", "8"))))
+    completed = commands.run(["eqy", "-j", str(jobs), "-f", "-d", directory / "scratch", script])
     if completed is None:
         return commands.result(reports=[script], detail="The native EQY executable is unavailable.")
     status, count, detail, reports = eqy_partitions(directory / "scratch")
@@ -520,7 +522,7 @@ def eqy(project, directory, tool, commands, *, state, config):
                                 *sorted((earlier / "strategies").glob("*/*/status"))])
         source += rules
         script.write_text(source)
-        completed = commands.run(["eqy", "-j", str(min(8, container_cpus())), "-f", "-d", scratch, script])
+        completed = commands.run(["eqy", "-j", str(jobs), "-f", "-d", scratch, script])
         if completed is None:
             return commands.result(reports=[script, *earlier_reports, *wrapper_reports],
                                    detail="The native EQY executable is unavailable.")
