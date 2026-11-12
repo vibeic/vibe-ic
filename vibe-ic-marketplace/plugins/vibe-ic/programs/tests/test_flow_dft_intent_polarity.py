@@ -118,6 +118,7 @@ def test_an_unselected_option_is_not_a_delivered_test_declaration(tmp_path, text
     "The delivered implementation must require rejection of DFT.",
     "The delivered netlist shall use a DFT-free implementation.",
     "A non-DFT implementation is required.",
+    "Rejection of DFT is required.",
 ])
 def test_delivery_words_do_not_replace_a_bound_test_requirement(tmp_path, text):
     docs = tmp_path / "input/docs"

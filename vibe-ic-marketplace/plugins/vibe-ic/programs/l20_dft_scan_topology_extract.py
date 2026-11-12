@@ -91,8 +91,9 @@ def _test_objects(text: str):
     objects = []
     for match in _DFT_OBJECT_RE.finditer(text):
         before = text[:match.start()]
-        governor = re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")\s+(?:of|for|about|on)\s+(?:[\w-]+\s+){0,6}$", before, re.I)
-        if governor and not re.search(r"\b(?:requires?|needs?|must|shall)\s+", governor.group(0), re.I):
+        governor = re.search(r"\b([A-Za-z][A-Za-z-]*)\s+(?:of|for|about|on)\s+(?:[\w-]+\s+){0,6}$", before, re.I)
+        if (governor and governor.group(1).lower() not in _TEST_HEADS
+                and not re.search(r"\b(?:requires?|needs?|must|shall)\s+", governor.group(0), re.I)):
             continue
         if re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")(?:中(?:的)?|的|关于|關於)\s*$", before):
             continue
