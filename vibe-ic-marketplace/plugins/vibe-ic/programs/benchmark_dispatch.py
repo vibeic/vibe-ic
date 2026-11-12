@@ -6985,18 +6985,7 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
         str(project / "input" / "public_original" / "files" / row["relative_path"])
         for row in task["public_original_input"]["files"]]
     if str(exit_step).isdigit() and int(exit_step) >= _STEP4_FUNCTIONAL_EVIDENCE:
-        # Advisory, like the producer's own handoff: Program may still derive
-        # the reference itself. Filling it now measures the first re-gate
-        # instead of spending a review on a candidate Step 4 could not measure.
-        import professional_tb_gen as tb                 # noqa: PLC0415
-        task["reference_model_handoff"] = {
-            **tb.reference_model_handoff(
-                project / "phase2" / "stage1" / "sim_professional"
-                / (required_top or "<top_module>")),
-            "status": "CONDITIONAL",
-            "when": ("this route's evidence window includes Step 4; it reads "
-                     "this model when Program cannot derive the reference"),
-        }
+        task.update(_reference_model_next(project))
     task["task_sha256"] = _sha256_text(json.dumps(task, sort_keys=True))
     _write_immutable_json(run_p / "ai_backup_tasks" /
                           f"{task['task_sha256']}.json", task)
