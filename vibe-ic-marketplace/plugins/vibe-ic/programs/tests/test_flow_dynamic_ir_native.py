@@ -13,8 +13,8 @@ import flow_ir_corners as ir
 def native_result(tmp_path, monkeypatch):
     calls = []
     result = engine.ToolResult(True, 0, {'ir__drop__worst__pct': 1.0}, native_steps=[
-        {'name': 'OpenROAD.IRDropReport', 'ran': True, 'exit_code': 0, 'status': 'PASS'},
-        {'name': 'Vibeic.TransientIR', 'ran': True, 'exit_code': 0, 'status': 'PASS'}])
+        {'name': 'VibeIC.IRDropCorners', 'ran': True, 'exit_code': 0, 'status': 'PASS'},
+        {'name': 'VibeIC.TransientIRCorners', 'ran': True, 'exit_code': 0, 'status': 'PASS'}])
 
     def run(chain, directory, tool):
         calls.append((chain.state, chain.config, tool))
@@ -25,7 +25,7 @@ def native_result(tmp_path, monkeypatch):
     monkeypatch.setattr(ir.Toolbox, 'get_lib_voltage', lambda self, path: 1.8)
     state = object()
     config = {'DESIGN_NAME': 'unit', 'DEFAULT_CORNER': 'nominal', 'LIB': {'nominal': ['selected.lib']}}
-    tool = {'adapter': 'ir_drop', 'steps': ['OpenROAD.IRDropReport', 'Vibeic.TransientIR']}
+    tool = {'adapter': 'ir_drop', 'steps': ['VibeIC.IRDropCorners', 'VibeIC.TransientIRCorners']}
     return result, calls, state, config, tool
 
 
@@ -55,21 +55,23 @@ def test_static_pass_cannot_replace_missing_dynamic_data(tmp_path, native_result
 @pytest.mark.parametrize('drop,expected', [(.036, 'PASS'), (.108, 'FAIL')])
 def test_native_dynamic_number_uses_original_ir_limit(tmp_path, native_result, drop, expected, scaled):
     native, _, _, _, _ = native_result
-    native.metrics.update({'vibeic__ir_dynamic__drop__worst': drop,
+    native.metrics.update({'vibeic__ir_dynamic__drop__worst__pct': drop / 1.8 * 100,
                            'vibeic__ir_dynamic__scaled_static_bound': scaled})
     result = execute(tmp_path, native_result)
-    assert result['metrics']['ir__drop__dynamic__worst__pct'] == pytest.approx(drop / 1.8 * 100)
+    measured, bound = 'ir__drop__dynamic__worst__pct', 'ir__drop__scaled_static_bound__worst__pct'
+    assert result['metrics'][bound if scaled else measured] == pytest.approx(drop / 1.8 * 100)
+    assert (measured if scaled else bound) not in result['metrics']
+    assert ('dynamic IR is not measured' in result['detail']) is bool(scaled)
     assert status(result) == expected
     assert result['metrics']['dynamic_model'] == ('scaled_static_bound' if scaled else 'transient')
 
 
 def test_selected_static_and_dynamic_tools_use_background_job_path():
     row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'candidate_ir_drop')
-    for condition, first in [('ic', 'VibeIC.IRDropCorners'), ('otherwise', 'OpenROAD.IRDropReport')]:
-        tool = next(profile['tool'] for profile in row['tool']['profiles'] if profile['when'] == condition)
-        assert tool['adapter'] == 'ir_drop'
-        assert tool['parallel'] is True
-        assert tool['steps'] == [first, 'Vibeic.TransientIR']
+    tool = next(profile['tool'] for profile in row['tool']['profiles'] if profile['when'] == 'otherwise')
+    assert tool['adapter'] == 'ir_drop'
+    assert tool['parallel'] is True
+    assert tool['steps'] == ['VibeIC.IRDropCorners', 'VibeIC.TransientIRCorners']
 
 
 def test_native_transient_missing_net_result_stays_unmeasured(tmp_path, monkeypatch):

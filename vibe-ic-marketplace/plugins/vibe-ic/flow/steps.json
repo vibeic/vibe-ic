@@ -3683,32 +3683,17 @@
             }
           },
           {
-            "when": "ic",
-            "tool": {
-              "kind": "adapter",
-              "steps": [
-                "VibeIC.IRDropCorners",
-                "Vibeic.TransientIR"
-              ],
-              "imports": [
-                "flow_ir_corners",
-                "librelane_plugins.librelane_plugin_vibeic.ir_drop"
-              ],
-              "adapter": "ir_drop"
-            }
-          },
-          {
             "when": "otherwise",
             "tool": {
               "kind": "adapter",
               "steps": [
-                "OpenROAD.IRDropReport",
-                "Vibeic.TransientIR"
+                "VibeIC.IRDropCorners",
+                "VibeIC.TransientIRCorners"
               ],
-              "adapter": "ir_drop",
               "imports": [
-                "librelane_plugins.librelane_plugin_vibeic.ir_drop"
-              ]
+                "flow_ir_corners"
+              ],
+              "adapter": "ir_drop"
             }
           }
         ]

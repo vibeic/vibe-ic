@@ -69,7 +69,7 @@ def test_delivery_power_does_not_promote_partial_block_measurements(tmp_path):
 @pytest.mark.parametrize('code,status', [(0, 'PASS'), (1, 'FAIL')])
 def test_ir_uses_the_existing_native_consumer(tmp_path, monkeypatch, code, status):
     def ir(project, directory, tool, route, *, state=None, config=None):
-        assert tool['steps'] == ['OpenROAD.IRDropReport', 'Vibeic.TransientIR']
+        assert tool['steps'] == ['VibeIC.IRDropCorners', 'VibeIC.TransientIRCorners']
         return {'ran': True, 'exit_code': code, 'metrics': {'ir__drop__worst__pct': 6 if code else 2},
                 'native_steps': [{'name': 'native IR', 'ran': True, 'exit_code': code, 'status': status}]}
     monkeypatch.setitem(sys.modules, 'flow_ir_corners', SimpleNamespace(execute=ir))

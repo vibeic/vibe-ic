@@ -95,8 +95,7 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
         return _result("The public runner's delivery selection is unavailable.")
     if name == "candidate_ir_drop":
         from flow_ir_corners import execute as ir
-        static = "VibeIC.IRDropCorners" if route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"} else "OpenROAD.IRDropReport"
-        tool = {"steps": [static, "Vibeic.TransientIR"],
+        tool = {"steps": ["VibeIC.IRDropCorners", "VibeIC.TransientIRCorners"],
                 "imports": ["flow_ir_corners", "librelane_plugins.librelane_plugin_vibeic.ir_drop"]}
         result = ir(project, directory, tool, route, state=state, config=config)
         from flow_engine import ToolResult, evaluate

@@ -98,13 +98,13 @@ puts "%OL_END_REPORT"
 @Step.factory.register()
 class EMCorners(IRDropCorners):
     id = "VibeIC.EMCorners"
-    name = "Current density at maximum RC corners"
+    name = "Current density at every STA corner"
     long_name = name
     report_class = CurrentDensityReport
 
     def run(self, state_in, **kwargs):
         views, metrics = super().run(state_in, **kwargs)
-        corners = [corner for corner in self.config["STA_CORNERS"] if corner.startswith("max_")]
+        corners = list(self.config["STA_CORNERS"])
         for name, reducer, failed in (
             ("em_violations", sum, lambda value: value > 0),
             ("em_worst_utilization_pct", max, lambda value: value > 100),
