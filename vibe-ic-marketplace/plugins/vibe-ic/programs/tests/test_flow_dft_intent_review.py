@@ -17,16 +17,29 @@ def project(tmp_path, text):
 
 @pytest.mark.parametrize("text,status", [
     ("The DFT report shall include area estimates.", "UNDETERMINED"),
+    ("Do not deliver DFT in the implementation.", "NOT_REQUIRED"),
+    ("Do not provide production ATPG patterns.", "NOT_REQUIRED"),
+    ("Don't include scan in the delivered netlist.", "NOT_REQUIRED"),
     ("Scan chains shall not be present in the delivered design.", "NOT_REQUIRED"),
     ("本次交付不应包含扫描链。", "NOT_REQUIRED"),
     ("# Tutorial\n## Test structure\nThe device shall include DFT.", "NOT_REQUIRED"),
     ("Design for testability scope remains unresolved.", "UNDETERMINED"),
+    ("Please provide a scan-inserted netlist for the delivered device.", "REQUIRED"),
+    ("本芯片须具备DFT能力。", "REQUIRED"),
+    ("本次不交付ATPG结果。", "NOT_REQUIRED"),
+    ("DFT方案待定。", "UNDETERMINED"),
+    ("Evaluate the cost of scan insertion.", "UNDETERMINED"),
+    ("Manufacturing test shall exercise functional startup.", "UNDETERMINED"),
+    ("Scan insertion is optional. We have not decided whether to include it.", "UNDETERMINED"),
+    ("Remove DFT from the delivery scope.", "NOT_REQUIRED"),
+    ("Scan insertion is required, but DFT is excluded.", "UNDETERMINED"),
+    ("Scan logic shall be inserted and must not affect functional mode.", "REQUIRED"),
 ])
 def test_source_review_does_not_invent_delivered_dft(tmp_path, text, status):
     fields = extractor.extract_dft_scan_topology(project(tmp_path, text))
     assert fields is not None
     assert fields["dft_intent_status"] == status
-    assert fields["dft_present"] is (False if status == "NOT_REQUIRED" else None)
+    assert fields["dft_present"] is (True if status == "REQUIRED" else False if status == "NOT_REQUIRED" else None)
     assert fields["dft_intent_evidence"]
 
 

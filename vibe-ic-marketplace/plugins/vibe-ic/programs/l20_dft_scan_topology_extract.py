@@ -34,20 +34,41 @@ _ALIASES = {
 _REQUIRED_COLUMNS = {"name", "length", "scan_in", "scan_out", "clock"}
 _IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
 _REQUIREMENT_RE = re.compile(
-    r"\b(?:requires?|required|must|shall|needs?|mandatory)\b|必须|必須|应当|應當|應|应|要求|须|須|需", re.I)
-_SCAN_RE = re.compile(r"\b(?:scan(?:nable)?\b|scan[_-])|扫描|掃描", re.I)
+    r"\b(?:requires?|required|must|shall|needs?|mandatory)\b|必须|必須|应当|應當|應|应|要求|须|須|需|要|請|请", re.I)
+_SCAN_TERM = r"(?<![A-Za-z0-9_])scan(?:nable)?(?![A-Za-z0-9_])"
+_DFT_TERM = r"(?<![A-Za-z0-9_])(?:dft|atpg)(?![A-Za-z0-9_])"
+_SCAN_RE = re.compile(_SCAN_TERM + r"|(?<![A-Za-z0-9_])scan[_-]|扫描|掃描", re.I)
+_DFT_OBJECT_RE = re.compile(
+    _SCAN_TERM + "|" + _DFT_TERM + r"|\bdesign[-\s]+for[-\s]+test(?:ability)?\b"
+    r"|扫描|掃描|可测试性|可測試性", re.I)
 _TEST_TOPIC_RE = re.compile(
-    r"\bscan(?:nable)?\b|\bscan(?=[_-])|\b(?:dft|atpg|(?:production|manufacturing)[-\s]+test(?:s|ing)?)\b"
+    _SCAN_TERM + "|" + _DFT_TERM + r"|(?<![A-Za-z0-9_])scan(?=[_-])|\b(?:production|manufacturing)[-\s]+test(?:s|ing)?\b"
+    r"|\bdesign[-\s]+for[-\s]+test(?:ability)?\b"
     r"|扫描|掃描|可测试性|可測試性|(?:量[产產]|生[产產]|[制製]造)[测測][试試]", re.I)
 _INTENT_OPTION_RE = re.compile(
     r"\b(?:may|might|could|optional|future|later\s+revision|example|tutorial)\b"
     r"|可选|可選|选配|選配|可能|未来|未來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
 _INTENT_PENDING_RE = re.compile(
-    r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decid(?:e|ed)|review|whether|if)\b"
-    r"|待|未定|尚未|是否", re.I)
+    r"\b(?:unknown|tbd|todo|pending|undecided|unresolved|decide|deciding|whether|if)\b|\bunder\s+review\b|\bnot\s+(?:yet\s+)?decided\b"
+    r"|待|未定|尚未|是否|未(?:确认|確認|决|決|说明|說明)", re.I)
 _INTENT_CARRY_RE = re.compile(
-    r"\b(?:includes?|implements?|incorporates?|contains?|uses?|is\s+inserted|are\s+inserted)\b"
-    r"|采用|採用|包含|实施|實施|具备|具備", re.I)
+    r"\b(?:include[sd]?|implement(?:s|ed)?|incorporate[sd]?|contain[sd]?|use[sd]?|carr(?:y|ies)|"
+    r"provide[sd]?|deliver(?:s|ed)?|insert(?:s|ed)?|replace[sd]?|stitch(?:es|ed)?)\b"
+    r"|采用|採用|包含|包括|实施|實施|具备|具備|交付|提供|纳入|納入|计入|計入|插入|替换|替換|串接", re.I)
+_INTENT_NEGATIVE_RE = re.compile(
+    r"\bnot\s+(?:(?:currently|explicitly|necessarily|yet)\s+)?(?:(?:be|to)\s+)?(?:require[sd]?|need(?:ed)?|include[sd]?|insert(?:ed)?|implement(?:ed)?|present|part|use[sd]?|carry|applicable|planned)\b"
+    r"|\b(?:exclude[sd]?|omit(?:s|ted)?|remove[sd]?|out\s+of\s+scope|prohibited|forbidden)\b"
+    r"|(?:不|无|無|毋)(?:应|應|需要|需|须|須|要求|采用|採用|包含|包括|实施|實施|做|交付|交)|不得|禁止|删除|刪除|取消|省略", re.I)
+_INTENT_ADMIN_OBJECT_RE = re.compile(
+    r"^[-\s]*(?:(?:area|cost|insertion|coverage)\s+)?(?:reports?|plans?|strateg(?:y|ies)|estimates?|stud(?:y|ies)|analys[ie]s|proposals?)\b"
+    r"|^(?:方案|策略|报告|報告|说明|說明|成本|估算|计划|計畫)", re.I)
+_INTENT_ADMIN_ACTION_RE = re.compile(
+    r"\b(?:reports?|stud(?:y|ies)|estimates?|proposals?|evaluat\w*|consider\w*|discuss\w*)\b"
+    r"|评估|評估|研究|估算|讨论|討論|比較|比较|分析|提案|咨询|諮詢|询问|詢問", re.I)
+_INTENT_DELIVERY_RE = re.compile(
+    r"\b(?:acceptance|deliverables?|delivery\s+(?:items|scope|includes)|contract\s+(?:includes|covers))\b|验收|驗收|交付(?:项|項|内容|內容|清单|清單)", re.I)
+_INTENT_SCOPE_RE = re.compile(
+    r"\b(?:whether|includ\w*|option|scope|method|strategy|approach|decision|it|this)\b|是否|哪|方案|方式|范围|範圍|交付|这|這|其", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _FAULT_MODELS = {
     "stuck_at": (r"\bstuck[- ]at\s+faults?\b", None),
@@ -57,9 +78,46 @@ _FAULT_MODELS = {
 }
 
 
+def _test_objects(text: str):
+    return [match for match in _DFT_OBJECT_RE.finditer(text)
+            if not _INTENT_ADMIN_OBJECT_RE.search(text[match.end():])]
+
+
+def _delivered_test_claim(text: str) -> bool:
+    objects = _test_objects(text)
+    if not objects:
+        return False
+    if _INTENT_DELIVERY_RE.search(text):
+        return True
+    for match in objects:
+        before, after = text[:match.start()], text[match.end():]
+        if _INTENT_ADMIN_ACTION_RE.search(before):
+            continue
+        if _INTENT_CARRY_RE.search(before):
+            return True
+        if _INTENT_CARRY_RE.search(after) and _REQUIREMENT_RE.search(text):
+            return True
+        if re.search(r"\b(?:requires?|needs?|mandatory)\b[^.!?;]{0,96}$", before, re.I):
+            return True
+        if re.match(r"(?:[-\s]+[\w-]+){0,4}\s+(?:required|mandatory|needed)\b", after, re.I):
+            return True
+        if re.search(r"\b(?:must|shall)\s+be\s+(?:[\w-]+\s+){0,3}$", before, re.I):
+            return True
+        if re.search(r"必须|必須|应当|應當|應|应|要求|须|須|需|要|請|请", text):
+            return True
+    return False
+
+
+def _denied_test_claim(text: str) -> bool:
+    objects = _test_objects(text)
+    return bool(objects and (_INTENT_NEGATIVE_RE.search(text) or any(
+        re.search(r"\b(?:no|without)\s+(?:[\w-]+\s+){0,3}$", text[:match.start()], re.I)
+        for match in objects)))
+
+
 def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
     statements, paragraph = [], []
-    section, in_fence = "", False
+    section, in_fence, headings = "", False, []
 
     def flush():
         if paragraph:
@@ -79,8 +137,13 @@ def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
             if heading or not line.strip():
                 flush()
                 if heading:
-                    section = heading.group(2).strip()
-                    statements.append((section, {"document": source, "section": section, "row_line": number}))
+                    depth, title = len(heading.group(1)), heading.group(2).strip()
+                    while headings and headings[-1][0] >= depth:
+                        headings.pop()
+                    headings.append((depth, title))
+                    section = " / ".join(title for _, title in headings)
+                    statements.append((title, {"document": source, "section": section,
+                                               "row_line": number, "heading": True}))
             else:
                 paragraph.append((number, line.strip()))
     flush()
@@ -105,27 +168,41 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     if not mentions and not table_chains:
         return None
 
-    required, excluded, denied, pending = [], [], [], []
+    required, excluded, denied, pending, contextual = [], [], [], [], []
+    blocks = {}
+    for text, source in statements:
+        blocks.setdefault((source["document"], source["section"], source["row_line"]), []).append(text)
     for text, source in mentions:
-        if text == source.get("section"):
+        context = blocks[(source["document"], source["section"], source["row_line"])]
+        unresolved = [sentence for sentence in context
+                      if _INTENT_PENDING_RE.search(sentence) and _INTENT_SCOPE_RE.search(sentence)]
+        if unresolved and not source.get("heading"):
+            pending.append((text, source))
+            contextual.extend((sentence, source) for sentence in unresolved)
             continue
-        topics = list(_TEST_TOPIC_RE.finditer(text))
-        negative = any(_negated(text, match.start(), match.end()) for match in topics)
-        negative |= bool(re.search(
-            r"\b(?:shall|must|will|does?|is|are)\s+not\s+(?:be\s+)?(?:include|implement|insert|use|carry|need)\w*\b"
-            r"|\b(?:excluded|out\s+of\s+scope|not\s+applicable|prohibited|forbidden)\b"
-            r"|(?:不|无|無|毋)(?:需要|需|须|須|要求|采用|採用|包含|实施|實施|做)|不得|禁止", text, re.I))
-        if negative:
-            denied.append((text, source))
+        if _INTENT_OPTION_RE.search(source.get("section", "")):
             excluded.append((text, source))
-        elif _INTENT_OPTION_RE.search(text) or _INTENT_OPTION_RE.search(source.get("section", "")):
-            excluded.append((text, source))
-        elif _INTENT_PENDING_RE.search(text):
+            continue
+        if source.get("heading"):
+            continue
+        if not _test_objects(text):
             pending.append((text, source))
-        elif _REQUIREMENT_RE.search(text) or _INTENT_CARRY_RE.search(text):
-            required.append((text, source))
-        else:
-            pending.append((text, source))
+            continue
+        # Polarity belongs to the claim about the delivered test object,
+        # rather than to another obligation in the same sentence.
+        clauses = re.split(r"[;；,，]|\s+(?:and|but|however)\s+", text, flags=re.I)
+        for clause in (clause for clause in clauses if _test_objects(clause)):
+            if _INTENT_PENDING_RE.search(clause):
+                pending.append((text, source))
+            elif _denied_test_claim(clause):
+                denied.append((text, source))
+                excluded.append((text, source))
+            elif _INTENT_OPTION_RE.search(text):
+                excluded.append((text, source))
+            elif _delivered_test_claim(clause):
+                required.append((text, source))
+            else:
+                pending.append((text, source))
 
     # A typed topology table is a declaration even without a modal sentence.
     # Prose exclusions still prevent an example/optional table becoming DFT.
@@ -135,6 +212,9 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
               else "REQUIRED" if required
               else "UNDETERMINED" if pending or not excluded
               else "NOT_REQUIRED")
+    for record in contextual:
+        if record not in mentions:
+            mentions.append(record)
     evidence = [{"literal": text, "source": source} for text, source in mentions]
     sources = []
     for _text, source in mentions:

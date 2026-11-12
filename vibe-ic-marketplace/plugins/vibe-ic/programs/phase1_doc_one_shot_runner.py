@@ -10177,21 +10177,13 @@ def _emit_l19_to_l23_skeletons(project: Path) -> List["LDocResult"]:
             print(f"      L19-L23 skeleton emit {doc_name} crashed: {e}",
                   file=sys.stderr)
 
-    # An unresolved test mention needs the existing independent Phase-1
-    # reading. Emit its ordinary pack only after L20 exists in that schema.
+    # The existing expert track owns its pack, answer convergence and report.
     try:
         _l20_path = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
         _l20 = json.loads(_l20_path.read_text()) if _l20_path.is_file() else {}
         if _l20.get("fields", _l20).get("dft_intent_status") == "UNDETERMINED":
             import phase1_expert_parse_track as _expert
-            _input = _expert.input_text_report(project)
-            _availability = _expert.registered_ic_class_disposition(project)
-            _pack_dir = _pl.report_path(project, "phase1/expert_parse_track").parent / "expert_parse_track_pack"
-            _reading = _expert.ai_subtrack(
-                project, _input["text"], _pack_dir,
-                ic_class=_availability.get("ic_class"), class_availability=_availability,
-                source_frame=_input.get("source_frame"))
-            print(f"      L20 DFT intent expert reading: {_reading.get('status')}: {_reading.get('reason', '')}")
+            _expert.main([str(project), "--invoked-by", "phase1_doc_one_shot_runner"])
     except Exception as e:
         print(f"      L20 DFT intent expert handoff failed: {e}", file=sys.stderr)
 
