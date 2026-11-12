@@ -90,6 +90,29 @@ MACRO_LIB = ("library (OTP128X8_MACRO_tt) {\n"
              "    pin(CLK) { direction : input; }\n  }\n}\n")
 
 
+@pytest.mark.parametrize("location", ["rtl_tail", "later_rtl_file", "liberty_tail", "lef_tail"])
+def test_chip_read_keeps_macro_selection_beyond_the_former_scan_budget(tmp_path, location):
+    from _chip_synth_read import chip_sim_define
+
+    comment = "#" if location == "lef_tail" else "//"
+    padding = (comment + " preceding source material\n") * 80_000
+    assert len(padding) > 2_000_000
+    rtl = tmp_path / "design.v"
+    rtl.write_text((padding if location == "rtl_tail" else "") + RTL_OTP)
+    files = [rtl]
+    if location == "later_rtl_file":
+        preceding = tmp_path / "preceding.v"
+        preceding.write_text(padding)
+        files.insert(0, preceding)
+    macro = tmp_path / ("macro.lef" if location == "lef_tail" else "macro.lib")
+    declaration = "MACRO OTP128X8_MACRO\nEND OTP128X8_MACRO\n" if location == "lef_tail" else MACRO_LIB
+    macro.write_text((padding if location.endswith("tail") and location != "rtl_tail" else "") + declaration)
+
+    define, decision = chip_sim_define(files, [macro])
+    assert define == ""
+    assert decision["verdict"] == "MACRO_INSTANTIATED"
+
+
 
 
 
