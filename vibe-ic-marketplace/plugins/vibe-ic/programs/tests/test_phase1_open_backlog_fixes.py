@@ -61,7 +61,7 @@ def test_watchdog_raising_step_writes_stub_and_continues(tmp_path):
 
     ok, r = p1doc._v1_6_580_run_step_with_watchdog(
         boom, step_name="gen_lX", layer_name="L4_REGMAP",
-        project=project, timeout_s=30)
+        project=project)
     assert ok is False and r is None
     stub = _gd(project) / "L4_REGMAP.json"
     assert stub.is_file(), "failure stub must be written"
@@ -76,7 +76,7 @@ def test_watchdog_success_passes_through(tmp_path):
     sentinel = {"ok": 1}
     ok, r = p1doc._v1_6_580_run_step_with_watchdog(
         lambda: sentinel, step_name="gen_lX", layer_name="L5_ADI_SPEC",
-        project=project, timeout_s=30)
+        project=project)
     assert ok is True and r is sentinel
     # no stub written on success
     assert not (_gd(project) / "L5_ADI_SPEC.json").is_file()
@@ -95,7 +95,7 @@ def test_watchdog_does_not_clobber_a_real_doc(tmp_path):
 
     ok, _ = p1doc._v1_6_580_run_step_with_watchdog(
         boom, step_name="gen_lX", layer_name="L6_CONTROL_LOGIC",
-        project=project, timeout_s=30)
+        project=project)
     assert ok is False
     # the real doc must survive (skip-write guard) — not overwritten by a stub
     kept = json.loads(real.read_text())

@@ -308,7 +308,7 @@ def extract_l15_encoding_tables(text: str) -> Dict[str, Any]:
             "table_id": table_id,
             "name": table_name,
             "line": i + 1,
-            "rows": body_rows[:25],
+            "rows": body_rows,
         })
         evidence.append({
             "line": i + 1, "quote": line.strip(),
@@ -331,7 +331,7 @@ def extract_l15_encoding_tables(text: str) -> Dict[str, Any]:
             "name": name or "encoding table",
             "line": idx + 1,
             "header": header,
-            "rows": [" | ".join(r) for r in rows[:25]],
+            "rows": [" | ".join(r) for r in rows],
             "extraction_strategy": "gfm_header_role_encoding_table",
         })
         evidence.append({

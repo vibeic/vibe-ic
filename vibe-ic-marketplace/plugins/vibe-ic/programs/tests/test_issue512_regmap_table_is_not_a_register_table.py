@@ -334,8 +334,7 @@ def _rederive_l4(tmp_path, docs_dir):
     proj = tmp_path / "proj"
     (proj / "input").mkdir(parents=True)
     shutil.copytree(docs_dir, proj / "input" / "docs")
-    extracted = PH._cap_extracted_for_scan(
-        PH.extract_text_pipeline(proj, force=True))
+    extracted = PH.extract_text_pipeline(proj, force=True)
     PH.gen_l1_datasheet(proj, extracted)
     PH.gen_l4_regmap(proj, extracted)
     PH._post_emit_pdf_regmap_table_rows(proj)

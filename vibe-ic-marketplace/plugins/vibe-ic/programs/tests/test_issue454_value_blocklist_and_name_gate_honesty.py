@@ -144,9 +144,8 @@ def test_ruler_predicate_is_total_on_degenerate_input():
 def test_ruler_predicate_carries_no_value_literal():
     """The predicate must describe the SHAPE. If it ever grows a literal
     encoding it has become the blocklist again."""
-    src = Path(mod.__file__).read_text(encoding="utf-8")
-    start = src.index("def _i454_bit_position_ruler_row")
-    body = src[start:src.index("\ndef ", start + 1)]
+    import inspect
+    body = inspect.getsource(mod._i454_bit_position_ruler_row)
     assert "0x" not in body.lower(), (
         "the row-shape predicate must not key on any hex encoding")
 

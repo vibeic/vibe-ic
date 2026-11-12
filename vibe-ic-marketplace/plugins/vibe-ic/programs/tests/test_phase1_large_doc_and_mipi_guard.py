@@ -3,12 +3,9 @@
   Fix 1 (SHIPPED) — ORGANIC-20260530-phase1-large-doc-hang
     A pathologically large extracted doc (e.g. the 7.76 MB Bluetooth
     Core Spec) drove the per-item O(items x text-length) L-doc scans
-    (L1/L2/L4/L5/L11/...) into a multi-hour freeze. `_cap_extracted_for_scan`
-    bounds each document at `_LARGE_DOC_SCAN_CAP_BYTES` (2 MB). Normal-
-    size docs (every non-BLE benchmark — the largest, usb, is ~1.95 MB,
-    just under the cap) are unchanged and pass through byte-for-byte.
-    GENERAL / chip-AGNOSTIC: purely size-based, no protocol / benchmark /
-    file-name literal.
+    (L1/L2/L4/L5/L11/...) into a multi-hour freeze, and a 2 MB cut per
+    document was added. WITHDRAWN: the cut dropped requirements with no
+    record. Documents are read whole; the scans take the time they take.
 
   Fix 2 (REVERTED) — ORGANIC-20260530-incidental-crossref-synth-pollution
     A CSI-2-packet-structure primary-subject guard on the MIPI detector
@@ -33,62 +30,22 @@ import phase1_doc_one_shot_runner as p1doc  # noqa: E402
 
 
 # ===========================================================================
-# Fix 1 — large-doc scan cap
+# Fix 1 — withdrawn: documents are read whole
 # ===========================================================================
-def test_cap_constant_is_2mb():
-    assert p1doc._LARGE_DOC_SCAN_CAP_BYTES == 2 * 1024 * 1024
+def test_oversized_input_document_is_read_whole(tmp_path):
+    import l_doc_consumer_contract as contract
+    big = tmp_path / "spec.md"
+    big.write_text("filler line\n" * 500_000 + "The design shall reach 95% toggle coverage.\n")
+    assert big.stat().st_size > 4_000_000
+    assert contract._readable_text(big).rstrip().endswith("95% toggle coverage.")
 
 
-def test_cap_truncates_only_oversized_doc():
-    cap = p1doc._LARGE_DOC_SCAN_CAP_BYTES
-    big = "x" * (cap + 500_000)
-    extracted = {"huge.txt": big, "small.txt": "tiny body"}
-    out = p1doc._cap_extracted_for_scan(extracted)
-    assert len(out["huge.txt"]) <= cap
-    assert out["small.txt"] == "tiny body"
-
-
-def test_cap_passes_small_docs_through_unchanged_identity():
-    # Common case: every doc under the cap → returned object is the SAME
-    # string instance, so output for the 47 normal benchmarks is identical.
-    small = {"a.txt": "register Mode reset 0x00", "b.txt": "command set"}
-    out = p1doc._cap_extracted_for_scan(small)
-    assert out["a.txt"] is small["a.txt"]
-    assert out["b.txt"] is small["b.txt"]
-
-
-def test_cap_respects_line_boundary_when_within_tail_window():
-    cap = p1doc._LARGE_DOC_SCAN_CAP_BYTES
-    # A newline 10 KB before the cap (inside the 64 KB tail window) is
-    # honoured so a table row is not split mid-line.
-    head = "a" * (cap - 10_000)
-    body = head + "\n" + "b" * 100_000
-    out = p1doc._cap_extracted_for_scan({"f.txt": body})
-    res = out["f.txt"]
-    assert len(res) <= cap
-    # truncation landed on the newline boundary (no trailing 'b' run)
-    assert res.endswith("a")
-    assert "\n" not in res  # only the head, cut at the newline
-
-
-def test_cap_hard_cuts_when_no_boundary_in_tail_window():
-    cap = p1doc._LARGE_DOC_SCAN_CAP_BYTES
-    # No newline anywhere → hard cut at exactly the cap.
-    body = "z" * (cap + 1_000_000)
-    out = p1doc._cap_extracted_for_scan({"f.txt": body})
-    assert len(out["f.txt"]) == cap
-
-
-def test_cap_handles_empty_and_non_dict():
-    assert p1doc._cap_extracted_for_scan({}) == {}
-    assert p1doc._cap_extracted_for_scan(None) is None
-
-
-def test_cap_at_exactly_the_threshold_is_unchanged():
-    cap = p1doc._LARGE_DOC_SCAN_CAP_BYTES
-    exact = {"f.txt": "q" * cap}
-    out = p1doc._cap_extracted_for_scan(exact)
-    assert out["f.txt"] is exact["f.txt"]  # not > cap → passthrough
+def test_every_framed_requirement_is_returned():
+    import re
+    import l_doc_consumer_contract as contract
+    text = "\n\n".join(f"Block {n} shall reach {60 + n}% toggle coverage." for n in range(20))
+    hits = contract.framed_hits([(Path("spec.md"), text)], re.compile(r"toggle coverage", re.I))
+    assert len(hits) == 20
 
 
 # ===========================================================================
