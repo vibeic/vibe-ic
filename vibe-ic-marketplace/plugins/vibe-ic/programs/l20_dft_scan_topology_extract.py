@@ -210,7 +210,7 @@ def _denied_test_claim(text: str) -> bool:
 
 def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
     statements, paragraph = [], []
-    section, in_fence, headings = "", False, []
+    section, in_fence, headings, in_table = "", False, [], False
 
     def flush():
         if paragraph:
@@ -221,11 +221,25 @@ def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
                 statements.append((sentence, citation))
             paragraph.clear()
 
-    for number, line in enumerate(text.splitlines(), 1):
+    lines = text.splitlines()
+    for number, line in enumerate(lines, 1):
         if re.match(r"^\s*(```|~~~)", line):
             flush()
             in_fence = not in_fence
+            in_table = False
         elif not in_fence:
+            headers = _cells(line)
+            separators = _cells(lines[number]) if number < len(lines) else []
+            if (headers and _column_map(headers) is not None and len(headers) == len(separators)
+                    and all(_SEPARATOR_CELL_RE.fullmatch(cell) for cell in separators)):
+                flush()
+                in_table = True
+            if in_table:
+                if headers:
+                    statements.append((line.strip(), {"document": source, "section": section,
+                                                       "row_line": number, "table": True}))
+                    continue
+                in_table = False
             heading = _HEADING_RE.match(line)
             if heading or not line.strip():
                 flush()
@@ -264,9 +278,11 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     required, excluded, denied, pending, contextual, unsettled = [], [], [], [], [], []
     blocks = {}
     for text, source in statements:
-        if not _INTENT_OPTION_RE.search(source["section"]):
+        if not source.get("table") and not _INTENT_OPTION_RE.search(source["section"]):
             blocks.setdefault(source["document"], []).append((text, source))
     for text, source in mentions:
+        if source.get("table"):
+            continue
         if _INTENT_OPTION_RE.search(source.get("section", "")):
             excluded.append((text, source))
             continue
