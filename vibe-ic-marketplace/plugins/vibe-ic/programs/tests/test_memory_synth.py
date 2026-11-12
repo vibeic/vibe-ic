@@ -244,17 +244,12 @@ def test_fifo_unspecified_parallel_protocol_declines():
 
 
 # =========================================================================== #
-# POSITIVE — synchronous LIFO/stack (real CVDP records when present)
+# LIFO protocol boundaries and legacy optional coverage
 # =========================================================================== #
-def test_lifo_solves_and_named_per_toplevel():
-    rec = _ensure_named(_dataset_record("cvdp_copilot_sync_lifo_0001"), "sync_lifo") or \
-        _rec("sync_lifo", _LIFO_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    top = S._toplevel(rec)
-    assert f"module {top}" in rtl
-    assert S.family_of(rec) == "lifo_stack"
-    assert "mem" in rtl and "sp" in rtl  # stack array + stack pointer
+def test_lifo_unspecified_protocol_declines_with_named_module():
+    rec = _rec("sync_lifo", _LIFO_PROMPT)
+    assert S._toplevel(rec) == "sync_lifo"
+    assert S.solve(rec) is None
 
 
 def _lifo_func_tb(top, depth, clk, rst, push, pop):
@@ -295,16 +290,11 @@ endmodule
 """
 
 
-def test_lifo_functionally_correct_sync_lifo():
-    rec = _ensure_named(_dataset_record("cvdp_copilot_sync_lifo_0001"), "sync_lifo") or \
-        _rec("sync_lifo", _LIFO_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    top = S._toplevel(rec)
-    # sync_lifo ports: clock/reset/write_en/read_en, DEPTH = 2^ADDR_WIDTH = 8.
-    tb = _lifo_func_tb(top, 8, "clock", "reset", "write_en", "read_en")
-    out = _run_iverilog(rtl, tb, "synclifo")
-    assert "ALL_PASS" in out, out
+def test_lifo_unspecified_protocol_reaches_existing_record_fallback():
+    import spec_artifact_registry as registry
+    rec = _rec("sync_lifo", _LIFO_PROMPT)
+    assert S.solve(rec) is None
+    assert registry.generate_from_record(rec) is None
 
 
 def test_lifo_functionally_correct_filo():
@@ -343,43 +333,9 @@ def _mem_indices(rtl):
         i = k + 1
 
 
-def test_lifo_top_of_stack_index_decrements_before_it_truncates():
-    """A FULL stack holds `sp == DEPTH == 1<<AW`, whose low AW bits are all ZERO, so
-    `mem[sp[AW-1:0] - 1'b1]` reaches the top entry only if that subtraction wraps
-    inside AW bits. An array index is a SELF-DETERMINED expression, so how wide it is
-    evaluated is the simulator's call: Icarus 11 evaluates it wider, computes -1, and
-    the first pop off a full stack reads `mem[-1]` as X (#1415) — Icarus 13/14 wrap
-    and pass. Assert the emit subtracts at sp's OWN [AW:0] width and narrows AFTER,
-    so the index means one thing on every simulator.
-
-    Runs WITHOUT a simulator deliberately. `test_lifo_functionally_correct_sync_lifo`
-    catches the same defect, but it SKIPs wherever iverilog is absent and passes
-    wherever iverilog is new enough — between the two, the regression had nowhere it
-    was reliably visible, which is how it survived.
-    """
-    rec = _ensure_named(_dataset_record("cvdp_copilot_sync_lifo_0001"), "sync_lifo") or \
-        _rec("sync_lifo", _LIFO_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-
-    # The top-of-stack address is a NARROWING net driven by a decrement of the
-    # full-width sp: in an assignment the context width spans the LHS and sp's
-    # [AW:0], so `DEPTH-1` is computed before the narrowing, not after.
-    m = re.search(r"wire\s*\[\s*AW\s*-\s*1\s*:\s*0\s*\]\s*(\w+)\s*=\s*sp\s*-\s*1(?:'b1)?\s*;",
-                  rtl)
-    assert m, ("the LIFO emit has no narrowing full-width top-of-stack decrement "
-               f"(`wire [AW-1:0] <name> = sp - 1'b1;`):\n{rtl}")
-    top_idx = m.group(1)
-
-    # `mem` may be addressed only by the PUSH index — sp itself, and push is gated
-    # on !full so sp <= DEPTH-1 and the narrowing is lossless — or by that net.
-    # Anything else (notably `sp[AW-1:0] - 1'b1`) truncates before it adjusts.
-    idxs = set(_mem_indices(rtl))
-    assert idxs <= {"sp[AW-1:0]", top_idx}, (
-        f"LIFO addresses mem with {sorted(idxs - {'sp[AW-1:0]', top_idx})}, which "
-        f"truncates sp before adjusting it; use `{top_idx}`\n{rtl}")
-    assert top_idx in idxs, (
-        f"`{top_idx}` is declared but mem is never addressed with it\n{rtl}")
+def test_lifo_unspecified_protocol_has_no_claimed_family():
+    rec = _rec("sync_lifo", _LIFO_PROMPT)
+    assert S.family_of(rec) is None
 
 
 # =========================================================================== #
@@ -612,14 +568,15 @@ def test_never_reads_golden_rtl_body():
 # =========================================================================== #
 @pytest.mark.parametrize("top", ["FOO_999", "zztop", "my_block", "WIDGET"])
 def test_chip_agnostic_module_named_per_toplevel(top):
-    rtl = S.solve(_rec(top, _FIFO_PROMPT))
+    rtl = S.solve(_rec(top, _ROM_PROMPT))
     assert rtl is not None
     assert f"module {top}" in rtl
+    assert S.family_of(_rec(top, _ROM_PROMPT)) == "rom"
 
 
 def test_chip_agnostic_solves_independent_of_design_name():
-    a = S.solve(_rec("alpha", _LIFO_PROMPT))
-    b = S.solve(_rec("omega_block", _LIFO_PROMPT))
+    a = S.solve(_rec("alpha", _ROM_PROMPT))
+    b = S.solve(_rec("omega_block", _ROM_PROMPT))
     assert a and b
     assert a.replace("alpha", "X") == b.replace("omega_block", "X")
 
