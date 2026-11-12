@@ -109,9 +109,22 @@ $display("CHECKED");$finish;end endmodule
 """)
 
 
-def test_unlisted_state_codes_do_not_become_zero_outputs():
-    assert table.synth(table_spec().replace("- input state (2 bits)", "- input state (3 bits)")
-                       .replace("- output successor (2 bits)", "- output successor (3 bits)")) is None
+def test_unlisted_state_codes_do_not_become_zero_outputs(tmp_path):
+    # Unlisted codes are outside the supplied legal state domain, not an RTL requirement.
+    text = table_spec().replace("(2 bits)", "(3 bits)")
+    rtl = table.synth(text, "machine")
+    assert rtl
+    run(tmp_path, rtl, """
+module tb; reg decision; reg [2:0] state; wire [2:0] successor; wire active;
+reg [2:0] expected[0:7]; integer s,d;
+machine u(decision,state,successor,active);
+initial begin
+expected[0]=0;expected[1]=2;expected[2]=2;expected[3]=0;
+expected[4]=1;expected[5]=3;expected[6]=3;expected[7]=1;
+for(s=0;s<4;s=s+1) for(d=0;d<2;d=d+1) begin state=s;decision=d;#1;
+if(successor!==expected[2*s+d] || active!==((s>>1)&1)) $fatal(1,"table");end
+$display("CHECKED");$finish;end endmodule
+""")
 
 
 def test_named_transition_input_is_not_discarded():

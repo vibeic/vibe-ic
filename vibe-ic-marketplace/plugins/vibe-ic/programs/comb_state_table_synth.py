@@ -42,7 +42,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
             if nm in code and code[nm] != v:        # conflicting re-encoding -> SKIP
                 return None
             code[nm] = v
-    if len(code) != (1 << sw) or set(code) != set(states) or any(v >= (1 << sw) for v in code.values()):
+    if set(code) != set(states) or any(v >= (1 << sw) for v in code.values()):
         return None
     if len(set(code.values())) != len(code):        # duplicate codes -> SKIP
         return None
