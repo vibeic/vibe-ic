@@ -230,6 +230,43 @@ def test_authoring_report_prevents_silent_deterministic_choice(tmp_path, monkeyp
         assert result.extras["spec_clarification"] == finding()
 
 
+@pytest.mark.parametrize("path_kind", ["direct", "external_alias", "linked_report", "linked_reports_dir"])
+def test_authoring_report_allows_project_alias_but_refuses_internal_links(tmp_path, monkeypatch, path_kind):
+    import design_one_shot_runner as runner
+    import deterministic_emit_chain as chain
+    project = tmp_path / "owned/design"
+    (project / "input").mkdir(parents=True)
+    source = project / "input/phase1_prompt.md"
+    source.write_text(PROMPT)
+    report = project / "reports/spec_clarification_review.json"
+    report.parent.mkdir()
+    report.write_text(json.dumps(finding()))
+    protected = {source: source.read_bytes()}
+    if path_kind == "linked_report":
+        target = tmp_path / "original-finding.json"
+        report.rename(target)
+        report.symlink_to(target)
+        protected[target] = target.read_bytes()
+    elif path_kind == "linked_reports_dir":
+        target = tmp_path / "original-reports"
+        report.parent.rename(target)
+        report.parent.symlink_to(target, target_is_directory=True)
+        protected[target / report.name] = (target / report.name).read_bytes()
+    entry = project
+    if path_kind != "direct":
+        alias = tmp_path / "access"
+        alias.symlink_to(project.parent, target_is_directory=True)
+        entry = alias / project.name
+    monkeypatch.setattr(chain, "try_emit_ex", lambda *args: pytest.fail("a declared finding must precede emission"))
+    result = runner.step_rtl_gen(entry, "unlisted_neutral_class")
+    assert result.status == ("FAIL" if path_kind.startswith("linked_") else "PASS_WITH_WAIVERS"), result.detail
+    assert bd._rtl_files(project) == []
+    assert {path: path.read_bytes() for path in protected} == protected
+    if not path_kind.startswith("linked_"):
+        assert result.extras["fallback_skill"] == "spec-to-rtl"
+        assert result.extras["spec_clarification"] == finding()
+
+
 @pytest.mark.parametrize("boundary", ["issue", "retire", "worklist"])
 def test_interrupted_handoff_recovers_the_same_existing_task(tmp_path, monkeypatch, boundary):
     run, old, _ = case(tmp_path)
