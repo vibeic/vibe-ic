@@ -1,6 +1,5 @@
 """Production scan requirements reach the existing layer and native consumers."""
 import json
-from pathlib import Path
 
 import pytest
 
@@ -154,3 +153,101 @@ def test_conflicting_pin_controls_are_not_arbitrarily_selected(tmp_path, monkeyp
     assert fields["scan_required"] is True
     with pytest.raises(StepException, match="NOT_MEASURED"):
         scan_intent(source)
+
+
+@pytest.mark.parametrize("mention", [
+    "Transition faults may be required in a future revision.",
+    "An example shall include path-delay faults.",
+    "Small-delay defects are optional and might be required later.",
+])
+def test_optional_fault_model_mentions_do_not_select_atpg_rows(tmp_path, monkeypatch, mention):
+    text = PRODUCTION_TEST.format(polarity="active-high", reset="rst", level=0,
+                                 models="stuck-at faults")
+    source = project(tmp_path, text + "\n" + mention + "\n")
+    emitted_layer(source, monkeypatch)
+    assert selected_test_rows(source)[1] == DFT_ROWS - {
+        "early_transition_atpg", "path_delay_atpg", "small_delay_defect_atpg"}
+
+
+def test_compatible_table_values_keep_their_declared_source(tmp_path, monkeypatch):
+    text = PRODUCTION_TEST.format(polarity="active-high", reset="rst", level=0,
+                                 models="stuck-at faults and transition faults")
+    source = project(tmp_path, text)
+    (source / "input/docs/topology.md").write_text("""# DFT scan topology
+
+| name | length | scan_in | scan_out | clock |
+| --- | --- | --- | --- | --- |
+| control_chain | 64 | scan_in | scan_out | clk |
+""")
+    layer = emitted_layer(source, monkeypatch)
+    chain = layer["fields"]["scan_chains"][0]
+    assert chain["name"] == "control_chain" and chain["length"] == 64
+    assert chain["source"]["document"] == "input/docs/topology.md"
+    assert layer["source_documents"] == ["input/docs/production_test.md", "input/docs/topology.md"]
+
+
+@pytest.mark.parametrize("chain_count,conflict", [(1, False), (2, False), (1, True)])
+def test_table_supplies_chain_count_when_prose_is_silent(tmp_path, monkeypatch, chain_count, conflict):
+    text = """# Production test
+
+Production test requires full scan of all functional flip-flops.
+The scan enable input is `scan_enable` and is active-high.
+During scan shifting, hold the active-high reset `rst` at 0.
+Required fault models are stuck-at faults and transition faults.
+"""
+    if conflict:
+        text += "\nThe scan input is `alternate_input`.\n"
+    source = project(tmp_path, text)
+    rows = "\n".join(f"| control_{index} | {64 + index} | input_{index} | output_{index} | clk |"
+                     for index in range(chain_count))
+    (source / "input/docs/topology.md").write_text(
+        "# DFT scan topology\n\n| name | length | scan_in | scan_out | clock |\n"
+        "| --- | --- | --- | --- | --- |\n" + rows + "\n")
+    layer = emitted_layer(source, monkeypatch)
+    fields = layer["fields"]
+    assert fields["dft_present"] and fields["scan_required"]
+    chains = fields["scan_chains"]
+    if conflict:
+        assert chains == []
+    else:
+        assert len(chains) == chain_count
+        for index, chain in enumerate(chains):
+            assert {key: chain[key] for key in ("name", "length", "scan_in", "scan_out", "clock")} == {
+                "name": f"control_{index}", "length": 64 + index,
+                "scan_in": f"input_{index}", "scan_out": f"output_{index}", "clock": "clk"}
+            assert chain["scan_enable"] == "scan_enable"
+            assert chain["source"]["document"] == "input/docs/topology.md"
+    assert "input/docs/topology.md" in layer["source_documents"]
+
+
+def test_coordinated_negative_fault_list_does_not_enable_delay_rows(tmp_path, monkeypatch):
+    text = PRODUCTION_TEST.format(polarity="active-high", reset="rst", level=0,
+                                 models="stuck-at faults and transition faults")
+    source = project(tmp_path, text + "\nNo path-delay faults or small-delay defects are required.\n")
+    emitted_layer(source, monkeypatch)
+    assert selected_test_rows(source)[1] == DFT_ROWS - {"path_delay_atpg", "small_delay_defect_atpg"}
+
+
+@pytest.mark.parametrize("mention", [
+    "An example scan input is `example_input`.",
+    "In a future revision, the scan clock is `future_clock`.",
+    "The scan output is `optional_output` and may be used as an example.",
+])
+def test_noncurrent_pin_assignments_neither_replace_nor_invent_controls(tmp_path, monkeypatch, mention):
+    from flow_dft_steps import scan_intent
+
+    text = PRODUCTION_TEST.format(polarity="active-high", reset="rst", level=0,
+                                 models="stuck-at faults and transition faults")
+    current = project(tmp_path / "current", text + "\n" + mention + "\n")
+    emitted_layer(current, monkeypatch)
+    chain, _ = scan_intent(current)
+    assert {key: chain[key] for key in ("scan_in", "scan_out", "clock")} == {
+        "scan_in": "scan_in", "scan_out": "scan_out", "clock": "clk"}
+    missing = project(tmp_path / "missing", """# Production test
+
+Production test requires full scan of all functional flip-flops.
+Provide one serial scan chain.
+""" + mention + "\n")
+    fields = emitted_layer(missing, monkeypatch)["fields"]
+    assert fields["scan_required"] is True
+    assert not {"scan_in", "scan_out", "clock"}.intersection(fields["scan_chains"][0])
