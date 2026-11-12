@@ -190,3 +190,14 @@ def test_unclocked_operating_point_outside_its_rails_is_not_graded(tmp_path):
     good, _, _ = budgets.measure(project, {'budget_studies': [study]}, tmp_path / 'a', run_recording([], log % 0.6))
     bad, _, _ = budgets.measure(project, {'budget_studies': [study]}, tmp_path / 'b', run_recording([], log % 2.6))
     assert good[0]['value'] == 0.0005 and bad[0]['value'] is None and 'rail-valid' in bad[0]['not_graded']
+
+
+def test_aborted_transient_row_is_not_a_measurement(tmp_path):
+    project = clocked_project(tmp_path)
+    study = {**power(None), 'measurement': 'supply_current', 'points': [
+        point('TRAN', statistic='AVG', from_s=3e-6, to_s=7e-6)]}
+    rows, _, _ = budgets.measure(project, {'budget_studies': [study]}, tmp_path / 'out', run_recording([],
+        'tran simulation(s) aborted\nsupply_current      =  0.00000e+00 from=  3.00000e-06 to=  3.14000e-08\n'))
+    assert rows[0]['value'] is None
+    row = checks(project_at(tmp_path / 'docs'), rows)[0]
+    assert row['status'] == 'NOT_MEASURED' and 'did not complete' in row['reason']

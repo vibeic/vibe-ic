@@ -155,8 +155,13 @@ def measure(project, topology, destination, run):
                 binding = (point.get('measurements') or {}).get(study.get('measurement')) or {}
                 if str(binding.get('analysis', '')).upper() == 'TRAN':
                     failed, failed_keys, _ = _scan_analysis_failures(text)
-                    if failed.intersection({'tran', '*'}) or study.get('measurement') in failed_keys:
-                        value, reason = None, 'native transient or its measurement failed'
+                    window = re.search(r'(?im)^\s*' + re.escape(str(study.get('measurement')))
+                                       + r'\s*=\s*\S+\s+from=\s*(\S+)\s+to=\s*(\S+)\s*$', text)
+                    # ngspice exits 0 and prints a row for a transient it aborted;
+                    # the row's own window says how far the simulation got.
+                    complete = window and math.isclose(float(window[2]), binding.get('to_s', math.nan), rel_tol=1e-6)
+                    if failed.intersection({'tran', '*'}) or study.get('measurement') in failed_keys or not complete:
+                        value, reason = None, 'native transient did not complete its measurement window'
                 else:
                     operating_point = _op_values(text)
                     executed = executed and bool(operating_point)
