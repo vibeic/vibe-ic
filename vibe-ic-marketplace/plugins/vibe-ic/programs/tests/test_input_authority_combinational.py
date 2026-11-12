@@ -128,4 +128,3 @@ def test_grid_load_action_is_not_inferred_from_ignored_data():
     text = grid_brief("Rising edge clock. When load is low, data is copied to q; "
                       "when load is high, data is ignored and the rule advances.")
     assert grid.synth(text) is None
-
