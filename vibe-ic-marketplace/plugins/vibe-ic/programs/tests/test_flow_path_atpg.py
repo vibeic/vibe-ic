@@ -21,7 +21,7 @@ def test_path_row_reads_native_result(tmp_path, monkeypatch, code, verdict, cove
     def run(project, **kwargs):
         calls.append(kwargs)
         assert kwargs["sta_netlist"] == "core.v" and kwargs["spef"] == "core.spef"
-        assert kwargs["k"] == pdf.DEFAULT_K and kwargs["floor"] == pdf.PDF_FLOOR_DEFAULT
+        assert kwargs["k"] == 0 and kwargs["floor"] == pdf.PDF_FLOOR_DEFAULT  # every endpoint, not the top K
         assert kwargs["timing_fraction"] == pdf.TIMING_FRACTION_DEFAULT
         assert kwargs["timing_source"] == {"corner": "nom_tt", "liberties": [str(library)]}
         assert "native_" in kwargs["flat_rel"]
@@ -121,3 +121,9 @@ def test_sdd_missing_upstream_measurement_is_unmeasured(tmp_path, monkeypatch):
     result = adapters.execute(tmp_path, tmp_path / "step", row["tool"], {},
                               config={"DESIGN_NAME": "core", "CLOCK_PORT": "clk"})
     assert not result["ran"]
+
+
+def test_the_population_is_the_longest_path_into_every_endpoint():
+    paths = [{"start_kind": "ff", "arrival": float(n), "endpoint": f"e{n}"} for n in range(40)]
+    selected, meta = pdf.select_topk_paths(paths, 0)
+    assert len(selected) == 40 and meta["k_selected"] == meta["loc_launchable_paths"] == 40

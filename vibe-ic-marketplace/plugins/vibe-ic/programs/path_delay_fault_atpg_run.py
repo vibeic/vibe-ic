@@ -660,7 +660,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         return 1, base
 
     # 3. TIMING — OpenSTA K-longest paths (real SPEF timing).
-    n_paths = max(k * 2, 32)
+    # k <= 0 grades the longest path into every endpoint, so OpenSTA is asked
+    # for every path end of the group (one per endpoint).
+    n_paths = max(k * 2, 32) if k > 0 else 2 ** 31 - 1
     ok, rpt_text, msg = _run_opensta_paths(
         project, sta_netlist, sdc, spef, liberty, top, n_paths, pdk_dir,
         timeout=min(timeout, 600),

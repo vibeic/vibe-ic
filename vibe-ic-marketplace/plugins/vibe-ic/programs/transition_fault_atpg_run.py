@@ -1316,10 +1316,13 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
             # SOUND stuck-at injection on the flat faulty-instance net (see
             # docstring): `-nomap -set` forces `fb.<net>` to the launch-frame
             # value the transition launches FROM.
-            f"connect -nomap -set fb.{net} {stuck}",
+            # The flat wire of an escaped net `\\c[0]` is `\\fb.c[0]`: the
+            # hierarchical name carries no second backslash. Spelt with one,
+            # Yosys cannot parse the expression and the batch stops there.
+            f"connect -nomap -set fb.{raw} {stuck}",
             f"log VIBEICTDF {raw} {kind}",
             "sat -prove trig 0 "
-            f"{sel}-set f1.{net} {init} {show}".rstrip(),
+            f"{sel}-set f1.{raw} {init} {show}".rstrip(),
         ]
     return "\n".join(L) + "\n"
 
