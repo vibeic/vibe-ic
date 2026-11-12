@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 687
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 687)
+- **Total programs (excluding helpers / shims):** 689
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 689)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 686 |
+| `any` | 688 |
 
 ## Alphabetical listing
 
@@ -261,6 +261,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_activity` | any | — | Run functional activity and native vector power on a captured State. |
 | `flow_atpg` | any | — | Run the existing ATPG programs on native State views. |
 | `flow_chip_inputs` | any | — | Generate native Chip inputs from the elaborated core and active PDK. |
+| `flow_chip_pad_geometry` | any | — | Pure pre-floorplan pad access planning from PDK LEF/track geometry. |
+| `flow_chip_seal_geometry` | any | — | Reserve native seal-provider geometry before creating IC rows/pad placement. |
 | `flow_clock_geometry` | any | — | flow_clock_geometry |
 | `flow_condition_reachability_check` | any | — | the self-disabling-condition guard. |
 | `flow_config` | any | — | Translate generated design documents into native LibreLane configuration. |
@@ -739,7 +741,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (686 programs)
+### `any` (688 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -976,6 +978,8 @@ _(no programs in this group)_
 - `flow_activity` — Run functional activity and native vector power on a captured State.
 - `flow_atpg` — Run the existing ATPG programs on native State views.
 - `flow_chip_inputs` — Generate native Chip inputs from the elaborated core and active PDK.
+- `flow_chip_pad_geometry` — Pure pre-floorplan pad access planning from PDK LEF/track geometry.
+- `flow_chip_seal_geometry` — Reserve native seal-provider geometry before creating IC rows/pad placement.
 - `flow_clock_geometry` — flow_clock_geometry
 - `flow_condition_reachability_check` — the self-disabling-condition guard.
 - `flow_config` — Translate generated design documents into native LibreLane configuration.

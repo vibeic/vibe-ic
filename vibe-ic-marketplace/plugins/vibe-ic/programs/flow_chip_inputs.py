@@ -502,11 +502,19 @@ def sized_floorplan(project: Path, native: dict, settings: dict, area: float) ->
     if slot is not None:
         native = _slot_geometry(native, slot)
     _, placement, _ = _side_ports(project, prepared["ports"])
+    library = _library(native)
+    if prepared.get("seal_footprint") is not None:
+        from flow_chip_seal_geometry import pad_setback, declared_edge
+        authored = {**_load(project / "plugin_output/declaration.json"),
+                    **_load(project / "work/flow/native_overrides.json")}
+        explicit = declared_edge(project, authored)
+        native["PAD_EDGE_SPACING"] = pad_setback(native, prepared["pads"], prepared["pad_sides"],
+            library, area, placement, settings, _floorplan, prepared["seal_footprint"], explicit)
     die, core, geometry = _floorplan(native, prepared["pads"], prepared["pad_sides"],
-        _library(native), area, placement, settings)
+        library, area, placement, settings)
     prepared.update(geometry=geometry, die_area_um=die, core_area_um=core)
     path.write_text(json.dumps(prepared, indent=2, default=str) + "\n")
-    return {"DIE_AREA": die, "CORE_AREA": core}
+    return {"DIE_AREA": die, "CORE_AREA": core, "PAD_EDGE_SPACING": native["PAD_EDGE_SPACING"]}
 
 
 def _identifier(name: str) -> str:
@@ -751,7 +759,20 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     _check_input_edge(project, chosen, library)
     from flow_pdn_current import current_settings
     native.update(VDD_NETS=[power], GND_NETS=[ground])
+    from flow_chip_seal_geometry import declared_edge
+    explicit_edge = declared_edge(project, core_config)
+    if explicit_edge is not None:
+        native["PAD_EDGE_SPACING"] = explicit_edge
     die, _, _ = _floorplan(native, chosen, ordered, library, area, placement)
+    seal_footprint = None
+    if slot is None and not native.get("PAD_CFG") and not native.get("FP_DEF_TEMPLATE"):
+        from flow_chip_seal_geometry import footprint, pad_setback
+        seal_footprint = footprint(project, native, die, destination / "seal_footprint", on_tool_run)
+        setback = pad_setback(native, chosen, ordered, library, area,
+            placement, None, _floorplan, seal_footprint, explicit_edge)
+        if setback != native["PAD_EDGE_SPACING"]:
+            native["PAD_EDGE_SPACING"] = setback
+            die, _, _ = _floorplan(native, chosen, ordered, library, area, placement)
     pdn_settings = current_settings(project, native, max(die[2] - die[0], die[3] - die[1]))
     native.update(pdn_settings)
     die, core, geometry = _floorplan(native, chosen, ordered, library, area, placement, pdn_settings)
@@ -776,6 +797,7 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
             result.pop(key, None)
     result.update(DESIGN_NAME=top, VERILOG_FILES=[*core_config["VERILOG_FILES"], str(wrapper)],
                   FP_SIZING="absolute", DIE_AREA=die, CORE_AREA=core,
+                  PAD_EDGE_SPACING=native["PAD_EDGE_SPACING"],
                   PDN_ENABLE_PINS=False, MAGIC_EXT_USE_GDS=True,
                   VDD_NETS=[power], GND_NETS=[ground], FALLBACK_SDC=str(sdc),
                   PNR_SDC_FILE=str(sdc), SIGNOFF_SDC_FILE=str(sdc))
@@ -831,6 +853,7 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
     report = {"ports": ports, "pads": chosen, "pad_sides": ordered,
               "operator_slot": slot.get("slot") if slot else None,
               "geometry": geometry, "die_area_um": die, "core_area_um": core,
+              "seal_footprint": seal_footprint,
               "sizing_runs": runs, "tool_seconds": tool_seconds,
               "program_seconds": time.monotonic() - started - tool_seconds,
               "assumptions": [
