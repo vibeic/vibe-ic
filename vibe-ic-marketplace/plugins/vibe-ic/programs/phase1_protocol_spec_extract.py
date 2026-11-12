@@ -178,6 +178,10 @@ _L15_ENCODING_ROW_PATTERNS: Tuple[re.Pattern, ...] = (
 )
 
 
+#: Lines after a table caption read as the table body.
+_L15_BODY_WINDOW_LINES = 29
+
+
 def _row_is_encoding(row: str) -> bool:
     return any(p.search(row) for p in _L15_ENCODING_ROW_PATTERNS)
 
@@ -289,12 +293,19 @@ def extract_l15_encoding_tables(text: str) -> Dict[str, Any]:
         table_id = m.group("table").strip()
         table_name = m.group("name").strip()
         body_rows: List[str] = []
-        for j in range(i + 1, min(i + 30, len(lines))):
+        # A captioned table's end is not marked in the text, so the body is the
+        # non-empty lines of a fixed window after the caption. What lies between
+        # the window and the next caption is counted, so a longer table is a
+        # stated fact in the record and not a silent cut.
+        not_read = 0
+        for j in range(i + 1, len(lines)):
             nxt = lines[j].strip()
             if _L15_TABLE_HEADER_RE.match(lines[j]):
                 break
-            if nxt:
+            if nxt and j < i + _L15_BODY_WINDOW_LINES + 1:
                 body_rows.append(nxt)
+            elif nxt:
+                not_read += 1
         # v0.1.51 iter6 — require at least 1 encoding-shape row OR
         # the table title contains "encoding" / "signals" / "values".
         title_kw = any(
@@ -309,6 +320,13 @@ def extract_l15_encoding_tables(text: str) -> Dict[str, Any]:
             "name": table_name,
             "line": i + 1,
             "rows": body_rows,
+            "body_window": {
+                "cap_lines": _L15_BODY_WINDOW_LINES, "rows_read": len(body_rows),
+                "lines_not_read": not_read,
+                "reason": ("non-empty lines between the window and the next table caption were "
+                           "not read as rows; the table may be longer than the window"
+                           if not_read else "nothing lies between the window and the next table caption"),
+            },
         })
         evidence.append({
             "line": i + 1, "quote": line.strip(),
