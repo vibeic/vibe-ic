@@ -101,9 +101,22 @@ If the current request permits engineering assumptions and the admitted
 evidence supports a unique intended interpretation, record the precise
 conflicting excerpts, the assumption and every literal requirement displaced.
 Do not claim literal conformance to an inconsistent input. Otherwise retain a
-source-bound clarification question; multiple plausible interpretations are
-not resolved by guessing. A later authorized clarification uses the existing
-review-correction/fresh-review path, preserving consumed questions and tests.
+source-bound two-reading finding. Identify mutually exclusive observable
+behaviors for the same allowed history or parameter point that the candidate
+depends on. Each existing `vibeic.spec_clarification.v1` request includes exactly
+two `readings` with source hash, exact quote and `supports`. Validate it against
+the complete admitted corpus. Missing private encoding, X/Z policy or unsupported
+parameters do not establish behavior ambiguity. A later explicit clause can
+resolve earlier vague wording.
+
+Valid findings go to the existing AI_BACKUP author, through a real authoring
+WAIVE or review `NEEDS_CLARIFICATION`. Do not fabricate a failing test or silently
+accept a Program choice. Preserve original input, Program result, candidate,
+review and failed challenges. The named AI chooses a compatible reading,
+actually authors the candidate and records the choice before native gates and
+fresh independent review. Review the selected behavior without requeueing the
+same original ambiguity. An erroneous finding still uses the existing
+review-correction path. Neither selection nor correction waives failed tests.
 
 A prior PASS bit does not prove an implementation or supply a missing fact.
 Fresh blind authoring/review must not read prior solutions, scores, sibling

@@ -378,6 +378,11 @@ def _clarification_case(tmp_path, supplemental=False, public_doc=None, *, issue_
             "source_sha256": task["prompt_sha256"], "excerpt": excerpt,
             "missing_information": "The event starting the timing interval is unspecified.",
             "question": "Which event starts the stated interval, including after reset?",
+            "readings": [
+                {"source_sha256": task["prompt_sha256"], "excerpt": excerpt,
+                 "supports": "The interval starts at reset release and acknowledgement is asserted now."},
+                {"source_sha256": task["prompt_sha256"], "excerpt": excerpt,
+                 "supports": "The interval starts at the next transfer and acknowledgement remains clear now."}],
         }],
     }
     if supplemental:

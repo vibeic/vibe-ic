@@ -922,13 +922,13 @@ def _read_spec(path: Path) -> Tuple[str, bool]:
 
 
 def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict:
-    """Validate an AI-identified missing definition, never infer one from prose.
+    """Validate an explicit two-reading finding, never infer one from prose.
 
     This is a source-bound question, NOT a proven RTL defect or a waiver.
     Absent review means NOT_REVIEWED, not that the spec is unambiguous. Binding
     the entire supplied corpus prevents a request about one chapter silently
     surviving an answer supplied in another. No PASS/resolved token is accepted;
-    an amended spec needs a fresh ordinary review and all normal design gates.
+    the existing AI author chooses a reading before normal gates and review.
     D1 remains ADVISORY; consumers own their existing acceptance boundary.
     """
     if review is None:
@@ -967,8 +967,27 @@ def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict
             value = request.get(field)
             if not isinstance(value, str) or len(value.strip()) < 16:
                 errors.append(f"{prefix}.{field} must give a concrete description")
+        readings = request.get("readings")
+        if not isinstance(readings, list) or len(readings) != 2:
+            errors.append(f"{prefix}.readings must contain exactly two source-bound readings")
+            readings = []
+        for number, reading in enumerate(readings):
+            label = f"{prefix}.readings[{number}]"
+            if not isinstance(reading, dict):
+                errors.append(f"{label} must be an object")
+                continue
+            digest = reading.get("source_sha256")
+            source = by_hash.get(digest, "") if isinstance(digest, str) else ""
+            quote = reading.get("excerpt")
+            if (not isinstance(quote, str) or not quote.strip()
+                    or " ".join(quote.split()) not in " ".join(source.split())):
+                errors.append(f"{label}.excerpt must quote its bound source")
+            if not isinstance(reading.get("supports"), str) or not reading["supports"].strip():
+                errors.append(f"{label}.supports must describe the observable reading")
+        if len(readings) == 2 and readings[0] == readings[1]:
+            errors.append(f"{prefix}.readings must describe two different readings")
         requests.append({key: request.get(key) for key in (
-            "source_sha256", "excerpt", "missing_information", "question")})
+            "source_sha256", "excerpt", "missing_information", "question", "readings")})
     return {"status": "INVALID" if errors else "SPEC_CLARIFICATION_REQUIRED",
             "requests": requests if not errors else [], "errors": errors}
 

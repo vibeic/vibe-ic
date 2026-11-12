@@ -2498,7 +2498,29 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
             return StepResult("rtl_gen", "PASS", time.monotonic() - started,
                               consumed.detail, list(map(str, produced)),
                               extras={"program_first": True})
-    elif _pl.rtl_input(project) == "structured":
+    gathered = _gather_phase1_plain_spec_text(project)
+    declaration = None
+    report = project.resolve() / "reports" / "spec_clarification_review.json"
+    if not supplied and (report.exists() or report.is_symlink()):
+        from spec_review_lint import validate_spec_clarification
+        try:
+            if report.is_symlink() or any(path.is_symlink() for path in report.parents):
+                raise ValueError("linked source-finding report")
+            declaration = json.loads(report.read_text())
+            sources = {name: (project / name).read_text() for name in gathered.sources}
+            finding = validate_spec_clarification(declaration if declaration is not None else {}, sources)
+            if finding["status"] != "SPEC_CLARIFICATION_REQUIRED":
+                raise ValueError("; ".join(finding["errors"]))
+        except (OSError, ValueError, TypeError) as exc:
+            return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
+                              f"Invalid source ambiguity finding: {exc}", [str(report)])
+        skill = "spec-to-rtl"
+        hint, extras = _stage_fallback_skill(project, skill)
+        return StepResult("rtl_gen", "PASS_WITH_WAIVERS", time.monotonic() - started,
+                          "Source ambiguity requires an AI author to choose a reading." + hint,
+                          extras={"fallback_skill": skill, "program_first": True,
+                                  "spec_clarification": declaration, **extras})
+    if not supplied and _pl.rtl_input(project) == "structured":
         command = [sys.executable, str(PROGRAMS_DIR / "serial_parallel_mul_synth.py"),
                    str(project), "--ic-class", ic_class, "--emit"]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -2513,7 +2535,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
         if result.returncode != 2:
             return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
                               (result.stdout + result.stderr)[-2000:])
-    text = _gather_phase1_plain_spec_text(project).text
+    text = gathered.text
     interface = _pl.generated_docs_dir(project) / "L9_INTEGRATION_SPEC.json"
     interface_text = interface.read_text() if interface.is_file() and _pl.rtl_input(project) == "structured" else ""
     top = _phase1_declared_module_name(text)

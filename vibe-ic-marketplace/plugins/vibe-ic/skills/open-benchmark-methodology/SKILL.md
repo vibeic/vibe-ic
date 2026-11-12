@@ -157,25 +157,36 @@ Editing the RTL is not a way back to the runner without a proven failure.
 
 ### Autonomous evaluation: IC-expert adjudication of ambiguity
 
-In an autonomous evaluation, the IC expert owns engineering adjudication of
-the supplied contract. Do not make the human owner solve each benchmark case
-when a review asks a source question. First route that question to an
-independent IC expert with the entire visible input, including prose, tables,
-diagrams, interface declarations and timing examples. The expert records the
-conflicting clauses, derives the best defensible interpretation of the complete
-functional contract, and explains why alternative readings conflict with it.
-Preserve the original discrepancy; do not invent a human clarification or
-rewrite the frozen input. There is no blanket rule that prose overrides a
-diagram, a majority of statements wins, or a familiar circuit supplies missing
-behavior. Hidden references, testbenches and scorer results provide no authority.
+Read the entire visible input, including tables, diagrams, interface declarations
+and timing examples. A behavior-affecting source ambiguity must name two
+source-bound, mutually exclusive observable results for the same allowed history
+or parameter point on which this candidate depends. Use the existing
+`vibeic.spec_clarification.v1` request with exactly two `readings`, each carrying
+`source_sha256`, an exact `excerpt` and the behavior it `supports`. A private
+encoding, missing X/Z policy, unsupported parameter or convention is insufficient.
+Later explicit reset or direction requirements can resolve earlier vague prose.
+Do not invent a finding from a module name or suspected hidden answer.
 
-When that source-bound adjudication establishes that the prior review question
-should be corrected, use the existing `--resume --review-correction` boundary
-below, followed by a fresh independent review and all normal proof obligations.
-The adjudication itself is neither acceptance nor an RTL repair permit. If the
-whole visible contract still cannot support a defensible interpretation, retain
-the source question and honest `NOT_MEASURED`; do not fabricate certainty. A
-genuine input amendment retains the ordinary fresh-input workflow.
+When Program authoring detects that finding, record it before deterministic
+emission in `reports/spec_clarification_review.json` and take the real existing
+WAIVE. When independent review detects it, use `NEEDS_CLARIFICATION` without a
+fabricated failing test. Both paths go to the existing AI_BACKUP author. Review
+handoff preserves the original Program result, candidate, review and tests; it
+does not turn Program PASS into a fake WAIVE or AI_REPAIR. Only the coordinator's
+mutable RTL workcopy retires so a named AI can freshly author the chosen reading.
+
+The actual AI author reads the complete input, records `selected_readings` as
+one 0 or 1 per request plus rationale and source evidence, writes the RTL and
+signs the normal completion. Identical RTL bytes are permitted after fresh
+authoring; relabeling retained Program files is not. Native gates and fresh
+independent review still decide acceptance. The reviewer assesses compatibility
+of the chosen reading and its implementation; the same original ambiguity does
+not requeue a completed choice. Immutable failed challenges remain obligations,
+with only the existing source-bound supersession path available. A Program's
+positive confirmation stays in prior context and cannot lock the AI to its
+original choice. Hidden references, testbenches and scores provide no authority.
+An erroneous finding may still use the ordinary review-correction path. Never
+rewrite the frozen input or count the handoff itself as acceptance.
 
 *why_not_bucket_a*: deciding whether contextual hardware requirements support a
 defensible interpretation of conflicting clauses requires IC design judgment;
@@ -611,8 +622,12 @@ Every result must include:
   lower. Keep local fixed-tree controls distinct from product scores;
 - Program-solved and AI-solved counts beside their recorded earlier counts.
   Mark missing historical attribution `NOT_RECORDED`; do not infer it from a
-  model name. A lower Program count remains a regression even if AI recovers
-  the aggregate score. Apply the owner's official-score and Program-count
+  model name. Program-solved means official PASS of a Program-authored candidate.
+  A legitimate source-ambiguity handoff with actual AI_BACKUP authorship receives
+  AI credit, not Program credit or AI_REPAIR attribution, and is not a Program
+  regression. Report that transfer separately from actual Program regressions;
+  an AI recovery of a proven Program defect does not erase that regression.
+  Apply the owner's official-score and Program-count
   non-regression targets before declaring the requested evaluation complete;
 - clean-room/blindness statement;
 - environment and official scorer evidence;

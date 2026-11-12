@@ -14,6 +14,18 @@ the AI inside its own pipeline**, so the surrounding gates still fire.
 
 ## Invocation contract
 
+For an existing AI_BACKUP task carrying `spec_clarification`, read the complete
+original input and its two source-bound observable readings. Choose one
+source-compatible reading for each request and actually author the RTL in
+`write_rtl_to`. Record `selected_readings` as one integer 0 or 1 per request,
+with source quotes, rationale and the named AI author in the normal completion
+record. Do not relabel preserved Program RTL as AI work. Fresh authoring may
+produce identical bytes. The coordinator preserves the original Program result,
+candidate, review and tests; it retires only its mutable RTL workcopy. Reenter
+the existing native gates and fresh independent review before acceptance. The
+choice does not waive failed challenges, rewrite source, or earn Program credit.
+Do not requeue the same ambiguity after that choice has been completed.
+
 When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
 
 > *IC class 'XXX' registered but rtl_gen=null. Recommended action: AI invokes

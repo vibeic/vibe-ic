@@ -1981,16 +1981,24 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                         "excerpt": "<verbatim prompt obligation needing a missing definition>",
                         "missing_information": "<concrete missing definition; at least 16 characters>",
                         "question": "<specific source-contract question for independent IC-expert adjudication; at least 16 characters>",
+                        "readings": [
+                            {"source_sha256": "<bound source hash>", "excerpt": "<exact source clause>",
+                             "supports": "<observable behavior for the same allowed history or parameter point>"},
+                            {"source_sha256": "<bound source hash>", "excerpt": "<exact source clause>",
+                             "supports": "<mutually exclusive observable behavior for that allowed point>"}],
                     }],
                     "_effect": (
-                        "hold acceptance and scoring; first route ambiguity to an "
-                        "independent IC expert using the entire visible contract. "
-                        "Record conflicting clauses and the source-bound interpretation; "
-                        "use --review-correction for a fresh independent review when justified. "
-                        "No automatic acceptance or RTL repair is authorized. "
-                        "Do not infer a predicate from a standard or hidden oracle. "
-                        "A clarified prompt requires a fresh canonical run/review; "
-                        "never rewrite the frozen prompt or waive inherited tests."),
+                        "hold acceptance and hand off to the existing AI_BACKUP author. "
+                        "Read the complete source corpus first. Name two mutually exclusive "
+                        "observable behaviors for the same allowed history/parameter that "
+                        "this candidate depends on. A private encoding, missing X/Z policy "
+                        "or unsupported parameter is insufficient; a later explicit clause "
+                        "may resolve an earlier vague clause. Do not invent ambiguity from "
+                        "a module name, convention, hidden reference or scorer. The AI author "
+                        "selects a compatible reading and freshly writes RTL, then native gates "
+                        "and fresh review remain required. For AI_BACKUP, read backup_provenance "
+                        "and review its selected reading; the same original ambiguity is not "
+                        "a reason to requeue. Never rewrite the source or waive inherited tests."),
                 },
                 "override": {
                     "_required_when": "routing.verdict is OVERRIDE_PROGRAM",
@@ -4002,6 +4010,16 @@ def _validate_ai_review(task: dict, *,
         provenance = task.get("backup_provenance") or {}
         try:
             record = provenance["author_record"]
+            issued = _strict_json_loads((Path(task["review_path"]).parents[2]
+                / "ai_backup_tasks" / f"{record['task_sha256']}.json").read_text())
+            if provenance.get("spec_clarification") != issued.get("spec_clarification"):
+                raise ValueError("source ambiguity differs from issued backup task")
+            if issued.get("spec_clarification") is not None:
+                selections = record.get("selected_readings")
+                if (not isinstance(selections, list)
+                        or len(selections) != len(issued["spec_clarification"]["requests"])
+                        or any(type(index) is not int or index not in (0, 1) for index in selections)):
+                    raise ValueError("author reading selection is absent or malformed")
             if (record["id"] != task["id"]
                     or record["prompt_sha256"] != task["prompt_sha256"]
                     or provenance["public_original_input"] != original
@@ -4123,11 +4141,21 @@ def _validate_ai_review(task: dict, *,
     if semantic_verdict == "NEEDS_CLARIFICATION":
         from spec_review_lint import validate_spec_clarification
 
-        clarification = validate_spec_clarification(
-            review.get("spec_clarification"), {str(prompt_path): prompt_text})
+        try:
+            clarification = validate_spec_clarification(
+                review.get("spec_clarification"), _spec_clarification_sources(task))
+        except (OSError, UnicodeError, ValueError) as exc:
+            clarification = {"status": "INVALID", "errors": [str(exc)], "requests": []}
         reasons.extend(clarification["errors"])
         if clarification["status"] != "SPEC_CLARIFICATION_REQUIRED":
-            reasons.append("NEEDS_CLARIFICATION requires a valid source-bound question")
+            reasons.append("NEEDS_CLARIFICATION requires two source-bound observable readings")
+        selected = (task.get("backup_provenance") or {}).get("spec_clarification")
+        def reading_choices(requests):
+            return sorted((request["source_sha256"], request["excerpt"],
+                           sorted(json.dumps(reading, sort_keys=True) for reading in request["readings"]))
+                          for request in requests)
+        if selected and reading_choices(clarification["requests"]) == reading_choices(selected["requests"]):
+            reasons.append("The AI author already selected this finding; review the selected reading instead of requeueing it")
         if review.get("challenge_supersessions"):
             reasons.append("spec clarification cannot supersede verification challenges")
         inherited = task.get("verification_challenges") or []
@@ -4140,14 +4168,14 @@ def _validate_ai_review(task: dict, *,
         return {
             "status": status, "review_path": str(review_path), "reasons": reasons,
             "decision_reasons": reasons or [
-                "The AI requests a missing spec definition; this is not a proven "
-                "RTL defect. Obtain an owner clarification before a fresh review."],
+                "The AI identified two source-bound observable readings. An AI_BACKUP "
+                "author must choose one before native gates and fresh review."],
             "reviewer_model": model or None, "routing_verdict": routing_verdict,
             "ai_nature": routing.get("ai_nature"), "semantic_verdict": semantic_verdict,
             "semantic_findings": len(findings), "semantic_findings_detail": findings,
             "semantic_rationale": rationale,
             "verified_semantic_prompt_evidence": verified_semantic_evidence,
-            "spec_clarification": clarification,
+            "spec_clarification": review.get("spec_clarification"),
             "verified_challenge": None, "challenge_result": None,
             "inherited_challenge_results": [
                 {"status": "NOT_RUN", "reason": "awaiting spec clarification",
@@ -5591,6 +5619,8 @@ def _rtl_gen_waive(project: Path) -> dict | None:
             if ex.get("fallback_skill"):
                 return {"fallback_skill": ex["fallback_skill"],
                         "detail": st.get("detail", ""),
+                        **({"spec_clarification": ex["spec_clarification"]}
+                           if "spec_clarification" in ex else {}),
                         **({"input_authority": "original"}
                            if ex.get("input_authority") == "original" else {})}
     return None
@@ -6825,6 +6855,36 @@ def _backup_output_manifest(project: Path) -> list[dict]:
     return files
 
 
+def _spec_clarification_sources(task: dict) -> dict[str, str]:
+    return {name: Path(name).read_text() for name in
+            [str(task.get("prompt_path") or task.get("read_prompt_from") or ""),
+             *task.get("public_original_input_paths", [])]}
+
+
+def _retire_ambiguity_workcopy(task: dict, run_p: Path) -> None:
+    project = Path(task["project"])
+    if project != run_p / "projects" / _safe_problem_id(str(task["id"])):
+        raise ValueError("AI_BACKUP_RETIREMENT_REFUSED: project is not coordinator-owned")
+    workcopy = _correction_path(project / "phase2/stage1/rtl", run_p, exists=False,
+                                token="AI_BACKUP_RETIREMENT_REFUSED")
+    context = run_p / "ai_backup_tasks" / task["handoff_instance"]
+    retired = _correction_path(context / "prior_workcopy", run_p, exists=False,
+                               token="AI_BACKUP_RETIREMENT_REFUSED")
+    prior = task["prior_review_task"]
+    if _public_input_reasons(task) or _sha256_text(Path(task["read_prompt_from"]).read_text()) != task["prompt_sha256"]:
+        raise ValueError("AI_BACKUP_RETIREMENT_REFUSED: original input changed")
+    if retired.exists():
+        files = sorted([*retired.glob("*.v"), *retired.glob("*.sv")])
+    else:
+        files = _rtl_files(project)
+    if (any(path.is_symlink() for path in files)
+            or _sha256_text(_candidate_text(files)) != prior["rtl_sha256"]
+            or _validate_candidate_snapshot(prior["candidate_snapshot"], str(task["id"]))):
+        raise ValueError("Program candidate changed before ambiguity handoff")
+    if not retired.exists():
+        shutil.move(str(workcopy), str(retired))
+
+
 def _validate_backup_completion(item: dict, run_p: Path) -> tuple[dict | None, list[str]]:
     """BLOCKING: file presence is not an author's completed handoff.
 
@@ -6881,6 +6941,20 @@ def _validate_backup_completion(item: dict, run_p: Path) -> tuple[dict | None, l
         if unchanged and not _verified_prompt_evidence(
                 record.get("prompt_evidence"), prompt_text):
             reasons.append("AI_BACKUP_COMPLETION_INVALID: no-change needs prompt-bound evidence")
+        clarification = item.get("spec_clarification")
+        if clarification is not None:
+            from spec_review_lint import validate_spec_clarification
+            sources = _spec_clarification_sources(item)
+            finding = validate_spec_clarification(clarification, sources)
+            selections = record.get("selected_readings")
+            if (finding["status"] != "SPEC_CLARIFICATION_REQUIRED"
+                    or not isinstance(selections, list)
+                    or len(selections) != len(finding["requests"])
+                    or any(type(index) is not int or index not in (0, 1) for index in selections)):
+                reasons.append("AI_BACKUP_COMPLETION_INVALID: select one of the two readings for every request")
+            if not any(_verified_prompt_evidence(record.get("prompt_evidence"), text)
+                       for text in sources.values()):
+                reasons.append("AI_BACKUP_COMPLETION_INVALID: source-bound author choice evidence required")
         if reasons:
             return None, reasons
         return {**record, "path": str(path),
@@ -6903,7 +6977,9 @@ def _archive_backup_completion(item: dict, record: dict, run_p: Path) -> dict:
         bio._public_write_once(root / "files" / relative, data)
     _write_immutable_json(root / "author_record.json", record)
     return {"author_record": record, "input_root": str(root / "files"),
-            "public_original_input": item["public_original_input"]}
+            "public_original_input": item["public_original_input"],
+            **({"spec_clarification": item["spec_clarification"]}
+               if item.get("spec_clarification") is not None else {})}
 
 
 def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
@@ -6911,7 +6987,10 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
                          dataset: Path, run_p: Path,
                          required_top: str | None = None,
                          expected_public_input: dict | None = None,
-                         exit_step: object = None) -> dict:
+                         exit_step: object = None,
+                         spec_clarification: dict | None = None,
+                         prior_review_task: dict | None = None,
+                         prior_result: dict | None = None) -> dict:
     """Build one prompt-bound handoff into the runner-owned RTL directory.
 
     `required_top` carries the module name the benchmark's SCORER will
@@ -6926,6 +7005,11 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     project = Path(project).resolve()
     dataset = Path(dataset).resolve()
     run_p = Path(run_p).resolve()
+    if prior_review_task is not None:
+        if project != run_p / "projects" / _safe_problem_id(str(problem_id)):
+            raise ValueError("AI_BACKUP_RETIREMENT_REFUSED: project is not coordinator-owned")
+        _correction_path(project / "phase2/stage1/rtl", run_p, exists=False,
+                         token="AI_BACKUP_RETIREMENT_REFUSED")
     prompt = project / "input" / "phase1_prompt.md"
     prompt_text = prompt.read_text(errors="replace")
     import benchmark_io_adapter as bio                  # noqa: PLC0415
@@ -6942,7 +7026,8 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
         "declared_skills": list(skills),
         "handoff_source": source,
         "prompt_sha256": _sha256_text(prompt_text),
-        "handoff_instance": uuid.uuid4().hex,
+        "handoff_instance": (_review_task_digest(prior_review_task)
+                             if prior_review_task is not None else uuid.uuid4().hex),
         "public_original_input": bio.public_original_input(
             project, problem_id, _sha256_text(prompt_text),
             expected=expected_public_input),
@@ -6984,6 +7069,35 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     task["public_original_input_paths"] = [
         str(project / "input" / "public_original" / "files" / row["relative_path"])
         for row in task["public_original_input"]["files"]]
+    spec_clarification = spec_clarification or (_rtl_gen_waive(project) or {}).get("spec_clarification")
+    if spec_clarification is not None:
+        from spec_review_lint import validate_spec_clarification
+        finding = validate_spec_clarification(spec_clarification, _spec_clarification_sources(task))
+        if finding["status"] != "SPEC_CLARIFICATION_REQUIRED":
+            raise ValueError("Invalid source ambiguity finding: " + "; ".join(finding["errors"]))
+        task["spec_clarification"] = spec_clarification
+        task["completion_record_contract"]["selected_readings"] = (
+            "one integer 0 or 1 per spec_clarification request; the actual AI author chooses "
+            "a source-compatible observable behavior and freshly writes the RTL")
+        task["completion_record_contract"]["prompt_evidence"] = (
+            "required exact source excerpt/supports explaining the chosen reading")
+    if prior_review_task is not None:
+        if spec_clarification is None:
+            raise ValueError("Review handoff requires the source-bound ambiguity finding")
+        context = _correction_path(run_p / "ai_backup_tasks" / task["handoff_instance"],
+                                   run_p, exists=False, token="AI_BACKUP_RETIREMENT_REFUSED")
+        _write_immutable_json(context / "prior_review_task.json", prior_review_task)
+        bio._public_write_once(context / "prior_review.json", Path(prior_review_task["review_path"]).read_bytes())
+        if prior_result is not None:
+            if not (context / "prior_result.json").exists():
+                _write_immutable_json(context / "prior_result.json", prior_result)
+            task["prior_result_path"] = str(context / "prior_result.json")
+        report = project / "reports" / "orchestrator" / "phase2_one_shot.json"
+        if report.is_file() and not (context / "prior_phase2_one_shot.json").exists():
+            bio._public_write_once(context / "prior_phase2_one_shot.json", report.read_bytes())
+        task["initial_output_manifest"] = []
+        task["prior_review_task"] = prior_review_task
+        task["prior_review_path"] = str(context / "prior_review.json")
     if str(exit_step).isdigit() and int(exit_step) >= _STEP4_FUNCTIONAL_EVIDENCE:
         # Advisory, like the producer's own handoff: Program may still derive
         # the reference itself. Filling it now measures the first re-gate
@@ -7000,6 +7114,10 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     task["task_sha256"] = _sha256_text(json.dumps(task, sort_keys=True))
     _write_immutable_json(run_p / "ai_backup_tasks" /
                           f"{task['task_sha256']}.json", task)
+    if prior_review_task is not None:
+        # The existing immutable task lets resume finish an interrupted move
+        # before publishing the worker worklist or retiring the active review.
+        _retire_ambiguity_workcopy(task, run_p)
     return task
 
 
@@ -7741,6 +7859,41 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         print("ERROR: duplicate problem id in solve report or review worklist",
               file=sys.stderr)
         return 2
+    # A task can be durable while its retirement/worklist publication was
+    # interrupted. Recover it before the old review inspects mutable RTL.
+    for path in sorted((run_p / "ai_backup_tasks").glob("*.json")):
+        try:
+            issued = _read_json_regular(path)
+        except (OSError, ValueError):
+            continue
+        prior = issued.get("prior_review_task")
+        pid = str(issued.get("id"))
+        current = task_by_id.get(pid)
+        if (not isinstance(prior, dict) or current is None
+                or _review_task_digest(current) != _review_task_digest(prior)):
+            continue
+        try:
+            body = {key: value for key, value in issued.items() if key != "task_sha256"}
+            if (issued.get("task_sha256") != path.stem
+                    or _sha256_text(json.dumps(body, sort_keys=True)) != path.stem):
+                raise ValueError("issued backup task identity changed")
+            _retire_ambiguity_workcopy(issued, run_p)
+            existing = next((item for item in backup if str(item.get("id")) == pid), None)
+            if existing is None:
+                backup.append(issued)
+            elif existing != issued:
+                raise ValueError("pending ambiguity backup differs from issued task")
+            task_by_id.pop(pid)
+            result_by_id[pid].update({"accepted": False, "awaiting_ai": True,
+                "candidate_origin": "AI_BACKUP_PENDING", "awaiting_ai_backup": True,
+                "awaiting_ai_review": False, "ai_repair_required": False,
+                "awaiting_spec_clarification": False})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"ERROR: ambiguity handoff recovery refused: {exc}", file=sys.stderr)
+            return 2
+    if len(task_by_id) != len(review_tasks):
+        _write_jsonl(run_p / _BACKUP_WORKLIST, backup)
+        _write_jsonl(run_p / _REVIEW_WORKLIST, list(task_by_id.values()))
     try:
         route_worklist = _read_jsonl(run_p / _ROUTE_WORKLIST)
     except ValueError:
@@ -8272,9 +8425,12 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         _refresh_result(result, proj, rc, got)
         result["runner_invocation"] = outcome.invocation
         if got.get("ok"):
+            prior = item.get("prior_review_task") or {}
             task = _make_ai_review_task(
                 pid, proj, got, result.get("routing_verdict") or {}, rc,
                 run_p, "AI_BACKUP", program_phases=result.get("phases"),
+                program_candidate=prior.get("program_candidate_snapshot"),
+                verification_challenges=prior.get("verification_challenges"),
                 runner_invocation=outcome.invocation,
                 expected_public_input=item["public_original_input"])
             task["backup_provenance"] = {
@@ -8772,27 +8928,28 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 str(verdict.get("semantic_verdict")),
             )] = enhancement
         if verdict["status"] == "SPEC_CLARIFICATION_REQUIRED":
-            clarifications.append({
-                "schema": "vibeic.benchmark.spec_clarification_task.v1",
-                "id": pid, "project": task.get("project"),
-                "status": verdict["status"], "review_path": task.get("review_path"),
-                "prompt_sha256": task.get("prompt_sha256"),
-                "reviewed_rtl_sha256": task.get("rtl_sha256"),
-                "spec_clarification": verdict["spec_clarification"],
-                "required_next": (
-                    "route autonomous evaluation to an independent IC expert using "
-                    "the entire visible contract; preserve conflicting clauses and "
-                    "explain the defensible source-bound interpretation. When that "
-                    "adjudication corrects the prior question, use --review-correction "
-                    "and a fresh independent review without changing the frozen input. "
-                    "Irreducibly underdetermined input remains NOT_MEASURED. A changed "
-                    "prompt needs a fresh canonical run and review. No automatic "
-                    "acceptance, repair, test waiver, or scoring is authorized."),
-            })
-            result.update({"accepted": False, "awaiting_ai": False,
+            try:
+                handoff = _make_ai_backup_task(
+                    pid, Path(task["project"]), ["spec-to-rtl"], "spec_clarification",
+                    "Choose a source-compatible reading and freshly author the RTL; "
+                    "then reenter native gates and fresh independent review.",
+                    bench, Path(dataset), run_p,
+                    required_top=_required_scorer_top(_entry(bench), fmt),
+                    expected_public_input=task["public_original_input"],
+                    exit_step=result.get("exit"),
+                    spec_clarification=verdict["spec_clarification"], prior_review_task=task,
+                    prior_result=result)
+            except (OSError, ValueError) as exc:
+                result.update({"accepted": False, "awaiting_ai_review": True})
+                print(f"  {pid:44s} ambiguity handoff pending: {exc}")
+                continue
+            remaining_backup.append(handoff)
+            task_by_id.pop(pid)
+            result.update({"accepted": False, "awaiting_ai": True,
+                           "candidate_origin": "AI_BACKUP_PENDING", "awaiting_ai_backup": True,
                            "awaiting_ai_review": False, "ai_repair_required": False,
-                           "not_measured": False, "awaiting_spec_clarification": True})
-            print(f"  {pid:44s} SPEC_CLARIFICATION_REQUIRED -- independent IC-expert adjudication required")
+                           "not_measured": False, "awaiting_spec_clarification": False})
+            print(f"  {pid:44s} source ambiguity -> AI_BACKUP author, native gates and fresh review")
             continue
         if verdict["status"] == _NOT_MEASURED:
             # Not accepted -- nothing was established, so nothing is scored --
