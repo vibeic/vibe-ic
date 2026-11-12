@@ -127,3 +127,19 @@ def test_delivery_words_do_not_replace_a_bound_test_requirement(tmp_path, text):
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == "UNDETERMINED"
     assert fields["dft_present"] is None
+
+
+@pytest.mark.parametrize("text,status", [
+    ("DFT is required to be excluded.", "UNDETERMINED"),
+    ("DFT is required for removal.", "UNDETERMINED"),
+    ("DFT is required in the delivered chip.", "REQUIRED"),
+    ("Scan insertion is mandatory. DFT remains undecided.", "UNDETERMINED"),
+    ("Scan insertion is mandatory. Is DFT required?", "UNDETERMINED"),
+])
+def test_complete_predicates_and_current_uncertainty_control_the_intent(tmp_path, text, status):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == status
+    assert fields["dft_present"] is (True if status == "REQUIRED" else None)

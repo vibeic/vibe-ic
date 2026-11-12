@@ -98,8 +98,8 @@ def _test_objects(text: str):
         if re.search("(?:" + _INTENT_ADMIN_OBJECT_RE.pattern + r")(?:中(?:的)?|的|关于|關於)\s*$", before):
             continue
         after = text[match.end():]
-        boundary = re.search(r"[.,;!?:()，。；！？：（）]|或|和|與|与|並|并|是|為|为|\b(?:and|or|of|for|with|in|at|to|by|from|is|are|was|were|has|have|will|would|can|could|may|might|should|not|never)\b|"
-                             + _REQUIREMENT_RE.pattern + "|" + _INTENT_CARRY_RE.pattern, after, re.I)
+        boundary = re.search(r"[.,;!?:()，。；！？：（）]|或|和|與|与|並|并|是|為|为|\b(?:and|or|of|for|with|in|at|to|by|from|is|are|was|were|has|have|will|would|can|could|may|might|should|remain[sd]?|stays?|not|never)\b|"
+                             + _REQUIREMENT_RE.pattern + "|" + _INTENT_CARRY_RE.pattern + "|" + _INTENT_PENDING_RE.pattern, after, re.I)
         head = after[:boundary.start()] if boundary else after
         if _INTENT_ADMIN_OBJECT_RE.search(head):
             continue
@@ -141,6 +141,20 @@ def _unsettled_polarity(text: str) -> bool:
                and not _denied_test_claim(clause) for clause in clauses)
 
 
+def _presence_scope(tail: str) -> bool:
+    tail = tail.strip().rstrip(".!。").strip()
+    if not tail:
+        return True
+    if re.fullmatch(r"(?:在|於|于|用于|用於)(?:本|该|該|此)?(?:设计|設計|芯片|晶片|网表|網表|实现|實現|硬件|硬體)(?:中)?", tail):
+        return True
+    scope = re.fullmatch(r"(?:for|in|within|with|on|by)\s+(.+)", tail, re.I)
+    if not scope or re.search(r"\b(?:of|for|in|with|to|from|by|on)\b", scope.group(1), re.I):
+        return False
+    words = re.findall(r"[A-Za-z][A-Za-z0-9-]*", scope.group(1))
+    return bool(words and words[-1].lower() in _TEST_HEADS | {
+        "design", "chip", "device", "revision", "release", "hardware", "silicon", "rtl"})
+
+
 def _delivered_test_claim(text: str) -> bool:
     objects = _test_objects(text)
     if not objects:
@@ -158,13 +172,16 @@ def _delivered_test_claim(text: str) -> bool:
             return True
         if re.search("(?:" + _REQUIREMENT_RE.pattern + r")(?:\s+be)?" + method + modifiers, before, re.I):
             return True
-        if re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will)\s+(?:be\s+)?)"
-                    r"(?:" + _INTENT_CARRY_RE.pattern + ")", after, re.I):
+        predicate = re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will)\s+(?:be\s+)?)"
+                             r"(?:" + _INTENT_CARRY_RE.pattern + ")", after, re.I)
+        if predicate and _presence_scope(after[predicate.end():]):
             return True
-        if re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will)\s+(?:be\s+)?)?"
-                    r"(?:required|mandatory|needed|present)\b", after, re.I):
+        predicate = re.match(subject + r"(?:(?:is|are)\s+|(?:must|shall|will)\s+(?:be\s+)?)?"
+                             r"(?:required|mandatory|needed|present)\b", after, re.I)
+        if predicate and _presence_scope(after[predicate.end():]):
             return True
-        if re.match(subject + r"(?:是|为|為|必须|必須|需要|要求)\s*(?:被)?(?:" + _INTENT_CARRY_RE.pattern + ")", after):
+        predicate = re.match(subject + r"(?:是|为|為|必须|必須|需要|要求)\s*(?:被)?(?:" + _INTENT_CARRY_RE.pattern + ")", after)
+        if predicate and _presence_scope(after[predicate.end():]):
             return True
         if re.match(subject + r"(?:是|为|為)?(?:必需|必须|必須|需要|要求)(?:的)?[。.!]?\s*$", after):
             return True
@@ -244,7 +261,7 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     if not mentions and not table_chains:
         return None
 
-    required, excluded, denied, pending, contextual = [], [], [], [], []
+    required, excluded, denied, pending, contextual, unsettled = [], [], [], [], [], []
     blocks = {}
     for text, source in statements:
         if not _INTENT_OPTION_RE.search(source["section"]):
@@ -255,7 +272,9 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             continue
         context = blocks[source["document"]]
         unresolved = [(sentence, citation) for sentence, citation in context
-                      if (_INTENT_PENDING_RE.search(sentence) and _INTENT_SCOPE_RE.search(sentence))
+                      if ((_INTENT_PENDING_RE.search(sentence)
+                           or sentence.rstrip().endswith(("?", "？")) and _REQUIREMENT_RE.search(sentence))
+                          and (_INTENT_SCOPE_RE.search(sentence) or _test_objects(sentence)))
                       or _unsettled_polarity(sentence)]
         if unresolved and not source.get("heading"):
             pending.append((text, source))
@@ -282,6 +301,7 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
         for clause in (clause for clause in clauses if _test_objects(clause)):
             if _INTENT_PENDING_RE.search(clause) or clause.rstrip().endswith(("?", "？")):
                 pending.append((text, source))
+                unsettled.append((text, source))
             elif _denied_test_claim(clause):
                 denied.append((text, source))
                 excluded.append((text, source))
@@ -291,12 +311,13 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
                 required.append((text, source))
             else:
                 pending.append((text, source))
+                unsettled.append((text, source))
 
     # A typed topology table is a declaration even without a modal sentence.
     # Prose exclusions still prevent an example/optional table becoming DFT.
     if table_chains and not excluded:
         required.extend(("", chain["source"]) for chain in table_chains)
-    status = ("UNDETERMINED" if contextual or required and denied
+    status = ("UNDETERMINED" if contextual or unsettled or required and denied
               else "REQUIRED" if required
               else "UNDETERMINED" if pending or not excluded
               else "NOT_REQUIRED")
