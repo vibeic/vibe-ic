@@ -636,7 +636,11 @@
     "phase3.tapeout_precheck": {
       "description": "Final-stream tapeout precheck: top cell, database unit, die origin and size against the declared die.",
       "bucket_A_program": "programs/tapeout_precheck.py",
-      "bucket_A_related": ["programs/general_precheck.py", "programs/_seal_ring_frame.py", "programs/_gds_geometry.py"],
+      "bucket_A_related": [
+        "programs/general_precheck.py",
+        "programs/_seal_ring_frame.py",
+        "programs/_gds_geometry.py"
+      ],
       "bucket_B_skill_file": "skills/tapeout-checklist/SKILL.md"
     },
     "phase3.gate_level_simulation": {
@@ -673,6 +677,302 @@
       ],
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     }
+  },
+  "flow_steps": {
+    "_comment": "Review routing: each flow/steps.json step name -> the skill files the IC expert reads when it reviews that step's result (flow_engine adds them, with their captured-rule headings, to steps/<name>/result.json as review_skills). The same files are where a rule for that step is captured. An empty list falls back to default_routing.bucket_B_skill_file.",
+    "requirements_and_delivery_route": [
+      "skills/phase1-output-verify/SKILL.md",
+      "skills/phase1-completeness-deep-review/SKILL.md",
+      "skills/spec-review/SKILL.md"
+    ],
+    "submission_and_implementation_interface": [
+      "skills/phase3-backend-verify/SKILL.md"
+    ],
+    "pdk_library_deck_and_tool_use_qualification": [],
+    "functional_safety_plan_and_tool_confidence": [],
+    "power_intent_and_domain_rules": [],
+    "package_load_and_test_interface_feasibility": [
+      "skills/tapeout-checklist/SKILL.md"
+    ],
+    "multi_die_partition_and_interface_budget": [],
+    "analog_specifications": [
+      "skills/analog-spec-extract/SKILL.md"
+    ],
+    "analog_model_qualification": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "mixed_signal_interface_contract": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "analog_testability_and_trim_plan": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "analog_topology": [
+      "skills/analog-topology-select/SKILL.md"
+    ],
+    "analog_netlist_and_sizing": [
+      "skills/analog-netlist-gen/SKILL.md",
+      "skills/analog-sizing/SKILL.md"
+    ],
+    "analog_measurement_testbench": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "analog_pre_layout_nominal_performance": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "macro_logical_and_timing_views": [
+      "skills/phase3-backend-verify/SKILL.md"
+    ],
+    "rtl_authoring": [
+      "skills/spec-to-rtl/SKILL.md",
+      "skills/catalog-glue-author/SKILL.md"
+    ],
+    "structural_rtl_preflight": [
+      "skills/rtl-review/SKILL.md"
+    ],
+    "rtl_validation_and_lint": [
+      "skills/rtl-review/SKILL.md"
+    ],
+    "rtl_cdc_and_rdc": [
+      "skills/rtl-review/SKILL.md"
+    ],
+    "functional_simulation_and_coverage": [
+      "skills/testbench-gen/SKILL.md",
+      "skills/phase2-rtl-verify/SKILL.md"
+    ],
+    "formal_verification": [
+      "skills/formal-verify/SKILL.md"
+    ],
+    "power_aware_state_transitions": [],
+    "system_and_software_scenarios": [],
+    "requirement_derived_security_verification": [
+      "skills/formal-verify/SKILL.md"
+    ],
+    "early_fpga_verification": [
+      "skills/hw-debug-loop/SKILL.md"
+    ],
+    "pre_layout_mixed_signal_verification": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "analog_pre_layout_pvt_and_operating_range": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "analog_pre_layout_statistics": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "calibration_algorithm_verification": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "mode_corner_and_constraint_plan": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "constraint_validation": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "soft_ip_synthesis_and_constraints": [
+      "skills/synth-doctor/SKILL.md"
+    ],
+    "synthesis": [
+      "skills/synth-doctor/SKILL.md"
+    ],
+    "dft_architecture_and_insertion": [],
+    "post_dft_optimization": [],
+    "netlist_equivalence": [
+      "skills/equivalence-check/SKILL.md"
+    ],
+    "pre_layout_timing": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "safety_fault_injection_and_diagnostic_coverage": [],
+    "early_transition_atpg": [],
+    "final_fpga_verification": [
+      "skills/hw-debug-loop/SKILL.md"
+    ],
+    "netlist_handoff": [
+      "skills/synth-doctor/SKILL.md"
+    ],
+    "analog_layout": [
+      "skills/analog-layout/SKILL.md"
+    ],
+    "analog_block_physical_verification": [
+      "skills/drc-fix/SKILL.md",
+      "skills/lvs-triage/SKILL.md"
+    ],
+    "analog_parasitic_extraction": [
+      "skills/analog-extraction-resim/SKILL.md"
+    ],
+    "analog_post_layout_performance": [
+      "skills/analog-extraction-resim/SKILL.md"
+    ],
+    "analog_post_layout_statistics": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "analog_reliability": [
+      "skills/ams-sim/SKILL.md"
+    ],
+    "analog_characterized_views": [
+      "skills/analog-hardmacro-gen/SKILL.md"
+    ],
+    "analog_macro_integration": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "die_floorplan_and_macros": [
+      "skills/ppa-predict/SKILL.md"
+    ],
+    "io_pad_ring_and_power_distribution": [
+      "skills/tapeout-checklist/SKILL.md",
+      "skills/ir-drop-triage/SKILL.md"
+    ],
+    "mixed_signal_power_domains": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "assembly_placement_and_redistribution": [],
+    "clock_planning": [
+      "skills/hold-fix/SKILL.md"
+    ],
+    "placement_and_optimization": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "physical_scan_stitching": [],
+    "spare_cells_and_eco_preparation": [
+      "skills/design-for-eco/SKILL.md"
+    ],
+    "clock_tree_synthesis": [
+      "skills/hold-fix/SKILL.md"
+    ],
+    "post_cts_timing_repair": [
+      "skills/hold-fix/SKILL.md",
+      "skills/sta-review/SKILL.md"
+    ],
+    "routing_and_cell_filler": [
+      "skills/drc-fix/SKILL.md"
+    ],
+    "analog_top_interconnect_pads_and_power": [
+      "skills/analog-layout/SKILL.md"
+    ],
+    "post_route_timing_repair": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "routed_candidate_physical_checks": [
+      "skills/drc-fix/SKILL.md",
+      "skills/lvs-triage/SKILL.md"
+    ],
+    "antenna_checks": [
+      "skills/drc-fix/SKILL.md"
+    ],
+    "final_adopted_netlist_equivalence": [
+      "skills/equivalence-check/SKILL.md"
+    ],
+    "implemented_netlist_cdc_and_rdc": [
+      "skills/rtl-review/SKILL.md"
+    ],
+    "implemented_power_intent_consistency": [],
+    "candidate_parasitic_extraction": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "candidate_signal_integrity": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "candidate_timing_closure": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "path_delay_atpg": [],
+    "small_delay_defect_atpg": [],
+    "final_test_patterns_and_test_activity": [],
+    "candidate_gate_level_simulation": [
+      "skills/phase3-backend-verify/SKILL.md"
+    ],
+    "post_layout_spice_correlation": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "functional_activity_and_external_loads": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "candidate_power_analysis": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "candidate_ir_drop": [
+      "skills/ir-drop-triage/SKILL.md"
+    ],
+    "candidate_electromigration": [
+      "skills/ir-drop-triage/SKILL.md"
+    ],
+    "candidate_reliability_and_esd": [
+      "skills/drc-fix/SKILL.md"
+    ],
+    "substrate_and_supply_coupling": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "candidate_mixed_signal_scenarios": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "stream_out": [
+      "skills/lvs-triage/SKILL.md"
+    ],
+    "complete_top_level_layout_assembly": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "seal_ring_and_die_identification": [
+      "skills/tapeout-checklist/SKILL.md"
+    ],
+    "metal_density_fill": [
+      "skills/drc-fix/SKILL.md"
+    ],
+    "finishing_geometry_fidelity": [
+      "skills/drc-fix/SKILL.md"
+    ],
+    "final_physical_verification": [
+      "skills/drc-fix/SKILL.md",
+      "skills/lvs-triage/SKILL.md"
+    ],
+    "final_perc_esd_and_latch_up": [
+      "skills/drc-fix/SKILL.md"
+    ],
+    "package_and_external_load_electrical_models": [],
+    "assembly_parasitic_extraction": [],
+    "final_geometry_rc_and_pex": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "final_electrical_analysis": [
+      "skills/sta-review/SKILL.md"
+    ],
+    "design_for_manufacturability": [
+      "skills/drc-fix/SKILL.md"
+    ],
+    "final_sdf_gate_level_replay": [
+      "skills/phase3-backend-verify/SKILL.md"
+    ],
+    "final_geometry_mixed_signal_scenarios": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "final_test_pattern_replay": [],
+    "implemented_security_and_debug_access": [],
+    "analog_block_signoff": [
+      "skills/analog-output-verify/SKILL.md"
+    ],
+    "mixed_signal_signoff": [
+      "skills/mixed-signal-cosim/SKILL.md"
+    ],
+    "assembly_physical_and_cross_die_signoff": [],
+    "package_and_test_readiness": [
+      "skills/tapeout-checklist/SKILL.md"
+    ],
+    "design_safety_case": [],
+    "signoff_aggregation": [
+      "skills/compliance-gate-spot-check/SKILL.md"
+    ],
+    "compliance_and_final_adoption": [
+      "skills/ppa-optimize/SKILL.md"
+    ],
+    "ip_release_views_and_documentation": [
+      "skills/phase3-backend-verify/SKILL.md"
+    ],
+    "tapeout_precheck": [
+      "skills/tapeout-checklist/SKILL.md"
+    ],
+    "design_release": [
+      "skills/tapeout-checklist/SKILL.md"
+    ]
   },
   "default_routing": {
     "_comment": "Fallback when a step has no entry above \u2014 used by enhancement_emit.py only as last resort. Bucket B catch-all is ic-expert-agent.md (general design judgment).",

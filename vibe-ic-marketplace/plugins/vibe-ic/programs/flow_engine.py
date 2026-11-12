@@ -27,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 TABLE = HERE.parent / "flow/steps.json"
+REVIEW_ROUTING = HERE.parent / "benchmark/CAPTURE_ROUTING.json"
 COMPARE = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
            ">=": operator.ge, "==": operator.eq, "eq": operator.eq}
 
@@ -37,6 +38,28 @@ def decimal_number(value):
 
 def read_json(path: Path) -> dict:
     return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
+    """The skills, with their captured-rule headings, the IC expert reads to review a step."""
+    routing = read_json(routing_path)
+    files = (routing.get("flow_steps", {}).get(name)
+             or [routing.get("default_routing", {}).get("bucket_B_skill_file")])
+    entries = []
+    for relative in filter(None, files):
+        path = routing_path.parent.parent / relative
+        if not path.is_file():
+            continue
+        lines = path.read_text().splitlines()
+        rules = []
+        for number, line in enumerate(lines, 1):
+            if re.match(r"#{2,3} .*Captured rule", line):
+                paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
+                body = " ".join(paragraph.split())
+                rules.append({"line": number, "heading": line.lstrip("#").strip(),
+                              "lead": re.split(r"(?<=[.:])\s", body, maxsplit=1)[0]})
+        entries.append({"skill": relative, "captured_rules": rules})
+    return entries
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -757,6 +780,7 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
               "program_seconds": max(0, elapsed - native.tool_seconds),
               "ai_seconds": None,
               "ai_review": "PENDING",
+              "review_skills": review_skills(row["name"]),
               "wall_seconds": elapsed,
               "tool_kind": kind}
     if not native.ran:

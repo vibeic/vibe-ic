@@ -95,3 +95,12 @@ Run via `eda_spice` with a combined deck.
 - `cosim_results.json` → `mixed_signal_cosim_check` gate program
 - Behavioral models → can be reused for FPGA simulation if needed
 - If co-sim reveals integration bugs → fix in RTL or analog interface
+
+## Captured rule
+
+Keep a mixed-signal interface documentation audit as input diagnostics. Complete
+or incomplete pin metadata does not measure an electrical noise or supply
+budget: preserve the findings, but keep that row NOT_MEASURED until a native
+electrical result can be compared with its original limit. Do not publish the
+document's error count as an electrical metric. Actual native LVS, power-domain
+and electrical violations still propagate as FAIL.

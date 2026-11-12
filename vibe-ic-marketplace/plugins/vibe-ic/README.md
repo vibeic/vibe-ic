@@ -8,7 +8,7 @@ The plugin is no longer "compliance regexes over agent prose". It is **798 top-l
 programs** (688 of them catalogued in [`programs/INDEX.md`](programs/INDEX.md); the other
 110 are helper modules and shims) that run the flow, **70 skills** that back the programs up
 where judgment is genuinely required, **7 slash commands**, **9 agents**, and
-**2950 test files**. Programs decide; skills only fill the holes the programs
+**2951 test files**. Programs decide; skills only fill the holes the programs
 deliberately leave.
 
 ## ► The one front door
@@ -217,7 +217,7 @@ plugins/vibe-ic/
 │   ├── l_doc_taxonomy.py          — L1..L27 layer definitions
 │   ├── _commercial_pdk.py         — config-driven commercial-PDK resolution
 │   ├── gds_antenna/, metal_fill/  — sub-packages
-│   └── tests/                     — 2950 test files
+│   └── tests/                     — 2951 test files
 ├── skills/                        — 70 skills, each with SKILL.md + compliance.yaml
 │   └── <skill>/tests/             — 81 per-skill compliance regression files
 ├── commands/                      — 7 slash commands + _anti_fabrication_rules.md
@@ -231,7 +231,7 @@ plugins/vibe-ic/
 
 ## Test suite
 
-**2950 test files** under `programs/tests/`, plus **81** per-skill compliance regressions
+**2951 test files** under `programs/tests/`, plus **81** per-skill compliance regressions
 under `skills/*/tests/`.
 
 Run tests from the plugin root:

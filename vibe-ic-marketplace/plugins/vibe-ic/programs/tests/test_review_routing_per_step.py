@@ -1,0 +1,87 @@
+"""A step's review is handed the skill its row routes to and every captured rule in it.
+
+The IC expert reviews every tool result. `benchmark/CAPTURE_ROUTING.json` `flow_steps`
+names, for each `flow/steps.json` row, the skill files that review reads; `flow_engine`
+copies them, with each `## Captured rule` heading, line and first sentence, into the
+step's `result.json` as `review_skills`. Routing only: no verdict depends on it.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import flow_engine as engine  # noqa: E402
+
+PLUGIN = Path(__file__).resolve().parents[2]
+ROUTING = json.loads(engine.REVIEW_ROUTING.read_text())
+STEP_NAMES = [row["name"] for row in engine.read_json(engine.TABLE)["steps"]]
+RULE = re.compile(r"#{2,3} .*Captured rule")
+
+
+def rule_lines(relative):
+    return [number for number, line in enumerate((PLUGIN / relative).read_text().splitlines(), 1)
+            if RULE.match(line)]
+
+
+def finished(tmp_path, name):
+    (tmp_path / "steps" / name).mkdir(parents=True)
+    row = {"name": name, "title": name, "checks": []}
+    return engine.finish_step(tmp_path, row, {"kind": "adapter"}, engine.ToolResult(True, 0, {}),
+                              {}, {}, elapsed=0)
+
+
+def test_every_step_row_has_a_review_route_to_existing_files():
+    routed = {key: value for key, value in ROUTING["flow_steps"].items() if not key.startswith("_")}
+    assert sorted(routed) == sorted(STEP_NAMES)
+    for name, files in routed.items():
+        for relative in files:
+            assert (PLUGIN / relative).is_file(), (name, relative)
+
+
+@pytest.mark.parametrize("name", ["candidate_electromigration", "post_route_timing_repair",
+                                  "formal_verification", "metal_density_fill"])
+def test_a_step_result_carries_its_routed_skills_and_all_their_captured_rules(tmp_path, name):
+    result = finished(tmp_path, name)
+
+    expected = ROUTING["flow_steps"][name]
+    assert [entry["skill"] for entry in result["review_skills"]] == expected
+    for entry in result["review_skills"]:
+        lines = rule_lines(entry["skill"])
+        assert lines, entry["skill"]
+        assert [rule["line"] for rule in entry["captured_rules"]] == lines
+        assert all(rule["lead"] for rule in entry["captured_rules"])
+
+
+def test_a_step_without_a_routed_skill_reads_the_default_expert_file(tmp_path):
+    name = next(name for name in STEP_NAMES if not ROUTING["flow_steps"][name])
+    result = finished(tmp_path, name)
+
+    default = ROUTING["default_routing"]["bucket_B_skill_file"]
+    assert [entry["skill"] for entry in result["review_skills"]] == [default]
+    assert [rule["line"] for rule in result["review_skills"][0]["captured_rules"]] == rule_lines(default)
+
+
+def test_the_rule_lead_is_the_first_sentence_of_the_rule(tmp_path):
+    routing = tmp_path / "benchmark/CAPTURE_ROUTING.json"
+    skill = tmp_path / "skills/fixture/SKILL.md"
+    routing.parent.mkdir(parents=True)
+    skill.parent.mkdir(parents=True)
+    routing.write_text(json.dumps({"flow_steps": {"step": ["skills/fixture/SKILL.md"]}}))
+    skill.write_text("# Fixture\n\n## Captured rule — wires\n\nRead the layer\nfirst. Then repair.\n")
+
+    assert engine.review_skills("step", routing) == [{"skill": "skills/fixture/SKILL.md",
+        "captured_rules": [{"line": 3, "heading": "Captured rule — wires",
+                            "lead": "Read the layer first."}]}]
+
+
+def test_no_captured_rule_lives_where_no_step_review_reads_it():
+    read = {relative for name in STEP_NAMES
+            for relative in (ROUTING["flow_steps"][name]
+                             or [ROUTING["default_routing"]["bucket_B_skill_file"]])}
+    holders = {str(path.relative_to(PLUGIN)) for path in
+               [*PLUGIN.glob("skills/*/SKILL.md"), PLUGIN / "agents/ic-expert-agent.md"]
+               if rule_lines(path.relative_to(PLUGIN))}
+    assert holders <= read, sorted(holders - read)
