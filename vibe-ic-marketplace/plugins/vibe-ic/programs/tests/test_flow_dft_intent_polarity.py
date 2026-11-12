@@ -143,3 +143,16 @@ def test_complete_predicates_and_current_uncertainty_control_the_intent(tmp_path
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == status
     assert fields["dft_present"] is (True if status == "REQUIRED" else None)
+
+
+@pytest.mark.parametrize("text", [
+    "DFT is required for removing scan circuitry.",
+    "Scan insertion is mandatory.\n\n## DFT scan topology\n| name | length | scan_in | scan_out | clock |\n| --- | --- | --- | --- | --- |\n| DFT remains undecided |",
+])
+def test_unparsed_action_and_rejected_table_uncertainty_are_not_settled(tmp_path, text):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == "UNDETERMINED"
+    assert fields["dft_present"] is None

@@ -151,8 +151,11 @@ def _presence_scope(tail: str) -> bool:
     if not scope or re.search(r"\b(?:of|for|in|with|to|from|by|on)\b", scope.group(1), re.I):
         return False
     words = re.findall(r"[A-Za-z][A-Za-z0-9-]*", scope.group(1))
-    return bool(words and words[-1].lower() in _TEST_HEADS | {
-        "design", "chip", "device", "revision", "release", "hardware", "silicon", "rtl"})
+    modifiers = {"a", "an", "the", "this", "our", "current", "delivered", "final", "full",
+                 "internal", "functional", "production", "manufacturing", "scan", "dft", "atpg"}
+    return bool(words and all(word.lower() in modifiers for word in words[:-1])
+                and words[-1].lower() in _TEST_HEADS | {
+                    "design", "chip", "device", "revision", "release", "hardware", "silicon", "rtl"})
 
 
 def _delivered_test_claim(text: str) -> bool:
@@ -210,7 +213,7 @@ def _denied_test_claim(text: str) -> bool:
 
 def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
     statements, paragraph = [], []
-    section, in_fence, headings, in_table = "", False, [], False
+    section, in_fence, headings, in_table, table_valid = "", False, [], False, False
 
     def flush():
         if paragraph:
@@ -234,10 +237,12 @@ def _prose_sentences(text: str, source: str) -> List[Tuple[str, dict]]:
                     and all(_SEPARATOR_CELL_RE.fullmatch(cell) for cell in separators)):
                 flush()
                 in_table = True
+                table_valid = _table_at(lines, number - 1, source, section, "") is not None
             if in_table:
                 if headers:
                     statements.append((line.strip(), {"document": source, "section": section,
-                                                       "row_line": number, "table": True}))
+                                                       "row_line": number, "table": True,
+                                                       "table_valid": table_valid}))
                     continue
                 in_table = False
             heading = _HEADING_RE.match(line)
@@ -278,7 +283,9 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     required, excluded, denied, pending, contextual, unsettled = [], [], [], [], [], []
     blocks = {}
     for text, source in statements:
-        if not source.get("table") and not _INTENT_OPTION_RE.search(source["section"]):
+        prose_uncertainty = (_INTENT_PENDING_RE.search(text) and _test_objects(text))
+        if ((not source.get("table") or not source.get("table_valid") and prose_uncertainty)
+                and not _INTENT_OPTION_RE.search(source["section"])):
             blocks.setdefault(source["document"], []).append((text, source))
     for text, source in mentions:
         if source.get("table"):
