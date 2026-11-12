@@ -134,3 +134,12 @@ initial begin for(a=0;a<32;a=a+1)for(b=1;b<8;b=b+1)begin dividend=a;divisor=b;#1
 def test_rom_declines_duplicate_content_assignments():
     rec = record("Combinational ROM. mem[0]=5'h3, mem[1]=5'h9, mem[2]=5'h1A, mem[3]=5'h10, mem[2]=5'h3.", [('addr', 2)], [('data_out', 5)])
     assert memory.solve(rec) is None
+
+
+@pytest.mark.parametrize("name", ["two-edge", "one-edge-control"])
+def test_registered_ram_read_latency_uses_existing_none_handoff(name):
+    import json
+    from pathlib import Path
+    fixture = Path(__file__).parent / "fixtures/input_authority/ram_read_latency"
+    supplied = json.loads((fixture / (name + ".json")).read_text())
+    assert memory.solve(supplied) is None

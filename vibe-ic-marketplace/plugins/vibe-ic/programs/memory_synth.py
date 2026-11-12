@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Tuple
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+from dff_edge_synth import _clock_edge
 
 Port = Tuple[str, int]  # (name, width)
 
@@ -360,18 +361,15 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         r"asynchronous\s+read|combinational\s+read|read\s+is\s+(?:asynchronous|"
         r"combinational)|read\s+data\s+is\s+available\s+(?:immediately|"
         r"combinational)", low))
-    if sync_read == async_read:
-        # neither (or both) clearly stated -> SKIP (never guess read timing).
+    if sync_read or not async_read:
+        # Registered-read latency is not parsed by this emitter.
         return None
 
-    from dff_edge_synth import _clock_edge
     edge_prompt = re.sub(r"\brising(?:\s+clock)?\s+edge\b", "posedge", prompt, flags=re.I)
     edge_prompt = re.sub(r"\bfalling(?:\s+clock)?\s+edge\b", "negedge", edge_prompt, flags=re.I)
     if rst or ren or _clock_edge(edge_prompt) != "posedge" or len(outs) != 1 or len(ins) != (5 if dual else 4):
         return None
     if not re.search(rf"\b{re.escape(wen[0])}\s*(?:=\s*1|is\s+high)\b", prompt) or re.search(r"initial|power.up", low):
-        return None
-    if sync_read and not re.search(r"read[- ]before[- ]write", low):
         return None
     clk_n = clk[0]
     wdata_n, rdata_n = wdata[0], rdata[0]
@@ -406,15 +404,7 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         f"        if ({wen_n}) mem[{waddr_n}] <= {wdata_n};",
         "    end",
     ]
-    rd_guard = f"if ({ren[0]}) " if ren else ""
-    if sync_read:
-        lines += [
-            f"    always @(posedge {clk_n}) begin",
-            f"        {rd_guard}{rdata_n} <= mem[{raddr_n}];",
-            "    end",
-        ]
-    else:
-        lines += [f"    assign {rdata_n} = mem[{raddr_n}];"]
+    lines += [f"    assign {rdata_n} = mem[{raddr_n}];"]
     lines += ["endmodule", ""]
     return "\n".join(lines)
 
@@ -472,7 +462,6 @@ def _try_rom(prompt: str, ins, outs, params, top) -> Optional[str]:
     sync = bool(re.search(r"\bsynchronous|registered|clocked|on\s+(?:the\s+)?"
                           r"(?:rising|clock)\s+edge", low))
     clk = _clk(ins)
-    from dff_edge_synth import _clock_edge
     if len(outs) != 1 or len(ins) != (2 if sync else 1) or (sync and (not clk or _clock_edge(prompt) != "posedge")):
         return None
     if not sync and not re.search(r"combinational|asynchronous\s+read", low):
