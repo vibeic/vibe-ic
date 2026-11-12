@@ -48,6 +48,8 @@ def test_session_hook_emits_binding_identity():
     assert "ic_expert_db" in out
     assert "flow/phase1_phase2_phase3.yaml" in out
     assert "CAPTURE_ROUTING.json" in out
+    # the step number is the runner's steps.json position, not a YAML position
+    assert "position in flow/steps.json" in out and "YAML steps position" not in out
     # the two expert assets + the doctrine
     assert "expert-DB" in out and "expert-skills" in out
     assert "program-first" in out and "4.05" in out
@@ -80,6 +82,7 @@ def test_reminder_points_to_operating_map():
     out = _run(REMINDER, "design an RTL block")
     assert "IC-EXPERT OPERATING MAP" in out
     assert "flow/phase1_phase2_phase3.yaml" in out
+    assert "position in flow/steps.json" in out and "YAML steps position" not in out
     assert "CAPTURE_ROUTING.json" in out
 
 

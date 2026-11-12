@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 688
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 688)
+- **Total programs (excluding helpers / shims):** 687
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 687)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 687 |
+| `any` | 686 |
 
 ## Alphabetical listing
 
@@ -296,7 +296,6 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_safety` | any | — | Invoke the existing diagnostic injection producer and read its measurements. |
 | `flow_security` | any | — | Run supplied security property decks through the existing native formal adapter. |
 | `flow_spare_cells` | any | — | flow_spare_cells |
-| `flow_steps_generate` | any | — | One-time migration of the old registry into the editable native step table. |
 | `flow_system_scenarios` | any | — | Run produced full-stack HDL scenarios through the existing Icarus helper. |
 | `fmeda_coverage_check` | any | — | Read native FMEDA injection counts against the requested ASIL/DC floor. |
 | `fmeda_fault_injection_coverage` | any | — | REAL ISO-26262 FMEDA diagnostic-coverage (DC) measurement by single-stuck-at FAULT INJECTION against a declared safety mechanism (ECC / p... |
@@ -740,7 +739,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (687 programs)
+### `any` (686 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
@@ -1012,7 +1011,6 @@ _(no programs in this group)_
 - `flow_safety` — Invoke the existing diagnostic injection producer and read its measurements.
 - `flow_security` — Run supplied security property decks through the existing native formal adapter.
 - `flow_spare_cells` — flow_spare_cells
-- `flow_steps_generate` — One-time migration of the old registry into the editable native step table.
 - `flow_system_scenarios` — Run produced full-stack HDL scenarios through the existing Icarus helper.
 - `fmeda_coverage_check` — Read native FMEDA injection counts against the requested ASIL/DC floor.
 - `fmeda_fault_injection_coverage` — REAL ISO-26262 FMEDA diagnostic-coverage (DC) measurement by single-stuck-at FAULT INJECTION against a declared safety mechanism (ECC / p...

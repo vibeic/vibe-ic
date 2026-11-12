@@ -50,8 +50,9 @@ FIRST RULE: IC path or IP path? Ask only for unclear physical delivery; see `age
 For bounded RTL/verification tasks and open RTL benchmarks, use the general
 task-nature route and its evidence boundary; no IC/IP packaging question.
 
-USER-FACING STEP IDS: report the new ID (1-based canonical YAML steps position)
-plus the step name, never the legacy row id. Do not renumber conditional paths.
+USER-FACING STEP IDS: report the step number the runner prints (the row's 1-based
+position in flow/steps.json) plus the step name, never a legacy row id (D-ids,
+YAML step ids). Do not renumber conditional paths.
 Keep legacy IDs only for internal execution/history. See agents/ic-expert-agent.md
 "User-facing step numbering"; changing display IDs never requires rerunning work.
 
@@ -62,7 +63,7 @@ Operate AS the plugin's author, not a generic tool-caller:
     skill — consult, do not guess:
        `agents/ic-expert-agent.md` § IC-EXPERT OPERATING MAP  (phase→program→gate→skill)
        `flow/steps.json` and `flow/native_limits.json` (native tool rows and original bounds)
-       `flow/phase1_phase2_phase3.yaml`   (user-facing stage/step map)
+       `flow/phase1_phase2_phase3.yaml`   (Router dependency graph; legacy ids, not step numbers)
        `benchmark/CAPTURE_ROUTING.json`   (step → program → skill)
   • program-first + AI-backup: Program acts first; AI reviews its exact evidence;
     an AI rejection must be proven by a prompt-derived executable test before

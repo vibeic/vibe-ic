@@ -21,16 +21,13 @@
 # sign-off is 37, manufacturing 38-41).
 # Analog A1..A9 and mixed-signal M1..M4 are unchanged.
 #
-# This file is the single source of truth. Any agent given a phase 2+3
-# task MUST follow this order and pass every gate. The programs/
-# flow_compliance_check.py script parses this file and produces a
-# PASS/FAIL matrix. Declaring "PASS" without compliance_check exit 0
-# is a process violation — see flow-orchestrate/SKILL.md.
-#
-# Skipping a step requires a machine-readable waiver in
-# <project>/waivers.json with a documented justification; waivers still
-# appear in the compliance report as SKIPPED and must be reviewed by a
-# human before tape-out.
+# Current role (2026-11): the Router's step dependency graph, read by
+# route_decision.py, task_nature_route.py, step_metrics.py and
+# benchmark_dispatch.py. Its step ids (D1, 0.5ic, 1, P0, ...) are legacy
+# aliases that flow/steps.json rows carry as legacy_id.native. The
+# executable table, its order and the user-facing step number are
+# flow/steps.json (the runner prints "step N" from that order); the
+# comments above describe the history of these ids, not current numbers.
 
 version: 2
 flow_name: phase1_phase2_phase3
