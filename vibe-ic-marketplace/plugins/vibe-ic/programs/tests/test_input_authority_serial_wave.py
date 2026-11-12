@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -82,3 +83,15 @@ def test_triangle_peak_does_not_choose_endpoint_hold_or_reset_phase():
 module WaveUnit(input clk, input rst_n, output [3:0] wave);
 """
     assert signal.synth(text, "WaveUnit") is None
+
+
+def test_real_period_preserves_existing_ai_handoff():
+    fixture = Path(__file__).parent / 'fixtures/input_authority/clock_real_period/input.txt'
+    assert signal.synth(fixture.read_text(), 'dut') is None
+
+
+@pytest.mark.parametrize('declaration', [
+    'parameter real PERIOD=3;', 'PERIOD=3.0;', 'PERIOD=3e0;', 'PERIOD=3+2;',
+])
+def test_period_parser_does_not_accept_an_integer_prefix(declaration):
+    assert signal.synth(CLOCK.replace('PERIOD=8.', declaration), 'ClockUnit') is None

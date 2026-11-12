@@ -107,7 +107,9 @@ def _try_clkgenerator(text: str, top: str, ins, outs) -> Optional[str]:
         return None
     if ins or outs != [("clk", 1)]:
         return None
-    period = _int_after(text, r"PERIOD\s*=\s*(\d+)")
+    if re.search(r"\b(?:real|realtime)\s+PERIOD\b", text, re.I):
+        return None
+    period = _int_after(text, r"PERIOD\s*=\s*(\d+)(?=\s*(?:[;,)]|\.(?:\s|$)|$))")
     phases = set(re.findall(r"\binitial\s+clk\s*=\s*([01])\b", text, re.I))
     if period is None or period < 2 or len(phases) != 1 or not re.search(r"#\s*\(\s*PERIOD\s*/\s*2\s*\)\s*clk\s*=\s*~clk", text):
         return None
