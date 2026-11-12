@@ -67,7 +67,7 @@ def test_refused_postroute_candidate_retains_every_incoming_view(tmp_path, monke
 
 @pytest.mark.parametrize("grt_repair", [False, True])
 @pytest.mark.parametrize("changed", [None, 0, 1])
-@pytest.mark.parametrize("rules_changed", [0, 1])
+@pytest.mark.parametrize("rules_changed", [0, 1, 2, 9])
 def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
         tmp_path, monkeypatch, grt_repair, changed, rules_changed):
     events = []
@@ -119,8 +119,9 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
     class RuleRepair(NativeStep):
         def run(self, state):
             events.append('rule_repair')
-            return ({'odb': 'rules-repaired-nets-reopened'} if rules_changed else {},
-                    {'vibeic__postroute__design_rules_changed': rules_changed})
+            edits = events.count('rule_repair') <= rules_changed
+            return ({'odb': 'rules-repaired-nets-reopened'} if edits else {},
+                    {'vibeic__postroute__design_rules_changed': int(edits)})
 
     class ExtractRules(NativeStep):
         def run(self, state):
@@ -184,13 +185,20 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
     assert engine.evaluate(result, []) == 'PASS'
     # The closing design-rule pass always measures the final route; only its
     # own edits reopen routing, and timing reads whichever extraction is last.
-    closing = ['rule_repair', *(['rule_global_route', 'rule_detail_route', 'rule_fill',
-                                 'rule_extract'] if rules_changed else []), 'timing']
+    # Its reroute can load another net, so it repeats until it edits nothing,
+    # three rounds at most.
+    reroute = ['rule_global_route', 'rule_detail_route', 'rule_fill', 'rule_extract']
+    rounds = min(rules_changed + 1, 3)
+    closing = [event for number in range(1, rounds + 1)
+               for event in ['rule_repair', *(reroute if number <= rules_changed else [])]] + ['timing']
     assert events == (['extract_before', 'repair'] if changed == 0 else
                      ['extract_before', 'repair', 'place', 'global_route',
                       *(['repair_grt_design', 'repair_grt_timing'] if grt_repair else []),
                       'detail_route', 'fill', 'extract']) + closing
-    assert [step['name'] for step in result.native_steps] == row['tool']['steps']
+    names = [step['name'] for step in result.native_steps]
+    group = row['tool']['repeat_while_changed']['steps']
+    last = row['tool']['steps'].index(group[-1]) + 1
+    assert names == row['tool']['steps'][:last] + group * (rounds - 1) + row['tool']['steps'][last:]
     repaired = [step for step in result.native_steps if step['name'] in {
         'OpenROAD.RepairDesignPostGRT', 'OpenROAD.ResizerTimingPostGRT'}]
     assert all(step['ran'] == (grt_repair and changed != 0) for step in repaired)

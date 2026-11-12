@@ -2849,6 +2849,17 @@
           ]
          }
         ],
+        "repeat_while_changed": {
+         "metric": "vibeic__postroute__design_rules_changed",
+         "rounds": 3,
+         "steps": [
+          "Vibeic.RoutedDesignRuleRepair",
+          "Vibeic.GlobalRoutingAfterRuleRepair",
+          "Vibeic.DetailedRoutingAfterRuleRepair",
+          "Vibeic.FillInsertionAfterRuleRepair",
+          "Vibeic.RCXAfterRuleRepair"
+         ]
+        },
         "restore_input_on_failure": true
       },
       "checks": [],
