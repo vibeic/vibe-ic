@@ -3908,3 +3908,18 @@ through 10 cuts. Read as a density that was 19 violations, worst 166.44 %; per
 cut it is 3.7 % of the 0.29 mA limit, and the row passed with 0 violations,
 worst 8.08 % (met1), on identical segment currents. The limit itself is
 unchanged. Widening the straps does not address such a finding.
+
+## Captured rule
+
+When a density check fails after the PDK's own fill, read which layer and which
+direction is left. A maximum-density error that is already present before fill
+comes from the placed cells, not from the fill script: measure the layer's
+coverage of each filler master on the PDK GDS before touching the floorplan or
+the fill recipe. Measured on SKY130: the foundry decap cells cover 87 to 97 %
+of their own area with li1, so rows packed with them read 66 to 70 % against
+the 60 % li1 maximum in every window of a pad-limited die, and the PDK fill
+cannot lower it. The same library ships a decap with 52 % li1 for this purpose;
+the per-PDK decap master belongs in `programs/pdk_registry.json`
+(`decap_cells`). With it the row passed (608 errors, 105 after fill, to 0) on
+the same die, rows and fill script, and the limit is unchanged. A die with few
+standard cells is filled almost entirely by this choice, so check it first.
