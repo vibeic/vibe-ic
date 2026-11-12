@@ -3892,3 +3892,19 @@ starting at the requested zero preserves the bias and measurement target.
 Repair the project deck and rerun the native measurement, rather than
 substituting the nearby trace value. A successful model/device check does not
 measure converter accuracy, supply rejection or electrical noise budgets.
+
+## Captured rule
+
+Before changing a power grid for a via electromigration failure, read what the
+report compared. A foundry states a via limit as a current per cut; a density
+over the cut area against that same number is a different, far stricter rule.
+The native report says which it used ("Vias judged per cut", and the basis
+column of the per-segment rows). When a PDK's cut limits are per via, its cited
+per-via table belongs in `programs/pdk_registry.json` (`em_current_limits`,
+with source, temperature and cut size), and the same per-cut comparison then
+serves every design on that PDK. Measured on SKY130 (the technology LEF says
+"mA per via"): a hard macro's rail-to-strap crossings carried at most 0.109 mA
+through 10 cuts. Read as a density that was 19 violations, worst 166.44 %; per
+cut it is 3.7 % of the 0.29 mA limit, and the row passed with 0 violations,
+worst 8.08 % (met1), on identical segment currents. The limit itself is
+unchanged. Widening the straps does not address such a finding.
