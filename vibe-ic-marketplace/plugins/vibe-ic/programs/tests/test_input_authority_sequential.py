@@ -119,7 +119,6 @@ end
 
 @pytest.mark.parametrize("module,text", [
     (counter, spec("A counter counts from 3 through 13. The synchronous active-high reset resets to 3.", "input clk, input reset, output [3:0] q")),
-    (counter, spec("Output 1 indicates an even parity input.", "input [6:0] data, output result")),
     (registers, spec("A D flip-flop samples on the positive edge of clk; reset is synchronous.", "input clk, input reset, input d, output q")),
     (registers, spec("A D flip-flop uses byte enables on the positive edge of clk.", "input clk, input [1:0] byteena, input [15:0] d, output [15:0] q")),
     (primitive, spec("A single D flip-flop.", "input clk, input d, output q")),

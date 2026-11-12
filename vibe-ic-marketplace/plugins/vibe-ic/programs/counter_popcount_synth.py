@@ -27,6 +27,17 @@ def _emit(top, ports_decl, body):
 # ---------------------------------------------------------------------------
 # (a) population count
 # ---------------------------------------------------------------------------
+def _unparsed_output_constraint(prompt, inputs, output):
+    # Operation names define the reduction; additional conditional assignments do not.
+    names = r"\b(?:" + "|".join(re.escape(n) for n in inputs + [output]) + r"|output|result)\b"
+    for clause in re.findall(r"\b(?:if|when|whenever|unless|except)\b[^.!?\n]*", prompt, re.I):
+        if re.search(names, clause, re.I):
+            return True
+    return bool(re.search(rf"\b{re.escape(output)}\s*=|\balways\s+(?:all\s+)?(?:ones|zeros|zero|one|[01])\b|"
+                          r"\b(?:invert|complement|negate)\b|\b(?:output|result)\s+(?:must|shall)\s+be\s+(?:zero|one|[01])\b",
+                          prompt, re.I))
+
+
 def _try_popcount(prompt, ins, outs, top):
     # STATED structure: a "population count" / "number of 1s" circuit.
     if not re.search(
@@ -42,7 +53,7 @@ def _try_popcount(prompt, ins, outs, top):
     out_name, out_w = outs[0]
     if in_w < 1 or out_w < 1:
         return None
-    if not re.fullmatch(rf"Return the population count of (?:the input vector|{re.escape(in_name)})\.", prompt, re.I):
+    if _unparsed_output_constraint(prompt, [in_name], out_name):
         return None
     # output must be able to hold 0..N (N = in_w). Required width = bits to hold N.
     need = max(1, math.ceil(math.log2(in_w + 1)))
@@ -81,10 +92,18 @@ def _try_parity(prompt, ins, outs, top):
     out_name, out_w = outs[0]
     if out_w != 1 or in_w < 1:
         return None
-    match = re.fullmatch(rf"{re.escape(out_name)}\s*=\s*(XOR|XNOR) of all bits of {re.escape(in_name)}\.", prompt, re.I)
-    if not match:
+    operators = set()
+    for match in re.finditer(r"\b(XOR|XNOR)\s+of\s+all\b", prompt, re.I):
+        operators.add("^" if match[1].upper() == "XOR" else "~^")
+    for sense in re.findall(r"\b(even|odd)\s+parity\s+bit\b", prompt, re.I):
+        operators.add("^" if sense.lower() == "even" else "~^")
+    detector = re.search(r"\bOutput\s+1\s+indicates\s+an?\s+(even|odd)\s+parity\s+input\b", prompt, re.I)
+    if detector:
+        operators.add("~^" if detector[1].lower() == "even" else "^")
+    definitions = re.sub(rf"\b{re.escape(out_name)}\s*=\s*(?:XOR|XNOR) of all bits of {re.escape(in_name)}\.", "", prompt, flags=re.I)
+    if len(operators) != 1 or _unparsed_output_constraint(definitions, [in_name], out_name):
         return None
-    op = "^" if match[1].upper() == "XOR" else "~^"
+    op = operators.pop()
     in_decl = f"input [{in_w-1}:0] {in_name}" if in_w > 1 else f"input {in_name}"
     out_decl = f"output {out_name}"
     body = f"  assign {out_name} = {op}{in_name};\n"
