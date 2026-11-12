@@ -116,7 +116,6 @@ def _unsettled_polarity(text: str) -> bool:
         return False
     return any(_POLARITY_RE.search(clause)
                and (_test_objects(clause) or _INTENT_DELIVERY_RE.search(text))
-               and not _INTENT_OPTION_RE.search(clause)
                and not _denied_test_claim(clause) for clause in clauses)
 
 
