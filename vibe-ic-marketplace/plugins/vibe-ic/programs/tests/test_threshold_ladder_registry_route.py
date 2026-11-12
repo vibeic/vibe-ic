@@ -46,6 +46,13 @@ module TopModule (
 );
 """
 
+UNQUALIFIED_LADDER = LADDER
+LADDER += "\nUpdate on the rising clk edge. When zone does not change, boost holds its value.\n"
+
+
+def test_missing_clock_and_hold_facts_route_to_existing_fallback():
+    assert reg.generate(UNQUALIFIED_LADDER, "TopModule") == (None, None)
+
 
 def test_the_registry_solves_a_threshold_ladder_prompt():
     kind, rtl = reg.generate(LADDER, "TopModule")
