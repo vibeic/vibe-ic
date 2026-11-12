@@ -146,3 +146,18 @@ def test_lfsr_without_top_feedback_tap_declines():
     text = spec("A 7-bit Galois LFSR shifts right. Taps at bit positions 5 and 3. The synchronous active-high reset sets output to 7'h2. Update on the positive edge of clk.",
                 "input clk, input reset, output [6:0] q")
     assert lfsr.synth(text, "unit") is None
+
+
+def test_lfsr_reset_seed_is_bound_to_reset_clause(tmp_path):
+    from pathlib import Path
+    fixture = Path(__file__).parent / "fixtures/input_authority/lfsr_seed_scope"
+    rtl = lfsr.synth((fixture / "input.txt").read_text(), "feedback_unit")
+    assert rtl is not None
+    design = tmp_path / "design.sv"
+    design.write_text(rtl)
+    executable = tmp_path / "check.vvp"
+    compiled = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", str(executable),
+                               str(design), str(fixture / "check.sv")], capture_output=True, text=True)
+    assert compiled.returncode == 0, compiled.stderr
+    run = subprocess.run(["vvp", str(executable)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr

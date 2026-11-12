@@ -86,7 +86,7 @@ def _stated_reset(text: str) -> Optional[Tuple[int, int]]:
     if re.search(r"asynchronous|active[\s-]*low", text, re.I):
         return None
     # sized/unsized Verilog literal seed, e.g. 32'h1 / 5'b00001 / 'd1
-    m = re.search(r"\b(\d+)?'\s*([hbdHBD])\s*([0-9a-fA-F_]+)", text)
+    m = re.search(r"\breset\w*\b[^.;\n]{0,80}?\bto\s+(\d+)?'\s*([hbd])\s*([0-9a-f_]+)", text, re.I)
     if m:
         base = {"h": 16, "b": 2, "d": 10}[m.group(2).lower()]
         try:
@@ -187,21 +187,8 @@ def _galois_synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     return "\n".join(lines) + "\n"
 
 
-# =========================================================================== #
-#
-#  Fibonacci-style EXTERNAL-XOR LEFT-shift LFSR whose feedback expression the prose
-#  states EXACTLY (e.g. "feedback = ~(out[3] ^ out[2])", inserted at the LSB after a
-#  left shift). That is a fully-determined design, so it is program-solvable too —
-#  but with a DIFFERENT next-state function, so it gets its own dialect emitter here
-#  rather than perturbing the Galois path. §4.05 parse-or-SKIP: the width, the exact
-#  tap set + XOR/XNOR polarity, the shift direction, the insert end, and the reset
-#  form are all PARSED from prose; ANY unstated/ambiguous fact -> SKIP. NO hardcoded
-# =========================================================================== #
-
-
 def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     return _galois_synth(prompt_text, top)
-
 
 
 if __name__ == "__main__":
