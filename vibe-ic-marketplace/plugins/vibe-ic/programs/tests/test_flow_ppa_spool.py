@@ -311,3 +311,66 @@ def test_memory_limit_kill_reruns_once_at_the_reference_request(tmp_path, monkey
         assert row['all_pass'] == (first == 'clean')
         if first != 'clean':
             assert row['state'] == 'NOT_MEASURED'
+
+
+def killed(request, peak_gib, kills=1):
+    return {'resource_request': {'memory_gib': request},
+            'resource_usage': {'memory_kills': kills, 'memory_peak_bytes': int(peak_gib * 2**30)}}
+
+
+def test_a_job_that_filled_its_own_limit_asks_for_twice_the_memory():
+    assert spool.larger_memory(killed(32, 32)) == 64
+    assert spool.larger_memory(killed(32, 20)) is None  # the host ran out below our limit
+    assert spool.larger_memory(killed(32, 32, kills=0)) is None
+    assert spool.larger_memory({'exit_code': 137}) is None
+
+
+@pytest.mark.parametrize('subject', ['reference', 'candidate'])
+def test_a_kill_at_our_memory_limit_is_run_again_with_twice_the_memory(tmp_path, monkeypatch, subject):
+    project = tmp_path / 'project'
+    project.mkdir()
+    published = []
+
+    def publish(project, outbox, variant, **kwargs):
+        published.append((variant[0], kwargs.get('memory_gib')))
+        return f'{variant[0]}-{len(published)}'
+
+    def collect(job, results, destination):
+        name, attempt = job.rsplit('-', 1)
+        request = published[int(attempt) - 1][1] or 8
+        row = {'name': name, 'project': str(destination), 'overrides': {}, 'exit_code': 0,
+               'all_pass': True, 'state': 'COMPLETED', 'resource_request': {'memory_gib': request},
+               'resource_usage': {'disk_bytes': 10**9, 'memory_peak_bytes': 3 * 2**30},
+               'rows': [{'name': 'native_mapping', 'status': 'PASS'}], 'metrics': {},
+               'resolved_settings': {}, 'native_activity': {}}
+        if name == subject and request < 32:
+            row.update(exit_code=1, all_pass=False, state='NOT_MEASURED', rows=[], **killed(request, request))
+        return row
+
+    monkeypatch.setattr(spool, 'publish', publish)
+    monkeypatch.setattr(spool, 'collect', collect)
+    monkeypatch.setattr(flow_explore, 'variants', lambda *a, **kw:
+                        [('reference', {}), ('candidate', {'FP_CORE_UTIL': 35})])
+    report = flow_explore.explore(project, tmp_path / 'output', ppa_level=2,
+                                  spool=(tmp_path / 'outbox', tmp_path / 'returned'))
+    requests = [memory for name, memory in published if name == subject]
+    first = requests[0] or 8
+    assert len(requests) > 2 and requests[1:] == [first * 2**n for n in range(1, len(requests))]
+    assert requests[-1] >= 32 > requests[-2]
+    assert all(row['all_pass'] and row['rows'] for row in report['variants'])
+
+
+def test_the_engine_names_a_kill_at_our_memory_limit_and_does_not_call_it_a_failure(tmp_path, monkeypatch):
+    import flow_engine as engine
+    events, limit = tmp_path / 'memory.events', tmp_path / 'memory.max'
+    events.write_text('oom_kill 0\n')
+    limit.write_text(str(32 * 2**30))
+    monkeypatch.setattr(spool, 'OOM_COUNTERS', (events,))
+    monkeypatch.setattr(spool, 'memory_limit', lambda: int(limit.read_text()))
+    monkeypatch.setattr(engine, '_MEMORY_KILLS_SEEN', None)
+    assert engine.memory_budget_stop() == ''
+    events.write_text('oom_kill 2\n')
+    words = engine.memory_budget_stop()
+    assert words.startswith('Not measured: 2 process(es) were stopped by our budget')
+    assert '32.0 GiB' in words and 'programs/flow_ppa_spool.py' in words
+    assert engine.memory_budget_stop() == ''

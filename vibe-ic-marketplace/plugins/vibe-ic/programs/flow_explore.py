@@ -159,8 +159,8 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
     baseline = variants(project, level=0)[0]
     report_path = output / "results.json"
     if spool:
-        from flow_ppa_spool import (collect, deadline, discard_job, memory_killed, not_returned,
-                                    publish, trial_resources)
+        from flow_ppa_spool import (collect, deadline, discard_job, larger_memory, memory_killed,
+                                    not_returned, publish, trial_resources)
         from _eda_pin import image_reference
         outbox, result_directory = (Path(path).resolve() for path in spool)
         if outbox == result_directory or any(path.is_relative_to(project)
@@ -169,13 +169,15 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
         image = os.environ.get("VIBEIC_EDA_IMAGE") or image_reference()
         reference = None
 
-        def submit_spool(candidate, measured=True):
+        def submit_spool(candidate, measured=True, memory_gib=None):
             average = None
             if reference and reference.get("cpu_seconds") and reference.get("wall_seconds"):
                 average = max(1, min(cpus, reference["cpu_seconds"] / reference["wall_seconds"]))
+            resources = trial_resources(reference) if measured else {}
+            if memory_gib:
+                resources["memory_gib"] = memory_gib
             return publish(project, outbox, candidate, cpus=cpus,
-                           flow_args=flow_args, level=level, image=image, avg_cpus=average,
-                           **(trial_resources(reference) if measured else {}))
+                           flow_args=flow_args, level=level, image=image, avg_cpus=average, **resources)
 
         reference_deadline = deadline()
         reference_job = submit_spool(baseline)
@@ -185,6 +187,15 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
             reference = collect(reference_job, result_directory, output / baseline[0])
             if reference is None and time.monotonic() >= reference_deadline:
                 reference = not_returned(reference_job, output / baseline[0], baseline)
+            if reference is not None and larger_memory(reference):
+                # Our own memory limit stopped the job; the need is above it.
+                discard_job(outbox, reference_job)
+                discard_job(result_directory, reference_job)
+                shutil.rmtree(output / baseline[0], ignore_errors=True)
+                reference_job = submit_spool(baseline, measured=False, memory_gib=larger_memory(reference))
+                reference_deadline, reference = deadline(), None
+                report_path.write_text(json.dumps({"state": "REFERENCE_PENDING", "ppa_level": level,
+                    "executor": "spool", "spool_job": reference_job}, indent=2) + "\n")
             if reference is None:
                 time.sleep(1)
         if not reference["rows"]:
@@ -238,16 +249,18 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
                     completed = collect(job, result_directory, output / rows[index]["name"])
                     if completed is None and time.monotonic() >= expires:
                         completed = not_returned(job, output / rows[index]["name"], candidates[index])
-                    if (completed is not None and index not in first_attempts and memory_killed(completed)
-                            and "memory_gib" in trial_resources(reference)):
-                        # The measured declaration set this container's limit: the
-                        # kill is not a result. Run once more at the reference's request.
-                        first_attempts[index] = {"spool_job": job, **{key: completed.get(key) for key in (
-                            "exit_code", "state", "detail", "resource_request", "resource_usage")}}
+                    larger = larger_memory(completed) if completed is not None else None
+                    if larger or (completed is not None and index not in first_attempts
+                                  and memory_killed(completed) and "memory_gib" in trial_resources(reference)):
+                        # Our own limit stopped this container: the kill is not a
+                        # result. Run again with twice the memory it filled, or
+                        # once at the reference's request when it left no usage.
+                        first_attempts.setdefault(index, {"spool_job": job, **{key: completed.get(key) for key in (
+                            "exit_code", "state", "detail", "resource_request", "resource_usage")}})
                         discard_job(outbox, job)
                         discard_job(result_directory, job)
                         shutil.rmtree(output / rows[index]["name"], ignore_errors=True)
-                        job = submit_spool(candidates[index], measured=False)
+                        job = submit_spool(candidates[index], measured=False, memory_gib=larger)
                         pending_jobs[index] = (job, deadline())
                         rows[index] = {"name": rows[index]["name"], "project": str(output / rows[index]["name"]),
                                        "overrides": candidates[index][1], "state": "QUEUED", "exit_code": None,

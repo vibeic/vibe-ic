@@ -770,6 +770,11 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     if (kind == "native_report" and not observed
             and (not preparation.native_steps or evaluate(preparation, []) == "PASS")):
         status = previous.get("status", "NOT_MEASURED")
+    stopped = memory_budget_stop()
+    if stopped and status != "PASS":
+        # A tool the kernel killed at our memory limit measured nothing.
+        status = "NOT_MEASURED"
+        native.detail = (native.detail + " " + stopped).strip()
     result = {"name": row["name"], "title": row["title"], "status": status,
               "tool_ran": native.ran,
               "tool_exit_code": native.exit_code, "metrics": observed,
@@ -788,6 +793,26 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     elif kind == "native_report":
         result.update(ai_seconds=0.0, ai_review="REUSES_PRODUCER_REVIEW", review_from=tool["from"])
     return result
+
+
+_MEMORY_KILLS_SEEN = None
+
+
+def memory_budget_stop() -> str:
+    """Words for the processes killed at this container's memory limit since the last row."""
+    global _MEMORY_KILLS_SEEN
+    from flow_ppa_spool import memory_kills, memory_limit
+    kills, seen = memory_kills(), _MEMORY_KILLS_SEEN
+    _MEMORY_KILLS_SEEN = kills
+    if not kills or kills == seen:
+        return ""
+    limit = memory_limit()
+    size = f"{limit / 2**30:.1f} GiB" if limit else "unreadable size"
+    return (f"Not measured: {kills - (seen or 0)} process(es) were stopped by our budget, the container "
+            f"memory limit of {size} (the --memory of whatever started this container: "
+            "programs/flow_ppa_spool.py for a spooled trial, programs/_docker_memory.py for the "
+            "standing EDA container, otherwise the job's own launch script). "
+            "This is not a verdict on the design.")
 
 
 def keep_author_failure(directory: Path) -> None:
@@ -821,6 +846,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         from_name: str | None = None, to_name: str | None = None,
         pdk: str | None = None) -> dict:
     project = Path(project).resolve()
+    memory_budget_stop()  # kills before this run belong to no row of it
     table = table or read_json(TABLE)
     route = route or select_route(project)
     from flow_engine_frontend import OwnerSession
