@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -108,7 +109,7 @@ def rtl_owner(project, route):
         plan.append(owner.step_leaf_typo_aliases(project))
         plan.append(owner.step_reset_clock_variant_aliases(project, top))
     if last not in {"1", "D09", "rtl_authoring"}:
-        plan.append(native_lint(project, top))
+        plan.append(native_lint(project, top, route.get("container")))
     args = SimpleNamespace(entry_step=first, exit_step=last)
     return finish_frontend(project, [row for row in plan if row is not None], args, ic_class, evidence)
 
@@ -117,11 +118,12 @@ def owner_main(project, route, kind):
     return document_owner(project, route) if kind == "phase1" else rtl_owner(project, route)
 
 
-def native_lint(project, top_name=None):
+def native_lint(project, top_name=None, container=None):
     """Run installed lint tools with the existing diagnostic and hygiene rules."""
     import design_one_shot_runner as owner
     from _rtl_include_hub import silicon_rtl_selection
     import verilator_lint_gate as lint
+    container = (container or os.environ.get("VIBEIC_EDA_CONTAINER", "")).strip()
     project = Path(project).resolve()
     output = project / "reports/phase2/lint"
     output.mkdir(parents=True, exist_ok=True)
@@ -154,15 +156,35 @@ def native_lint(project, top_name=None):
                          output / "native-rom-init.log"),
         ]
         for name, command, log in commands:
-            if shutil.which(command[0]) is None:
+            if not container and shutil.which(command[0]) is None:
                 runs.append({"name": name, "ran": False, "exit_code": None,
                              "status": "NOT_MEASURED", "tool_seconds": 0.0})
                 continue
             beginning = time.monotonic()
-            result = subprocess.run(command, cwd=project, capture_output=True, text=True, check=False)
+            if container:
+                from _container_exec import docker_exec_argv
+                if command[0] == sys.executable:
+                    command[0] = "python3"
+                command = docker_exec_argv(container, *command,
+                    opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", str(project)))
+            try:
+                result = subprocess.run(command, cwd=project, capture_output=True, text=True, check=False)
+            except OSError as exc:
+                if not container:
+                    raise
+                log.write_text(str(exc))
+                outputs.append(str(log))
+                runs.append({"name": name, "ran": False, "exit_code": None,
+                             "status": "NOT_MEASURED", "tool_seconds": 0.0})
+                continue
             text = result.stdout + result.stderr
             log.write_text(text)
             outputs.append(str(log))
+            if container and result.returncode and text.startswith((
+                    "Error response from daemon:", "OCI runtime exec failed:")):
+                runs.append({"name": name, "ran": False, "exit_code": None,
+                             "status": "NOT_MEASURED", "tool_seconds": 0.0})
+                continue
             runs.append({"name": name, "ran": True, "exit_code": result.returncode,
                          "status": "PASS" if result.returncode == 0 else "FAIL",
                          "tool_seconds": time.monotonic() - beginning if name == "verilator" else 0.0,
@@ -197,6 +219,8 @@ def native_lint(project, top_name=None):
         status = ("FAIL" if any(item["status"] == "FAIL" for item in runs) else
                   "NOT_MEASURED" if any(item["status"] == "NOT_MEASURED" for item in runs) else "PASS")
         detail = "Installed Verilator, existing hygiene rules and ROM initialization checker."
+        if container:
+            detail += f" Selected container: {container}."
     report_path = output / "native_lint.json"
     report = {"status": status, "metrics": metrics, "tools": runs,
               "detail": detail, "top": top, "files": list(map(str, files))}
@@ -487,6 +511,9 @@ def run_public(args):
     for name, default in (("ic_name", "UNNAMED_CHIP"), ("top_name", "chip_top")):
         if getattr(args, name, default) != default:
             route[name] = getattr(args, name)
+    container = getattr(args, "container", None) or os.environ.get("VIBEIC_EDA_CONTAINER", "")
+    if container.strip():
+        route["container"] = container.strip()
     engine_options = {"pdk": args.pdk} if getattr(args, "pdk", "auto") != "auto" else {}
     scope = getattr(args, "scope", "all")
     complete = scope == "all" and not any(getattr(args, flag, False) for flag in (
