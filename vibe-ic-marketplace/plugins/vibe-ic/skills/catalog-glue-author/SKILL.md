@@ -167,6 +167,18 @@ their intended language and macro settings. Read the native compiler report
 for unresolved modules, includes, and unsupported syntax, then fix the source
 selection or the local tool fork.
 
+## Captured rule — repair the reused source that regeneration consumes
+
+Before regenerating reused RTL, compare the retained staged sources with
+their actual producer inputs. A prior design repair may exist only in the
+staged copy. Preserve that repair and apply its smallest source-derived change
+to the project's persistent reused-source input, so ordinary consumption
+reproduces it. Keep the original requirement and behavioral checks unchanged.
+Run the normal source consumer and the complete affected native suite again;
+re-prove any producer guarantee that depends on the changed RTL. Disclose the
+local source correction and preserve upstream attribution. Do not encode a
+design-specific repair in shared staging logic.
+
 ## License review
 
 Read each selected IP's actual license and preserve its attribution and
