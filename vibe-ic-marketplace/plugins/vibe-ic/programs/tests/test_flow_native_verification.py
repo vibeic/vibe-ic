@@ -666,6 +666,26 @@ def test_eqy_does_not_guess_the_functional_scan_level(tmp_path, values):
     assert "functional scan-enable level" in result["detail"], result
 
 
+@pytest.mark.parametrize("mode", [{"functional_values": ["shift"]}, "shift=0"],
+                         ids=["map-list", "mode-string"])
+def test_eqy_rejects_nonobject_test_mode(tmp_path, mode):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": mode}}))
+    gold, gate, liberty = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text("module unit(input a,output y);assign y=a;endmodule\n")
+    gate.write_text("module unit(input a,shift,serial,output y,serial_out);"
+                    "assign y=shift?serial:a;assign serial_out=a;endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert result["metrics"] == {}, result
+    assert not any(row["status"] == "PASS" for row in result.get("native_steps", [])), result
+
+
 @pytest.mark.parametrize("change", ["none", "serial", "logic"])
 def test_actual_chip_eqy_conditions_the_core_facing_scan_pad(tmp_path, change):
     if not shutil.which("eqy"):

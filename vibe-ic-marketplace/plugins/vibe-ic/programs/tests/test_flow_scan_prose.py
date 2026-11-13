@@ -76,6 +76,10 @@ def test_functional_scan_level_reaches_its_owning_field(tmp_path, enable, value)
     "For example, with `scan_enable` at 0, functional operation is retained.",
     "With `scan_enable` at 0, functional operation is retained. "
     "With `scan_enable` at 1, functional operation is retained.",
+    "With `scan_enable` at 0, functional operation cannot be preserved.",
+    "With `scan_enable` at 0, it is impossible to preserve functional operation.",
+    "With `scan_enable` at 0, the chip fails to preserve functional operation.",
+    "With `scan_enable` at 0, the chip is unable to preserve functional operation.",
 ])
 def test_missing_or_conflicting_functional_scan_levels_are_not_invented(tmp_path, declaration):
     text = """# Production test
@@ -87,6 +91,24 @@ During scan shifting, hold the active-low reset `rst_n` at 1.
 """ + declaration
     fields = extractor.extract_dft_scan_topology(project(tmp_path, text))
     assert "functional_values" not in fields.get("test_mode", {})
+
+
+@pytest.mark.parametrize("rejected_level", [0, 1])
+@pytest.mark.parametrize("rejection", [
+    "functional operation cannot be preserved.",
+    "it is impossible to preserve functional operation.",
+    "the chip fails to preserve functional operation.",
+    "the chip is unable to preserve functional operation.",
+])
+def test_rejected_functional_scan_level_does_not_override_an_affirmed_level(tmp_path, rejected_level, rejection):
+    text = PRODUCTION_TEST.format(polarity="active-low", reset="rst_n", level=1,
+                                 models="stuck-at faults and transition faults")
+    text += f"\nWith `scan_enable` at {rejected_level}, {rejection}\n"
+    fields = extractor.extract_dft_scan_topology(project(tmp_path, text))
+    if rejected_level == 0:
+        assert "functional_values" not in fields.get("test_mode", {})
+    else:
+        assert fields["test_mode"]["functional_values"] == {"scan_enable": 0}
 
 
 @pytest.mark.parametrize("polarity,reset,level,models,delay_models", [
