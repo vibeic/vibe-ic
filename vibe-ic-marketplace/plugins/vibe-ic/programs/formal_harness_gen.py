@@ -2674,6 +2674,34 @@ def generate(project: Optional[Path] = None, top: Optional[str] = None,
         _facts, _facts_why, [o for o in declared if o.get("program_rule")
                              and str(o["id"]) not in _pre_refused], _inputs)
     l8_refused.update(_pre_refused)
+    if any(p.observer_width is not None for p in props):
+        import formal_structural_check as _fsc
+        native_rc, _, native_path = _fsc.run_yosys(
+            rtl_files, dut_top, out_path.parent, container, _simdef,
+            tag="_reset_observers", passes="proc; flatten")
+        native_module = (_fsc._top_module(json.loads(native_path.read_text()), dut_top)
+                         if native_rc == 0 else None)
+        native_names = set(native_module[1].get("netnames", {})) if native_module else set()
+        props = [p for p in props if p.observer_width is None or p.target in native_names]
+    if not props and not l8_props:
+        unresolved = declared or [{
+            "id": "RTL.sound_property_missing", "layer": "RTL", "source": str(dut_file),
+            "description": "no construction-safe reset property has a native signal binding",
+            "author": "formal-verify", "status": "UNAUTHORED"}]
+        contract = {
+            "program": "formal_harness_gen", "version": "2.0.0",
+            "verdict": "INCOMPLETE", "applicability": "APPLICABLE",
+            "property_denominator": len(unresolved), "authored_property_count": 0,
+            "covered_obligations": [], "unresolved_obligations": unresolved,
+            "missing_declarations": decl["missing_declarations"],
+            "layer_not_applicable": decl["layer_not_applicable"],
+            "fallback_skill": "formal-verify", **_declaration_read_state(decl),
+        }
+        _write_property_contract(project, contract)
+        return {"verdict": "INCOMPLETE", "rc": 2,
+                "reason": "No construction-safe reset property has a native signal binding.",
+                "fallback_skill": "formal-verify", "property_denominator": len(unresolved),
+                "authored_property_count": 0, "unresolved_obligations": unresolved}
     for p in props:
         if p.observer_width is not None and not any(o.wire == _obs_wire(p.target) for o in l8_obs):
             l8_obs.append(Observer(_obs_wire(p.target), p.target, p.observer_width))

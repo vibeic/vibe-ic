@@ -1248,3 +1248,30 @@ def test_primary_clock_uses_complete_markdown_table_row(tmp_path):
     data = json.loads(result.path.read_text())
     assert [(d['name'], d['freq_mhz']) for d in data['clock_domains']
             if d.get('role') == 'primary'] == [('clk', 1.2823)], data
+
+
+def test_l4_registers_read_whole_from_input(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/l4_registers_read_whole/registers.md'
+    result = producer.gen_l4_regmap(tmp_path, {fixture.name: fixture.read_text()})
+    registers = json.loads(result.path.read_text())['registers']
+    expected = {f'CONFIG_{index:03d}': 4 * index for index in range(130)}
+    actual = {register['name']: register['address_int'] for register in registers}
+    assert actual == expected
+    from programs.phase2_scaffold_gen import derive_registers
+    consumed = derive_registers({'registers': registers}, {})
+    assert {row['name']: int(row['offset'], 0) for row in consumed} == expected
+
+
+def test_l4_registers_keep_prose_beside_hdl_declarations(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/l4_registers_read_whole/registers.md'
+    members = ', '.join(f'DECLARED_{index} = 16\'h{0x1000 + 4 * index:04x}'
+                        for index in range(20))
+    declared = 'package p; typedef enum logic [15:0] {' + members + '} address_map_e; endpackage'
+    result = producer.gen_l4_regmap(tmp_path, {
+        fixture.name: fixture.read_text(), 'map.sv': declared})
+    registers = json.loads(result.path.read_text())['registers']
+    assert {register['name'] for register in registers} == (
+        {f'CONFIG_{index:03d}' for index in range(130)} |
+        {f'DECLARED_{index}' for index in range(20)})

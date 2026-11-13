@@ -2385,141 +2385,6 @@
       "gate_matrix_status": "NOT_MEASURED_FOR_109"
     },
     {
-      "id": "A02",
-      "key": "base_A2",
-      "name": "Analog model qualification",
-      "phase": 1,
-      "stage": 1,
-      "when": "has_analog",
-      "extension": "core",
-      "origin": "OLD70_REORDER_OR_SPLIT",
-      "legacy70": [
-        {
-          "position": 19,
-          "id": "A1",
-          "name": "Analog Spec Extraction"
-        }
-      ],
-      "data_deps": [
-        {
-          "step": "D03",
-          "when": "always",
-          "output": "result"
-        },
-        {
-          "step": "A01",
-          "when": "always",
-          "output": "result"
-        }
-      ],
-      "acceptance_deps": [
-        "D03",
-        "A01"
-      ],
-      "profiles": [
-        {
-          "id": "default",
-          "select_when": "otherwise",
-          "provider": "vibeic",
-          "tools": "ngspice batch model/device smoke suite",
-          "native_steps": [
-            "pdk_analog_completeness_check",
-            "ngspice_model_device_smoke",
-            "flow109_analog_model_check"
-          ],
-          "execution_status": "NATIVE_DEFAULT_DISPATCH",
-          "dispatch": {
-            "adapter": "analog_native_flow",
-            "native_step_id": "flow109.A02",
-            "engine_families": [
-              "python3",
-              "ngspice"
-            ],
-            "engine_executables": {
-              "python3": "python3",
-              "ngspice": "ngspice"
-            },
-            "engine_steps": {
-              "python3": [
-                "pdk_analog_completeness_check",
-                "flow109_analog_model_check"
-              ],
-              "ngspice": [
-                "ngspice_model_device_smoke"
-              ]
-            },
-            "operation_scope": "native_analog_step",
-            "admission_policy": "source_owned_existing_native",
-            "acceptance_scope": "existing_native_component_only"
-          }
-        }
-      ],
-      "complementary_tools": [],
-      "capability_status": "SELECTED_NOT_ROUTE_QUALIFIED",
-      "availability_status": "NOT_INVENTORIED_THIS_UPDATE",
-      "source_components": [
-        "pdk_analog_completeness_check",
-        "flow109_analog_a02",
-        "flow109_analog_model_check"
-      ],
-      "obligations": [
-        {
-          "id": "base_A2.device_model_load_errors",
-          "metric": "device_model_load_errors",
-          "when": "has_analog",
-          "expectation": {
-            "operator": "eq",
-            "value": 0,
-            "unit": "count",
-            "source": "contract invariant: no unresolved required violations"
-          },
-          "binding_keys": [
-            "analog.circuit",
-            "analog.requirements",
-            "technology.models",
-            "analog.testbench",
-            "requirements.base_A2.device_model_load_errors",
-            "checker.base_A2.device_model_load_errors",
-            "producer.base_A2.execution"
-          ],
-          "status": "IMPLEMENTED_A02_RUNTIME_BINDING"
-        },
-        {
-          "id": "base_A2.model_corner_statistics_coverage",
-          "metric": "model_corner_statistics_coverage",
-          "when": "has_analog",
-          "expectation": {
-            "operator": "covers_all",
-            "required_set_ref": "requirements/base_A2/model_corner_statistics_coverage.json#/required_items",
-            "empty_set_policy": "requires validated absence/applicability evidence"
-          },
-          "binding_keys": [
-            "analog.circuit",
-            "analog.requirements",
-            "technology.models",
-            "analog.testbench",
-            "requirements.base_A2.model_corner_statistics_coverage",
-            "checker.base_A2.model_corner_statistics_coverage",
-            "producer.base_A2.execution"
-          ],
-          "status": "IMPLEMENTED_A02_RUNTIME_BINDING"
-        }
-      ],
-      "metric_acceptance_status": "IMPLEMENTED_A02_RUNTIME",
-      "gate_layer_ids": [
-        "G1",
-        "G2",
-        "G3",
-        "G4",
-        "G5",
-        "G6",
-        "G7",
-        "G8",
-        "G9"
-      ],
-      "gate_matrix_status": "NOT_MEASURED_FOR_109"
-    },
-    {
       "id": "M01",
       "key": "base_M1",
       "name": "Mixed-signal interface contract",
@@ -2702,11 +2567,6 @@
           "output": "result"
         },
         {
-          "step": "A02",
-          "when": "always",
-          "output": "result"
-        },
-        {
           "step": "M01",
           "when": "producer_selected",
           "output": "result"
@@ -2714,7 +2574,6 @@
       ],
       "acceptance_deps": [
         "A01",
-        "A02",
         "M01"
       ],
       "profiles": [
@@ -2854,11 +2713,6 @@
           "output": "result"
         },
         {
-          "step": "A02",
-          "when": "always",
-          "output": "result"
-        },
-        {
           "step": "M01",
           "when": "producer_selected",
           "output": "result"
@@ -2871,7 +2725,6 @@
       ],
       "acceptance_deps": [
         "A01",
-        "A02",
         "M01",
         "A03"
       ],
@@ -2996,15 +2849,9 @@
           "step": "A04",
           "when": "always",
           "output": "result"
-        },
-        {
-          "step": "A02",
-          "when": "always",
-          "output": "result"
         }
       ],
       "acceptance_deps": [
-        "A02",
         "A04"
       ],
       "profiles": [
@@ -3096,6 +2943,147 @@
         }
       ],
       "metric_acceptance_status": "IMPLEMENTED_A05_RUNTIME",
+      "gate_layer_ids": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "gate_matrix_status": "NOT_MEASURED_FOR_109"
+    },
+    {
+      "id": "A02",
+      "key": "base_A2",
+      "name": "Analog model qualification",
+      "phase": 2,
+      "stage": 2,
+      "when": "has_analog",
+      "extension": "core",
+      "origin": "OLD70_REORDER_OR_SPLIT",
+      "legacy70": [
+        {
+          "position": 19,
+          "id": "A1",
+          "name": "Analog Spec Extraction"
+        }
+      ],
+      "data_deps": [
+        {
+          "step": "D03",
+          "when": "always",
+          "output": "result"
+        },
+        {
+          "step": "A01",
+          "when": "always",
+          "output": "result"
+        },
+        {
+          "step": "A05",
+          "when": "always",
+          "output": "result"
+        }
+      ],
+      "acceptance_deps": [
+        "D03",
+        "A01",
+        "A05"
+      ],
+      "profiles": [
+        {
+          "id": "default",
+          "select_when": "otherwise",
+          "provider": "vibeic",
+          "tools": "ngspice batch model/device smoke suite",
+          "native_steps": [
+            "pdk_analog_completeness_check",
+            "ngspice_model_device_smoke",
+            "flow109_analog_model_check"
+          ],
+          "execution_status": "NATIVE_DEFAULT_DISPATCH",
+          "dispatch": {
+            "adapter": "analog_native_flow",
+            "native_step_id": "flow109.A02",
+            "engine_families": [
+              "python3",
+              "ngspice"
+            ],
+            "engine_executables": {
+              "python3": "python3",
+              "ngspice": "ngspice"
+            },
+            "engine_steps": {
+              "python3": [
+                "pdk_analog_completeness_check",
+                "flow109_analog_model_check"
+              ],
+              "ngspice": [
+                "ngspice_model_device_smoke"
+              ]
+            },
+            "operation_scope": "native_analog_step",
+            "admission_policy": "source_owned_existing_native",
+            "acceptance_scope": "existing_native_component_only"
+          }
+        }
+      ],
+      "complementary_tools": [],
+      "capability_status": "SELECTED_NOT_ROUTE_QUALIFIED",
+      "availability_status": "NOT_INVENTORIED_THIS_UPDATE",
+      "source_components": [
+        "pdk_analog_completeness_check",
+        "flow109_analog_a02",
+        "flow109_analog_model_check"
+      ],
+      "obligations": [
+        {
+          "id": "base_A2.device_model_load_errors",
+          "metric": "device_model_load_errors",
+          "when": "has_analog",
+          "expectation": {
+            "operator": "eq",
+            "value": 0,
+            "unit": "count",
+            "source": "contract invariant: no unresolved required violations"
+          },
+          "binding_keys": [
+            "analog.circuit",
+            "analog.requirements",
+            "technology.models",
+            "analog.testbench",
+            "requirements.base_A2.device_model_load_errors",
+            "checker.base_A2.device_model_load_errors",
+            "producer.base_A2.execution"
+          ],
+          "status": "IMPLEMENTED_A02_RUNTIME_BINDING"
+        },
+        {
+          "id": "base_A2.model_corner_statistics_coverage",
+          "metric": "model_corner_statistics_coverage",
+          "when": "has_analog",
+          "expectation": {
+            "operator": "covers_all",
+            "required_set_ref": "requirements/base_A2/model_corner_statistics_coverage.json#/required_items",
+            "empty_set_policy": "requires validated absence/applicability evidence"
+          },
+          "binding_keys": [
+            "analog.circuit",
+            "analog.requirements",
+            "technology.models",
+            "analog.testbench",
+            "requirements.base_A2.model_corner_statistics_coverage",
+            "checker.base_A2.model_corner_statistics_coverage",
+            "producer.base_A2.execution"
+          ],
+          "status": "IMPLEMENTED_A02_RUNTIME_BINDING"
+        }
+      ],
+      "metric_acceptance_status": "IMPLEMENTED_A02_RUNTIME",
       "gate_layer_ids": [
         "G1",
         "G2",
