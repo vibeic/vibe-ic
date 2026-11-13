@@ -919,18 +919,19 @@ def test_actual_functional_pad_wrapper_requires_scan_pad_mappings(tmp_path):
 
 @pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
 @pytest.mark.parametrize("retained", ["absent", "unmapped", "null"])
-def test_actual_inout_signal_wrapper_requires_scan_preparation(tmp_path, entry, retained):
+@pytest.mark.parametrize("use", ["SIGNAL", ""], ids=["signal", "unstated-use"])
+def test_actual_inout_signal_wrapper_requires_scan_preparation(tmp_path, entry, retained, use):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
     config, state, preparation = scan_eqy_subject(tmp_path)
     for path in (tmp_path / "gold.v", tmp_path / "gate.v"):
-        text = path.read_text().replace(",output", ",inout package,output", 1)
-        path.write_text(text.replace("endmodule\n", "\nINOUTPAD io(.P(package));\nendmodule\n", 1))
+        text = path.read_text().replace(",output", ",inout pad,output", 1)
+        path.write_text(text.replace("endmodule\n", "\nINOUTPAD io(.P(pad));\nendmodule\n", 1))
     models = tmp_path / "pads.v"
     models.write_text(models.read_text() + "(* blackbox *) module INOUTPAD(inout P);endmodule\n")
     lef = tmp_path / "pads.lef"
-    lef.write_text("MACRO INOUTPAD\n CLASS PAD INOUT ;\n PIN P\n"
-                   " DIRECTION INOUT ;\n USE SIGNAL ;\n END P\nEND INOUTPAD\n")
+    lef.write_text("MACRO INOUTPAD\n CLASS PAD INOUT ;\n PIN P\n DIRECTION INOUT ;\n"
+                   + (" USE SIGNAL ;\n" if use else "") + " END P\nEND INOUTPAD\n")
     config["PAD_LEFS"] = [str(lef)]
     if retained != "absent":
         write_scan_preparation(tmp_path, "null" if retained == "null" else json.dumps(preparation))
