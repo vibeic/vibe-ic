@@ -79,24 +79,33 @@ def _scan_source_documents(project: Path):
 
     _, document = load_l_doc(project, "L20")
     sources = l_doc_fields(document).get("scan_topology_scan", {}).get("documents_scanned", [])
+    project_root = project.resolve()
     root = (project / "input/docs").resolve()
+    excluded = set(deny_segments())
     result = []
     for source in sources:
         path = project / source
-        if not path.resolve().is_relative_to(root) or path.suffix.lower() not in {".md", ".txt", ".rst"}:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root):
             continue
-        if any(part.lower() in deny_segments() for part in path.relative_to(project).parts):
-            continue
-        denied = re.search(DENY_FILENAME_RE, path.name, re.I)
-        if (denied and not denied[0].lower().startswith("_test.")
-                or has_name_word(path.stem, ORACLE_TREE_SEGMENTS)):
-            continue
-        result.append(source)
+        for candidate in (path.relative_to(project), resolved.relative_to(project_root)):
+            if candidate.suffix.lower() not in {".md", ".txt", ".rst"}:
+                break
+            if any(part.lower() in excluded or has_name_word(part, ORACLE_TREE_SEGMENTS)
+                   for part in candidate.parts[:-1]):
+                break
+            denied = re.search(DENY_FILENAME_RE, candidate.name, re.I)
+            if (denied and not denied[0].lower().startswith("_test.")
+                    or has_name_word(candidate.stem, ORACLE_TREE_SEGMENTS)):
+                break
+        else:
+            result.append(source)
     return result
 
 
 def _interface_pad_sides(project: Path, ports: list[dict], params: dict, scanned: list[str]):
     from _reference_flow_boundary import has_name_word, ORACLE_TREE_SEGMENTS
+    from l20_dft_scan_topology_extract import _HEADING_RE, _INTENT_OPTION_RE
 
     by_name = {port["name"]: port for port in ports}
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
@@ -104,8 +113,28 @@ def _interface_pad_sides(project: Path, ports: list[dict], params: dict, scanned
     for path in scanned:
         if has_name_word(Path(path).stem, ORACLE_TREE_SEGMENTS):
             continue
-        columns = None
+        columns, fence, sections = None, None, []
         for line in (project / path).read_text(errors="replace").splitlines():
+            marker = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
+            if fence:
+                if (marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1]
+                        and not marker[2].strip()):
+                    fence = None
+                continue
+            if marker:
+                fence = (marker[1][0], len(marker[1]))
+                columns = None
+                continue
+            heading = _HEADING_RE.match(line)
+            if heading:
+                depth, title = len(heading[1]), heading[2].strip()
+                sections = [(level, name) for level, name in sections if level < depth]
+                sections.append((depth, title))
+                columns = None
+                continue
+            section = " / ".join(title for _, title in sections)
+            if _INTENT_OPTION_RE.search(section) or placement_docs._is_denied(section) is not None:
+                continue
             cells = placement_docs._cells(line)
             if not cells:
                 if not line.strip().startswith("|"):
@@ -254,9 +283,25 @@ def _native_core(project: Path, core_config: dict, destination: Path, on_tool_ru
 
 def _side_ports(project: Path, ports: list[dict]):
     placement, params, unreadable, scanned = placement_docs.read_project_placement(project)
+    for source in _scan_source_documents(project):
+        if source in scanned:
+            continue
+        scanned.append(source)
+        try:
+            text = (project / source).read_text(errors="replace")
+            for name, value in placement_docs.parse_parameter_defaults(text).items():
+                if name in params and params[name] != value:
+                    raise placement_docs.PadPlacementError(
+                        "L_DOC_PARAMETER_DEFAULT_AMBIGUOUS",
+                        f"parameter {name!r} is given two different defaults "
+                        f"({params[name]} and {value}) across the design's own documents")
+                params[name] = value
+        except OSError as exc:
+            unreadable.append({"file": source, "reason": placement_docs.pathless_os_error(exc)})
+        except placement_docs.PadPlacementError as exc:
+            unreadable.append({"file": source, "reason": exc.message})
     if unreadable:
         raise ValueError(f"Unreadable pad placement documents: {unreadable}")
-    scanned = list(dict.fromkeys([*scanned, *_scan_source_documents(project)]))
     by_name = {port["name"]: _bits(port) for port in ports}
     available = {bit for bits in by_name.values() for bit in bits}
     sides = {side: [] for side in SIDES}
