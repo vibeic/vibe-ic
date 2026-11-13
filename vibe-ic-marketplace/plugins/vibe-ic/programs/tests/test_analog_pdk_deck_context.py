@@ -389,3 +389,17 @@ def test_diode_loader_uses_selected_section_even_if_primary_union_contains_it(tm
         'spice_libs': [str(primary), str(actual)]}, required=('nmos', 'diode'))
     assert ctx.status == 'OK', ctx.work_items
     assert (str(actual), 'tt') in ctx.deck_loads
+
+
+def test_curated_diode_follows_only_referenced_nested_corner(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    wrapper = tmp_path / 'corner.lib'
+    inner = tmp_path / 'inner.lib'
+    inner.write_text('.lib selected\n.subckt foundry_protect a b\n.ends foundry_protect\n.endl selected\n')
+    wrapper.write_text('.lib tt\n.lib "inner.lib" selected\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(wrapper), str(inner)]}, required=('diode',))
+    assert ctx.status == 'OK', ctx.work_items
+    assert ctx.device_map['diode'] == 'foundry_protect'
+    assert (str(wrapper), 'tt') in ctx.deck_loads
