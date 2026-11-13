@@ -88,9 +88,11 @@ def test_h12_existing_input_parameter_and_order_survive(tmp_path):
     assert (tmp_path / 'samples/unit.v').read_text() == text
 
 
-def test_h02_phase_pattern_is_not_a_veto(tmp_path):
+def test_h02_phase_pattern_is_not_a_veto(tmp_path, capsys):
     rtl = tmp_path / 'div.v'; rtl.write_text(PHASE_OR)
     assert phase.main([str(rtl), '--strict']) == 0
+    message = capsys.readouterr().out
+    assert 'BLOCK' not in message and 'reset HIGH' not in message
 
 
 def test_h03_export_does_not_impose_phase_form(tmp_path):
@@ -263,3 +265,8 @@ endmodule
     path = tmp_path / 'edge_unit.v'; path.write_text(text)
     result = history.audit(str(path))
     assert result.passed is None and result.summary['violations'] is None
+    import subprocess
+    cli = subprocess.run([sys.executable, history.__file__, str(path), '--strict', '--json'],
+                         capture_output=True, text=True)
+    assert cli.returncode == 0, cli.stdout + cli.stderr
+    assert json.loads(cli.stdout)['passed'] is None
