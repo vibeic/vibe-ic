@@ -756,7 +756,226 @@ def test_actual_chip_eqy_conditions_the_core_facing_scan_pad(tmp_path, change):
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
 
 
-def test_actual_scan_eqy_keeps_unconnected_power_ports_as_arbitrary_inputs(tmp_path):
+def scan_eqy_subject(project, *, padded=False, mode=0, shared=False, change="none"):
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    output = "y" if shared else "serial_out"
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": output}],
+        "test_mode": {"functional_values": {"shift": mode}}}}))
+    gold, gate, liberty, pads = [project / name for name in ("gold.v", "gate.v", "cells.lib", "pads.v")]
+    pads.write_text("(* blackbox *) module INPAD(input PAD,output Y);parameter DRIVE=1;endmodule\n"
+                   "(* blackbox *) module OUTPAD(input A,output PAD);endmodule\n")
+    source = "ia" if padded else "a"
+    serial = "ii" if padded else "serial"
+    enable = "ie" if padded else "shift"
+    y = {"none": source, "serial": f"{source} ^ {serial}", "y": f"~{source}", "z": source}[change]
+    z = source if change == "z" else f"~{source}"
+    functional = f"({enable} == 1'b{mode}) ? ({y}) : {serial}"
+    if padded:
+        header = ("module unit(input a,shift,serial,output y,z"
+            + ("" if shared else ",serial_out") + ");wire ia,ie,ii,iy,iz;\n"
+            "INPAD pa(.PAD(a),.Y(ia));\nOUTPAD py(.A(iy),.PAD(y));\nOUTPAD pz(.A(iz),.PAD(z));\n")
+        gold.write_text(header + "INPAD pe(.PAD(shift),.Y());\nINPAD pi(.PAD(serial),.Y());\n"
+            + ("" if shared else "OUTPAD po(.A(),.PAD(serial_out));\n")
+            + "assign iy=ia;assign iz=~ia;endmodule\n")
+        gate.write_text(header + "INPAD pe(.PAD(shift),.Y(ie));\nINPAD pi(.PAD(serial),.Y(ii));\n"
+            + ("" if shared else "OUTPAD po(.A(ia),.PAD(serial_out));\n")
+            + f"assign iy={functional};assign iz={z};endmodule\n")
+    else:
+        unused = "module unused(input a);endmodule\n"
+        gold.write_text("module unit(input a,output y,z);assign y=a;assign z=~a;endmodule\n" + unused)
+        gate.write_text("module unit(input a,shift,serial,output y,z"
+            + ("" if shared else ",serial_out") + ");\n"
+            + f"assign y={functional};assign z={z};\n"
+            + ("" if shared else "assign serial_out=a;\n") + "endmodule\n" + unused)
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(liberty)]}, "PAD_VERILOG_MODELS": [str(pads)]}
+    preparation = {"pads": {"pe": {"port": "shift", "core_pin": "Y"},
+                            "pi": {"port": "serial", "core_pin": "Y"},
+                            "py" if shared else "po": {"port": output, "core_pin": "A"}}}
+    return config, {"nl": str(gate)}, preparation
+
+
+def write_scan_preparation(project, text):
+    path = project / "work/flow/chip/preparation.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def run_scan_eqy(project, config, state, entry):
+    directory = project / "proof"
+    if entry == "direct":
+        directory.mkdir()
+        return eqy(project, directory, {}, Commands(directory), state=state, config=config)
+    from flow_native_adapters import execute
+    return execute(project, directory, {"adapter": "eqy"}, {"delivery_target": entry},
+                   state=state, config=config)
+
+
+@pytest.mark.parametrize("entry", ["direct", "ip_hardmacro", "shippable_gds"])
+@pytest.mark.parametrize("retained", ["absent", "valid", "null", "null-pads", "null-entry", "invalid-json"])
+def test_actual_eqy_current_core_ignores_retained_chip_preparation(tmp_path, entry, retained):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path)
+    if retained != "absent":
+        text = {"valid": json.dumps(preparation), "null": "null", "null-pads": '{"pads":null}',
+                "null-entry": '{"pads":{"pe":null}}', "invalid-json": "{"}[retained]
+        write_scan_preparation(tmp_path, text)
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    assert result["metrics"].get("unproved_equivalence") == 0, result
+    assert all(row["status"] == "PASS" for row in result["native_steps"]), result
+
+
+@pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
+@pytest.mark.parametrize("retained", ["valid", "null"])
+def test_actual_core_with_an_unused_pad_instance_keeps_its_clean_result(tmp_path, entry, retained):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    results = []
+    for arm in ("control", "retained"):
+        project = tmp_path / arm
+        project.mkdir()
+        config, state, preparation = scan_eqy_subject(project)
+        for path in (project / "gold.v", project / "gate.v"):
+            path.write_text(path.read_text().replace("module unused(input a);",
+                "module unused(input a);\nINPAD never_used(.PAD(a),.Y());"))
+        if arm == "retained":
+            write_scan_preparation(project, "null" if retained == "null" else json.dumps(preparation))
+        result = run_scan_eqy(project, config, state, entry)
+        assert result.get("native_steps", [{}])[0].get("status") == "PASS", result
+        results.append(result)
+    assert results[0]["metrics"] == results[1]["metrics"]
+    assert results[0]["native_steps"] == results[1]["native_steps"]
+
+
+@pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
+@pytest.mark.parametrize("case", ["absent", "invalid-json", "null", "list", "no-pads", "null-pads",
+    "list-pads", "null-entry", "string-entry", "wrong-instance", "wrong-pin", "wrong-direction", "wide-pin",
+    "reused-terminal",
+    *[role + "-" + issue for role in ("pe", "pi", "po")
+      for issue in ("missing", "duplicate", "blank", "nonstring", "other-pad")]])
+def test_actual_scan_wrapper_refuses_unusable_preparation(tmp_path, entry, case):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=True)
+    text = {"invalid-json": "{", "null": "null", "list": "[]", "no-pads": "{}",
+            "null-pads": '{"pads":null}', "list-pads": '{"pads":[]}',
+            "null-entry": '{"pads":{"pe":null}}', "string-entry": '{"pads":{"pe":"shift"}}'}.get(case)
+    if case == "wrong-instance":
+        preparation["pads"]["absent"] = preparation["pads"].pop("pe")
+    elif case == "wrong-pin":
+        preparation["pads"]["pe"]["core_pin"] = "absent"
+    elif case == "wrong-direction":
+        preparation["pads"]["pe"]["core_pin"] = "PAD"
+    elif case == "wide-pin":
+        pads = tmp_path / "pads.v"
+        pads.write_text(pads.read_text().replace("output Y", "output [1:0] Y"))
+    elif case == "reused-terminal":
+        path = tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+        document = json.loads(path.read_text())
+        document["fields"]["scan_chains"][0]["scan_in"] = "shift"
+        path.write_text(json.dumps(document))
+    elif case.startswith(("pe-", "pi-", "po-")):
+        instance, issue = case.split("-", 1)
+        pad = preparation["pads"][instance]
+        if issue == "missing":
+            del preparation["pads"][instance]
+        elif issue == "duplicate":
+            preparation["pads"]["duplicate"] = dict(pad)
+        elif issue in {"blank", "nonstring"}:
+            pad["core_pin"] = " " if issue == "blank" else 1
+        else:
+            preparation["pads"]["pa" if instance != "po" else "py"] = preparation["pads"].pop(instance)
+    if case != "absent":
+        write_scan_preparation(tmp_path, text if text is not None else json.dumps(preparation))
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    assert "EQY_SCAN_PREPARATION_INVALID" in result["detail"], result
+    assert result["metrics"] == {}, result
+    assert not result.get("native_steps"), result
+    assert not any(Path(path).name == "equivalence.eqy" for path in result["reports"])
+    from flow_engine import ToolResult, evaluate, measure
+    measured = measure([{"metric": "unproved_equivalence", "operator": "==", "limit": 0}],
+                       result["metrics"], {}, {"always": True}, tmp_path)
+    assert evaluate(ToolResult(**result), measured) == "NOT_MEASURED", result
+
+
+def test_actual_functional_pad_wrapper_requires_scan_pad_mappings(tmp_path):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, _ = scan_eqy_subject(tmp_path)
+    for path in (tmp_path / "gold.v", tmp_path / "gate.v"):
+        text = path.read_text().replace("output y,z", "output fy,z").replace("assign y=", "assign fy=")
+        path.write_text(text.replace("endmodule\n", "OUTPAD py(.A(fy),.PAD(y));endmodule\n", 1)
+                        .replace("output fy,z", "output y,z"))
+    write_scan_preparation(tmp_path, json.dumps({"pads": {"py": {"port": "y", "core_pin": "A"}}}))
+    result = run_scan_eqy(tmp_path, config, state, "shippable_gds")
+    assert "EQY_SCAN_PREPARATION_INVALID" in result["detail"], result
+    assert result["metrics"] == {}, result
+    assert not result.get("native_steps"), result
+
+
+@pytest.mark.parametrize("entry,padded", [("direct", False), ("ip_hardmacro", False),
+                                          ("direct", True), ("shippable_gds", True)])
+@pytest.mark.parametrize("mode", [0, 1])
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("change", ["none", "serial", "y", "z"])
+def test_actual_scan_eqy_preserves_both_functional_outputs(tmp_path, entry, padded, mode, shared, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=padded, mode=mode, shared=shared, change=change)
+    if padded:
+        write_scan_preparation(tmp_path, json.dumps(preparation))
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
+    assert rows["Yosys.EQY.Core" if padded else "Yosys.EQY"] == ("PASS" if change == "none" else "FAIL"), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
+    script = next(Path(path) for path in result["reports"] if Path(path).name == "equivalence.eqy")
+    assert "serial" in (script.parent / "scratch/gold.ids").read_text()
+    if padded:
+        assert rows["Yosys.Wrapper"] == "PASS", result
+
+
+@pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
+@pytest.mark.parametrize("change", ["gold-connection", "gate-connection", "parameter", "instance"])
+def test_actual_scan_eqy_retains_independent_wrapper_failures(tmp_path, entry, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=True)
+    write_scan_preparation(tmp_path, json.dumps(preparation))
+    path = tmp_path / ("gold.v" if change == "gold-connection" else "gate.v")
+    text = path.read_text()
+    if change.endswith("connection"):
+        text = text.replace("pe(.PAD(shift)", "pe(.PAD(a)")
+    elif change == "parameter":
+        text = text.replace("INPAD pe(", "INPAD #(.DRIVE(2)) pe(")
+    else:
+        text = text.replace("endmodule", "INPAD extra(.PAD(a),.Y());endmodule", 1)
+    path.write_text(text)
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
+    assert "Yosys.EQY.Core" in rows, result
+    if change == "parameter":
+        assert rows["Yosys.EQY.Core"] == "PASS", result
+    assert rows["Yosys.Wrapper"] == "FAIL", result
+    assert result["metrics"]["unproved_equivalence"] > 0, result
+
+
+def test_actual_eqy_rejects_a_signal_wrapper_on_an_explicit_hard_macro_route(tmp_path):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=True)
+    write_scan_preparation(tmp_path, json.dumps(preparation))
+    result = run_scan_eqy(tmp_path, config, state, "ip_hardmacro")
+    assert "EQY_SCAN_PREPARATION_INVALID" in result["detail"], result
+    assert result["metrics"] == {}, result
+    assert not result.get("native_steps"), result
+
+
+@pytest.mark.parametrize("retained", ["absent", "valid", "null", "invalid-json"])
+def test_actual_scan_eqy_keeps_unconnected_power_ports_as_arbitrary_inputs(tmp_path, retained):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
     docs = tmp_path / "phase1/generated_docs"
@@ -764,6 +983,9 @@ def test_actual_scan_eqy_keeps_unconnected_power_ports_as_arbitrary_inputs(tmp_p
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
         "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
         "test_mode": {"functional_values": {"shift": 0}}}}))
+    if retained != "absent":
+        write_scan_preparation(tmp_path, {"valid": '{"pads":{"pe":{"port":"shift","core_pin":"Y"}}}',
+                                         "null": "null", "invalid-json": "{"}[retained])
     gold, gate, liberty, pads, lef = [tmp_path / name for name in
                                      ("gold.v", "gate.v", "cells.lib", "pads.v", "pads.lef")]
     gold.write_text("module unit(input a,inout power,output y);\n"
