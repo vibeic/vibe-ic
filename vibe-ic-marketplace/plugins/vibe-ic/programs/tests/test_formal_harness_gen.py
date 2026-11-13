@@ -110,6 +110,49 @@ def test_internal_reset_state_uses_full_width_native_observer(tmp_path, asynchro
     assert harness.read_text()==content
 
 
+@pytest.mark.parametrize("explicit_generate", [True, False])
+def test_generated_local_reset_state_does_not_break_native_floor(tmp_path, explicit_generate):
+    if not all(shutil.which(name) for name in ("yosys", "sby", "yices-smt2")):
+        pytest.skip("Native formal tools are required")
+    from formal_property_run import emit_invariant_sby
+    from flow_native_adapters import Commands, formal
+
+    banks = """
+    for (genvar lane=0; lane<2; lane=lane+1) begin: bank
+      reg local_state;
+      always @(posedge clk or negedge rst_n)
+        if (!rst_n) local_state <= 1'b0; else local_state <= data[lane];
+      assign local_bits[lane] = local_state;
+    end
+    """
+    if explicit_generate:
+        banks = "generate\n" + banks + "endgenerate\n"
+    text = """module banked(input clk,rst_n,en,input [7:0] data,output [7:0] mixed);
+      reg [7:0] root_state;
+      wire [1:0] local_bits;
+      always @(posedge clk or negedge rst_n)
+        if (!rst_n) root_state <= 8'b0; else if (en) root_state <= data;
+    """ + banks + "assign mixed=root_state ^ {6'b0,local_bits};\nendmodule\n"
+    rtl = tmp_path / "banked.sv"
+    rtl.write_text(text)
+    harness = tmp_path / "formal_banked.sv"
+    result = G.generate(rtl=[rtl], top="banked", out=harness, assertion_form="immediate")
+    assert result["verdict"] == "EMITTED", result
+    assert any(row["target"] == "root_state" for row in result["properties"]), result
+    deck = harness.with_suffix(".sby")
+    deck.write_text(emit_invariant_sby([str(rtl)], str(harness), "formal_banked", [], [],
+                                    prove_depth=8, bmc_depth=8))
+    output = tmp_path / "native"
+    output.mkdir()
+    native = formal(tmp_path, output, {"top": "banked", "properties": [str(deck)]}, Commands(output))
+    rows = [row for row in native["native_steps"]
+            if row["name"] in {"SymbiYosys.prove", "SymbiYosys.bmc"}]
+    diagnostics = "\n".join(line for path in output.glob("proof_*/model/design.log")
+                            for line in path.read_text().splitlines() if "ERROR:" in line)
+    assert len(rows) == 2 and {row["status"] for row in rows} == {"PASS"}, (rows, diagnostics)
+    assert all(row["target"] != "local_state" for row in result["properties"]), result
+
+
 def test_strip_comments():
     assert "secret" not in G.strip_comments("a // secret\n/* b\n c */d")
     # newlines preserved so line structure survives
