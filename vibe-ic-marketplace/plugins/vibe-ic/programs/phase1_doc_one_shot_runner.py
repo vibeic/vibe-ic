@@ -24041,6 +24041,7 @@ def gen_l1_datasheet(project: Path,
     if isinstance(feats, list) and feats:
         content["features"] = _v1_6_582_clean_feature_list(feats)
 
+    _stgtop.measure_package_pin_widths(project, content.get("pin_table") or [])
     return _write_l_doc(project, "L1_DATASHEET", content, evidence)
 
 
