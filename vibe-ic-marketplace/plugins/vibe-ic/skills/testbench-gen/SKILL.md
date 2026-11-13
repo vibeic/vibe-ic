@@ -274,6 +274,34 @@ _Captured by benchmark-enhancement-capture 2026-10-21._
 
 _Captured by benchmark-enhancement-capture 2026-11-02._
 
+### Skill: Close instruction coverage through independent public effects
+
+**When to apply:** native branch coverage is below its original floor even
+though every authored processor test ran and passed. Read the raw uncovered
+points and the declared instruction profile before changing stimulus.
+
+**What to do:** extend the persistent `expert_reference_tb.py` with the missing
+source-supported encoding families. Keep disabled extensions disabled; test
+their required rejection instead of enabling them to reach decoder branches.
+Construct instruction encodings and expected public transactions before DUT
+execution. Exercise compressed register, stack, memory and control forms when
+the profile admits them. For an illegal instruction, check the source-defined
+trap cause, precise instruction address, faulting encoding and resumed progress.
+For a call, observe both the link value and a destination marker: a correct
+return address alone does not distinguish a jump from fall-through execution.
+Preserve every existing program, expected result, test and coverage point.
+The native JUnit results and unchanged coverage limits decide closure.
+
+**Measured scope:** an RV32IMC hard-macro public prefix on stock image 0.4.81
+ran all 23 original cases successfully but hit only 374 of 632 branch points.
+Five added instruction-family cases retain those original programs and use
+934 independent public bus comparisons per service mode. The matched native
+after passes 28 of 28 tests and hits 447 of the same 632 branch points, 70.73%
+against the original 70% floor. All eight public-prefix rows pass with no newly
+failed rows. This is a verification-stimulus repair; it does not establish
+whole-route signoff or a PPA improvement. The native coverage reader and
+professional testbench handoff required no program change.
+
 ### Skill: Test eligible interrupt priority and distinct vectors
 
 **When to apply:** a reference model checks interrupt arbitration or vectored dispatch.
