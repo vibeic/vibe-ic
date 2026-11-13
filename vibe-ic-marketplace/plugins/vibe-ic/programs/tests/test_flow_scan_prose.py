@@ -111,6 +111,24 @@ def test_rejected_functional_scan_level_does_not_override_an_affirmed_level(tmp_
         assert fields["test_mode"]["functional_values"] == {"scan_enable": 0}
 
 
+@pytest.mark.parametrize("predicate,declared", [
+    ("the chip must retain all functional behaviour, but functional operation cannot be preserved.", False),
+    ("functional operation is preserved but is not preserved in production.", False),
+    ("functional operation is preserved under no circumstances.", False),
+    ("functional operation is preserved after boot.", False),
+    ("the chip must retain all functional behaviour when the link is ready.", False),
+    ("the chip shall preserve functional operation.", True),
+    ("functional operation is preserved.", True),
+    ("functional behaviour must be preserved.", True),
+])
+def test_complete_functional_mode_predicate_owns_the_assignment(tmp_path, predicate, declared):
+    text = PRODUCTION_TEST.format(polarity="active-low", reset="rst_n", level=1,
+                                 models="stuck-at faults and transition faults")
+    text = text[:text.index("With `scan_enable` at 0,")] + f"With `scan_enable` at 0, {predicate}\n"
+    fields = extractor.extract_dft_scan_topology(project(tmp_path, text))
+    assert fields.get("test_mode", {}).get("functional_values") == ({"scan_enable": 0} if declared else None)
+
+
 @pytest.mark.parametrize("polarity,reset,level,models,delay_models", [
     ("active-high", "rst", 0,
      "stuck-at faults, transition faults, path-delay faults and small-delay defects", True),
