@@ -69,8 +69,24 @@ def _cue(prompt: str, *words: str) -> bool:
 # --------------------------------------------------------------------------- #
 # 1) combinational MAGNITUDE COMPARATOR  (A>B / A==B / A<B, mutually exclusive)
 # --------------------------------------------------------------------------- #
-def _unsigned_arithmetic(prompt):
-    stated = re.search(r"\b(?:unsigned|non[- ]?negative)\b|\bwithout\s+signed\s+interpretation\b", prompt, re.I)
+def _unsigned_arithmetic(prompt, ins):
+    names = [re.escape(n) for n, _ in ins]
+    if len(names) != 2 or len({n.lower() for n in names}) != 2:
+        return False
+    pair = rf"(?:{names[0]}\s+and\s+{names[1]}|{names[1]}\s+and\s+{names[0]})"
+    kind = r"(?:unsigned|non[- ]?negative)"
+    stated = re.search(
+        rf"\bunsigned\s+(?:combinational\s+)?(?:multiplier|multiplication|comparator|comparison)\b|"
+        rf"\b{kind}\s+(?:inputs|operands|input\s+numbers|operand\s+numbers)\b|"
+        rf"\b{kind}\s+(?:numbers?|integers?|words?)\s+(?:encoded\s+by\s+)?{pair}\b|"
+        rf"\b(?:inputs|operands|{pair})\s+are\s+(?:both\s+)?{kind}\b", prompt, re.I)
+    if not stated:
+        stated = all(re.search(rf"\b{n}\s+is\s+{kind}\b", prompt, re.I) for n in names)
+    for clause in re.split(r"[.!?\n]", prompt):
+        if (re.search(r"\bwithout\s+signed\s+interpretation\b", clause, re.I)
+                and re.search(r"\b(?:compare|comparison|multiply|multiplication)\b", clause, re.I)
+                and (re.search(pair, clause, re.I) or re.search(r"\b(?:inputs|operands)\b", clause, re.I))):
+            stated = True
     text = re.sub(r"\b(?:without|no)\s+signed\s+interpretation\b", "", prompt, flags=re.I)
     text = re.sub(r"\bnon[- ]negative\b", "nonnegative", text, flags=re.I)
     return bool(stated) and not re.search(
@@ -79,7 +95,7 @@ def _unsigned_arithmetic(prompt):
 
 
 def _unparsed_arithmetic_constraint(prompt, ins, outs):
-    for modifier in re.finditer(r"\b(?:saturat\w*|modulo|truncat\w*|clipp?\w*|round\w*|offset|plus|minus)\b", prompt, re.I):
+    for modifier in re.finditer(r"\b(?:saturat\w*|modulo|truncat\w*|clipp?\w*|round\w*|offset|plus|minus|add|subtract|divide|shift|invert|complement)\b", prompt, re.I):
         if not re.search(r"\b(?:no|without|neither|nor)\s+(?:any\s+)?$", prompt[:modifier.start()], re.I):
             return True
     names = r"\b(?:" + "|".join(re.escape(n) for n, _ in ins + outs) + r"|output|result)\b"
@@ -93,7 +109,7 @@ def _unparsed_arithmetic_constraint(prompt, ins, outs):
 
 
 def _try_comparator(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "comparator", "compare") or not _unsigned_arithmetic(prompt):
+    if not _cue(prompt, "comparator", "compare") or not _unsigned_arithmetic(prompt, ins):
         return None
     data = _data_ports(ins)
     if len(data) != len(ins) or len(data) != 2:
@@ -210,7 +226,7 @@ def _try_bcd_adder(prompt: str, ins: List[Port], outs: List[Port], top: str) -> 
 # 4) combinational MULTIPLIER  (product = A * B), no clock
 # --------------------------------------------------------------------------- #
 def _try_comb_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "multiplier", "multiply", "multiplication") or not _unsigned_arithmetic(prompt):
+    if not _cue(prompt, "multiplier", "multiply", "multiplication") or not _unsigned_arithmetic(prompt, ins):
         return None
     if _by_name(ins, _is_clock) or _cue(prompt, "float", "floating", "booth", "pipelin*"):
         return None

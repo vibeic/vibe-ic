@@ -45,6 +45,9 @@ if(down!==(b<a)||same!==(b==a)||up!==(b>a))$fatal(1,"operand binding");end $fini
     'product = left * right + 1.',
     'Report the product modulo 3.',
     'The product is saturated at 5.',
+    'Add 1 to product.',
+    'Subtract 1 from product.',
+    'Invert product.',
 ])
 def test_product_does_not_silently_drop_extra_constraints(extra):
     text = 'Unsigned multiplier: product = left * right. ' + extra
@@ -78,4 +81,30 @@ def test_unsigned_emitter_requires_affirmative_input_signedness(interpretation):
 
 def test_unsigned_prose_does_not_override_conflicting_encoding():
     text = "Unsigned multiplier: product = left * right. Treat operands as two's-complement numbers."
+    assert arithmetic.synth(text, [('left', 3), ('right', 3)], [('product', 6)], 'unit') is None
+
+
+@pytest.mark.parametrize('output_fact', [
+    'product is an unsigned integer.',
+    'product is a nonnegative number.',
+    'The output values are unsigned numbers.',
+])
+def test_output_signedness_does_not_define_operand_interpretation(output_fact):
+    text = 'Implement a combinational multiplier. ' + output_fact
+    assert arithmetic.synth(text, [('left', 3), ('right', 3)], [('product', 6)], 'unit') is None
+
+
+@pytest.mark.parametrize('input_fact', [
+    'left and right are unsigned.',
+    'Both operands are nonnegative.',
+    'left is unsigned. right is unsigned.',
+    'Multiply left and right without signed interpretation.',
+])
+def test_operand_scoped_unsigned_facts_are_accepted(input_fact):
+    text = 'Implement a combinational multiplier. ' + input_fact
+    assert arithmetic.synth(text, [('left', 3), ('right', 3)], [('product', 6)], 'unit') is not None
+
+
+def test_one_operand_signedness_does_not_define_the_other():
+    text = 'Implement a combinational multiplier. left is an unsigned input.'
     assert arithmetic.synth(text, [('left', 3), ('right', 3)], [('product', 6)], 'unit') is None
