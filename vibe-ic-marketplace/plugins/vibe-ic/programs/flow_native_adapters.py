@@ -619,7 +619,10 @@ def formal(project, directory, tool, commands):
             observed.append(key + ":cover")
         native_steps.append({"name": key + ".Cover", "ran": result is not None,
             "exit_code": result.returncode if result is not None else None,
-            "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED"})
+            "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+            "deck": source.name, "task": task, "mode": "cover",
+            "model": str(cells), "status_file": str(status_file),
+            "property_xml": str(destination / "cover.xml")})
         reports.extend([cells, selected, deck, *sorted(destination.rglob("status"))])
         return assertions
 
@@ -741,7 +744,11 @@ def formal(project, directory, tool, commands):
                 mode = mode_match[1] if mode_match else ""
             row = {"name": f"SymbiYosys.{task}", "ran": True,
                    "exit_code": completed.returncode,
-                   "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED"}
+                   "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+                   "deck": source.name, "task": task, "mode": mode,
+                   "model": str(output / "model/cover_inputs.json"),
+                   "status_file": str(output / "status"),
+                   "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}
             native_steps.append(row)
             if mode in {"prove", "bmc"}:
                 options = re.search(r"(?ms)^\[options\]\s*\n(.*?)(?=^\[|\Z)", body)

@@ -385,23 +385,6 @@
       }
     },
     {
-      "name": "analog_model_qualification",
-      "title": "Analog model qualification",
-      "when": "has_analog",
-      "tool": {
-        "kind": "adapter",
-        "adapter": "analog",
-        "step": "analog_model_qualification"
-      },
-      "checks": [],
-      "legacy_id": {
-        "registry": "A02",
-        "native": [
-          "A1"
-        ]
-      }
-    },
-    {
       "name": "mixed_signal_interface_contract",
       "title": "Mixed-signal interface contract",
       "when": "mixed",
@@ -530,6 +513,23 @@
         "native": [
           "A2",
           "A3"
+        ]
+      }
+    },
+    {
+      "name": "analog_model_qualification",
+      "title": "Analog model qualification",
+      "when": "has_analog",
+      "tool": {
+        "kind": "adapter",
+        "adapter": "analog",
+        "step": "analog_model_qualification"
+      },
+      "checks": [],
+      "legacy_id": {
+        "registry": "A02",
+        "native": [
+          "A1"
         ]
       }
     },
@@ -1044,14 +1044,20 @@
             "when": "has_analog and not has_digital",
             "tool": {
               "kind": "adapter",
-              "adapter": "security_requirements"
+              "adapter": "security_requirements",
+              "check_readers": [
+                "flow_security.declared_checks"
+              ]
             }
           },
           {
             "when": "otherwise",
             "tool": {
               "kind": "adapter",
-              "adapter": "security_requirements"
+              "adapter": "security_requirements",
+              "check_readers": [
+                "flow_security.declared_checks"
+              ]
             }
           }
         ]
@@ -1067,21 +1073,6 @@
             "line": 4993
           },
           "unit": "count",
-          "tool_gap": "SymbiYosys security property and reachability tasks; wire the report/input adapter without population emitters or requirement traces."
-        },
-        {
-          "metric": "security_metric_targets",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "requires_security",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 5012
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "security_metric_targets"
-          },
           "tool_gap": "SymbiYosys security property and reachability tasks; wire the report/input adapter without population emitters or requirement traces."
         }
       ],
