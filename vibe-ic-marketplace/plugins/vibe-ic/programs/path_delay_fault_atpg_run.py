@@ -430,7 +430,7 @@ def _run_opensta_paths(project: Path, sta_netlist: str, sdc: str, spef: str,
     `sta_liberties`, when given, are the cell libraries LibreLane's
     STAPostPNR read for the graded corner; they replace `liberty` for timing
     only."""
-    resolved, mounts = _tdf._resolve_liberties(project, sta_liberties or liberty)
+    resolved, mounts = _tdf._resolve_liberties(project, sta_liberties or liberty, pdk_dir)
     read_libs = [f"read_liberty {path}\n" for path in resolved]
     extra = mounts or None
     rpt_rel = "phase2/stage2/dft/pdf/sta_paths.rpt"
@@ -602,7 +602,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     if (project / flat_rel).exists() and (project / flat_rel).stat().st_size > 0:
         base["gate_levelise"] = f"reused existing flat core: {flat_rel}"
     else:
-        resolved, mounts = _tdf._resolve_liberties(project, logic_libraries)
+        resolved, mounts = _tdf._resolve_liberties(project, logic_libraries, pdk_dir)
         liberty_ctr = resolved[0] if len(resolved) == 1 else list(resolved)
         ok, msg = _tdf._gate_levelise(
             project, cut_rel, liberty_ctr, top, flat_rel, pdk_dir,

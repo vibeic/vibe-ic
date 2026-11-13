@@ -1006,15 +1006,22 @@ def _liberty_paths(libraries: LibertyInput) -> tuple[str, ...]:
     return tuple(dict.fromkeys(map(str, values)))
 
 
-def _resolve_liberties(project: Path, libraries: LibertyInput
+def _resolve_liberties(project: Path, libraries: LibertyInput, pdk_dir: Path | None = None
                        ) -> tuple[tuple[str, ...], list[tuple[str, str]]]:
     paths = _liberty_paths(libraries)
+    original = [_resolve_liberty_mount(project, library) for library in paths]
+    reserved = [str(project.resolve()), str(pdk_dir or ""), *paths,
+                *(path for path, _ in original),
+                *(mount[0] for _, mount in original if mount)]
+    prefix = "/libmnt_"
+    while any(prefix in path for path in reserved):
+        prefix += "_"
+    width = len(str(max(0, len(paths) - 1)))
     resolved, mounts, destinations = [], [], {}
-    for library in paths:
-        path, mount = _resolve_liberty_mount(project, library)
+    for path, mount in original:
         if mount and len(paths) > 1:
             source, previous = mount
-            target = destinations.setdefault(source, "/libmnt_" + str(len(destinations)))
+            target = destinations.setdefault(source, prefix + str(len(destinations)).zfill(width))
             path = target + path[len(previous):]
             mount = source, target
         resolved.append(path)
@@ -1589,7 +1596,7 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
         return 1, base
 
     # 2. GATE-LEVELISE
-    resolved, mounts = _resolve_liberties(project, liberty)
+    resolved, mounts = _resolve_liberties(project, liberty, pdk_dir)
     liberty_ctr = resolved[0] if len(resolved) == 1 else list(resolved)
     extra_mounts = mounts or None
     base["liberty_container_path"] = liberty_ctr

@@ -50,6 +50,7 @@ def test_transition_adapter_transports_every_selected_library(tmp_path, monkeypa
         self.records.append({'exit_code': 0, 'log': str(self.directory / 'native.log')})
         return subprocess.CompletedProcess(argv, 0)
     monkeypatch.setattr(adapters.Commands, 'run', run)
+    (tmp_path / 'step').mkdir()
     result = flow_atpg.transition(tmp_path, tmp_path / 'step', state={'nl': str(netlist)}, config={'CLOCK_PORT': 'clk', 'DESIGN_NAME': 'core', 'LIB': {'*': [str(std)]}, 'PAD_LIBS': [str(io)]})
     assert result['native_steps'][0]['status'] == 'PASS'
 
@@ -180,4 +181,30 @@ endmodule
     result = subprocess.run(['yosys', '-Q', '-T', '-s', str(script_path)], cwd=tmp_path,
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert 'model found: FAIL' in result.stdout
+    assert pairs and ('y', '') in outputs, repr((top, inputs, outputs, pairs)) + '\n' + (tmp_path / 'after/flat.v').read_text()
+    assert 'model found: FAIL' in result.stdout, repr((inputs, outputs, pairs)) + '\n' + (tmp_path / 'after/flat.v').read_text() + '\n' + (tmp_path / 'miter.v').read_text() + '\n' + result.stdout + result.stderr
+
+
+def test_local_rewrite_does_not_rewrite_resolved_sources_or_other_mount_ids(tmp_path, monkeypatch):
+    project = tmp_path / 'libmnt_3' / 'project'
+    project.mkdir(parents=True)
+    pdk = tmp_path / 'libmnt_4' / 'pdk'
+    pdk.mkdir(parents=True)
+    libraries, sources = [], []
+    for index in range(11):
+        folder = tmp_path / 'vendor' / ('libmnt_1' if index == 0 else str(index))
+        folder.mkdir(parents=True)
+        source = folder / 'cells.lib'
+        source.write_text(STD)
+        link = project / f'{index}.lib'
+        link.symlink_to(source)
+        libraries.append(link.name)
+        sources.append(source)
+    paths, mounts = tdf._resolve_liberties(project, libraries, pdk)
+    script = '\n'.join('read_liberty ' + path for path in paths)
+    script += '\nread_verilog /work/design.v\nread_liberty /pdk/native.lib\n'
+    monkeypatch.setattr(tdf._CE, 'no_container_route', lambda: True)
+    local = tdf._local_script(project, script, pdk, mounts)
+    assert local.splitlines()[:11] == ['read_liberty ' + str(source) for source in sources]
+    assert 'read_verilog ' + str(project / 'design.v') in local
+    assert 'read_liberty ' + str(pdk / 'native.lib') in local
