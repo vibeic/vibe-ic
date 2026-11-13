@@ -14,6 +14,22 @@ def test_f001_record_key_is_not_an_interface():
     assert cvdp_gate.candidate_tops_from_id('cvdp_copilot_synthetic_widget_0001') == []
 
 
+@pytest.mark.parametrize("width", [5, 11])
+def test_f001_explicit_adapter_remains_visible_to_native_frontend(tmp_path, width):
+    import shutil
+    import subprocess
+    import cvdp_gate
+    import tb_toplevel_alias
+    if not shutil.which('verilator'):
+        pytest.skip('native frontend unavailable')
+    source = 'module unit #(parameter W=9)(input [W-1:0] a, output [W-1:0] y); assign y=a; endmodule'
+    adapted = tb_toplevel_alias.maybe_alias_completion(source, 'visible', cvdp_gate.completion_module_names)
+    path = tmp_path / 'visible.sv'
+    path.write_text(adapted)
+    result = subprocess.run(['verilator', '--lint-only', '--top-module', 'visible', '-GW=' + str(width), str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_f002_incomplete_firstbit_is_declined():
     import firstbit_synth
     assert firstbit_synth.solve({'input': {'prompt': 'Build a lowest set bit decoder.'}}) is None

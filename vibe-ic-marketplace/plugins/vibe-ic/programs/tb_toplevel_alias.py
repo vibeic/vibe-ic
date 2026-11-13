@@ -140,7 +140,7 @@ def _normalize_wrapper_port_decl(chunk: str) -> str:
 
 def alias_wrapper(top_needed: str, author_top: str, ports: List[str],
                   ansi_decls: List[str], param_block: str = "") -> str:
-    """A pass-through wrapper that gives the harness its TOPLEVEL name while
+    """A pass-through wrapper for an input-declared public name while
     leaving the author module intact. Re-declares the FULL ANSI port list
     (direction+width carried from the author header, NORMALIZED to a plain
     net — see `_normalize_wrapper_port_decl`) and connects by name, so it is
@@ -151,9 +151,8 @@ def alias_wrapper(top_needed: str, author_top: str, ports: List[str],
     list — a parameter module's port widths reference parameter names
     (e.g. `[InWidth_g-1:0]`), so without parameter re-declaration iverilog
     ELABs the wrapper with the parameter names unbound (`Unable to bind
-    parameter`). The inner module's instance uses implicit defaults (the
-    wrapper parameter defaults are propagated down the hierarchy), so
-    parameter VALUES stay consistent between wrapper and inner module."""
+    parameter`). Forward each public parameter by name to the inner instance; localparams
+    remain derived constants, not overridable instance arguments."""
     port_decl = ",\n    ".join(
         _normalize_wrapper_port_decl(d) for d in ansi_decls)
     conns = ", ".join(f".{p}({p})" for p in ports)
@@ -166,17 +165,29 @@ def alias_wrapper(top_needed: str, author_top: str, ports: List[str],
     else:
         param_segment = ""
     header_open = f"module {top_needed} {param_segment}(".replace("  (", " (")
-    # An uninstantiated alias can introduce an additional lint root.
-    # Retain the existing Verilator guard around the alias declaration.
+    parameters = []
+    local = False
+    if param_block:
+        body = re.sub(r"^\s*#\s*\(|\)\s*$", "", param_block)
+        for chunk in _split_ports(body):
+            kind = re.match(r"\s*(parameter|localparam)\b", chunk)
+            if kind:
+                local = kind.group(1) == "localparam"
+            if local:
+                continue
+            if "=" not in chunk:
+                return ""  # unsupported declarations remain unaliased
+            declared = re.search(r"([A-Za-z_]\w*)\s*$", chunk.split("=", 1)[0])
+            if not declared:
+                return ""
+            parameters.append(declared.group(1))
+    forwarding = (" #(" + ", ".join(f".{name}({name})" for name in parameters) + ")"
+                  if parameters else "")
     return (
-        f"\n\n// Interface alias exposing `{top_needed}` around `{author_top}`.\n"
-        f"// Preserve the implementation's declared ports and connections.\n"
-        f"// Uninstantiated aliases are excluded from Verilator lint.\n"
-        f"`ifndef VERILATOR\n"
+        f"\n\n// Input-declared interface alias `{top_needed}` around `{author_top}`.\n"
         f"{header_open}\n    {port_decl}\n);\n"
-        f"    {author_top} u_{author_top} ({conns});\n"
-        f"endmodule\n"
-        f"`endif\n")
+        f"    {author_top}{forwarding} u_{author_top} ({conns});\n"
+        f"endmodule\n")
 
 
 # ── 3. JSON-completion unwrap (v1.2.48) ──────────────────────────────────────
@@ -315,20 +326,13 @@ def maybe_alias_completion_multi(
         harness_tops,
         completion_module_names_fn: Callable[[str], Set[str]],
 ) -> str:
-    """ORGANIC-20260703 — multi-candidate harness-TOPLEVEL alias.
+    """Append adapters for the explicitly supplied input interface names.
 
-    Given an ORDERED iterable of candidate top-module names (e.g. the prompt
-    skeleton top plus the id-convention candidates from
-    `cvdp_gate.candidate_tops_from_id` — a no-context problem whose module name
-    lives ONLY in the hidden harness `.env` cannot be aliased from the prompt),
-    parse the author's single ANSI top + ports ONCE and append a thin
-    pass-through wrapper for EVERY candidate that is genuinely absent and != the
-    author top. Unused wrappers are dead code the scorer's `-s <top>` never
-    elaborates (harmless); the ONE wrapper matching the hidden harness top gives
-    the scorer its root. No-op (byte-for-byte) when the list is empty, the author
-    top/ports are not ANSI-parseable, or every candidate is already declared —
-    never corrupts a completion. Handles both bare-Verilog and the v1.2.48
-    JSON-envelope shape (wrappers injected into the FIRST RTL entry)."""
+    Parse the candidate's own ANSI ports and parameters once. Never infer a
+    name from a record key or an external consumer. Unknown header shapes
+    remain unchanged. Bare RTL and the candidate's own JSON envelope are
+    supported; each requested adapter remains visible to native frontends.
+    """
     candidates = [t for t in (harness_tops or []) if t]
     if not candidates:
         return completion
