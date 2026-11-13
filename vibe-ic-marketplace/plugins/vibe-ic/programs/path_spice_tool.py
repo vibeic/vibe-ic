@@ -1242,7 +1242,9 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
                 r'operating point could not be simulated|transient op failed',
                 result.stdout + '\n' + result.stderr, re.I):
             profile = startup.read_text(errors='replace')
-            hints = set(re.findall(r'(?im)^[ \t]*\*[ \t]*(optran(?:[ \t]+[0-9.eE+-]+[a-z]*){6})[ \t]*(?:;[^\n]*)?$', profile))
+            number = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:meg|[tgkmunpf])?'
+            hints = set(re.findall(r'^[ \t]*\*[ \t]*(optran(?:[ \t]+' + number +
+                                   r'){6})[ \t]*(?:;[^\n]*)?$', profile, re.I | re.M))
             if len(hints) == 1:
                 import tempfile
                 retry_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-optran-', dir=deck.parent))

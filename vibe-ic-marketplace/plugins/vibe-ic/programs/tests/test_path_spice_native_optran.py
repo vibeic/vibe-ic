@@ -59,6 +59,7 @@ def test_reserved_output_retry_runs_native_and_returns_owned_complete_wave(tmp_p
 
 @pytest.mark.parametrize('profile,error,partial', [
     ('', FAIL, False), (HINT + '* optran 0 0 0 50p 1n 0\n', FAIL, False),
+    ('* optran 0 0 0 1e+ 2n 0\n', FAIL, False),
     (HINT, 'unrelated failure', False), (HINT, FAIL, True),
 ])
 def test_only_empty_op_failure_with_unique_hint_retries(tmp_path, monkeypatch, profile, error, partial):
