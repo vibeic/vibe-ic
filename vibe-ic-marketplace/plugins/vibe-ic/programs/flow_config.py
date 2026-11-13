@@ -32,6 +32,8 @@ def design_parameters(project: Path | str, config=None, *, top: str | None = Non
     top = top if top is not None else (config or {}).get("DESIGN_NAME")
     native = native_parameters({**(config or {}),
         **_load(project / "work/flow/native_overrides.json")})
+    if not (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file():
+        return native
     if not (project / "phase2/stage1/rtl").is_dir():
         return native
     try:

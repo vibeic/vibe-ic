@@ -523,7 +523,6 @@ def formal(project, directory, tool, commands):
     from flow_config import design_parameters
     from formal_property_run import bind_sby_parameters, rebind_sby_project_paths
     declared_top = _resolve_top([], tool.get("top"), project)
-    parameters = design_parameters(project, top=declared_top)
     configured = tool.get("properties", [])
     paths = [Path(p) if Path(p).is_absolute() else project / p for p in configured]
     if not paths:
@@ -645,7 +644,8 @@ def formal(project, directory, tool, commands):
         model_text = _model_texts(native_source, source.parent, None)
         _ensure_expert_observers_bound(native_source, source.parent,
                                       harness_text=model_text)
-        body = bind_sby_parameters(native_source.read_text(), parameters)
+        body = bind_sby_parameters(native_source.read_text(),
+            lambda top: design_parameters(project, top=top), top=tool.get("top"))
         body = expand_sby(body)
         if "$global_clock" in model_text and not re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+", body):
             body = body.replace("[options]\n", "[options]\nmulticlock on\n", 1)

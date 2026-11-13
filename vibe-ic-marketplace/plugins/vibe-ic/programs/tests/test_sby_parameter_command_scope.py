@@ -1,6 +1,3 @@
-import json
-from pathlib import Path
-
 from test_named_root_parameter_binding import project_with_parameters
 
 
