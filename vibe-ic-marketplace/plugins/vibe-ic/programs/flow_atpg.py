@@ -112,34 +112,92 @@ def _capture_controls(project, clock=None):
     return {chain["scan_enable"]: 0, chain["scan_in"]: 0, **({clock: 0} if clock else {})}
 
 
+class _LibrarySelectionError(ValueError):
+    pass
+
+
 def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     from lec_post_layout_check import _LIB_CELL_RE
     from sdf_gate_sim import netlist_used_cells
 
-    def paths(value):
-        groups = [values for pattern, values in value.items()
-                  if fnmatch.fnmatchcase(config.get("DEFAULT_CORNER", ""), pattern)] if isinstance(value, dict) else [value]
-        return [str(path) for group in groups
-                for path in (group if isinstance(group, (list, tuple)) else [group]) if path]
+    corner = config.get("DEFAULT_CORNER") or ""
 
-    main = paths(config.get("CELL_LIBS") or config.get("LIB") or [])
-    extra = paths(config.get("PAD_LIBS") or []) + paths(config.get("EXTRA_LIBS") or [])
-    if not main or not extra:
-        return tuple(dict.fromkeys(main))
+    def paths(value):
+        unique = {}
+        for path in value if isinstance(value, (list, tuple)) else [value]:
+            if path:
+                unique.setdefault(os.path.realpath(str(path)), str(path))
+        return tuple(unique.values())
+
+    def alternatives(value):
+        if isinstance(value, dict):
+            return [paths(group) for pattern, group in value.items()
+                    if fnmatch.fnmatchcase(corner, pattern)]
+        return [paths(value)]
+
+    def choose(field, rosters):
+        unique = {}
+        for roster in rosters:
+            unique.setdefault(frozenset(os.path.realpath(path) for path in roster), roster)
+        if len(unique) > 1:
+            raise _LibrarySelectionError(
+                f"{field} has different matching library rosters for DEFAULT_CORNER {corner!r}: "
+                + repr(list(unique.values())))
+        return next(iter(unique.values()), ())
+
+    main_field = "CELL_LIBS" if config.get("CELL_LIBS") else "LIB"
+    main = choose(main_field, alternatives(config.get(main_field) or []))
+    if not main:
+        return ()
+
     try:
         used = netlist_used_cells(Path(netlist).read_text())
     except (OSError, TypeError):
-        used = set()
-    selected = list(main)
-    for path in extra:
-        try:
-            cells = _LIB_CELL_RE.findall(Path(path).read_text(errors="replace"))
-        except OSError:
-            selected.append(path)
-            continue
-        if not cells or used.intersection(cells):
-            selected.append(path)
-    return tuple(dict.fromkeys(selected))
+        used = None
+    cells_by_path = {}
+
+    def cells(path):
+        identity = os.path.realpath(path)
+        if identity not in cells_by_path:
+            try:
+                cells_by_path[identity] = frozenset(_LIB_CELL_RE.findall(Path(path).read_text(errors="replace"))) or None
+            except OSError:
+                cells_by_path[identity] = None
+        return cells_by_path[identity]
+
+    def needed_after(roster):
+        if used is None:
+            return None
+        owned = set().union(*(cells(path) or () for path in roster))
+        return used - owned
+
+    def relevant(roster, needed):
+        return tuple(path for path in roster
+                     if needed is None or cells(path) is None or needed.intersection(cells(path)))
+
+    pad_value = config.get("PAD_LIBS") or []
+    needed = needed_after(main)
+    pad_rosters = [relevant(roster, needed) for roster in alternatives(pad_value)]
+    if corner and not isinstance(pad_value, dict) and any(pad_rosters):
+        raise _LibrarySelectionError(
+            f"PAD_LIBS needs a corner-mapped library roster for DEFAULT_CORNER {corner!r}.")
+    pad = choose("PAD_LIBS", pad_rosters)
+    selected = paths((*main, *pad))
+
+    needed = needed_after(selected)
+    extra = choose("EXTRA_LIBS", [relevant(roster, needed)
+                                  for roster in alternatives(config.get("EXTRA_LIBS") or [])])
+    if needed is not None:
+        providers = {}
+        for path in extra:
+            for master in needed.intersection(cells(path) or ()):
+                providers.setdefault(master, []).append(path)
+        for master, providers_for_master in providers.items():
+            if len(providers_for_master) > 1:
+                raise _LibrarySelectionError(
+                    f"EXTRA_LIBS has multiple providers for needed cell {master}: "
+                    + ", ".join(providers_for_master))
+    return paths((*selected, *extra))
 
 
 def transition(project, directory, *, state, config, canonical_report=True):
@@ -149,7 +207,10 @@ def transition(project, directory, *, state, config, canonical_report=True):
     netlist = state.get("nl")
     clock = config.get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
-    libraries = _atpg_libraries(config, netlist)
+    try:
+        libraries = _atpg_libraries(config, netlist)
+    except _LibrarySelectionError as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
     if not netlist or len(clocks) != 1 or not libraries:
         return {"ran": False, "exit_code": None,
                 "detail": "Transition ATPG needs the native netlist, one functional clock and corner Liberty."}
@@ -269,7 +330,10 @@ def path_delay(project, directory, *, state, config):
     if isinstance(spef, dict):
         spef = next((path for pattern, path in spef.items() if fnmatch.fnmatchcase(corner, pattern)), None)
 
-    selected = _atpg_libraries(config, state.get("nl"))
+    try:
+        selected = _atpg_libraries(config, state.get("nl"))
+    except _LibrarySelectionError as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
     if not state.get("nl") or not state.get("sdc") or not spef or not selected or len(clocks) != 1:
         return {"ran": False, "exit_code": None,
                 "detail": "Path-delay ATPG needs native NL, SDC, SPEF, one clock and the selected corner's Liberty."}
