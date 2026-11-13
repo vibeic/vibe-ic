@@ -164,6 +164,8 @@ def test_unparsed_action_and_rejected_table_uncertainty_are_not_settled(tmp_path
     ("交付清單含掃描測試的晶片，成本單卻要求本次不做DFT。", "UNDETERMINED"),
     ("The status register records whether the door is closed. The design requires full scan.", "REQUIRED"),
     ("狀態暫存器記錄門是否關好。本版必須插入全掃描鏈。", "REQUIRED"),
+    ("The specification requires the status register to record whether the door is closed. The design requires full scan.", "REQUIRED"),
+    ("本版必須插入全掃描鏈。是否納入仍待定。", "UNDETERMINED"),
 ])
 def test_every_test_clause_is_visible_and_functional_conditions_are_not_intent(tmp_path, text, status):
     docs = tmp_path / "input/docs"
