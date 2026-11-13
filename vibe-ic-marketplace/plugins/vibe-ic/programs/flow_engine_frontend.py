@@ -378,9 +378,19 @@ class OwnerSession:
                   for row in own if row["status"] != "NOT_APPLICABLE"]
         authoring = kind in ("rtl", "rtl_gen")
         author_sources = []
+        handoff = None
+        handoff_detail = ""
         if authoring:
             from _rtl_include_hub import silicon_rtl_selection
             produced = list(silicon_rtl_selection(self.project / "phase2/stage1/rtl"))
+            if not produced:
+                handoff = next((row for row in own if row.get("extras", {}).get("fallback_skill")), None)
+                if handoff:
+                    extras = handoff["extras"]
+                    handoff_detail = handoff.get("detail") or (
+                        f"Invoke `{extras['fallback_skill']}` to produce RTL in phase2/stage1/rtl.")
+                    author_sources.extend(Path(item) for item in [extras.get("fallback_skill_path"),
+                        *extras.get("knowledge_paths", [])] if item)
             source = {"author": {"kind": "UNKNOWN_RETAINED" if self.reused_rtl else "UNKNOWN"}}
             backup = self.project / "phase2/stage1/ai_backup_author.json"
             generator = next((row.get("extras", {}).get("deterministic_generator") for row in own
@@ -401,7 +411,9 @@ class OwnerSession:
             native = [{"name": "rtl_output", "ran": True, "exit_code": 0 if produced else 1,
                            "status": "PASS" if produced else "FAIL",
                            "detail": ("C7 reused existing canonical RTL; its authoring owner was not rerun."
-                                      if self.reused_rtl else "Owner produced RTL.") if produced else "The owner produced no RTL.",
+                                      if self.reused_rtl else "Owner produced RTL.") if produced else
+                               "The owner produced no RTL." + (
+                                   " " + handoff["detail"] if handoff and handoff.get("detail") else ""),
                            "source": source, "output_files": list(map(str, produced)),
                            **({"reused": True} if self.reused_rtl else {})}]
         metrics.update({row["name"]: row["status"] for row in own})
@@ -430,7 +442,7 @@ class OwnerSession:
         return {"ran": bool(own) or authoring, "exit_code": None, "metrics": metrics,
                 "reports": reports, "tool_seconds": sum(item["tool_seconds"] for item in tools),
                 "native_steps": [*native, *tools],
-                "detail": ("C7 reused canonical RTL without rerunning its author; rtl_output names its source or UNKNOWN_RETAINED, and native lint uses the current RTL."
+                "detail": handoff_detail or ("C7 reused canonical RTL without rerunning its author; rtl_output names its source or UNKNOWN_RETAINED, and native lint uses the current RTL."
                            if self.reused_rtl else "Existing owner report; native verdicts remain in its steps.")}
 
 

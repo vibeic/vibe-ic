@@ -548,3 +548,47 @@ reached within depth 40; no output-data write under the alert was exhibited.
 The joint task's separate ABC BMC arm timed out at 300 s, and wrapper cover
 results remained NOT_MEASURED. None of those outcomes is a whole-deck PASS,
 nor does the safety proof establish that the fault-response write occurs.
+
+## Captured rule — declared security targets and named qualitative checks
+
+Security-target applicability comes from the design's structured declarations,
+not from guessing what its prose means. An authored
+`input/verification/security_requirements.json` records `documents_reviewed`
+with files and sections, `quantitative_targets`, and `qualitative_properties`.
+An explicit empty target list, with the reviewed source locations and the
+qualitative property list, makes only the quantitative comparison not applicable.
+An existing structured target still uses its original bounds.
+
+Keep every qualitative property's ID, claim, source and exact native check
+references in the row. Credit an assertion only when its exact native model cell
+is present in a passing unbounded prove task. A bounded task is not that proof.
+Credit a cover only from its exact native COVER result and reached trace.
+Missing checks, partial scope and incomplete native results leave the property
+NOT_MEASURED by name. Duplicate IDs cannot overwrite an unchecked claim with a
+different passing claim. No numerical target or security result is invented,
+and quantitative inapplicability never removes qualitative obligations.
+
+
+## Captured rule — compose a leaf proof with its actual producer contract
+
+A leaf harness can give an internal input more behavior than its connected
+producer permits. Read the counterexample and the real connection before
+changing the leaf's properties. Preserve every original obligation, engine
+and bound. If the producer guarantees an input domain, prove that guarantee
+on the actual producer with free inputs and no assumptions, then use it at
+the leaf boundary. Keep the producer proof as a supplied native task that
+the ordinary formal consumer re-runs alongside the leaf tasks.
+
+A scoped producer task may select its added guarantee and remove unrelated
+assertion sinks. Assert the exact selected native cell count before pruning;
+never remove the leaf's original assertions. Keep scope explicit: this proves
+the producer guarantee and the leaf obligations under the stated boundary,
+not whole-design functionality.
+
+External traffic assumptions must follow the documented interface. Count
+accepted requests at the actual external request boundary, including its
+upstream qualification, rather than an unqualified leaf signal. Preserve
+legal concurrency, values and response delays. Report every assumption and
+native free-input count, and reach explicit post-reset request and response
+covers. A missing vendor formal header is an input dependency to restore
+from the pinned source; a dummy assertion header is not a formal substitute.
