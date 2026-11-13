@@ -1280,9 +1280,13 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
                 "spec": "iout", "instance": "i_load", "positive": "vout", "negative": "0",
                 "fallback_cards": ["r_load vout 0 1k"],
                 "fallback_condition": "load = 1 kOhm to ground (legacy testbench condition; no source nominal output current)",
+                "fallback_current": "@r_load[i]",
             },
-            "control": ["op", "let vo = v(vout)",
-                        "echo \"MEAS vout=\" $&vo"],
+            "measurements": {
+                "vout": {"analysis": "OP", "expression": "v(vout)", "unit": "V"},
+                "iq": {"analysis": "OP", "expression": "-i(v_vdd)-({load_current})", "unit": "A"},
+            },
+            "control": ["op"],
         },
     },
 
@@ -3728,6 +3732,9 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
         "analyses_implied": ["tran"],
         "testbench": {
             "supply_exprs": ["vdd", "nominal_supply_v"],
+            "measurements": {
+                "vref": {"analysis": "OP", "expression": "v(vrefp)-v(vrefn)", "unit": "V"},
+            },
             "env_exprs": {
                 "vcm_v": "supply / 2",
                 # The DECLARED reference is a differential PAIR spanning
