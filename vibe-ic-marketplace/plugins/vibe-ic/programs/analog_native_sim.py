@@ -151,7 +151,7 @@ def _measurement_requirements(spec_path):
 
 def _method_matches(required, actual):
     return bool(actual.get("native", True) and required.get("analysis")
-        and required["analysis"] == str(actual.get("analysis") or "").upper()
+        and str(required["analysis"]).upper() == str(actual.get("analysis") or "").upper()
         and all(str(required[field]).upper() == str(actual.get(field)).upper()
                 for field in ("statistic",) if field in required)
         and ("expression" not in required or re.sub(r"\s+", "", str(required["expression"])).casefold()

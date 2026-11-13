@@ -1551,3 +1551,7 @@ def test_source_aliases_with_conflicting_methods_stay_unmeasured(project, revers
     spec.write_text(json.dumps({'specs': rows[::-1] if reverse else rows}))
     required, _ = sim._measurement_requirements(spec)
     assert required['vout']['analysis'] is None
+
+
+def test_analysis_method_matching_is_case_insensitive():
+    assert sim._method_matches({'analysis': 'op'}, {'analysis': 'OP', 'native': True})
