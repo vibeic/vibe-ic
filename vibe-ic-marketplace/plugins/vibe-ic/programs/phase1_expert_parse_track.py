@@ -2270,6 +2270,11 @@ def authoring_schema(project: Path) -> Dict[str, Any]:
             "declared_json_pointer_paths": pointers,
             "declared_json_pointer_count": len(pointers),
         }
+        fields = blob.get("fields", blob)
+        if f.stem.startswith("L20_") and fields.get("dft_intent_status") == "UNDETERMINED":
+            layers[f.stem]["pending_extraction"] = {
+                key: fields.get(key) for key in
+                ("dft_intent_status", "dft_intent_reason", "dft_intent_evidence")}
     return {
         "status": "OK",
         "schema": "vibeic.phase1-expert-expectation-authoring.v1",

@@ -10177,6 +10177,16 @@ def _emit_l19_to_l23_skeletons(project: Path) -> List["LDocResult"]:
             print(f"      L19-L23 skeleton emit {doc_name} crashed: {e}",
                   file=sys.stderr)
 
+    # The existing expert track owns its pack, answer convergence and report.
+    try:
+        _l20_path = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+        _l20 = json.loads(_l20_path.read_text()) if _l20_path.is_file() else {}
+        if _l20.get("fields", _l20).get("dft_intent_status") == "UNDETERMINED":
+            import phase1_expert_parse_track as _expert
+            _expert.main([str(project), "--invoked-by", "phase1_doc_one_shot_runner"])
+    except Exception as e:
+        print(f"      L20 DFT intent expert handoff failed: {e}", file=sys.stderr)
+
     # v1.8.79 landed `l21_macro_supply_rail_synth` — the PRODUCER that derives
     # the rail set from the design's OWN hard-macro LEFs — but landed it with
     # NO CALL SITE anywhere in the tree. Its consumer,
