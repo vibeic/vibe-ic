@@ -589,6 +589,28 @@ endgenerate`. Check the declared default lies inside the range. A parameter
 without a stated range needs no invented limit. The deterministic
 `spec_conformance_check.py` reports a missing guard at the Phase-2 handoff.
 
+### Skill: Reuse a stable accumulation baseline at the completion edge
+
+When the input requires an iterative computation to keep its previous result readable
+while busy, separate that observable result from the working state. If a new command
+selects a constant initialization baseline, and a continuation command selects the
+unchanged previous result, an extra register bank holding that baseline may duplicate
+information already available at completion.
+
+Latch the accepted command's baseline selector. Keep the previous result unchanged
+while busy, then accumulate the stable working state into the selected constant or
+previous result on the original completion edge. A separate pending-result bank is
+also unnecessary when no consumer observes it and the working state remains stable
+until that edge. Retain storage when the input or internal consumers need a snapshot
+that would otherwise be lost; this is a scheduling choice, not a blanket register
+removal rule.
+
+Preserve reset aborts, command acceptance, mode latching, chained transactions and the
+entire external READY/VALID/data timeline. Check those behaviors with native simulation
+or formal tools, and remeasure mapped area at the same synthesis settings. Moving the
+final addition can change timing, so synthesis area alone does not establish routed
+timing, power or physical acceptance.
+
 ## The sign-off corner is the SLOW corner, and a chain of adds is what misses it (#2081)
 
 ### Route an architectural timing failure
