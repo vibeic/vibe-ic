@@ -202,6 +202,79 @@ def staged_top_ports(project, vendor_dir,
     return declared_ports(modules, top, project=project)
 
 
+def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
+    """Enrich unresolved document pins from the supplied port's native type.
+
+    The header parser identifies the source declaration; Verilator evaluates
+    its package type. No Python struct sizing or numeric fallback is used.
+    A missing package or failed elaboration leaves the original pin unresolved.
+    """
+    import shutil
+    import vibeic_temp
+    from testbench_gen import package_first_order, _hdl_code_only
+    from _physical_current import run_native
+
+    vendor = project / "input/vendor_rtl"
+    declared = staged_top_ports(project, vendor, (p.get("name") for p in pins))
+    by_name = {p["name"]: p for p in declared}
+    selected = []
+    for pin in pins:
+        port = by_name.get(pin.get("name"), {})
+        typ = port.get("data_type", "")
+        if (pin.get("width") is None and not port.get("width_expr")
+                and re.fullmatch(r"[A-Za-z_]\w*::[A-Za-z_]\w*", typ)):
+            selected.append((pin, port))
+    if not selected:
+        return
+    sources = sorted(p for p in vendor.rglob("*") if p.suffix in {".sv", ".v"})
+    packages = [p for p in sources if re.search(
+        r"\bpackage\s+[A-Za-z_]\w*\s*;", _hdl_code_only(p.read_text()))]
+    if not packages:
+        return
+    report = project / "reports/phase1/port_types"
+    report.mkdir(parents=True, exist_ok=True)
+    (report / "widths.log").unlink(missing_ok=True)
+    probe = report / "type_probe.sv"
+    lines = ["module vibeic_type_probe;"]
+    lines += [f"  {port['data_type']} {pin['name']};" for pin, port in selected]
+    lines.append("  initial begin")
+    lines += [f'    $display("VIBEIC_WIDTH|{pin["name"]}|%0d", $bits({pin["name"]}));'
+              for pin, _ in selected]
+    lines += ["    $finish;", "  end", "endmodule", ""]
+    probe.write_text("\n".join(lines))
+    image = None
+    if not shutil.which("verilator"):
+        from librelane_contract import resolve_image
+        image = resolve_image(project)
+    try:
+        with vibeic_temp.TemporaryDirectory(prefix="port-types-") as scratch:
+            obj = Path(scratch) / "obj"
+            args = ["--binary", "--timing", "-j", "2", "--Mdir", str(obj),
+                    "--top-module", "vibeic_type_probe", "-Wno-fatal", "-DSYNTHESIS"]
+            args += ["-I" + str(p) for p in sorted({p.parent for p in sources})]
+            args += [str(p) for p in package_first_order(packages)] + [str(probe)]
+            rc, _ = run_native(project, "verilator", args, report / "compile.log", image=image)
+            if rc:
+                return
+            rc, _ = run_native(project, str(obj / "Vvibeic_type_probe"), [],
+                               report / "widths.log", image=image)
+            if rc:
+                return
+        measured = dict(re.findall(r"^VIBEIC_WIDTH\|([A-Za-z_]\w*)\|([1-9]\d*)$",
+                                   (report / "widths.log").read_text(), re.M))
+        for pin, port in selected:
+            if pin["name"] not in measured:
+                continue
+            width = int(measured[pin["name"]])
+            pin.update(width=width, msb=width - 1, lsb=0,
+                       data_type=port["data_type"],
+                       rtl_declaration_evidence=port["source_file"],
+                       extraction_strategy=pin.get("extraction_strategy", "")
+                       + "+native_package_type_width")
+    except (OSError, RuntimeError) as exc:
+        (report / "error.log").write_text(str(exc))
+
+
 def bind_selected_interface(project: Path, content: dict, *,
                             include_synthesis_handoff: bool = True) -> dict:
     """Bind a delegated, declared reused-IP interface to its selected top.
