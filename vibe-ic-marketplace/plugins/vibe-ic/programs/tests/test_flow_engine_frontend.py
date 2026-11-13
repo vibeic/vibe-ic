@@ -176,7 +176,7 @@ def test_owner_reenters_a_legacy_flat_publication(tmp_path, reverse):
     assert (directory / "inputs").read_bytes() == outputs[2].read_bytes()
 
 
-@pytest.mark.parametrize("occupied", ["namespace", "directory", "symlink"])
+@pytest.mark.parametrize("occupied", ["namespace", "directory", "symlink", "hardlink"])
 def test_owner_publication_preserves_occupied_targets(tmp_path, occupied):
     names = ("plugin_output/declaration.json", "declaration.json", "metadata/owner-outputs-2")
     if occupied != "namespace":
@@ -188,8 +188,10 @@ def test_owner_publication_preserves_occupied_targets(tmp_path, occupied):
         (directory / "owner-outputs-1").write_text("retained before this publication\n")
     elif occupied == "directory":
         (directory / "value.json").mkdir()
-    else:
+    elif occupied == "symlink":
         (directory / "value.json").symlink_to(outputs[1])
+    else:
+        (directory / "value.json").hardlink_to(outputs[1])
     result = session.result(directory, "rtl_gen")
     retained = [Path(path) for path in result["reports"]
                 if Path(path).name in {source.name for source in outputs}]
