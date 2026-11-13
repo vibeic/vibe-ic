@@ -114,6 +114,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 from uuid import uuid4
 
 _HERE = Path(__file__).resolve().parent
@@ -297,28 +298,57 @@ def parse_cut_ports(verilog_text: str):
     return top, prim_in, prim_out, pairs
 
 
-def enumerate_fault_sites(flat_verilog_text: str) -> list[str]:
-    """Return the internal single-bit nets of the flattened gate core (the
-    stuck-at / TDF fault sites) — every declared `wire` that is not a port and
-    not a bus. Bus/port nets are excluded so each site is a scalar gate-output
-    net (standard gate-output fault collapsing). Pure."""
-    ports = {m.group(3).lstrip('\\') for m in _PORT_RE.finditer(flat_verilog_text)}
-    sites = []
+class _FaultSiteError(ValueError):
+    pass
+
+
+def _native_bits(value, context):
+    if not isinstance(value, list) or any(
+            type(bit) is not int and not (type(bit) is str and bit in ("0", "1", "x", "z"))
+            for bit in value):
+        raise _FaultSiteError(f"Invalid native bits for {context}.")
+    return value
+
+
+def enumerate_fault_sites(flat_verilog_text: str, native_module: dict) -> list[str]:
+    """Return one scalar internal wire token per native cell-output bit."""
+    if not isinstance(native_module, dict) or any(
+            not isinstance(native_module.get(field), dict) for field in ("ports", "cells", "netnames")):
+        raise _FaultSiteError("Native fault-site module needs ports, cells and netnames.")
+    boundary, drivers = set(), set()
+    for name, port in native_module["ports"].items():
+        if not isinstance(port, dict):
+            raise _FaultSiteError(f"Invalid native port {name}.")
+        boundary.update(_native_bits(port.get("bits"), f"port {name}"))
+    for name, cell in native_module["cells"].items():
+        if not isinstance(cell, dict) or not isinstance(cell.get("connections"), dict):
+            raise _FaultSiteError(f"Invalid native cell {name}.")
+        directions = cell.get("port_directions")
+        if not isinstance(directions, dict):
+            raise _FaultSiteError(f"Missing native port directions for cell {name}.")
+        for pin, value in cell["connections"].items():
+            bits = _native_bits(value, f"cell {name} port {pin}")
+            if directions.get(pin) not in ("input", "output", "inout"):
+                raise _FaultSiteError(f"Missing native direction for cell {name} port {pin}.")
+            if directions[pin] == "output":
+                drivers.update(bit for bit in bits if type(bit) is int)
+    sites = {}
     for m in _WIRE_RE.finditer(flat_verilog_text):
         rng, name = m.group(1), m.group(2)
-        if rng:  # skip buses — keep scalar nets only
+        if rng:
             continue
-        raw = name.lstrip('\\')
-        if raw in ports:
+        raw = name.removeprefix("\\")
+        view = native_module["netnames"].get(raw)
+        if not isinstance(view, dict):
+            raise _FaultSiteError(f"Scalar wire {raw!r} is absent from the native fault-site module.")
+        bits = _native_bits(view.get("bits"), f"wire {raw}")
+        if len(bits) != 1:
+            raise _FaultSiteError(f"Scalar wire {raw!r} does not identify one native bit.")
+        bit = bits[0]
+        if type(bit) is not int or bit not in drivers or bit in boundary:
             continue
-        sites.append(name)
-    # stable de-dup
-    seen, out = set(), []
-    for s in sites:
-        if s not in seen:
-            seen.add(s)
-            out.append(s)
-    return out
+        sites.setdefault(bit, name)
+    return list(sites.values())
 
 
 def enumerate_tdf_faults(nets: list[str]) -> list[tuple[str, str, str, str]]:
@@ -941,6 +971,36 @@ def _local_script(project: Path, text: str, pdk_dir=None, extra_mounts=None) -> 
     return _CE.localise_mounted_paths(text, mounts)
 
 
+def _native_fault_module(project: Path, flat_rel: str, top: str,
+                         timeout: int, pdk_dir: Path | None = None) -> dict:
+    directory = (project / flat_rel).parent / ("sites-" + uuid4().hex)
+    json_path = directory / "core.json"
+    script_path = directory / "core.ys"
+    log_path = directory / "native.log"
+    try:
+        directory.mkdir()
+        script = (f"read_verilog /work/{flat_rel}\n"
+                  f"hierarchy -top {top}\n"
+                  f"write_json /work/{json_path.relative_to(project).as_posix()}\n")
+        script_path.write_text(_local_script(project, script, pdk_dir))
+    except OSError as exc:
+        raise _FaultSiteError(f"Cannot prepare native fault-site inventory: {exc}") from exc
+    command = "yosys " + shlex.quote("/work/" + script_path.relative_to(project).as_posix())
+    code, out, err = _run_in_docker(project, command, timeout=timeout, pdk_dir=pdk_dir)
+    try:
+        log_path.write_text(out + "\n" + err)
+    except OSError as exc:
+        raise _FaultSiteError(f"Cannot retain native fault-site inventory log: {exc}") from exc
+    if code:
+        raise _FaultSiteError(
+            f"Native fault-site inventory failed (yosys exit {code}); see {log_path}: "
+            + (out + "\n" + err)[-600:])
+    try:
+        return json.loads(json_path.read_text())["modules"][top]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise _FaultSiteError(f"Cannot read native fault-site inventory for {top}: {exc}") from exc
+
+
 def _gate_levelise(project: Path, cut_rel: str, liberty_ctr: "str | list[str]",
                    top: str, flat_rel: str, pdk_dir: Path | None,
                    timeout: int,
@@ -1335,11 +1395,16 @@ def _capture_control(value):
     return name, int(level)
 
 
+class _NativeBatch(NamedTuple):
+    script: str
+    selection_files: dict[str, str]
+
+
 def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
                         faults: list, prim_in_names: list[str],
                         select_solver: str = "", *, model_directory: str | None = None,
                         show_signals: list[str] | None = None,
-                        capture_controls: dict[str, int] | None = None) -> str:
+                        capture_controls: dict[str, int] | None = None) -> _NativeBatch:
     """Solve each requested fault in one native SAT batch."""
     show = " ".join(f"-show {n}" for n in (show_signals or prim_in_names))
     controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
@@ -1360,23 +1425,26 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
         "design -save baseflat",
         f"log {_SETUP_MARKER}",
     ]
+    selection_directory = Path(model_directory) / "sites" if model_directory else Path(miter_rel).with_suffix(".sites")
+    selection_files, selections = {}, {}
     for index, (net, kind, stuck, init) in enumerate(faults):
-        raw = net.lstrip('\\')
+        raw = net.removeprefix("\\")
+        if raw not in selections:
+            relative = (selection_directory / f"{len(selections):06d}.sel").as_posix()
+            selections[raw] = relative
+            selection_files[relative] = f"miter/fb.{raw}\n"
         export = f" -dump_json /work/{model_directory}/{index:06d}.json" if model_directory else ""
         L += [
             "design -load baseflat",
-            # SOUND stuck-at injection on the flat faulty-instance net (see
-            # docstring): `-nomap -set` forces `fb.<net>` to the launch-frame
-            # value the transition launches FROM.
-            # The flat wire of an escaped net `\\c[0]` is `\\fb.c[0]`: the
-            # hierarchical name carries no second backslash. Spelt with one,
-            # Yosys cannot parse the expression and the batch stops there.
-            f"connect -nomap -set fb.{raw} {stuck}",
+            f"select -set __vibeic_tdf_site -read /work/{selections[raw]}",
+            "select -assert-count 1 @__vibeic_tdf_site",
+            "cutpoint @__vibeic_tdf_site",
+            "select -clear",
             f"log VIBEICTDF {raw} {kind}",
             "sat -prove trig 0 "
-            f"{sel}-set f1.{raw} {init} {controls} {show}{export}".rstrip(),
+            f"{sel}-set fb.{raw} {stuck} -set f1.{raw} {init} {controls} {show}{export}".rstrip(),
         ]
-    return "\n".join(L) + "\n"
+    return _NativeBatch("\n".join(L) + "\n", selection_files)
 
 
 _TIME_SAT_RE = re.compile(r"(\d+)x\s+sat\s+\((\d+)\s+sec\)")
@@ -1497,7 +1565,7 @@ def _parse_batch_log(log: str, faults: list, prim_in_names: list[str]):
                            "primary_input_pattern": pat}
     out = []
     for net, kind, stuck, init in faults:
-        raw = net.lstrip('\\')
+        raw = net.removeprefix("\\")
         out.append((raw, kind, results.get((raw, kind), "UNREACHED")))
     return out, example, setup_done
 
@@ -1668,7 +1736,12 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
         return 1, base
 
     # 3. ENUMERATE
-    nets = enumerate_fault_sites(flat_text)
+    try:
+        native_module = _native_fault_module(project, flat_rel, _top, timeout, pdk_dir)
+        nets = enumerate_fault_sites(flat_text, native_module)
+    except _FaultSiteError as exc:
+        base.update({"verdict": "ERROR", "status": "ERROR", "reasons": [str(exc)]})
+        return 1, base
     all_faults = enumerate_tdf_faults(nets)
     scan_flops = len(pairs)
     base.update({"scan_flops": scan_flops, "fault_sites_total": len(nets),
@@ -1687,9 +1760,12 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
                                     prim_in_names, model_directory=model_directory,
                                     show_signals=_loc_model_signals(model_ports),
                                     capture_controls=capture_controls)
-        batch = _local_script(project, batch, pdk_dir)
+        for relative, contents in batch.selection_files.items():
+            path = project / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
         batch_rel = f"phase2/stage2/dft/tdf/_tdf_{tag}.ys"
-        (project / batch_rel).write_text(batch)
+        (project / batch_rel).write_text(_local_script(project, batch.script, pdk_dir))
         t0 = time.time()
         ec, out, err = _run_in_docker(project, "yosys " + shlex.quote(f"/work/{batch_rel}"),
                                       timeout=timeout, pdk_dir=pdk_dir)

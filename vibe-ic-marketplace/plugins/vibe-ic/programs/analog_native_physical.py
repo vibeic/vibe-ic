@@ -491,7 +491,7 @@ def _transferred_native_views(project: Path, producer_root: Path, views: dict) -
 
 def _pre_measurement_study(project: Path, net: Path, candidates: list,
                            measured_log: Callable) -> tuple[dict, dict] | None:
-    """Reuse an explicitly adopted OP study; do not call it canonical TB evidence."""
+    """Reuse explicitly adopted studies without treating them as canonical TB evidence."""
     import analog_real_corner_sweep as ars
     selected = [(record, study) for record in candidates
                 for study in (record.get("metrics") or {}).get("native_measurement_studies", [])
@@ -499,43 +499,59 @@ def _pre_measurement_study(project: Path, net: Path, candidates: list,
     if not selected:
         return None
     reasons = []
+    completed = []
+    seen = set()
     for parent, study in selected:
+        if not study.get("result"):
+            if study.get("scope") == "completed A05 operating point":
+                if study.get("status") == "FAIL":
+                    return {}, {'status': 'FAIL', 'detail': 'source-bound A05 operating point failed'}
+                if study.get("status") != "PASS":
+                    reasons.append("source-bound A05 operating point is incomplete")
+            else:
+                reasons.append("measurement study has no completed result")
+            continue
         path = project / str(study.get("result") or "__missing_study_result__")
+        if path.resolve() in seen:
+            continue
+        seen.add(path.resolve())
         record = _read(path)
         bindings = record.get("bindings") or {}
-        if str((bindings.get("analysis") or {}).get("kind", "")).upper() != "OP":
+        kind = str((bindings.get("analysis") or {}).get("kind", "")).upper()
+        if kind not in ("OP", "DC", "AC", "TRAN"):
+            reasons.append("measurement study has no supported analysis")
             continue
         views = record.get("native_inputs") or {}
         if (not all(role in views for role in ("netlist", "testbench", "deck", "bindings"))
                 or Path(views["netlist"]["path"]).resolve() != net.resolve()
                 or (study.get("bindings_path") and Path(study["bindings_path"]).resolve()
                     != Path(views["bindings"]["path"]).resolve())):
-            reasons.append("OP study inputs/result changed, absent or not completed")
+            reasons.append(f"{kind} study inputs/result changed, absent or not completed")
             continue
         source = bindings.get("source") or {}
         executions = record.get("executions") or []
         if not executions:
-            reasons.append("OP study native execution/log is not current and complete")
+            reasons.append(f"{kind} study native execution/log is not current and complete")
             continue
         codes = [e.get("returncode") for e in executions]
         if any(_interrupted(code) or not isinstance(code, int) for code in codes):
-            reasons.append("OP study native execution is interrupted or incomplete")
+            reasons.append(f"{kind} study native execution is interrupted or incomplete")
             continue
         transcript = "\n".join(Path(e["log"]).read_text(errors="replace") for e in executions)
         native_failed = any(ars._scan_analysis_failures(transcript)) or re.search(
             r"(?im)\bfatal(?: error)?\b|\bsimulation(?:\(s\)|s)?\s+aborted\b|\btimestep too small\b", transcript)
         if (any(code != 0 for code in codes) or record.get("status") == "FAIL"
                 or study.get("status") == "FAIL" or native_failed):
-            return {}, {'status': 'FAIL', 'detail': 'source-bound OP study native execution failed', 'result': str(path)}
+            return {}, {'status': 'FAIL', 'detail': f'source-bound {kind} study native execution failed', 'result': str(path)}
         if record.get("status") != "PASS" or study.get("status") != "PASS":
-            reasons.append("OP study has no completed measurement result")
+            reasons.append(f"{kind} study has no completed measurement result")
             continue
         actual = measured_log(transcript)
         expected = record.get("measurements") or {}
         required = bindings.get("measurements") or {}
         if (not required or any(key not in actual for key in required)
                 or any(actual.get(key) != value for key, value in expected.items())):
-            reasons.append("OP study measurements differ from its native transcript")
+            reasons.append(f"{kind} study measurements differ from its native transcript")
             continue
         comparison_inputs = {"study_result": {'path': str(path.resolve())},
             **{f"study_log:{i}": {'path': e['log']}
@@ -549,7 +565,14 @@ def _pre_measurement_study(project: Path, net: Path, candidates: list,
             if isinstance(declared, list) and any(isinstance(row, dict) and row.get("result")
                     and (project / row["result"]).resolve() == path.resolve() for row in declared):
                 comparison_inputs["study_declaration"] = {'path': str(declaration)}
-        return {key: actual[key] for key in required}, {'source': 'A07 native measurement study', 'result': str(path), 'native_inputs': views, 'bindings': bindings, 'comparison_inputs': comparison_inputs, 'reused': True, 'scope': record.get('scope')}
+        completed.append(({key: actual[key] for key in required}, {'source': 'A07 native measurement study', 'result': str(path), 'native_inputs': views, 'bindings': bindings, 'comparison_inputs': comparison_inputs, 'reused': True, 'scope': record.get('scope')}))
+    if completed:
+        values, state = completed[0]
+        if len(completed) > 1:
+            state['additional_studies'] = completed[1:]
+        if reasons:
+            state['incomplete_studies'] = reasons
+        return values, state
     return {}, {"detail": "no current completed source-bound OP measurement study; " +
                 "; ".join(dict.fromkeys(reasons or ["no adopted OP analysis"]))}
 
@@ -689,7 +712,8 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
     import ams_analysis_select
     import analog_meas_from_spec_gen as meas
     from analog_native_flow import NativeCommands
-    from analog_native_sim import _attempt
+    from analog_native_sim import (_attempt, _context_rows, _context_coverage,
+                                   _measurement_requirements, _method_matches)
     from corner_yield_vs_spec_check import _spec_limits, _violates
 
     bdir, work = _paths(project, name)
@@ -715,13 +739,25 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             (("extraction_record", work / "A13.json"), ("layout", gds))})
     if declared_pre:
         consumed_inputs["pre:log"] = {'path': pre_state['log']}
-    source_tb = Path(pre_state["native_inputs"]["testbench"]["path"]) if study_pre or declared_pre else tb
-    if study_pre and any(re.search(r"(?i)\b(?:v(?:db|p|m)?|i)\([^)]*\bxdut[.:]",
-            str(binding.get("expression", "")))
-            for binding in pre_state["bindings"]["measurements"].values()):
-        return _result("NOT_MEASURED", "post-layout OP study requires a mapped internal DUT probe",
-                       metrics={"pre": pre_state})
+    primary_pre, primary_state = pre, pre_state
+    study_cases = [(pre, pre_state)] + list(pre_state.get("additional_studies", []))
+    multiple_studies = len(study_cases) > 1
+    contextual_studies = study_pre and (multiple_studies or any(
+        str((study["bindings"].get("analysis") or {}).get("kind", "")).upper() != "OP"
+        for _, study in study_cases))
+    for index, (_, study) in enumerate(study_cases[1:], 1):
+        consumed_inputs.update({f"pre:study:{index}:" + role: view for role, view in
+            {**study["native_inputs"], **study.get("comparison_inputs", {})}.items()})
+    for _, study in study_cases:
+        if study_pre and any(re.search(r"(?i)\b(?:v(?:db|p|m)?|i)\([^)]*\bxdut[.:]",
+                str(binding.get("expression", "")))
+                for binding in study["bindings"]["measurements"].values()):
+            return _result("NOT_MEASURED", "post-layout study requires a mapped internal DUT probe",
+                           metrics={"pre": study})
     rows, records, outputs = [], [], []
+    attributed_by_style = {}
+    methods_by_style = {}
+    analyses_by_style = {}
     ports = a7.subckt_ports(net.read_text(), name)
     if not ports:
         return _result("FAIL", "source netlist declares no block subcircuit")
@@ -743,7 +779,9 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         return _result("NOT_MEASURED", "post-layout acceptance has no declared numeric spec bounds")
     runner = (NativeCommands(project, _attempt(project, "A14", name), container, image)
               if not study_pre else None)
-    for corner in corners:
+    for study_index, (pre, pre_state), corner in (
+            (index, case, corner) for index, case in enumerate(study_cases) for corner in corners):
+        source_tb = Path(pre_state["native_inputs"]["testbench"]["path"]) if study_pre or declared_pre else tb
         extracted = Path(corner["extracted_netlist"])
         if not extracted.is_file():
             return _result("NOT_MEASURED", "extracted SPICE changed since A13")
@@ -777,10 +815,11 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
             _write(result_path, _portable_measurement_state(project, state))
             study_meta = {'result': _portable_path(project, str(result_path)), 'pre_result': _portable_path(project, pre_state['result']), 'native_inputs': _portable_native_views(project, state['native_inputs'])}
             consumed_inputs["extracted:" + slug] = {'path': str(extracted)}
-            consumed_inputs.update({"post:" + slug + ":" + role: view
+            prefix = f"post:{slug}:study:{study_index}:" if multiple_studies else f"post:{slug}:"
+            consumed_inputs.update({prefix + role: view
                                     for role, view in state["native_inputs"].items()})
-            consumed_inputs["post:" + slug + ":result"] = {'path': str(result_path)}
-            consumed_inputs.update({"post:" + slug + f":log:{i}": {'path': e['log']}
+            consumed_inputs[prefix + "result"] = {'path': str(result_path)}
+            consumed_inputs.update({prefix + f"log:{i}": {'path': e['log']}
                 for i, e in enumerate(state.get("executions", [])) if e.get("log")})
             post_tb = Path(state["native_inputs"]["deck"]["path"])
             post = state.get("measurements") or {}
@@ -825,24 +864,62 @@ def _resim(project: Path, name: str, container: str, image: str, pdk: str,
         supply, margin = a7._declared_rail_reference(source_tb.read_text())
         compared = a7.compare(pre, post, corner["style"],
                               dropped, lost, supply, margin)
+        if multiple_studies:
+            for row in compared:
+                row["study"] = _portable_path(project, pre_state["result"])
+                row["name"] += f":study:{study_index}"
         rows += compared
-        missing = [key for key in limits if post.get(key) is None]
-        violated = [key for key, lim in limits.items() if post.get(key) is not None and
-                    (not math.isfinite(post[key]) or _violates(post[key], lim["min"], lim["max"]))]
+        if contextual_studies:
+            bindings = pre_state["bindings"]
+            kind = str((bindings.get("analysis") or {}).get("kind", "")).upper()
+            contextual = {"measurements": {key: {**binding, "analysis": kind}
+                for key, binding in bindings["measurements"].items()}}
+            attributed = _context_rows(bdir / "spec.json", contextual, post)
+            style = corner["style"]
+            attributed_by_style.setdefault(style, []).extend(attributed)
+            methods_by_style.setdefault(style, []).extend(
+                {"label": row["name"], "native": True,
+                 **contextual["measurements"][row["label"]]}
+                for row in attributed if row["status"] == "PASS")
+            analyses_by_style.setdefault(style, set()).add("." + kind.lower())
+            missing = []
+            violated = [row["label"] for row in attributed if row["violation"]]
+        else:
+            attributed = []
+            missing = [key for key in limits if post.get(key) is None]
+            violated = [key for key, lim in limits.items() if post.get(key) is not None and
+                        (not math.isfinite(post[key]) or _violates(post[key], lim["min"], lim["max"]))]
         records.append({'style': corner['style'], 'post_testbench': _portable_path(project, str(post_tb)), 'post_netlist': _portable_path(project, str(post_net)), 'measurements': post, 'missing': missing, 'violations': violated, 'not_comparable': dropped, 'missing_pre': absent_pre, 'lost_post': lost})
+        if contextual_studies:
+            records[-1]["attributed_measurements"] = attributed
         if study_meta:
             records[-1]["native_measurement_study"] = study_meta
         elif state.get("native_execution"):
             records[-1]["simulation"] = state
     from analog_a7_post_layout_resim_check import _check_specs, DEFAULT_MAX_DELTA_PCT
+    incomplete_context = False
+    if contextual_studies:
+        requirements, _ = _measurement_requirements(bdir / "spec.json")
+        for style in attributed_by_style:
+            coverage, _ = _context_coverage(bdir / "spec.json", methods_by_style[style],
+                attributed_by_style[style], analyses_by_style[style])
+            incomplete_context |= not bool(coverage["source_measurement_coverage"]["required"])
+            incomplete_context |= any(row["status"] != "PASS" and
+                _method_matches(requirements.get(row["name"], {}), row)
+                for row in attributed_by_style[style])
+            missing = sorted(set(coverage["source_measurement_coverage"]["missing"])
+                             | set(coverage["analysis_coverage"]["missing"]))
+            for record in records:
+                if record["style"] == style:
+                    record["missing"] = missing
     deltas, _ = _check_specs(rows)
     measured_failure = any(c["violations"] for c in records) or any(
         d > DEFAULT_MAX_DELTA_PCT for d in deltas)
     incomplete = any(c["missing"] or c["missing_pre"] or c["not_comparable"] or
-                     c["lost_post"] for c in records) or not rows
+                     c["lost_post"] for c in records) or not rows or incomplete_context or bool(primary_state.get("incomplete_studies"))
     status = "FAIL" if measured_failure else "NOT_MEASURED" if incomplete else "PASS"
     return _result(status, "post-layout native performance and pre/post comparison",
-                   outputs, metrics={"pre": {**pre_state, "measurements": pre},
+                   outputs, metrics={"pre": {**primary_state, "measurements": primary_pre},
                                      "corners": records, "specs": rows,
                                      "max_delta_pct": max(deltas) if deltas else None},
                    **({"native_inputs": _portable_native_views(project, consumed_inputs)}
@@ -870,7 +947,9 @@ def _statistics(project: Path, name: str, container: str, image: str, pdk: str,
         return _result("NOT_MEASURED", f"post-layout statistics source limits absent: {spec}",
                        missing_inputs=[str(spec)])
     reports = []
-    for corner in corners:
+    style_counts = {style: sum(row.get("style") == style for row in corners)
+                    for style in {row.get("style") for row in corners}}
+    for index, corner in enumerate(corners):
         producer_root = _transferred_project_root(project, work, corner.get("post_testbench") or "")
         deck = (_transferred_path(project, producer_root, corner.get("post_testbench") or "")
                 if producer_root is not None else None)
@@ -901,6 +980,8 @@ def _statistics(project: Path, name: str, container: str, image: str, pdk: str,
         # isolated study containing exactly the extracted deck, so it cannot
         # silently choose the earlier schematic TB or replace pre-layout MC.
         study = work / "statistics" / a7._style_slug(corner["style"])
+        if style_counts[corner["style"]] > 1:
+            study = study / f"study-{index}"
         target = study / "phase3" / "analog" / name
         target.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(bdir / "spec.json", target / "spec.json")
@@ -943,14 +1024,19 @@ def _statistics(project: Path, name: str, container: str, image: str, pdk: str,
         result = mc.run_block(study, name, container, pdk, n)
         coverage = mc._source_yield_coverage(project, str(spec.relative_to(project)),
                                               result.get("spec_yield") or {}, n)
-        reports.append({"style": corner["style"], **result, "source_coverage": coverage})
+        report = {"style": corner["style"], **result, "source_coverage": coverage}
+        if style_counts[corner["style"]] > 1:
+            report["post_testbench"] = corner["post_testbench"]
+        reports.append(report)
     failed = any(r.get("verdict") == "FAIL" for r in reports)
-    measured = bool(reports) and all(
+    joint_samples_missing = any(count > 1 for count in style_counts.values())
+    measured = bool(reports) and not joint_samples_missing and all(
         r.get("verdict") == "PASS" and r.get("mc_runs") == n and
         r["source_coverage"]["required"] and not r["source_coverage"]["missing"]
         for r in reports)
     return _result("FAIL" if failed else "PASS" if measured else "NOT_MEASURED",
-                   "existing Monte Carlo producer ran on extracted post-layout decks",
+                   ("separate study samples do not establish joint yield" if joint_samples_missing
+                    else "existing Monte Carlo producer ran on extracted post-layout decks"),
                    [str(work / "statistics")], metrics={"corners": reports, "samples": n})
 
 

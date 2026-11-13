@@ -54,7 +54,16 @@ def test_selected_transition_adapter_reads_native_coverage(tmp_path, monkeypatch
 ])
 def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, maximum, stop_after, floor, grade, native_code, expected):
     flat = ("module core(d,f0,q,\\f0.d );\ninput d;\ninput f0;\noutput q;\noutput \\f0.d ;\n"
-            "wire n0;\nwire n1;\nwire n2;\nassign q=f0;\nassign \\f0.d =d;\nendmodule\n")
+            "wire n0;\nwire n1;\nwire n2;\nassign n0=d&f0;\nassign n1=d|f0;\nassign n2=d^f0;\n"
+            "assign q=f0;\nassign \\f0.d =d;\nendmodule\n")
+    native_module = {
+        "ports": {"d": {"bits": [2]}, "f0": {"bits": [3]},
+                  "q": {"bits": [3]}, "f0.d": {"bits": [2]}},
+        "cells": {f"gate{index}": {"port_directions": {"A": "input", "B": "input", "Y": "output"},
+                                     "connections": {"A": [2], "B": [3], "Y": [index + 4]}}
+                  for index in range(3)},
+        "netnames": {f"n{index}": {"bits": [index + 4]} for index in range(3)},
+    }
     (tmp_path / "mapped.v").write_text("module core;endmodule\n")
     monkeypatch.setattr(tdf, "_ensure_cut", lambda *a, **k: (True, "native cut"))
     monkeypatch.setattr(tdf, "_liberty_structure_text", lambda *a, **k: ("", "test library"))
@@ -67,11 +76,18 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
         return True, "native flatten"
 
     batches = []
+    inventories = []
 
     def run(project, command, **kwargs):
         script = project / command.split("/work/", 1)[1]
         text = script.read_text()
         import re
+        if "write_json" in text:
+            destination = re.search(r"(?m)^write_json (.+)$", text).group(1)
+            destination = tdf._CE.localise_mounted_paths(destination, [("/work", str(project))])
+            Path(destination).write_text(json.dumps({"modules": {"core": native_module}}))
+            inventories.append(destination)
+            return 0, "native bit inventory", ""
         faults = re.findall(r"log VIBEICTDF (\S+) (STR|STF)", text)
         batches.append(faults)
         log = tdf._SETUP_MARKER + "\n"
@@ -89,6 +105,7 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
     assert report["verdict"] == expected
     assert code == {"PASS": 0, "FAIL": 1, "ERROR": 1, "NOT_MEASURED": 2}[expected]
     assert report["tdf_faults_total"] == 6
+    assert len(inventories) == 1
     assert len(batches) == 1
     assert len(batches[0]) == (maximum or 6)
     if stop_after is not None or native_code:
@@ -96,6 +113,49 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
     else:
         assert report["tdf_faults_graded"] == (maximum or 6)
         assert report["ge_floor"] == (None if floor is None else grade == "DET")
+
+
+@pytest.mark.parametrize("failure", ["missing", "malformed", "wrong_top", "native_nonzero"])
+def test_native_fault_inventory_failure_never_reaches_the_sat_batch(tmp_path, monkeypatch, failure):
+    flat = ("module core(d,f0,q,\\f0.d );\ninput d;\ninput f0;\noutput q;\noutput \\f0.d ;\n"
+            "wire n;\nassign n=d&f0;\nassign q=~n;\nassign \\f0.d =d;\nendmodule\n")
+    (tmp_path / "mapped.v").write_text("module core;endmodule\n")
+    monkeypatch.setattr(tdf, "_ensure_cut", lambda *args, **kwargs: (True, "native cut"))
+    monkeypatch.setattr(tdf, "_liberty_structure_text", lambda *args, **kwargs: ("", "test library"))
+
+    def flatten(project, cut, liberty, top, output, *args, **kwargs):
+        path = project / output
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(flat)
+        return True, "native flatten"
+
+    commands = []
+
+    def run(project, command, **kwargs):
+        script = project / command.split("/work/", 1)[1]
+        text = script.read_text()
+        assert "write_json" in text, "Fault inventory failure reached the SAT batch"
+        commands.append(text)
+        import re
+        destination = re.search(r"(?m)^write_json (.+)$", text).group(1)
+        destination = Path(tdf._CE.localise_mounted_paths(destination, [("/work", str(project))]))
+        if failure == "malformed":
+            destination.write_text("{")
+        elif failure == "wrong_top":
+            destination.write_text('{"modules":{"other":{}}}')
+        elif failure == "native_nonzero":
+            destination.write_text('{"modules":{"core":{}}}')
+        return (1 if failure == "native_nonzero" else 0), "native inventory diagnostic", ""
+
+    monkeypatch.setattr(tdf, "_gate_levelise", flatten)
+    monkeypatch.setattr(tdf, "_run_in_docker", run)
+    code, report = tdf.run_tdf_atpg(tmp_path, "mapped.v", "cut.v", "native.lib",
+                                   "core", "clk", None, None, 0, None)
+    assert code == 1 and report["verdict"] == "ERROR"
+    assert "tdf_faults_total" not in report
+    assert "tdf_fault_coverage_pct" not in report and "tdf_test_coverage_pct" not in report
+    assert len(commands) == 1
+    assert len(list((tmp_path / "phase2/stage2/dft/tdf").glob("sites-*/native.log"))) == 1
 
 
 def test_generated_script_uses_local_files_in_native_yosys(tmp_path, monkeypatch):
@@ -119,11 +179,13 @@ def test_generated_script_uses_local_files_in_native_yosys(tmp_path, monkeypatch
 
 def test_an_escaped_bit_named_net_is_spelt_as_yosys_names_the_flat_wire():
     """`fb.\\c[0]` stops the whole SAT batch with a parse error; the flat wire is `\\fb.c[0]`."""
-    script = tdf._build_batch_script("flat.v", "miter.v", "core",
+    batch = tdf._build_batch_script("flat.v", "miter.v", "core",
                                      [("\\c[0]", "STR", "1'b0", "1'b0"), ("n1", "STF", "1'b1", "1'b1")], [], "")
-    assert "connect -nomap -set fb.c[0] 1'b0" in script and "-set f1.c[0] 1'b0" in script
+    script = batch.script
+    assert "-set fb.c[0] 1'b0 -set f1.c[0] 1'b0" in script
     assert "fb.\\c[0]" not in script and "f1.\\c[0]" not in script
-    assert "log VIBEICTDF c[0] STR" in script and "connect -nomap -set fb.n1 1'b1" in script
+    assert list(batch.selection_files.values()) == ["miter/fb.c[0]\n", "miter/fb.n1\n"]
+    assert "log VIBEICTDF c[0] STR" in script and "-set fb.n1 1'b1 -set f1.n1 1'b1" in script
 
 
 def test_final_transition_generation_uses_final_view_without_replacing_early_coverage(tmp_path, monkeypatch):
