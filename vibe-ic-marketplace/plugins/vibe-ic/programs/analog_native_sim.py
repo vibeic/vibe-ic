@@ -41,6 +41,114 @@ _INCLUDE = re.compile(r"(?im)^\s*\.inc(?:lude)?\s+([^\n]+)")
 _SUBCKT = re.compile(r"(?im)^\s*\.subckt\s+(\S+)")
 _LET = re.compile(r"(?i)^\s*let\s+([A-Za-z_]\w*)\s*=\s*(.+)")
 _ECHO_OUTPUT = re.compile(r"(?i)\b([A-Za-z_]\w*)\s*=\s*[\"']?\s*\$&([A-Za-z_]\w*)\b")
+_METHOD = re.compile(r"(?i)^\s*\.?meas(?:ure)?\s+(op|dc|ac|tran|noise|sp)\s+([A-Za-z_]\w*)\s+(\w+)\b(.*)")
+
+
+def _measurement_key(value):
+    return sweep.normalize_spec_label(str(value)) or str(value).casefold()
+
+
+def _measurement_methods(text):
+    methods, vectors, analysis, uncertain = [], {}, None, False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("*", ";")):
+            continue
+        if line.lower() == ".control":
+            vectors, analysis, uncertain = {}, None, False
+        if re.match(r"(?i)^(?:if|else|while|foreach|repeat|setplot|load|source|alter\w*|reset|destroy)\b", line):
+            uncertain, analysis = True, None
+        command = _ANALYSIS.match(line)
+        if command:
+            vectors = {}
+            analysis = None if uncertain else command[1].upper()
+        measured = _METHOD.match(line)
+        if measured:
+            kind, label, statistic, tail = measured.groups()
+            method = {"label": _measurement_key(label), "analysis": kind.upper(),
+                      "kind": "meas", "statistic": statistic.upper(), "native": True}
+            for token, field in (("from", "from_s"), ("to", "to_s"),
+                                 ("at", "frequency_hz" if kind.upper() == "AC" else "at")):
+                point = re.search(rf"(?i)\b{token}\s*=\s*(\S+)", tail)
+                if point:
+                    method[field] = sweep._span_seconds(point[1])
+            operand = re.match(r"\s*([^\s]+)", tail)
+            if operand:
+                token = operand[1]
+                method["expression"] = (vectors.get(token.casefold()) or (None, None, None, token))[3]
+            direct = re.match(r"(?i)^\s*(?:vdb|v|i)\s*\([^()]+\)", tail)
+            if direct:
+                method["unit"] = {"v": "V", "i": "A", "vdb": "dB"}[direct.group().strip().split("(")[0].strip().lower()]
+            methods.append(method)
+            vectors[label.casefold()] = (kind.upper(), None, None, None)
+        assignment = _LET.match(line)
+        if assignment:
+            name, expression = assignment[1].casefold(), assignment[2]
+            references = {token.casefold() for token in re.findall(r"[A-Za-z_]\w*", expression)}
+            native = bool(re.search(r"(?i)\b(?:v(?:db|p|m)?|i)\s*\(|@[\w.]+\[", expression))
+            inherited = [vectors[key] for key in references.intersection(vectors)]
+            if native or inherited:
+                owner = analysis if native else inherited[0][0]
+                if uncertain or any(row[0] != owner for row in inherited):
+                    owner = None
+                endpoint = ("last" if re.search(r"\[\s*length\(.+\)\s*-\s*1\s*\]", expression) else
+                            "first" if re.search(r"\[\s*0\s*\]", expression) else None)
+                direct = re.fullmatch(r"\s*[+\-]?\s*(v|i|vdb)\s*\([^()]+\)\s*", expression, re.I)
+                native_unit = ({"v": "V", "i": "A", "vdb": "dB"}.get(direct[1].lower())
+                               if direct else inherited[0][2] if len(inherited) == 1 else None)
+                alias = re.fullmatch(r"\s*([A-Za-z_]\w*)\s*", expression)
+                origin = vectors[alias[1].casefold()][3] if alias and alias[1].casefold() in vectors else expression
+                vectors[name] = (owner, endpoint, native_unit, origin)
+            else:
+                vectors.pop(name, None)
+        if re.match(r"(?i)^echo\s+", line) and re.search(r"\bMEAS\b", line, re.I):
+            for label, vector in _ECHO_OUTPUT.findall(line):
+                owner, endpoint, unit, expression = vectors.get(vector.casefold(), (None, None, None, None))
+                method = {"label": _measurement_key(label), "analysis": owner,
+                          "kind": "echo", "native": vector.casefold() in vectors, "unit": unit, "expression": expression}
+                if endpoint:
+                    method["frequency_hz" if owner == "AC" else "at"] = endpoint
+                methods.append(method)
+    return methods
+
+
+def _measurement_requirements(spec_path):
+    from analog_meas_from_spec_gen import measurement_commands
+    source = _read(spec_path)
+    if not isinstance(source, dict):
+        return {}, []
+    original, mapping = ams_analysis_select.select(source)
+    required = {_measurement_key(row["key"]): {"analysis": row["analysis"].lstrip(".").upper()}
+                for row in mapping}
+    for row in source.get("specs") or []:
+        if not isinstance(row, dict) or "measurement" not in row:
+            continue
+        key, binding = _measurement_key(row.get("name", "")), row["measurement"]
+        try:
+            commands, kind = measurement_commands(key, binding)
+            if key not in _measurement_names("\n".join(commands)):
+                raise ValueError("measurement does not reference a native vector")
+        except ValueError:
+            required[key] = {"analysis": None}
+        else:
+            required[key] = {**binding, "analysis": kind}
+    analyses = [".op"] if ".op" in original else []
+    for row in required.values():
+        kind = "." + row["analysis"].lower() if row.get("analysis") else None
+        if kind and kind not in analyses:
+            analyses.append(kind)
+    return required, analyses
+
+
+def _method_matches(required, actual):
+    return bool(actual.get("native", True) and required.get("analysis")
+        and required["analysis"] == str(actual.get("analysis") or "").upper()
+        and all(str(required[field]).upper() == str(actual.get(field)).upper()
+                for field in ("statistic",) if field in required)
+        and ("expression" not in required or re.sub(r"\s+", "", str(required["expression"])).casefold()
+             == re.sub(r"\s+", "", str(actual.get("expression") or "")).casefold())
+        and all(required[field] == actual.get(field)
+                for field in ("from_s", "to_s", "at", "frequency_hz") if field in required))
 
 
 def _result(status, detail, *, outputs=None, metrics=None, executions=None):
@@ -216,22 +324,7 @@ def _measurement_names(text):
     The existing OP producer uses ``let value = v(node)`` then an echo of
     ``$&value``. A numeric echo or a let of a constant is not a DUT measure.
     """
-    measured = {name.casefold() for name in _MEASURE.findall(text)}
-    vectors = set(measured)
-    for line in text.splitlines():
-        assignment = _LET.match(line)
-        if assignment:
-            name, expression = assignment.group(1).casefold(), assignment.group(2)
-            references = {token.casefold() for token in re.findall(r"[A-Za-z_]\w*", expression)}
-            if re.search(r"(?i)\b(?:v(?:db|p|m)?|i)\s*\(", expression) or vectors.intersection(references):
-                vectors.add(name)
-            else:
-                vectors.discard(name)
-        if re.match(r"(?i)^\s*echo\s+", line) and re.search(r"\bMEAS\b", line, re.I):
-            for name, value in _ECHO_OUTPUT.findall(line):
-                if value.casefold() in vectors:
-                    measured.add(name.casefold())
-    return sorted(measured)
+    return sorted({row["label"] for row in _measurement_methods(text) if row["native"]})
 
 
 def _validate_deck(netlist, deck, config):
@@ -399,24 +492,25 @@ def _source_measurement_coverage(spec_path, rows):
             "detail": "" if required else "source-required analyses could not be selected"}
 
 
-def _source_deck_coverage(spec_path, deck):
-    """Check delivered definitions without inventing measured values."""
-    source = _read(spec_path)
-    if not isinstance(source, dict):
-        return {}, "analog source specification is absent or unreadable"
-    analyses, mapping = ams_analysis_select.select(source)
-    normalize = lambda name: sweep.normalize_spec_label(name) or str(name).casefold()
-    required = sorted({normalize(row["key"]) for row in mapping})
-    text = _deck_text(deck)
-    defined = sorted({normalize(name) for name in _measurement_names(text)})
-    observed = sorted({"." + match.casefold() for match in _ANALYSIS.findall(text)})
+def _context_coverage(spec_path, methods, rows=(), observed=()):
+    requirements, analyses = _measurement_requirements(spec_path)
+    required = sorted(requirements)
+    defined = sorted({row["label"] for row in methods if row["native"] and row.get("analysis")
+        and (row["label"] not in requirements or _method_matches(requirements[row["label"]], row))})
+    observed = sorted(set(observed))
+    measured = sorted({row["name"] for row in rows if row.get("status") == "PASS"
+        and isinstance(row.get("value"), (int, float)) and not isinstance(row["value"], bool)
+        and math.isfinite(row["value"]) and _method_matches(requirements.get(row["name"], {}), row)})
     missing_names = sorted(set(required) - set(defined))
     missing_analyses = sorted(set(analyses) - set(observed))
     metrics = {
         "measurement_definition_coverage": {"source_required": required, "defined": defined,
                                             "missing": missing_names},
         "analysis_coverage": {"source_required": analyses, "observed": observed,
-                              "missing": missing_analyses}}
+                              "missing": missing_analyses},
+        "source_measurement_coverage": {"required": required, "measured": measured,
+            "missing": sorted(set(required) - set(measured)), "analyses": analyses,
+            "detail": "" if required else "source-required analyses could not be selected"}}
     absent = []
     if missing_names:
         absent.append("source-required measurement definitions absent: " + ", ".join(missing_names))
@@ -425,25 +519,41 @@ def _source_deck_coverage(spec_path, deck):
     return metrics, "; ".join(absent)
 
 
+def _source_deck_coverage(spec_path, deck, additional=()):
+    """Check delivered definitions without inventing measured values."""
+    if not isinstance(_read(spec_path), dict):
+        return {}, "analog source specification is absent or unreadable"
+    text = _deck_text(deck)
+    return _context_coverage(spec_path, _measurement_methods(text) + list(additional), observed={
+        "." + match.casefold() for match in _ANALYSIS.findall(text)})
+
+
 def attributed_study_measurements(spec_path, bindings, values):
     """Grade explicitly attributed native contexts against existing source limits."""
-    required = _source_measurement_coverage(spec_path, [])["required"]
+    from flow_native_analog import _source_unit_value
+    required = sorted(_measurement_requirements(spec_path)[0])
     limits = _bounds(spec_path, {}, required)
     normalize = lambda key: sweep.normalize_spec_label(str(key)) or str(key).casefold()
     unit = lambda value: str(value).replace("µ", "u").replace("μ", "u")
     rows = []
-    for label, value in values.items():
+    for label, native_value in values.items():
         binding = (bindings.get("measurements") or {}).get(label) or {}
         key = normalize(binding.get("spec_key", label))
         if key not in required:
             continue  # An engineering point is not an undeclared global metric.
         bound = limits.get(key) or {}
-        numeric = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-        compatible = not bound.get("unit") or unit(binding.get("unit")) == unit(bound["unit"])
+        numeric = (isinstance(native_value, (int, float)) and not isinstance(native_value, bool)
+                   and math.isfinite(native_value))
+        value, reason = (_source_unit_value(native_value, key, bound, binding.get("unit"))
+                         if numeric and isinstance(binding.get("unit"), str) and binding["unit"].strip()
+                         else (None, "native measurement is not finite or has no unit"))
+        compatible = not reason
         edges = [bound[edge] for edge in ("min", "max") if edge in bound]
         valid_limits = bool(edges) and all(isinstance(limit, (int, float)) and
             not isinstance(limit, bool) and math.isfinite(limit) for limit in edges)
-        row = {"name": key, "label": label, "value": value, "unit": binding.get("unit"),
+        row = {**binding, "name": key, "label": label, "value": value, "unit": bound.get("unit") or binding.get("unit"),
+               "native_value": native_value, "native_unit": binding.get("unit"),
+               "analysis": binding.get("analysis"),
                "status": "PASS" if numeric and compatible and valid_limits else "NOT_MEASURED"}
         if binding.get("interpretation") == "upper_bound_when_regulated":
             paired = binding.get("regulation_measurement")
@@ -466,7 +576,7 @@ def attributed_study_measurements(spec_path, bindings, values):
                        regulation_valid=regulation_ok)
             if not regulation_ok:
                 row["status"] = "NOT_MEASURED"
-            if not numeric or value < 0:
+            if not numeric or value is None or value < 0:
                 row.update(status="NOT_MEASURED", detail="dropout headroom upper bound must be nonnegative")
             elif valid_limits and (("max" in bound and value > bound["max"]) or "min" in bound):
                 row.update(status="NOT_MEASURED", detail="an upper bound alone does not establish this source limit")
@@ -477,6 +587,79 @@ def attributed_study_measurements(spec_path, bindings, values):
     return rows
 
 
+def _meas_scalars(transcript):
+    values = {}
+    for match in sweep._MEAS_LINE_RE.finditer(transcript):
+        for key, token in re.findall(r"([A-Za-z_]\w*)\s*=\s*([^\s,]+)", match[1]):
+            try:
+                value = float(token)
+            except ValueError:
+                value = None
+            values[_measurement_key(key)] = value
+    return values
+
+
+def _context_rows(spec, bindings, values):
+    requirements, _ = _measurement_requirements(spec)
+    rows = attributed_study_measurements(spec, bindings, values)
+    for row in rows:
+        if not _method_matches(requirements.get(row["name"], {}), row):
+            row.update(value=None, status="NOT_MEASURED", violation=False)
+    return rows
+
+
+def _completed_op(project, name, config, options):
+    prior = ((options.get("previous_results") or {}).get("A05") or {}).get(name)
+    if not isinstance(prior, dict):
+        return None
+    producer = _config(options, {"name": name}, "A05")
+    overridden = {"netlist", "spec", "testbench", "nominal_testbench", "testbench_inputs"}
+    if overridden.intersection(config) or producer.get("op_deck"):
+        return None
+    netlist, _, spec = _inputs(project, name, config)
+    if _testbench_inputs_path(project, name, config) is not None:
+        return None
+    execution = next((row for row in reversed(prior.get("executions") or [])
+        if Path(str(row.get("program", "")).lstrip("@")).name == "ngspice"), None)
+    if not execution:
+        return None
+    args = [str(arg) for arg in execution.get("args") or []]
+    try:
+        log, deck = Path(args[args.index("-o") + 1]), Path(args[-1])
+        text, transcript = deck.read_text(), log.read_text(errors="replace")
+    except (OSError, ValueError, IndexError):
+        return None
+    if {card.lower() for card in _ANALYSIS.findall(text)} != {"op"}:
+        return None
+    code = execution.get("returncode")
+    interrupted = isinstance(code, int) and (code < 0 or code in (130, 137, 143))
+    failed = (prior.get("status") == "FAIL" or isinstance(code, int) and code != 0
+              or any(sweep._scan_analysis_failures(transcript)) or re.search(
+                  r"(?im)\bfatal(?: error)?\b|\bsimulation(?:\(s\)|s)?\s+aborted\b|\btimestep too small\b", transcript))
+    status = ("NOT_MEASURED" if interrupted or not isinstance(code, int) else
+              "FAIL" if failed else "PASS" if prior.get("status") == "PASS" else "NOT_MEASURED")
+    actual = _meas_scalars(transcript)
+    declared = (prior.get("metrics") or {}).get("op_measurements") or {}
+    units = (prior.get("metrics") or {}).get("op_units") or {}
+    methods = _measurement_methods(text)
+    values, bindings = {}, {}
+    if status == "PASS":
+        for key, expected in declared.items():
+            label = _measurement_key(key)
+            value = actual.get(label)
+            if (any(row["label"] == label and row["native"] and row["analysis"] == "OP" for row in methods)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(value) and value == expected and units.get(key)):
+                values[key] = value
+                actual_method = next(row for row in methods if row["label"] == label
+                                     and row["native"] and row["analysis"] == "OP")
+                bindings[key] = {**actual_method, "unit": units[key]}
+    return {"status": status, "scope": "completed A05 operating point", "reused": True,
+            "measurements": values, "units": {key: units[key] for key in values},
+            "bindings": {"measurements": bindings}, "outputs": [str(deck), str(log)],
+            "executions": [execution], "analyses": [".op"] if status == "PASS" else []}
+
+
 def _bound_studies(project, name, config, options, run, step):
     """Consume/run ordinary explicit measurement inputs, keeping scope partial."""
     netlist, _deck, spec = _inputs(project, name, config)
@@ -485,10 +668,25 @@ def _bound_studies(project, name, config, options, run, step):
         entries = _read(netlist.parent / "measurement_studies.json")
         if isinstance(entries, dict):
             entries = entries.get("studies")
-    if not isinstance(entries, list) or not entries:
+    completed = _completed_op(project, name, config, options) if step in ("A06", "A07") else None
+    if (not isinstance(entries, list) or not entries) and completed is None:
         return None
+    entries = entries if isinstance(entries, list) else []
     values, units, studies, outputs, executions = {}, {}, [], [], []
-    attributed, definitions, analyses, native_inputs = [], set(), set(), {}
+    attributed, methods, analyses, native_inputs = [], [], set(), {}
+    if completed is not None:
+        studies.append({key: completed[key] for key in ("status", "scope", "reused", "measurements")})
+        outputs += completed["outputs"]
+        executions += completed["executions"]
+        graded = _context_rows(spec, completed["bindings"], completed["measurements"])
+        attributed += graded
+        methods += [{"label": row["name"], "native": True, **binding}
+                    for row in graded for binding in [completed["bindings"]["measurements"][row["label"]]]
+                    if isinstance(row["value"], (int, float)) and math.isfinite(row["value"])]
+        analyses.update(completed["analyses"])
+        if step == "A06" and _validate_deck(netlist, _deck, config)[0] == "PASS":
+            methods += _measurement_methods(_deck_text(_deck))
+            analyses.update("." + kind.lower() for kind in _ANALYSIS.findall(_deck_text(_deck)))
 
     def valid(record, template, bindings_path, bindings):
         if not isinstance(record, dict):
@@ -538,13 +736,16 @@ def _bound_studies(project, name, config, options, run, step):
             executions += row.get("executions", [])
             native_inputs.update(row.get("native_inputs", {}))
             if row["status"] == "PASS":
-                definitions.update(row.get("definitions", []))
+                methods += [{"label": _measurement_key(key), "analysis": "TRAN" if ".tran" in row.get("analyses", []) else None,
+                             "native": True} for key in row.get("definitions", [])]
                 analyses.update(row.get("analyses", []))
                 measured = row.get("measurements", {})
-                values.update(measured)
-                binding = {"measurements": {key: {"unit": "bit" if key == "enob" else "dB"}
+                binding = {"measurements": {key: {"analysis": "TRAN" if ".tran" in row.get("analyses", []) else None,
+                                                  "unit": "bit" if key == "enob" else "dB"}
                                              for key in measured}}
-                attributed += attributed_study_measurements(spec, binding, measured)
+                graded = _context_rows(spec, binding, measured)
+                attributed += graded
+                values.update({row["name"]: row["native_value"] for row in graded if row["status"] == "PASS"})
             continue
         if not isinstance(entry, dict) or not entry.get("testbench") or not entry.get("bindings"):
             studies.append({"status": "NOT_MEASURED", "detail": "measurement study lacks template/bindings"})
@@ -597,34 +798,49 @@ def _bound_studies(project, name, config, options, run, step):
         if record.get("capture"):
             outputs.append(record["capture"]["path"])
         if state == "PASS":
-            graded = attributed_study_measurements(spec, bindings, record.get("measurements", {}))
+            actual = record.get("bindings") or {}
+            kind = (actual.get("analysis") or {}).get("kind")
+            actual = {"measurements": {key: {**binding, "analysis": kind} for key, binding in
+                                       (actual.get("measurements") or {}).items()}}
+            graded = _context_rows(spec, actual, record.get("measurements", {}))
             attributed += graded
-            definitions.update(row["name"] for row in graded if row["status"] == "PASS")
-            analyses.add("." + str((bindings.get("analysis") or {}).get("kind", "")).lower())
+            methods += [{"label": row["name"], "native": True, **actual["measurements"][row["label"]]}
+                        for row in graded if row["status"] == "PASS"]
+            if kind:
+                analyses.add("." + kind.lower())
             native_inputs.update({f"study:{len(studies)}:{role}": view
                                   for role, view in (record.get("native_inputs") or {}).items()})
             for key, value in record.get("measurements", {}).items():
-                if key not in values:
+                if key not in values and any(row["label"] == key and row["status"] == "PASS" for row in graded):
                     values[key] = value
-                    units[key] = (bindings.get("measurements", {}).get(key) or {}).get("unit")
+                    units[key] = (actual.get("measurements", {}).get(key) or {}).get("unit")
     violations = [row["label"] for row in attributed if row["violation"]]
-    coverage = _source_measurement_coverage(spec, attributed)
-    missing_analyses = sorted(set(coverage.get("analyses", [])) - analyses)
-    method_missing = sorted(set(coverage["required"]) - definitions)
+    context, _ = _context_coverage(spec, methods, attributed, analyses)
+    coverage = context["source_measurement_coverage"]
+    missing_analyses = context["analysis_coverage"]["missing"]
+    definitions = set(context["measurement_definition_coverage"]["defined"])
+    explicit = config.get("required_measurements", [])
+    explicit_valid = (isinstance(explicit, list) and all(isinstance(key, str) for key in explicit)
+                      and (bool(explicit) or "required_measurements" not in config))
+    method_required = set(coverage["required"]) | ({key.casefold() for key in explicit} if explicit_valid else set())
+    method_missing = sorted(method_required - definitions)
     metrics = {**values, "native_measurement_studies": studies, "source_measurement_coverage": coverage,
                "attributed_measurements": attributed,
-               "measurement_definition_coverage": {"source_required": coverage["required"],
+               "measurement_definition_coverage": {"source_required": sorted(method_required),
                     "defined": sorted(definitions), "missing": method_missing},
                "analysis_coverage": {"source_required": coverage.get("analyses", []),
                     "observed": sorted(analyses), "missing": missing_analyses},
                "measured_spec_violations": violations,
                "ungraded_native_units": [row["label"] for row in attributed if row["status"] != "PASS"]}
+    if completed is not None:
+        metrics.update(op_measurements=completed["measurements"], op_units=completed["units"])
     complete = (bool(coverage["required"]) and not missing_analyses
-                and not (method_missing if step == "A06" else coverage["missing"])
+                and explicit_valid and not method_missing and (step == "A06" or not coverage["missing"])
                 and all(row["status"] == "PASS" for row in studies)
-                and all(row["status"] == "PASS" for row in attributed))
+                and (step == "A06" or all(row["status"] == "PASS" for row in attributed
+                    if _method_matches(_measurement_requirements(spec)[0].get(row["name"], {}), row))))
     status = "FAIL" if violations or any(row["status"] == "FAIL" for row in studies) else "PASS" if complete else "NOT_MEASURED"
-    absent = method_missing if step == "A06" else coverage["missing"]
+    absent = method_missing if step == "A06" else sorted(set(method_missing) | set(coverage["missing"]))
     detail = ("native study methods cover source requirements" if complete and step == "A06" else
               "native study measurements cover source requirements" if complete else
               "explicit native studies retained; whole-block measurement coverage remains incomplete")
@@ -636,9 +852,13 @@ def _bound_studies(project, name, config, options, run, step):
         detail += "; source requirements missing: " + ", ".join(absent)
     if missing_analyses:
         detail += "; source analyses missing: " + ", ".join(missing_analyses)
+    if not explicit_valid:
+        detail += "; explicit required measurement names are invalid"
     result = _result(status, detail,
                    outputs=outputs, metrics=metrics, executions=executions)
     result["native_inputs"] = native_inputs
+    if completed is not None:
+        result["reused_native"] = True
     return result
 
 
@@ -651,9 +871,36 @@ def _has_incremental_study(project, name, config):
         entry.get("kind") == "incremental_capture" for entry in entries)
 
 
+def _measurement_bindings(netlist, spec_path, config):
+    from analog_meas_from_spec_gen import measurement_commands
+
+    normalize = lambda key: sweep.normalize_spec_label(str(key)) or str(key).casefold()
+    topology = _read(netlist.parent / "topology.json")
+    testbench = topology.get("testbench") if isinstance(topology, dict) else None
+    defaults = testbench.get("measurements") if isinstance(testbench, dict) else None
+    overridden = {"netlist", "spec", "testbench", "nominal_testbench", "testbench_inputs"}
+    methods = ({normalize(key): value for key, value in defaults.items()}
+               if isinstance(defaults, dict) and not overridden.intersection(config)
+               and not (netlist.parent / "testbench_inputs.json").is_file() else {})
+    source = _read(spec_path) or {}
+    for row in source.get("specs") or []:
+        if isinstance(row, dict) and "measurement" in row:
+            methods[normalize(row.get("name", ""))] = row["measurement"]
+    for key, binding in methods.items():
+        try:
+            commands, _ = measurement_commands(key, binding)
+        except ValueError:
+            methods[key] = None
+            continue
+        if key not in _measurement_names("\n".join(commands)):
+            methods[key] = None
+    return methods
+
+
 def _nominal(project, name, config, options, run, *, step="A07"):
     netlist, deck, spec_path = _inputs(project, name, config)
     declared_inputs = {}
+    studies = None
     if step == "A07":
         try:
             if _testbench_inputs_path(project, name, config) is not None:
@@ -671,7 +918,14 @@ def _nominal(project, name, config, options, run, *, step="A07"):
 
     def result(status, detail, **values):
         measured_inputs = values.pop("native_inputs", {})
-        return {**_result(status, detail, **values), "native_inputs": {**native_inputs, **measured_inputs}}
+        if studies is not None:
+            values["outputs"] = list(dict.fromkeys([*studies["outputs"], *values.get("outputs", [])]))
+            current = values.get("executions", [])
+            values["executions"] = [row for row in studies["executions"] if row not in current] + current
+        row = {**_result(status, detail, **values), "native_inputs": {**native_inputs, **measured_inputs}}
+        if studies is not None and studies.get("reused_native"):
+            row["reused_native"] = True
+        return row
 
     status, detail, required = _validate_deck(netlist, deck, config)
     if status != "PASS":
@@ -683,9 +937,24 @@ def _nominal(project, name, config, options, run, *, step="A07"):
                           native_inputs=studies.get("native_inputs", {}))
         return result(status, detail)
     if step == "A07":
-        readiness, missing = _source_deck_coverage(spec_path, deck)
-        if missing:
+        if _completed_op(project, name, config, options) is not None:
             studies = _bound_studies(project, name, config, options, run, step)
+            if studies["status"] == "FAIL" or (
+                    set(studies["metrics"]["analysis_coverage"]["source_required"]) <= {".op"}
+                    and not studies["metrics"]["analysis_coverage"]["missing"]
+                    and not studies["metrics"]["measurement_definition_coverage"]["missing"]):
+                return result(studies["status"], studies["detail"], metrics=studies["metrics"],
+                              native_inputs=studies.get("native_inputs", {}))
+        readiness, missing = _source_deck_coverage(spec_path, deck)
+        if studies is not None:
+            for field, present in (("measurement_definition_coverage", "defined"), ("analysis_coverage", "observed")):
+                coverage = readiness[field]
+                coverage[present] = sorted(set(coverage[present]) | set(studies["metrics"][field][present]))
+                coverage["missing"] = sorted(set(coverage["source_required"]) - set(coverage[present]))
+            missing = any(readiness[field]["missing"] for field in ("measurement_definition_coverage", "analysis_coverage"))
+        if missing:
+            if studies is None:
+                studies = _bound_studies(project, name, config, options, run, step)
             if studies is not None:
                 return result(studies["status"], studies["detail"],
                               metrics={**readiness, **studies["metrics"]}, outputs=studies["outputs"],
@@ -699,7 +968,9 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     # Retention verifies ngspice's own live -o stream. The executor's captured
     # stdout log is written only after exit and cannot identify running work.
     native_log = _attempt(project, step, name) / "ngspice.log"
-    execution = run("@ngspice", ["-b", str(deck), "-o", str(native_log)],
+    native_report = native_log.with_name("measures.json")
+    execution = run("@ngspice", ["-b", str(deck), "-o", str(native_log),
+                                  "--json-measure=" + str(native_report)],
                     cwd=deck.parent, outputs=[str(native_log)])
     execution = {**execution, "stdout_path": str(native_log)}
     transcript = _log_text(execution)
@@ -707,19 +978,76 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     for match in sweep._MEAS_LINE_RE.finditer(transcript):
         for key, value in sweep._KV_RE.findall(match.group(1)):
             metrics.setdefault(key.casefold(), float(value))
+    from flow_native_analog import _source_unit_value
+    source_required = _source_measurement_coverage(spec_path, [])["required"]
+    required = sorted(set(required) | set(source_required))
+    limits = _bounds(spec_path, config, required)
+    bindings = _measurement_bindings(netlist, spec_path, config)
+    methods = _measurement_methods(_deck_text(deck))
+    selected = {row["label"] for row in methods if row["label"] in source_required}
+    requirements, _ = _measurement_requirements(spec_path)
+    report = _read(native_report)
+    report = report if isinstance(report, list) else []
+    scalars = _meas_scalars(transcript)
+    measured_values = dict(metrics)
+    for key in source_required:
+        measured_values.pop(key, None)
+    canonical = []
+    for key in sorted(selected):
+        candidates = [row for row in methods if row["label"] == key]
+        applicable = [row for row in candidates if _method_matches(requirements.get(key, {}), row)]
+        observations = []
+        for method in applicable:
+            if method["kind"] == "echo":
+                # A transcript scalar cannot disambiguate duplicate echo labels.
+                if len(candidates) == 1:
+                    observations.append(scalars.get(key))
+            elif method["kind"] == "meas":
+                observations.extend(row.get("value") if row.get("pass") is True else None
+                    for row in report if isinstance(row, dict)
+                    and _measurement_key(row.get("name", "")) == key
+                    and str(row.get("analysis", "")).upper() == method["analysis"]
+                    and str(row.get("type", "")).upper() == method["statistic"])
+        if not observations:
+            observations = [None]
+        outcomes = []
+        for native_value in observations:
+            binding = dict(bindings.get(key) or {})
+            if applicable:
+                unit = binding.get("unit") if "unit" in binding else applicable[0].get("unit")
+                binding = {**binding, **applicable[0], "unit": unit}
+            rows = _context_rows(spec_path, {"measurements": {key: binding}}, {key: native_value})
+            canonical.extend(rows)
+            outcomes.extend(rows)
+        if outcomes and all(row["status"] == "PASS" for row in outcomes):
+            measured_values[key] = outcomes[-1]["value"]
+    retained = [row for row in (studies["metrics"]["attributed_measurements"] if studies is not None else [])
+                if row["name"] not in selected]
+    for row in retained:
+        if row["status"] == "PASS":
+            measured_values[row["name"]] = row["value"]
+    if studies is not None:
+        metrics = {**studies["metrics"], **readiness, **metrics}
+    if canonical or retained:
+        metrics["attributed_measurements"] = [*retained, *canonical]
+        metrics["measured_spec_violations"] = sorted({row["label"] for row in
+            metrics["attributed_measurements"] if row["violation"]})
+        metrics["ungraded_native_units"] = sorted({row["label"] for row in
+            metrics["attributed_measurements"] if row["status"] != "PASS"})
     failures = sweep._scan_analysis_failures(transcript)
     aborted = re.search(r"(?im)\bfatal(?: error)?\b|\bsimulation(?:\(s\)|s)?\s+aborted\b|\btimestep too small\b", transcript)
     native_failure = bool(failures[0] or failures[1] or failures[2] or aborted)
     rc = execution.get("returncode")
     interrupted = isinstance(rc, int) and (rc < 0 or rc in (130, 137, 143))
     coverage = _source_measurement_coverage(spec_path, [
-        {"name": key, "value": value, "status": "PASS"} for key, value in metrics.items()])
+        {"name": key, "value": value, "status": "PASS"} for key, value in measured_values.items()])
     if coverage["required"]:
         required = sorted(set(required) | set(coverage["required"]))
         metrics["source_measurement_coverage"] = coverage
-    missing = [key for key in required if key not in metrics or not math.isfinite(metrics[key])]
-    limits = _bounds(spec_path, config, required)
-    malformed, violated = [], []
+    missing = [key for key in required if not isinstance(measured_values.get(key), (int, float))
+               or not math.isfinite(measured_values[key])]
+    malformed = []
+    violated = [row["label"] for row in canonical if row["violation"]]
     for key in required:
         bound = limits.get(key)
         if not isinstance(bound, dict) or not any(k in bound for k in ("min", "max")):
@@ -732,8 +1060,8 @@ def _nominal(project, name, config, options, run, *, step="A07"):
             if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit):
                 malformed.append(key)
                 continue
-            if key not in missing and ((edge == "min" and metrics[key] < limit)
-                                       or (edge == "max" and metrics[key] > limit)):
+            if key not in missing and ((edge == "min" and measured_values[key] < limit)
+                                       or (edge == "max" and measured_values[key] > limit)):
                 violated.append(key)
     # Partial coverage removes PASS; it cannot erase a measured violation.
     if violated:
@@ -799,6 +1127,8 @@ def run_step(step_id, project, block, options, run):
                 result = _result(studies["status"], studies["detail"], outputs=studies["outputs"],
                     metrics=studies["metrics"], executions=studies["executions"])
                 result["native_inputs"] = studies.get("native_inputs", {})
+                if studies.get("reused_native"):
+                    result["reused_native"] = True
                 return result
             return _result(status, detail, outputs=outputs, metrics=metrics)
         coverage, missing = _source_deck_coverage(spec, deck)
@@ -812,17 +1142,22 @@ def run_step(step_id, project, block, options, run):
             outputs += [str(path) for path in (report, generated) if path.is_file()]
             if execution.get("returncode") != 0:
                 return _result("NOT_MEASURED", "source measurement generation did not complete", outputs=outputs, executions=executions)
-        if missing:
+        studies = _bound_studies(project, name, config, options, run, step_id) if (
+            _completed_op(project, name, config, options) is not None) else None
+        if missing or studies is not None:
             status, detail = "NOT_MEASURED", missing
-            studies = _bound_studies(project, name, config, options, run, step_id)
+            if studies is None:
+                studies = _bound_studies(project, name, config, options, run, step_id)
             if studies is not None:
                 status, detail = studies["status"], studies["detail"]
                 metrics.update(studies["metrics"])
                 outputs += studies["outputs"]
                 executions += studies["executions"]
         result = _result(status, detail, outputs=outputs, metrics=metrics, executions=executions)
-        if missing and studies is not None:
+        if studies is not None:
             result["native_inputs"] = studies.get("native_inputs", {})
+            if studies.get("reused_native"):
+                result["reused_native"] = True
         return result
     if step_id in ("A07", "A10"):
         if step_id == "A07" and config.get("nominal_testbench"):

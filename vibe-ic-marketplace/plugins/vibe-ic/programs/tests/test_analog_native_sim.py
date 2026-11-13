@@ -9,7 +9,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import sys
 
 import pytest
 
@@ -140,8 +139,8 @@ def _performance_deck(project, *, analyses=True, definitions=True):
     if analyses:
         extra += "dc v1 0 1 0.1\nac dec 10 1 1Meg\n"
     if definitions:
-        extra += ('let draw = abs(i(v1))*1e6\necho "MEAS iq=" $&draw\n'
-                  'meas dc dropout find v(in) when v(out)=0.9\n'
+        text = text.replace('.endc', 'let draw = -i(v1)\necho "MEAS iq=" $&draw\n.endc')
+        extra += ('meas dc dropout find v(in) at=0.9\n'
                   'meas ac psrr find vdb(out) at=1\n')
     deck.write_text(text.replace(".endc", extra + ".endc"))
     return deck
@@ -179,11 +178,13 @@ def test_a07_declared_inputs_render_and_measure_without_changing_canonical_deck(
         assert program == "@ngspice"
         assert "meas ac psrr" in calls[-1].read_text()
         assert sim._validate_deck(project / "phase3/analog/stage/stage.sp", calls[-1], {})[0] == "PASS"
-        return {"returncode": 0, "stdout": f"MEAS vout={vout} iq=20 dropout=0.3 psrr=50 supply_monitor=1\n"}
+        return _native_context_output(f"MEAS vout={vout} iq=2e-5 supply_monitor=1\n", [
+            {"name": "dropout", "analysis": "dc", "type": "find", "pass": True, "value": 0.3},
+            {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}])(program, argv, **kwargs)
     result = sim.run_step("A07", project, {"name": "stage"}, _options(config=config), run)
-    assert result["status"] == expected
+    assert result["status"] == expected, result
     assert len(calls) == 1 and calls[0] != canonical
-    assert result["metrics"]["iq"] == 20
+    assert result["metrics"]["iq"] == 2e-5
     assert result["native_inputs"]["testbench_inputs"]["path"] == str(declaration)
     assert canonical.read_bytes() == before
 
@@ -273,8 +274,10 @@ def test_a07_all_source_metrics_measured_and_within_bounds_pass(project):
     assert a06["status"] == "PASS"
     assert a06["metrics"]["analysis_coverage"]["missing"] == []
     assert a06["metrics"]["measurement_definition_coverage"]["missing"] == []
-    result = sim.run_step("A07", project, {"name": "stage"}, _options(), lambda *a, **k: {
-        "returncode": 0, "stdout": "MEAS vout=1.2\ndropout = 0.3\niq = 20\npsrr = 50\n"})
+    result = sim.run_step("A07", project, {"name": "stage"}, _options(), _native_context_output(
+        "MEAS vout=1.2 iq=2e-5\n", [
+            {"name": "dropout", "analysis": "dc", "type": "find", "pass": True, "value": 0.3},
+            {"name": "psrr", "analysis": "ac", "type": "find", "pass": True, "value": 50}]))
     assert result["status"] == "PASS"
     assert result["metrics"]["source_measurement_coverage"]["missing"] == []
 
@@ -302,6 +305,368 @@ def _retained_native_study(project, vout=1.2):
     result_path = destination / "result.json"
     result_path.write_text(json.dumps(record))
     return {"testbench": str(template), "bindings": str(binding_path), "result": str(result_path)}
+
+
+def _completed_a05(project, *, iq=30e-6, extra_specs=()):
+    block = project / "phase3/analog/stage"
+    (block / "spec.json").write_text(json.dumps({"specs": [
+        {"name": "vout", "min": 1.1, "max": 1.3, "unit": "V"},
+        {"name": "iq", "max": 50, "unit": "µA"}, *extra_specs]}))
+    scratch = project / "reports/native/scratch"
+    scratch.mkdir(parents=True)
+    deck, log, stdout = (scratch / name for name in ("native-op.sp", "ngspice.log", "command.log"))
+    deck.write_text('.include "stage.sp"\nxdut in out stage\nv1 in 0 1\n.control\nop\n'
+                    'let output = v(out)\nlet current = -i(v1)\n'
+                    'echo "MEAS vout=" $&output\necho "MEAS iq=" $&current\n.endc\n.end\n')
+    log.write_text(f'Doing analysis at TEMP = 27 and TNOM = 27\nMEAS vout=1.2 iq={iq}\n')
+    stdout.write_text('Batch mode; comments and warnings go to log-file\n')
+    execution = {"program": "@ngspice", "args": ["-b", "-o", str(log), str(deck)],
+                 "returncode": 0, "log": str(stdout), "outputs": [str(deck), str(log)]}
+    row = {"step": "A05", "block": "stage", "status": "PASS", "detail": "operating point only",
+           "outputs": [str(deck), str(log)], "executions": [execution],
+           "metrics": {"op_measurements": {"vout": 1.2, "iq": iq},
+                       "op_units": {"vout": "V", "iq": "A"}}}
+    return _options(previous_results={"A05": {"stage": row}}), row
+
+
+def _native_context_output(transcript, records):
+    def run(program, argv, **kwargs):
+        report = next((arg.split("=", 1)[1] for arg in argv if arg.startswith("--json-measure=")), None)
+        if report is not None and records is not None:
+            Path(report).write_text(json.dumps(records))
+        return {"returncode": 0, "stdout": transcript}
+    return run
+
+
+def _canonical_context_case(project, *, analysis="OP", statistic="AVG", start=0):
+    options, prior = _completed_a05(project, extra_specs=[{
+        "name": "settling", "max": 1, "unit": "s",
+        "measurement": {"analysis": "TRAN", "expression": "time", "unit": "s",
+                        "statistic": "AVG", "from_s": 0, "to_s": 1e-6}}])
+    block = project / "phase3/analog/stage"
+    source = json.loads((block / "spec.json").read_text())
+    binding = {"analysis": analysis, "expression": "-i(v1)", "unit": "A"}
+    if analysis == "TRAN":
+        binding.update(statistic="AVG", from_s=0, to_s=1e-6)
+        prior["metrics"]["op_measurements"].pop("iq")
+        prior["metrics"]["op_units"].pop("iq")
+    source["specs"][1]["measurement"] = binding
+    (block / "spec.json").write_text(json.dumps(source))
+    (block / "tb_stage.sp").write_text(
+        '.include "stage.sp"\nxdut in out stage\nv1 in 0 1\n.control\nop\n'
+        'let current=-i(v1)\necho "MEAS iq=" $&current\ntran 1n 1u\n'
+        f'meas tran settling {statistic} time from={start} to=1u\n.endc\n.end\n')
+    return options
+
+
+@pytest.mark.parametrize("payload,analysis,expected", [
+    ("MEAS iq=6e-5\n", "OP", "FAIL"),
+    ("MEAS iq=3e-5\n", "OP", "PASS"),
+    ("", "OP", "NOT_MEASURED"),
+    ("MEAS iq=nan\n", "OP", "NOT_MEASURED"),
+    ("MEAS iq=inf\n", "OP", "NOT_MEASURED"),
+    ("MEAS iq=3e-5\n", "TRAN", "NOT_MEASURED"),
+])
+def test_canonical_current_outcome_does_not_borrow_another_native_context(project, payload, analysis, expected):
+    options = _canonical_context_case(project, analysis=analysis)
+    result = sim.run_step("A07", project, {"name": "stage"}, options,
+        _native_context_output(payload + "settling = 0.2\n", [
+            {"name": "settling", "analysis": "tran", "type": "avg", "unit": "",
+             "pass": True, "value": 0.2}]))
+    assert result["status"] == expected, result["detail"]
+    if expected == "NOT_MEASURED":
+        assert "iq" in result["metrics"]["source_measurement_coverage"]["missing"]
+
+
+def test_completed_op_primary_scalar_is_not_replaced_by_node_inventory(project):
+    options, prior = _completed_a05(project)
+    log = Path(prior["executions"][0]["args"][2])
+    log.write_text("vout = 1.2000000000123\n" + log.read_text())
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == "PASS", result["detail"]
+    assert result["metrics"]["op_measurements"]["vout"] == 1.2
+
+
+@pytest.mark.parametrize("records,expected", [
+    (None, "NOT_MEASURED"),
+    ([{"name": "settling", "analysis": "op", "type": "avg", "pass": True, "value": 0.2}], "NOT_MEASURED"),
+    ([{"name": "settling", "analysis": "tran", "type": "max", "pass": True, "value": 0.2}], "NOT_MEASURED"),
+    ([{"name": "settling", "analysis": "tran", "type": "avg", "pass": False, "value": None}], "NOT_MEASURED"),
+    ([{"name": "settling", "analysis": "tran", "type": "avg", "pass": True, "value": None}], "NOT_MEASURED"),
+    ([{"name": "settling", "analysis": "tran", "type": "avg", "pass": True, "value": 0.2},
+      {"name": "settling", "analysis": "tran", "type": "avg", "pass": True, "value": 1.2}], "FAIL"),
+    ([{"name": "settling", "analysis": "tran", "type": "avg", "pass": True, "value": 0.2},
+      {"name": "settling", "analysis": "tran", "type": "avg", "pass": False, "value": None}], "NOT_MEASURED"),
+])
+def test_canonical_native_report_keeps_analysis_failure_and_duplicate_outcomes(project, records, expected):
+    options = _canonical_context_case(project)
+    result = sim.run_step("A07", project, {"name": "stage"}, options,
+        _native_context_output("MEAS iq=3e-5\nsettling = 0.2\n", records))
+    assert result["status"] == expected, result["detail"]
+
+
+@pytest.mark.parametrize("statistic,start", [("MAX", 0), ("AVG", "100n")])
+def test_source_statistic_and_window_are_not_supplied_by_another_method(project, statistic, start):
+    options = _canonical_context_case(project, statistic=statistic, start=start)
+    result = sim.run_step("A07", project, {"name": "stage"}, options,
+        _native_context_output("MEAS iq=3e-5\nsettling = 0.2\n", [
+            {"name": "settling", "analysis": "tran", "type": statistic.lower(),
+             "pass": True, "value": 0.2}]))
+    assert result["status"] == "NOT_MEASURED", result["detail"]
+
+
+@pytest.mark.parametrize("step", ["A06", "A07"])
+def test_completed_a05_op_is_consumed_without_sidecar_or_duplicate_execution(project, step):
+    options, row = _completed_a05(project)
+    result = sim.run_step(step, project, {"name": "stage"}, options, _never)
+    assert result["status"] == "PASS", result["detail"]
+    assert result["reused_native"] is True
+    assert result["metrics"]["op_measurements"] == {"vout": 1.2, "iq": 30e-6}
+    assert result["metrics"]["op_units"] == {"vout": "V", "iq": "A"}
+    assert set(row["outputs"]) <= set(result["outputs"])
+    graded = {item["name"]: item for item in result["metrics"]["attributed_measurements"]}
+    assert graded["iq"]["value"] == pytest.approx(30)
+    assert graded["iq"]["native_value"] == 30e-6
+    assert graded["iq"]["unit"] == "µA"
+
+
+@pytest.mark.parametrize("step", ["A06", "A07"])
+@pytest.mark.parametrize("iq,expected", [(30e-6, "NOT_MEASURED"), (60e-6, "FAIL")])
+def test_partial_completed_op_keeps_missing_analyses_and_original_violation(project, step, iq, expected):
+    options, _ = _completed_a05(project, iq=iq, extra_specs=[
+        {"name": "psrr", "min": 40, "unit": "dB"}, {"name": "dropout", "max": 0.5, "unit": "V"}])
+    result = sim.run_step(step, project, {"name": "stage"}, options, _never)
+    assert result["status"] == expected, result["detail"]
+    assert result["metrics"]["source_measurement_coverage"]["missing"] == ["dropout", "psrr"]
+    assert result["metrics"]["analysis_coverage"]["missing"] == [".ac", ".dc"]
+    assert result["metrics"]["measured_spec_violations"] == ([] if iq < 50e-6 else ["iq"])
+
+
+@pytest.mark.parametrize("defect", ["missing_log", "missing_deck", "missing_unit", "mismatch", "nonfinite"])
+def test_completed_op_requires_native_values_methods_and_units(project, defect):
+    options, row = _completed_a05(project)
+    if defect == "missing_log":
+        Path(row["executions"][0]["args"][2]).unlink()
+    elif defect == "missing_deck":
+        Path(row["executions"][0]["args"][-1]).unlink()
+    elif defect == "missing_unit":
+        row["metrics"]["op_units"].clear()
+    elif defect == "mismatch":
+        row["metrics"]["op_measurements"]["iq"] = 0
+    else:
+        Path(row["executions"][0]["args"][2]).write_text("MEAS vout=nan iq=nan\n")
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("status,code,diagnostic,expected", [
+    ("FAIL", 0, "", "FAIL"), ("PASS", 1, "", "FAIL"),
+    ("PASS", 0, "Error: operating point analysis failed\n", "FAIL"),
+    ("PASS", 143, "", "NOT_MEASURED")])
+def test_completed_op_preserves_native_failure_and_interruption(project, status, code, diagnostic, expected):
+    options, row = _completed_a05(project)
+    row["status"] = status
+    row["executions"][0]["returncode"] = code
+    log = Path(row["executions"][0]["args"][2])
+    log.write_text(log.read_text() + diagnostic)
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == expected
+
+
+@pytest.mark.parametrize("binding", [None, {},
+    {"analysis": "TRAN", "expression": "v(out)", "unit": "V"},
+    {"analysis": "OP", "expression": "1", "unit": "V"},
+    {"analysis": "OP", "expression": "unknown", "unit": "V"},
+    {"analysis": "OP", "expression": "v(out)\ninvalid", "unit": "V"},
+])
+def test_completed_op_does_not_override_source_owned_non_op_or_invalid_method(project, binding):
+    options, _ = _completed_a05(project)
+    spec = project / "phase3/analog/stage/spec.json"
+    source = json.loads(spec.read_text())
+    source["specs"][0]["measurement"] = binding
+    spec.write_text(json.dumps(source))
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == "NOT_MEASURED"
+    assert "vout" in result["metrics"]["source_measurement_coverage"]["missing"]
+
+
+def test_completed_op_does_not_skip_delivered_non_op_work(project):
+    options, row = _completed_a05(project, extra_specs=[{
+        "name": "settling", "max": 1, "unit": "s",
+        "measurement": {"analysis": "TRAN", "expression": "time", "unit": "s",
+                        "statistic": "AVG", "from_s": 0, "to_s": 1e-6}}])
+    deck = project / "phase3/analog/stage/tb_stage.sp"
+    deck.write_text(deck.read_text().replace("meas tran level", "meas tran settling")
+                   .replace("avg v(out)", "avg time").replace("from=100n", "from=0"))
+    calls = []
+    def run(program, argv, **kwargs):
+        calls.append((program, argv))
+        return _native_context_output("settling = 0.2\n", [{"name":"settling", "analysis":"tran", "type":"avg", "pass":True, "value":0.2}])(program, argv, **kwargs)
+    result = sim.run_step("A07", project, {"name": "stage"}, options, run)
+    assert len(calls) == 1 and calls[0][0] == "@ngspice"
+    assert str(deck) in calls[0][1]
+    assert row["executions"][0]["args"][-1] not in calls[0][1]
+    assert result["status"] == "PASS", result["detail"]
+    assert result["metrics"]["source_measurement_coverage"]["missing"] == []
+    assert result["metrics"]["measurement_definition_coverage"]["missing"] == []
+    assert result["metrics"]["analysis_coverage"]["missing"] == []
+
+
+def test_completed_op_cannot_overwrite_a_new_canonical_measurement_violation(project):
+    options, row = _completed_a05(project, extra_specs=[{
+        "name": "settling", "max": 1, "unit": "s",
+        "measurement": {"analysis": "TRAN", "expression": "time", "unit": "s",
+                        "statistic": "AVG", "from_s": 0, "to_s": 1e-6}}])
+    spec = project / "phase3/analog/stage/spec.json"
+    source = json.loads(spec.read_text())
+    source["specs"][0]["measurement"] = {"analysis": "OP", "expression": "v(out)", "unit": "V"}
+    spec.write_text(json.dumps(source))
+    deck = project / "phase3/analog/stage/tb_stage.sp"
+    deck.write_text(deck.read_text().replace(".control\n", ' .control\nop\nlet output = v(out)\necho "MEAS vout=" $&output\n'.lstrip())
+        .replace("meas tran level", "meas tran settling")
+        .replace("avg v(out)", "avg time").replace("from=100n", "from=0"))
+    result = sim.run_step("A07", project, {"name": "stage"}, options,
+        _native_context_output("MEAS vout=1.5\nsettling = 0.2\n", [{"name":"settling", "analysis":"tran", "type":"avg", "pass":True, "value":0.2}]))
+    assert result["status"] == "FAIL", result["detail"]
+    assert result["metrics"]["vout"] == 1.5
+    assert result["metrics"]["op_measurements"]["vout"] == 1.2
+
+
+@pytest.mark.parametrize("unit,native_value,expected,source_value,limits", [
+    ("A", 30e-6, "PASS", 30, None), ("A", 60e-6, "FAIL", 60, None),
+    ("mA", 0.06, "FAIL", 60, None), ("µA", 30, "PASS", 30, None),
+    ("V", 60e-6, "NOT_MEASURED", None, None),
+    ("", 60e-6, "NOT_MEASURED", None, None),
+    ("A", 60e-6, "FAIL", 60, {"iq": {"max": 100, "unit": "µA"},
+        "vout": {"min": 1.1, "max": 1.3, "unit": "V"}, "settling": {"max": 1, "unit": "s"}}),
+])
+@pytest.mark.parametrize("binding_source", ["source", "topology"])
+def test_new_canonical_current_uses_its_native_unit_before_source_limits(
+        project, unit, native_value, expected, source_value, limits, binding_source):
+    options, _ = _completed_a05(project, extra_specs=[{
+        "name": "settling", "max": 1, "unit": "s",
+        "measurement": {"analysis": "TRAN", "expression": "time", "unit": "s",
+                        "statistic": "AVG", "from_s": 0, "to_s": 1e-6}}])
+    if limits is not None:
+        options["config"] = {"blocks": {"stage": {"limits": limits}}}
+    bdir = project / "phase3/analog/stage"
+    source = json.loads((bdir / "spec.json").read_text())
+    expression = {"mA": "-i(v1)*1e3", "µA": "-i(v1)*1e6", "V": "v(out)"}.get(unit, "-i(v1)")
+    binding = {"analysis": "OP", "expression": expression, "unit": unit}
+    if binding_source == "source":
+        source["specs"][1]["measurement"] = binding
+    else:
+        (bdir / "topology.json").write_text(json.dumps({
+            "testbench": {"measurements": {"iq": binding}}}))
+    (bdir / "spec.json").write_text(json.dumps(source))
+    (bdir / "tb_stage.sp").write_text(
+        '.include "stage.sp"\nxdut in out stage\nv1 in 0 1\n.control\nop\n'
+        f'let current={expression}\necho "MEAS iq=" $&current\n'
+        'tran 1n 1u\nmeas tran settling avg time from=0 to=1u\n.endc\n.end\n')
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(args)
+        return _native_context_output(f"MEAS iq={native_value}\nsettling = 0.2\n", [{"name":"settling", "analysis":"tran", "type":"avg", "pass":True, "value":0.2}])(*args, **kwargs)
+    result = sim.run_step("A07", project, {"name": "stage"}, options, run)
+    assert len(calls) == 1
+    assert result["status"] == expected, result["detail"]
+    assert result["metrics"]["iq"] == native_value
+    current = next(item for item in reversed(result["metrics"]["attributed_measurements"])
+                   if item["name"] == "iq")
+    assert current["name"] == "iq"
+    assert current["native_value"] == native_value
+    assert current["native_unit"] == unit
+    assert current["unit"] == "µA"
+    if source_value is None:
+        assert current["status"] == "NOT_MEASURED"
+        assert "iq" in result["metrics"]["source_measurement_coverage"]["missing"]
+    else:
+        assert current["value"] == pytest.approx(source_value)
+        assert current["violation"] is (expected == "FAIL")
+
+
+@pytest.mark.parametrize("binding", [None, {}, {"analysis": "OP", "expression": "1", "unit": "A"}])
+def test_invalid_source_unit_binding_never_borrows_topology_units(project, binding):
+    options, _ = _completed_a05(project, extra_specs=[{
+        "name": "settling", "max": 1, "unit": "s",
+        "measurement": {"analysis": "TRAN", "expression": "time", "unit": "s",
+                        "statistic": "AVG", "from_s": 0, "to_s": 1e-6}}])
+    bdir = project / "phase3/analog/stage"
+    source = json.loads((bdir / "spec.json").read_text())
+    source["specs"][1]["measurement"] = binding
+    (bdir / "spec.json").write_text(json.dumps(source))
+    (bdir / "topology.json").write_text(json.dumps({"testbench": {"measurements": {
+        "iq": {"analysis": "OP", "expression": "-i(v1)", "unit": "A"}}}}))
+    (bdir / "tb_stage.sp").write_text(
+        '.include "stage.sp"\nxdut in out stage\nv1 in 0 1\n.control\nop\n'
+        'let current=-i(v1)\necho "MEAS iq=" $&current\n'
+        'tran 1n 1u\nmeas tran settling avg time from=0 to=1u\n.endc\n.end\n')
+    result = sim.run_step("A07", project, {"name": "stage"}, options,
+        lambda *args, **kwargs: {"returncode": 0, "stdout": "MEAS iq=6e-5\nsettling = 0.2\n"})
+    assert result["status"] == "NOT_MEASURED", result["detail"]
+    assert "iq" in result["metrics"]["source_measurement_coverage"]["missing"]
+
+
+def test_completed_op_method_coverage_does_not_invent_numeric_limits(project):
+    options, _ = _completed_a05(project)
+    spec = project / "phase3/analog/stage/spec.json"
+    source = json.loads(spec.read_text())
+    source["specs"][0] = {"name": "vout", "target": 1.2, "unit": "V"}
+    spec.write_text(json.dumps(source))
+    methods = sim.run_step("A06", project, {"name": "stage"}, options, _never)
+    assert methods["status"] == "PASS"
+    assert methods["metrics"]["measurement_definition_coverage"]["missing"] == []
+    measured = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert measured["status"] == "NOT_MEASURED"
+    assert measured["metrics"]["source_measurement_coverage"]["missing"] == ["vout"]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"nominal_testbench": "phase3/analog/stage/tb_stage.sp"},
+    {"testbench": "phase3/analog/stage/tb_stage.sp"},
+    {"netlist": "phase3/analog/stage/stage.sp"},
+    {"spec": "phase3/analog/stage/spec.json"},
+])
+def test_completed_op_does_not_supply_an_explicit_different_nominal_view(project, overrides):
+    options, _ = _completed_a05(project)
+    options["config"] = {"blocks": {"stage": overrides}}
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == "NOT_MEASURED"
+    assert not result.get("reused_native")
+
+
+def test_completed_op_does_not_override_explicit_a05_custom_deck(project):
+    options, row = _completed_a05(project)
+    options["config"] = {"steps": {"A05": {"op_deck": row["outputs"][0]}}}
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == "NOT_MEASURED"
+    assert not result.get("reused_native")
+
+
+def test_completed_op_native_pass_cannot_erase_an_explicit_study_violation(project):
+    entry = _retained_native_study(project, vout=1.5)
+    options, _ = _completed_a05(project)
+    options["config"] = {"blocks": {"stage": {"measurement_studies": [entry]}}}
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == "FAIL"
+    assert "vout" in result["metrics"]["measured_spec_violations"]
+
+
+def test_completed_op_wrong_native_dimension_is_unmeasured(project):
+    options, row = _completed_a05(project)
+    row["metrics"]["op_units"]["iq"] = "V"
+    result = sim.run_step("A07", project, {"name": "stage"}, options, _never)
+    assert result["status"] == "NOT_MEASURED"
+    assert "iq" in result["metrics"]["source_measurement_coverage"]["missing"]
+
+
+@pytest.mark.parametrize("step", ["A06", "A07"])
+def test_completed_op_cannot_remove_an_explicit_additional_measurement(project, step):
+    options, _ = _completed_a05(project)
+    options["config"] = {"blocks": {"stage": {"required_measurements": ["vout", "iq", "extra"]}}}
+    result = sim.run_step(step, project, {"name": "stage"}, options, _never)
+    assert result["status"] == "NOT_MEASURED"
+    assert "extra" in result["detail"]
 
 
 @pytest.mark.parametrize("source", ["sidecar", "config", "previous"])
@@ -412,7 +777,8 @@ def test_a07_uses_native_result_and_propagates_failure(project, transcript, retu
     assert result["status"] == expected
     assert calls[0][0] == "@ngspice"
     log = result["executions"][0]["stdout_path"]
-    assert calls[0][1] == ["-b", str(project / "phase3/analog/stage/tb_stage.sp"), "-o", log]
+    assert calls[0][1][:4] == ["-b", str(project / "phase3/analog/stage/tb_stage.sp"), "-o", log]
+    assert calls[0][1][4].startswith("--json-measure=")
     assert calls[0][2]["outputs"] == [log]
     assert len(result["executions"]) == 1
 
@@ -434,7 +800,8 @@ def test_a07_override_inputs_reach_native_execution(project):
     expected = {role: {"path": str(path)}
                 for role, path in (("netlist", netlist), ("testbench", deck), ("spec", spec))}
     def run(program, argv, **kwargs):
-        assert argv == ["-b", str(deck), "-o", kwargs["outputs"][0]]
+        assert argv[:4] == ["-b", str(deck), "-o", kwargs["outputs"][0]]
+        assert argv[4].startswith("--json-measure=")
         deck.write_text("* changed after native execution started\n")
         return {"returncode": 0, "stdout": "level = 1.0\n"}
     options = _options(config={"blocks": {"stage": {
@@ -1116,3 +1483,40 @@ def test_nominal_producer_owns_live_log_and_consumes_native_stream(project, tran
     assert first["metrics"]["level"] == second["metrics"]["level"]
     assert first["executions"][0]["stdout_path"] != second["executions"][0]["stdout_path"]
     assert len(calls) == 2
+
+
+def test_real_ngspice_measurement_json_preserves_analysis_and_original_limit(project):
+    if not shutil.which('ngspice'):
+        pytest.skip('native ngspice required')
+    bdir = project / 'phase3/analog/stage'
+    (bdir / 'spec.json').write_text(json.dumps({'specs': [
+        {'name': 'vout', 'min': 0.9, 'max': 1.1, 'unit': 'V',
+         'measurement': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}},
+        {'name': 'settling', 'min': 0.9, 'max': 1.1, 'unit': 'V',
+         'measurement': {'analysis': 'TRAN', 'expression': 'v(out)', 'unit': 'V',
+                         'statistic': 'AVG', 'from_s': 0, 'to_s': 1e-6}}]}))
+    (bdir / 'tb_stage.sp').write_text(
+        '.include "stage.sp"\nxdut in out stage\nv1 in 0 1\nrload out 0 1e9\n'
+        '.control\nop\nlet voltage=v(out)\necho "MEAS vout=" $&voltage\n'
+        'tran 1n 1u\nmeas tran settling avg v(out) from=0 to=1u\n.endc\n.end\n')
+    def run(program, argv, **kwargs):
+        assert program == '@ngspice'
+        result = subprocess.run(['ngspice', *argv], cwd=kwargs['cwd'], capture_output=True, text=True)
+        return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    result = sim.run_step('A07', project, {'name': 'stage'}, _options(), run)
+    assert result['status'] == 'PASS', result
+    rows = {row['name']: row for row in result['metrics']['attributed_measurements']}
+    assert rows['vout']['analysis'] == 'OP'
+    assert rows['settling']['analysis'] == 'TRAN'
+    assert rows['settling']['value'] == pytest.approx(1, abs=1e-4)
+
+
+def test_canonical_wrong_signal_cannot_claim_source_measurement(project):
+    options = _canonical_context_case(project)
+    deck = project / 'phase3/analog/stage/tb_stage.sp'
+    deck.write_text(deck.read_text().replace('let current=-i(v1)', 'let current=v(out)'))
+    result = sim.run_step('A07', project, {'name': 'stage'}, options,
+        _native_context_output('MEAS iq=3e-5\nsettling = 0.2\n', [
+            {'name': 'settling', 'analysis': 'tran', 'type': 'avg', 'pass': True, 'value': 0.2}]))
+    assert result['status'] == 'NOT_MEASURED', result
+    assert 'iq' in result['metrics']['source_measurement_coverage']['missing']

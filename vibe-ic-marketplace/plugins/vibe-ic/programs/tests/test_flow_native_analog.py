@@ -171,6 +171,22 @@ def test_plain_previous_native_output_is_available_to_dependent_steps(tmp_path, 
     assert seen[0]["metrics"]["output_voltage"] == 1.2
 
 
+def test_previous_op_follows_current_public_step_report_not_newer_history(tmp_path):
+    project = project_at(tmp_path)
+    current = project / "reports/native/current/analog_results.json"
+    history = project / "reports/native/newer-history/analog_results.json"
+    for path, value in ((current, 1.2), (history, 1.5)):
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"blocks": [{"step": "A05", "block": "unit", "status": "PASS",
+            "metrics": {"op_measurements": {"vout": value}}}]}))
+    step = project / "steps/analog_netlist_and_sizing/result.json"
+    step.parent.mkdir(parents=True)
+    step.write_text(json.dumps({"status": "PASS", "tool_ran": True, "reports": [str(current)]}))
+    assert analog._previous_results(project)["A05"]["unit"]["metrics"]["op_measurements"] == {"vout": 1.2}
+    step.unlink()
+    assert "A05" not in analog._previous_results(project)
+
+
 @pytest.mark.parametrize("value,expected", [(14.01, "PASS"), (13.99, "FAIL"), (None, "NOT_MEASURED")])
 def test_a19_preserves_original_resolution_limit(tmp_path, value, expected):
     project = project_at(tmp_path, [{"name": "ENOB", "min": 14, "unit": "bit"}])

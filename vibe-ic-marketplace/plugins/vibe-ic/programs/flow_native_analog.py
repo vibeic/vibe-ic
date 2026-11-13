@@ -70,8 +70,18 @@ def _previous_results(project):
     for path in paths:
         for row in (_read(path, {}) or {}).get("blocks", []):
             step, name = row.get("step"), row.get("block")
-            if step in ANALOG_STEPS and name:
+            if step in ANALOG_STEPS and step != "A05" and name:
                 previous.setdefault(step, {})[name] = row
+    current = _read(project / "steps/analog_netlist_and_sizing/result.json", {}) or {}
+    for report in current.get("reports") or []:
+        path = Path(report)
+        if not path.is_absolute():
+            path = project / path
+        if path.name != "analog_results.json":
+            continue
+        for row in (_read(path, {}) or {}).get("blocks", []):
+            if row.get("step") == "A05" and row.get("block"):
+                previous.setdefault("A05", {})[row["block"]] = row
     return previous
 
 
