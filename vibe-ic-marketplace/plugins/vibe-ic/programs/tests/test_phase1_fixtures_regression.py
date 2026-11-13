@@ -565,6 +565,56 @@ def test_package_pin_columns_are_not_signal_widths_from_public_entry(tmp_path):
             "scan_enable": 1, "scan_in": 1, "scan_out": 1}
 
 
+@pytest.mark.parametrize("name", ["i_gpio", "o_gpio"])
+def test_uncertain_interface_width_stays_unresolved_from_public_entry(tmp_path, name):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    for filename, text in _load_fixture("uncertain_interface_widths").items():
+        (source / filename).write_text(text)
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for ports in [l1["pin_table"], *(l9[key] for key in
+                                    ("ports", "top_ports", "top_module_pins"))]:
+        row = next(port for port in ports if port["name"] == name)
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+        if name == "i_gpio":
+            assert row.get("optional") is True, row
+
+
+def test_unstated_interface_width_stays_unresolved_from_public_entry(tmp_path):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    (source / "ports.md").write_text(
+        "# External interface\n\n"
+        "| Signal | Direction | Description |\n"
+        "|---|---|---|\n"
+        "| data_in | input | payload |\n")
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        row = next(port for port in l9[key] if port["name"] == "data_in")
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+
+
 @pytest.mark.parametrize("header,row,width,description", [
     ("Signal | Direction | Package pin | Width | Description",
      "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
