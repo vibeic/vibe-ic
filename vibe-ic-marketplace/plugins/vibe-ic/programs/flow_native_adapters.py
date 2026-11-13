@@ -519,8 +519,8 @@ def formal(project, directory, tool, commands):
     authored = {}
     from flow_config import design_parameters
     from formal_property_run import bind_sby_parameters, rebind_sby_project_paths
-    parameters = design_parameters(project)
     declared_top = _resolve_top([], tool.get("top"), project)
+    parameters = design_parameters(project, top=declared_top)
     configured = tool.get("properties", [])
     paths = [Path(p) if Path(p).is_absolute() else project / p for p in configured]
     if not paths:
