@@ -397,7 +397,7 @@ def _add_sub_control(text: str, ins, outs, top: str) -> Optional[str]:
 def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     if not prompt_text or not prompt_text.strip():
         return None
-    if re.search(r"saturat|clamp|fixed[- ]point", prompt_text, re.I):
+    if re.search(r"saturat|clamp", prompt_text, re.I):
         return None
 
     if not _has_blocking_guard(prompt_text):
@@ -629,9 +629,30 @@ def recognize(text: str) -> Optional[Dict]:
     plus exactly the fields that shape needs. None means: the prose does not pin
     this design down deterministically -> hand to AI, do not guess.
     """
+    if _RE_FIXEDPOINT.search(text):
+        rules = (
+            r"\bfixed[- ]point\s+adder\b",
+            r"\bQ\s+fractional\s+bits\s*;\s*N\s+total\s+bits\s+including\s+sign\b",
+            r"\bUse\s+N[- ]bit\s+result\s+storage\b",
+            r"\bWith\s+equal\s+signs\s+add\s+magnitudes\s+and\s+retain\s+the\s+common\s+sign\b",
+            r"\bWith\s+different\s+signs\s+subtract\s+the\s+smaller\s+magnitude\s+from\s+the\s+larger\s+and\s+use\s+the\s+dominant\s+operand\s+sign\b",
+            r"\bEqual\s+opposite\s+magnitudes\s+produce\s+zero\b",
+        )
+        if not all(re.search(rule, text, re.I) for rule in rules):
+            return None
+        if (not all(re.search(rf"(?m)^\s*{name}\s*\[\s*N\s*-\s*1\s*:\s*0\s*\]\s*:", text)
+                    for name in ("a", "b", "c"))
+                or re.search(r"\b(?:subtractor|saturat\w*|clamp\w*|two.s\s+complement)\b", text, re.I)):
+            return None
+        signs = _declared_magnitude_signs(text)
+        if signs is None:
+            return None
+        return {"op": "fixed_add", "a": "a", "b": "b", "c": "c",
+                "magnitude_signs": signs}
+
     ins, outs = _dia_parse_ports(text)
     if _is_sequential(ins):
-        return None
+        return _recognize_multiplier(text, ins, outs) if _RE_MULTIPLIER.search(text) else None
 
     # --- Float multiplier: rounding mode UNSTATED -> §4.05 SKIP -------------- #
     if _RE_FLOAT.search(text) and _RE_MULTIPLIER.search(text):
@@ -762,7 +783,46 @@ def _recognize_multiplier(text: str, ins, outs) -> Optional[Dict]:
                     text, re.I)),
                 "ins": ins, "outs": outs}
 
-    return None
+    rst = _find(("rst", "reset", "rst_n"), ins)
+    start = _find(("start",), ins)
+    done = _find(("done",), outs)
+    if (not (rst and start and done) or len(ins) != 5 or len(outs) != 2
+            or any(port[1] != 1 for port in (clk, rst, start, done))
+            or a[1] != b[1] or prod[1] != a[1] + b[1] or signed):
+        return None
+    bound = _parse_counter_bound(text)
+    raise_at = _parse_done_raise_cycle(text)
+    clear_at = _parse_done_clear_cycle(text)
+    enabled = _completion_enable_qualification(text, start[0])
+    if (None in (bound, raise_at, clear_at, enabled)
+            or not (a[1] <= raise_at < clear_at < bound)):
+        return None
+    en = re.escape(start[0])
+    if (re.search(rf"\bWhen\s+{en}\s+is\s+low\s*,\s*done_r\s+is\s+reset\s+to\s+0\b", text, re.I)
+            and re.search(rf"\bdone_r\s+register\s+updates\s+only\s+when\s+{en}\s+is\s+high\b", text, re.I)):
+        return {"op": "SKIP", "reason":
+                "conflicting completion update rules: done_r resets when "
+                f"{start[0]} is low but updates only when {start[0]} is high"}
+    rules = (
+        r"\bunsigned\s+sequential\s+shift[- ]and[- ]accumulate\s+multiplier\b",
+        rf"\b{re.escape(rst[0])}\s*:\s*Active[- ]high\s+asynchronous\s+reset\b",
+        rf"\bWhen\s+{en}\s+is\s+high\s+and\s+the\s+counter\s+register\s*\(i\)\s+is\s+less\s+than\s+{bound}\s*,\s*increment\s+i\s+on\s+each\s+rising\s+clock\s+edge\b",
+        rf"\bwhen\s+{en}\s+is\s+low\s*,\s*reset\s+i\s+to\s+zero\b",
+        rf"\bWhile\s+{en}\s+is\s+high\s*,\s*capture\s+{re.escape(a[0])}\s+and\s+{re.escape(b[0])}\s+and\s+clear\s+the\s+product\s+at\s+i\s*=\s*0\b",
+        rf"\bconditionally\s+add\s+the\s+shifted\s+operand\s+for\s+each\s+of\s+the\s+next\s+{a[1]}\s+counts\b",
+        rf"\bWhen\s+{en}\s+is\s+low\s*,\s*retain\s+the\s+product\b",
+        r"\bReset\s+clears\s+the\s+counter\s*,\s*datapath\s+and\s+done_r\b",
+        r"\bAt\s+other\s+enabled\s+counts\s*,\s*done_r\s+holds\s+its\s+value\b",
+        (rf"\bWhen\s+{en}\s+is\s+low\s*,\s*done_r\s+is\s+reset\s+to\s+0\b" if enabled else
+         rf"\bindependent\s+of\s+{en}\b"),
+    )
+    if not all(re.search(rule, text, re.I) for rule in rules):
+        return None
+    return {"op": "mult_seq_done", "a": a[0], "b": b[0], "prod": prod[0],
+            "aw": a[1], "bw": b[1], "pw": prod[1], "clk": clk[0],
+            "rst": rst[0], "rst_active_high": True, "start": start[0],
+            "done": done[0], "done_enabled": enabled, "bound": bound,
+            "raise_at": raise_at, "clear_at": clear_at, "ins": ins, "outs": outs}
 
 
 def _emit_adder(s, m):
@@ -874,6 +934,69 @@ def _emit_div_comb(s, m):
             f"endmodule\n")
 
 
+def _emit_fixed_add(s, m):
+    signs = s["magnitude_signs"]
+    a_sign = f"1'b{signs['a']}" if "a" in signs else f"{s['a']}[N-1]"
+    b_sign = f"1'b{signs['b']}" if "b" in signs else f"{s['b']}[N-1]"
+    return (
+        f"module {m} #(parameter Q, parameter N) (\n"
+        f"    input [N-1:0] {s['a']},\n"
+        f"    input [N-1:0] {s['b']},\n"
+        f"    output [N-1:0] {s['c']}\n);\n"
+        f"    reg [N-1:0] res;\n"
+        f"    always @(*) begin\n"
+        f"        if ({s['a']}[N-1] == {s['b']}[N-1]) begin\n"
+        f"            res[N-2:0] = {s['a']}[N-2:0] + {s['b']}[N-2:0];\n"
+        f"            res[N-1] = {s['a']}[N-1];\n"
+        f"        end else if ({s['a']}[N-2:0] > {s['b']}[N-2:0]) begin\n"
+        f"            res[N-2:0] = {s['a']}[N-2:0] - {s['b']}[N-2:0];\n"
+        f"            res[N-1] = {a_sign};\n"
+        f"        end else if ({s['b']}[N-2:0] > {s['a']}[N-2:0]) begin\n"
+        f"            res[N-2:0] = {s['b']}[N-2:0] - {s['a']}[N-2:0];\n"
+        f"            res[N-1] = {b_sign};\n"
+        f"        end else res = 0;\n"
+        f"    end\n"
+        f"    assign {s['c']} = res;\n"
+        f"endmodule\n")
+
+
+def _emit_mult_seq_done(s, m):
+    header = _dia_header(m, s["ins"], s["outs"])
+    aw, bw, pw = s["aw"], s["bw"], s["pw"]
+    cnt_w = max(1, s["bound"].bit_length())
+    done = (f"            if (i == {s['raise_at']}) done_r <= 1'b1;\n"
+            f"            else if (i == {s['clear_at']}) done_r <= 1'b0;\n")
+    if s["done_enabled"]:
+        done = (f"            if ({s['start']}) begin\n{done}"
+                f"            end else done_r <= 1'b0;\n")
+    return (
+        f"{header}\n"
+        f"    reg [{cnt_w-1}:0] i;\n"
+        f"    reg done_r;\n"
+        f"    reg [{aw-1}:0] areg;\n"
+        f"    reg [{bw-1}:0] breg;\n"
+        f"    reg [{pw-1}:0] product_r;\n"
+        f"    always @(posedge {s['clk']} or posedge {s['rst']}) begin\n"
+        f"        if ({s['rst']}) begin\n"
+        f"            i <= 0; done_r <= 0; areg <= 0; breg <= 0; product_r <= 0;\n"
+        f"        end else begin\n"
+        f"            if ({s['start']}) begin\n"
+        f"                if (i < {s['bound']}) i <= i + 1'b1;\n"
+        f"                if (i == 0) begin\n"
+        f"                    areg <= {s['a']}; breg <= {s['b']}; product_r <= 0;\n"
+        f"                end else if (i <= {aw}) begin\n"
+        f"                    if (areg[i-1]) product_r <= product_r + "
+        f"({{{{{pw-bw}{{1'b0}}}}, breg}} << (i-1));\n"
+        f"                end\n"
+        f"            end else i <= 0;\n"
+        f"{done}"
+        f"        end\n"
+        f"    end\n"
+        f"    assign {s['prod']} = product_r;\n"
+        f"    assign {s['done']} = done_r;\n"
+        f"endmodule\n")
+
+
 _EMITTERS = {
     "adder": _emit_adder,
     "adder_bcd": _emit_adder_bcd,
@@ -881,6 +1004,8 @@ _EMITTERS = {
     "cmp": _emit_cmp,
     "mult_comb": _emit_mult_comb,
     "div_comb": _emit_div_comb,
+    "fixed_add": _emit_fixed_add,
+    "mult_seq_done": _emit_mult_seq_done,
 }
 
 def _dia_emit(spec: dict, module: str) -> str:

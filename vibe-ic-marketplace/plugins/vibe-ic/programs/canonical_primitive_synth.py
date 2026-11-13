@@ -1035,9 +1035,18 @@ def _odd_clock_contract(desc: str) -> Optional[Dict]:
             r"\bcounts?\b[^.\n]*\b0\b[^.\n]*\b" + re.escape(parameter)
             + r"\s*-\s*1\b", desc, re.I)):
         return None
-    if divisor < 3 or divisor > 2**32 - 1 or divisor % 2 == 0:
+    counter_widths = {int(m.group(1)) for pattern in (
+        r"\b(?:with\s+the\s+|uses?\s+(?:a\s+)?)?(\d+)\s*[- ]\s*bit\s+counter\b",
+        r"\bcounter\b[^.\n]{0,48}?\b(?:is|width(?:\s+is)?|of)\s+(\d+)\s*bits?\b",
+    ) for m in re.finditer(pattern, desc, re.I)}
+    if len(counter_widths) > 1:
+        return None
+    counter_width = next(iter(counter_widths), 32)
+    if (not 1 <= counter_width <= 4096 or divisor < 3
+            or divisor > 2**counter_width or divisor % 2 == 0):
         return None
     return {"module": module, "phase": phase, "default_divisor": divisor,
+            "counter_width": counter_width,
             "ports": roles, "parameter": parameter,
             "source_sha256": hashlib.sha256(desc.encode("utf-8")).hexdigest()}
 
@@ -2015,7 +2024,7 @@ def extract_handshake_contract(desc_text: str) -> Optional[HandshakeContract]:
         ratio_stated = bool(re.search(
             r"\bratio\b|\bfor\s+every\b|\bone\s+output\s+for\b|\bper\s+input\b|"
             r"\b(?:clock|frequency)[ -]+divider\b|"
-            r"\bdivide[sd]?\s+(?:the\s+)?(?:input\s+)?(?:clock|frequency)\b",
+            r"\bdivide[sd]?\s+(?:the\s+)?(?:input\s+)?(?:clock|frequency|event\s+stream)\b",
             desc_text, re.I))
         if len(in_ev) == 1 and len(out_ev) == 1 and ratio_stated:
             c.kind = "ratio_divider"
@@ -2445,6 +2454,8 @@ def emit_rtl(shape: str, desc_text: str = "") -> str:
             rtl = _TPL_ODD[re.search(r"(?m)^module\b", _TPL_ODD).start():]
             rtl = re.sub(r"(parameter\s+NUM_DIV\s*=\s*)\d+",
                          lambda m: m.group(1) + str(contract["default_divisor"]), rtl, count=1)
+            width = contract["counter_width"]
+            rtl = rtl.replace("[31:0] cnt1, cnt2", f"[{width - 1}:0] cnt1, cnt2")
             if contract["phase"] == "post":
                 for counter, output in (("cnt1", "clk_div1"), ("cnt2", "clk_div2")):
                     rtl = rtl.replace(f"{output} <= 1'b0;", f"{output} <= 1'b1;")
@@ -2453,6 +2464,7 @@ def emit_rtl(shape: str, desc_text: str = "") -> str:
                 rtl = rtl.replace("Decode the CURRENT counter value.",
                                   "Decode the incremented or wrapped counter value.")
                 rtl = rtl.replace("identical current-state rule", "identical source-declared phase")
+            rtl = rtl.replace("32'd", f"{width}'d")
             names = {"clk": contract["ports"]["clock"],
                      "rst_n": contract["ports"]["reset"],
                      "clk_div": contract["ports"]["output"],

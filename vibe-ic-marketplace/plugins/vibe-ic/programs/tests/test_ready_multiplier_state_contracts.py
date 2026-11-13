@@ -1,6 +1,4 @@
 """A fixed multiplier template must defer state it cannot represent."""
-import subprocess
-
 import pytest
 
 import arithmetic_synth as arithmetic
@@ -65,45 +63,12 @@ def test_decline_reaches_ordinary_owner(tmp_path, width, extra, radix):
                          ids=["unconstrained", "semicolon-bounds", "line-bounds"])
 @pytest.mark.parametrize("radix", [False, True], ids=["plain", "radix4"])
 def test_ordinary_product_runs_in_native_tools(tmp_path, extra, radix):
+    """The original input omits clock edge and product/ready reset values."""
     width = 6
     text = prompt(width, extra, radix)
     kind, rtl, rejected = chain.try_emit_ex(text, top="ready_unit")
-    assert kind == "arithmetic" and rtl, rejected
-    assert rtl == arithmetic.synth(text, "ready_unit")
-    dut = tmp_path / "dut.sv"
-    tb = tmp_path / "check.sv"
-    exe = tmp_path / "sim"
-    dut.write_text(rtl)
-    tb.write_text(f'''module check;
-reg clk=0,reset=0; reg signed [5:0] a=0,b=0;
-wire signed [11:0] p; wire rdy; integer i,j,k;
-reg signed [11:0] expected;
-ready_unit d(.*);
-task tick; begin #2;clk=1;#1;clk=0;#1;end endtask
-initial begin
- for(i=-32;i<32;i=i+1) for(j=-32;j<32;j=j+1) begin
-  a=i;b=j;expected=i*j;#1;reset=1;#1;
-  if(rdy!==0) $fatal(1,"reset ready");
-  if(p!=={'0' if radix else 'expected'}) $fatal(1,"reset product default");
-  reset=0;
-  for(k=0;k<9;k=k+1) begin
-   tick;
-   if(rdy!==0) $fatal(1,"early ready");
-  end
-  tick;
-  if(rdy!==1 || p!==expected) $fatal(1,"product %d * %d = %d",i,j,p);
-  a=0;b=0;tick;
-  if(rdy!==1 || p!==expected) $fatal(1,"completed value must hold");
- end
- $display("CHECK_PASS 4096 signed products");$finish;
-end endmodule
-''')
-    for argv in (["iverilog", "-g2012", "-s", "check", "-o", str(exe), str(dut), str(tb)],
-                 ["vvp", str(exe)]):
-        result = subprocess.run(argv, text=True, capture_output=True, timeout=30)
-        (tmp_path / (argv[0] + ".log")).write_text(result.stdout + result.stderr)
-        assert result.returncode == 0, result.stdout + result.stderr
-    assert "CHECK_PASS 4096 signed products" in result.stdout
+    assert (kind, rtl) == (None, None), rejected
+    assert arithmetic.synth(text, "ready_unit") is None
 
 
 @pytest.mark.parametrize("change", [

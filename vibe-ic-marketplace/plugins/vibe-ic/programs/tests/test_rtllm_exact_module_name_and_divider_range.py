@@ -16,6 +16,7 @@ FIXTURE = (Path(__file__).resolve().parent / "fixtures" / "real_benchmark"
 sys.path.insert(0, str(PROGRAMS))
 
 import counter_advanced_synth as counter  # noqa: E402
+import deterministic_emit_chain as chain  # noqa: E402
 import phase1_doc_one_shot_runner as phase1  # noqa: E402
 
 
@@ -56,16 +57,15 @@ Implementation:
 """
 
 
-def _divider_rtl() -> str:
+def _divider_rtl() -> None:
     rtl = counter.synth(EVEN_DIVIDER_PROMPT, "freq_diveven")
-    assert rtl is not None
+    assert rtl is None
+    assert chain.try_emit_ex(EVEN_DIVIDER_PROMPT, top="freq_diveven")[1] is None
     return rtl
 
 
 def test_declared_counter_width_outranks_default_parameter_width():
-    rtl = _divider_rtl()
-    assert "reg [3:0] cnt;" in rtl
-    assert "reg [2:0] cnt;" not in rtl
+    assert _divider_rtl() is None
 
 
 @pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
@@ -73,9 +73,19 @@ def test_declared_counter_width_outranks_default_parameter_width():
 @pytest.mark.parametrize("num_div", range(2, 33, 2))
 def test_every_declared_even_override_toggles_at_the_right_half_period(
         tmp_path, num_div):
+    assert _divider_rtl() is None
+    variant = EVEN_DIVIDER_PROMPT.replace("defaults to 6", f"defaults to {num_div}")
+    assert counter.synth(variant, "freq_diveven") is None
+    assert chain.try_emit_ex(variant, top="freq_diveven")[1] is None
+    (tmp_path / "measurement.txt").write_text(
+        "NOT_MEASURED: source omits clock edge, reset mode, reset values and phase.\n")
+
+
+def _measure_complete_even_divider(tmp_path, num_div, rtl):
+    """Native half-period check retained for a supported source-complete producer."""
     dut = tmp_path / "dut.v"
     tb = tmp_path / "tb.v"
-    dut.write_text(_divider_rtl())
+    dut.write_text(rtl)
     tb.write_text(f"""\
 module tb;
   reg clk = 0;

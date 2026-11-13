@@ -2400,6 +2400,19 @@ def test_the_boundary_cases_say_what_was_missing_where_they_can():
     assert why is not None and any("clock" in u for u in why["unresolved"])
 
 
+@pytest.mark.parametrize("operation", [
+    "It performs an arithmetic operation.",
+    "It is an arithmetic divider.",
+    "It divides the operands.",
+])
+def test_arithmetic_words_do_not_select_an_event_ratio(operation):
+    desc = _BOUNDARY_NEAR_MISSES["ratio with no ratio stated"].replace(
+        "It divides the event stream.", operation)
+    assert rcs.extract_handshake_contract(desc) is None
+    assert rcs.detect_shape(desc) is None
+    assert rcs.route_to_ai_reason(desc) is None
+
+
 def test_asynchronous_is_not_read_as_synchronous():
     """"asynchronous reset" CONTAINS "synchronous reset". A substring test reads
     it as stating both poles, the ambiguity rule then discards both, and an input
