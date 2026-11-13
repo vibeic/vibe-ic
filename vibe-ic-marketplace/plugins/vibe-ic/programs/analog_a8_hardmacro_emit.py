@@ -636,9 +636,11 @@ def _block_pins(project: Path, block: str, ports: List[str], topology: Optional[
         raise ValueError(f"A8 unloaded power requires readable L9 pin directions: {exc}") from exc
     if not isinstance(doc, dict) or ("instances" in doc and not isinstance(doc["instances"], list)):
         raise ValueError("A8 unloaded power requires L9 instance pins")
+    if any(not isinstance(instance, dict) for instance in doc.get("instances", [])):
+        raise ValueError("A8 unloaded power requires valid L9 instance entries")
     candidates = []
     for instance in doc.get("instances", []):
-        if not isinstance(instance, dict) or not any(
+        if not any(
                 str(instance.get(key, "")).casefold() == block.casefold()
                 for key in ("block", "master", "block_type")):
             continue
