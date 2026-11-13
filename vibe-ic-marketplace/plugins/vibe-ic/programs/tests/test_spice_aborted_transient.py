@@ -384,3 +384,40 @@ def test_native_xyce_confines_every_print_output(tmp_path, monkeypatch, kind):
     files = sorted(result._vibeic_wave_path.parent.glob('wave-*.csv'))
     assert len(files) == 2 and result._vibeic_wave_path == files[0]
     assert all(f.stat().st_size > 0 for f in files)
+
+@pytest.mark.parametrize('nested', [False, True])
+def test_native_xyce_confines_prints_in_included_netlists(tmp_path, monkeypatch, nested):
+    import shutil
+    import subprocess
+    if not shutil.which('Xyce'):
+        pytest.skip('Native Xyce is required')
+    deck_dir = tmp_path / 'deck'
+    deck_dir.mkdir()
+    outside = tmp_path / 'sentinel.csv'
+    outside.write_text('unrelated outside sentinel\n')
+    (deck_dir / 'inner.inc').write_text(f'.print tran format=csv file={outside} v(in)\n')
+    include = 'inner.inc'
+    if nested:
+        (deck_dir / 'outer.inc').write_text('.include "inner.inc"\n')
+        include = 'outer.inc'
+    deck = deck_dir / 'path.sp'
+    deck.write_text('Native Xyce nested outputs\n'
+                    f'.include "{include}"\n'
+                    'V1 in 0 PULSE(0 1 1n 100p 100p 2n 5n)\nR1 in 0 1k\n'
+                    '.tran 10p 10n\n.print tran format=csv file=normal.csv v(in)\n.end\n')
+    monkeypatch.setattr(PST, '_docker', lambda _i, _p, _m, argv, cwd:
+                        subprocess.run(argv, cwd=cwd, capture_output=True, text=True))
+    result = PST._simulate(deck, 'xyce', 'native', tmp_path, [], 1e-11)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result._vibeic_transient_complete
+    assert outside.read_text() == 'unrelated outside sentinel\n'
+    assert len(list(result._vibeic_wave_path.parent.glob('wave-*.csv'))) == 2
+
+
+def test_xyce_unreadable_include_is_not_executed(tmp_path, monkeypatch):
+    deck = tmp_path / 'path.sp'
+    deck.write_text('Xyce missing include\n.include "absent.inc"\n.tran 1p 10p\n.print tran v(in)\n.end\n')
+    calls = []
+    monkeypatch.setattr(PST, '_docker', lambda *a: calls.append(a))
+    result = PST._simulate(deck, 'xyce', 'fixture', tmp_path, [], 1e-12)
+    assert result.returncode != 0 and not result._vibeic_transient_complete and not calls
