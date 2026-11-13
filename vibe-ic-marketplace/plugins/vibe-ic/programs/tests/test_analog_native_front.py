@@ -794,3 +794,18 @@ def test_a05_does_not_refresh_generated_netlist_while_block_is_active(tmp_path):
     assert result['status'] == 'NOT_MEASURED', result
     assert netlist.read_bytes() == before
     assert not any(program in ('analog_a3_netlist_emit.py', '@ngspice') for program, _, _ in commands.calls)
+
+
+def test_a05_preserves_user_netlist_that_mentions_the_producer(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    netlist.write_text('* User-authored circuit; do not regenerate.\n'
+                       '* A comparison with analog_a3_netlist_emit is planned.\n'
+                       + netlist.read_text())
+    before = netlist.read_bytes()
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert netlist.read_bytes() == before
+    assert not any(program == 'analog_a3_netlist_emit.py' for program, _, _ in commands.calls)
