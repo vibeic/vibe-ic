@@ -503,7 +503,12 @@ def _pre_measurement_study(project: Path, net: Path, candidates: list,
     seen = set()
     for parent, study in selected:
         if not study.get("result"):
-            if study.get("scope") != "completed A05 operating point":
+            if study.get("scope") == "completed A05 operating point":
+                if study.get("status") == "FAIL":
+                    return {}, {'status': 'FAIL', 'detail': 'source-bound A05 operating point failed'}
+                if study.get("status") != "PASS":
+                    reasons.append("source-bound A05 operating point is incomplete")
+            else:
                 reasons.append("measurement study has no completed result")
             continue
         path = project / str(study.get("result") or "__missing_study_result__")

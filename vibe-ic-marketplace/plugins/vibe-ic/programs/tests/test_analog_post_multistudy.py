@@ -10,7 +10,7 @@ from test_analog_native_physical import project, put, _op_study_state, _extracti
 from test_analog_method_local_startup import psp_runtime
 
 
-@pytest.mark.parametrize("case", ["complete", "missing", "failed"])
+@pytest.mark.parametrize("case", ["complete", "missing", "failed", "a05_failed", "a05_missing"])
 def test_a14_runs_each_pre_study_with_its_own_load_and_analysis(project, monkeypatch, case):
     state, _ = _op_study_state(project)
     bdir, work = physical._paths(project, "unit")
@@ -37,6 +37,10 @@ def test_a14_runs_each_pre_study_with_its_own_load_and_analysis(project, monkeyp
         "measurements": record["measurements"]})
     if case == "missing":
         state["metrics"]["native_measurement_studies"].append({"status": "NOT_MEASURED"})
+    if case in ("a05_failed", "a05_missing"):
+        state["metrics"]["native_measurement_studies"].insert(0, {
+            "scope": "completed A05 operating point",
+            "status": "FAIL" if case == "a05_failed" else "NOT_MEASURED"})
     if case == "failed":
         record["status"] = "FAIL"
         record["executions"][0]["returncode"] = 1
@@ -59,10 +63,10 @@ def test_a14_runs_each_pre_study_with_its_own_load_and_analysis(project, monkeyp
         return run
     monkeypatch.setattr(flow, "NativeCommands", runner)
     result = physical._resim(project, "unit", "container", "image", "process", {"_pre_result": state})
-    if case == "failed":
+    if case in ("failed", "a05_failed"):
         assert result["status"] == "FAIL"
         return
-    if case == "missing":
+    if case in ("missing", "a05_missing"):
         assert result["status"] == "NOT_MEASURED"
     records = result["metrics"]["corners"]
     assert len(records) == 2
