@@ -2,25 +2,23 @@
 """latency_conformance_check.py — v1.0 plugin gate (ORGANIC #705).
 
 DETERMINISTIC latency-conformance gate: MEASURE the RTL's REAL event→output
-latency the way a hidden scorer counts it, and BLOCK on any mismatch versus the
+latency using the measurement convention described below, and BLOCK on any mismatch versus the
 spec literal.
 
 THE FAILURE THIS CLOSES
 -----------------------
 When a spec states an EXACT latency ("output asserts WIDTH+2 cycles after the
 start event", "N+1-cycle delay"), the agent's SELF-testbench is untrustworthy:
-across four blind authoring strategies agents scored 0/8 on off-by-one latency
-failures because each improvised a counting convention that happened to match
-its OWN (wrong) RTL — the self-TB confirmed the wrong behaviour. There is no
+a self-testbench can reproduce the same off-by-one assumption as its RTL. There is no
 independent yard-stick.
 
 This program IS that yard-stick. It does NOT ask the RTL's self-TB anything; it
 generates ITS OWN canonical measurement testbench, drives the DUT with a fixed
-deterministic convention (the way a scorer counts), reads back the measured
+deterministic convention (with an explicit cycle-count convention), reads back the measured
 latency, RESOLVES the spec literal against the module's real parameter values,
 and compares. A mismatch is a hard BLOCK.
 
-CANONICAL MEASUREMENT CONVENTION (what a scorer counts)
+MEASUREMENT CONVENTION
 -------------------------------------------------------
 The generated testbench:
   * instantiates the DUT and drives a free-running ``clk`` (10 ns period);
@@ -279,7 +277,7 @@ def _looks_like_clear_equiv_name(name: str) -> bool:
 # ACTIVE. With the pulsed measured control AND its partner both held active the
 # DUT enters its spec INVALID state (`{i_S,i_R}=2'b11 -> o_Q<=0` per the SR truth
 # table), so the measured output can NEVER assert -> a FALSE LATENCY-TIMEOUT on
-# CORRECT RTL (`cvdp_copilot_flop_0001`). These scalar mutex controls are NOT
+# CORRECT RTL (`flip-flop`). These scalar mutex controls are NOT
 # resets/clears (held ACTIVE they do not flush the pipeline — they DRIVE a
 # specific value), but for MEASUREMENT they must likewise be held INACTIVE so the
 # measured event reaches the output. This is a NARROW, name-anchored EXACT set of
@@ -303,7 +301,7 @@ _SETRESET_BIT_NAME_EXACT = frozenset({
 # the priority/select wiring) pins the SELECT so a spec-correct arbiter grants a
 # DIFFERENT master than the one being measured. The measured grant is then
 # structurally UNREACHABLE → a false LATENCY-TIMEOUT on correct RTL
-# (`bus_arbiter_0004`). The fix: detect the multi-request / multi-grant
+# (`bus arbiter`). The fix: detect the multi-request / multi-grant
 # structural signature and, when the all-active stimulus makes the measured grant
 # unreachable (a TIMEOUT), RETRY with a ONE-HOT request stimulus — drive ONLY the
 # measured request active (the event), hold the COMPETING request inputs INACTIVE
@@ -690,7 +688,7 @@ def _is_clock(name: str) -> bool:
 # which strips a directional prefix — so a port `i_clear`/`o_clr`/`i_flush` was
 # NOT recognised as a clear (it fell into the all-ones-pinned `others` and was
 # pinned ACTIVE → permanent flush → false LATENCY-TIMEOUT on correct RTL,
-# `cvdp_copilot_signed_adder_0001`). This helper MIRRORS `_is_clock`'s prefix
+# `signed adder`). This helper MIRRORS `_is_clock`'s prefix
 # handling but covers the full generic directional family. chip-AGNOSTIC: only
 # universal port-direction prefixes, no chip / vendor / signal-name literal.
 _DIR_PREFIX_RE = re.compile(r"^(?:i|o|io|in|out)_")
@@ -780,7 +778,7 @@ def _looks_like_reset(name: str) -> bool:
 # like `if (clear) State <= '0;`. Pinned to the all-ones data constant by the
 # canonical TB, such a control is held ACTIVE — permanently flushing the FSM so
 # the measured output (`State != 0`) can NEVER assert → a FALSE LATENCY-TIMEOUT
-# on CORRECT RTL (`cvdp_copilot_rs_232_0001`). This is the SAME false-TIMEOUT
+# on CORRECT RTL (`serial interface`). This is the SAME false-TIMEOUT
 # family the gate documents (C1 SR-mutex, C5 clear/flush) — only the spelling
 # escapes the name anchor.
 #
@@ -863,7 +861,7 @@ def _is_zero_const(rhs: str) -> bool:
 # state — `state <= IDLE;` where `localparam [1:0] IDLE = 2'b00;` — NOT to a bare
 # literal. `_is_const_expr` (literal-only) rejects `IDLE`, so the round-15
 # structural clear detector returns {} for the entire FSM family and the clear
-# escapes recognition (`cvdp_copilot_signed_adder_0001`). This map resolves a
+# escapes recognition (`signed adder`). This map resolves a
 # localparam/parameter whose default is a CONSTANT integer (literal or a chain of
 # already-resolved constants) to its integer VALUE, so `state <= IDLE` can be
 # compared against the register's ASYNC-RESET value: the genuine "this control
@@ -1489,7 +1487,7 @@ def classify_ports(ports: List[Tuple[str, str, str]],
             # `reset_i`) CAN, when pinned to the all-ones data constant, hold the
             # measured event's mutex partner ACTIVE and drive the DUT into its
             # spec INVALID state (a FALSE TIMEOUT on correct RTL,
-            # `cvdp_copilot_flop_0001`).
+            # `flip-flop`).
             #
             # §4.05 CRITICAL — this MUST NOT be handled by UNCONDITIONALLY
             # reclassifying the bit as a reset (held inactive for the canonical
@@ -2213,7 +2211,7 @@ def run_latency_conformance(
     # reset's `--reset-active-low` to it would hold an active-HIGH clear HIGH
     # (== its CLEARING value) for the whole measurement, permanently flushing the
     # FSM → the SAME false LATENCY-TIMEOUT the name-strip fix was meant to cure
-    # (`cvdp_copilot_signed_adder_0001`). So the explicit flag governs ONLY the
+    # (`signed adder`). So the explicit flag governs ONLY the
     # true reset port(s); a clear-class port always uses its own name-inferred
     # polarity. §4.05 no-leak: this only changes the held value of a clear that
     # the canonical TB would otherwise hold ACTIVE (a guaranteed timeout), never
@@ -2449,7 +2447,7 @@ def run_latency_conformance(
     # pins ACTIVE may be a synchronous-CLEAR / FLUSH-equivalent — when asserted it
     # DOMINATINGLY forces the state/output register(s) to ZERO every clock (the
     # `if (S) State <= '0;` signature), so the measured output can NEVER assert
-    # (`cvdp_copilot_rs_232_0001` / `Present_Processing_Completed`). RETRY holding
+    # (`serial interface` / `Present_Processing_Completed`). RETRY holding
     # each STRUCTURALLY-detected clear-equivalent in its inferred NON-clearing
     # (INACTIVE) value ONE AT A TIME and adopt the FIRST clean measurement.
     #

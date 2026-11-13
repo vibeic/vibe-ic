@@ -2,10 +2,7 @@
 """
 rtl_hygiene_lint.py — General-purpose RTL hygiene checker.
 
-Deterministic Python-based lint that catches 7 general bug classes found
-across IC designs (learned from <half-duplex-tester> debug 2026-04-16; rule 5
-added from the VerilogEval-v2 v0.1.10 tuning loop 2026-05-27; rules 6-7 from the
-v0.1.24/v0.1.25 fail-case loops 2026-05-27/28):
+Deterministic Python lint for structural RTL patterns.
 
   1. Declared-but-undriven wire
      (e.g., `wire ch_wake_event;` but never on LHS of `assign` or instance output)
@@ -19,11 +16,10 @@ v0.1.24/v0.1.25 fail-case loops 2026-05-27/28):
       only looks at `start` during a specific state → pulse may be swallowed)
   5. Reset-less registered output with no power-up initializer
      (e.g., `output reg q;` clocked by `<= d` with no reset and no `= 0` →
-      powers up as X; deterministic references expect 0 at t=0)
+      powers up as X; the input must decide whether initialization is required)
      v0.1.24: `--fix` REPAIRS this deterministically in-place (inserts
      `initial <reg>=0;`), and now also covers an internal variable that drives an
-     output via a continuous assign (Prob053-class). The lesson is enforced by
-     the tool, not by a caller/prompt that can forget or be told to ignore it.
+     output via a continuous assign (design-class). This legacy fix chooses zero without deriving that value from the input.
   6. Incomplete sensitivity list
      (e.g., `always @(a) if (clock) p<=a;` misses clock-edge updates → use `@(*)`)
   7. Vector self-shift fold
@@ -37,10 +33,8 @@ v0.1.24/v0.1.25 fail-case loops 2026-05-27/28):
      suggest a `_val` / `_result` suffix. Chip-AGNOSTIC.
   9. Wire-driven-by-input read inside a clocked block (v0.1.38)
      `wire X = f(input_port);` followed by `always @(posedge clk) ... X ...`
-     reads X at the same simulation instant as the clock edge — TB sees X
-     evaluated with PRE-edge input values (one-cycle skew). The fix is to
-     inline the expression inside the always block (NBA RHS pre-fetch
-     semantics) OR pre-register the input. Chip-AGNOSTIC sequential hazard.
+     requires event-scheduling analysis when data and clock change together.
+     The input timing contract determines whether any rewrite is appropriate.
   10. Power-up determinism for INTERNAL state in reset-less modules (v0.1.38)
      The existing rule 5 covers registered OUTPUT ports and an internal variable
      that directly drives an output via `assign out = q`. v0.1.38 extends
@@ -48,22 +42,12 @@ v0.1.24/v0.1.25 fail-case loops 2026-05-27/28):
      modules — the X-propagation through internal pipeline state at t=0
      corrupts the output even when the output itself is initialized. Same
      conservative gate (no reset port). Chip-AGNOSTIC.
-     v0.1.39 honesty correction (audit Finding 3): the v0.1.38 release
-     note claimed "3 samples picked up additional initial blocks". The
-     actual broader corpus sweep (362 reference samples) shows the case-c
-     extension fires on ~42 samples (~11.6%). The behavior is unchanged:
-     `initial X = 0;` insertion only, which preserves all functional
-     behavior (steady-state semantics are independent of t=0 power-up
-     value); idempotent re-runs add nothing. Zero functional regressions
-     across the 42 — the safety claim holds; only the count was wrong.
-  11. Unguarded simulation-only immediate assertion (v0.1.61, from the CVDP
-     v0.1.59 Shape-D run). An immediate `assert (cond) else $error(...);` is
-     simulation-only; yosys/DC reject it (yosys: `syntax error near else`).
-     CVDP's assertion-injection task (`priority_encoder_8x3`) — and the
-     benchmark's OWN provided module — shipped it unguarded, FAILing the
-     synth gate. `--fix` fences it with `// synthesis translate_off …
-     translate_on` (yosys/DC skip it; iverilog/cocotb keep it live). Safe,
-     whole-line-only, idempotent, chip-AGNOSTIC.
+     This legacy fix chooses zero for internal storage. It can change startup
+     behavior; its safety is not implied by the absence of a reset port.
+  11. Unguarded simulation-only immediate assertion
+     Some synthesis frontends reject an immediate assertion with an else action.
+     The fix surrounds simulation-only checks with synthesis translate pragmas,
+     retaining them for simulation.
   12. Reset-boundary residual level-enable write (v1.0.76, ORGANIC #723)
      A clocked register that a reset CLEARS to 0 and then updates under a
      purely LEVEL-sensitive enable that traces to a TOP-LEVEL INPUT, with NO
@@ -1909,38 +1893,13 @@ def _enclosing_begin_end(src: str, pos: int) -> Optional[Tuple[int, int]]:
 
 def _is_valid_gated_fsm_terminal_output(src: str, name: str,
                                         reset_covered: Set[str]) -> bool:
-    """ORGANIC #783 (R8C4) — structurally recognise the legitimate
-    *valid-gated FSM-terminal output* pattern, which the prose heuristic
-    "a registered output powers up X but the reference expects 0 at t=0"
-    CONTRADICTS.
-
-    The canonical insertion-sort / compute-then-emit FSM writes its WIDE
-    result register ONLY in a terminal/computed FSM state (e.g. `DONE:
-    out_data <= array[..]`), deliberately OUTSIDE the reset branch, and
-    qualifies it with a companion 1-bit `done`/`valid` output that IS
-    reset-covered. The consumer samples the result only when that valid
-    flag asserts, so the pre-clock X is never observed and forcing
-    `initial <name> = 0;` would DIVERGE the power-up value from a
-    spec-faithful / golden reference (X vs 0) on equivalence/area-opt tasks.
-
-    Downgrade to ADVISORY only when ALL of the following hold (no-leak biased
-    — every clause must be structurally TRUE, else the finding keeps its
-    historical hard-block power):
-
-      (1) the module has a WORKING reset (it reset-covers >= 1 register).
-          A genuinely reset-less module is UNTOUCHED — it still hard-blocks
-          (the original reset-less DFF case the rule was built for).
-      (2) a companion 1-bit reset-covered OUTPUT exists (a `done`/`valid`
-          qualifier with a deterministic power-up value). Without such a
-          handshake, the X power-up could be consumed — keep the block.
-      (3) every `<=` write of `name` is dominated by a `case` whose selector
-          is a reset-covered FSM state register (i.e. the output is a
-          terminal/computed result, not a free-running register that merely
-          FORGOT its reset). A free-running unreset output is NOT state-gated
-          and stays a hard block.
-
-    chip-AGNOSTIC, purely structural — no chip/vendor/SKU literal.
-    """
+    """Recognize a valid-qualified terminal-state result register.
+    A result written only in a terminal FSM state can remain unspecified until
+    a reset-covered valid/done output qualifies it. Forcing a startup value can
+    change the design's equivalence contract. The existing advisory exception
+    requires a working reset, a one-bit reset-covered qualifier and terminal
+    state domination of every write; other patterns keep the legacy rule result.
+    These structural conditions do not establish an unstated startup value."""
     # (1) module has a working reset.
     if not reset_covered:
         return False
@@ -1989,7 +1948,7 @@ def _is_valid_gated_fsm_terminal_output(src: str, name: str,
     return True
 
 
-# ORGANIC #843 (CVDP round-18 perceptron FP) — registered-output (NBA-LHS)
+# ORGANIC #843 (registered-output dependency check) — registered-output (NBA-LHS)
 # detection. The bare `(?<![<>!=])\b(\w+)(?:\[[^\]]+\])?\s*<=` regex puts its
 # negative lookbehind BEFORE the IDENTIFIER, not before the `<=` OPERATOR, so a
 # RELATIONAL `<=` COMPARISON whose left operand is an identifier (`y_in <=
@@ -2189,21 +2148,10 @@ def rule_undriven_output_port(src: str, path: str) -> List[Finding]:
 
 
 def rule_uninit_registered_output(src: str, path: str) -> List[Finding]:
-    """
-    Detect a REGISTERED output port (assigned via `<=` in a clocked block) in a
-    module that has NO reset-like input AND gives the output NO power-up value
-    (no declaration-time initializer, no `initial` block).
-
-    Such an output powers up as X. Deterministic reference models (and the
-    VerilogEval-v2 testbenches) sample the output at t=0 before the first clock
-    edge and expect a deterministic 0 there, so the design mismatches on exactly
-    that one pre-clock sample. Learned from VerilogEval-v2 Prob034/053/104, where
-    each lost a single vector purely to an uninitialised `output reg`.
-
-    Conservative — only fires when the module has NO reset port at all (so the
-    output genuinely cannot be reset), which is precisely the reset-less DFF
-    case. Reports WARN with the exact fix. chip-AGNOSTIC.
-    """
+    """Find clocked output registers without a reset port or initializer.
+    Such storage begins unknown in four-state simulation. Whether that value is
+    observable or needs initialization depends on the input's startup contract.
+    Report the legacy warning; the absence of reset alone does not imply zero."""
     findings: List[Finding] = []
 
     # Output ports (ANSI or non-ANSI), capturing optional reg/logic/wire kind.
@@ -2265,7 +2213,7 @@ def rule_uninit_registered_output(src: str, path: str) -> List[Finding]:
         # expects 0 at t=0": the consumer reads the result only when the valid
         # flag asserts, so the pre-clock X is never observed, and forcing
         # `initial 0` here would DIVERGE the power-up value from a spec-faithful /
-        # golden reference (X vs 0) on equivalence/area-opt tasks. Downgrade to
+        # declared startup behavior in an equivalence task. Downgrade to
         # ADVISORY (reported, never a hard block). A truly reset-less module, a
         # free-running output that merely forgot its reset, or a state-gated
         # output with NO done/valid companion stays STRUCTURAL → hard block
@@ -2287,15 +2235,10 @@ def rule_uninit_registered_output(src: str, path: str) -> List[Finding]:
 # Rule 6: Incomplete sensitivity list (latch / wrong-update hazard)
 # ---------------------------------------------------------------------------
 def rule_incomplete_sensitivity(src: str, path: str) -> List[Finding]:
-    """Flag a LEVEL-sensitive `always @(<explicit list>)` whose body reads a signal that is
-    NOT in the sensitivity list — the classic incomplete-sensitivity-list bug.
-
-    A combinational / level-sensitive block must react to every signal it reads; if it
-    lists only some, it behaves like a latch that misses updates on the omitted signals.
-    The fix is `always @(*)`. Edge blocks (`@(posedge/negedge ...)`) and `@(*)` / `always_comb`
-    are exempt. Learned from VerilogEval-Machine Prob145: `always @(a) if (clock) p<=a;`
-    misses clock-edge updates — the reference uses `always @(*) if (clock) p=a;`. chip-AGNOSTIC.
-    """
+    """Flag a level-sensitive explicit sensitivity list that omits a read signal.
+    The omitted signal cannot trigger reevaluation of the block. Use a complete
+    combinational sensitivity list when the input requires combinational logic.
+    Edge-triggered blocks and @(*) / always_comb are exempt."""
     findings: List[Finding] = []
     for m in re.finditer(r'\balways\b\s*@\s*\(([^)]*)\)', src):
         sens = m.group(1)
@@ -2407,9 +2350,8 @@ def autofix_incomplete_sensitivity(path: Path) -> Tuple[int, List[str]]:
     universally-correct sensitivity list — synthesis already ignores the sim
     sensitivity list, so the netlist is unchanged, while simulation stops missing
     updates on the omitted signals (the classic incomplete-sensitivity RACE). Learned
-    from a combinational multi-block divider whose second `always @(A or B)` read
-    intermediate regs written by the first block → order-dependent stale reads; the
-    reference uses `always @(*)`. chip-AGNOSTIC. The #533 compile-neutrality net in
+    from a combinational multi-block design with intermediate dependencies.
+    An omitted dependency can leave stale values in simulation. chip-AGNOSTIC. The #533 compile-neutrality net in
     the caller reverts this (with the other fixers) if it ever breaks compilation."""
     src = path.read_text(errors="replace")
     sites = list(_incomplete_sens_sites(src))
@@ -2682,7 +2624,7 @@ def rule_vector_self_shift_fold(src: str, path: str) -> List[Finding]:
         zero (x|0 = x), so the boundary bit LEAKS through and the padded edge
         bit is NOT the intended 0 (e.g. `in | {in[98:0],1'b0}` gives
         out[0]=in[0] instead of 0). This is the ONLY form with cited real-bug
-        recurrences (VerilogEval-v2 Prob092 + two clean-room campaigns). The
+        recurrences. The
         correct form shifts BOTH operands inside the concat:
         `{(in[98:0] | in[99:1]), 1'b0}`.
       * `^` composition → WARN (informational). `x ^ (x<<1)` / `x ^ (x>>1)` is
@@ -2701,7 +2643,7 @@ def rule_vector_self_shift_fold(src: str, path: str) -> List[Finding]:
         in[W-1:1]}` is the legitimate, correct-by-construction neighbour-AND
         idiom (proven by the v0.2.40 corpus sweep over 305 passing samples).
     Not auto-repaired — the right slices depend on the intended neighbour
-    relation. chip-AGNOSTIC. Learned from VerilogEval-v2 Prob092 (gatesv100) —
+    relation. chip-AGNOSTIC. General event-scheduling example.
     the recurring "boundary bit by placement, not by an op" miss.
     """
     findings: List[Finding] = []
@@ -2926,7 +2868,7 @@ def rule_wire_input_read_in_clocked_block(src: str, path: str) -> List[Finding]:
 # An immediate `assert (cond) [else $error(...)];` is a SIMULATION-ONLY construct.
 # Synthesis front-ends reject it: yosys' `read_verilog -sv` raises
 # `syntax error, unexpected TOK_ELSE` at the `else` action, and Design Compiler /
-# Genus refuse it outside a pragma guard. CVDP `priority_encoder_8x3` (the
+# Genus refuse it outside a pragma guard. An assertion-bearing input module (the
 # assertion-injection task, v0.1.59 run) FAILed `yosys_synth` for exactly this —
 # and the benchmark's OWN provided module shipped the same unguarded construct.
 #
@@ -4062,7 +4004,7 @@ def rule_continuous_vs_procedural_driver(src: str, path: str) -> List[Finding]:
 # A `localparam [W-1:0] DW = W'(2**W)` truncates to 0 (e.g. 8'(256) == 0), so
 # `x % DW` / `x / DW` is modulo/divide-by-ZERO → x at runtime (a functionally
 # dead pointer). This passes iverilog -g2012, verilator -Wall, AND every other
-# rtl_hygiene rule — only the hidden behavioral scorer catches it. Flag a `%`/`/`
+# rtl_hygiene rule — structural checking alone cannot establish the intended arithmetic. Flag a `%`/`/`
 # whose divisor is a constant proven to evaluate to 0 (a width-truncated
 # power-of-2-fill literal, or a bare `0` constant). chip-AGNOSTIC: pure constant
 # evaluation, no chip/design literal.
@@ -5871,7 +5813,7 @@ def rule_narrow_bitwise_not_wider_context(src: str, path: str) -> List[Finding]:
 # The hazard (a function-LOCAL variable-indexed write silently dropped by some
 # simulators) does NOT reproduce on the tools in scope: Icarus Verilog 12.0
 # evaluates `local[i] = …` inside `function automatic` correctly (verified), and
-# verilator never flags it. So the only corpus match (cvdp_copilot_dbi_0008
+# verilator never flags it. So the only corpus match (data-bus-inversion interface
 # `temp_dat[i]`) is CORRECT code on the modern toolchain — flagging it would be a
 # false-positive on a legitimate, ubiquitous reverse/accumulate idiom. Per the
 # corpus-clean discipline (a rule that fires on legitimate state is a bug, narrow
@@ -5899,7 +5841,7 @@ def rule_narrow_bitwise_not_wider_context(src: str, path: str) -> List[Finding]:
 # reference, rc=0). The OFFICIAL CVDP scorer runs Icarus Verilog 13, which
 # REJECTS use-before-declaration with "Could not find variable X". So the host
 # gate FALSE-PASSES code that fails official scoring. Real case:
-# interrupt_controller_0019 read `any_pending`/`best_idx` inside a clocked block
+# interrupt controller read `any_pending`/`best_idx` inside a clocked block
 # and then declared them as `wire` several lines LATER.
 #
 # Zero-FP discipline (BLOCK-eligible — pure structural SV parse, no design
@@ -6147,19 +6089,10 @@ def rule_use_before_declaration(src: str, path: str) -> List[Finding]:
     return findings
 
 
-# ---------------------------------------------------------------------------
-# Rule: an input / inout PORT declared `reg` (ORGANIC-20260703)
-# ---------------------------------------------------------------------------
-# Rules 26-31 (ORGANIC-20260704) — six arithmetic-datapath structural traps
-# distilled from the 94 proven-correct CVDP solved_design_db designs. Every
-# rule below is ADVISORY ONLY (severity INFO, block_eligible=False, no --fix,
-# no emit-block): each is a NEW heuristic pattern-class that has only been
-# corpus-swept against those 94 designs, not the full plugin reference corpus,
-# so it never hard-blocks a gate — it is reported for human/AI review. Each
-# rule fails SAFE (returns no finding) whenever it cannot symbolically relate
-# the widths/structure involved, rather than guessing. chip-AGNOSTIC: every
-# check is pure RTL-text structure, no design/vendor/SKU literal.
-# ---------------------------------------------------------------------------
+# Arithmetic-datapath structural checks remain advisory.
+# These heuristics report INFO with block_eligible=False and do not autofix.
+# Return no finding when widths or structure cannot be related symbolically;
+# a pattern match alone cannot establish the input's intended arithmetic.
 _ADVISORY_NOTE_20260704 = (
     "new structural heuristic (ORGANIC-20260704) — advisory pending broader "
     "corpus validation beyond the 94-design zero-FP sweep")
@@ -6319,7 +6252,7 @@ def rule_multiop_arith_width_consistency(src: str, path: str) -> List[Finding]:
         declared at the SAME width as a single operand rather than the
         algorithmic max width the product needs.
     (b) A wide dividend divided by a BARE narrower divisor identifier with no
-        value-preserving zero-extend (the golden CVDP `gcd_0040` pattern
+        value-preserving zero-extend (the golden CVDP `gcd` pattern
         `product / {{WIDTH{1'b0}}, gcd_result}` wraps the divisor in a
         zero-extend concat, so the bare-identifier regex never matches it).
 
@@ -6452,7 +6385,7 @@ def rule_cascaded_decrement_priority_order(src: str, path: str) -> List[Finding]
         # trailing `else` that just clears an unrelated `valid` flag) is not
         # part of a cascade and must not be judged against the reload-set
         # invariant -- ORGANIC-20260704 zero-FP fix: this excludes the CVDP
-        # `sync_lifo_0010` up/down counter (`if(reset)... else if(!full)
+        # `synchronous stack` up/down counter (`if(reset)... else if(!full)
         # counter<=counter+1; else if(!empty) counter<=counter-1;`), whose
         # last branch is a plain single-unit decrement with NO cascade
         # semantics at all, not a chain with a missing reload.
@@ -7319,32 +7252,11 @@ def lint_file(path: Path, native_design=None, *, hierarchy=None) -> List[Finding
     results += rule_seq_multiplier_width(src, str(path))
     results += rule_variable_partselect_illegal_range(src, str(path))
     results += rule_booth_shift_before_signext(src, str(path))
-    # rule_wire_input_read_in_clocked_block: NOT enabled.
-    #
-    # v0.1.39 honesty correction (audit Finding 2): the v0.1.38 disable
-    # comment claimed "5 false-positives on 362-sample corpus" — that
-    # count was from a transient corpus including IN-FLIGHT (still being
-    # authored) RTLLM Shape-B samples that the agent later rewrote. A
-    # clean re-sweep against the 362 PASSing reference corpus (156 v2 +
-    # 156 Human refs + 50 RTLLM `verified_*.v`) shows ZERO false
-    # positives — the rule never fires on the reference set at all.
-    #
-    # Honest reason to keep this disabled: zero FPs on the reference
-    # corpus could mean the rule is correct AND no reference uses the
-    # pattern, OR it could mean the rule pattern is too narrow to fire
-    # on most real code. The synthetic test (test_rule9.v) demonstrates
-    # the rule CAN fire on the genuine bug, but the corpus is silent. A
-    # rule that's correct but never fires adds noise (false confidence
-    # in lint cleanliness) without catching anything. Keep disabled
-    # until either:
-    #   (a) an extended corpus shows the rule fires on a real-world bug
-    #       (rule is justified at WARN), OR
-    #   (b) the bug class is provably absent from typical RTL (rule is
-    #       removed as unnecessary).
-    #
-    # The pattern lives as an anonymized Bucket-B worked example in
-    # agents/ic-expert-agent.md — AI judgment can still apply it, but the
-    # deterministic rule isn't claiming general safety until verified.
+    # rule_wire_input_read_in_clocked_block remains disabled.
+    # A continuous assignment read at a clock edge requires event-scheduling and
+    # source-contract reasoning. Structural proximity alone is insufficient to
+    # justify rewriting it or declaring a general bug. Evaluate a suspected
+    # instance against the stated timing behavior with an input-derived test.
     return results
 
 
@@ -7685,32 +7597,19 @@ def _module_scope_scalar_state(src: str) -> Dict[str, int]:
 
 
 def autofix_uninit_registered_output(path: Path) -> Tuple[int, List[str]]:
-    """Deterministically REPAIR the `uninit-registered-output` finding in-place.
+    """Insert zero initializers for the legacy reset-less storage rule.
 
-    For every reset-less registered output with no power-up value, insert a
-    separate `initial <name> = 0;` block just before the module's `endmodule`
-    (Verilator-PROCASSINIT-clean, unlike a decl initializer). This makes the
-    power-up-determinism lesson ENFORCED by the tool rather than dependent on a
-    caller / prompt remembering to apply it (the v0.1.24 lesson: a fix that lives
-    only in a free-text instruction is a fix you can typo). chip-AGNOSTIC, safe:
-    only fires on the conservative reset-less / no-init case, and a redundant
-    `initial 0` on a never-reset DFF is harmless for sim/FPGA and ignored on ASIC.
-
-    Returns (count_fixed, [names]). No-op (0, []) if nothing to fix.
+    The transformation covers selected output and internal scalar registers
+    without an existing initializer. It chooses zero without reading a startup
+    requirement from the design input, so it can change startup semantics.
+    Return (number changed, names); leave the source unchanged when none qualify.
     """
     raw = path.read_text(errors='replace')
     src = strip_comments(raw)
-    # v0.1.40 (re-audit NEW-1 fix) — restrict analysis to the TOP MODULE only.
-    # The autofix inserts the `initial` block before the file's LAST
-    # `endmodule`, which is the top module's. For single-module files this is a
-    # no-op refinement. For multi-module files (e.g. RTLLM asyn_fifo, which
-    # contains a `dual_port_RAM` submodule above the top), scanning the whole
-    # file flatly would:
-    #   • pull a name that's a `reg` in the submodule but a `wire` in the top
-    #     module → `initial wire_name = 0;` → iverilog "not a valid l-value"
-    #   • pull a memory array `reg [W-1:0] MEM [0:D-1]` from the submodule and
-    #     emit it as a scalar `MEM = 0;` → iverilog "Could not find variable"
-    # Scope the search to the top module's body to eliminate both classes.
+    # Restrict initializer analysis to the selected top module.
+    # Scanning sibling modules can confuse a submodule reg with a top-level wire
+    # or treat a memory array as scalar storage. Only names owned by the target
+    # module are eligible for this legacy transformation.
     top_body, top_start = _extract_top_module_body(src)
     src_scope = top_body if top_body is not None else src
     # v0.2.55 — mask generate-block bodies for ALL cases (a)/(b)/(c), not just

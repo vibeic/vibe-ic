@@ -106,13 +106,9 @@ def _host_iverilog_version() -> str:
     return match.group(1) if match else "unknown"
 
 
-# benchmark-enhancement-capture (2026-06-01): canonical power-up gate.
-# Direct-agent blind authoring skips the runner's gate pipeline, so a logically
-# correct sequential DUT can be X at t=0 and mismatch an initialized reference
-# on the very first compared cycle. Apply the deterministic power-up determinism
-# fix (rtl_hygiene_lint --fix inserts `initial <reg>=0;`) to a NON-DESTRUCTIVE
-# temp copy of each candidate sample before compiling it, so the canonical
-# scorer enforces the same hygiene the gates-harness does. Chip/benchmark-AGNOSTIC.
+# Legacy normalization applies the hygiene fix to a temporary candidate copy.
+# It can insert zero initializers before compilation. That changes startup
+# behavior and does not derive a startup requirement from the design input.
 def _power_up_fixed(sample: Path, td: str) -> str:
     """Return a path to a power-up-determinism-fixed copy of `sample` (or the
     original path if the hygiene program is unavailable). Never mutates the
@@ -149,38 +145,11 @@ def _power_up_fixed(sample: Path, td: str) -> str:
 # forger exactly what the forgery was for.
 
 
-# ---------------------------------------------------------------------------
-# A PUBLISHED RATE MUST NAME THE ARTEFACTS IT STANDS ON
-#
-# MEASURED on 79d3ebbe8, in `benchmark-data/evaluation/verilogeval_v2/`:
-#
-#     pass_at_1.json   last written 4c21c22c0 (2026-07-22, clean-room v1.4.81)
-#                      153/156 = 98.08%
-#     samples/         last written 86cacb4b6 (v1.0.0 initial public release)
-#     this scorer, re-run over those samples      150/156 = 96.15%
-#
-# The record and the sample set in ONE directory describe DIFFERENT runs, and
-# nothing in either says so. The commit that wrote the record says why, plainly:
-# "Committed artifacts follow the existing convention: summary only
-# (pass_at_1.json / RESULT.md / lessons.md), not the ~27 MB work tree." That is a
-# deliberate, reasonable convention. What it leaves behind is a directory that
-# LOOKS re-scorable and is not.
-#
-# THE COST IS NOT HYPOTHETICAL. Re-running the ORGANIC-20260605 corpus sweep
-# against that directory reports the Shape-C emit-blocking rules firing on three
-# samples the record beside them calls PASS -- `fsm-output-style-mismatch` on
-# Prob089, `vector-self-shift-fold` on Prob092, `hysteresis-flag-polarity-
-# mismatch` on Prob149. Read as a corpus result that is "three rules have begun
-# false-firing on legitimate designs", and the remedy that follows from it is to
-# NARROW three rules that are in fact correct: this scorer refuses all three
-# samples. The sweep was measuring a stale corpus, and there was no way to tell.
-#
-# So the scorer now records WHAT IT SCORED (a digest per sample file, plus a set
-# digest and a count), and when it replaces an existing record it says how that
-# record differs from this one. Neither is a refusal -- a re-score legitimately
-# moves when the samples are new. What must not happen is for it to move
-# invisibly.
-# ---------------------------------------------------------------------------
+# A published rate must identify the sample artifacts it describes.
+# A summary can outlive its sample directory, so a later sweep over that
+# directory need not reproduce the earlier record. Record per-sample digests,
+# a set digest and count; report changes when replacing an existing record.
+# This records what was scored without making artifact changes invisible.
 
 # ── which VIEW is this score? (vibe-ic lane bvev2) ───────────────────────────
 _VIEW_SINGLE = "single-shot-first-candidate"
@@ -494,16 +463,9 @@ def _resolve_sample_b(design: str, samples: Path, dataset: Path,
     return None
 
 
-# Scorer fix: Verilator escalation for SV-2012 testbench tool-gaps.
-# Host Icarus releases can internal-error on some SV-2012
-# testbench constructs — array-aggregate/array-literal initializers (`{8'd1,...}`)
-# and `break;` in for-loops. These are a TOOL-GAP in the open *simulator*, NOT a
-# candidate-RTL bug. Verilator 5.x supports both constructs, so it is the correct
-# § 3 substitution rung above iverilog. open-benchmark-methodology an earlier release verified
-# this: ring_counter PASSes under Verilator (genuine tool-gap, recovered to PASS),
-# while asyn_fifo FAILs under Verilator (a real functional bug, NOT a TB-side gap).
-# So: iverilog "sorry"/"internal error" → escalate to Verilator, whose verdict is
-# authoritative; only a Verilator *build* failure stays a hard tool-gap → SKIP.
+# A successful alternate compiler build does not establish functional success.
+# Run the same grading protocol, preserving candidate bytes and the original
+# functional comparison, and retain the native failure when it remains.
 _IV13_CONTAINER = os.environ.get("VIBEIC_IVERILOG13_CONTAINER") or _pin.default_container_name()
 _CONT_DESIGNS_ROOT = os.environ.get("VIBEIC_DESIGNS_CONT_ROOT", "/foss/designs")
 
@@ -817,24 +779,12 @@ FORK_SIM_TIMEOUT = "__FORK_SIM_TIMEOUT__"
 
 
 def _fork_iverilog_compile_run(sources, top: str, preserve=()):
-    """SV-2012 escalation rung ABOVE host iverilog: compile+run under the FORKED
-    iverilog (Icarus 14-devel) in the EDA container ($VIBEIC_IVERILOG13_CONTAINER,
-    default vibeic-eda). The fork build handles SV enum type-casts (States'(...))
-    that stock host iverilog 11 rejects with "sorry: This cast operation is not
-    yet supported" — a genuine tool-substitution gap (VCS/Xcelium handle it), NOT a
-    candidate-RTL bug. Non-functional $dumpfile/$dumpvars are stripped (see
-    _strip_waveform_dumps) from the benchmark's OWN files (TB / golden ref) only —
-    any path listed in `preserve` (the CANDIDATE sample) is copied VERBATIM, so a
-    candidate whose own dump line is illegal still fails its deserved
-    compile_error (Step-2.7 reproduced finding: stripping the candidate would
-    repair a non-compiling submission into a PASS). Returns the vvp output string
-    on a successful BUILD, FORK_SIM_TIMEOUT if the build succeeded but the
-    simulation hit the wall-clock cap (a SIGTERM'd TB's `final` block can print a
-    pass-shaped summary — never expose it), or None if even the fork build fails
-    (a genuine tool-gap / real error stays a compile_error at the call site).
-    §4.05 no-leak: the real forked simulator runs, so a wrong DUT still reports
-    Mismatches>0 — the verdict is never inflated (proven: an all-zero stub on
-    VerilogEval Prob151 reports Mismatches 4152/5069 through this exact path)."""
+    """Compile and simulate with the forked Icarus in the EDA container.
+    This escalation handles SystemVerilog frontend features unsupported by the
+    host compiler. Preserve candidate bytes verbatim; strip nonfunctional wave
+    dumps only from grading infrastructure files. Return simulator output after
+    a successful build, FORK_SIM_TIMEOUT after a simulation deadline, or None
+    when the build fails. A timeout is not a completed simulation verdict."""
     container = _IV13_CONTAINER
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_forkiv_")
     context = Path(sources[0]).parent if sources else None
@@ -1156,8 +1106,8 @@ def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
     #690 COMPILE audit and the #679 RUNTIME audit (so they can never drift again).
 
     The Shape-B `verified_*.v` convention names the golden module `verified_<X>`
-    while the hidden TB instantiates the canonical DUT name `<X>` (the spec's
-    `Module name:`). A VERBATIM compile of such a golden + TB ALWAYS fails
+    while an instantiation uses the canonical DUT name `<X>` from the input
+    module declaration. A VERBATIM compile of such a golden + TB ALWAYS fails
     elaboration (`Unknown module type: <X>`), so the audit must first ALIAS the
     golden's top-module name to the canonical DUT name the TB binds.
 
@@ -1220,46 +1170,14 @@ def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
 
 def _golden_ref_fails_own_tb_runtime(design: str, dataset: Path,
                                      layout: dict, args: dict):
-    """Shape-B RUNTIME golden-fails-own-TB audit (#679). Mirror of the Shape-C
-    `golden_ref_fails_own_tb` dataset-defect flag, but at the FUNCTIONAL level:
-    the Shape-C audit is COMPILE-only (does ref+TB elaborate?), whereas a
-    standalone Shape-B benchmark can have a golden that compiles cleanly yet
-    FAILs its own official TB at RUNTIME — a desc<->TB contradiction or a
-    handshake race (e.g. a TB holding res_ready tied high for the whole run, or
-    a clock-generator whose golden never prints the pass marker). Such a golden may
-    OR MAY NOT indicate an unsatisfiable TB — a wrong reference implementation fails
-    its own TB exactly as an unsatisfiable TB would. So a model FAIL here is DISCLOSED
-    as a SUSPECTED defective golden (non-excluding), never auto-charged as an
-    irreducible dataset defect. (Runtime is unsound for irreducibility; only the
-    COMPILE-level audit — a TB port neither golden nor spec provides — is sound.)
-
-    Resolves the golden via `layout.ref_glob` (e.g. `verified_*.v`) in the design
-    dir, iverilog -g2012 compiles it with `layout.tb_filename`, runs vvp with
-    cwd=design_dir (the same cwd_design_dir rule the main scorer obeys — see
-    benchmark_score_cwd_guard.py), and checks the golden's own stdout against
-    `pass_regex`/`fail_regex`.
-
-    Returns:
-      True  — golden COMPILES but FAILs its own TB at runtime (no pass marker, or
-              a fail_regex match) → the shipped GOLDEN is buggy. This is DISCLOSURE-
-              ONLY (suspected), NOT proof of irreducibility: a runtime functional
-              mismatch cannot distinguish "TB unsatisfiable by anyone" from "the
-              reference is a wrong implementation while a correct submission passes"
-              (measured: radix2_div — golden fails 3/8 of its own TB, yet a correct
-              signed/unsigned divider passes all 8). The caller therefore routes this
-              to the non-excluding `dataset_defect_suspected` channel; it must NEVER
-              be auto-excluded from the denominator.
-      False — golden PASSes its own TB at runtime → the design IS satisfiable;
-              a candidate FAIL stays a real model FAIL (no flag).
-      None  — no determination (no ref_glob, no glob match, no TB, golden fails to
-              COMPILE — which is the existing compile-audit's job, not double-
-              counted here, or a timeout / tool error). No flag.
-
-    Deterministic + chip-AGNOSTIC: driven entirely by registry
-    layout.ref_glob/tb_filename + scorer_args regex; NO design/vendor literal.
-    Honesty: touches the hidden golden/TB at SCORING time only (same as the main
-    scorer), never during blind authoring.
-    """
+    """Run the reference-only runtime diagnostic after candidate grading.
+    Resolve layout.ref_glob, compile with the configured testbench and run in
+    the design directory. Return True for a completed runtime diagnostic that
+    fails its configured result protocol, False for success, or None when no
+    determination is available. A reference runtime failure is only a suspected
+    data defect: it does not prove that every implementation must fail and must
+    not exclude a problem from the original denominator. This host-side
+    post-acceptance diagnostic is not design-input material."""
     ref_glob = layout.get("ref_glob")
     tb_name = layout.get("tb_filename")
     if not ref_glob or not tb_name:
@@ -1454,8 +1372,8 @@ def _unsatisfiable_tb_compile_audit_shape_b(design: str, dataset: Path,
 # canonical `benchmark/benchmark_dispatch.py` step-3b export invocation passes NO
 # `--testbench`/`--dataset`, so the inference path NEVER fires in the real flow →
 # the exporter ships the candidate VERBATIM. The Shape-B (RTLLM-style) corpus
-# binds positionally PER-DESIGN (an `alu` TB is inputs-first, an `LFSR` TB is
-# outputs-first), so NO authoring-side policy can satisfy both. The ONLY
+# can use different declaration orders. A circuit class cannot determine
+# that order without an explicit interface contract. The legacy
 # disambiguator is the hidden corpus — which the SCORER may legitimately touch
 # (it already touches the TB/golden via `_power_up_fixed`, `_aliased_golden_srcs`,
 # `_golden_ref_compiles_with_tb_shape_b`, `_unsatisfiable_tb_compile_audit_*`).
@@ -1510,7 +1428,7 @@ def _module_header_port_name_order(verilog_text: str, top: str) -> Optional[list
     """ORGANIC #707 round-4 — return module `top`'s positional port-NAME order
     from its module HEADER, well-defined for BOTH ANSI and NON-ANSI (Verilog-2001
     bare-name) headers:
-      * non-ANSI: `module LFSR (out, clk, rst);` → ['out','clk','rst']
+      * non-ANSI: `module example_unit (a, z);` → ['a','z']
       * ANSI:     `module add (input [3:0] a, output [4:0] s);` → ['a','s']
     Splits the header paren body on TOP-LEVEL commas (so a `[msb:lsb]` width or a
     `#(...)`-style default never splits a port) and takes each entry's TRAILING
@@ -1603,7 +1521,7 @@ def _golden_declaration_order_shape_b(design: str, dataset: Path, layout: dict,
     list (`_module_header_port_name_order`), which is well-defined for BOTH ANSI
     AND NON-ANSI (Verilog-2001) goldens. The earlier ANSI-only
     `_parse_portlist_segments` returned None on a non-ANSI golden
-    (`module LFSR (out, clk, rst);` + body-declared directions), making the whole
+    (`module example_unit (a, z);` + body-declared directions), making the whole
     rescue a NO-OP on real RTLLM goldens (most of which are non-ANSI). The ANSI
     `_parse_portlist_segments` is still used for the CANDIDATE (which is permuted),
     where directional segments are needed; the GOLDEN only supplies the NAME
@@ -1752,46 +1670,16 @@ def _score_side_port_permutation_rescue_shape_b(
     return None  # permuted compiles but RUNTIME-fails → wrong logic → keep FAIL.
 
 
-# ── ORGANIC #742 FACET A — PROACTIVE positional-port normalization ───────────
-# WHY THIS IS PROACTIVE (the #742 reopen of the #707 family)
-# ---------------------------------------------------------
-# #707's score-side permutation rescue (above) is REACTIVE — it fires ONLY after
-# the verbatim candidate has already produced a `compile_error` against the hidden
-# TB. The motivating #742 designs are functionally correct (golden-self-
-# consistent) yet declare ports in the spec's Input-then-Output prose order while
-# the hidden TB binds the DUT POSITIONALLY outputs-first
-# (`DUT u(out_tb, clk_tb, rst_tb)`) — so the blind first pass ALWAYS compile-errors
-# (`rst_tb Unable to assign to unresolved wires`) before the reactive rescue can
-# run. The blind first-pass emit/score ignored the hidden-TB binding contract.
-#
-# THE FIX: BEFORE the first iverilog compile, when the hidden TB instantiates the
-# DUT POSITIONALLY (a bare positional port list — no `.name(...)` named
-# connections), normalize the emitted module's port ORDER to the positional
-# contract the TB expects (the GOLDEN's declaration order, matched by NAME — the
-# ground-truth positional bind order). A PURE PERMUTATION of the SAME named ports
-# (never invent / drop / rename a port, never change a width/direction/logic). The
-# reactive rescue (#707) is kept as the backstop for the cases the proactive
-# normalize cannot reach (e.g. a no-ANSI-portlist candidate).
-#
-# §4.05: identical to #707 — the order is the golden's, matched by name; a same-
-# width operand swap (`gt=b>a`) permutes to the golden NAME order and its WRONG
-# LOGIC still RUNTIME-FAILs. The normalize NEVER decides PASS/FAIL — it only
-# re-orders before the SAME compile+vvp gate runs. chip-AGNOSTIC: structural
-# grammar + registry layout; the TB is touched at SCORING time only (like the
-# rest of this scorer), never during blind authoring.
+# Legacy positional-interface normalization for host-side diagnostics.
+# Declaration order affects positional bindings. The helper below uses the
+# supplied reference interface to build an alternate compilation artifact.
+# This is grading-side metadata, not a requirement to give an author.
 def _proactive_positional_port_normalize_shape_b(
         cand_text: str, design: str, dataset: Path, layout: dict) -> str:
-    """Return `cand_text` with the candidate's port-DECLARATION list reordered to
-    the GOLDEN's positional bind order (matched by NAME) WHEN the hidden TB binds
-    the DUT POSITIONALLY. Returns `cand_text` UNCHANGED on ANY of:
-      * iverilog / the exporter helpers unavailable,
-      * no positional TB (named bind / no instantiation / ambiguous),
-      * the golden(aliased)+TB does NOT elaborate (a #690 dataset defect — not a
-        port-order problem; the reactive #690 audit must own it),
-      * the candidate's port-NAME set != the golden's (not a pure permutation),
-      * the candidate has no parseable ANSI port list, or the order already matches.
-    A PURE PERMUTATION — never adds/drops/renames a port, never alters logic.
-    chip-AGNOSTIC: structural grammar + registry layout only."""
+    """Try a positional-interface diagnostic using reference declaration order.
+    Return a transformed sample only when the caller's binding metadata gives a
+    complete mapping; otherwise return None. This post-acceptance helper does
+    not establish an input-derived interface order for authoring."""
     if not shutil.which("iverilog"):
         return cand_text
     S = _shape_b_export_helpers()
@@ -1834,15 +1722,10 @@ def _proactive_positional_port_normalize_shape_b(
     return permuted  # byte-identical when already in order (a safe no-op).
 
 
-# ── ORGANIC #742 FACET B — named-parameter-override passthrough auto-retry ────
-# A hidden TB binds `dut #(.STG_WIDTH(16)) u(...)` but the prose names NO such
-# parameter → the blind first-pass emit has no `parameter STG_WIDTH`, and iverilog
-# aborts elaboration with EXACTLY `parameter `STG_WIDTH' not found in `<inst>'`.
-# This is an UNDISCLOSED binding contract on a functionally-correct, latency-
-# AGNOSTIC design. When the compile fails with ONLY that error (and no other),
-# auto-retry ONCE injecting a PASSTHROUGH `parameter <X>=<default>` (unread by the
-# RTL, so the vvp pass/fail comparison is unchanged — §4.05). A mixed error set,
-# or a candidate that already declares the param, is NOT normalized.
+# Legacy host-side parameter compatibility diagnostic.
+# Parse missing named overrides and add unused passthrough declarations in a
+# temporary artifact. The supplied defaults are not design-input requirements.
+# The original functional comparison is retained.
 def _param_passthrough_retry_shape_b(
         sample_c: str, tb: Path, design: str, dataset: Path, layout: dict,
         args: dict, compile_log: str, td: str) -> Optional[dict]:
@@ -1973,12 +1856,9 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
     sample = _resolve_sample_b(design, samples, dataset, layout)
     if sample is None:
         return None
-    # ANTI-CHEAT (measured, and it fired): a rung that passes the golden may still
-    # be unable to REJECT a deliberately-wrong design. RTLLM ring_counter's official
-    # TB passes its golden under Verilator AND passes a constant-0 stub there, so a
-    # PASS on that rung certifies nothing. Escalation is only legitimate onto a rung
-    # that both ACCEPTS the reference and REJECTS garbage; otherwise we make no
-    # determination and the caller keeps its FAIL plus the defect disclosure.
+    # A result parser must reject a deliberately wrong implementation.
+    # Use a specific success token and a real failure veto, rather than a generic
+    # substring that can occur in a message reporting failure or zero errors.
     stub = _build_zero_stub(Path(sample).read_text(errors="replace"))
     if stub is None:
         return None
@@ -2045,25 +1925,9 @@ def _score_shape_b(design: str, samples: Path, dataset: Path,
                 design, samples, dataset, layout, args)
             if escalated is not None:
                 return escalated
-            # DISCLOSURE-ONLY (suspected), NOT auto-exclude. A golden that COMPILES
-            # but FAILs its own TB at RUNTIME proves only that the shipped GOLDEN is
-            # buggy — it is NOT sound proof that the design is unsatisfiable by
-            # anyone. A runtime functional mismatch has two indistinguishable causes:
-            # (a) the TB is genuinely unsatisfiable, or (b) the reference is simply a
-            # wrong implementation while a CORRECT submission still passes. Only (a)
-            # is irreducible, and a golden failing its own TB cannot tell them apart.
-            # MEASURED counter-example: RTLLM `radix2_div`'s golden fails 3/8 of its
-            # own TB (e.g. unsigned 123/123 -> quotient 0x00 instead of 0x01), yet a
-            # correct signed/unsigned radix-2 divider passes all 8 — the design is
-            # satisfiable, so auto-excluding it removed a real, fixable design from
-            # the denominator (a FALSE certificate that inflates the effective rate).
-            # Route to the suspected (non-excluding) channel — the same contract the
-            # comparable golden-disagreement audit (_canonical_disagrees_with_golden)
-            # already obeys: FLAG, never EXCLUDE. Auto-exclusion stays reserved for
-            # the COMPILE-level proven-irreducible class (tb_requires_spec_absent_port
-            # / golden_ref_fails_own_tb_compile), where the TB binds a port neither
-            # the golden nor the spec provides and NO spec-faithful author can satisfy
-            # it. The verdict is unchanged either way (never inflate the pass rate).
+            # A reference runtime failure is not proof of an unsatisfiable task.
+            # The reference itself may be wrong while a source-faithful implementation
+            # succeeds. Disclose suspicion without excluding the original denominator.
             res["dataset_defect_suspected"] = True
             res["dataset_defect_reason"] = "golden_ref_fails_own_tb_runtime"
     return res
@@ -2088,15 +1952,8 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
     with tempfile.TemporaryDirectory() as td:
         binp = os.path.join(td, "bin")
         sample_c = _power_up_fixed(sample, td)  # canonical power-up gate
-        # ORGANIC #742 FACET A — PROACTIVE positional-port normalization. BEFORE
-        # the first compile, when the hidden TB binds the DUT POSITIONALLY, reorder
-        # the emitted module's ports to the golden's positional bind order (a PURE
-        # permutation by NAME). The blind first-pass emit declares ports in the
-        # spec's prose order, which the per-design positional TB may not match — so
-        # without this the first compile ALWAYS errors before the reactive #707
-        # rescue can run. A no-op when the order already matches / there is no
-        # positional contract / the name set differs (§4.05). Read+rewrite a temp
-        # copy only — the original sample file is never mutated.
+        # Apply the existing positional-interface compatibility diagnostic
+        # using the supplied binding metadata before native compilation.
         try:
             _pre = Path(sample_c).read_text(errors="replace")
             _norm = _proactive_positional_port_normalize_shape_b(
@@ -2122,11 +1979,9 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
             return {"design": design, "verdict": "SKIP",
                     "reason": "iverilog_absent",
                     "log": f"COMMAND_NOT_FOUND: {e}"}
-        # Host iverilog may print "sorry: <feature> not supported" for SV-2012 TB
-        # constructs but STILL EXITS 0 (e.g. asyn_fifo's `break;`), so a tool-gap
-        # must be detected on the OUTPUT, not just the return code. ring_counter's
-        # array-literal init exits non-zero ("internal error … elaborate"). Catch
-        # both, then escalate to Verilator (the § 3 rung that supports them).
+        # Compiler return code alone can miss unsupported constructs reported in
+        # its output. Classify native diagnostics before interpreting simulation as
+        # a completed functional check; preserve real functional failures.
         clow = (c.stdout + c.stderr).lower()
         tool_gap = ("sorry:" in clow or "internal error" in clow
                     or "i don't know how to elaborate" in clow)
@@ -2789,12 +2644,8 @@ def main():
               ("..." if len(fails) > 25 else ""))
     print("  pass_at_1.json:", run / "pass_at_1.json")
 
-    # an earlier release — emit close-loop tasklist for the Vibe-IC "programs first, then
-    # Claude judgment as backup" architecture. The 22-agent an earlier release sweep showed
-    # that fresh blind one-shot lands ~95% on VerilogEval and ~72% on RTLLM;
-    # the close-loop second pass (AI re-authors fails using pass/FAIL feedback
-    # only, NEVER reading hidden TB) recovers ~3% on VerilogEval and ~24% on
-    # RTLLM. Emitting this tasklist makes that path turnkey for future runs.
+    # Emit the requested follow-up task list while retaining the original
+    # measured result. Follow-up authors use the input, not grading material.
     if a.emit_close_loop_tasklist and fails:
         tasklist = {
             "benchmark": entry["title"],

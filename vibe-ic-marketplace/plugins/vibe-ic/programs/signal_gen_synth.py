@@ -101,7 +101,7 @@ def _try_square_wave(text: str, top: str, ins, outs) -> Optional[str]:
     return "\n".join(body) + "\n"
 
 
-# ============================================================ clkgenerator
+# ============================================================ clock generator
 def _try_clkgenerator(text: str, top: str, ins, outs) -> Optional[str]:
     if "clock generator" not in text.lower() and "clkgenerator" not in text.lower():
         return None

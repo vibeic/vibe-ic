@@ -14,7 +14,7 @@
 #       name.
 #
 # NEVER add:
-#   - Benchmark design leaf-names (radix2_div, freq_divbyeven, asyn_fifo) —
+#   - Benchmark-specific design labels —
 #     the whole point of the honesty rule is to keep these out.
 #   - This-plugin's program names (phase1_engine, eda_cocotb, etc.) — they
 #     should be backtick-wrapped in skill text (markdown best practice).
@@ -146,9 +146,8 @@ categories:
     description: >-
       PDK / foundry names; proper-noun reference. #798: a PDK name whose
       digits are followed by more letters (sg13g2, sky130a, gf180mcu) is
-      structurally indistinguishable from a benchmark design leaf-name
-      (radix2_div), so no shape rule can separate them — the honest
-      discriminator is this finite, public, enumerable list.
+      not identified as a PDK by their spelling alone. Use the finite list
+      of public PDK names below rather than infer identity from token shape.
     entries:
       - asap7
       - freepdk45

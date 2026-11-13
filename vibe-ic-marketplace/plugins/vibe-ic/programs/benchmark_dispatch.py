@@ -1057,32 +1057,9 @@ def _review_obligation_id(item: dict) -> str:
     return _sha256_text(material)[:16]
 
 
-#: An advisory gate verdict the runner ROUTED and nothing consumed.
-#:
-#: `gate_directed_rtl_repair` classifies a gate finding it cannot mechanically
-#: repair as ESCALATE: the gate is confident about the SHAPE but only a spec can
-#: say whether that shape is a defect here. The runner records the verdict under
-#: the step's `extras` and moves on, so an ESCALATE reaches no consumer at all —
-#: not the repairer, by design, and not the reviewer, by omission.
-#:
-#: RTLLM 2026-09-07, `asyn_fifo`. `counter_decode_lookahead_phase_check` ran in
-#: `determinism_gates` and named both signals exactly:
-#:
-#:     defect: counter-decode-lookahead-phase   verdict: FINDING
-#:     router_verdict: ESCALATE                 blocking: false
-#:       wptr <- lookahead of waddr_bin:  wptr <= bin2gray(waddr_bin + wen);
-#:       rptr <- lookahead of raddr_bin:  rptr <= bin2gray(raddr_bin + ren);
-#:
-#: The gate was RIGHT. The reference registers the gray code of the CURRENT
-#: binary value; this candidate registered the gray of the LOOKAHEAD, publishing
-#: both pointers one cycle early, and it failed the official testbench. Nothing
-#: repaired it — correctly, since a leading level is legal when a spec asks for
-#: one. But the blind reviewer was never told either, so its FIFO challenge never
-#: drove the full/empty boundary where the phase is observable, and it recorded a
-#: semantic PASS on a candidate the Program had already described in writing.
-#:
-#: Routing these to the reviewer costs nothing and is the difference between a
-#: measurement taken and a measurement thrown away.
+# An advisory failure routed to RTL repair still needs a consumer.
+# If that route terminates without repair or native recheck, an unconsumed
+# finding must not be reported as a completed verification decision.
 _ROUTED_ESCALATION_VERDICTS = frozenset({"FINDING", "ESCALATE"})
 
 
@@ -3710,20 +3687,9 @@ def _run_verification_challenge(candidate: dict, challenge: dict) -> dict:
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return finish({"status": "UNAVAILABLE", "reasons": [f"challenge backend unavailable: {exc}"]})
     rtl_paths = [str(Path(p)) for p in candidate.get("rtl_paths") or []]
-    # ARGUMENT ORDER IS NOT A VERDICT INPUT. `timescale is a compiler
-    # directive that applies from its point of appearance FORWARD, across
-    # files, in compile order. A candidate with no `timescale of its own
-    # therefore inherits the challenge's unit when the challenge is compiled
-    # first, and iverilog's default when it is compiled first -- MEASURED
-    # 2026-09-06 on a correct clkgenerator candidate: RTL-first FAIL,
-    # TB-first PASS, and the runner reported "the frozen candidate must pass
-    # its required test" about a candidate that was right. A verdict that
-    # argument order can flip is not a verdict.
-    #
-    # The fix states the DECLARED unit once, ahead of every source, so all of
-    # them share it whatever order they are given in. It is never guessed:
-    # with no declaration anywhere there is no prelude and every file keeps
-    # the same default, which is already order-independent.
+    # A source-derived oracle must use the visible prompt's required behavior.
+    # Choosing expectations from the candidate can confirm the candidate's own
+    # mistake. Keep candidate structure separate from the input's authority.
     declared = _declared_timescale(source)
     disagreement = _timescale_disagreement(rtl_paths, declared)
     if disagreement is not None:

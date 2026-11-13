@@ -5,11 +5,8 @@ TEST/DEBUG facet of a design doc / prompt.
 A large family of design docs (L-docs, datasheets, CVDP / VerilogEval prompts)
 state test-and-debug INFRASTRUCTURE EXPLICITLY: a scan chain (DFT), a JTAG/TAP
 debug port, a built-in self-test (BIST), or a dedicated test/debug MODE pin.
-The hidden scoring testbench — and the silicon sign-off — exercise exactly that
-stated infra, so a verification gap on a design that NAMES one of these is, per
-the spec-coverage doctrine, almost always one of OUR OWN extraction gaps (a
-stated test/debug feature we never read out / never covered), not an unfixable
-floor.
+Preserve these explicit test/debug requirements for implementation and
+input-derived verification.
 
 This program does the DETERMINISTIC, chip-AGNOSTIC, PROGRAM-FIRST half of that
 job: given a prompt, it extracts the STRUCTURAL TEST/DEBUG skeleton — one

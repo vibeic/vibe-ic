@@ -10,7 +10,7 @@ THE PROBLEM
 -----------
 When a design's leaf (module) name is itself a probable MISSPELLING of a
 canonical hardware term (e.g. `substractor` → `subtractor`, `multipler` →
-`multiplier`), the hidden testbench may instantiate by EITHER spelling. Betting
+`multiplier`), an integration caller can use either spelling. Choosing
 on a single spelling risks a `compile_error` floor. #506 captured the remedy
 (emit the real RTL under the leaf name AND a thin alias wrapper under the
 canonical spelling) as agent PROSE — and a round-1 clean-room author still hit
@@ -226,12 +226,12 @@ def _closest_canonical(token: str) -> Optional[str]:
     if t in _CANONICAL_HW_TERMS:
         return None  # exact = correct spelling, not a typo
     if t.replace("_", "") in _CANONICAL_HW_TERMS:
-        # WORD SEPARATION IS NOT A MISSPELLING. `barrel_shifter` is one `_`
+        # WORD SEPARATION IS NOT A MISSPELLING. `example_unit` is one `_`
         # deletion away from the canonical `barrelshifter`, so the distance
         # test below reads the standard separated spelling as a typo and
         # proposes an alias for it. Measured over 302 officially-passing CVDP
         # deliveries: 4 files, every one of them a correctly-named
-        # `barrel_shifter`, and nothing else. The downstream guards do not
+        # `example_unit`, and nothing else. The downstream guards do not
         # catch it — shape_b_sample_export's INSTANTIATES guard (PR #33) admits
         # any wrapper that instantiates the leaf, which this one does — so the
         # spurious module ships. If the letters already spell a canonical term

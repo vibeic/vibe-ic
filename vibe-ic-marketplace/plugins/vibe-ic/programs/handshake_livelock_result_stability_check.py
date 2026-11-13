@@ -1,60 +1,15 @@
 #!/usr/bin/env python3
-"""handshake_livelock_result_stability_check.py — v0.3.22 (ORGANIC #523).
+"""handshake_livelock_result_stability_check.py — inspect multi-cycle handshakes.
 
-Two STRUCTURAL, zero-false-positive checks for a multi-cycle valid/ready
-datapath (an N-cycle operation that raises an output `*_valid` and is drained by
-a consumer `*_ready`). Both target bugs that PASS the author's own testbench but
-hang / corrupt under a standard always-ready consumer — the field agent saw a
-fresh author re-make BOTH every clean-room round, and the valid/ready prose
-lessons proved unreliable (the #517/#518 prose-is-not-enough lesson).
+Analyze modules exposing a valid output and ready input. One check detects
+an iteration load without a busy-exclusion term: a held request can otherwise
+restart the operation indefinitely. Another detects a free-running working
+register exposed as result data, which can change outside a transaction.
+Judge both findings against the input's request-acceptance and data-validity
+rules; the port names alone do not define those rules.
 
-GATING (this is what makes the checks zero-false-positive on the existing
-correct corpus): a file is examined ONLY when its module exposes BOTH an OUTPUT
-port whose name contains `valid` AND an INPUT port whose name contains `ready`
-(the res_valid / res_ready multi-cycle handshake). Streaming / register-mapped /
-bus designs (spm bit-serial multiplier, sha256 register-file core, subservient
-Wishbone SoC) do not expose that port pair, so they SKIP — they can never fire.
-
-CHECK 1 — LOAD-GUARD LIVELOCK (`handshake-load-livelock`, ERROR)
-    A clocked load/kick-off arm that (a) starts an iteration counter (assigns it
-    a constant start value) and self-sets a busy flag to 1, and (b) is guarded
-    by a valid-like trigger input (opn_valid / req_valid / start / ...), BUT
-    whose guard carries NO busy-exclusion term. The exact discriminator that
-    separates a CORRECT design from the bug: the correct radix2_div guards the
-    load with `~start_cnt` (a flag it self-sets to 1 in the very same arm) — so
-    once loaded the guard blocks re-loading. The buggy author drops that term
-    and guards only with `opn_valid & ~res_valid`; because an always-ready
-    consumer makes `res_valid` a single-cycle pulse, `~res_valid` is true for
-    the whole multi-cycle op → the counter re-loads to its start value every
-    cycle → it never reaches its terminal value → `res_valid` never rises →
-    the consumer hangs. A negation of a pulse output (`~res_valid`/`~done`) is
-    NOT a busy-exclusion; a negation of a self-set/held busy flag, a
-    `state == IDLE` guard, or a counter-idle compare IS.
-
-CHECK 2 — RESULT-REGISTER INSTABILITY (`handshake-result-unstable`, ERROR)
-    A result/data OUTPUT port driven (comb or registered) by a working
-    shift/accumulate register that has a FREE-RUNNING assignment — one reached
-    on a clocked path with NO busy / state / counting / load guard (i.e. it
-    keeps shifting when the machine is idle / after completion). A standard
-    consumer latches the data the cycle AFTER it sees `*_valid`; by then a
-    free-running working register has moved on → the consumer reads a corrupted
-    value. The correct radix2_div drives `result` from its shift register `SR`
-    too, but EVERY `SR` assignment sits under a `start_cnt`-guarded branch, so
-    `SR` freezes when idle — that is NOT free-running and does NOT fire.
-
-DELIBERATELY CONSERVATIVE: when the handshake gate is absent, when no iteration
-counter is found, or when the structure is not confidently parseable, the file
-SKIPs. An under-flag (miss) is acceptable; a false flag on a correct handshake
-design is not — it would block a good design (#511 no-leak is load-bearing here).
-
-chip-AGNOSTIC: pure Verilog structure parsing — no chip / signal / opcode literal.
-
-EXIT CODES
-----------
-    0  clean OR not-an-analysable-handshake (SKIP)  — also 0 with --warn-only
-    1  a structural defect found
-    2  bad input
-"""
+Skip unsupported structures, missing handshake ports or unresolved counters.
+Exit 0 for clean/skip or --warn-only, 1 for a finding, 2 for invalid input."""
 from __future__ import annotations
 
 import argparse
