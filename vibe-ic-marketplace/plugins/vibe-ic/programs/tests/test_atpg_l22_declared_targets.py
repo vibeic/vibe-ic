@@ -28,7 +28,7 @@ def _emit(project, text):
     assert reconstructed["status"] == "OK"
     emitted = emitter.run(project)
     assert emitted["status"] == "OK"
-    assert emitted["emitted_count"] == len(reconstructed["goals"])
+    assert emitted["emitted_count"] <= len(reconstructed["goals"])
     return json.loads((docs / "L22_VERIFICATION_PLAN.json").read_text())["fields"]["coverage_goals"]
 
 
@@ -93,9 +93,7 @@ def test_advisory_target_does_not_become_an_acceptance_limit(tmp_path, qualifier
 def test_unsettled_signoff_role_is_not_downgraded_to_an_observation(tmp_path):
     goals = _emit(tmp_path, "| Metric | Acceptance criterion | Signoff gate |\n"
         "| --- | --- | --- |\n| Stuck-at fault coverage | 99% PASS | TBD |\n")
-    unsettled = next(goal for goal in goals if goal["signoff_gate"] is None)
-    path = tmp_path / "phase1/generated_docs/L22_VERIFICATION_PLAN.json"
-    path.write_text(json.dumps({"fields": {"coverage_goals": [unsettled]}}))
+    assert any(goal["signoff_gate"] is None for goal in goals)
     result = _result(tmp_path, *MODELS[0][1:])
     assert result["status"] == "NOT_MEASURED"
     assert any("unsettled signoff role" in item.get("missing", "") for item in result["metrics"])
@@ -126,3 +124,52 @@ def test_transition_coverage_keeps_an_unknown_scope_unresolved(tmp_path, scope, 
     assert result["status"] == expected
     if expected == "NOT_MEASURED":
         assert any("unresolved fault model" in item.get("missing", "") for item in result["metrics"])
+
+
+@pytest.mark.parametrize("text", [
+    "Stuck-at fault coverage shall be at least 99%.\nTransition fault coverage shall be at least 99%.\n",
+    "Stuck-at fault coverage shall be at least 99%; transition fault coverage shall be at least 99%.\n",
+])
+def test_equal_percentage_targets_keep_both_model_scopes_after_emission(tmp_path, text):
+    stored = _emit(tmp_path, text)
+    assert len(stored) == 1
+    reconstructed = emitter.reconstruct_canonical_goals(tmp_path)["goals"]
+    assert len(reconstructed) == 2
+    assert all(goal["name"] == "fault coverage" and goal["target_pct"] == 99 for goal in reconstructed)
+    for model, row, metric, feature in MODELS[:2]:
+        result = _result(tmp_path, row, metric, feature)
+        assert result["status"] == "FAIL"
+        assert any(item["metric"] == metric and item["limit"] == {"min": 99} for item in result["metrics"])
+
+
+@pytest.mark.parametrize("advisory_first", [False, True])
+def test_equal_percentage_targets_preserve_each_models_signoff_role(tmp_path, advisory_first):
+    first = "Stuck-at fault coverage shall be at least 99%"
+    second = "Transition fault coverage shall be at least 99%"
+    if advisory_first:
+        first += " (advisory only)"
+    else:
+        second += " (advisory only)"
+    assert len(_emit(tmp_path, first + ".\n" + second + ".\n")) == 1
+    stuck = _result(tmp_path, *MODELS[0][1:])
+    transition = _result(tmp_path, *MODELS[1][1:])
+    assert stuck["status"] == ("PASS" if advisory_first else "FAIL")
+    assert transition["status"] == ("FAIL" if advisory_first else "PASS")
+
+
+def test_manual_l22_goals_remain_available_with_reconstructed_source_goals(tmp_path):
+    _emit(tmp_path, "Stuck-at fault coverage shall be at least 99%.\n")
+    path = tmp_path / "phase1/generated_docs/L22_VERIFICATION_PLAN.json"
+    doc = json.loads(path.read_text())
+    doc["fields"]["coverage_goals"].append({"name": "Transition fault coverage", "target_pct": 99,
+        "signoff_gate": True, "source": "owner declaration", "evidence": "Transition fault coverage target is 99%."})
+    path.write_text(json.dumps(doc))
+    for model, row, metric, feature in MODELS[:2]:
+        assert _result(tmp_path, row, metric, feature)["status"] == "FAIL"
+
+
+def test_explicit_advisory_table_role_is_not_overridden_by_its_prose_clone(tmp_path):
+    goals = _emit(tmp_path, "| Metric | Acceptance criterion | Signoff gate |\n"
+        "| --- | --- | --- |\n| Stuck-at fault coverage | 99% PASS | no |\n")
+    assert any(goal["signoff_gate"] is False for goal in goals)
+    assert _result(tmp_path, *MODELS[0][1:])["status"] == "PASS"

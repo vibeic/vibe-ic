@@ -26,12 +26,22 @@ _FAULT_COVERAGE_MODELS = {
 
 def _declared_coverage_checks(project, metric):
     from l_doc_consumer_contract import l_doc_fields
+    from l22_coverage_goal_emit import TOOL, reconstruct_canonical_goals
 
     path = project / "phase1/generated_docs/L22_VERIFICATION_PLAN.json"
     data = json.loads(path.read_text()) if path.is_file() else {}
-    checks = []
+    goals = reconstruct_canonical_goals(project).get("goals", [])
     for goal in l_doc_fields(data).get("coverage_goals", []) or []:
+        if goal not in goals:
+            goals.append(goal)
+    tables = {(goal.get("source"), goal.get("line")) for goal in goals if isinstance(goal, dict)
+              and goal.get("extraction_strategy") == TOOL + ".acceptance_table"}
+    checks = []
+    for goal in goals:
         if not isinstance(goal, dict) or goal.get("signoff_gate") is False:
+            continue
+        if (goal.get("extraction_strategy") == TOOL
+                and (goal.get("source"), goal.get("line")) in tables):
             continue
         text = " ".join(str(goal.get(key) or "") for key in ("name", "evidence"))
         if not re.search(r"\bcoverage\b|覆蓋率|覆盖率", text, re.I):
