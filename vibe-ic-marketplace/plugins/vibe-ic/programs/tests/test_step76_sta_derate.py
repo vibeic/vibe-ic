@@ -1,5 +1,8 @@
 """Declared OCV controls with STA and simulator transport substituted."""
+import re
+import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -91,14 +94,13 @@ def test_combined_arms_use_their_own_declared_factor(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('declaration', [
-    '', 'set_timing_derate -early .95', 'set_timing_derate -late 0',
+    '', 'set_timing_derate -late 0',
     'set_timing_derate -late -1', 'set_timing_derate -late NaN',
     'set_timing_derate -late Inf', 'set_timing_derate -late $unresolved',
     'set_timing_derate -late 1.05 u0',
     'set_timing_derate -late -cell_delay 1.05',
     'set_timing_derate -late -rise 1.05',
     'set_timing_derate -late -cell_delay 1.05\nVIBEIC_STA_DERATE set_timing_derate -late -net_delay 1.1',
-    'set_timing_derate -late 1.05\nVIBEIC_STA_DERATE unset_timing_derate',
 ])
 def test_unreadable_or_nonuniform_native_declaration_refuses(declaration):
     with pytest.raises(Refusal, match='LL_STA_DERATE_UNDECLARED'):
@@ -162,3 +164,48 @@ def test_actual_tcl_trace_observes_qualified_sta_commands(tmp_path, unset_first)
     run = subprocess.run(['tclsh', str(target)], capture_output=True, text=True, check=True)
     assert 'APPLIED 1.2' in run.stdout
     assert PST.declared_sta_late_derate(run.stdout) == 1.2
+
+
+@pytest.mark.parametrize('transcript', [
+    '',
+    'VIBEIC_STA_DERATE set_timing_derate -early .95\n',
+    'VIBEIC_STA_DERATE set_timing_derate -late -clock 1.1 clkbuf\n',
+    'VIBEIC_STA_DERATE set_timing_derate -late -cell_check 1.1 u0\n',
+    'VIBEIC_STA_DERATE set_timing_derate -late -cell_delay 1.0\n',
+    'VIBEIC_STA_DERATE set_timing_derate -late 1.05\n'
+    'VIBEIC_STA_DERATE unset_timing_derate\n',
+])
+def test_native_unmodified_late_data_uses_unit_derate(transcript):
+    assert PST.declared_sta_late_derate(transcript) == 1.0
+
+
+@pytest.mark.skipif(shutil.which('sta') is None, reason='native OpenSTA is unavailable')
+def test_native_sta_default_and_unset_equal_explicit_unit_derate(tmp_path):
+    liberty = Path(__file__).parent / 'fixtures/step76_quoted_liberty/sky130_fd_sc_hd__buf_2__ss_100C_1v60.lib'
+    netlist = tmp_path / 'neutral.v'
+    netlist.write_text('module neutral(input a, output y);\n'
+                       'sky130_fd_sc_hd__buf_2 u_buf(.A(a), .X(y));\nendmodule\n')
+    script = tmp_path / 'native.tcl'
+    script.write_text(f'read_liberty {{{liberty}}}\nread_verilog {{{netlist}}}\n'
+        'link_design neutral\ncreate_clock -name virtual -period 10\n'
+        'set_input_delay 0 -clock virtual [get_ports a]\n'
+        'set_output_delay 0 -clock virtual [get_ports y]\n'
+        'set_input_transition 0.1 [get_ports a]\nset_load 0.01 [get_ports y]\n'
+        'foreach factor {default 1.0 1.1 unset} {\n'
+        'if {$factor eq "unset"} {unset_timing_derate} '
+        'elseif {$factor ne "default"} {set_timing_derate -late $factor}\n'
+        'puts "FACTOR $factor"\n'
+        'report_checks -from [get_ports a] -to [get_ports y] '
+        '-path_delay max -digits 9\n}\nexit\n')
+    run = subprocess.run(['sta', '-no_init', '-no_splash', '-exit', str(script)],
+                         capture_output=True, text=True, check=True)
+    assert 'Error:' not in run.stdout + run.stderr
+    delays = {}
+    for factor, report in re.findall(r'FACTOR (\S+)\n(.*?)(?=FACTOR |\Z)', run.stdout, re.S):
+        match = re.search(r'^\s+(\d+\.\d+)\s+data arrival time', report, re.M)
+        assert match is not None, report
+        delays[factor] = float(match[1])
+    assert set(delays) == {'default', '1.0', '1.1', 'unset'}
+    assert delays['default'] > 0
+    assert delays['default'] == delays['1.0'] == delays['unset']
+    assert delays['1.1'] == pytest.approx(delays['default'] * 1.1, abs=1e-8)

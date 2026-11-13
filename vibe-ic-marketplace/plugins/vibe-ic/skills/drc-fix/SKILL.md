@@ -291,3 +291,23 @@ family inside the core. A separate SPM native baseline retained 661 such
 findings despite having taps. These are diagnosed platform failures, not
 evidence of absent cell geometry or a passing baseline. Fix and measure the
 responsible platform; retain the original distance and failed results.
+
+## Captured rule — equal pad-control values do not authorize shorting terminals
+
+Before sharing a tie driver across pad controls, inspect the selected PDK
+transistor view. A Liberty input can also touch a MOS source or drain. Shorting
+that terminal to a second control on the same device's gate changes the circuit
+even when both controls request the same Boolean value. Keep that gate on a
+separate tie and protect only genuinely shared nets from native tie fanout
+repair. Preserve individual drivers when the device view cannot resolve the
+connection; equal constants alone do not establish electrical independence.
+
+In the GF180 pad CVC case, 36 pads had aliased gate and diffusion controls.
+With the same native models, power and rule limits, the reference, common-tie
+and isolated-PD diagnostic returned respectively 0, 146 and 0 PMOS Gate vs
+Source errors. All three native checks completed; the other error classes
+were zero. Restoring only the independent PD drivers removed the finding.
+This establishes the topology cause, not a silicon voltage measurement or
+whole-chip ESD/latch-up closure. Keep the actual generated and routed chip's
+native results when deciding whether to adopt a tie-sharing optimization;
+the diagnostic alone does not qualify that implementation.
