@@ -223,6 +223,102 @@ def test_owner_publication_preserves_unlisted_hardlink_target(tmp_path):
     assert retained[0].read_bytes() == original
 
 
+def test_reused_authoring_preserves_existing_hardlink_target(tmp_path):
+    session, directory, _ = _owner_output_fixture(tmp_path, ("input/value.json",))
+    session.executed = False
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    original = report.read_bytes()
+    outside = tmp_path / "outside-authoring.json"
+    outside.write_bytes(b"RETAINED AUTHORING MUST SURVIVE\n")
+    directory.mkdir(parents=True)
+    (directory / "reused_authoring.json").hardlink_to(outside)
+
+    result = session.result(directory, "rtl_gen")
+
+    assert outside.read_bytes() == b"RETAINED AUTHORING MUST SURVIVE\n"
+    assert report.read_bytes() == original
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name == "reused_authoring.json"]
+    assert len(retained) == 1
+    assert retained[0].read_bytes() == original
+
+
+def test_bounded_router_preserves_existing_hardlink_target(tmp_path):
+    route = {"entry_step": "1", "verify_through": "1", "delivery_target": "rtl",
+             "input_contract": "original"}
+    directory = tmp_path / "steps/requirements"
+    directory.mkdir(parents=True)
+    outside = tmp_path / "outside-router.json"
+    original = b'{"outside": "ROUTER MUST SURVIVE"}\n'
+    outside.write_bytes(original)
+    (directory / "router_selection.json").hardlink_to(outside)
+
+    result = frontend.OwnerSession(tmp_path, route).result(directory, "phase1")
+
+    assert outside.read_bytes() == original
+    assert len(result["reports"]) == 1
+    retained = Path(result["reports"][0])
+    assert retained.is_relative_to(directory)
+    assert json.loads(retained.read_text()) == route
+
+
+def test_owner_log_preserves_existing_hardlink_and_later_reader(tmp_path):
+    session, directory, _ = _owner_output_fixture(tmp_path, ("input/value.json",))
+    session.executed = False
+    rtl = tmp_path / "phase2/stage1/rtl/unit.v"
+    rtl.unlink()
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    original = report.read_bytes()
+    outside = tmp_path / "outside-owner.log"
+    outside.write_bytes(b"RETAINED LOG MUST SURVIVE\n")
+    directory.mkdir(parents=True)
+    (directory / "owner.log").hardlink_to(outside)
+    code = ("from pathlib import Path; import sys; "
+            f"Path(sys.argv[1]).write_bytes({original!r}); "
+            "Path(sys.argv[2]).write_text('module unit; endmodule\\n'); "
+            "sys.stdout.write('OWNER LOG FROM PRODUCER\\n')")
+    command = [sys.executable, "-c", code, str(report), str(rtl)]
+    with patch.object(session, "_command", return_value=command):
+        authored = session.result(directory, "rtl_gen")
+    checked = session.result(tmp_path / "steps/lint", "rtl_validate")
+
+    assert outside.read_bytes() == b"RETAINED LOG MUST SURVIVE\n"
+    for result in (authored, checked):
+        retained = [Path(path) for path in result["reports"] if Path(path).name == "owner.log"]
+        assert len(retained) == 1
+        assert retained[0].read_bytes() == b"OWNER LOG FROM PRODUCER\n"
+    assert session.log.is_file()
+
+
+def test_authoring_history_hole_preserves_previous_snapshot(tmp_path):
+    session, directory, _ = _owner_output_fixture(tmp_path, ("input/value.json",))
+    session.executed = False
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    original = report.read_bytes()
+    first = session.retain_authoring_report(report)
+    changed = {**json.loads(original), "retained_revision": 2}
+    report.write_text(json.dumps(changed, indent=2) + "\n")
+    second = session.retain_authoring_report(report)
+    previous = second.read_bytes()
+    first.unlink()
+    outside = tmp_path / "outside-history.json"
+    outside.hardlink_to(second)
+    report.write_bytes(original)
+
+    result = session.result(directory, "rtl_gen")
+
+    assert outside.read_bytes() == previous
+    assert second.read_bytes() == previous
+    assert report.read_bytes() == original
+    assert session.reused_authoring_path != second
+    assert session.reused_authoring_path.read_bytes() == original
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name == "reused_authoring.json"]
+    assert len(retained) == 1
+    assert retained[0].read_bytes() == original
+    assert session.retain_authoring_report(report) == session.reused_authoring_path
+
+
 def test_owner_report_survives_framework_result_publication(tmp_path):
     import flow_engine as engine
 
