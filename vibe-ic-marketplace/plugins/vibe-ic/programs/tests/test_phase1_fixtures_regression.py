@@ -1326,3 +1326,13 @@ def test_l4_registers_keep_prose_beside_hdl_declarations(tmp_path):
     assert {register['name'] for register in registers} == (
         {f'CONFIG_{index:03d}' for index in range(130)} |
         {f'DECLARED_{index}' for index in range(20)})
+
+
+def test_headered_interface_table_keeps_all_declared_rows(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/large_interface_table/interface.md'
+    result = producer.gen_l1_datasheet(tmp_path, {fixture.name: fixture.read_text()})
+    pins = json.loads(result.path.read_text())['pin_table']
+    expected = {f'control_{index:03d}' for index in range(300)}
+    assert {pin['name'] for pin in pins} == expected
+    assert all(pin['width'] == 1 and pin['mode'] == 'input' for pin in pins)
