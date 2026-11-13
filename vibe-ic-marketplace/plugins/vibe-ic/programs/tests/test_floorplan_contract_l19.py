@@ -849,3 +849,25 @@ def test_a_denied_TABLE_row_does_not_veto_the_row_beneath(tmp_path):
     assert _fp("| setting | value |\n|---|---|\n"
                "| FP_SIZING absolute | no longer used |\n"
                "| FP_SIZING relative | the target |\n", tmp_path) == ["relative"]
+
+
+@pytest.mark.parametrize('text', [
+    '| Constraint | Value | Applies to |\n| Core size | 128 x 128 um | Memory macro only |',
+    'Core dimensions are 128 x 128 um (memory macro only).',
+])
+def test_local_scope_attached_to_dimension_does_not_become_project_core(tmp_path, text):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
+    assert FPC.documented_block_bounds(tmp_path)['core'] is None
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('Core dimensions must be 100 x 80 um. This core constraint is obsolete.', None),
+    ('Core dimensions must be 100 x 80 um. This core constraint is not applicable.', None),
+    ('Core dimensions must be 100 x 80 um. The clock setting is obsolete.', [100, 80]),
+    ('Core dimensions are 128 x 128 um (entire chip).', [128, 128]),
+    ('Core dimensions are 128 x 128 um; memory macro size is 50 x 50 um.', [128, 128]),
+])
+def test_same_geometry_constraint_withdrawal_keeps_its_owner(tmp_path, text, expected):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core else None) == expected

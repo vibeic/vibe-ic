@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import pytest
 from pathlib import Path
 
 PROG = (Path(__file__).resolve().parent.parent / "analog_a5_layout_check.py")
@@ -825,3 +826,21 @@ def test_existing_a5_consumer_cannot_accept_a_layout_larger_than_source_die(tmp_
     gds.write_bytes(build_gds(1000, 900))
     status, _, _ = gate._check_block(tmp_path, 'cell')
     assert status == 'PASS'
+
+
+@pytest.mark.parametrize('evidence', [
+    '| Constraint | Value | Applies to |\n| Core size | 128 x 128 um | Memory macro only |',
+    'Core dimensions are 128 x 128 um (memory macro only).',
+])
+def test_local_macro_bound_does_not_reject_unrelated_actual_block(tmp_path, evidence):
+    import analog_a5_layout_check as gate
+    from test_analog_lef_gds_outline_check import build_gds
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({
+        'fields': {'die_area_budget_um': [2000, 2000]},
+        'constraints': {'implementation_constraints': [{'heading': 'Floorplan', 'evidence': evidence}]}}))
+    gds = tmp_path / 'phase3/analog/cell/cell.gds'
+    gds.parent.mkdir(parents=True)
+    gds.write_bytes(build_gds(600, 500))
+    assert gate.die_fit(tmp_path, 'cell')['status'] == 'PASS'

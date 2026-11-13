@@ -240,7 +240,7 @@ _LOCAL_BOUND_NAMESPACE_RE = re.compile(
 _BOUND_PREDICATE_WORDS_RE = re.compile(
     r'\b(?:this|that|the|is|are|was|were|must|shall|be|does|do|has|have|it|'
     r'longer|required|fixed|specified|defined|stated|known|applicable|applies|apply|'
-    r'here|now|meaning|size|area|dimensions|value)\b', re.I)
+    r'here|now|meaning|size|area|dimensions|value|constraints?)\b', re.I)
 
 
 def _bound_size(value, rectangle=False):
@@ -284,6 +284,15 @@ def _owned_bound_modifier(text, role):
     return not rest or bool(owner and ('core' in owner['owner'].lower().split()) == (role == 'core'))
 
 
+def _local_bound_scope(text):
+    """Recognize a directly attached component scope, not another assertion."""
+    text = re.sub(r"[*`_()\[\]{}]", " ", text).strip(" \t:.,-=")
+    return bool(re.fullmatch(
+        r"(?:(?:only|for|within|of|applies\s+to|the|this|a|an)\s+)*"
+        r"(?:[A-Za-z0-9_-]+\s+){0,4}(?:macro|module|submodule|block|instance|"
+        r"(?:unit|standard)[ -]?cell)(?:\s+only)?", text, re.I))
+
+
 def _bound_role(line, start, end, namespace):
     if namespace != 'project':
         return None
@@ -315,7 +324,8 @@ def _bound_role(line, start, end, namespace):
         r'\(\s*(?:with|including)\s+(?:the\s+)?(?:seal|pad)\s+ring\b', match[0], re.I)
         else match[0], suffix)
     modifiers = re.split(r'[.;,]\s*|\band\s+', suffix, flags=re.I) + notes
-    if any(_owned_bound_modifier(fragment, role) for fragment in modifiers):
+    if any(_local_bound_scope(fragment) or _owned_bound_modifier(fragment, role)
+           for fragment in modifiers):
         return None
     if role == 'core':
         return role
