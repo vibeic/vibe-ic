@@ -40,8 +40,9 @@ def _declared_coverage_checks(project, metric):
             if refusal:
                 text = hit.get("line_text") or hit.get("match", "")
                 source, _ = producer.project_relative_source(hit.get("source"), project)
-                goals.append({"name": text, "signoff_gate": None,
-                              "binding_refusal": refusal, "source": source, "line": hit.get("line")})
+                goals.append({"name": text, "signoff_gate": False if producer.signoff_qualifier(text) else None,
+                              "binding_refusal": refusal, "source": source, "line": hit.get("line"),
+                              "extraction_strategy": producer.TOOL})
     for goal in l_doc_fields(data).get("coverage_goals", []) or []:
         if goal not in goals:
             goals.append(goal)

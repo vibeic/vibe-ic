@@ -194,3 +194,27 @@ def test_unbound_document_targets_are_not_confused_with_absent_targets(tmp_path,
             assert all(item["limit"] is None for item in result["metrics"] if item["metric"] == metric)
     for model, row, metric, feature in MODELS[2:]:
         assert _result(tmp_path, row, metric, feature)["status"] == "PASS"
+
+
+@pytest.mark.parametrize("text", [
+    "Advisory only: Stuck-at fault coverage shall be at least 99% and transition fault coverage shall be at least 95%.\n",
+    "Stuck-at fault coverage shall be at least 99% and transition fault coverage shall be at least 95% (informational only).\n",
+])
+def test_unbound_advisory_targets_do_not_become_mandatory(tmp_path, text):
+    assert _emit(tmp_path, text) == []
+    assert emitter.reconstruct_canonical_goals(tmp_path)["skipped"]
+    for model, row, metric, feature in MODELS:
+        result = _result(tmp_path, row, metric, feature)
+        assert result["status"] == "PASS"
+        assert not any(item["metric"] == metric for item in result["metrics"])
+        assert result["observations"][0]["values"][metric] == 80
+
+
+def test_unbound_prose_clone_preserves_the_explicit_advisory_table_role(tmp_path):
+    goals = _emit(tmp_path, "| Metric | Acceptance criterion | Signoff gate | Notes |\n"
+        "| --- | --- | --- | --- |\n| Stuck-at fault coverage | 99% PASS | no | Diagnostic 95% |\n")
+    assert any(goal["signoff_gate"] is False for goal in goals)
+    assert emitter.reconstruct_canonical_goals(tmp_path)["skipped"]
+    result = _result(tmp_path, *MODELS[0][1:])
+    assert result["status"] == "PASS"
+    assert not any(item["metric"] == MODELS[0][2] for item in result["metrics"])
