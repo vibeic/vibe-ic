@@ -375,3 +375,17 @@ def test_curated_diode_must_exist_in_selected_corner_section(tmp_path, monkeypat
         'spice_libs': [str(model)]}, required=('diode',))
     assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
     assert 'diode' not in ctx.device_map
+
+
+def test_diode_loader_uses_selected_section_even_if_primary_union_contains_it(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    primary = tmp_path / 'primary.lib'
+    actual = tmp_path / 'actual.lib'
+    primary.write_text('.lib tt\n.subckt example_nmos d g s b\n.ends example_nmos\n.endl tt\n'
+                       '.lib ff\n.subckt foundry_protect a b\n.ends foundry_protect\n.endl ff\n')
+    actual.write_text('.lib tt\n.subckt foundry_protect a b\n.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(primary), str(actual)]}, required=('nmos', 'diode'))
+    assert ctx.status == 'OK', ctx.work_items
+    assert (str(actual), 'tt') in ctx.deck_loads
