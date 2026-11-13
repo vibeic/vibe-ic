@@ -766,6 +766,41 @@ def test_unresolved_gfm_width_text_is_not_published_as_precise_width(tmp_path, w
             assert row.get("lsb") is None, row
 
 
+@pytest.mark.parametrize("borderless,width,l1_width,l9_width", [
+    (True, "DATA_W", None, None),
+    (False, "DATA_W", "DATA_W", "DATA_W"),
+    (False, "[DATA_W-1:0]", "[DATA_W-1:0]", 8),
+])
+def test_declared_parameter_width_keeps_existing_public_interpretation(
+        tmp_path, borderless, width, l1_width, l9_width):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    table = ["Signal | Width | Direction | Description", "---|---|---|---",
+             "data_in | " + width + " | input | payload"]
+    if not borderless:
+        table = ["| " + row + " |" for row in table]
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    (source / "interface.md").write_text(
+        "# External interface\n\n" + "\n".join(table)
+        + "\n\n## Design Parameters\n\n"
+        "| Parameter | Default | Description |\n"
+        "|---|---|---|\n| DATA_W | 8 | Payload width |\n")
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    assert {port["name"]: port.get("width") for port in l1["pin_table"]} == {
+        "data_in": l1_width}
+    for key in ("ports", "top_ports", "top_module_pins"):
+        assert {port["name"]: port.get("width") for port in l9[key]} == {
+            "data_in": l9_width}
+
+
 @pytest.mark.parametrize("header,row,width,description", [
     ("Signal | Direction | Package pin | Width | Description",
      "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
