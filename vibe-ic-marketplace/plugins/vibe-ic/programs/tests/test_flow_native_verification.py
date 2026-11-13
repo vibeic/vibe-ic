@@ -1807,6 +1807,72 @@ def test_gls_lowered_bench_preserves_declared_time_unit_and_native_path_delay(tm
     assert all(path.read_bytes() == body for path, body in originals.items())
 
 
+def test_gls_verilator_selects_functional_library_flop_model(tmp_path):
+    if not shutil.which("verilator"):
+        pytest.skip("Native Verilator is required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    project.mkdir()
+    directory.mkdir()
+    model = project / "library.v"
+    model.write_text('''`timescale 1ns/1ps
+module library_ff(input CLK,D,RESET_B,output reg Q);
+`ifdef FUNCTIONAL
+always @(posedge CLK or negedge RESET_B)
+  if(!RESET_B) Q<=0; else Q<=D;
+`else
+wire CLK_delayed,D_delayed,RESET_B_delayed;
+reg notifier;
+always @(posedge CLK_delayed or negedge RESET_B_delayed)
+  if(!RESET_B_delayed) Q<=0; else Q<=D_delayed;
+specify
+$recrem(posedge RESET_B,posedge CLK,0,0,notifier,,,RESET_B_delayed,CLK_delayed);
+$setuphold(posedge CLK,posedge D,0,0,notifier,,,CLK_delayed,D_delayed);
+$setuphold(posedge CLK,negedge D,0,0,notifier,,,CLK_delayed,D_delayed);
+endspecify
+`endif
+endmodule
+''')
+    netlist = project / "netlist.v"
+    netlist.write_text('''module unit(input clk,reset_n,d,output q);
+library_ff storage(.CLK(clk),.D(d),.RESET_B(reset_n),.Q(q));
+endmodule
+''')
+    sdf = project / "timing.sdf"
+    sdf.write_text('(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (TIMESCALE 1ns))\n')
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.parent.mkdir(parents=True)
+    bench.write_text('''`timescale 1ns/1ps
+module tb_unit;
+reg clk=0; always #5 clk=~clk;
+reg reset_n=0,d=1; wire q;
+unit dut(.clk(clk),.reset_n(reset_n),.d(d),.q(q));
+initial begin
+  #2 reset_n=1; #4;
+  $display("NATIVE_FF_Q_AFTER_CLOCK %b",q);
+  if(q!==1) begin $display("ORACLE_TB_DONE pass=0/1"); $fatal(1,"flop did not capture high"); end
+  d=0; #1;
+  if(q!==1) begin $display("ORACLE_TB_DONE pass=0/1"); $fatal(1,"flop changed before a clock edge"); end
+  #9;
+  if(q!==0) begin $display("ORACLE_TB_DONE pass=0/1"); $fatal(1,"flop did not capture low"); end
+  $display("ORACLE_TB_DONE pass=1/1"); $finish;
+end
+endmodule
+''')
+    originals = {path: path.read_bytes() for path in (model, netlist, sdf, bench)}
+    result = gls(project, directory, {"simulator": "verilator"}, Commands(directory),
+                 state={"nl": str(netlist), "sdf": {"nom_tt": str(sdf)}},
+                 config={"DESIGN_NAME": "unit", "DEFAULT_CORNER": "nom_tt",
+                         "CELL_VERILOG_MODELS": [str(model)]})
+    diagnostic = json.dumps({"result": result, "native_logs": {
+        str(path): path.read_text() for path in directory.rglob("command_*.log")}}, indent=2)
+    assert [row["status"] for row in result["native_steps"]] == ["PASS"], diagnostic
+    assert result["native_steps"][0]["tests"] == 1, diagnostic
+    assert result["native_steps"][0]["passed"] == 1, diagnostic
+    assert result["metrics"]["gls_failures"] == 0, diagnostic
+    assert "sdf_delays_applied" not in result["metrics"], diagnostic
+    assert all(path.read_bytes() == body for path, body in originals.items())
+
+
 @pytest.mark.parametrize("failure", ["functional", "sdf"])
 def test_gls_known_native_failure_does_not_launch_bulk_functional_replay(tmp_path, failure):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config")):
