@@ -186,4 +186,3 @@ def test_macro_event_control_is_not_rewritten_as_a_bare_oscillator(tmp_path):
         ["iverilog", "-g2012", "-tnull", str(rtl)],
         capture_output=True, text=True)
     assert after.returncode == 0, after.stderr
-

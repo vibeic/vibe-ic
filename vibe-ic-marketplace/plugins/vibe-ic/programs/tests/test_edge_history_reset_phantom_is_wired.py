@@ -83,4 +83,3 @@ def test_clean_history_router_cli_exit_zero(tmp_path):
     result = subprocess.run([sys.executable, str(_PROGRAMS / "gate_directed_rtl_repair.py"),
                              "--rtl", str(rtl), "--spec", str(spec)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-

@@ -257,4 +257,3 @@ def test_4_05_no_regression_guard_reverts_a_bad_reorder(tmp_path):
     S.export(rtl, "alu", samples, ic_class="digital_arithmetic_primitive",
              dataset=dataset, design="alu")
     assert (samples / "alu.v").read_text() == _ALU_INPUTS_FIRST
-

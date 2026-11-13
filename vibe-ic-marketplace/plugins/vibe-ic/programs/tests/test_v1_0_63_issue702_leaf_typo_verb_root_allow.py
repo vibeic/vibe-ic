@@ -31,4 +31,3 @@ def test_spurious_orphan_alias_not_emitted_for_verb_root(tmp_path):
     assert not (tmp_path / "prim_diff_decoder.v").exists()
     # only the original design.v exists
     assert sorted(p.name for p in tmp_path.glob("*.v")) == ["design.v"]
-

@@ -102,4 +102,3 @@ def test_multi_module_alias_file_no_duplicate(tmp_path):
     decls = _re.findall(r"\bmodule\s+(\w+)", out)
     dups = [m for m in set(decls) if decls.count(m) > 1]
     assert not dups, f"fold must never create a duplicate module decl: {dups}"
-
