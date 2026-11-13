@@ -809,3 +809,19 @@ def test_a05_preserves_user_netlist_that_mentions_the_producer(tmp_path):
     assert result['status'] == 'PASS', result
     assert netlist.read_bytes() == before
     assert not any(program == 'analog_a3_netlist_emit.py' for program, _, _ in commands.calls)
+
+
+@pytest.mark.parametrize('options,expected', [
+    ({'transport': 'HOST', 'container': ''}, ''),
+    ({'transport': 'LOCAL', 'container': ''}, ''),
+    ({'transport': 'CONTAINER', 'container': 'selected-eda'}, 'selected-eda'),
+])
+def test_a05_netlist_producer_receives_runtime_container(tmp_path, options, expected):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    netlist.write_text('* _provenance: producer=analog_a3_netlist_emit schema=1\n' + netlist.read_text())
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    front.run_step('A05', project, declared, options, commands)
+    args = next(args for program, args, _ in commands.calls if program == 'analog_a3_netlist_emit.py')
+    assert args[args.index('--container') + 1] == expected
