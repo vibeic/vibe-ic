@@ -801,6 +801,29 @@ def test_declared_parameter_width_keeps_existing_public_interpretation(
             "data_in": l9_width}
 
 
+def test_package_bit_members_do_not_prove_scalar_from_public_entry(tmp_path):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    for filename, text in _load_fixture("package_bit_members").items():
+        (source / filename).write_text(text)
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for ports in [l1["pin_table"], *(l9[key] for key in
+                                    ("ports", "top_ports", "top_module_pins"))]:
+        row = next(port for port in ports if port["name"] == "data_in")
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+
+
 @pytest.mark.parametrize("header,row,width,description", [
     ("Signal | Direction | Package pin | Width | Description",
      "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
