@@ -448,10 +448,9 @@ def _parse_openlane_config(rel: str, text: str) -> Optional[Dict[str, Any]]:
 def _looks_like_openlane_config(name: str, text: str) -> bool:
     if name.lower() in ("config.json", "config.tcl"):
         return True
-    head = text[:4000]
-    return ("FP_SIZING" in head or "DIE_AREA" in head) and (
-        "DESIGN_NAME" in head or "VERILOG_FILES" in head
-        or "::env(" in head)
+    return ("FP_SIZING" in text or "DIE_AREA" in text) and (
+        "DESIGN_NAME" in text or "VERILOG_FILES" in text
+        or "::env(" in text)
 
 
 def _exact_config_rectangle(configs: List[Dict[str, Any]]) -> Optional[List[float]]:
