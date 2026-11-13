@@ -1278,3 +1278,80 @@ def test_production_only_reuses_current_unloaded_measurement(tmp_path, monkeypat
         assert attempts == [] and "magic wrote no valid LEF" in result["reason"]
     else:
         assert attempts == ["blk"] and "native rerun reached" in result["reason"]
+
+
+def test_topology_authored_pins_support_unloaded_power_without_l9_instances(tmp_path, monkeypatch):
+    binary = shutil.which('ngspice')
+    if binary is None:
+        pytest.skip('native ngspice required')
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    data = json.loads(l9.read_text())
+    topo['interface_pins'] = data['instances'][0]['ports']
+    l9.write_text(json.dumps({'submodules': [{'name': 'blk', 'ports': topo['ports']}]}))
+    extracted = b / 'post_layout_extracted.spice'
+    extracted.write_text('.subckt blk vp vn control out\nRBIAS vp vn 100k\nRDRIVE vp out 11k\n.ends blk\n')
+    text, _ = E._delivered_measurement_deck(project, 'blk', extracted, topo['ports'], 'blk', topo)
+    deck = b / 'unloaded-topology.sp'
+    deck.write_text(text)
+    result = subprocess.run([binary, '-b', str(deck)], cwd=b, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    power = re.search(r'(?mi)^pwr\s*=\s*(\S+)', result.stdout)
+    assert power and float(power[1]) == pytest.approx(52.9e-6, rel=1e-6)
+
+
+def test_topology_authored_pins_do_not_override_conflicting_source_direction(tmp_path, monkeypatch):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    data = json.loads(l9.read_text())
+    topo['interface_pins'] = json.loads(json.dumps(data['instances'][0]['ports']))
+    topo['interface_pins'][-1]['direction'] = 'input'
+    with pytest.raises(ValueError, match='conflict'):
+        E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)
+
+
+def test_source_input_and_topology_bidirectional_supply_are_compatible(tmp_path, monkeypatch):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    pins = json.loads(l9.read_text())['instances'][0]['ports']
+    topo['interface_pins'] = json.loads(json.dumps(pins))
+    topo['interface_pins'][0]['direction'] = 'inout'
+    text, _ = E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)
+    assert 'VMAIN vp vn 2.3' in text
+
+
+def test_topology_pins_do_not_override_malformed_l9(tmp_path, monkeypatch):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    topo['interface_pins'] = json.loads(l9.read_text())['instances'][0]['ports']
+    l9.write_text('{invalid json')
+    with pytest.raises(ValueError, match='L9'):
+        E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)
+
+
+def test_topology_pins_do_not_override_unreadable_l9(tmp_path, monkeypatch):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    topo['interface_pins'] = json.loads(l9.read_text())['instances'][0]['ports']
+    l9.unlink()
+    l9.symlink_to(l9.parent / 'missing-source.json')
+    with pytest.raises(ValueError, match='L9'):
+        E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)
+
+
+def test_topology_pins_do_not_override_invalid_l9_instance_row(tmp_path, monkeypatch):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    topo['interface_pins'] = json.loads(l9.read_text())['instances'][0]['ports']
+    l9.write_text(json.dumps({'instances': [None]}))
+    with pytest.raises(ValueError, match='L9'):
+        E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)
+
+
+def test_topology_pins_allow_valid_unrelated_l9_instance(tmp_path, monkeypatch):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    topo['interface_pins'] = json.loads(l9.read_text())['instances'][0]['ports']
+    l9.write_text(json.dumps({'instances': [{'block_type': 'other', 'ports': []}]}))
+    text, _ = E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)
+    assert 'VMAIN vp vn 2.3' in text
