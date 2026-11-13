@@ -228,7 +228,7 @@ def test_program_reentry_leaves_an_accepted_sibling_untouched(tmp_path, monkeypa
 
 @pytest.mark.parametrize("control,needle", [
     ("stale", "stale task_sha256"), ("accepted", "task must be unaccepted"),
-    ("published", "candidate already published"), ("origin", "only an"),
+    ("published", "candidate already published"), ("origin", "PROGRAM_REGATE_REFUSED"),
     ("version", "Program version unchanged"), ("identity", "stale Program identity"),
     ("same-source", "Program identity has not changed"),
     ("working", "working or frozen RTL drift"), ("public", "PUBLIC_INPUT"),
@@ -334,3 +334,55 @@ def test_changed_public_source_during_regeneration_cannot_rebind_the_task(tmp_pa
     assert terminal["status"] == "FAILED"
     assert terminal["reason"] or terminal["result"].get("runner_diagnostics")
     assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
+
+
+def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypatch, capsys):
+    run, old, request_path, request, seen, _ = _setup(tmp_path, monkeypatch)
+    project = Path(old['project'])
+    backup = bd._make_ai_backup_task('p1', project, ['spec-to-rtl'], 'route_declaration',
+        'The ordinary producer requests independent source authoring.', 'rtllm', Path('/unused'), run,
+        expected_public_input=old['public_original_input'], exit_step='2')
+    record = {
+        'schema': 'vibeic.benchmark.ai_backup_record.v1', 'id': 'p1',
+        'task_sha256': backup['task_sha256'], 'prompt_sha256': old['prompt_sha256'],
+        'source_sha256': old['public_original_input']['source_sha256'],
+        'output_manifest': bd._backup_output_manifest(project), 'rtl_sha256': old['rtl_sha256'],
+        'author': {'kind': 'AI', 'model': 'neutral-source-author'}, 'oracle_accessed': False,
+        'disposition': 'NO_CHANGE', 'rationale': 'The supplied unit already implements the exact direct-assignment source contract.',
+        'prompt_evidence': [{'excerpt': 'assign y = a', 'supports': 'The retained unit implements direct equality.'}],
+    }
+    Path(backup['completion_record_path']).write_text(json.dumps(record))
+    verified, reasons = bd._validate_backup_completion(backup, run)
+    assert reasons == [], reasons
+    provenance = bd._archive_backup_completion(backup, verified, run)
+    old['candidate_origin'] = 'AI_BACKUP'
+    old['backup_provenance'] = {**provenance, 'gated_rtl_sha256': old['rtl_sha256']}
+    bd._write_jsonl(run / bd._REVIEW_WORKLIST, [old])
+    solve_path = run / 'solve_report.json'
+    solve = json.loads(solve_path.read_text())
+    solve['results'][0]['candidate_origin'] = 'AI_BACKUP'
+    solve_path.write_text(json.dumps(solve))
+    request['task_sha256'] = bd._review_task_digest(old)
+    request_path.write_text(json.dumps(request))
+    # This producer validates supplied bytes rather than regenerating them.
+    runner = run / 'new-runner/vibe_ic_one_shot_runner.py'
+    source = runner.read_text().replace("assert not list((p/'phase2/stage1/rtl').glob('*.v'))",
+                                       "assert len(list((p/'phase2/stage1/rtl').glob('*.v'))) == 1")
+    runner.write_text('\n'.join(line for line in source.splitlines()
+                                if not line.startswith("(p/'phase2/stage1/rtl/dut.v').write_text")) + '\n')
+    signed = Path(backup['completion_record_path']).read_bytes()
+    assert bd._validate_ai_review(old)['status'] == 'ACCEPTED'
+    assert _resume(run, request_path) == 2
+    output = capsys.readouterr()
+    current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert current['review_path'] != old['review_path'], output.err
+    assert current['candidate_origin'] == 'AI_BACKUP'
+    assert current['rtl_sha256'] == old['rtl_sha256']
+    assert current['backup_provenance'] == old['backup_provenance']
+    assert Path(backup['completion_record_path']).read_bytes() == signed
+    assert seen == [True]
+    assert not Path(current['review_path']).exists()
+    assert not Path(current['response_path']).exists()
+    assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
+    fx._write_review(current, fx._valid_review(current))
+    assert bd._validate_ai_review(current)['status'] == 'ACCEPTED'

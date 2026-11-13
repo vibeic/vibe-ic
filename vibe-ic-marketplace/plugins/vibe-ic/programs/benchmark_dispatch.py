@@ -8150,12 +8150,16 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 "project": (run_p / "projects" /
                             re.sub(r"[^\w.-]", "_", pid)),
                 "reentry_state": reentry_state,
+                "candidate_origin": ("AI_BACKUP" if program_reentry
+                    and (task_by_id.get(pid) or {}).get("candidate_origin") == "AI_BACKUP"
+                    else "PROGRAM"),
+                "backup_provenance": (task_by_id.get(pid) or {}).get("backup_provenance"),
             })
     for pid, reason in retry_blocked:
         repairs.append({"id": pid, "status": "ROUTE_REENTRY_BLOCKED",
                         "reasons": [reason]})
     retry_outcomes = _ordered_parallel_map(
-        [(p["id"], p["project"], False, p["result"].get("entry"),
+        [(p["id"], p["project"], p["candidate_origin"] == "AI_BACKUP", p["result"].get("entry"),
           p["result"].get("exit"), p["result"].get("delivery_route", "ip"),
           p["reentry_state"].get("status") == "D1_ONLY")
          for p in retry_plans], _run_and_collect, jobs)
@@ -8189,16 +8193,19 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         if got.get("ok"):
             task = _make_ai_review_task(
                 pid, proj, got, result.get("routing_verdict") or {}, rc,
-                run_p, "PROGRAM", program_phases=result.get("phases"),
+                run_p, plan["candidate_origin"], program_phases=result.get("phases"),
                 verification_challenges=program_reentry[1] if program_reentry and pid == program_reentry[0] else None,
                 runner_invocation=outcome.invocation,
                 expected_public_input=(task_by_id.get(pid) or result).get("public_original_input"))
+            if plan["candidate_origin"] == "AI_BACKUP":
+                task["backup_provenance"] = {
+                    **plan["backup_provenance"], "gated_rtl_sha256": task["rtl_sha256"]}
             task_by_id[pid] = task
             if program_reentry and pid == program_reentry[0]:
                 task["program_regate"] = program_reentry[2]
             result.update({
                 "review_task": task["review_path"],
-                "candidate_origin": "PROGRAM", "ai_repair_required": False,
+                "candidate_origin": task["candidate_origin"], "ai_repair_required": False,
                 "awaiting_ai_review": True, "awaiting_ai": True,
             })
             refreshed.add(pid)
@@ -9736,9 +9743,9 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
     task = tasks[ids.index(pid)]
     if task.get("schema") != _REVIEW_TASK_SCHEMA:
         refuse("wrong task schema")
-    native = task.get("candidate_origin") == "PROGRAM"
-    if task.get("candidate_origin") not in {"PROGRAM", "AI_REPAIR"}:
-        refuse("only an AI_REPAIR or PROGRAM candidate can be re-gated")
+    native = task.get("candidate_origin") in {"PROGRAM", "AI_BACKUP"}
+    if task.get("candidate_origin") not in {"PROGRAM", "AI_BACKUP", "AI_REPAIR"}:
+        refuse("only a PROGRAM, AI_BACKUP or AI_REPAIR candidate can be re-gated")
 
     stale_output = _regate_request_field(request, "stale_output_sha256",
                                          "rtl_sha256")
@@ -9853,7 +9860,8 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         shutil.copytree(project, archive / "prior_project", symlinks=True)
         new_task = None
         try:
-            working[0].parent.rename(archive / "prior_rtl")
+            if task["candidate_origin"] == "PROGRAM":
+                working[0].parent.rename(archive / "prior_rtl")
             rc = _cmd_resume_locked(bench, str(dataset), str(run_p), worker_threads=worker_threads,
                                     program_reentry=(pid, inherited, dict(request, actor="PROGRAM", archive_path=str(archive))))
             new_task = next((t for t in _read_jsonl(task_path) if t["id"] == pid and t["review_path"] != task["review_path"]), None)
