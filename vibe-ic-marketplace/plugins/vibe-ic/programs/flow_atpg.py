@@ -117,7 +117,8 @@ class _LibrarySelectionError(ValueError):
 
 
 def _atpg_libraries(config, netlist) -> tuple[str, ...]:
-    from _pad_ring import _LIB_ANY_PIN_RE, _liberty_group_body
+    from _pad_ring import _liberty_group_body
+    from digital_hardmacro_check import _LIB_PIN_RE
     from lec_post_layout_check import _LIB_CELL_RE
     from sdf_gate_sim import netlist_used_cells
 
@@ -158,9 +159,9 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     facts_by_path = {}
     opaque = r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*'
     cell_heads = re.compile(opaque + "|" + _LIB_CELL_RE.pattern, re.S)
-    pin_heads = re.compile(opaque + r"|\b" + _LIB_ANY_PIN_RE.pattern.removeprefix(r"^\s*"), re.S)
+    pin_heads = re.compile(opaque + "|" + _LIB_PIN_RE.pattern, re.S | re.I)
     pad_attributes = re.compile(
-        opaque + r"|\b(?P<attribute>pad_cell|is_pad)\s*:\s*true\s*;|[{}]", re.S | re.I)
+        opaque + r'|\b(?P<attribute>pad_cell|is_pad)\s*:\s*(?:true|"true")\s*;|[{}]', re.S | re.I)
 
     def declares(body, attribute):
         depth = 0
@@ -189,8 +190,9 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
                     masters.add(master)
                     body = _liberty_group_body(text, head.start())
                     if declares(body, "pad_cell") or any(
-                            declares(_liberty_group_body(body, pin.start()), "is_pad")
-                            for pin in pin_heads.finditer(body) if pin.group(1) is not None):
+                            declares(_liberty_group_body(body, pin.start("kind")), "is_pad")
+                            for pin in pin_heads.finditer(body)
+                            if (pin.group("kind") or "").lower() in ("pin", "pg_pin")):
                         pads.add(master)
                 facts_by_path[identity] = (
                     (frozenset(masters), frozenset(pads)) if masters else (None, None))
