@@ -28,8 +28,40 @@ def native_parameters(config: dict) -> dict[str, str]:
 
 def design_parameters(project: Path | str, config=None) -> dict[str, str]:
     """The selected design binding shared by every RTL elaboration consumer."""
-    return native_parameters({**(config or {}),
-        **_load(Path(project) / "work/flow/native_overrides.json")})
+    project = Path(project)
+    native = native_parameters({**(config or {}),
+        **_load(project / "work/flow/native_overrides.json")})
+    if not (project / "phase2/stage1/rtl").is_dir():
+        return native
+    files, top = _select_rtl_inputs(project, {})
+    return _declared_root_parameters(project, files, top, native)
+
+
+def _declared_root_parameters(project, files, top, native):
+    from design_one_shot_runner import (
+        _apply_l8_param_overrides, _chip_top_extract_param_and_ports,
+        _chip_top_mask_comments, _chip_top_resolve_excluded_variant_params,
+        _resolve_param_defaults_in_block,
+    )
+
+    for path in files:
+        scan = _chip_top_mask_comments(path.read_text(errors="replace"))
+        match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b", scan)
+        if not match:
+            continue
+        block, _ = _chip_top_extract_param_and_ports(scan, match.end())
+        if not block:
+            return native
+        block, stated, _ = _apply_l8_param_overrides(project, block)
+        block = _resolve_param_defaults_in_block(
+            block, {name: {"value": value} for name, value in native.items()})
+        _, resolved, refusals = _chip_top_resolve_excluded_variant_params(
+            project, project / "phase2/stage1/rtl", block, {**stated, **native})
+        if refusals:
+            raise ValueError("; ".join(item["message"] for item in refusals))
+        return {**stated, **{name: info["value"] for name, info in resolved.items()},
+                **native}
+    return native
 
 
 def parameter_args(parameters, tool, top=None):
@@ -471,8 +503,8 @@ def declared_power_checks(project: Path, *, config: dict | None = None, metrics:
     return checks
 
 
-def _resolve_rtl_inputs(project: Path, sources: dict,
-                        container: str | None = None) -> RTLInputs:
+def _select_rtl_inputs(project: Path, sources: dict,
+                       container: str | None = None) -> tuple[list[Path], str]:
     from _rtl_include_hub import silicon_rtl_selection
     from _design_module_set import module_names_in_text
 
@@ -504,14 +536,20 @@ def _resolve_rtl_inputs(project: Path, sources: dict,
         l9_top = None
     top = (_load(project / "plugin_output/declaration.json").get("top_module")
            or l9_top or tapeout_metadata.get("top_cell"))
-    parameters = design_parameters(project)
     if not top:
         top = _authored_rtl_top(rtl, container)
         _record_authored_top(l9_path, l9, top)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
     if not top or top not in modules:
         raise FileNotFoundError(f"Declared top module {top} is absent from produced RTL")
-    return RTLInputs(rtl, top, parameters)
+    return rtl, top
+
+
+def _resolve_rtl_inputs(project: Path, sources: dict,
+                        container: str | None = None) -> RTLInputs:
+    rtl, top = _select_rtl_inputs(project, sources, container)
+    native = native_parameters(_load(project / "work/flow/native_overrides.json"))
+    return RTLInputs(rtl, top, _declared_root_parameters(project, rtl, top, native))
 
 
 def resolve_rtl_inputs(project: Path | str, container: str | None = None) -> RTLInputs:
