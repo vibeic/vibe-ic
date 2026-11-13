@@ -341,6 +341,12 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         if netlist.is_file() and topology_path.is_file():
             from analog_a3_netlist_emit import PRODUCER as netlist_producer
             generated = netlist_producer in netlist.read_text(errors='replace')
+        if generated:
+            from analog_native_sim import _active_runs
+            active = _active_runs(options, name)
+            if active or name in (options.get('active_blocks') or []):
+                return finish('NOT_MEASURED', 'existing native jobs are running; generated netlist was not changed',
+                              executions=active)
         if not netlist.is_file() or generated:
             args = [project, '--block', name]
             if options.get('pdk'):
