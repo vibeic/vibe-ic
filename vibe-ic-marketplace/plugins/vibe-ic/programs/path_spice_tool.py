@@ -1020,12 +1020,21 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     argv = (['ngspice', '-b'] if arm['simulator'] == 'ngspice' else ['Xyce']) + [str(deck.with_suffix('.run.sp'))]
     result['executions'].append({'tool': arm['simulator'], 'rc': sim.returncode,
                                  'argv': argv, 'script': str(deck.with_suffix('.run.sp')), 'log': str(log)})
-    got = measure(deck, arm['simulator'], parsed, hdr)
     if sim.returncode != 0:
         got = {'status': 'NOT_MEASURED', 'reason': 'native reference simulator exited non-zero'}
+    elif _ngspice_transient_aborted(arm['simulator'], sim):
+        got = {'status': 'NOT_MEASURED', 'reason': 'native reference transient aborted'}
+    else:
+        got = measure(deck, arm['simulator'], parsed, hdr)
     result.update(got, sta_ns=stages[0]['sta_delay_ns'], deck=str(deck))
     write_json(directory / 'result.json', result)
     return result
+
+
+def _ngspice_transient_aborted(simulator: str, result: subprocess.CompletedProcess) -> bool:
+    return simulator == 'ngspice' and bool(re.search(
+        r'^\s*tran simulation\(s\) aborted\s*$', result.stdout + '\n' + result.stderr,
+        re.I | re.M))
 
 
 def measure(deck: Path, simulator: str, sta: dict, header: dict) -> Dict[str, Any]:
@@ -1347,15 +1356,18 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
         sim = _simulate(deck, simulator, arm['image'], arm['project'], arm['mounts'],
                         step_s=step)
         deck.with_suffix('.log').write_text(sim.stdout + '\n' + sim.stderr)
-        got = measure(deck, simulator, parsed, header)
+        if sim.returncode != 0:
+            got = {'status': 'NOT_MEASURED', 'reason': 'simulator exited non-zero'}
+        elif _ngspice_transient_aborted(simulator, sim):
+            got = {'status': 'NOT_MEASURED', 'reason': 'native transient aborted'}
+        else:
+            got = measure(deck, simulator, parsed, header)
         row.update(tran_step_ns=step * 1e9, deck_tran_step_ns=asked * 1e9,
                    simulator_execution={'tool': simulator, 'rc': sim.returncode,
                        'argv': (['ngspice', '-b'] if simulator == 'ngspice' else ['Xyce'])
                                + [str(deck.with_suffix('.run.sp'))],
                        'script': str(deck.with_suffix('.run.sp')),
                        'log': str(deck.with_suffix('.log'))})
-        if sim.returncode != 0:
-            got = {'status': 'NOT_MEASURED', 'reason': 'simulator exited non-zero'}
         sta_derated_ns = parsed['path_delay_ns']
         sta_ns = sta_derated_ns / late_derate
         stages = path_stages(parsed['rows'], arm['liberty_text'])
