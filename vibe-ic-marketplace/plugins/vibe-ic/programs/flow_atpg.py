@@ -112,6 +112,36 @@ def _capture_controls(project, clock=None):
     return {chain["scan_enable"]: 0, chain["scan_in"]: 0, **({clock: 0} if clock else {})}
 
 
+def _atpg_libraries(config, netlist) -> tuple[str, ...]:
+    from lec_post_layout_check import _LIB_CELL_RE
+    from sdf_gate_sim import netlist_used_cells
+
+    def paths(value):
+        groups = [values for pattern, values in value.items()
+                  if fnmatch.fnmatchcase(config.get("DEFAULT_CORNER", ""), pattern)] if isinstance(value, dict) else [value]
+        return [str(path) for group in groups
+                for path in (group if isinstance(group, (list, tuple)) else [group]) if path]
+
+    main = paths(config.get("CELL_LIBS") or config.get("LIB") or [])
+    extra = paths(config.get("PAD_LIBS") or []) + paths(config.get("EXTRA_LIBS") or [])
+    if not main or not extra:
+        return tuple(dict.fromkeys(main))
+    try:
+        used = netlist_used_cells(Path(netlist).read_text())
+    except (OSError, TypeError):
+        used = set()
+    selected = list(main)
+    for path in extra:
+        try:
+            cells = _LIB_CELL_RE.findall(Path(path).read_text(errors="replace"))
+        except OSError:
+            selected.append(path)
+            continue
+        if not cells or used.intersection(cells):
+            selected.append(path)
+    return tuple(dict.fromkeys(selected))
+
+
 def transition(project, directory, *, state, config, canonical_report=True):
     from flow_native_adapters import Commands
 
@@ -119,8 +149,7 @@ def transition(project, directory, *, state, config, canonical_report=True):
     netlist = state.get("nl")
     clock = config.get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
-    libraries = [path for pattern, paths in (config.get("LIB") or {}).items()
-                 if fnmatch.fnmatchcase(config.get("DEFAULT_CORNER", ""), pattern) for path in paths]
+    libraries = _atpg_libraries(config, netlist)
     if not netlist or len(clocks) != 1 or not libraries:
         return {"ran": False, "exit_code": None,
                 "detail": "Transition ATPG needs the native netlist, one functional clock and corner Liberty."}
@@ -129,8 +158,10 @@ def transition(project, directory, *, state, config, canonical_report=True):
     relative = lambda path: os.path.relpath(path, project)
     argv = [sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
         project, "--netlist", relative(netlist), "--clock", clocks[0], "--top", config["DESIGN_NAME"],
-        "--liberty", libraries[0], "--cut-netlist", relative(directory / "cut_netlist.v"),
+        "--cut-netlist", relative(directory / "cut_netlist.v"),
         "--max-faults", "0", "--observe-only", "--json", report]
+    for library in libraries:
+        argv += ["--liberty", library]
     for name, level in _capture_controls(project, clocks[0]).items():
         argv += ["--capture-control", f"{name}={level}"]
     process = commands.run(argv)
@@ -230,9 +261,6 @@ def stuck_at(project, directory, *, state, config):
 
 def path_delay(project, directory, *, state, config):
     import path_delay_fault_atpg_run as producer
-    from lec_post_layout_check import _LIB_CELL_RE
-    from sdf_gate_sim import netlist_used_cells
-
     state, config = state or {}, config or {}
     corner = config.get("DEFAULT_CORNER", "")
     clock = config.get("CLOCK_PORT")
@@ -241,18 +269,10 @@ def path_delay(project, directory, *, state, config):
     if isinstance(spef, dict):
         spef = next((path for pattern, path in spef.items() if fnmatch.fnmatchcase(corner, pattern)), None)
 
-    def libraries(value):
-        groups = [paths for pattern, paths in value.items() if fnmatch.fnmatchcase(corner, pattern)] if isinstance(value, dict) else [value]
-        return [str(path) for group in groups for path in (group if isinstance(group, (list, tuple)) else [group]) if path]
-
-    main = libraries(config.get("CELL_LIBS") or config.get("LIB") or [])
-    if not state.get("nl") or not state.get("sdc") or not spef or not main or len(clocks) != 1:
+    selected = _atpg_libraries(config, state.get("nl"))
+    if not state.get("nl") or not state.get("sdc") or not spef or not selected or len(clocks) != 1:
         return {"ran": False, "exit_code": None,
                 "detail": "Path-delay ATPG needs native NL, SDC, SPEF, one clock and the selected corner's Liberty."}
-    used = netlist_used_cells(Path(state["nl"]).read_text())
-    extra = libraries(config.get("PAD_LIBS") or []) + libraries(config.get("EXTRA_LIBS") or [])
-    selected = main + [path for path in extra if not Path(path).is_file()
-                       or used.intersection(_LIB_CELL_RE.findall(Path(path).read_text()))]
     if any(not Path(path).is_file() for path in selected):
         return {"ran": False, "exit_code": None, "detail": "A selected native timing Liberty is missing."}
     relative = lambda path: os.path.relpath(path, project)
@@ -260,10 +280,10 @@ def path_delay(project, directory, *, state, config):
     code, data = producer.run_pdf_atpg(project, netlist_rel=relative(state["nl"]),
         cut_rel=relative(directory / "cut_netlist.v"), flat_rel=relative(directory / "flat_core.v"),
         sta_netlist=relative(state["nl"]), sdc=relative(state["sdc"]), spef=relative(spef),
-        liberty=main[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
+        liberty=selected[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
         k=0, floor=None,
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
-        timing_source={"corner": corner, "liberties": selected},
+        timing_source={"corner": corner, "liberties": list(selected)},
         capture_controls=_capture_controls(project, clocks[0]))
     report = directory / "path_delay_coverage.json"
     report.write_text(json.dumps(data, indent=2) + "\n")

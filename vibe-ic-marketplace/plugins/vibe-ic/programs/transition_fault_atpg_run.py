@@ -114,7 +114,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from collections.abc import Sequence
 from uuid import uuid4
+
+LibertyInput = str | Sequence[str]
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -998,7 +1001,29 @@ def _resolve_liberty_mount(project: Path, liberty: str):
         return "/libmnt/" + real.name, (str(real.parent), "/libmnt")
 
 
-def _liberty_structure_text(project: Path, liberty: str,
+def _liberty_paths(libraries: LibertyInput) -> tuple[str, ...]:
+    values = [libraries] if isinstance(libraries, str) else libraries
+    return tuple(dict.fromkeys(map(str, values)))
+
+
+def _resolve_liberties(project: Path, libraries: LibertyInput
+                       ) -> tuple[tuple[str, ...], list[tuple[str, str]]]:
+    paths = _liberty_paths(libraries)
+    resolved, mounts, destinations = [], [], {}
+    for library in paths:
+        path, mount = _resolve_liberty_mount(project, library)
+        if mount and len(paths) > 1:
+            source, previous = mount
+            target = destinations.setdefault(source, "/libmnt_" + str(len(destinations)))
+            path = target + path[len(previous):]
+            mount = source, target
+        resolved.append(path)
+        if mount and mount not in mounts:
+            mounts.append(mount)
+    return tuple(resolved), mounts
+
+
+def _liberty_structure_text(project: Path, liberty: LibertyInput,
                             pdk_dir: Path | None,
                             timeout: int = 120) -> tuple[str, str]:
     """Read the resolved std-cell Liberty far enough to enumerate which cells
@@ -1015,6 +1040,13 @@ def _liberty_structure_text(project: Path, liberty: str,
     Liberty yields "", and the caller says so.
 
     chip- and PDK-AGNOSTIC — nothing here knows a library's name."""
+    paths = _liberty_paths(liberty)
+    if len(paths) != 1:
+        records = [_liberty_structure_text(project, path, pdk_dir, timeout) for path in paths]
+        if not records or any(not text for text, _ in records):
+            return "", "incomplete selected Liberty set: " + "; ".join(source for _, source in records)
+        return "\n".join(text for text, _ in records), "; ".join(source for _, source in records)
+    liberty = paths[0]
     host_cands = []
     if liberty.startswith("/"):
         host_cands.append(Path(liberty))
@@ -1514,7 +1546,7 @@ def _to_container_path(project: Path, p: str) -> str:
     return "/work/" + p.lstrip("./")
 
 
-def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
+def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: LibertyInput,
                  top: str, clock: str, dff_cells: str | None,
                  floor: float | None, max_faults: int, pdk_dir: Path | None,
                  timeout: int = 1800,
@@ -1557,8 +1589,9 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
         return 1, base
 
     # 2. GATE-LEVELISE
-    liberty_ctr, lib_mount = _resolve_liberty_mount(project, liberty)
-    extra_mounts = [lib_mount] if lib_mount else None
+    resolved, mounts = _resolve_liberties(project, liberty)
+    liberty_ctr = resolved[0] if len(resolved) == 1 else list(resolved)
+    extra_mounts = mounts or None
     base["liberty_container_path"] = liberty_ctr
     ok, msg = _gate_levelise(project, cut_rel, liberty_ctr, top, flat_rel,
                              pdk_dir, timeout=min(timeout, 300),
@@ -1843,8 +1876,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cut-netlist", default="phase2/stage2/dft/cut_netlist.v",
                    help="Combinational full-scan cut netlist (reused if present;"
                         " else produced by `fault cut`)")
-    p.add_argument("--liberty", default=None,
-                   help="Std-cell liberty (read AS LOGIC to gate-levelise; "
+    p.add_argument("--liberty", action="append", default=None,
+                   help="Corner Liberty, repeatable for the complete cell set "
+                        "(read AS LOGIC to gate-levelise; "
                         "container-absolute /pdk|/foss or project-relative; "
                         "auto-discovered: input/pdk/liberty/*typ*.lib)")
     p.add_argument("--top", default=None,
@@ -1893,6 +1927,8 @@ def main(argv: list[str] | None = None) -> int:
         # Liberty (pvt_matrix.json) → shared OSS default. NEVER a dead relative
         # fallback (which made gate-levelise read a missing file → false FAIL).
         args.liberty = _resolve_design_liberty(project, None)
+    elif len(args.liberty) == 1:
+        args.liberty = args.liberty[0]
     if args.top is None:
         # The top must name a module of the netlist this run will ACTUALLY
         # gate-levelise. When a cut netlist is already present it is REUSED
