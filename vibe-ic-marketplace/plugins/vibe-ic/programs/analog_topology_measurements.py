@@ -18,12 +18,30 @@ def _path(project, value):
     return path if path.is_absolute() else project / path
 
 
-def _clock_period(text, block):
-    """Period of a periodic source the delivered deck wires to the block."""
+def _clock_port(topology):
+    """The declared clock role, independently of pin/source naming."""
+    port = (topology.get('testbench') or {}).get('clock_port')
+    if port is None:
+        port = (topology.get('loop_probe') or {}).get('clock_port')
+    if port is None:
+        return None
+    ports = [p.casefold() for p in topology.get('ports') or []]
+    rails = {p.casefold() for p in (topology.get('rails') or {}).values()}
+    if not isinstance(port, str) or port.casefold() not in ports or port.casefold() in rails:
+        raise ValueError('declared clock role must name a non-rail block port')
+    return ports.index(port.casefold())
+
+
+def _clock_periods(text, block, topology):
+    """Periods of native sources wired to the explicitly declared clock role."""
     from analog_a7_post_layout_emit import _joined_lines
     from analog_poweron_sequence import _PULSE, deck_code_only, si_seconds
 
-    nodes, depth, code = set(), 0, '\n'.join(_joined_lines(deck_code_only(text)))
+    clock_port = _clock_port(topology)
+    if clock_port is None:
+        return []
+    nodes, depth, top_lines = set(), 0, []
+    code = '\n'.join(_joined_lines(deck_code_only(text)))
     for line in code.splitlines():
         fields = line.split()
         token = fields[0].casefold() if fields else ''
@@ -31,18 +49,25 @@ def _clock_period(text, block):
             depth += 1
         elif token == '.ends':
             depth -= 1
-        elif not depth and token.startswith('x'):
-            positional = [f for f in fields[1:] if '=' not in f]
-            if positional and positional[-1].casefold() == block.casefold():
-                nodes.update(node.casefold() for node in positional[:-1])
-    for pulse in _PULSE.finditer(code):
+        elif not depth:
+            top_lines.append(line)
+            if token.startswith('x'):
+                positional = [f for f in fields[1:] if '=' not in f]
+                if positional and positional[-1].casefold() == block.casefold() and clock_port < len(positional)-1:
+                    nodes.add(positional[clock_port].casefold())
+    nodes.discard('0')
+    periods = set()
+    for pulse in _PULSE.finditer('\n'.join(top_lines)):
         arguments = [a for a in re.split(r'[\s,]+', pulse.group(8).strip()) if a]
         if nodes.intersection((pulse.group(4).casefold(), pulse.group(6).casefold())) and len(arguments) >= 7:
-            return si_seconds(arguments[6])
-    return None
+            period = si_seconds(arguments[6])
+            if period is None or period <= 0:
+                raise ValueError('declared clock port has no readable periodic native stimulus')
+            periods.add(period)
+    return sorted(periods)
 
 
-def _transient_deck(text, block, measurements, options=()):
+def _transient_deck(text, block, measurements, options=(), *, topology):
     """Clocked operation of the delivered deck over the declared windows."""
     from analog_meas_from_spec_gen import measurement_commands
     from analog_native_front import _circuit_cards
@@ -51,14 +76,17 @@ def _transient_deck(text, block, measurements, options=()):
     declared = _TRAN.search(deck_code_only(text))
     if not declared:
         raise ValueError('delivered deck declares no transient step')
-    period = _clock_period(text, block)
+    periods = _clock_periods(text, block, topology)
+    if _clock_port(topology) is not None and not periods:
+        raise ValueError('declared clock port has no readable periodic native stimulus')
     stop = max(binding['to_s'] for binding in measurements.values())
     saves, controls = set(), []
     for key, binding in measurements.items():
         commands, _ = measurement_commands(key, binding, stop_s=stop)
-        cycles = (binding['to_s'] - binding['from_s']) / period if period else 1
-        if abs(cycles - round(cycles)) > 1e-6 or round(cycles) < 1:
-            raise ValueError('transient window must span whole clock periods')
+        for period in periods:
+            cycles = (binding['to_s'] - binding['from_s']) / period
+            if abs(cycles - round(cycles)) > 1e-6 or round(cycles) < 1:
+                raise ValueError('transient window must span whole clock periods')
         saves.update(v.casefold() for v in re.findall(r'(?i)\b[iv]\([^()\s]+\)', binding['expression']))
         controls.extend(commands)
     if not saves:
@@ -86,6 +114,7 @@ def run_points(project, points, destination, run):
             temp_c=point['temperature_c'])
         if text is None:
             raise ValueError(context.get('reason', 'native analysis input is missing'))
+        block_topology = json.loads((bdir / 'topology.json').read_text())
         for source, value in (point.get('stimulus') or {}).items():
             text, count = re.subn(r'(?im)^(' + re.escape(source) + r'\s+\S+\s+\S+)\s+[^\n]+$',
                 lambda m: f'{m[1]} {value}', text)
@@ -95,9 +124,10 @@ def run_points(project, points, destination, run):
         if analyses == {'TRAN'}:
             if 'supply_v' in point:
                 raise ValueError('a transient point states its stimulus explicitly')
-            text = _transient_deck(text, point['block'], point['measurements'], point.get('simulator_options') or ())
+            text = _transient_deck(text, point['block'], point['measurements'],
+                                   point.get('simulator_options') or (), topology=block_topology)
         else:
-            text = _op_deck(text, topology=json.loads((bdir / 'topology.json').read_text()),
+            text = _op_deck(text, topology=block_topology,
                             subckt=point['block'], measurements=point['measurements'])
         if 'supply_v' in point:
             source = point['supply_source']
@@ -115,17 +145,17 @@ def run_points(project, points, destination, run):
 def measure(project, topology, destination, run):
     """Run declared points, or read explicitly retained native results (C7)."""
     from analog_real_corner_sweep import (_MEAS_LINE_RE, _KV_RE, native_meas_rows,
-                                          _scan_analysis_failures, a3_testbench_path)
+                                          _scan_analysis_failures)
     from analog_native_front import _op_values
     from analog_a3_netlist_emit import dc_op_rail_excursions
 
-    values, outputs, reused, periods = [], [], False, {}
+    values, outputs, reused, clocked_blocks = [], [], False, {}
 
     def clocked(block):
-        if block not in periods:
-            path, found = a3_testbench_path(project, block)
-            periods[block] = _clock_period(path.read_text(), block) if found else None
-        return periods[block]
+        if block not in clocked_blocks:
+            path = project / 'phase3/analog' / block / 'topology.json'
+            clocked_blocks[block] = _clock_port(json.loads(path.read_text())) is not None if path.is_file() else False
+        return clocked_blocks[block]
 
     for index, study in enumerate(topology.get('budget_studies') or []):
         record = {}
@@ -219,20 +249,17 @@ def compare(project, metrics):
                     noise_sources.add((ref['block'], ref['spec']))
                     enob, _ = number({**ref, 'field': 'min'}, 'minimum ENOB')
                     fields = native.get('document_fields') or {}
-                    # IEEE 1241: ENOB refers to a sine whose peak-to-peak amplitude
-                    # equals the full-scale input range, so the range alone fixes it.
                     range_ref = fields.get('full_scale') or {}
-                    fs_spec = referenced(range_ref)
-                    if 'field' in range_ref:
-                        full_scale = fs_spec.get(range_ref['field'])
-                    else:
-                        low, high = fs_spec.get('min'), fs_spec.get('max')
-                        full_scale = high - low if _number(low) and _number(high) else None
-                    if not _number(full_scale):
-                        raise ValueError('missing documented full-scale input range')
+                    full_scale, fs_spec = number(range_ref, 'full-scale input range')
                     full_scale, error = _source_unit_value(full_scale, 'vindiff', {'unit': 'V'}, fs_spec.get('unit'))
                     if error or full_scale is None:
                         raise ValueError('full-scale input unit is not convertible to volts')
+                    # A full input range is peak-to-peak (IEEE 1241). Preserve
+                    # an explicitly documented amplitude's own convention.
+                    convention = range_ref.get('convention', 'peak_to_peak')
+                    divisors = {'rms': 1.0, 'peak': math.sqrt(2), 'peak_to_peak': 2 * math.sqrt(2)}
+                    if convention not in divisors:
+                        raise ValueError('unsupported documented full-scale amplitude convention')
                     sample_rate, rate_spec = number(fields.get('sample_rate', {}), 'sampling rate')
                     scale = _UNIT_HZ.get(str(rate_spec.get('unit', '')).casefold())
                     if scale is None:
@@ -242,7 +269,7 @@ def compare(project, metrics):
                         raise ValueError('full scale, sampling rate and OSR must be positive')
                     band = [0.0, sample_rate * scale / (2 * osr)]
                     sinad = 6.02 * enob + 1.76
-                    limit = full_scale / (2 * math.sqrt(2)) * 10 ** (-sinad / 20)
+                    limit = full_scale / divisors[convention] * 10 ** (-sinad / 20)
                     unit = 'V rms'
                     if native.get('analysis') != 'NOISE' or native.get('band_hz') != band:
                         value = None

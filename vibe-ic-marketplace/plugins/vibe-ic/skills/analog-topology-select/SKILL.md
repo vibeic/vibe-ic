@@ -167,7 +167,10 @@ Supply current of a clocked block is its average over whole clock periods of
 clocked operation, after start-up: bind a transient statistic with an explicit
 window (for a converter, one complete conversion window) and state every
 stimulus that moves with the rail under test, including the clock amplitude
-and the references. A static operating point with the clock held can settle on
+and the references. Bind the actual clock port with `testbench.clock_port` or
+the existing `loop_probe.clock_port`, then map it through the delivered block
+instance. A periodic source on a power or data port does not declare a clock.
+A static operating point with the clock held can settle on
 a mid-rail root of the logic and is not graded for such a block; neither is an
 operating point outside its rails. Run each corner as its own native job and
 retain the results. Save only the vectors the measurement names.
@@ -177,8 +180,10 @@ full scale, sampling rate and OSR to derive the allowed in-band noise. When
 the input range is defined relative to the converter reference, use that
 reference's target value for the target ENOB condition; its permitted variation
 is not the full scale. Record the chosen document field and source line.
-ENOB refers to a full-scale sine whose peak-to-peak amplitude equals that
-full scale (IEEE 1241); no separate amplitude convention is needed.
+For a bound full input range, ENOB uses a sine whose peak-to-peak amplitude
+equals that range (IEEE 1241); no additional convention is needed. Preserve
+an explicitly documented RMS, peak or peak-to-peak amplitude convention and
+convert that actual source quantity to RMS before applying the SINAD bound.
 Compare total input-referred RMS noise from the simulator's noise analysis
 over that band. Missing document inputs or native noise remain NOT_MEASURED;
 do not substitute static power, a single sub-block, or a transient ENOB result.
