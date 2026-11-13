@@ -1,4 +1,3 @@
-"""Native stitching preserves the documented scan output beside functional outputs."""
 import json
 import os
 from pathlib import Path
