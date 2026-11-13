@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 690
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 690)
+- **Total programs (excluding helpers / shims):** 691
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 691)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 689 |
+| `any` | 690 |
 
 ## Alphabetical listing
 
@@ -48,6 +48,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `analog_a6_block_pv_check` | any | — | A6 deterministic gate (Per-Block Physical Verification: DRC + LVS). |
 | `analog_a6_drc_attribute` | any | — | what each A6 DRC violation actually IS. |
 | `analog_a6_librelane_drc` | any | — | A6 per-block DRC through LibreLane (T94). |
+| `analog_a6_librelane_lvs` | any | — | Run LibreLane's native extraction and LVS on an analog block. |
 | `analog_a6_native_pv` | any | — | A6 per-block PHYSICAL-VERIFICATION producer (consume the resolver's staged sign-off decks; run native DRC + LVS). |
 | `analog_a7_post_layout_emit` | any | — | the deterministic A7 producer. |
 | `analog_a7_post_layout_resim_check` | any | — | Verifies that the upstream `analog-extraction-resim` skill has emitted |
@@ -742,7 +743,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (689 programs)
+### `any` (690 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -766,6 +767,7 @@ _(no programs in this group)_
 - `analog_a6_block_pv_check` — A6 deterministic gate (Per-Block Physical Verification: DRC + LVS).
 - `analog_a6_drc_attribute` — what each A6 DRC violation actually IS.
 - `analog_a6_librelane_drc` — A6 per-block DRC through LibreLane (T94).
+- `analog_a6_librelane_lvs` — Run LibreLane's native extraction and LVS on an analog block.
 - `analog_a6_native_pv` — A6 per-block PHYSICAL-VERIFICATION producer (consume the resolver's staged sign-off decks; run native DRC + LVS).
 - `analog_a7_post_layout_emit` — the deterministic A7 producer.
 - `analog_a7_post_layout_resim_check` — Verifies that the upstream `analog-extraction-resim` skill has emitted

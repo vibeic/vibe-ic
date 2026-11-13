@@ -444,20 +444,29 @@ class NativeChain:
         from librelane.steps import Step, StepError, StepException
         for module in tool.get("imports", []):
             importlib.import_module(module)
+        repeat = tool.get("repeat_while_changed", {})
+
         def planned():
-            # A repair whose own reroute can leave new work repeats, as the
-            # native antenna repair does, until it reports no edit.
-            repeat = tool.get("repeat_while_changed", {})
+            limit = repeat.get("rounds")
             for name in tool.get("steps", []):
                 yield name, 1
                 if repeat and name == repeat["steps"][-1]:
-                    for round_number in range(2, repeat["rounds"] + 1):
+                    round_number = 2
+                    while limit is None or round_number <= limit:
                         if result.metrics.get(repeat["metric"]) != 1 or result.exit_code:
+                            break
+                        if limit is None and any(
+                                (not call["ran"] or call.get("exit_code"))
+                                and not (call.get("native_config_disabled") or call.get("native_no_change"))
+                                for call in result.native_steps):
                             break
                         for again in repeat["steps"]:
                             yield again, round_number
+                        round_number += 1
 
         for name, round_number in planned():
+            if repeat and repeat.get("rounds") is None and name == repeat["steps"][0]:
+                result.metrics.pop(repeat["metric"], None)
             unchanged = tool.get("skip_when_unchanged", [])
             if any(name in group["steps"] and result.metrics.get(group["metric"]) == 0
                    for group in ([unchanged] if isinstance(unchanged, dict) else unchanged)):

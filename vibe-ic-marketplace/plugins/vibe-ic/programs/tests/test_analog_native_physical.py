@@ -1262,3 +1262,34 @@ def test_a13_splits_a_resistor_body_capacitor_and_keeps_the_native_output(projec
     bound = Path(corner["extracted_netlist"]).read_text()
     assert "a_1_2#" not in bound and "C0_0 vss a 0.5f" in bound and "C0_1 vss b 0.5f" in bound
     assert (project / "pex_native/unit.rcx.spice").read_text() == native
+
+
+def test_default_local_pv_runs_available_librelane_without_image(project, monkeypatch):
+    import _container_exec as container_exec
+    import analog_a6_librelane_drc as ll
+    import analog_a6_native_pv as pv
+    import analog_pdk_availability as availability
+    import importlib.util
+
+    bdir, _ = physical._paths(project, "unit")
+    put(bdir / "unit.gds", "native fixture")
+    monkeypatch.setattr(container_exec, "no_container_route", lambda: True)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "librelane" else None)
+    monkeypatch.setattr(availability, "resolve_pdk", lambda *a, **k: {
+        "available": True, "drc_deck": "drc.rule", "lvs_deck": "lvs.rule"})
+    calls = []
+    def drc(*args, **kwargs):
+        calls.append("librelane")
+        put(bdir / "a6_librelane_drc.json", {"result": "BLOCKING", "engines": {
+            "KLayout.DRC": {"violations": {"rule_x": 3}}}})
+        return 1
+    def lvs(*args, **kwargs):
+        calls.append("lvs")
+        assert "drc_deck" not in args[2]
+        return {"lvs": {"verdict": "match"}}
+    monkeypatch.setattr(ll, "run", drc)
+    monkeypatch.setattr(pv, "run_block_pv", lvs)
+    result = physical._pv(project, "unit", "host", "", "process", {})
+    assert calls == ["librelane", "lvs"]
+    assert result["status"] == "FAIL"
+    assert result["metrics"]["drc"]["native"]["engines"]["KLayout.DRC"]["violations"]["rule_x"] == 3

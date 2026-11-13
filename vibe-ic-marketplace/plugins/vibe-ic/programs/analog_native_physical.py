@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import importlib.util
 import json
 import math
 import re
@@ -257,7 +258,10 @@ def _pv(project: Path, name: str, container: str, image: str, pdk: str,
         return _result("NOT_MEASURED", "A11 block GDS is absent")
     # Native producer performs the real DRC and LVS. Existing report counts,
     # including nonzero violations, remain authoritative.
-    use_librelane = bool(image) and cfg.get("drc_engine", "librelane") == "librelane"
+    import _container_exec as container_exec
+    local_librelane = (container == "host" and container_exec.no_container_route()
+                       and importlib.util.find_spec("librelane") is not None)
+    use_librelane = (bool(image) or local_librelane) and cfg.get("drc_engine", "librelane") == "librelane"
     native_inputs = dict(resolved)
     ll_record, ll_rc = {}, None
     if use_librelane:
@@ -271,9 +275,14 @@ def _pv(project: Path, name: str, container: str, image: str, pdk: str,
                      "FAIL" if ll_record.get("result") == "BLOCKING" else "NOT_MEASURED")
         record["drc"] = {"executed": bool(ll_record.get("engines")),
                          "verdict": ll_status, "returncode": ll_rc, "native": ll_record}
+    if bool(image) or local_librelane:
+        import analog_a6_librelane_lvs as ll_lvs
+        record["librelane_lvs"] = ll_lvs.run(project, name, image)
     reports = [bdir / p for p in ("drc.report", "comp.json") if (bdir / p).is_file()]
+    reports.extend(Path(p) for p in (record.get("librelane_lvs") or {}).get("outputs", []))
     drc, lvs = record.get("drc") or {}, record.get("lvs") or {}
-    failures = (drc.get("verdict") == "FAIL" or lvs.get("verdict") == "mismatch")
+    failures = (drc.get("verdict") == "FAIL" or lvs.get("verdict") == "mismatch"
+                or (record.get("librelane_lvs") or {}).get("status") == "FAIL")
     if failures:
         return _result("FAIL", "native block DRC/LVS reported a violation", reports,
                        metrics=record)
