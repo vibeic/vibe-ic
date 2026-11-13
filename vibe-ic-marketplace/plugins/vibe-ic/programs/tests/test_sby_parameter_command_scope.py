@@ -94,3 +94,22 @@ def test_native_auto_top_does_not_guess_a_documented_root():
         return {"WIDTH": "4"}
     assert bind_sby_parameters(body, parameters) == body
     assert selected == []
+
+
+def test_native_binding_without_a_selected_top_keeps_the_existing_refusal(tmp_path):
+    import json
+    import pytest
+    from flow_native_adapters import Commands, formal
+
+    project = project_with_parameters(tmp_path, [])
+    runtime = project / "work/flow"
+    runtime.mkdir(parents=True)
+    (runtime / "native_overrides.json").write_text(json.dumps({"SYNTH_PARAMETERS": ["WIDTH=6"]}))
+    leaf = project / "phase2/stage1/rtl/leaf.v"
+    leaf.write_text("module leaf(input clk); reg q=0; always @(posedge clk) q<=!q; endmodule")
+    deck = project / "leaf.sby"
+    deck.write_text(f"[options]\nmode prove\n[engines]\nabc pdr\n[script]\nread_verilog -formal leaf.v\nprep -auto-top\n[files]\n{leaf}\n")
+    directory = project / "native"
+    directory.mkdir()
+    with pytest.raises(FileNotFoundError, match="explicit top"):
+        formal(project, directory, {"properties": [str(deck)]}, Commands(directory))
