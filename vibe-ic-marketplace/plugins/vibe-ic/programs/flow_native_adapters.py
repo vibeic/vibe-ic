@@ -108,8 +108,10 @@ def inputs(project, tool):
     files = [Path(p) if Path(p).is_absolute() else project / p for p in tool.get("rtl", [])]
     top = tool.get("top")
     if files and top:
-        return RTLInputs(files, top, design_parameters(project))
+        return RTLInputs(files, top, design_parameters(project, top=top))
     produced, declared, parameters = resolve_rtl_inputs(project)
+    if top and top != declared:
+        parameters = design_parameters(project, top=top)
     return RTLInputs(files or produced, top or declared, parameters)
 
 

@@ -26,15 +26,23 @@ def native_parameters(config: dict) -> dict[str, str]:
     return dict(value.split("=", 1) for value in config.get("SYNTH_PARAMETERS") or [])
 
 
-def design_parameters(project: Path | str, config=None) -> dict[str, str]:
-    """The selected design binding shared by every RTL elaboration consumer."""
+def design_parameters(project: Path | str, config=None, *, top: str | None = None) -> dict[str, str]:
+    """Native bindings, with documented overrides scoped to the project root."""
     project = Path(project)
+    top = top if top is not None else (config or {}).get("DESIGN_NAME")
     native = native_parameters({**(config or {}),
         **_load(project / "work/flow/native_overrides.json")})
     if not (project / "phase2/stage1/rtl").is_dir():
         return native
-    files, top = _select_rtl_inputs(project, {})
-    return _declared_root_parameters(project, files, top, native)
+    try:
+        files, root = _select_rtl_inputs(project, {})
+    except FileNotFoundError:
+        if top is not None:
+            return native
+        raise
+    if top is not None and top != root:
+        return native
+    return _declared_root_parameters(project, files, root, native)
 
 
 def _declared_root_parameters(project, files, top, native):
