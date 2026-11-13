@@ -1974,6 +1974,23 @@ def custom_family_context(res: Dict[str, Any],
     device_map, unresolved, notes, election = elect_device_roles(
         union_subckts, required, domain)
 
+    # A family may explicitly map roles the name heuristics do not recognize.
+    # Only bind a two-terminal diode when that exact subcircuit is present in
+    # a sectioned library the resulting SPICE deck can actually load.
+    if "diode" in unresolved and family:
+        import pdk_device_map
+        target = pdk_device_map.device_map(str(family)).get("diode")
+        matches = [name for name, count in union_subckts.items()
+                   if target and name.casefold() == target.casefold() and count == 2]
+        if len(matches) == 1 and any(
+                matches[0] in per_lib_subckts.get(lib, {})
+                and map_corner_sections(per_lib_composed.get(lib) or per_lib_sections.get(lib) or [])[0]
+                for lib in libs if lib not in unread):
+            device_map["diode"] = matches[0]
+            unresolved.remove("diode")
+            election["roles"]["diode"] = {"elected": matches[0],
+                "basis": "curated_device_map_and_parsed_library", "rejected": [], "voltage_domains": []}
+
     # ORGANIC #149 — pick the primary lib (the file the `.lib <path> <section>`
     # deck line points at) by whether it DEFINES the RESOLVED device-role
     # subckts, NOT merely by which lib ships the most `.lib <section>` corner

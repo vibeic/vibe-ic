@@ -327,3 +327,39 @@ def test_render_deck_no_terminal_injection_is_byte_identical():
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_custom_context_binds_curated_two_terminal_diode_from_sectioned_library(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    mos = tmp_path / 'mos.lib'
+    diode = tmp_path / 'diode.lib'
+    mos.write_text('.lib mos_tt\n.subckt example_nmos d g s b\n.ends example_nmos\n.endl mos_tt\n')
+    diode.write_text('.lib diode_tt\n.subckt foundry_protect anode cathode\n.ends foundry_protect\n.endl diode_tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(mos), str(diode)]}, required=('nmos', 'diode'))
+    assert ctx.status == 'OK', ctx.work_items
+    assert ctx.device_map['diode'] == 'foundry_protect'
+    assert ctx.device_terminals['diode'] == 2
+    assert any(str(diode) == path and section == 'diode_tt' for path, section in ctx.deck_loads)
+
+
+def test_curated_diode_without_sectioned_model_is_not_assumed_loadable(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    model = tmp_path / 'model.lib'
+    model.write_text('.subckt foundry_protect anode cathode\n.ends foundry_protect\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(model)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+
+
+def test_curated_diode_requires_the_exact_two_terminal_model(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    model = tmp_path / 'model.lib'
+    model.write_text('.lib tt\n.subckt foundry_protect a b c\n.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(model)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+    assert 'diode' not in ctx.device_map
