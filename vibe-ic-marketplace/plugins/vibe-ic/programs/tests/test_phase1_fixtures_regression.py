@@ -540,6 +540,57 @@ def test_neutral_port_fields_reach_l1_and_every_l9_alias(tmp_path):
                 for row in rows} == expected
 
 
+def test_package_pin_columns_are_not_signal_widths_from_public_entry(tmp_path):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    for name, text in _load_fixture("package_pin_columns").items():
+        (source / name).write_text(text)
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    expected = {"clk", "rst", "x", "y", "p", "scan_enable", "scan_in", "scan_out"}
+    assert {p["name"] for p in l1["pin_table"]} == expected
+    for key in ("ports", "top_ports", "top_module_pins"):
+        rows = {p["name"]: p for p in l9[key]}
+        assert set(rows) == expected
+        assert rows["x"]["width"] == 32
+        assert {n: rows[n]["width"] for n in ("scan_enable", "scan_in", "scan_out")} == {
+            "scan_enable": 1, "scan_in": 1, "scan_out": 1}
+
+
+@pytest.mark.parametrize("header,row,width,description", [
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
+    ("Signal | Width | Package pin | Direction | Description",
+     "data_in | 8 | 40 | input | sampled payload", 8, "sampled payload"),
+    ("Signal | Direction | Pad side | Package pin | Description",
+     "data_in | input | North | 40 | serial payload", None, "serial payload"),
+    ("Signal | Direction | Pad side | Package pin",
+     "data_in | input | 3 | 40", None, None),
+    ("Signal | Direction | Width | Description",
+     "data_in | input | 8 | sampled payload", 8, "sampled payload"),
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | [7:0] | sampled payload", 8, "sampled payload"),
+])
+def test_port_columns_follow_their_headers(tmp_path, header, row, width, description):
+    from programs import phase1_doc_one_shot_runner as producer
+    count = len(header.split("|"))
+    text = "# Pin interface\n\n| " + header + " |\n|" + "---|" * count + "\n| " + row + " |\n"
+    emitted = producer.gen_l1_datasheet(tmp_path, {"ports.md": text})
+    pins = json.loads(Path(emitted.path).read_text())["pin_table"]
+    assert len(pins) == 1, pins
+    assert pins[0]["name"] == "data_in"
+    assert pins[0].get("width") == width, pins
+    assert pins[0].get("description") == description, pins
+
+
 def test_neutral_pvt_supply_rail(tmp_path):
     """#3283: a native supply table is not a missing regulator circuit."""
     from programs import phase1_doc_one_shot_runner as producer
