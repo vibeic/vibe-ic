@@ -349,13 +349,11 @@ def _simulation_failures(text):
         parsed = parse_sim_stdout(text)
     if parsed["verdict"] is not None and parsed["total"] > 0:
         return parsed["total"] - parsed["passed"]
-    if re.search(r"(?im)^\s*(?:\*\*\s*)?(?:FATAL|ERROR)\b", text):
-        return None
     summaries = re.findall(r"(?m)^[ \t]*(?:PASS|FAIL)\b[^\r\n]*", text)
     if len(summaries) != 1:
         return None
     parts = summaries[0].split()
-    if len(parts) < 4 or parts[0] not in {"PASS", "FAIL"}:
+    if len(parts) < 4 or parts[0] not in {"PASS", "FAIL"} or "=" in parts[1]:
         return None
     counts = {}
     for field in parts[2:]:
@@ -365,7 +363,8 @@ def _simulation_failures(text):
         counts[match[1]] = int(match[2])
     if counts.get("checked_bits", 0) <= 0 or "errors" not in counts:
         return None
-    if parts[0] == "FAIL" and counts["errors"] == 0:
+    if counts["errors"] == 0 and (parts[0] == "FAIL" or
+            re.search(r"(?im)^\s*(?:\*\*\s*)?(?:FATAL|ERROR)\b", text)):
         return None
     return counts["errors"]
 

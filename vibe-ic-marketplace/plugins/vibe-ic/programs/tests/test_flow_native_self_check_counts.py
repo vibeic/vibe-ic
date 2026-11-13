@@ -142,3 +142,24 @@ def test_complete_five_bench_population_is_required(simulate_transcripts, missin
     else:
         assert result["metrics"]["assertion_failures"] == 0, result
         assert all(row["status"] == "PASS" for row in functional), result
+
+
+@pytest.mark.parametrize("frontend", ["icarus", "verilator"])
+@pytest.mark.parametrize("diagnostic", ["FATAL: native assertion failed", "ERROR: native assertion failed"])
+def test_native_diagnostic_preserves_positive_error_count(simulate_transcripts, frontend, diagnostic):
+    result = simulate_transcripts([
+        "PASS arithmetic checked_bits=32 errors=2\n" + diagnostic + "\n"
+    ], frontend=frontend)
+    assert result["metrics"]["assertion_failures"] == 2, result
+    assert result["native_steps"][0]["status"] == "FAIL", result
+
+
+@pytest.mark.parametrize("frontend", ["icarus", "verilator"])
+@pytest.mark.parametrize("text", [
+    "PASS errors=7 checked_bits=4 errors=0\n",
+    "PASS checked_bits=0 checked_bits=4 errors=0\n",
+])
+def test_numeric_field_cannot_replace_case_label(simulate_transcripts, frontend, text):
+    result = simulate_transcripts([text], frontend=frontend)
+    assert "assertion_failures" not in result["metrics"], result
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
