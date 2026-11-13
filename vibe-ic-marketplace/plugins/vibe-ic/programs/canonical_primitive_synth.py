@@ -2012,8 +2012,11 @@ def extract_handshake_contract(desc_text: str) -> Optional[HandshakeContract]:
                   if d == "out" and (_VALID_SUF.match(p)
                                      or re.search(r"(^|_)(pulse|tick|strobe|en)$",
                                                   p, re.I))]
-        ratio_stated = _has_any(desc_text, "for every", "ratio", "one output for",
-                                "divide", "divider", "per input")
+        ratio_stated = bool(re.search(
+            r"\bratio\b|\bfor\s+every\b|\bone\s+output\s+for\b|\bper\s+input\b|"
+            r"\b(?:clock|frequency)[ -]+divider\b|"
+            r"\bdivide[sd]?\s+(?:the\s+)?(?:input\s+)?(?:clock|frequency)\b",
+            desc_text, re.I))
         if len(in_ev) == 1 and len(out_ev) == 1 and ratio_stated:
             c.kind = "ratio_divider"
             taken = {in_ev[0], out_ev[0]}
