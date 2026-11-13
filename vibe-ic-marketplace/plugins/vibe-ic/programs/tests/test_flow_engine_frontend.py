@@ -204,6 +204,27 @@ def test_owner_publication_preserves_occupied_targets(tmp_path, occupied):
         assert (directory / "owner-outputs-2").read_bytes() == outputs[2].read_bytes()
 
 
+def test_owner_report_survives_framework_result_publication(tmp_path):
+    import flow_engine as engine
+
+    _, directory, outputs = _owner_output_fixture(tmp_path, ("diagnostics/result.json",))
+    source = outputs[0]
+    original = source.read_bytes()
+    row = {"name": "author", "title": "author fixture", "when": "always",
+           "legacy_id": {"native": ["1"]}, "checks": [],
+           "tool": {"kind": "adapter", "function": "step_rtl_gen"}}
+    route = {"entry_step": "author", "verify_through": "author",
+             "delivery_target": "rtl", "input_contract": "original"}
+    with patch.object(frontend.OwnerSession, "_command", return_value=None):
+        result = engine.run(tmp_path, table={"steps": [row]}, route=route)
+    retained = [Path(path) for path in result["steps"][0]["reports"]
+                if Path(path).name == "result.json"]
+    assert len(retained) == 1
+    assert retained[0].read_bytes() == original
+    assert source.read_bytes() == original
+    assert json.loads((directory / "result.json").read_text())["name"] == "author"
+
+
 def test_owner_log_does_not_change_the_project_during_generation(tmp_path):
     report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
     report.parent.mkdir(parents=True)
