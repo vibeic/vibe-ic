@@ -760,7 +760,7 @@ def _selected_section_subckts(path, section, reader, seen=None):
     elif list(_iter_section_bodies(text)):
         # An included file's unselected .lib definitions are not active.
         return {}
-    logical = re.sub(r"\n[ \t]*\+[ \t]*", " ", spice_code_only(text))
+    logical = re.sub(r"\n(?:[ \t]*\n)*[ \t]*\+[ \t]*", " ", spice_code_only(text))
     found = dict(parse_devices(logical)["subckts"])
     base = posixpath.dirname(path)
     def resolve(target):
@@ -2013,8 +2013,8 @@ def custom_family_context(res: Dict[str, Any],
     if "diode" in unresolved and family:
         import pdk_device_map
         target = pdk_device_map.device_map(str(family)).get("diode")
-        matches = [name for name, count in union_subckts.items()
-                   if target and name.casefold() == target.casefold() and count == 2]
+        matches = [name for name in union_subckts
+                   if target and name.casefold() == target.casefold()]
         diode_libs = set()
         if len(matches) == 1:
             for lib in libs:
@@ -2109,7 +2109,8 @@ def custom_family_context(res: Dict[str, Any],
     primary_subs = per_lib_subckts.get(primary, {}) if primary else {}
     device_terminals: Dict[str, int] = {}
     for role, dname in device_map.items():
-        nterm = primary_subs.get(dname, union_subckts.get(dname))
+        nterm = (2 if role == "diode" and diode_libs else
+                 primary_subs.get(dname, union_subckts.get(dname)))
         if isinstance(nterm, int):
             device_terminals[role] = nterm
 
