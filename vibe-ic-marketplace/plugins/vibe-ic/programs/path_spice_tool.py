@@ -1257,8 +1257,75 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
         line = re.sub(pattern, '', line)
         return re.sub(r'(?i)^([ \t]*\.print[ \t]+\S+)',
                       lambda m: m.group(1) + f' file={output}', line, count=1)
-    text = re.sub(r'(?im)^[ \t]*\.print[ \t]+\S+[^\r\n]*(?:\r?\n[ \t]*\+[^\r\n]*)*',
-                  output_file, text)
+    print_pattern = r'(?im)^[ \t]*\.print[ \t]+\S+[^\r\n]*(?:\r?\n[ \t]*\+[^\r\n]*)*'
+    text = re.sub(print_pattern, output_file, text)
+    # Xyce also executes .print directives from included netlists. Copy only
+    # includes requiring a rewrite, and resolve their descendants to absolute
+    # paths so moving the copy cannot change relative model lookup.
+    include_pattern = re.compile(
+        r'(?im)^([ \t]*\.(?:include|inc|lib)[ \t]+)("[^"]+"|\'[^\']+\'|\S+)([^\r\n]*)')
+    visited, active = {}, set()
+    def confine_includes(contents, directory, force_absolute=False):
+        changed = False
+        def rewrite(match):
+            nonlocal changed
+            directive, token, tail = match.groups()
+            # .lib section-name declares a section rather than a file.
+            if (directive.strip().lower() == '.lib' and not tail.strip()
+                    and not token.startswith(('\"', "'"))):
+                return match.group(0)
+            filename = token.strip('"\'')
+            source = Path(filename)
+            if not source.is_absolute():
+                source = directory / source
+            if not source.is_file():
+                for host, guest in mounts:
+                    try:
+                        source = Path(host) / source.relative_to(guest)
+                        break
+                    except ValueError:
+                        continue
+            source = source.resolve()
+            if source in active:
+                raise ValueError(f'cyclic Xyce include: {source}')
+            if source not in visited:
+                if not source.is_file():
+                    raise ValueError(f'cannot confine Xyce include: {source}')
+                active.add(source)
+                data = source.read_text()
+                rewritten = re.sub(print_pattern, output_file, data)
+                rewritten, nested_changed = confine_includes(rewritten, source.parent)
+                active.remove(source)
+                if rewritten != data or nested_changed:
+                    rewritten, _ = confine_includes(rewritten, source.parent, True)
+                    target = output_dir / f'include-{len(visited)}.sp'
+                    target.write_text(rewritten)
+                    visited[source] = target
+                else:
+                    visited[source] = source
+            target = visited[source]
+            if target == source and not force_absolute:
+                return match.group(0)
+            # A relocated include needs paths visible in the simulator mount.
+            visible = target
+            if target == source:
+                for host, guest in mounts:
+                    try:
+                        visible = Path(guest) / target.relative_to(Path(host).resolve())
+                        break
+                    except ValueError:
+                        continue
+            replacement = f'{directive}"{visible}"{tail}'
+            changed |= replacement != match.group(0)
+            return replacement
+        return include_pattern.sub(rewrite, contents), changed
+    try:
+        text, _ = confine_includes(text, deck.parent)
+    except (OSError, UnicodeError, ValueError) as error:
+        result = subprocess.CompletedProcess(['Xyce', str(runnable)], 1, '', str(error))
+        result._vibeic_wave_path = output_dir / 'unavailable'
+        result._vibeic_transient_complete = False
+        return result
     wave = primary[0] if primary else output_dir / 'missing-transient-output'
     runnable.write_text(text)
     result = _docker(image, project, mounts, ['Xyce', str(runnable)], deck.parent)
