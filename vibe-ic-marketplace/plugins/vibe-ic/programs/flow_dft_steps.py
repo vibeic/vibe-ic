@@ -145,24 +145,35 @@ class ScanTool(OpenROADStep):
         from flow_chip_inputs import _tcl_word
 
         chain, _ = scan_intent(self.config["DESIGN_DIR"])
+        endpoints = {key: chain[key] for key in ("scan_enable", "scan_in", "scan_out")}
+        prepared = Path(self.config["DESIGN_DIR"]) / "work/flow/chip/preparation.json"
+        chip_pads = json.loads(prepared.read_text())["pads"] if prepared.is_file() else None
+        if chip_pads is not None:
+            pins = {pad["port"]: instance + "/" + pad["core_pin"]
+                    for instance, pad in chip_pads.items() if pad.get("port") and pad.get("core_pin")}
+            for role, port in endpoints.items():
+                if port not in pins:
+                    raise StepException(f"NOT_MEASURED: {port} has no chip pad core pin")
+                endpoints[role] = pins[port]
         commands = ['source $::env(SCRIPTS_DIR)/openroad/common/io.tcl']
         commands += (["read_current_odb"] if self.physical else
                      ["read_pnr_libs", "read_lefs", "read_current_netlist", "scan_replace"])
-        commands += ["set_dft_config -max_chains 1 -scan_enable_name_pattern " + _tcl_word(chain["scan_enable"])
-                     + " -scan_in_name_pattern " + _tcl_word(chain["scan_in"])
-                     + " -scan_out_name_pattern " + _tcl_word(chain["scan_out"]),
-                     "set scan_block [ord::get_db_block]",
-                     "set scan_out_name " + _tcl_word(chain["scan_out"]),
-                     'if {[$scan_block findBTerm $scan_out_name] eq "NULL"} {',
-                     "    set scan_out_net [$scan_block findNet $scan_out_name]",
-                     '    if {$scan_out_net eq "NULL"} {',
-                     "        set scan_out_net [odb::dbNet_create $scan_block $scan_out_name]",
-                     "    }",
-                     "    set scan_out_port [odb::dbBTerm_create $scan_out_net $scan_out_name]",
-                     "    $scan_out_port setIoType OUTPUT",
-                     "    $scan_out_port setSigType SCAN",
-                     "}",
-                     "report_dft_config", "report_dft_plan -verbose", "execute_dft_plan", "write_views"]
+        commands += ["set_dft_config -max_chains 1 -scan_enable_name_pattern " + _tcl_word(endpoints["scan_enable"])
+                     + " -scan_in_name_pattern " + _tcl_word(endpoints["scan_in"])
+                     + " -scan_out_name_pattern " + _tcl_word(endpoints["scan_out"])]
+        if chip_pads is None:
+            commands += ["set scan_block [ord::get_db_block]",
+                         "set scan_out_name " + _tcl_word(chain["scan_out"]),
+                         'if {[$scan_block findBTerm $scan_out_name] eq "NULL"} {',
+                         "    set scan_out_net [$scan_block findNet $scan_out_name]",
+                         '    if {$scan_out_net eq "NULL"} {',
+                         "        set scan_out_net [odb::dbNet_create $scan_block $scan_out_name]",
+                         "    }",
+                         "    set scan_out_port [odb::dbBTerm_create $scan_out_net $scan_out_name]",
+                         "    $scan_out_port setIoType OUTPUT",
+                         "    $scan_out_port setSigType SCAN",
+                         "}"]
+        commands += ["report_dft_config", "report_dft_plan -verbose", "execute_dft_plan", "write_views"]
         path = Path(self.step_dir) / "scan.tcl"
         path.write_text("\n".join(commands) + "\n")
         return str(path)
