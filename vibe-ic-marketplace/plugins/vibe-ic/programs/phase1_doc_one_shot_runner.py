@@ -5221,6 +5221,22 @@ def _v0_3_2_iter_gfm_pin_tables(text: str):
         i += 1
 
 
+def _gfm_pin_table_row_indices(text: str) -> Set[int]:
+    """Rows owned by a pin table's explicit header, including its header."""
+    lines = text.splitlines()
+    owned: Set[int] = set()
+    roles = None
+    for i, line in enumerate(lines):
+        if (i + 1 < len(lines) and _v0_3_2_is_pipe_row(line)
+                and _v0_3_2_is_sep_row(lines[i + 1])):
+            roles = _v0_3_2_classify_pin_header(_v0_3_2_split_pipe_cells(line))
+        elif not _v0_3_2_is_pipe_row(line):
+            roles = None
+        if roles is not None:
+            owned.add(i)
+    return owned
+
+
 # v0.3.4 — ORGANIC #491 ROUND-4. Generic table-annotation optionality
 # vocabulary. A real port-table row may carry an OPTIONALITY annotation
 # either as a parenthesised prefix on the name cell — `(optional)
@@ -5267,6 +5283,11 @@ def _v0_3_4_sanitize_pin_name_cell(raw: str):
                 aliases.append(cand)
         return " "
     no_paren = _V0_3_4_RE_PAREN.sub(_eat, raw or "")
+    quantified = re.match(
+        r"^\s*`?([A-Za-z_][A-Za-z0-9_$]*)\[([A-Za-z_][A-Za-z0-9_$]*)\]`?"
+        r"\s*,\s*for\s+each\s+`?\2`?\s+from\b", no_paren, re.I)
+    if quantified:
+        no_paren = quantified.group(1)
     clean = no_paren.replace("`", " ").replace("*", " ").strip()
     clean = re.sub(r"\s+", " ", clean).strip()
     return clean, optional, aliases
@@ -5372,6 +5393,8 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                         w_int = int(wraw) if wraw.isdigit() else None
                     if w_int is not None:
                         width_arg = str(w_int)
+                    elif _w_sym:
+                        width_arg = wraw
             desc_arg = None
             if desc_i is not None and desc_i < len(cells):
                 desc_arg = (cells[desc_i] or "").strip() or None
@@ -5380,9 +5403,10 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
             # ports, never collapse into one illegal name carrying a '/'. The
             # row's direction / width / description apply to each split rail.
             # A single legal name yields one rec unchanged.
-            for _split_nm in _v644_split_pair_names(name):
+            bare_name, name_bracket = _strip_name_bracket(name)
+            for _split_nm in _v644_split_pair_names(bare_name):
                 rec = {
-                    "name": _split_nm,
+                    "name": _split_nm + (name_bracket or ""),
                     "direction": dir_full,
                     "width": width_arg,
                     "type_ref": ((cells[type_i] or "").strip(" *`").strip()
@@ -11363,11 +11387,15 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                     and direction in ("input", "output", "inout"))
                 _leading_cell_toks: set = set()
                 if _is_pipe_row:
-                    for _cell in line.split("|"):
-                        if _cell.strip():
-                            _leading_cell_toks = set(
-                                _RE_BACKTICK_TOKEN.findall(_cell))
-                            break
+                    cells = _v0_3_2_split_pipe_cells(line)
+                    name_i = (table_roles or {}).get("name", 0)
+                    if name_i < len(cells):
+                        _cell = cells[name_i]
+                        clean, _, _ = _v0_3_4_sanitize_pin_name_cell(_cell)
+                        _leading_cell_toks = set(_RE_BACKTICK_TOKEN.findall(_cell))
+                        first = _RE_BACKTICK_TOKEN.search(_cell)
+                        if first and clean == _strip_name_bracket(first.group(1))[0]:
+                            _leading_cell_toks = {first.group(1)}
                 for _tm in _RE_BACKTICK_TOKEN.finditer(line):
                     tok = _tm.group(1)
                     # #627 — in ANY pipe-table row, ONLY the leading name-cell
@@ -22559,11 +22587,17 @@ def gen_l1_datasheet(project: Path,
         # debug_observability via the v1.6.241 path; this is the
         # second sink (L9 inherits from L1.pin_table).
         ev = evidence.setdefault(f"input/docs/{fname}", [])
+        # Headered GFM tables have one owner. Positional regexes cannot infer
+        # widths or descriptions from that table's package/pad columns.
+        _headered_pin_rows = _gfm_pin_table_row_indices(text or "")
+        _legacy_pin_text = "\n".join(
+            " " * len(line) if i in _headered_pin_rows else line
+            for i, line in enumerate((text or "").split("\n")))
         # ORGANIC #553 — pre-compute ID-column-2 zones once per file so
         # the 4COL / NCOL_SUFFIX loops can suppress width extraction from
         # tables whose second column is a position/ID field.
         _id_col2_zones = _rst_col2_id_char_ranges(text or "")
-        for m in _RE_L1_L9_RST_IFACE_4COL.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_4COL.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             # Reject column-header rows.
             if signal.lower() in {"signal", "name", "port",
@@ -22629,7 +22663,7 @@ def gen_l1_datasheet(project: Path,
         # sibling of the 4COL parser above (see _RE_L1_L9_RST_IFACE_4COL_DIR2
         # rationale). Same header-reject + dir normalisation + permissive
         # width routing; `_add_pin` score-merge dedups across both orders.
-        for m in _RE_L1_L9_RST_IFACE_4COL_DIR2.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_4COL_DIR2.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             if signal.lower() in {"signal", "name", "port",
                                   "direction", "type", "dir",
@@ -22659,7 +22693,7 @@ def gen_l1_datasheet(project: Path,
         # cells) are common in real RV `integration.rst`. Direction
         # inferred from canonical RTL suffix convention. Dedup by
         # `pin_seen` inside `_add_pin`; 4-col parser above runs first.
-        for m in _RE_L1_L9_RST_IFACE_2COL.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_2COL.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             desc = (m.group("desc") or "").strip()
             # v1.6.265 — for #123 Shape C. Split bracket suffix
@@ -22725,7 +22759,7 @@ def gen_l1_datasheet(project: Path,
         # walker requires exactly two cells; neither matches the
         # 3-col shape and silently drops the whole table.
         # Chip-AGNOSTIC: pure RST grid + RTL direction vocabulary.
-        for m in _V1_6_565_RE_L1_L9_RST_IFACE_3COL.finditer(text or ""):
+        for m in _V1_6_565_RE_L1_L9_RST_IFACE_3COL.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             sig_low = signal.lower()
             # Reject column-header rows (signal cell carries the
@@ -22778,7 +22812,7 @@ def gen_l1_datasheet(project: Path,
         # Signal cell carries Shape-C bracket suffix → recovered as
         # width via `_add_pin`. Direction inferred from canonical
         # RTL suffix. Same anti-prose guard as the 2-col path.
-        for m in _RE_L1_L9_RST_IFACE_NCOL_SUFFIX.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_NCOL_SUFFIX.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             desc = (m.group("desc") or "").strip()
             bare_sig, _bracket = _strip_name_bracket(signal)
@@ -54532,12 +54566,16 @@ def gen_l9_integration_spec(project: Path,
         "rst_grid_interface_table",
         "rst_grid_interface_table_2col",
         "rst_grid_interface_table_ncol",
+        "gfm_multitable_header_role_v0_3_2",
     )
     for _p_v1_6_427 in top_module_pins:
         if not isinstance(_p_v1_6_427, dict):
             continue
         _w_v1_6_427 = _p_v1_6_427.get("width")
         if _w_v1_6_427 not in (None, "", "None"):
+            continue
+        if (_p_v1_6_427.get("type_ref")
+                or _p_v1_6_427.get("width_symbolic")):
             continue
         _name_v1_6_427 = _p_v1_6_427.get("name") or ""
         if not isinstance(_name_v1_6_427, str):
