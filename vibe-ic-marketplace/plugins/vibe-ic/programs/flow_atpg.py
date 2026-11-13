@@ -3,11 +3,102 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from types import SimpleNamespace
+
+
+def _coverage_number(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 100
+
+
+_FAULT_COVERAGE_MODELS = {
+    "final_test_pattern_coverage": r"\bstuck[-_\s]*at\b|\bsa[01]\b",
+    "early_fault_coverage": r"\btransition[-_\s]+faults?\b|\btransition[-_\s]+atpg\b|\btdf\b",
+    "path_fault_coverage": r"\bpath[-_\s]+delay\b|\bpdf\b",
+    "sdd_graded_fault_coverage": r"\bsmall[-_\s]+delay\b|\bsdd\b",
+}
+
+
+def _declared_coverage_checks(project, metric):
+    from l_doc_consumer_contract import l_doc_fields
+    import l22_coverage_goal_emit as producer
+
+    path = project / "phase1/generated_docs/L22_VERIFICATION_PLAN.json"
+    data = json.loads(path.read_text()) if path.is_file() else {}
+    reconstructed = producer.reconstruct_canonical_goals(project)
+    goals = reconstructed.get("goals", [])
+    if reconstructed.get("skipped"):
+        gate = producer._gate_module()
+        for hit in producer.framed_hits(producer.input_doc_texts(project), gate._COVERAGE_TARGET_RE,
+                                       include_non_normative=True):
+            _, refusal = producer._hit_targets(hit)
+            if refusal:
+                text = hit.get("line_text") or hit.get("match", "")
+                source, _ = producer.project_relative_source(hit.get("source"), project)
+                goals.append({"name": text, "signoff_gate": False if producer.signoff_qualifier(text) else None,
+                              "binding_refusal": refusal, "source": source, "line": hit.get("line"),
+                              "extraction_strategy": producer.TOOL})
+    for goal in l_doc_fields(data).get("coverage_goals", []) or []:
+        if goal not in goals:
+            goals.append(goal)
+    tables = {(goal.get("source"), goal.get("line")) for goal in goals if isinstance(goal, dict)
+              and goal.get("extraction_strategy") == producer.TOOL + ".acceptance_table"}
+    checks = []
+    for goal in goals:
+        if not isinstance(goal, dict) or goal.get("signoff_gate") is False:
+            continue
+        if (goal.get("extraction_strategy") == producer.TOOL
+                and (goal.get("source"), goal.get("line")) in tables):
+            continue
+        text = " ".join(str(goal.get(key) or "") for key in ("name", "evidence"))
+        if not re.search(r"\bcoverage\b|覆蓋率|覆盖率", text, re.I):
+            continue
+        models = {name for name, pattern in _FAULT_COVERAGE_MODELS.items()
+                  if re.search(pattern, text, re.I)}
+        if models and metric not in models:
+            continue
+        if not models and not re.search(r"\bfaults?\b|\batpg\b|故障", text, re.I):
+            functional = re.search(r"\bfsm\b|\bstate(?:[-_\s]+machine)?[-_\s]+transitions?\b|"
+                                   r"\b(?:branch|line|toggle|statement|code|functional)\s+coverage\b", text, re.I)
+            if (metric != "early_fault_coverage" or functional
+                    or not re.search(r"\btransitions?\b", text, re.I)):
+                continue
+        target = goal.get("target_pct")
+        issue = None
+        if goal.get("binding_refusal"):
+            issue = "Declared fault-coverage target could not be bound: " + goal["binding_refusal"]
+        elif len(models) != 1:
+            issue = "Declared fault-coverage target has an unresolved fault model."
+        elif goal.get("signoff_gate") is not True:
+            issue = "Declared fault-coverage target has an unsettled signoff role."
+        elif not _coverage_number(target):
+            issue = "Declared fault-coverage target has no valid numeric percentage."
+        checks.append({"metric": metric, "operator": "within_declared_bounds",
+                       "limit": None if issue else {"min": target},
+                       "source": {"file": goal.get("source", str(path)), "line": goal.get("line")},
+                       **({"missing": issue} if issue else {})})
+    return checks
+
+
+def declared_transition_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "early_fault_coverage")
+
+
+def declared_path_delay_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "path_fault_coverage")
+
+
+def declared_small_delay_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "sdd_graded_fault_coverage")
+
+
+def declared_stuck_at_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "final_test_pattern_coverage")
 
 
 def transition(project, directory, *, state, config):
@@ -28,12 +119,12 @@ def transition(project, directory, *, state, config):
     process = commands.run([sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
         project, "--netlist", relative(netlist), "--clock", clocks[0], "--top", config["DESIGN_NAME"],
         "--liberty", libraries[0], "--cut-netlist", relative(directory / "cut_netlist.v"),
-        "--max-faults", "0", "--json", report])
+        "--max-faults", "0", "--observe-only", "--json", report])
     data = json.loads(report.read_text()) if report.is_file() else {}
     metrics = {key: data[key] for key in ("tdf_test_coverage_pct", "tdf_fault_coverage_pct",
                "tdf_faults_total", "tdf_faults_sampled", "tdf_faults_graded", "detected", "redundant", "aborted")
                if data.get(key) is not None}
-    if data.get("tdf_test_coverage_pct") is not None:
+    if _coverage_number(data.get("tdf_test_coverage_pct")):
         metrics["early_fault_coverage"] = data["tdf_test_coverage_pct"]
     result = commands.result(metrics, [report] if report.is_file() else [],
         "LOC logic test coverage excludes redundant faults; raw fault coverage is reported separately. "
@@ -69,21 +160,28 @@ def stuck_at(project, directory, *, state, config):
         _, reset = scan_intent(project)
     except StepException as exc:
         return {"ran": False, "exit_code": None, "detail": str(exc)}
+    targets = [check["limit"]["min"] for check in declared_stuck_at_checks(project)
+               if not check.get("missing") and check.get("limit") is not None]
     argv = [sys.executable, Path(__file__).with_name("fault_atpg_run.py"), project,
         "--netlist", os.path.relpath(state["nl"], project), "--clock", clocks[0], "--pdk", "custom",
         "--reset", reset["signal"], "--cell-model-path", " ".join(map(str, models)), "--json", report]
+    argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
     metrics = {key: data[key] for key in ("coverage_pct", "test_coverage_pct", "faults_total", "faults_detected")
                if data.get(key) is not None}
-    if data.get("faults_total", 0) > 0 and data.get("coverage_pct") is not None:
+    valid = (data.get("coverage_measured") is True and data.get("atpg_exit") == 0
+             and data.get("faults_total", 0) > 0 and _coverage_number(data.get("coverage_pct")))
+    if valid:
         metrics["final_test_pattern_coverage"] = data["coverage_pct"]
     result = commands.result(metrics, [report] if report.is_file() else [],
-        "Raw stuck-at fault coverage is compared with the original target; derived test coverage is separate.")
-    missing = process is None or process.returncode == 2
+        "Raw stuck-at fault coverage is observed; a document-declared target is compared by the flow. Derived test coverage is separate.")
+    missing = process is None or process.returncode == 2 or process.returncode == 0 and not valid
     status = "NOT_MEASURED" if missing else "FAIL" if process.returncode else "PASS"
+    if data.get("atpg_exit") not in (None, 0):
+        status = "FAIL"
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
                                "exit_code": process.returncode if process else None, "status": status}]
     before = time.perf_counter()
@@ -139,7 +237,7 @@ def path_delay(project, directory, *, state, config):
         cut_rel=relative(directory / "cut_netlist.v"), flat_rel=relative(directory / "flat_core.v"),
         sta_netlist=relative(state["nl"]), sdc=relative(state["sdc"]), spef=relative(spef),
         liberty=main[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
-        k=0, floor=producer.PDF_FLOOR_DEFAULT,
+        k=0, floor=None,
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
         timing_source={"corner": corner, "liberties": selected})
     report = directory / "path_delay_coverage.json"
@@ -150,9 +248,11 @@ def path_delay(project, directory, *, state, config):
     metrics = {key: data[key] for key in ("pdf_sensitised_coverage_pct", "pdf_robust_coverage_pct",
                "pdf_sensitised_fault_coverage_pct", "graded_paths", "testable_paths", "sensitised_paths",
                "robust_paths", "false_or_held_paths", "at_speed_meaningful_paths") if data.get(key) is not None}
-    if data.get("pdf_sensitised_coverage_pct") is not None:
+    if _coverage_number(data.get("pdf_sensitised_coverage_pct")):
         metrics["path_fault_coverage"] = data["pdf_sensitised_coverage_pct"]
-    status = "NOT_MEASURED" if code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"} else "FAIL" if code else "PASS"
+    missing = (code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"}
+               or code == 0 and "path_fault_coverage" not in metrics)
+    status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(report)],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": "path_delay_fault_atpg_run", "ran": True, "exit_code": code, "status": status}],
@@ -181,9 +281,11 @@ def small_delay(project, directory, *, config):
     metrics = {key: data[key] for key in ("graded_faults", "strong", "weak", "undetected_at_speed",
                "sdd_binary_strong_coverage_pct", "sdd_slack_weighted_coverage_pct", "margin_ns", "clock_period_ns")
                if data.get(key) is not None}
-    if data.get("sdd_slack_weighted_coverage_pct") is not None:
+    if _coverage_number(data.get("sdd_slack_weighted_coverage_pct")):
         metrics["sdd_graded_fault_coverage"] = data["sdd_slack_weighted_coverage_pct"]
-    status = "NOT_MEASURED" if code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"} else "FAIL" if code else "PASS"
+    missing = (code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"}
+               or code == 0 and "sdd_graded_fault_coverage" not in metrics)
+    status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(source), str(report)],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": "sdd_atpg_run", "ran": True, "exit_code": code, "status": status}],
