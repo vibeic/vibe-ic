@@ -66,9 +66,8 @@ def test_stated_root_binding_reaches_native_netlist_width(tmp_path):
     assert len(ports["a"]["bits"]) == len(ports["y"]["bits"]) == 4
 
 
-@pytest.mark.parametrize("declared", [True, False])
-def test_named_root_reuses_excluded_variant_resolution(tmp_path, declared):
-    project = project_with_parameters(tmp_path, [
+def project_with_excluded_variant(project, declared):
+    project = project_with_parameters(project, [
         {"name": "SecFeature", "value": "0", "override": declared},
     ])
     rtl = project / "phase2/stage1/rtl"
@@ -90,11 +89,32 @@ module plain_leaf(input a, output y); assign y = a; endmodule
     excluded = project / "input/absent_leaf.sv.unused-feature-excluded"
     excluded.parent.mkdir()
     excluded.write_text("module absent_leaf(input a, output y); assign y = a; endmodule\n")
+    return project
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_named_root_reuses_excluded_variant_resolution(tmp_path, declared):
+    project = project_with_excluded_variant(tmp_path, declared)
     if declared:
         assert resolve_rtl_inputs(project).parameters == {"SecFeature": "0", "Mode": "0"}
     else:
         with pytest.raises(ValueError, match="FREE CHOICE"):
             resolve_rtl_inputs(project)
+
+
+@pytest.mark.parametrize("explicit_files", [True, False])
+def test_child_selection_does_not_analyze_a_refused_root(tmp_path, explicit_files):
+    from flow_native_adapters import inputs
+
+    project = project_with_excluded_variant(tmp_path, False)
+    leaf = project / "phase2/stage1/rtl/leaf.v"
+    leaf.write_text("module leaf(input a, output y); assign y=a; endmodule\n")
+    tool = {"top": "leaf"}
+    if explicit_files:
+        tool["rtl"] = [str(leaf)]
+    assert inputs(project, tool).parameters == {}
+    with pytest.raises(ValueError, match="FREE CHOICE"):
+        resolve_rtl_inputs(project)
 
 
 @pytest.mark.parametrize("explicit_files", [True, False])
