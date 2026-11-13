@@ -862,18 +862,10 @@ def extract_contract(record: dict, ins: List[Port], outs: List[Port]
     beat, u3 = _extract_beat_model(prompt, ins, outs)
     c.beat = beat
     c.unresolved = u1 + u2 + u3
-    if c.stages or c.beat:
-        from _reset_input_semantics import event_declarations
-        from serial_protocol_fsm_synth import _reset_kind
-        edges = {e["edge"] for e in event_declarations(prompt, clock_name=c.clock) if e["name"] == c.clock}
-        reset = _reset_kind(prompt, c.reset) if c.reset else None
-        clears = re.search(r"reset\s+clears?\s+all\s+state\s+and\s+outputs?\s+to\s+(?:zero|0)\b", prompt, re.I)
-        if edges != {"posedge"} or reset != (False, not c.reset_active_low) or not clears:
-            c.unresolved.append("sequential_timing: posedge clock, synchronous reset polarity and reset state/outputs zero are not determined")
     driven = {s.name for s in c.stages} | {t.out_port for t in c.tables}
     if c.beat:
         driven |= {c.beat.data_out_port, c.beat.resp_out_port}
-    if any(n not in driven for n, _ in outs):
+    if not c.is_empty() and any(n not in driven for n, _ in outs):
         c.unresolved.append("outputs: supplied behavior does not determine every output")
     if (c.stages or c.beat) and c.clock is None:
         c.unresolved.append("clock: the recovered interface exposes no clock port "
@@ -1149,6 +1141,16 @@ def solve(record: dict, notes: Optional[List[str]] = None) -> Optional[str]:
     # decision open, we refuse and NAME it rather than guessing.
     if ins and outs:
         contract = extract_contract(record, ins, outs)
+        if not contract.unresolved and (contract.stages or contract.beat):
+            from _reset_input_semantics import event_declarations
+            from serial_protocol_fsm_synth import _reset_kind
+            edges = {e["edge"] for e in event_declarations(prompt, clock_name=contract.clock) if e["name"] == contract.clock}
+            edges.update("posedge" if match[1].lower() == "rising" else "negedge"
+                         for match in re.finditer(rf"\b(rising|falling)\s+edge\s+of\s+{re.escape(contract.clock or '')}\b", prompt, re.I))
+            reset = _reset_kind(prompt, contract.reset) if contract.reset else None
+            clears = re.search(r"reset\s+clears?\s+all\s+state\s+and\s+outputs?\s+to\s+(?:zero|0)\b", prompt, re.I)
+            if edges != {"posedge"} or reset != (False, not contract.reset_active_low) or not clears:
+                contract.unresolved.append("sequential_timing: posedge clock, synchronous reset polarity and reset state/outputs zero are not determined")
         if notes is not None:
             notes.extend(contract.unresolved)
         if contract.supplies_own_behaviour() or contract.beat is not None:
@@ -1202,11 +1204,12 @@ def explain(record: dict) -> Dict[str, object]:
     out["unresolved"] = list(c.unresolved)
     notes: List[str] = []
     out["emitted"] = solve(record, notes) is not None
+    out["unresolved"] = notes
     if out["emitted"]:
         out["reason"] = "the input structurally determines this design"
-    elif c.unresolved:
+    elif notes:
         out["reason"] = ("the input supplies behaviour but leaves %d decision(s) "
-                         "open; they are named in `unresolved`" % len(c.unresolved))
+                         "open; they are named in `unresolved`" % len(notes))
     elif c.is_empty():
         out["reason"] = ("the input supplies no stages, no literal table and no "
                          "per-beat model, so this layer claims nothing")

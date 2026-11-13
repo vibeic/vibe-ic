@@ -49,6 +49,13 @@ def test_conventional_operation_does_not_supply_pipeline_timing():
     assert supplied.solve(record(text, "input clk, input reset, input data_in, output out1, output out2")) is None
 
 
+def test_empty_contract_metadata_does_not_invent_output_requirements():
+    rec = record("Describe this module interface.", "input payload, output result")
+    contract = supplied.extract_contract(rec, [("payload", 1)], [("result", 1)])
+    assert contract.is_empty()
+    assert contract.unresolved == []
+
+
 SERIAL = """A serial two's complement Moore machine receives the least significant bit first.
 Update on the rising clk edge. An active-high synchronous reset begins a new number with z=0.
 module DerivedUnit(input clk, input reset, input x, output z);
