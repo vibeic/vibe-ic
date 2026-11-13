@@ -600,6 +600,19 @@ def test_signal_first_source_role_accepts_original_standalone_interface(tmp_path
     assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
 
 
+def test_signal_first_source_role_does_not_borrow_generated_parameter_defaults(tmp_path):
+    _write(tmp_path / "phase1/generated_docs/L9_interface.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 2 | Bus width |\n")
+    _write(tmp_path / "input/docs/interface.md", "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    with pytest.raises(ValueError, match="Unknown pad placement.*WIDTH"):
+        chip._side_ports(tmp_path, ports)
+
+
 @pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
 def test_signal_first_canonical_alias_preserves_original_source_exclusions(tmp_path, target):
     _write(tmp_path / "input/docs" / target, "# Interface\n"
