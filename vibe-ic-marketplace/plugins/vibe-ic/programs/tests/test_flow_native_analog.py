@@ -443,3 +443,38 @@ def test_public_analog_resolves_configured_pdk_before_dispatch(tmp_path, monkeyp
         assert any('PDK mismatch' in row.get('reason', '') for row in result['native_steps'])
     else:
         assert calls == [expected]
+
+
+@pytest.mark.parametrize('invalid', [0, False, [], {}])
+def test_public_analog_rejects_selected_falsy_nonstring_pdk(tmp_path, monkeypatch, invalid):
+    project = project_at(tmp_path)
+    (project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').write_text(
+        json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': invalid}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    monkeypatch.setattr(analog_native_flow, '_dispatch', lambda *args: calls.append(args))
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output))
+    assert not calls
+    assert any('analog PDK selection must be a string' in row.get('reason', '')
+               for row in result['native_steps'])
+
+
+def test_explicit_native_pdk_overrides_unselected_invalid_config_pdk(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').write_text(
+        json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': 0}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options['pdk'])
+        return {'status': 'NOT_MEASURED', 'detail': 'selected', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output),
+                   config={'PDK': 'ihp-sg13g2'})
+    assert calls == ['ihp-sg13g2']

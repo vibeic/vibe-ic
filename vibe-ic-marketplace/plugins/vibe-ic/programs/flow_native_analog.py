@@ -320,7 +320,13 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             raise ValueError("input/analog_flow.json must contain an object")
         options["config"] = analog_config
         options["active_blocks"] = analog_config.get("active_blocks", [])
-        selected_pdk = (config or {}).get("PDK") or analog_config.get("pdk") or ""
+        native_pdk = (config or {}).get("PDK")
+        if native_pdk is None or native_pdk == "":
+            selected_pdk = analog_config.get("pdk")
+        else:
+            selected_pdk = native_pdk
+        if selected_pdk is None:
+            selected_pdk = ""
         if not isinstance(selected_pdk, str):
             raise ValueError("analog PDK selection must be a string")
         pdk_args = SimpleNamespace(pdk=selected_pdk)
