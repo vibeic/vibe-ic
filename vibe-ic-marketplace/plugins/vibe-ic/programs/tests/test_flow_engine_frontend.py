@@ -279,7 +279,7 @@ def test_owner_log_preserves_existing_hardlink_and_later_reader(tmp_path):
             "sys.stdout.write('OWNER LOG FROM PRODUCER\\n')")
     command = [sys.executable, "-c", code, str(report), str(rtl)]
     with patch.object(session, "_command", return_value=command):
-        authored = session.result(directory, "rtl_gen")
+        authored = session.result(directory, "rtl_gen", rerun=True)
     checked = session.result(tmp_path / "steps/lint", "rtl_validate")
 
     assert outside.read_bytes() == b"RETAINED LOG MUST SURVIVE\n"
