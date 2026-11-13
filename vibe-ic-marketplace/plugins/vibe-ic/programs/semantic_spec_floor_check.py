@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """semantic_spec_floor_check.py — SEMANTIC dataset-defect floor detection.
 
-The existing Tier-5 floor detector (`floor_evidence`) only proves a STRUCTURAL
-floor: it renames the golden to the top module and scores it against the
-problem's OWN hidden testbench. Because that testbench is GENERATED FROM the
-golden, "golden vs its own test" is a tautology — it can never catch a golden
-that is internally self-consistent yet CONTRADICTS the problem prompt's own
-stated, machine-extractable spec.
+A reference and its grading test can agree while disagreeing with the visible
+input. Reference self-consistency does not establish the intended behavior.
+The comparison below derives its functional contract from the input alone.
+It is a host-side diagnostic, not material for circuit authors or reviewers.
 
 This program closes that gap for the deterministically-extractable spec class:
 a **Karnaugh-map grid** in the prompt (optionally feeding an external N:1 mux the

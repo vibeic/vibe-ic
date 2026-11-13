@@ -16,6 +16,15 @@ def test_native_owner_compiles_downstream_knobs_before_running_tools(monkeypatch
     stock_var = SimpleNamespace(name="CLOCK_PERIOD")
     custom_var = SimpleNamespace(name="VIBEIC_PRR_RECOVER_POWER_PCT")
 
+    class Meta(SimpleNamespace):
+        def copy(self):
+            return Meta(**vars(self))
+
+    class Config(dict):
+        def __init__(self, values, *, meta=None):
+            super().__init__(values)
+            self.meta = meta if meta is not None else Meta(flow=None)
+
     class StockFlow:
         config_vars = [stock_var]
 
@@ -28,12 +37,15 @@ def test_native_owner_compiles_downstream_knobs_before_running_tools(monkeypatch
             unknown = set(config) - names
             if unknown:
                 raise ValueError(f"Unknown native configuration: {sorted(unknown)}")
-            self.config = config
+            self.config = Config(config)
 
+    configs = ModuleType("librelane.config")
+    configs.Config = Config
     flows = ModuleType("librelane.flows")
     flows.Flow = SimpleNamespace(factory=SimpleNamespace(get=lambda name: StockFlow))
     sizing = ModuleType("librelane_plugins.librelane_plugin_vibeic.postroute_sizing")
     sizing.PostRouteSizing = SimpleNamespace(config_vars=[stock_var, custom_var])
+    monkeypatch.setitem(sys.modules, configs.__name__, configs)
     monkeypatch.setitem(sys.modules, "librelane.flows", flows)
     monkeypatch.setitem(sys.modules, sizing.__name__, sizing)
     config = {"CLOCK_PERIOD": 10, "VIBEIC_PRR_RECOVER_POWER_PCT": 50}

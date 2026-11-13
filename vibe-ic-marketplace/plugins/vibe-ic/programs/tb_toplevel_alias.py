@@ -1,77 +1,16 @@
 #!/usr/bin/env python3
-"""tb_toplevel_alias.py — prompt-driven harness-TOPLEVEL alias.
+"""tb_toplevel_alias.py — expose an input-declared module name through an alias.
 
-CURRENT COMPLIANT DESIGN (CVDP official — arXiv:2506.14074 §2 +
-README_NON_AGENTIC): the model / emit path sees ONLY `input.prompt` +
-`input.context`. The cocotb TOPLEVEL the HIDDEN harness fixes via its `.env`
-(and the golden `output.*`) are OFF-LIMITS oracle. So the alias target — the
-module name the completion must expose so the scorer's `iverilog -s <top>`
-binds — is taken from the PROMPT skeleton (`cvdp_gate`'s
-`skeleton_module_name_from_prompt(prompt)`, which reads the verbatim
-```verilog module <X>( code fence, a legitimate `input.prompt` fact), NEVER
-from the hidden harness `.env`.
+Read the target name from the visible prompt skeleton or module declaration.
+A wrapper connects ports by name and preserves the implementation module.
+Do not obtain a target name from a grading testbench or reference output.
 
-WHY the alias exists: when a blind author implements the CORRECT interface+logic
-but DECLARES it under a name that differs from the prompt-skeleton name (a pure
-case difference `FindFasterClock` vs `findfasterclock`, a spelling/expansion
-`cont_adder` vs `continuous_adder`, an id-prefixed name `cvdp_copilot_bus_arbiter`,
-or a prompt-named sub-unit `GP` / `gf_mac` / `field_extract`), the official scorer
-ELAB_ERRORs: `iverilog -s <top>` cannot find its top, so EVERY test fails — a
-100%-recoverable interface-naming fail, not a logic fail. The fix is a thin
-pass-through wrapper that gives the scorer its `<top>` while leaving the author's
-RTL byte-for-byte intact.
-
-The LIVE emit path (`cvdp_gate.main`) wires only:
-
-  * `alias_wrapper(top_needed, author_top, ports, ansi_decls, param_block)` —
-     synthesize the thin pass-through wrapper `module <top_needed>(<ports>);
-     <author_top> <inst>(.name(name)…); endmodule`, emitted inside an
-     `ifndef VERILATOR guard: an uninstantiated wrapper is MULTITOP under
-     `verilator --lint-only -Wall` and would fail a scored `lint` service on
-     its own, while verilator is never the SIMULATOR in this track.
-  * `maybe_alias_completion(completion, harness_top, mod_names_fn)` — when
-     `harness_top` (the PROMPT-skeleton top) is set AND absent from the
-     completion's declared modules AND the completion has a single unambiguous
-     ANSI top whose port list is parseable, APPEND the alias wrapper (or, for a
-     JSON-envelope completion, inject it into the first RTL entry); otherwise
-     return the completion unchanged.
-
-OFF-LIMITS (DELETED): the former `harness_toplevel_from_dataset(rec)` /
-`load_harness_toplevels(path)` readers parsed the toplevel from the HIDDEN
-harness `.env` / `test_runner.py` — an OFF-LIMITS oracle read. They have been
-DELETED, so this module now contains ZERO harness `.env` / cocotb readers; the
-alias target is derived SOLELY from the PROMPT skeleton (`cvdp_gate`'s
-`skeleton_module_name_from_prompt`, a legitimate `input.prompt` fact).
-`programs/tests/test_cvdp_gate_alias_compliance.py`'s structural guard enforces
-that `cvdp_gate.py` never calls a harness-toplevel reader.
-
-§4.05 (this TIGHTENS the emit, so the leak risk is a FALSE alias that breaks a
-correct completion): the wrapper is appended ONLY when the top is genuinely
-absent, so it never touches a completion that already declares the top — zero
-effect on completions that already name their top per the prompt. The wrapper
-connects by name so it is a no-op unless the author top's ports name-match the
-expected ports (which they do when the author implemented the right interface).
-chip-AGNOSTIC: pure prompt-fact + Verilog-grammar parse, no SKU/chip/vendor
-literal.
-
-v1.2.40 baseline (181-pass no-leak).
-v1.2.47 extension: parameter-port list forwarding — a parameter author's port
-widths reference parameter names so the alias wrapper must re-declare `#(...)`.
-v1.2.48 extension: JSON-completion unwrap — the gate's `cvdp_gate.extract_code`
-recognises `{"code": [{path: content}, …]}` (and the flat
-`{path: content, …}` shape); the v1.2.40/v1.2.47 bare-`module …`-regex
-scanner returned None on those envelopes, so a port-list-compatible rename
-inside a JSON-shape completion was un-aliased and `iverilog -s <top>`
-ELAB_ERRORed.
-v1.3.1 fix (#98 follow-up): wrapper port-decl NORMALIZATION — the wrapper used
-to copy the author's ANSI decls VERBATIM, so an `output reg <p>=<init>` header
-(legal in the author module) became a wrapper port that is simultaneously a
-variable with an initializer AND structurally driven by the inner instance →
-iverilog `Unable to assign to unresolved wires` → the gate's own #535
-roundtrip-reparse BLOCKED the whole (correct) draft. The wrapper now strips
-the `reg`/`logic`/`var` kind and any `= <initializer>` from each copied decl,
-keeping direction/signedness/range (see `_normalize_wrapper_port_decl`).
-"""
+alias_wrapper builds the pass-through module with its parameter list;
+maybe_alias_completion appends it only when the required name is absent and
+a single parseable ANSI top is available. JSON file envelopes retain their
+packaging. Unused aliases are guarded for Verilator to avoid extra lint roots.
+Ambiguous interfaces remain unchanged. Explicit input declarations take
+precedence over record-key compatibility guesses."""
 from __future__ import annotations
 
 import json as _json
@@ -236,7 +175,7 @@ def alias_wrapper(top_needed: str, author_top: str, ports: List[str],
     #
     # Measured on the 2026-08-24 cvdp-open run: MULTITOP in 22 of the 23 cid007
     # lint failures, DECLFILENAME in 21. Deleting only the wrappers from
-    # binary_to_gray_0013 turned the harness's own lint command to EXIT=0.
+    # binary-to-Gray converter turned the harness's own lint command to EXIT=0.
     #
     # The guard is safe because verilator is only ever the LINTER here, never
     # the simulator: every `.env` in the v1.1.0 non-agentic track sets

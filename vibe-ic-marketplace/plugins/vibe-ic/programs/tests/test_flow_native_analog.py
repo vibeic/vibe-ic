@@ -381,3 +381,116 @@ def test_native_extraction_reaches_technology_check_with_actual_inputs(tmp_path,
     result = physical._extract(tmp_path, "unit", "", "", "", {})
     assert result["status"] == "NOT_MEASURED"
     assert result["detail"] == "native extraction technology is absent"
+
+
+def test_public_analog_layout_forwards_block_configuration(tmp_path, monkeypatch):
+    import analog_native_physical as physical
+
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({
+        'blocks': {'unit': {'steps': {'A11': {'max_row_width_um': 350}}}}
+    }))
+    output = tmp_path / 'output'
+    output.mkdir()
+    commands = CapturedCommands(output, report={})
+    monkeypatch.setattr(analog_native_flow, '_dispatch',
+                        lambda step, project, block, options, run:
+                        physical.run_step(step, project, block, options, run))
+    analog.execute(project, output, {'step': 'analog_layout'}, commands)
+    argv = commands.calls[0][0]
+    assert argv[argv.index('--max-row-width-um') + 1] == '350'
+
+
+def test_public_analog_rejects_non_object_config_without_dispatch(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text('[]')
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    monkeypatch.setattr(analog_native_flow, '_dispatch', lambda *args: calls.append(args))
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output))
+    assert not calls
+    assert result['ran'] is False
+    assert any('analog_flow.json must contain an object' in row.get('reason', '')
+               for row in result['native_steps'])
+
+
+def test_public_analog_keeps_declared_active_block_guard(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'active_blocks': ['unit']}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options)
+        return {'status': 'NOT_MEASURED', 'detail': 'active run', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    analog.execute(project, output, {'step': 'analog_netlist_and_sizing'}, CapturedCommands(output))
+    assert calls[0]['active_blocks'] == ['unit']
+
+
+@pytest.mark.parametrize('native_pdk,config_pdk,expected', [
+    (None, 'gf180mcuD', None),
+    (None, 'ihp-sg13g2', 'ihp-sg13g2'),
+    (None, None, 'ihp-sg13g2'),
+    ('ihp-sg13g2', 'gf180mcuD', 'ihp-sg13g2'),
+    ('gf180mcuD', 'ihp-sg13g2', None),
+])
+def test_public_analog_resolves_configured_pdk_before_dispatch(tmp_path, monkeypatch, native_pdk, config_pdk, expected):
+    project = project_at(tmp_path)
+    docs = project / 'phase1/generated_docs'
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': config_pdk}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options['pdk'])
+        return {'status': 'NOT_MEASURED', 'detail': 'selected', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output),
+                            config={'PDK': native_pdk} if native_pdk else None)
+    if expected is None:
+        assert not calls
+        assert any('PDK mismatch' in row.get('reason', '') for row in result['native_steps'])
+    else:
+        assert calls == [expected]
+
+
+@pytest.mark.parametrize('invalid', [0, False, [], {}])
+def test_public_analog_rejects_selected_falsy_nonstring_pdk(tmp_path, monkeypatch, invalid):
+    project = project_at(tmp_path)
+    (project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').write_text(
+        json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': invalid}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    monkeypatch.setattr(analog_native_flow, '_dispatch', lambda *args: calls.append(args))
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output))
+    assert not calls
+    assert any('analog PDK selection must be a string' in row.get('reason', '')
+               for row in result['native_steps'])
+
+
+def test_explicit_native_pdk_overrides_unselected_invalid_config_pdk(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').write_text(
+        json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': 0}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options['pdk'])
+        return {'status': 'NOT_MEASURED', 'detail': 'selected', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output),
+                   config={'PDK': 'ihp-sg13g2'})
+    assert calls == ['ihp-sg13g2']

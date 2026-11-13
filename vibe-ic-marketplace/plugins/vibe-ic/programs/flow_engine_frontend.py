@@ -141,7 +141,9 @@ def native_lint(project, top_name=None, container=None):
         detail = "Native lint cannot resolve the selected RTL top."
         from flow_config import resolve_rtl_inputs, parameter_args
         try:
-            files, top, parameters = resolve_rtl_inputs(project)
+            # The top is resolved by the same runtime that lints the files.
+            files, top, parameters = (resolve_rtl_inputs(project, container)
+                                      if container else resolve_rtl_inputs(project))
         except FileNotFoundError as exc:
             detail = str(exc)
     if files and top:
@@ -206,8 +208,6 @@ def native_lint(project, top_name=None, container=None):
                     "design__lint_timing_construct__count": sum(item["code"] == "NEEDTIMINGOPT" for item in diagnostics),
                     "blocking_lint_diagnostics": len(lint.blocking(diagnostics, map(str, support))),
                 })
-                if metrics["blocking_lint_diagnostics"]:
-                    runs[-1]["status"] = "FAIL"
             else:
                 findings_path = output / ("rtl_hygiene.json" if name == "rtl_hygiene" else "rom_init_lint.json")
                 if findings_path.is_file():

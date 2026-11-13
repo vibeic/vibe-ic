@@ -3,11 +3,8 @@
 
 A large family of CVDP `code_generation` prompts (and any L-doc / datasheet)
 state a Finite State Machine EXPLICITLY: a set of NAMED states plus the
-TRANSITIONS between them. The hidden scoring testbench exercises exactly those
-state/transition behaviors, so a verification FAILURE on an FSM design is —
-per the spec-coverage doctrine — almost always one of OUR OWN extraction gaps
-(a stated transition we never read out / never covered), not an unfixable
-floor.
+TRANSITIONS between them. Preserve the named states and
+transitions for input-derived implementation and verification.
 
 This program does the DETERMINISTIC, chip-AGNOSTIC, PROGRAM-FIRST half of that
 job: given a prompt, it extracts the STRUCTURAL FSM skeleton —

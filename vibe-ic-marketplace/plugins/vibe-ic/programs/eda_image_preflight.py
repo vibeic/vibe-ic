@@ -197,22 +197,9 @@ def _has_gated_pnr_literal(text: str) -> bool:
 # --------------------------------------------------------------------------- #
 # Harness compose WORKING_DIR normalization (read-only-build-dir false-FAIL).
 # --------------------------------------------------------------------------- #
-# A CVDP harness `docker-compose.yml` mounts `./src:/src:ro` (read-only) and runs
-# `pytest /src/test_runner.py`. cocotb's `runner.build()` creates its `sim_build/`
-# directory RELATIVE TO THE WORKING DIRECTORY; when the compose service declares
-# `working_dir: /code/rundir` (the scorer mounts `rundir` writable) the build lands
-# in a writable dir and the test runs. A harness whose compose OMITS `working_dir`
-# leaves the cwd at the image default, so cocotb tries to mkdir `sim_build` under
-# the read-only `/src` mount → `OSError: [Errno 30] Read-only file system:
-# '/src/sim_build'` → pytest exits nonzero → the WHOLE problem false-FAILs even
-# though the RTL is correct (field-measured on fibonacci_series_0001: the DUT
-# PASSes 2/2 when a writable cwd is provided, FAILs at collection otherwise).
-#
-# This is a harness PACKAGING gap, not a DUT defect: sibling problems (sorter,
-# dice) ship `working_dir: /code/rundir` and score fine. The normalizer injects
-# the same `working_dir` into any service that lacks one, making the OSS score
-# reproduce the writable-build-dir the well-formed harnesses already get.
-# chip-AGNOSTIC: a pure compose-env fix; no design/vendor knowledge.
+# A simulator build needs a writable working directory even when its source
+# mount is read-only. Supply the run directory when a compose service omits
+# working_dir; do not mistake an environment setup error for a circuit result.
 _RUNDIR_WORKDIR = "/code/rundir"
 _COMPOSE_NAMES = ("docker-compose.yml", "docker-compose.yaml")
 
@@ -266,14 +253,9 @@ def inject_working_dir(text: str, workdir: str = _RUNDIR_WORKDIR) -> str:
     return text
 
 
-# A harness compose whose command does `pip install <pkg> && pytest …` fails under
-# the OSS scorer because the harness container runs as `--user $UID:$GID` (non-root)
-# against a PEP-668 externally-managed system Python: bare `pip install` REFUSES
-# (`error: externally-managed-environment`), the `&&` short-circuits, pytest never
-# runs, and the WHOLE problem false-FAILs on correct RTL (field-measured on
-# fibonacci_series_0001 — the ONLY no_commercial problem with a `pip install` in its
-# harness command). The fix adds `--break-system-packages`, the supported way to
-# install into the system env, idempotently. chip-AGNOSTIC: a pip-invocation env fix.
+# A package install into an externally managed Python environment needs the
+# explicit pip option supported by that environment. The normalizer adds the
+# option idempotently to install commands; it does not change the RTL.
 _PIP_INSTALL_RE = re.compile(
     r"\bpip(?:3)?\s+install\s+(?!--break-system-packages\b)")
 

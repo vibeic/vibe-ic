@@ -48104,9 +48104,9 @@ _RE_DOC_TOP_MODULE_INTRO_PHRASE = re.compile(
 #       (`Module Name: foo`) or as one isolated identifier on the NEXT line,
 #       optionally wrapped in backticks/quotes:
 #           ### Module Name:
-#           qam16_mapper_interpolated
+#           example_datapath
 #   (2) an inline ``module `<name>` `` reference in running prose:
-#           **Specifications for module `priority_encoder_8x3` :**
+#           **Specifications for module `example_encoder` :**
 #           implement the module `spi_master` ...
 # Both are HIGH-confidence explicit-naming intent, so they rank just BELOW a
 # real `module (...) ;` declaration and ABOVE the low-confidence heading /

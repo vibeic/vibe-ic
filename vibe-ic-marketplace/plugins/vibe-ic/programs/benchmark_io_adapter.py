@@ -18,9 +18,9 @@ THE INPUT / ORACLE SPLIT IS DATA, AND IT IS ENFORCED
 ====================================================
 Every dataset ships the answer next to the question:
 
-    VerilogEval   Prob042_prompt.txt   INPUT
-                  Prob042_ref.sv       ORACLE (the golden)
-                  Prob042_test.sv      ORACLE (the grading testbench)
+    VerilogEval   <record>_prompt.txt   INPUT
+                  <record>_ref.sv       ORACLE (reference RTL)
+                  <record>_test.sv      ORACLE (grading testbench)
     RTLLM         design_description.txt  INPUT
                   verified_*.v            ORACLE
                   testbench.v             ORACLE
