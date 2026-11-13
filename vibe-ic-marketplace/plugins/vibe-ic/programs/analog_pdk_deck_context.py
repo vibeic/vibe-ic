@@ -760,7 +760,8 @@ def _selected_section_subckts(path, section, reader, seen=None):
     elif list(_iter_section_bodies(text)):
         # An included file's unselected .lib definitions are not active.
         return {}
-    found = dict(parse_devices(text)["subckts"])
+    logical = re.sub(r"\n[ \t]*\+[ \t]*", " ", spice_code_only(text))
+    found = dict(parse_devices(logical)["subckts"])
     base = posixpath.dirname(path)
     def resolve(target):
         return target if posixpath.isabs(target) else posixpath.normpath(posixpath.join(base, target))
@@ -2039,7 +2040,8 @@ def custom_family_context(res: Dict[str, Any],
     # NO devices resolved, n_defines is 0 for all libs and the ranking degrades
     # to the historical section-count pick. Structural, no vendor/SKU literal.
     readable = [l for l in libs if l not in unread]
-    resolved_dev_names = {v for v in device_map.values()}
+    resolved_dev_names = {value for role, value in device_map.items()
+                          if not (role == "diode" and diode_libs)}
 
     # v1.4.58 — a foundry that ships a CORNER ENTRY-POINT lib (`corner<X>.lib`)
     # whose top-level `.lib <corner>` sections CROSS-FILE-COMPOSE the process /
@@ -2087,11 +2089,17 @@ def custom_family_context(res: Dict[str, Any],
     # family (the synthetic fixtures + rung-1 staged libs) is unchanged: primary
     # IS that lib, so its closure == the union.
     if primary:
+        primary_required = tuple(role for role in required if role != "diode") if diode_libs else required
         p_map, p_unres, p_notes, p_election = elect_device_roles(
-            per_lib_subckts.get(primary, {}), required, domain)
+            per_lib_subckts.get(primary, {}), primary_required, domain)
         if not p_unres:
+            diode = device_map.get("diode") if diode_libs else None
+            diode_election = election["roles"].get("diode") if diode_libs else None
             device_map, unresolved, notes = p_map, p_unres, p_notes
             election = _record_closure_narrowing(election, p_election, p_map)
+            if diode is not None:
+                device_map["diode"] = diode
+                election["roles"]["diode"] = diode_election
 
     # Terminal count per resolved role (from the primary's transitive subckts).
     # A foundry MOS subckt may carry a 5th (or more) substrate/well terminal the
