@@ -613,6 +613,23 @@ def test_signal_first_source_role_does_not_borrow_generated_parameter_defaults(t
         chip._side_ports(tmp_path, ports)
 
 
+def test_signal_first_source_role_original_defaults_ignore_generated_defaults(tmp_path):
+    _write(tmp_path / "phase1/generated_docs/L9_interface.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 2 | Bus width |\n")
+    _write(tmp_path / "input/docs/production_test.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 4 | Bus width |\n\n"
+           "# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["data[3]", "data[2]", "data[1]", "data[0]"], "W": []}
+
+
 @pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
 def test_signal_first_canonical_alias_preserves_original_source_exclusions(tmp_path, target):
     _write(tmp_path / "input/docs" / target, "# Interface\n"
