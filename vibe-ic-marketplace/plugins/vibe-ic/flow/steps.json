@@ -182,7 +182,7 @@
     },
     "requires_spares": {
       "value": true,
-      "when": "ic",
+      "when": "ic and has_digital",
       "source": {
         "file": "programs/flow_spare_cells.py",
         "note": "Ruling212 retains the published native IC spare-cell checks."

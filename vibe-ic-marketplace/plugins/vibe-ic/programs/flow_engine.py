@@ -208,6 +208,12 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     if "has_digital" not in explicit and profile.get("is_pure_analog") is True:
         features["has_digital"] = bool(profile.get("is_data_converter") or profile.get("is_mixed_signal"))
         sources["has_digital"] = "reports/ic_class.json#/is_pure_analog,is_data_converter,is_mixed_signal"
+    if features.get("has_analog") and "has_digital" not in explicit:
+        from analog_interface_classify import digital_datapath_absent
+        absent, reason, _ = digital_datapath_absent(project)
+        if absent:
+            features["has_digital"] = False
+            sources["has_digital"] = reason
     observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
             "isolation_cells", "level_shifters")
     observe("requires_scan", "L20", "scan_required", "scan_chains")
@@ -242,7 +248,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                     hard_ip=target == "ip_hardmacro", rtl_only=target == "rtl")
     if "requires_cts" not in explicit:
         features["requires_cts"] = bool(
-            (features["ic"] or features["hard_ip"] or features.get("assembly_only"))
+            features["has_digital"] and (features["ic"] or features["hard_ip"] or features.get("assembly_only"))
             and (read_json(docs / "L8_TIMING_WAVEFORM.json").get("clock_domains")
                  or read_json(docs / "L8_RTL_CONSTANTS.json").get("clock_domains")))
         if features["requires_cts"]:

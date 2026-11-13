@@ -2498,6 +2498,11 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
             return StepResult("rtl_gen", "PASS", time.monotonic() - started,
                               consumed.detail, list(map(str, produced)),
                               extras={"program_first": True})
+    config = _lookup_class(ic_class) or {}
+    if not supplied:
+        deferred = _analog_track_deferral(project, config, ic_class, time.time())
+        if deferred is not None:
+            return deferred
     gathered = _gather_phase1_plain_spec_text(project)
     declaration = None
     report = project.resolve() / "reports" / "spec_clarification_review.json"
@@ -2557,7 +2562,6 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
             return StepResult("rtl_gen", "PASS", time.monotonic() - started,
                               f"Deterministic RTL via {kind}.", [str(path)],
                               extras={"deterministic_generator": kind, "program_first": True, **extras})
-        config = _lookup_class(ic_class) or {}
         generator = config.get("rtl_gen")
         if generator:
             command = [sys.executable, str(PROGRAMS_DIR / generator), str(project),
@@ -2570,9 +2574,6 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                                   extras={"deterministic_generator": generator, "program_first": True})
             return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
                               (result.stdout + result.stderr)[-2000:] or "The generator produced no RTL.")
-        deferred = _analog_track_deferral(project, config, ic_class, time.time())
-        if deferred is not None:
-            return deferred
     skill = "catalog-glue-author" if supplied else (_lookup_class(ic_class) or {}).get("fallback_skill") or "spec-to-rtl"
     skill_hint, skill_extras = _stage_fallback_skill(project, skill)
     knowledge_hint, knowledge_extras = _stage_author_knowledge_digests(project)
