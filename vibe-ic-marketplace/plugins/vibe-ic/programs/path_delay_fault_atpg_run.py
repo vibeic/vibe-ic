@@ -543,7 +543,7 @@ def _timing_inputs_present(project: Path, sta_netlist: str, sdc: str,
 def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
                  sta_netlist: str, sdc: str, spef: str, liberty: str,
                  top: str, clock: str, dff_cells: str | None, k: int,
-                 floor: float, timing_fraction: float, pdk_dir: Path | None,
+                 floor: float | None, timing_fraction: float, pdk_dir: Path | None,
                  timeout: int = 1800,
                  timing_source: dict | None = None) -> tuple[int, dict]:
     """Full PDF ATPG producer. Returns (exit_code, report_dict).
@@ -768,7 +768,8 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     cov = pdf_coverage_math(path_records, period_ns, timing_fraction)
     base.update(cov)
     sens_cov = cov["pdf_sensitised_coverage_pct"]
-    ge_floor = (sens_cov is not None and sens_cov >= floor)
+    ge_floor = None if floor is None else (sens_cov is not None and sens_cov >= floor)
+    status = "NOT_MEASURED" if floor is None and sens_cov is None else "FAIL" if ge_floor is False else "PASS"
     base.update({
         "ge_floor": ge_floor,
         "path_records": path_records,
@@ -783,9 +784,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
                 round(selected[0]["arrival"] / period_ns, 4)
                 if period_ns else None),
         }),
-        "verdict": "PASS" if ge_floor else "FAIL",
-        "status": "PASS" if ge_floor else "FAIL",
-        "reasons": ([] if ge_floor else [
+        "verdict": status,
+        "status": status,
+        "reasons": ([] if ge_floor is not False else [
             f"PDF sensitised coverage {sens_cov}% < floor {floor}% "
             f"(sensitised {cov['sensitised_paths']}/{cov['testable_paths']} "
             f"testable; {cov['graded_paths']} graded top-K; robust "
@@ -793,7 +794,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
             f"excluded; aborted {cov['aborted_paths']} counted as "
             "non-covered)"]),
     })
-    return (0 if ge_floor else 1), base
+    return (2 if status == "NOT_MEASURED" else 1 if status == "FAIL" else 0), base
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -828,9 +829,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--k", type=int, default=DEFAULT_K,
                    help=f"Number of longest paths to grade (DISCLOSED; default "
                         f"{DEFAULT_K}; <=0 = all LOC-launchable)")
-    p.add_argument("--floor", type=float, default=PDF_FLOOR_DEFAULT,
+    coverage = p.add_mutually_exclusive_group()
+    coverage.add_argument("--floor", type=float, default=PDF_FLOOR_DEFAULT,
                    help=f"PDF sensitised-coverage floor %% over the top-K "
                         f"(chosen, DISCLOSED; default {PDF_FLOOR_DEFAULT:.0f})")
+    coverage.add_argument("--observe-only", action="store_true",
+                          help="Report measured coverage without an acceptance target.")
     p.add_argument("--timing-fraction", type=float,
                    default=TIMING_FRACTION_DEFAULT,
                    help=f"Min arrival/period for an at-speed-meaningful path "
@@ -923,7 +927,7 @@ def main(argv: list[str] | None = None) -> int:
         project, netlist_rel=args.netlist, cut_rel=args.cut_netlist,
         flat_rel=args.flat_core, sta_netlist=args.sta_netlist, sdc=args.sdc,
         spef=args.spef, liberty=args.liberty, top=args.top, clock=args.clock,
-        dff_cells=args.dff_cells, k=args.k, floor=args.floor,
+        dff_cells=args.dff_cells, k=args.k, floor=None if args.observe_only else args.floor,
         timing_fraction=args.timing_fraction, pdk_dir=pdk_dir,
         timeout=args.timeout, timing_source=timing_source)
 

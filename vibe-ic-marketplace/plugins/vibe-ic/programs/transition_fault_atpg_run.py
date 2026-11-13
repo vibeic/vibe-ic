@@ -1464,7 +1464,7 @@ def _to_container_path(project: Path, p: str) -> str:
 
 def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
                  top: str, clock: str, dff_cells: str | None,
-                 floor: float, max_faults: int, pdk_dir: Path | None,
+                 floor: float | None, max_faults: int, pdk_dir: Path | None,
                  timeout: int = 1800
                  ) -> tuple[int, dict]:
     """Full producer. Returns (exit_code, report_dict)."""
@@ -1643,7 +1643,7 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
     results, example, setup_done = _parse_batch_log(log, faults, prim_in_names)
 
     tool_err = [(n, k) for n, k, v in results if v == "TOOL_ERROR"]
-    if tool_err:
+    if tool_err or real_ec:
         nets = ", ".join(f"{n}/{k}" for n, k in tool_err[:4])
         more = f" (+{len(tool_err) - 4} more)" if len(tool_err) > 4 else ""
         base.update({
@@ -1690,9 +1690,11 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
     base["ungraded_faults"] = unreached
     base["fault_sample_applied"] = (cov["sampled_faults"] < len(all_faults))
     test_cov = cov["tdf_test_coverage_pct"]
-    ge_floor = (test_cov is not None and test_cov >= floor)
+    ge_floor = None if floor is None else (test_cov is not None and test_cov >= floor)
+    measured = test_cov is not None
+    status = "NOT_MEASURED" if floor is None and not measured else "FAIL" if ge_floor is False else "PASS"
     reasons = []
-    if not ge_floor:
+    if ge_floor is False:
         reasons.append(
             f"TDF logic test-coverage {test_cov}% < floor {floor}% "
             f"(detected {det}/(graded {cov['sampled_faults']} - redundant "
@@ -1704,11 +1706,11 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
         "example_two_pattern": example,
         "fault_list": [{"net": n, "kind": k, "verdict": v} for n, k, v in graded],
         "sat_log": "phase2/stage2/dft/tdf/sat_run.log",
-        "verdict": "PASS" if ge_floor else "FAIL",
-        "status": "PASS" if ge_floor else "FAIL",
+        "verdict": status,
+        "status": status,
         "reasons": reasons,
     })
-    return (0 if ge_floor else 1), base
+    return (2 if status == "NOT_MEASURED" else 1 if status == "FAIL" else 0), base
 
 
 # The mapped-netlist emit name is NOT uniform across the flow: the DFT/synth
@@ -1789,10 +1791,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dff-cells", default=None,
                    help="Flop cell names for `fault cut` (auto-detected + "
                         "unioned when omitted)")
-    p.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
+    coverage = p.add_mutually_exclusive_group()
+    coverage.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
                    help=f"TDF logic-coverage floor %% (chosen; default "
                         f"{TDF_LOGIC_FLOOR_DEFAULT:.0f}; at-speed grading "
                         "deferred). The sibling gate is authoritative.")
+    coverage.add_argument("--observe-only", action="store_true",
+                          help="Report measured coverage without an acceptance target.")
     p.add_argument("--max-faults", type=int, default=DEFAULT_MAX_FAULTS,
                    help=f"DISCLOSED bounded fault-sample size (default "
                         f"{DEFAULT_MAX_FAULTS}; <=0 = all). Never a silent cap "
@@ -1873,7 +1878,7 @@ def main(argv: list[str] | None = None) -> int:
     exit_code, report = run_tdf_atpg(
         project, netlist_rel=args.netlist, cut_rel=args.cut_netlist,
         liberty=args.liberty, top=args.top, clock=args.clock,
-        dff_cells=args.dff_cells, floor=args.floor, max_faults=args.max_faults,
+        dff_cells=args.dff_cells, floor=None if args.observe_only else args.floor, max_faults=args.max_faults,
         pdk_dir=pdk_dir, timeout=args.timeout)
 
     if args.json:
