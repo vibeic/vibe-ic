@@ -390,6 +390,20 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             if not population:
                 native_steps.append({"name": step, "ran": False, "exit_code": None,
                                      "status": "NOT_MEASURED", "reason": "declared analog blocks are absent"})
+            if step == "A12" and population:
+                counts = []
+                for block in population:
+                    name = block.get("name") or block.get("block")
+                    measured = metrics.get(name, {})
+                    drc = measured.get("drc", {})
+                    engine = (drc.get("native") or {}).get("engines", {}).get("KLayout.DRC", {})
+                    metric = engine.get("metric") or {}
+                    value = metric.get("value")
+                    if (measured.get("native_executed") is True and drc.get("executed") is True
+                            and metric.get("status") == "MEASURED" and type(value) is int and value >= 0):
+                        counts.append(value)
+                if len(counts) == len(population):
+                    metrics["klayout__drc_error__count"] = sum(counts)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         native_steps.append({"name": step, "ran": False, "exit_code": None,
                              "status": "NOT_MEASURED", "reason": str(exc)})

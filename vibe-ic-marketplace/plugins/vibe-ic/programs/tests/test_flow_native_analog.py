@@ -494,3 +494,32 @@ def test_explicit_native_pdk_overrides_unselected_invalid_config_pdk(tmp_path, m
     analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output),
                    config={'PDK': 'ihp-sg13g2'})
     assert calls == ['ihp-sg13g2']
+
+
+@pytest.mark.parametrize("counts,ran,expected", [
+    ([0, 0], [True, True], 0),
+    ([0, 3], [True, True], 3),
+    ([0, None], [True, True], None),
+    ([3, None], [True, True], None),
+    ([0, 0], [True, False], None),
+    ([0, True], [True, True], None),
+])
+def test_public_block_drc_reports_real_klayout_counts_for_all_blocks(tmp_path, monkeypatch, counts, ran, expected):
+    project = project_at(tmp_path)
+    doc = project / "phase1/generated_docs/L5_ADI_SPEC.json"
+    body = json.loads(doc.read_text())
+    body["analog_blocks"].append({"name": "second", "type": "ldo"})
+    doc.write_text(json.dumps(body))
+    output = tmp_path / "output"
+    output.mkdir()
+    def dispatch(_step, _project, block, _options, _run):
+        index = 0 if block["name"] == "unit" else 1
+        metric = {"status": "MEASURED", "value": counts[index]}
+        return {"native_ran": ran[index], "status": "PASS", "metrics": {
+            "drc": {"executed": True, "native": {"engines": {
+                "KLayout.DRC": {"metric": metric}}}}}}
+    monkeypatch.setattr(analog_native_flow, "_dispatch", dispatch)
+    result = analog.execute(project, output, {"step": "analog_block_physical_verification"}, CapturedCommands(output))
+    assert result["metrics"].get("klayout__drc_error__count") == expected
+    assert "magic__illegal_overlap__count" not in result["metrics"]
+    assert "design__lvs_error__count" not in result["metrics"]
