@@ -100,15 +100,7 @@ def eqy_scan_mode(project):
     value = values.get(chain["scan_enable"]) if isinstance(values, dict) else None
     if type(value) is not int or value not in (0, 1):
         return None, "EQY needs the documented functional scan-enable level."
-    preparation = Path(project) / "work/flow/chip/preparation.json"
-    pads = json.loads(preparation.read_text()).get("pads", {}) if preparation.is_file() else {}
-    bindings = {}
-    for role in ("scan_enable", "scan_in", "scan_out"):
-        matches = [(instance, pad) for instance, pad in pads.items() if pad.get("port") == chain[role]]
-        if len(matches) > 1 or matches and not matches[0][1].get("core_pin"):
-            return None, "EQY cannot resolve the native scan-pad core terminal."
-        bindings[role] = (f"{matches[0][0]}.{matches[0][1]['core_pin']}" if matches else chain[role])
-    return {"chain": chain, "bindings": bindings, "value": value}, ""
+    return {"chain": chain, "value": value}, ""
 
 
 def pad_interfaces(directory, reads, pins, commands):
@@ -151,7 +143,7 @@ def pad_interfaces(directory, reads, pins, commands):
     return model if completed is not None and not completed.returncode and model.is_file() else None, [script, model]
 
 
-def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
+def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, project=None, route=None):
     from flow_native_adapters import _word
 
     core = directory / "core"
@@ -231,11 +223,56 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
     if scan := pads.get("scan_mode"):
         original_ports = {side: json.loads((core / f"{side}.json").read_text())["modules"][top]["ports"]
                           for side in views}
+        signal_boundaries = {side: {} for side in views}
+        for side, module in views.items():
+            for instance, cell in module["cells"].items():
+                if cell["type"] not in pads["types"]:
+                    continue
+                signal_pins = {pin: bits for pin, bits in cell["connections"].items()
+                               if pin not in pg_pins.get(cell["type"], {})}
+                if not any(cell["port_directions"].get(pin) in {"input", "output"} for pin in signal_pins):
+                    continue
+                for name, port in module["ports"].items():
+                    bits = {bit for bit in port["bits"] if type(bit) is int}
+                    if any(bits.intersection(terminal) for terminal in signal_pins.values()):
+                        signal_boundaries[side].setdefault(name, set()).add(instance)
+        wrapped = any(signal_boundaries.values())
+        scan_error = "EQY_SCAN_PREPARATION_INVALID: " if wrapped else ""
+        bindings = {role: scan["chain"][role] for role in ("scan_enable", "scan_in", "scan_out")}
+        if wrapped:
+            if (route or {}).get("delivery_target") == "ip_hardmacro":
+                return None, None, reports, scan_error + "The hard-macro subject has a signal-pad boundary."
+            if project is None:
+                return None, None, reports, scan_error + "The current wrapper needs its preparation context."
+            try:
+                pad_preparation = json.loads((Path(project) / "work/flow/chip/preparation.json").read_text())
+            except (OSError, ValueError) as exc:
+                return None, None, reports, scan_error + f"The current wrapper preparation is unavailable or invalid: {exc}"
+            pad_entries = pad_preparation.get("pads") if isinstance(pad_preparation, dict) else None
+            if (not isinstance(pad_entries, dict) or any(
+                    not isinstance(instance, str) or not instance.strip() or not isinstance(pad, dict)
+                    for instance, pad in pad_entries.items())):
+                return None, None, reports, scan_error + "The current wrapper needs object pad entries."
+            for role, signal in bindings.items():
+                matches = [(instance, pad) for instance, pad in pad_entries.items() if pad.get("port") == signal]
+                if len(matches) != 1:
+                    return None, None, reports, scan_error + f"{signal} needs one current scan-pad mapping."
+                instance, pad = matches[0]
+                pin = pad.get("core_pin")
+                cell = views["gate"]["cells"].get(instance, {})
+                if (not isinstance(pin, str) or not pin.strip() or cell.get("type") not in pads["types"]
+                        or pin in pg_pins.get(cell.get("type"), {}) or not any(
+                            instance in ports.get(signal, set()) for ports in signal_boundaries.values())):
+                    return None, None, reports, scan_error + f"{signal} has no usable current scan-pad terminal."
+                bindings[role] = f"{instance}.{pin}"
+            if len(set(bindings.values())) != len(bindings):
+                return None, None, reports, scan_error + "The current scan-pad terminals must be distinct."
+        scan = {**scan, "bindings": bindings}
         enable, serial, output = (scan["bindings"][role] for role in ("scan_enable", "scan_in", "scan_out"))
         for name, direction in ((enable, "input"), (serial, "input"), (output, "output")):
             port = original_ports["gate"].get(name) or views["gate"]["ports"].get(name, {})
             if port.get("direction") != direction or len(port.get("bits", [])) != 1:
-                return None, None, reports, f"EQY functional scan terminal {name} is missing or has the wrong direction."
+                return None, None, reports, scan_error + f"EQY functional scan terminal {name} is missing or has the wrong direction."
         functional_output = output in views["gold"]["ports"]
         for instance, cell in views["gold"]["cells"].items():
             for pin, bits in cell["connections"].items():
@@ -469,7 +506,7 @@ def synthesis_fsm_encoding(project, netlist):
     return str(reports[0]) if len(reports) == 1 else None
 
 
-def eqy(project, directory, tool, commands, *, state, config):
+def eqy(project, directory, tool, commands, *, state, config, route=None):
     from librelane_eqy import eqy_script, failed_partition_merges
     from flow_config import design_parameters
     from sdf_gate_sim import netlist_used_cells, verilog_model_closure
@@ -578,7 +615,7 @@ def eqy(project, directory, tool, commands, *, state, config):
              "pg_pins": {master: pins for master, pins in pg_pins.items() if pins and master in used - physical},
              "pins": {master: pins for master, pins in pad_pins.items() if pins and master in pad_types},
              "include_dirs": sorted({path.parent for path in pad_models}), "scan_mode": scan_mode},
-            prepared_models, commands, reset_boundary(project))
+            prepared_models, commands, reset_boundary(project), project=project, route=route)
         if source is None:
             return commands.result(reports=wrapper_reports, detail=wrapper_detail)
     else:

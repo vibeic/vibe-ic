@@ -1071,7 +1071,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if tool.get("adapter") == "functional_activity":
         from flow_activity import execute as activity
         return activity(project, work, tool, route, state=state, config=config)
-    if tool.get("adapter") in {"eqy", "xor", "gls"}:
+    if tool.get("adapter") == "eqy":
+        from flow_native_verification import eqy
+        return eqy(project, work, tool, commands, state=state, config=config or {}, route=route)
+    if tool.get("adapter") in {"xor", "gls"}:
         import flow_native_verification
         return getattr(flow_native_verification, tool["adapter"])(
             project, work, tool, commands, state=state, config=config or {})
