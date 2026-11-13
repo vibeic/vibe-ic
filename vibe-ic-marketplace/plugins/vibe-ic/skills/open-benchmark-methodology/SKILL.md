@@ -311,7 +311,7 @@ python3 programs/benchmark_dispatch.py <bench> --resume \
 ```
 
 An unaccepted `AI_BACKUP` candidate may use the same operation after a general
-Program fix. Re-enter its existing signed RTL through native validation, retain
+Program fix. Re-enter its existing frozen RTL through native validation, retain
 its backup author record and `AI_BACKUP` attribution, and require fresh independent
 review. Re-entry does not grant new authoring or immediate acceptance.
 
