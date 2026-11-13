@@ -1,6 +1,7 @@
 """Published package types reach the ordinary L1 and L9 consumers."""
 import json
 import sys
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -50,3 +51,70 @@ def test_missing_package_keeps_width_unresolved(tmp_path):
     pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
     assert pin.get('width') is None
     assert gate.evaluate(tmp_path)['verdict'] == 'FAIL'
+
+
+def test_unpacked_package_port_stays_unresolved(tmp_path):
+    stage(tmp_path)
+    doc = DOC.replace('typo_pkg', 'transport_pkg').replace(
+        'The payload consumer reads payload_i[32:0].',
+        'The port is an unpacked array of four packed payload elements.')
+    (tmp_path / 'input/docs/interface.md').write_text(doc)
+    rtl = tmp_path / 'input/vendor_rtl'
+    top = rtl / 'top.sv'
+    top.write_text(top.read_text().replace('payload_i,', 'payload_i [0:3],'))
+    probe = tmp_path / 'actual_port_probe.sv'
+    probe.write_text('module actual_port_probe; packet_unit dut(); initial begin '
+                     '$display("ACTUAL_WIDTH=%0d", $bits(dut.payload_i)); '
+                     '$finish; end endmodule\n')
+    obj = tmp_path / 'actual_obj'
+    built = subprocess.run([
+        'verilator', '--binary', '--timing', '-j', '2', '-Wno-fatal',
+        '--Mdir', str(obj), '--top-module', 'actual_port_probe',
+        str(rtl / 'defs.sv'), str(top), str(probe)], capture_output=True, text=True)
+    assert built.returncode == 0, built.stdout + built.stderr
+    measured = subprocess.run([str(obj / 'Vactual_port_probe')],
+                              capture_output=True, text=True, check=True)
+    assert 'ACTUAL_WIDTH=132' in measured.stdout
+    l1 = json.loads(producer.gen_l1_datasheet(
+        tmp_path, {'interface.md': doc}).path.read_text())
+    pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+    assert pin.get('width') is None, pin
+
+
+@pytest.mark.parametrize('mode', ['direct57', 'direct61', 'nested', 'symlink'])
+def test_outside_input_include_stays_unresolved(tmp_path, mode):
+    stage(tmp_path)
+    rtl = tmp_path / 'input/vendor_rtl'
+    outside = tmp_path / 'reference/width.svh'
+    outside.parent.mkdir()
+    outside.write_text('`define PAYLOAD_BITS ' + ('61' if mode == 'direct61' else '57') + '\n')
+    include = '../../reference/width.svh'
+    if mode == 'nested':
+        (rtl / 'bridge.svh').write_text('`include "../../reference/width.svh"\n')
+        include = 'bridge.svh'
+    if mode == 'symlink':
+        (rtl / 'width.svh').symlink_to(outside)
+        include = 'width.svh'
+    (rtl / 'defs.sv').write_text(
+        f'`include "{include}"\npackage transport_pkg; '
+        'typedef logic [`PAYLOAD_BITS-1:0] payload_t; endpackage\n')
+    l1 = json.loads(producer.gen_l1_datasheet(
+        tmp_path, {'interface.md': DOC}).path.read_text())
+    pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+    assert pin.get('width') is None, pin
+
+
+def test_transitive_include_inside_input_remains_measured(tmp_path):
+    stage(tmp_path)
+    rtl = tmp_path / 'input/vendor_rtl'
+    headers = tmp_path / 'input/headers'
+    headers.mkdir()
+    (headers / 'width.svh').write_text('`define PAYLOAD_BITS 57\n')
+    (rtl / 'bridge.svh').write_text('`include "../headers/width.svh"\n')
+    (rtl / 'defs.sv').write_text(
+        '`include "bridge.svh"\npackage transport_pkg; '
+        'typedef logic [`PAYLOAD_BITS-1:0] payload_t; endpackage\n')
+    l1 = json.loads(producer.gen_l1_datasheet(
+        tmp_path, {'interface.md': DOC}).path.read_text())
+    pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+    assert pin.get('width') == 57, pin
