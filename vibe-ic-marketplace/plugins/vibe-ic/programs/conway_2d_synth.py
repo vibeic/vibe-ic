@@ -286,7 +286,11 @@ def _control_ok(low: str) -> bool:
     # every clock cycle"; require both a step notion and a per-clock notion.
     step = ("time step" in low or "timestep" in low or "advance" in low
             or "next state" in low or "next step" in low)
-    return (advance and step and bool(re.search(r"rising edge|positive edge|posedge", low))
+    clock_edges = set(re.findall(
+        r"\b(rising edge|positive edge|posedge|falling edge|negative edge|negedge)"
+        r"\s+(?:of\s+)?(?:the\s+)?(?:clock|clk)\b", low))
+    return (advance and step and bool(clock_edges)
+            and clock_edges <= {"rising edge", "positive edge", "posedge"}
             and bool(loads) and loads <= {"high", "1"})
 
 

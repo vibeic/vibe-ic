@@ -48,8 +48,9 @@ def test_grid_conflicting_rules_decline():
     assert grid.synth(grid_brief("Rising edge clock. Load high copies data. B36/S23.")) is None
 
 
-def test_grid_rule_and_geometry_remain_executable(tmp_path):
-    rtl = grid.synth(grid_brief("Rising edge clock. Load high copies data."), "circuit_unit")
+@pytest.mark.parametrize("clock", ["Rising edge clock.", "Positive edge of the clock.", "posedge clk."])
+def test_grid_rule_and_geometry_remain_executable(tmp_path, clock):
+    rtl = grid.synth(grid_brief(clock + " Load high copies data."), "circuit_unit")
     assert rtl
     initial = 0b000000110010
     expected = 0
@@ -135,3 +136,10 @@ def test_grid_explicit_synchronous_load_clause(polarity, accepted):
     text = grid_brief("Positive edge clock. Load: Loads data into q at the next "
                       f"clock edge, for loading initial state. Active {polarity} synchronous.")
     assert (grid.synth(text) is not None) is accepted
+
+
+@pytest.mark.parametrize("clock", ["Negative edge of the clock.", "negedge clk."])
+def test_unrelated_load_edge_does_not_supply_clock_edge(clock):
+    text = grid_brief(clock + " The positive edge of load must not update q. "
+                      "Load high copies data.")
+    assert grid.synth(text) is None

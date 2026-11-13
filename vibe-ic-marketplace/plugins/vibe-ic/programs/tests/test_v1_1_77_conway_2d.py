@@ -407,3 +407,9 @@ def test_corpus_no_leak_and_no_collision_with_1d():
     # the only known 2-D CA in this corpus is Prob144
     assert fired_2d == [f"{_PROB144}_prompt.txt"], \
         f"unexpected 2-D fires: {fired_2d}"
+
+
+def test_unrelated_positive_load_edge_does_not_override_negative_clock():
+    text = _CONWAY.replace("positive edge of the clock",
+                           "negative edge of the clock; the positive edge of load must not update q")
+    assert C.synth(text) is None
