@@ -1,43 +1,5 @@
 #!/usr/bin/env python3
-"""threshold_ladder_synth.py — deterministic SOLVER for the SENSOR THRESHOLD
-LADDER WITH CHANGE-DIRECTION OUTPUT family (spec -> RTL).
-
-THE ARTIFACT.  A spec states a monotonic quantity (tank level, temperature,
-battery charge, pressure) sensed by N thresholds on ONE declared input bus, a
-TABLE giving the outputs asserted in each of the N+1 zones, and ONE further
-output asserted according to the DIRECTION of the last zone change.  The zone
-decode is a thermometer decode; the direction output needs one extra bit of
-state.  That is a complete, closable specification — no judgement, no hidden
-convention — and it is not covered by any existing recogniser: the FSM-table
-recognisers want an explicit state table, and the truth/K-map recognisers want
-every input combination as a row.
-
-    Water Level           | Sensors Asserted | Outputs to be Asserted
-    Above s[3]            | s[1], s[2], s[3] | None
-    Between s[3] and s[2] | s[1], s[2]       | fr1
-    Between s[2] and s[1] | s[1]             | fr1, fr2
-    Below s[1]            | None             | fr1, fr2, fr3
-
-Direction comes from the explicit previous/current level or zone comparison
-and its named output. Extreme-zone output overrides do not set that convention.
-
-§4.05 NO-LEAK / EXACT-OR-NOTHING.  Every condition below must hold or the
-solver returns None, which is an honest waive to the AI backup:
-  * a >=3-column, >=3-row pipe table whose sensor column names bit-selects of
-    ONE declared multi-bit input and whose output column names declared 1-bit
-    outputs (or the word "none");
-  * the sensor sets form a strict inclusion CHAIN of sizes 0..N covering every
-    named bit exactly once -- a genuine thermometer ladder, not an arbitrary
-    decode;
-  * exactly ONE declared output is named by the direction prose and by no table
-    row;
-  * one explicit previous lower/higher than current relation asserting it;
-  * a stated reset (mode + polarity) naming a declared port.
-chip-AGNOSTIC: no design, vendor, PDK or benchmark literal; every name, width,
-zone and output set is read from the prompt.
-
-API: synth(prompt_text, top="TopModule") -> str | None ; plus a __main__ CLI.
-"""
+"""Threshold ladders with source-bound direction, reset state and clock events."""
 from __future__ import annotations
 
 import re
@@ -49,6 +11,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import port_parser as _pp  # noqa: E402
+from _reset_input_semantics import event_declarations
 
 _NUMBER_WORD = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
@@ -132,10 +95,14 @@ def _reset(text: str, ins: Sequence[str]) -> Optional[Tuple[str, str, str]]:
     low = text.lower()
     mode = ("asynchronous" if re.search(r"\basynchronous(ly)?\b", low)
             else "synchronous" if re.search(r"\bsynchronous(ly)?\b", low) else None)
+    if re.search(r"\basynchronous\b", low) and re.search(r"\bsynchronous\b", low):
+        return None
     if mode is None:
         return None
     polarity = ("active-high" if re.search(r"active[- ]high", low)
                 else "active-low" if re.search(r"active[- ]low", low) else None)
+    if re.search(r"active[- ]high", low) and re.search(r"active[- ]low", low):
+        return None
     if polarity is None:
         return None
     named = [n for n in ins if re.search(r"rst|reset", n, re.I)]
@@ -216,9 +183,16 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         return None
     direction, comparison = relation
     counts = [str(len(out_names))] + [w for w, n in _NUMBER_WORD.items() if n == len(out_names)]
-    bottom_override = bool(re.search(
-        rf"no sensors?\s+asserted,? and all ({'|'.join(counts)}) outputs? asserted",
+    reset_bottom = bool(re.search(
+        rf"reset[^.]*no sensors?\s+asserted,? and all ({'|'.join(counts)}) outputs? asserted",
         prompt_text, re.I))
+    if not reset_bottom or not re.search(rf"\b{re.escape(direction)}\b[^.]*\b(?:retain|hold)\w*\b", prompt_text, re.I):
+        return None
+    normal = ".".join(clause for clause in re.split(r"[.;]", prompt_text) if not re.search(r"\breset\b", clause, re.I))
+    bottom_override = bool(re.search(
+        rf"\bbelow\b[^.]*\b{re.escape(direction)}\b[^.]*\b(?:enabled|asserted)\b", normal, re.I))
+    top_override = bool(re.search(
+        rf"\babove\b[^.]*\b{re.escape(direction)}\b[^.]*\b(?:disabled|deasserted)\b", normal, re.I))
     rst = _reset(prompt_text, in_names)
     if rst is None:
         return None
@@ -227,6 +201,10 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     if len(clks) != 1:
         return None
     clk = clks[0]
+    edges = {row["edge"] for row in event_declarations(prompt_text, clock_name=clk) if row["name"] == clk}
+    if len(edges) != 1:
+        return None
+    clock_edge = edges.pop()
 
     n_zones = len(sets)
     width = max(1, (n_zones - 1).bit_length())
@@ -237,8 +215,8 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         sensed = f"{bus}[{added[k - 1]}] ? {width}'d{k} : ({sensed})"
 
     rst_test = f"{rst_sig}" if rst_pol == "active-high" else f"!{rst_sig}"
-    sens = (f"posedge {clk}" if rst_mode == "synchronous" else
-            f"posedge {clk} or " +
+    sens = (f"{clock_edge} {clk}" if rst_mode == "synchronous" else
+            f"{clock_edge} {clk} or " +
             ("posedge " if rst_pol == "active-high" else "negedge ") + rst_sig)
 
     body = []
@@ -249,7 +227,7 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
                 # Explicit extremes override only their own rows.
                 if k == 0 and bottom_override:
                     assigns.append(f"{o} = 1'b1;")
-                elif k == n_zones - 1 and not zone_outs[k]:
+                elif k == n_zones - 1 and top_override:
                     assigns.append(f"{o} = 1'b0;")
                 else:
                     assigns.append(f"{o} = direction_asserted;")
