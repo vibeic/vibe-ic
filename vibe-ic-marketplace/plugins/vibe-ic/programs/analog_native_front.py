@@ -336,7 +336,12 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         netlist = bdir / (name + '.sp')
         testbench = bdir / ('tb_' + name + '.sp')
         provenance = bdir / 'netlist_provenance.json'
-        if not netlist.is_file():
+        topology_path = bdir / 'topology.json'
+        generated = False
+        if netlist.is_file() and topology_path.is_file():
+            from analog_a3_netlist_emit import PRODUCER as netlist_producer
+            generated = netlist_producer in netlist.read_text(errors='replace')
+        if not netlist.is_file() or generated:
             args = [project, '--block', name]
             if options.get('pdk'):
                 args.extend(['--pdk', options['pdk']])
