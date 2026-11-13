@@ -270,3 +270,14 @@ endmodule
                          capture_output=True, text=True)
     assert cli.returncode == 0, cli.stdout + cli.stderr
     assert json.loads(cli.stdout)['passed'] is None
+
+
+
+def test_h05_h12_author_instructions_require_input_contracts():
+    agent = Path(__file__).resolve().parents[2] / 'agents/ic-expert-agent.md'
+    text = agent.read_text()
+    assert 'add a canonical-spelling passthrough alias wrapper' not in text
+    assert 'decides it without judgment' not in text
+    assert 'genre_order_policy(ic_class)' not in text
+    assert 'the input explicitly names the compatibility interface' in text
+    assert 'positional interfaces follow the declared input order' in text
