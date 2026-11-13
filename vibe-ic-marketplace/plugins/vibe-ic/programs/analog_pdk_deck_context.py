@@ -741,6 +741,38 @@ def transitive_subckts(lib_path: str, text: str,
     return subckts
 
 
+def _selected_section_subckts(path, section, reader, seen=None):
+    """Definitions in the selected section and its explicitly loaded files."""
+    seen = set() if seen is None else seen
+    key = (path, section.casefold() if section else None)
+    if key in seen or len(seen) >= 128:
+        return {}
+    seen.add(key)
+    text = reader(path)
+    if text is None:
+        return {}
+    if section:
+        bodies = [body for name, body in _iter_section_bodies(text)
+                  if name.casefold() == section.casefold()]
+        if len(bodies) != 1:
+            return {}
+        text = bodies[0]
+    elif list(_iter_section_bodies(text)):
+        # An included file's unselected .lib definitions are not active.
+        return {}
+    logical = re.sub(r"\n[ \t]*\+[ \t]*", " ", spice_code_only(text))
+    found = dict(parse_devices(logical)["subckts"])
+    base = posixpath.dirname(path)
+    def resolve(target):
+        return target if posixpath.isabs(target) else posixpath.normpath(posixpath.join(base, target))
+    for match in _INCLUDE_RE.finditer(spice_code_only(text)):
+        found.update(_selected_section_subckts(resolve(match.group(1)), None, reader, seen))
+    selected = re.compile(r"(?im)^\s*\.lib\s+[\"']?([^\"'\s]*[./][^\"'\s]*)[\"']?\s+(\S+)")
+    for match in selected.finditer(spice_code_only(text)):
+        found.update(_selected_section_subckts(resolve(match.group(1)), match.group(2), reader, seen))
+    return found
+
+
 def transitive_geometry_units(lib_path: str, text: str,
                               reader: Optional[Callable[[str], Optional[str]]],
                               _seen: Optional[set] = None, _depth: int = 0,
@@ -1974,6 +2006,27 @@ def custom_family_context(res: Dict[str, Any],
     device_map, unresolved, notes, election = elect_device_roles(
         union_subckts, required, domain)
 
+    # A family may explicitly map roles the name heuristics do not recognize.
+    # Only bind a two-terminal diode when that exact subcircuit is present in
+    # a sectioned library the resulting SPICE deck can actually load.
+    diode_libs = set()
+    if "diode" in unresolved and family:
+        import pdk_device_map
+        target = pdk_device_map.device_map(str(family)).get("diode")
+        matches = [name for name, count in union_subckts.items()
+                   if target and name.casefold() == target.casefold() and count == 2]
+        diode_libs = set()
+        if len(matches) == 1:
+            for lib in libs:
+                section = map_corner_sections(per_lib_composed.get(lib) or per_lib_sections.get(lib) or [])[0]
+                if section and _selected_section_subckts(lib, section, reader).get(matches[0]) == 2:
+                    diode_libs.add(lib)
+        if diode_libs:
+            device_map["diode"] = matches[0]
+            unresolved.remove("diode")
+            election["roles"]["diode"] = {"elected": matches[0],
+                "basis": "curated_device_map_and_parsed_library", "rejected": [], "voltage_domains": []}
+
     # ORGANIC #149 — pick the primary lib (the file the `.lib <path> <section>`
     # deck line points at) by whether it DEFINES the RESOLVED device-role
     # subckts, NOT merely by which lib ships the most `.lib <section>` corner
@@ -1987,7 +2040,8 @@ def custom_family_context(res: Dict[str, Any],
     # NO devices resolved, n_defines is 0 for all libs and the ranking degrades
     # to the historical section-count pick. Structural, no vendor/SKU literal.
     readable = [l for l in libs if l not in unread]
-    resolved_dev_names = {v for v in device_map.values()}
+    resolved_dev_names = {value for role, value in device_map.items()
+                          if not (role == "diode" and diode_libs)}
 
     # v1.4.58 — a foundry that ships a CORNER ENTRY-POINT lib (`corner<X>.lib`)
     # whose top-level `.lib <corner>` sections CROSS-FILE-COMPOSE the process /
@@ -2035,11 +2089,17 @@ def custom_family_context(res: Dict[str, Any],
     # family (the synthetic fixtures + rung-1 staged libs) is unchanged: primary
     # IS that lib, so its closure == the union.
     if primary:
+        primary_required = tuple(role for role in required if role != "diode") if diode_libs else required
         p_map, p_unres, p_notes, p_election = elect_device_roles(
-            per_lib_subckts.get(primary, {}), required, domain)
+            per_lib_subckts.get(primary, {}), primary_required, domain)
         if not p_unres:
+            diode = device_map.get("diode") if diode_libs else None
+            diode_election = election["roles"].get("diode") if diode_libs else None
             device_map, unresolved, notes = p_map, p_unres, p_notes
             election = _record_closure_narrowing(election, p_election, p_map)
+            if diode is not None:
+                device_map["diode"] = diode
+                election["roles"]["diode"] = diode_election
 
     # Terminal count per resolved role (from the primary's transitive subckts).
     # A foundry MOS subckt may carry a 5th (or more) substrate/well terminal the
@@ -2087,6 +2147,8 @@ def custom_family_context(res: Dict[str, Any],
             return []
         loads: List[Tuple[str, str]] = []
         primary_closure = set(per_lib_subckts.get(primary, {}))
+        if diode_libs and primary not in diode_libs:
+            primary_closure.discard(device_map.get("diode"))
         missing = sorted({d for d in dev_map.values()
                           if d not in primary_closure})
         for dname in missing:
@@ -2096,7 +2158,8 @@ def custom_family_context(res: Dict[str, Any],
             cands = [l for l in readable
                      if l != primary
                      and dname in per_lib_subckts.get(l, {})
-                     and per_lib_sections.get(l)]
+                     and per_lib_sections.get(l)
+                     and (not diode_libs or dname != device_map.get("diode") or l in diode_libs)]
             if not cands:
                 continue
             cands.sort(key=lambda l: (per_lib_own_devices.get(l, 0), l))
