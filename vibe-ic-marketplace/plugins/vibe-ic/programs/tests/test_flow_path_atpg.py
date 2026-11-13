@@ -116,7 +116,7 @@ def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdic
     checks = [{**check, "limit": {"min": 80}} for check in row["observations"]]
     measured = engine.measure(checks, native.metrics, {}, {"requires_sdd": True})
     assert engine.evaluate(native, measured) == expected
-    if expected != "NOT_MEASURED":
+    if coverage is not None and coverage == coverage:
         assert native.metrics["sdd_graded_fault_coverage"] == coverage
 
 

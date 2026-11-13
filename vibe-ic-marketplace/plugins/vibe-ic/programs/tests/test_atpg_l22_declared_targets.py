@@ -39,7 +39,7 @@ def _result(project, row_name, metric, feature, coverage=80):
         metrics[metric] = coverage
     native = engine.ToolResult(True, 0, metrics, native_steps=[{
         "name": "ATPG", "ran": True, "exit_code": 0, "status": "PASS"}])
-    return engine.finish_step(project, row, row["tool"], native, {}, {feature: True}, elapsed=0)
+    return engine.finish_step(project, row, row["tool"], native, {}, {"always": True, feature: True}, elapsed=0)
 
 
 @pytest.mark.parametrize("model,row,metric,feature", MODELS)

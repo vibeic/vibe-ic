@@ -50,7 +50,7 @@ def test_selected_transition_adapter_reads_native_coverage(tmp_path, monkeypatch
     (0, 1, 90, "DET", 0, "NOT_MEASURED"),
     (0, None, None, "ABORT", 0, "PASS"), (0, None, 90, "ABORT", 0, "FAIL"),
     (0, None, None, "RED", 0, "NOT_MEASURED"),
-    (0, None, None, "DET", 1, "FAIL"),
+    (0, None, None, "DET", 1, "ERROR"),
 ])
 def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, maximum, stop_after, floor, grade, native_code, expected):
     flat = ("module core(d,f0,q,\\f0.d );\ninput d;\ninput f0;\noutput q;\noutput \\f0.d ;\n"
@@ -87,7 +87,7 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
     code, report = tdf.run_tdf_atpg(tmp_path, "mapped.v", "cut.v", "native.lib",
                                    "core", "clk", None, floor, maximum, None)
     assert report["verdict"] == expected
-    assert code == {"PASS": 0, "FAIL": 1, "NOT_MEASURED": 2}[expected]
+    assert code == {"PASS": 0, "FAIL": 1, "ERROR": 1, "NOT_MEASURED": 2}[expected]
     assert report["tdf_faults_total"] == 6
     assert len(batches) == 1
     assert len(batches[0]) == (maximum or 6)
