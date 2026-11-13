@@ -274,6 +274,9 @@ def _extract_birth_survival(low: str) -> Optional[Tuple[Set[int], Set[int]]]:
 # --------------------------------------------------------------------------- #
 def _control_ok(low: str) -> bool:
     loads = set(re.findall(r"\bload\s+(?:is\s+)?(high|low|1|0)\s+cop(?:y|ies)\s+data\b", low))
+    loads.update(re.findall(
+        r"\bload\s*:?\s+loads data into q at the next clock edge[^.]*\.\s*"
+        r"active[ -](high|low) synchronous\b", low))
     advance = ("each clock cycle" in low or "every clock cycle" in low
                or "per clock" in low or "one timestep every clock" in low
                or "one time step every clock" in low

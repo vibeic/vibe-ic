@@ -128,3 +128,10 @@ def test_grid_load_action_is_not_inferred_from_ignored_data():
     text = grid_brief("Rising edge clock. When load is low, data is copied to q; "
                       "when load is high, data is ignored and the rule advances.")
     assert grid.synth(text) is None
+
+
+@pytest.mark.parametrize("polarity,accepted", [("high", True), ("low", False)])
+def test_grid_explicit_synchronous_load_clause(polarity, accepted):
+    text = grid_brief("Positive edge clock. Load: Loads data into q at the next "
+                      f"clock edge, for loading initial state. Active {polarity} synchronous.")
+    assert (grid.synth(text) is not None) is accepted
