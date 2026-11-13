@@ -1555,3 +1555,33 @@ def test_source_aliases_with_conflicting_methods_stay_unmeasured(project, revers
 
 def test_analysis_method_matching_is_case_insensitive():
     assert sim._method_matches({'analysis': 'op'}, {'analysis': 'OP', 'native': True})
+
+
+def test_conditional_duplicate_measurement_does_not_claim_wrong_window(project):
+    if not shutil.which('ngspice'):
+        pytest.skip('native ngspice required')
+    bdir = project / 'phase3/analog/stage'
+    (bdir / 'spec.json').write_text(json.dumps({'specs': [
+        {'name': 'vout', 'min': 0.9, 'max': 1.1, 'unit': 'V',
+         'measurement': {'analysis': 'TRAN', 'expression': 'v(out)', 'unit': 'V',
+                         'statistic': 'AVG', 'from_s': 0, 'to_s': 1e-6}}]}))
+    (bdir / 'tb_stage.sp').write_text(
+        'conditional duplicate\n.include "stage.sp"\nxdut in out stage\n'
+        'v1 in 0 PWL(0 2 1u 2 1.001u 1 2u 1)\nrload out 0 1e9\n'
+        '.control\nop\ntran 1n 2u\nif 0\nmeas tran vout avg v(out) from=0 to=1u\n'
+        'end\nmeas tran vout avg v(out) from=1.001u to=2u\n.endc\n.end\n')
+    log = bdir / 'duplicate.log'
+    report = bdir / 'duplicate.json'
+    native = subprocess.run(['ngspice', '-b', str(bdir / 'tb_stage.sp'), '-o', str(log),
+                             '--json-measure=' + str(report)], cwd=bdir, capture_output=True, text=True)
+    assert native.returncode == 0, native.stderr
+    transcript = log.read_text()
+    assert '1.00100e-06' in transcript and '2.00000e-06' in transcript, transcript
+    observations = json.loads(report.read_text())
+    assert len(observations) == 1 and observations[0]['value'] == pytest.approx(1, abs=1e-4)
+    def run(program, argv, **kwargs):
+        result = subprocess.run(['ngspice', *argv], cwd=kwargs['cwd'], capture_output=True, text=True)
+        return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    result = sim.run_step('A07', project, {'name': 'stage'}, _options(), run)
+    assert result['status'] == 'NOT_MEASURED', result
+    assert 'vout' not in result['metrics'] or result['metrics']['vout'] is None, result

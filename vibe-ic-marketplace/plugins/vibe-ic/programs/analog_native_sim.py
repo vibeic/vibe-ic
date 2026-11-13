@@ -66,7 +66,7 @@ def _measurement_methods(text):
         if measured:
             kind, label, statistic, tail = measured.groups()
             method = {"label": _measurement_key(label), "analysis": kind.upper(),
-                      "kind": "meas", "statistic": statistic.upper(), "native": True}
+                      "kind": "meas", "statistic": statistic.upper(), "native": True, "uncertain": uncertain}
             for token, field in (("from", "from_s"), ("to", "to_s"),
                                  ("at", "frequency_hz" if kind.upper() == "AC" else "at")):
                 point = re.search(rf"(?i)\b{token}\s*=\s*(\S+)", tail)
@@ -150,7 +150,7 @@ def _measurement_requirements(spec_path):
 
 
 def _method_matches(required, actual):
-    return bool(actual.get("native", True) and required.get("analysis")
+    return bool(actual.get("native", True) and not actual.get("uncertain", False) and required.get("analysis")
         and str(required["analysis"]).upper() == str(actual.get("analysis") or "").upper()
         and all(str(required[field]).upper() == str(actual.get(field)).upper()
                 for field in ("statistic",) if field in required)
@@ -1017,7 +1017,7 @@ def _nominal(project, name, config, options, run, *, step="A07"):
                 # A transcript scalar cannot disambiguate duplicate echo labels.
                 if len(candidates) == 1:
                     observations.append(scalars.get(key))
-            elif method["kind"] == "meas":
+            elif method["kind"] == "meas" and len(candidates) == 1:
                 observations.extend(row.get("value") if row.get("pass") is True else None
                     for row in report if isinstance(row, dict)
                     and _measurement_key(row.get("name", "")) == key
