@@ -31,6 +31,37 @@ def test_public_reader_keeps_every_node_and_last_normalized_column(tmp_path, sim
     }
 
 
+def test_public_reader_still_converts_overwritten_duplicate_column(tmp_path):
+    path = tmp_path / 'table'
+    path.write_text('time V(U\\/A) u/a\n0 invalid 1\n')
+    with pytest.raises(ValueError):
+        PST.read_waveform(path, 'ngspice')
+
+
+@pytest.mark.parametrize('simulator,separator,index', [
+    ('ngspice', ' ', False), ('xyce', ',', True), ('xyce', ' ', True),
+])
+def test_measure_keeps_native_delay_across_table_formats(tmp_path, simulator, separator, index):
+    deck, _, sta = fixture(tmp_path)
+    path = deck.with_suffix('.wave')
+    lines = path.read_text().splitlines()
+    header = [*lines[0].split(), 'v(unrelated)', 'u/launch/q']
+    rows = [line.split() for line in lines[1:]]
+    rows = [[row[0], '0', row[2], '9', row[1]] for row in rows]
+    if index:
+        header.insert(0, 'Index')
+        rows = [[str(i), *row] for i, row in enumerate(rows)]
+    path.write_text(separator.join(header) + '\n\n'
+                    + separator.join(rows[0][:-1]) + '\n'
+                    + '\n'.join(separator.join(row) for row in rows) + '\n')
+    if simulator == 'xyce':
+        deck.write_text(deck.read_text() + f'.print tran format=csv file={path}\n')
+    assert PST.measure(deck, simulator, sta, {}) == {
+        'status': 'MEASURED', 'spice_ns': pytest.approx(2),
+        'start_pin': 'u/launch/Q', 'end_pin': 'u/capture/D', 'edges': ['rise', 'rise'],
+    }
+
+
 def _write_wide_table(path, count):
     unrelated = ' 1.00000000e-01' * 128
     with path.open('w') as table:
