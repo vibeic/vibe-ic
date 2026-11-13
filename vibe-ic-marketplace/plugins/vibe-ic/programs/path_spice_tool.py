@@ -389,8 +389,10 @@ def model_file(tech_dir: Path, guest_dir: str, simulator: str, liberty: str,
 
 
 def declared_sta_late_derate(transcript: str) -> float:
-    """Read uniform data-delay derating from evaluated native SDC commands."""
-    factors = {}
+    """Read uniform late-data derating, including OpenSTA's unit defaults."""
+    defaults = {(kind, edge): 1.0 for kind in ('cell_delay', 'net_delay')
+                for edge in ('rise', 'fall')}
+    factors = defaults.copy()
     unbound = False
     for event in re.findall(r'^VIBEIC_STA_DERATE (.*)$', transcript, re.M):
         words = event.split()
@@ -399,7 +401,7 @@ def declared_sta_late_derate(transcript: str) -> float:
             continue
         command, *args = words
         if command == 'unset_timing_derate' and not args:
-            factors, unbound = {}, False
+            factors, unbound = defaults.copy(), False
             continue
         flags = {arg for arg in args if arg.startswith('-')}
         values = [arg for arg in args if not arg.startswith('-')]
