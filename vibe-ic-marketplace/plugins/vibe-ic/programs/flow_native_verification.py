@@ -81,6 +81,32 @@ def reset_script(script, boundary):
     return script
 
 
+def eqy_scan_mode(project):
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+
+    _, document = load_l_doc(Path(project), "L20")
+    fields = l_doc_fields(document) if isinstance(document, dict) else {}
+    chains = fields.get("scan_chains") or []
+    if not chains:
+        return None, ""
+    if len(chains) != 1 or any(not chains[0].get(role) for role in ("scan_enable", "scan_in", "scan_out")):
+        return None, "EQY needs one documented scan interface."
+    chain = chains[0]
+    values = (fields.get("test_mode") or {}).get("functional_values") or {}
+    value = values.get(chain["scan_enable"])
+    if type(value) is not int or value not in (0, 1):
+        return None, "EQY needs the documented functional scan-enable level."
+    preparation = Path(project) / "work/flow/chip/preparation.json"
+    pads = json.loads(preparation.read_text()).get("pads", {}) if preparation.is_file() else {}
+    bindings = {}
+    for role in ("scan_enable", "scan_in", "scan_out"):
+        matches = [(instance, pad) for instance, pad in pads.items() if pad.get("port") == chain[role]]
+        if len(matches) > 1 or matches and not matches[0][1].get("core_pin"):
+            return None, "EQY cannot resolve the native scan-pad core terminal."
+        bindings[role] = (f"{matches[0][0]}.{matches[0][1]['core_pin']}" if matches else chain[role])
+    return {"chain": chain, "bindings": bindings, "value": value}, ""
+
+
 def pad_interfaces(directory, reads, pins, commands):
     """Complete imported native library interfaces with their physical LEF pins."""
     from flow_native_adapters import _word
@@ -197,6 +223,50 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
         reports.extend([directory / f"{side}.before-normalization.json", core / f"{side}.json"])
 
     package_outputs = sorted(outputs["gold"] & outputs["gate"])
+    scan_commands, scan_ignored = {side: [] for side in views}, {side: set() for side in views}
+    if scan := pads.get("scan_mode"):
+        original_ports = {side: json.loads((core / f"{side}.json").read_text())["modules"][top]["ports"]
+                          for side in views}
+        enable, serial, output = (scan["bindings"][role] for role in ("scan_enable", "scan_in", "scan_out"))
+        for name, direction in ((enable, "input"), (serial, "input"), (output, "output")):
+            port = original_ports["gate"].get(name) or views["gate"]["ports"].get(name, {})
+            if port.get("direction") != direction or len(port.get("bits", [])) != 1:
+                return None, None, reports, f"EQY functional scan terminal {name} is missing or has the wrong direction."
+        functional_output = output in views["gold"]["ports"]
+        for instance, cell in views["gold"]["cells"].items():
+            for pin, bits in cell["connections"].items():
+                if f"{instance}.{pin}" != output:
+                    continue
+                other = {bit for name, item in views["gold"]["cells"].items() if name != instance
+                         for connected in item["connections"].values() for bit in connected}
+                other.update(bit for port in views["gold"]["ports"].values() for bit in port["bits"])
+                functional_output = bool(set(bits) & (other | {"0", "1"}))
+        for side in views:
+            if enable in original_ports[side]:
+                scan_commands[side] += [f"connect -set \\{enable} 1'b{scan['value']} {top}",
+                                        f"delete -input {top}/{enable}"]
+            if not functional_output:
+                scan_commands[side].append(f"delete -output {top}/{output}")
+            for role, name in scan["bindings"].items():
+                signal = scan["chain"][role]
+                if signal not in views["gold"]["ports"]:
+                    scan_ignored[side].add(f"port:{signal}:0")
+                if name != signal:
+                    instance, _, pin = name.rpartition(".")
+                    gold_cell = views["gold"]["cells"].get(instance, {})
+                    bits = gold_cell.get("connections", {}).get(pin, [])
+                    connected = {bit for cell_name, cell in views["gold"]["cells"].items() if cell_name != instance
+                                 for values in cell["connections"].values() for bit in values}
+                    if not set(bits) & (connected | {"0", "1"}) and (role != "scan_out" or not functional_output):
+                        scan_ignored[side].add(f"pad:{instance}:{pin}:0")
+        final_gold_inputs = {name for name, port in original_ports["gold"].items() if port["direction"] == "input"
+                             and f"{top}/{name}" not in disconnected_ports["gold"]}
+        for name, port in original_ports["gate"].items():
+            if (name != enable and port["direction"] == "input" and name not in final_gold_inputs
+                    and f"{top}/{name}" not in disconnected_ports["gate"]):
+                if name in original_ports["gold"] and original_ports["gold"][name]["direction"] != "input":
+                    return None, None, reports, f"EQY scan input {name} conflicts with a functional Gold port."
+                scan_commands["gold"].append(f"add -input \\{name} {len(port['bits'])} ={top}")
     for side, module in views.items():
         preserved_outputs = [f"{top}/{name}" for name, port in module["ports"].items()
                              if port["direction"] == "output" and f"{top}/{name}" not in package_outputs]
@@ -207,6 +277,7 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                                "delete -output " + " ".join(package_outputs)])
         if disconnected:
             projection.append("delete -port " + " ".join(disconnected))
+        projection.extend(scan_commands[side])
         path = directory / f"{side}_core.ys"
         path.write_text(f"read_json {_word(core / (side + '.json'))}\n"
             + "\n".join(projection) + "\n"
@@ -230,15 +301,17 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
                   for side in views}
     interfaces = [{name: (port["direction"], len(port["bits"])) for name, port in ports.items()}
                   for ports in core_ports.values()]
+    package_bits = {bit for port in gold["ports"].values() for bit in port["bits"]}
     proved_inputs = {f"pad:{name}:{pin}:{index}" for name, cell in gold["cells"].items()
         if interfaces[0] == interfaces[1] and cell["type"] in pads["types"]
         for pin, bits in cell["connections"].items()
         if cell["port_directions"].get(pin) == "input"
         and all(ports.get(f"{name}.{pin}", {}).get("direction") == "output"
                 for ports in core_ports.values())
-        for index, bit in enumerate(bits) if type(bit) is int and bit in driven and bit not in fixed}
+        for index, bit in enumerate(bits) if type(bit) is int
+        and (bit in driven and bit not in fixed or scan and bit not in package_bits)}
 
-    def wrapper(module):
+    def wrapper(module, ignored):
         instances = {name: cell for name, cell in module["cells"].items()
                      if cell["type"] in pads["types"]}
         declared = {name: views["gold"]["cells"].get(name, {}).get("connections", {})
@@ -255,13 +328,15 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
         nets = {}
         for name, port in module["ports"].items():
             for index, bit in enumerate(port["bits"]):
-                nets.setdefault(bit, []).append(f"port:{name}:{index}")
+                label = f"port:{name}:{index}"
+                if label not in ignored:
+                    nets.setdefault(bit, []).append(label)
         for name, cell in instances.items():
             for pin, bits in cell["connections"].items():
                 if pin in isolated[name]:
                     continue
                 for index, bit in enumerate(bits):
-                    if f"pad:{name}:{pin}:{index}" in proved_inputs:
+                    if f"pad:{name}:{pin}:{index}" in proved_inputs | ignored:
                         continue
                     nets.setdefault(bit, []).append(f"pad:{name}:{pin}:{index}")
         return {"instances": {name: {"type": cell["type"], "parameters": cell["parameters"],
@@ -273,7 +348,7 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
 
     signatures, isolated = {}, {}
     for side, module in views.items():
-        signatures[side], isolated[side] = wrapper(module)
+        signatures[side], isolated[side] = wrapper(module, scan_ignored[side])
     differences = [key for key in signatures["gold"] if signatures["gold"][key] != signatures["gate"][key]]
     report = directory / "wrapper.json"
     report.write_text(json.dumps({"views": signatures, "differences": differences, "isolated_inout_ports": isolated,
@@ -350,7 +425,8 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
         # wire together so a differently ordered alias cannot become a free cut.
         prepared += "\n[collect *]\n" + "\n".join(
             "group /^(?:" + "|".join(map(re.escape, group)) + ")$/" for group in sorted(groups)) + "\n"
-    return reset_script(prepared, boundary), len(differences), reports, "Pads are black boxes on both sides."
+    detail = "Pads are black boxes on both sides." if pads["types"] else ""
+    return reset_script(prepared, boundary), len(differences) if pads["types"] else None, reports, detail
 
 
 def eqy_clock_gates(used, libraries):
@@ -395,6 +471,9 @@ def eqy(project, directory, tool, commands, *, state, config):
     rtl = [Path(p) if Path(p).is_absolute() else project / p for p in config.get("VERILOG_FILES") or []]
     if not top or not netlist or not Path(netlist).is_file() or not rtl or any(not path.is_file() for path in rtl):
         return commands.result(detail="EQY needs produced RTL, State netlist and the configured corner's Liberty models.")
+    scan_mode, scan_error = eqy_scan_mode(project)
+    if scan_error:
+        return commands.result(detail=scan_error)
     used = set().union(*(netlist_used_cells(path.read_text()) for path in [*rtl, Path(netlist)]))
     classes, pg_pins, pad_pins = {}, {}, {}
     for key in ("CELL_LEFS", "PAD_LEFS", "EXTRA_LEFS"):
@@ -476,7 +555,7 @@ def eqy(project, directory, tool, commands, *, state, config):
         removal = "\n".join("delete */t:" + master for master in sorted(physical)) + "\n"
         source = source.replace("[gate]", removal + "[gate]", 1).replace("[script]", removal + "[script]", 1)
     wrapper_count, wrapper_reports, wrapper_detail = None, [], ""
-    if pad_types:
+    if pad_types or scan_mode:
         from pdk_udp_synth_shim_gen import _strip_specials
         prepared_models = []
         for index, path in enumerate(pad_models):
@@ -487,7 +566,7 @@ def eqy(project, directory, tool, commands, *, state, config):
             {"liberty": pad_liberty, "types": pad_types, "defines": config.get("VERILOG_DEFINES") or [],
              "pg_pins": {master: pins for master, pins in pg_pins.items() if pins and master in used - physical},
              "pins": {master: pins for master, pins in pad_pins.items() if pins and master in pad_types},
-             "include_dirs": sorted({path.parent for path in pad_models})},
+             "include_dirs": sorted({path.parent for path in pad_models}), "scan_mode": scan_mode},
             prepared_models, commands, reset_boundary(project))
         if source is None:
             return commands.result(reports=wrapper_reports, detail=wrapper_detail)

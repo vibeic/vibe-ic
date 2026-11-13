@@ -400,11 +400,17 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
         return fields
 
     controls = {key: set() for key in ("scan_enable", "scan_in", "scan_out", "clock")}
-    resets, chain_counts, models = set(), set(), set()
+    resets, chain_counts, models, functional = set(), set(), set(), {}
     conventional = {"scan_enable": ("scan_enable", "input"), "scan_in": ("scan_in", "input"),
                     "scan_out": ("scan_out", "output")}
     roles = {"scan_enable": "enable", "scan_in": "(?:in|input)", "scan_out": "(?:out|output)"}
     for text, source in statements:
+        if not (_INTENT_OPTION_RE.search(text) or _INTENT_OPTION_RE.search(source.get("section", ""))
+                or re.search(r"\b(?:if|unless|not|never)\b", text, re.I)):
+            assignment = re.search(rf"\bwith\s+`({_IDENTIFIER})`\s+at\s+([01])\s*,", text, re.I)
+            if assignment and (re.search(r"\b(?:retain|preserve)\b.*\bfunctional\s+(?:behavio[u]?r|operation)\b", text, re.I)
+                               or re.search(r"\bfunctional\s+(?:behavio[u]?r|operation)\b.*\b(?:retained|preserved)\b", text, re.I)):
+                functional.setdefault(assignment[1], set()).add(int(assignment[2]))
         if not _NON_CURRENT_RE.search(text) and not re.search(r"\b(?:not|no|without)\b", text, re.I):
             for match in re.finditer(rf"`({_IDENTIFIER})`\s+is\s+([^,.;]+)", text, re.I):
                 known = conventional.get(match.group(1).lower())
@@ -443,6 +449,11 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     if len(resets) == 1:
         signal, value = next(iter(resets))
         fields["test_mode"] = {"reset": {"signal": signal, "shift_value": value}}
+    values = {chain["scan_enable"]: next(iter(functional[chain["scan_enable"]]))
+              for chain in fields["scan_chains"] if chain.get("scan_enable") in functional
+              and len(functional[chain["scan_enable"]]) == 1}
+    if values:
+        fields.setdefault("test_mode", {})["functional_values"] = values
     fields["fault_models"] = sorted(models)
     return fields
 
