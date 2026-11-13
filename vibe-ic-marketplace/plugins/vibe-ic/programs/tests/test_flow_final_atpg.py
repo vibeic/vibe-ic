@@ -62,9 +62,9 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
         config={"DESIGN_DIR": str(tmp_path), "DESIGN_NAME": "core", "CLOCK_PORT": "clk",
                 "CELL_VERILOG_MODELS": [str(model)]}))
     checks = [*row["checks"], {**row["observations"][0], "limit": {"min": 95}}]
-    measured = engine.measure(checks, native.metrics, {}, {"requires_dft": True})
+    measurements = engine.measure(checks, native.metrics, {}, {"requires_dft": True})
     assert len(calls) == 1
-    assert engine.evaluate(native, measured) == expected
+    assert engine.evaluate(native, measurements) == expected
     if coverage is not None and measured and atpg_exit == 0 and coverage == coverage:
         assert native.metrics["final_test_pattern_coverage"] == coverage
         assert native.metrics["test_coverage_pct"] == 100

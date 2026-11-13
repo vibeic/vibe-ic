@@ -176,7 +176,8 @@ def stuck_at(project, directory, *, state, config):
     result = commands.result(metrics, [report] if report.is_file() else [],
         "Raw stuck-at fault coverage is observed; a document-declared target is compared by the flow. Derived test coverage is separate.")
     missing = process is None or process.returncode == 2 or process.returncode == 0 and not valid
-    status = "NOT_MEASURED" if missing else "FAIL" if process.returncode else "PASS"
+    failed = process is not None and (process.returncode not in (0, 2) or data.get("atpg_exit") not in (None, 0))
+    status = "FAIL" if failed else "NOT_MEASURED" if missing else "PASS"
     if data.get("atpg_exit") not in (None, 0):
         status = "FAIL"
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
