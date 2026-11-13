@@ -1613,17 +1613,20 @@ def transient_rail_measurement(ir: Dict[str, Any]
         f"{TRAN_RAIL_MARGIN_FRACTION} x the supply the deck drives")
 
 
-def _current_load(tb: Dict[str, Any], spec: Dict[str, Any]) -> Tuple[List[str], Optional[str]]:
+def _current_load(tb: Dict[str, Any], spec: Dict[str, Any]
+                  ) -> Tuple[List[str], Optional[str], Dict[str, str]]:
     """Bind an IR-declared current load to its source nominal and SI unit."""
     load = tb.get("current_load")
     if not isinstance(load, dict):
-        return [], None
+        return [], None, {}
     key = str(load.get("spec") or "")
     rows = spec.get("specs") or []
     row = next((row for row in rows if isinstance(row, dict)
                 and str(row.get("name") or "").casefold() == key.casefold()), None)
     if row is None:
-        return list(load.get("fallback_cards") or []), load.get("fallback_condition")
+        probe = load.get("fallback_current")
+        return (list(load.get("fallback_cards") or []), load.get("fallback_condition"),
+                {"load_current": probe} if isinstance(probe, str) and probe else {})
     value = next((row[field] for field in ("target", "typ", "value")
                   if isinstance(row.get(field), (int, float)) and not isinstance(row[field], bool)
                   and math.isfinite(row[field])), None)
@@ -1640,7 +1643,37 @@ def _current_load(tb: Dict[str, Any], spec: Dict[str, Any]) -> Tuple[List[str], 
     if not math.isfinite(amps):
         raise ValueError(f"CURRENT_LOAD_UNBOUND: {key} current unit conversion is non-finite")
     card = f"{load['instance']} {load['positive']} {load['negative']} {_fmt(amps)}"
-    return [card], f"load = {_fmt(amps)} A (source {key} nominal {value:g} {unit}; current sink)"
+    return ([card], f"load = {_fmt(amps)} A (source {key} nominal {value:g} {unit}; current sink)",
+            {"load_current": f"@{load['instance']}[current]"})
+
+
+def op_measurements(ir: Dict[str, Any], spec: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Source-owned OP methods, or the delivered testbench's methods when absent."""
+    from analog_real_corner_sweep import normalize_spec_label
+
+    tb = ir.get("testbench") or {}
+    defaults = tb.get("measurements") or {}
+    methods = {}
+    for row in spec.get("specs") or []:
+        if not isinstance(row, dict):
+            continue
+        key = normalize_spec_label(row.get("name", ""), ir.get("block_type")) or row.get("name", "")
+        source_owned = "measurement" in row
+        binding = row["measurement"] if source_owned else defaults.get(key)
+        if not isinstance(binding, dict) or str(binding.get("analysis", "")).upper() != "OP":
+            continue
+        binding = dict(binding)
+        expression = binding.get("expression")
+        if not source_owned and isinstance(expression, str):
+            probes = {}
+            if "{load_current}" in expression:
+                _, _, probes = _current_load(tb, spec)
+            try:
+                binding["expression"] = expression.format(**probes)
+            except KeyError:
+                continue
+        methods[key] = binding
+    return methods
 
 
 def render_testbench(ir: Dict[str, Any], pdkctx: Dict[str, Any],
@@ -1654,7 +1687,7 @@ def render_testbench(ir: Dict[str, Any], pdkctx: Dict[str, Any],
     block = ir["block"]
     notes: List[str] = []
     try:
-        load_cards, load_condition = _current_load(tb, spec or {})
+        load_cards, load_condition, _ = _current_load(tb, spec or {})
     except ValueError as exc:
         return None, {}, [str(exc)]
     e: Dict[str, Any] = dict(env)
@@ -1708,6 +1741,11 @@ def render_testbench(ir: Dict[str, Any], pdkctx: Dict[str, Any],
     L.append(".control")
     for ln in tb.get("control") or []:
         L.append(ln.format(**fmt))
+        if ln.strip().casefold() == "op":
+            from analog_meas_from_spec_gen import measurement_commands
+            for key, binding in op_measurements(ir, spec or {}).items():
+                commands, _ = measurement_commands(key, binding)
+                L.extend(commands)
     # AFTER the analysis and INSIDE `.control`: `meas tran` reads the vector
     # the transient above produced, so the same cards one block higher measure
     # nothing at all — the mirror image of the `.options` placement rule a few
