@@ -6944,7 +6944,8 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
                          exit_step: object = None,
                          spec_clarification: dict | None = None,
                          prior_review_task: dict | None = None,
-                         prior_result: dict | None = None) -> dict:
+                         prior_result: dict | None = None,
+                         input_authority: str | None = None) -> dict:
     """Build one prompt-bound handoff into the runner-owned RTL directory.
 
     `required_top` carries the module name the benchmark's SCORER will
@@ -6975,7 +6976,8 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
         # route declaration is ordered, so its first member is the primary;
         # `declared_skills` keeps every authorised alternative visible.
         "skill": skills[0],
-        "input_authority": ((_rtl_gen_waive(project) or {}).get("input_authority")
+        "input_authority": (input_authority
+                            or (_rtl_gen_waive(project) or {}).get("input_authority")
                             or "structured"),
         "declared_skills": list(skills),
         "handoff_source": source,
@@ -7128,7 +7130,8 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
             str(waive.get("detail") or "") if waive else str(got.get("reason") or ""),
             bench, Path(dataset), run_p,
             required_top=_required_scorer_top(_entry(bench), fmt),
-            expected_public_input=public, exit_step=result.get("exit"))
+            expected_public_input=public, exit_step=result.get("exit"),
+            input_authority=receipt["input_contract"])
     observed = result.get("runner_invocation")
     result.update(
         runner_invocation=invocation, runner_diagnostics=diagnostic,
@@ -7538,7 +7541,7 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                     backup_detail, bench, ds, run_p,
                     required_top=_required_scorer_top(_entry(bench), fmt),
                     expected_public_input=staged["public_original_input"],
-                    exit_step=exit_step)
+                    exit_step=exit_step, input_authority=input_contract)
             state = ("candidate->AI-review" if got.get("ok")
                      else ("WAIVE->AI" if backup_source == "rtl_gen_waive"
                            else ("route-declared->AI" if awaiting_backup
@@ -8208,7 +8211,9 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 pid, proj, backup_skills, str(backup_source), backup_detail,
                 bench, Path(dataset).resolve(), run_p,
                 required_top=_required_scorer_top(_entry(bench), fmt),
-                exit_step=result.get("exit")))
+                exit_step=result.get("exit"),
+                input_authority=str(plan["reentry_state"]["route_receipt"].get(
+                    "input_contract") or "structured")))
             existing_backup_ids.add(pid)
         print(f"  {pid:44s} Program worker retry completed (rc={rc})")
 
@@ -8877,7 +8882,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                     expected_public_input=task["public_original_input"],
                     exit_step=result.get("exit"),
                     spec_clarification=verdict["spec_clarification"], prior_review_task=task,
-                    prior_result=result)
+                    prior_result=result, input_authority=_task_rtl_input(task))
             except (OSError, ValueError) as exc:
                 result.update({"accepted": False, "awaiting_ai_review": True})
                 print(f"  {pid:44s} ambiguity handoff pending: {exc}")
