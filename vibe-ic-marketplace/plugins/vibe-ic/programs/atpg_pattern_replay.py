@@ -150,26 +150,53 @@ def _native_chain(database_path, config, controls):
     return NativeChain(names, supplies, power_only_ports)
 
 
-def _power_only_model(master, files, native_ports):
+def _power_only_models(files, native_ports, directory):
+    from flow_native_adapters import Commands, _word
     from sdf_gate_sim import _MODULE_BODY_RE, strip_comments
 
     if not native_ports:
-        return False
-    definitions = []
+        return frozenset()
+    definitions = {master: [] for master in native_ports}
     for path in files:
         try:
-            text = strip_comments(Path(path).read_text(errors="replace"))
+            text = Path(path).read_text(errors="replace")
         except OSError:
-            return False
-        definitions.extend(match.group() for match in _MODULE_BODY_RE.finditer(text)
-                           if match.group(1) == "module" and match.group(2) == master)
-    if len(definitions) != 1 or "`" in definitions[0]:
-        return False
+            return frozenset()
+        for match in _MODULE_BODY_RE.finditer(strip_comments(text)):
+            if match.group(1) == "module" and match.group(2) in definitions:
+                definitions[match.group(2)].append(
+                    (text[match.start():match.end()], "`" in match.group()))
+    selected = {master: entries[0][0] for master, entries in definitions.items()
+                if len(entries) == 1 and not entries[0][1]}
+    if not selected:
+        return frozenset()
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    source, script, report = (directory / name for name in ("models.v", "ports.ys", "ports.json"))
+    source.write_text("\n".join(selected.values()) + "\n")
+    script.write_text("read_verilog -sv -lib -nosynthesis " + _word(source)
+                      + "\nwrite_json " + _word(report) + "\n")
+    report.unlink(missing_ok=True)
+    completed = Commands(directory).run(["yosys", "-s", script])
+    if completed is None or completed.returncode:
+        return frozenset()
     try:
-        ports = _ports(definitions[0], master)
-    except StepException:
-        return False
-    return all(port.width == 1 and port.name in native_ports for port in ports)
+        document = json.loads(report.read_text())
+    except (OSError, json.JSONDecodeError):
+        return frozenset()
+    modules = document.get("modules") if isinstance(document, dict) else None
+    if not isinstance(modules, dict):
+        return frozenset()
+    exempt = set()
+    for master in selected:
+        module = modules.get(master)
+        ports = module.get("ports") if isinstance(module, dict) else None
+        if isinstance(ports, dict) and ports and all(
+                name in native_ports[master] and isinstance(port, dict)
+                and isinstance(port.get("bits"), list) and len(port["bits"]) == 1
+                for name, port in ports.items()):
+            exempt.add(master)
+    return frozenset(exempt)
 
 
 def _tv_port(raw, direction):
@@ -337,7 +364,7 @@ def _bench(context, frames, state_offset, width, count, pattern, case_id):
     return "\n".join(lines), module, dut
 
 
-def _context(project, state, config):
+def _context(project, state, config, *, directory):
     from flow_dft_steps import scan_intent
     from sdf_gate_sim import netlist_used_cells, verilog_model_closure
 
@@ -367,8 +394,10 @@ def _context(project, state, config):
     declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
                 for path in config.get(key) or []]
     closure = verilog_model_closure(declared, netlist_used_cells(text))
-    blackboxed = [master for master in closure["blackboxed"]
-                  if not _power_only_model(master, closure["files"], chain.power_only_ports.get(master))]
+    native_ports = {master: chain.power_only_ports[master] for master in closure["blackboxed"]
+                    if chain.power_only_ports.get(master)}
+    exempt = _power_only_models(closure["files"], native_ports, Path(directory) / "pg_model_ports")
+    blackboxed = [master for master in closure["blackboxed"] if master not in exempt]
     if closure["unresolved"] or closure["clashes"] or blackboxed:
         _missing("has no complete native simulation models: " + str({**closure, "blackboxed": blackboxed}))
     return ReplayContext(config["DESIGN_NAME"], ports, chain, controls, reset, period,
@@ -397,7 +426,7 @@ def prepare_stuck_at_replay(project, directory, *, state, config) -> Path:
     source = project / "phase2/stage2/dft"
     if not (source / "tv.json").is_file() or not (source / "cut_netlist.v").is_file():
         _missing("needs the native cut view and Fault TVInfo")
-    context = _context(project, state, config)
+    context = _context(project, state, config, directory=directory)
     _, _, _, pairs = parse_cut_ports((source / "cut_netlist.v").read_text())
     document = json.loads((source / "tv.json").read_text())
     coverage = project / "reports/phase2/dft/coverage.json"
@@ -564,7 +593,7 @@ def prepare_two_pattern_replay(project, directory, *, state, config, report, mod
     if not isinstance(model_name, str) or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", model_name) is None:
         _missing("needs a valid replay case identifier")
     project, directory = Path(project).resolve(), Path(directory).resolve()
-    context = _context(project, state, config)
+    context = _context(project, state, config, directory=directory)
     metadata = report.get("native_two_pattern_models") if isinstance(report, dict) else None
     rows, frames, state_offset, width = _two_pattern_vectors(project, context, metadata)
     return _write_replay(context, directory, rows, frames, state_offset, width, model_name)
