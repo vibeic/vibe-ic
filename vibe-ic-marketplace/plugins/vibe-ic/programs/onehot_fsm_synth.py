@@ -132,10 +132,6 @@ def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
             return None
     if any(p[1] != 1 for p in ports.values() if p[0] == "output"):
         return None
-    controls = {n for _, ce, _ in edges for n in re.findall(r"[A-Za-z_]\w*", ce)}
-    inputs = {p[2] for n, p in ports.items() if p[0] == "input" and n != "state"}
-    if controls != inputs:
-        return None
     # The emit references `state[<bit>]`, so `state` MUST be a declared input port
     # WIDE ENOUGH for the highest one-hot index — else the RTL references an
     # undeclared signal (caught only by the downstream compiler) or an

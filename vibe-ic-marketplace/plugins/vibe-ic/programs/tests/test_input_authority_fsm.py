@@ -68,6 +68,8 @@ def test_encoding_is_not_inferred_from_tuple_position(encoding):
     ("WAIT (go=0) --d=1--> RUN", "WAIT (go=1) --d=1--> RUN"),
     ("WAIT (go=0)", "WAIT ()"),
     ("--d=0-->", "--phantom=0-->"),
+    ("--d=0-->", "--go=0-->"),
+    ("- input d\n", "- input d (2 bits)\n"),
     ("--d=0-->", "--not always-->"),
 ])
 def test_incomplete_or_unparsed_state_facts_decline(old, new):
@@ -107,3 +109,21 @@ def test_missing_external_binding_is_not_inferred_from_a_suffix():
 
 def test_unknown_state_in_external_binding_declines():
     assert onehot.synth(onehot_spec(target="ABSENT")) is None
+
+
+def test_complete_table_can_ignore_a_declared_input(tmp_path):
+    prompt = onehot_spec().replace("- input d\n", "- input d\n- input spare\n")
+    prompt += "\nThe spare input does not affect outputs or next-state equations.\n"
+    rtl = onehot.synth(prompt, "machine")
+    assert rtl
+    run(tmp_path, rtl, """
+module tb; reg [3:0] state; reg d,spare; wire wn,rn,go; integer s,x,u;
+machine dut(.state(state),.d(d),.spare(spare),.WAIT_next(wn),.RUN_next(rn),.go(go));
+initial begin
+for(s=0;s<2;s=s+1) for(x=0;x<2;x=x+1) for(u=0;u<2;u=u+1) begin
+state=s ? 2 : 8; d=x; spare=u; #1;
+if(wn!==((!s&&!x)||(s&&x)) || rn!==((!s&&x)||(s&&!x)) || go!==s)
+$fatal(1,"explicit ignored input changed the defined function");
+end
+$display("CHECKED"); $finish; end endmodule
+""")
