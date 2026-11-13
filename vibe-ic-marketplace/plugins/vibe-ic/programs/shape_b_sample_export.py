@@ -752,6 +752,8 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
             return {"verdict": "FAIL", "reason": "input_provenance_invalid",
                     "note": str(exc), "exported": None}
     return {"verdict": "PASS", "tb_facing_top": top,
+            "testbench": None, "reorder_applied": False,
+            "reorder_reverted": False, "param_injected": [],
             "source_file": str(src), "note": note,
             "exported": str(dst),
             "repair_note": repair_note,

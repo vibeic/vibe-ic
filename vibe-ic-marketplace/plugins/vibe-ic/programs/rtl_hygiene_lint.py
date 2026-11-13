@@ -7986,7 +7986,7 @@ def main():
                 print(f"INFO unread-sink-fix-refused: {f}: complete elaborated source/include "
                       "read and ownership census unavailable; findings retained")
             post_fix_bytes = p.read_bytes()
-            if _iv and pre_ok and (ur or ir or orr or n or g or w or s or ct or ac) and not _compiles(p, "-g2005" if pre_v2005 else "-g2012"):
+            if _iv and pre_ok and (ur or orr or n or g or w or s or ac) and not _compiles(p, "-g2005" if pre_v2005 else "-g2012"):
                 # Roll back only the exact bytes this locked transaction left.
                 # A writer ignoring advisory locks must never have its bytes
                 # replaced by our stale pre-fix snapshot.
@@ -8002,7 +8002,7 @@ def main():
                     print(f"FATAL fix-rollback-postcondition-failed: {f}",
                           file=sys.stderr)
                     return 2
-                ur = ir = orr = n = g = w = s = ct = ac = 0
+                ur = orr = n = g = w = s = ac = 0
                 print(f"WARN fix-reverted-noncompiling: {f} compiled before "
                       f"--fix but not after; ALL fixes reverted (#533 "
                       f"compile-neutrality net — file a backlog with this "

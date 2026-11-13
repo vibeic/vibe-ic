@@ -172,7 +172,8 @@ def test_h07_fix_preserves_explicit_scheduling_without_contract(tmp_path, operat
     path = tmp_path / 'osc.sv'
     src = f'`timescale 1ns/1ps\nmodule osc(output reg clk); initial clk=0; always #5 clk {operator} ~clk; endmodule\n'
     path.write_text(src)
-    run_fix(path)
+    result = run_fix(path)
+    assert result.returncode == 0, result.stdout + result.stderr
     assert path.read_text() == src
 
 
@@ -180,7 +181,8 @@ def test_h08_fix_preserves_variable_port_type(tmp_path):
     path = tmp_path / 'unit.sv'
     src = 'module unit(input reg a, output wire y); assign y=a; endmodule\n'
     path.write_text(src)
-    run_fix(path)
+    result = run_fix(path)
+    assert result.returncode == 0, result.stdout + result.stderr
     assert path.read_text() == src
 
 
@@ -242,3 +244,22 @@ def test_h12_explicit_input_order_adapter_preserves_interface():
     assert text.index('output [7:0] y') < text.index('input [7:0] a')
     assert 'assign y=a;' in text
     assert export.reorder_top_ports(SOURCE, 'unit', port_order=['unknown']) == SOURCE
+
+
+
+def test_h11_standalone_has_no_rearming_verdict_without_input_contract(tmp_path):
+    import edge_history_reset_phantom_check as history
+    text = """module edge_unit(input clk, input rst_n, input sig, output rise);
+reg prev;
+always @(posedge clk or negedge rst_n)
+ if (!rst_n) prev <= 0; else prev <= sig;
+assign rise = sig & ~prev;
+endmodule
+"""
+    findings, status = history.check_text(text)
+    assert status == 'NOT_MEASURED'
+    assert findings and all(f.severity == 'INFO' for f in findings)
+    assert all('discard the first' not in f.message for f in findings)
+    path = tmp_path / 'edge_unit.v'; path.write_text(text)
+    result = history.audit(str(path))
+    assert result.passed is None and result.summary['violations'] is None

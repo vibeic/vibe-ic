@@ -3,8 +3,7 @@
 
 Check module-name case, missing ports and port directions. Interface facts
 come from prompt headers, signal tables, structured port bullets, wavedrom
-entries and supplied context. Record-key-derived names are a legacy fallback;
-they do not replace an explicit module declaration in the input. Scope each
+entries and supplied context. Record identifiers do not declare module names. Scope each
 port to its owning module, excluding module identifiers from signal checks.
 
 Extraction can confuse internal signals with ports, so the default is advisory.

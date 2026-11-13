@@ -222,7 +222,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `dynamic_ir_vectored_emit` | any | — | TRANSIENT (dynamic) IR-drop EMITTER (real PSM). |
 | `eda_image_preflight` | any | — | verify the CVDP scoring sim image matches the official Dockerfile.sim tool spec BEFORE any scoring run (ORGANIC #536). |
 | `eda_report_audit` | any | — | eda_report_audit.py -- Multi-mode EDA report checker for backend skills. |
-| `edge_history_reset_phantom_check` | any | — | a history register reset to a constant fabricates an edge the moment reset releases. |
+| `edge_history_reset_phantom_check` | any | — | constant-reset history observations; no behavior verdict without an input rearming contract. |
 | `edp_protocol_synth` | any | v0.1.95 | VESA Embedded DisplayPort (eDP) protocol synth helper. |
 | `em_current_density_check` | any | — | REAL electromigration current-density sign-off. |
 | `em_peak_current_authority_check` | any | — | the EM peak current must reach a COMPARISON, or the step must name the authority it lacks. |
@@ -941,7 +941,7 @@ _(no programs in this group)_
 - `dynamic_ir_vectored_emit` — TRANSIENT (dynamic) IR-drop EMITTER (real PSM).
 - `eda_image_preflight` — verify the CVDP scoring sim image matches the official Dockerfile.sim tool spec BEFORE any scoring run (ORGANIC #536).
 - `eda_report_audit` — eda_report_audit.py -- Multi-mode EDA report checker for backend skills.
-- `edge_history_reset_phantom_check` — a history register reset to a constant fabricates an edge the moment reset releases.
+- `edge_history_reset_phantom_check` — constant-reset history observations; no behavior verdict without an input rearming contract.
 - `edp_protocol_synth` — VESA Embedded DisplayPort (eDP) protocol synth helper.  _[v0.1.95]_
 - `em_current_density_check` — REAL electromigration current-density sign-off.
 - `em_peak_current_authority_check` — the EM peak current must reach a COMPARISON, or the step must name the authority it lacks.

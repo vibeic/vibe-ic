@@ -38,8 +38,7 @@ def test_emit_skips_when_canonical_module_already_exists(tmp_path):
         "module divder (input clk, output y);\n  assign y = clk;\nendmodule\n")
     (tmp_path / "divider.v").write_text(
         "module divider (input clk, output y);\n  assign y = ~clk;\nendmodule\n")
-    assert L.detect_leaf_typo("divder") == "divider"   # detector still fires
-    rc = L.main(["--rtl", str(rtl), "--leaf", "divder"])
+    rc = L.main(["--rtl", str(rtl), "--leaf", "divder", "--alias", "divider"])
     assert rc == 0
     # but no NEW divider.v wrapper clobbered/duplicated the existing module:
     # the pre-existing divider.v is untouched (still the real module).
@@ -61,7 +60,7 @@ def _leaf_rtl(leaf: str) -> str:
 
 def test_emit_alias_and_both_spellings_elaborate(tmp_path):
     leaf = "substractor"
-    canonical = L.detect_leaf_typo(leaf)
+    canonical = "subtractor"  # explicit requested interface name
     assert canonical == "subtractor"
     rtl = tmp_path / "design.v"
     rtl.write_text(_leaf_rtl(leaf))
@@ -158,7 +157,6 @@ def test_compact_verilog_syntax_parses():
            "(input[N-1:0]a,output[N-1:0]y);assign y=~a;endmodule")
     ports = L.parse_module_ports(rtl, "substractor")
     assert [p[2] for p in ports] == ["a", "y"]
-    assert L.detect_leaf_typo("substractor") == "subtractor"
 
 
 def test_net_type_prefix_not_swallowed_into_port_name():

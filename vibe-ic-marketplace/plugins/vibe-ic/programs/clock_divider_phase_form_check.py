@@ -2,7 +2,7 @@
 """clock_divider_phase_form_check.py — inspect a two-edge clock-divider form.
 
 The legacy structural detector flags a clock-named output formed by OR-ing
-multiple low-initialized self-toggling registers. It does not read the design
+multiple self-toggling registers with no literal-one assignment. It does not read the design
 specification. Period and duty alone do not determine reset-relative phase,
 so the detected form does not establish a violation of an unstated phase
 contract. Check the required waveform against explicit input timing clauses.
@@ -70,13 +70,7 @@ def analyze(rtl: str) -> dict:
         ops = _or_operands(rhs)
         if len(ops) >= 2 and (_DIVOUT_RE.search(out) or any(_DIVOUT_RE.search(o) for o in ops)):
             risky = sorted(set(ops) & self_toggled)
-            # The genuine two-edge-OR trap has >=2 self-toggling intermediates
-            # (one per clock edge), each reset LOW. Require BOTH:
-            #  - len(risky) >= 2 : excludes a plain even divider written in the
-            #    degenerate OR form (one self-toggle + one constant operand),
-            #    which is phase-CORRECT (Step-2.7 §4.05 reproduced it firing);
-            #  - no risky reg reset HIGH : a reset-HIGH self-toggle is plausibly
-            #    phase-correct, so don't block it (errs to safe false-SKIP).
+            # This is only a syntactic observation, not a phase requirement.
             if len(risky) >= 2 and not any(_resets_high(src, r) for r in risky):
                 findings.append({"output": out, "or_operands": ops, "self_toggled": risky})
     # procedural: <out> <= a | b ...;  (registered OR of two intermediates)
@@ -85,13 +79,7 @@ def analyze(rtl: str) -> dict:
         ops = _or_operands(rhs)
         if len(ops) >= 2 and (_DIVOUT_RE.search(out) or any(_DIVOUT_RE.search(o) for o in ops)):
             risky = sorted(set(ops) & self_toggled)
-            # The genuine two-edge-OR trap has >=2 self-toggling intermediates
-            # (one per clock edge), each reset LOW. Require BOTH:
-            #  - len(risky) >= 2 : excludes a plain even divider written in the
-            #    degenerate OR form (one self-toggle + one constant operand),
-            #    which is phase-CORRECT (Step-2.7 §4.05 reproduced it firing);
-            #  - no risky reg reset HIGH : a reset-HIGH self-toggle is plausibly
-            #    phase-correct, so don't block it (errs to safe false-SKIP).
+            # This is only a syntactic observation, not a phase requirement.
             if len(risky) >= 2 and not any(_resets_high(src, r) for r in risky):
                 findings.append({"output": out, "or_operands": ops, "self_toggled": risky})
 
@@ -102,7 +90,7 @@ def analyze(rtl: str) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("rtl", type=Path)
-    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--strict", action="store_true", help="legacy option; phase is not judged from RTL form")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if not a.rtl.is_file():

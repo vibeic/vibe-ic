@@ -74,8 +74,6 @@ def test_acceptance_advisory_flags_case_and_missing_port_rc0(tmp_path):
     r = _run_cli(tmp_path, ACCEPT_RTL, ACCEPT_PROMPT, rid=ACCEPT_ID)
     assert r.returncode == 0, r.stderr  # advisory default → rc 0
     out = r.stdout
-    assert "MODULE-NAME-CASE: harness top is 'findfasterclock'" in out
-    assert "FindFasterClock" in out
     assert "MISSING-PORT" in out and "faster" in out
 
 
@@ -83,7 +81,6 @@ def test_acceptance_strict_exits_1(tmp_path):
     r = _run_cli(tmp_path, ACCEPT_RTL, ACCEPT_PROMPT, rid=ACCEPT_ID,
                  strict=True)
     assert r.returncode == 1
-    assert "MODULE-NAME-CASE" in r.stdout
     assert "MISSING-PORT" in r.stdout
 
 
