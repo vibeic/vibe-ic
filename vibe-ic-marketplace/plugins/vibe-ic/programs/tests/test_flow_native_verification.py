@@ -1774,6 +1774,45 @@ def test_gls_reads_bench_packages_and_helpers_without_replacing_native_dut(tmp_p
     assert all(path.read_bytes() == body for path, body in originals.items())
 
 
+@pytest.mark.parametrize("severity", ["fatal", "error", "lowered_fatal", "none"])
+def test_gls_preserves_authored_severity_after_an_earlier_pass(tmp_path, severity):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "sv2v")):
+        pytest.skip("Native Icarus and sv2v are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    support = project / "phase2/stage1/rtl/control_pkg.sv"
+    support.parent.mkdir()
+    support.write_text("package control_pkg; typedef logic bit_t; endpackage\n")
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    terminal = {
+        "fatal": '$fatal(1,"later authored check failed");',
+        "error": '$error("later authored check failed"); $finish;',
+        "lowered_fatal": '$display("Fatal [1] authored check failed"); $finish(1);',
+        "none": '$finish;',
+    }[severity]
+    bench.write_text("`timescale 1ns/1ps\nmodule tb_unit;\n"
+        "control_pkg::bit_t a=0; wire y;\nunit dut(.a(a),.y(y));\n"
+        "initial begin #5; a=1; #5;\n"
+        'if(y!==1) $fatal(1,"native timing fixture failed");\n'
+        '$display("ORACLE_TB_DONE pass=1/1"); #1;\n'
+        + terminal + "\nend\nendmodule\n")
+    original = bench.read_bytes()
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    logs = {str(path): path.read_text() for path in directory.rglob("command_*.log")}
+    diagnostic = json.dumps({"result": result, "native_logs": logs}, indent=2)
+    row, = result["native_steps"]
+    assert row["status"] == ("PASS" if severity == "none" else "FAIL"), diagnostic
+    assert row["exit_code"] == int(severity == "fatal"), diagnostic
+    assert row["sdf_delays_applied"] > 0 and row["sdf_errors"] == 0, diagnostic
+    assert result["metrics"]["gls_failures"] == int(severity != "none"), diagnostic
+    assert any('ORACLE_TB_DONE pass=1/1' in text for text in logs.values()), diagnostic
+    if severity == "fatal":
+        assert any("ORACLE_TB_DONE pass=1/1\nFATAL:" in text
+                   for text in logs.values()), diagnostic
+    assert bench.read_bytes() == original
+
+
 def test_gls_lowered_bench_preserves_declared_time_unit_and_native_path_delay(tmp_path):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "sv2v")):
         pytest.skip("Native Icarus and SystemVerilog converter are required")
