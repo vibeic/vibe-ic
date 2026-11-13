@@ -31,6 +31,34 @@ pin(Y) { direction:output; function:"PAD"; } } }'''.replace("\n", " "),
     "quoted_boolean": '''library(aux) { cell("IO_IN") {
 pin(PAD) { direction:input; is_pad : "true"; }
 pin(Y) { direction:output; function:"PAD"; } } }'''.replace("\n", " "),
+    "header_comment_pg": '''library(aux) { cell(IO_IN) {
+pg_pin(RAIL) /* role */ { pg_type:primary_power; is_pad:true; }
+pin(PAD) { direction:input; }
+pin(Y) { direction:output; function:"PAD"; } } }''',
+    "attribute_comment_before_colon": '''library(aux) { cell(IO_IN) {
+pg_pin(RAIL) { pg_type:primary_power; is_pad /* role */ : true; }
+pin(PAD) { direction:input; }
+pin(Y) { direction:output; function:"PAD"; } } }''',
+    "attribute_comment_after_colon": '''library(aux) { cell(IO_IN) {
+pg_pin(RAIL) { pg_type:primary_power; is_pad: /* role */ true; }
+pin(PAD) { direction:input; }
+pin(Y) { direction:output; function:"PAD"; } } }''',
+    "quoted_name_brace": '''library(aux) { cell(IO_IN) {
+pg_pin("RAIL{!") { pg_type:primary_power; is_pad:true; }
+pin(PAD) { direction:input; }
+pin(Y) { direction:output; function:"PAD"; } } }''',
+    "quoted_name_literal_comment": '''library(aux) { cell(IO_IN) {
+pg_pin("RAIL/*literal*/") { pg_type:primary_power; is_pad:true; }
+pin(PAD) { direction:input; }
+pin(Y) { direction:output; function:"PAD"; } } }''',
+    "cell_header_comment": '''library(aux) { cell(IO_IN) /* role */ {
+pad_cell:true;
+pin(PAD) { direction:input; }
+pin(Y) { direction:output; function:"PAD"; } } }''',
+    "cell_word_comment": '''library(aux) { cell /* role */ (IO_IN) {
+pad_cell:true;
+pin(PAD) { direction:input; }
+pin(Y) { direction:output; function:"PAD"; } } }''',
 }
 
 
@@ -45,7 +73,7 @@ def views(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["transition", "path_delay"])
-@pytest.mark.parametrize("role", ["cell", "pin", "pg_pin", "pg_pin_punctuation", "quoted_boolean"])
+@pytest.mark.parametrize("role", list(PAD_VIEWS))
 @pytest.mark.parametrize("filename", ["looks_tt.lib", "looks_ss.lib"])
 def test_flat_extra_declared_pad_requires_corner_authority(
         tmp_path, monkeypatch, views, kind, role, filename):
@@ -67,7 +95,7 @@ def test_flat_main_declared_pad_requires_corner_authority(
 
 
 @pytest.mark.parametrize("kind", ["transition", "path_delay"])
-@pytest.mark.parametrize("role", ["cell", "pin", "pg_pin", "pg_pin_punctuation", "quoted_boolean"])
+@pytest.mark.parametrize("role", list(PAD_VIEWS))
 def test_matching_extra_roster_transports_declared_pad(
         tmp_path, monkeypatch, views, kind, role):
     views["io"].write_text(PAD_VIEWS[role])
