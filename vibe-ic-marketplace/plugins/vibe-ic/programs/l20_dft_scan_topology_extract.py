@@ -45,6 +45,9 @@ _TEST_TOPIC_RE = re.compile(
     _SCAN_TERM + "|" + _DFT_TERM + r"|(?<![A-Za-z0-9_])(?:scan|dft|atpg)(?=[_-])|\b(?:production|manufacturing)[-\s]+test(?:s|ing)?\b"
     r"|\bdesign[-\s]+for[-\s]+test(?:ability)?\b"
     r"|扫描|掃描|可测试性|可測試性|(?:量[产產]|生[产產]|[制製]造)[测測][试試]", re.I)
+_PARAMETER_SCAN_RE = re.compile(
+    r"\b(?:clock[-\s]+period|frequency|voltage|temperature|parameter|corner)[-\s]+scan\b"
+    r"|(?:时钟周期|時脈週期|周期|週期|频率|頻率|电压|電壓|温度|溫度|参数|參數)(?:扫描|掃描)", re.I)
 _INTENT_OPTION_RE = re.compile(
     r"\b(?:may|might|could|optional(?:ly)?|future|later\s+revision|examples?|tutorials?)\b"
     r"|可选|可選|选配|選配|可能|未来|未來|将来|將來|后续|後續|以后|以後|示例|範例|例如|举例|舉例|教程|教學", re.I)
@@ -288,7 +291,16 @@ def _negated(text: str, start: int, end: int) -> bool:
 
 def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
                      table_chains: Optional[List[dict]] = None) -> Optional[dict]:
-    mentions = [(text, source) for text, source in statements if _TEST_TOPIC_RE.search(text)]
+    mentions = []
+    for text, source in statements:
+        topic = text if _test_objects(text) else _PARAMETER_SCAN_RE.sub("", text)
+        if (not _test_objects(text) and re.search(r"(?:扫描|掃描)中", topic)
+                and re.search(r"\b(?:ns|ps)\b", topic, re.I)
+                and re.search(r"\bcorner\b", topic, re.I)
+                and re.search(r"最小(?:量測|量测|測量|测量)(?:週期|周期)", topic)):
+            topic = re.sub(r"(?:扫描|掃描)中", "", topic)
+        if _TEST_TOPIC_RE.search(topic):
+            mentions.append((text, source))
     if not mentions and not table_chains:
         return None
 
