@@ -151,6 +151,17 @@ class ScanTool(OpenROADStep):
         commands += ["set_dft_config -max_chains 1 -scan_enable_name_pattern " + _tcl_word(chain["scan_enable"])
                      + " -scan_in_name_pattern " + _tcl_word(chain["scan_in"])
                      + " -scan_out_name_pattern " + _tcl_word(chain["scan_out"]),
+                     "set scan_block [ord::get_db_block]",
+                     "set scan_out_name " + _tcl_word(chain["scan_out"]),
+                     'if {[$scan_block findBTerm $scan_out_name] eq "NULL"} {',
+                     "    set scan_out_net [$scan_block findNet $scan_out_name]",
+                     '    if {$scan_out_net eq "NULL"} {',
+                     "        set scan_out_net [odb::dbNet_create $scan_block $scan_out_name]",
+                     "    }",
+                     "    set scan_out_port [odb::dbBTerm_create $scan_out_net $scan_out_name]",
+                     "    $scan_out_port setIoType OUTPUT",
+                     "    $scan_out_port setSigType SCAN",
+                     "}",
                      "report_dft_config", "report_dft_plan -verbose", "execute_dft_plan", "write_views"]
         path = Path(self.step_dir) / "scan.tcl"
         path.write_text("\n".join(commands) + "\n")
