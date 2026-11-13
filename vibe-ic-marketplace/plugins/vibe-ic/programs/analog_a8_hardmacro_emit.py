@@ -629,7 +629,7 @@ def _block_pins(project: Path, block: str, ports: List[str], topology: Optional[
     try:
         doc = json.loads(path.read_text())
     except FileNotFoundError as exc:
-        if authored is None:
+        if authored is None or path.is_symlink():
             raise ValueError(f"A8 unloaded power requires L9 pin directions: {exc}") from exc
         doc = {}
     except (OSError, ValueError) as exc:
