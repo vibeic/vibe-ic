@@ -341,10 +341,38 @@ def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *, 
                          *(["WAVES=1", "FST=-vcd"] if waves and simulator == "icarus" else [])], cwd=directory)
 
 
+def _simulation_failures(text):
+    from sdf_gate_sim import parse_l10_case_stdout, parse_sim_stdout
+
+    parsed = parse_l10_case_stdout(text)
+    if parsed["verdict"] is None:
+        parsed = parse_sim_stdout(text)
+    if parsed["verdict"] is not None and parsed["total"] > 0:
+        return parsed["total"] - parsed["passed"]
+    if re.search(r"(?im)^\s*(?:\*\*\s*)?(?:FATAL|ERROR)\b", text):
+        return None
+    summaries = re.findall(r"(?m)^[ \t]*(?:PASS|FAIL)\b[^\r\n]*", text)
+    if len(summaries) != 1:
+        return None
+    parts = summaries[0].split()
+    if len(parts) < 4 or parts[0] not in {"PASS", "FAIL"}:
+        return None
+    counts = {}
+    for field in parts[2:]:
+        match = re.fullmatch(r"([A-Za-z_]\w*)=([0-9]+)", field)
+        if match is None or match[1] in counts:
+            return None
+        counts[match[1]] = int(match[2])
+    if counts.get("checked_bits", 0) <= 0 or "errors" not in counts:
+        return None
+    if parts[0] == "FAIL" and counts["errors"] == 0:
+        return None
+    return counts["errors"]
+
+
 def simulation(project, directory, tool, commands):
     import verilator_coverage_measure as coverage
     from _sim_results_bridge import parse_junit
-    from sdf_gate_sim import parse_l10_case_stdout, parse_sim_stdout
     files, top, parameters = inputs(project, tool)
     if files:
         from testbench_gen import emit_unit_tbs
@@ -443,11 +471,7 @@ def simulation(project, directory, tool, commands):
             functional = (commands.run(["vvp", executable], cwd=tb.parent)
                           if compiled is not None and compiled.returncode == 0 else compiled)
             if functional is not None and compiled is not None and compiled.returncode == 0:
-                parsed = parse_l10_case_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is None:
-                    parsed = parse_sim_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is not None and parsed["total"] > 0:
-                    failures = parsed["total"] - parsed["passed"]
+                failures = _simulation_failures(functional.stdout + functional.stderr)
             try:
                 data = coverage.verilate_tb_and_run(list(map(str, files)), str(tb),
                     str(run / "build"), str(run), exec_fn=invoke, build_jobs=min(8, container_cpus()))
@@ -458,11 +482,7 @@ def simulation(project, directory, tool, commands):
             if not elaborated and coverage_run is not None:
                 simulator, functional = "Verilator", coverage_run
                 frontend_failures.add(frontend_record)
-                parsed = parse_l10_case_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is None:
-                    parsed = parse_sim_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is not None and parsed["total"] > 0:
-                    failures = parsed["total"] - parsed["passed"]
+                failures = _simulation_failures(functional.stdout + functional.stderr)
         if failures is not None:
             assertions.append(failures)
         native_steps.extend([
