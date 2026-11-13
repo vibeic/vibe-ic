@@ -53,7 +53,7 @@ def test_explicit_moore_binds_output_to_state_only():
     low = block.lower()
     assert "moore" in low
     # the corrected guidance asserts STATE ONLY for an explicit Moore label
-    assert "state only" in low or "state-only" in low, \
+    assert "depends only on registered state" in low, \
         "canonical-circuit skill must say an explicit Moore output reads STATE ONLY"
 
 
