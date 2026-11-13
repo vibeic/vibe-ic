@@ -430,14 +430,9 @@ def _run_opensta_paths(project: Path, sta_netlist: str, sdc: str, spef: str,
     `sta_liberties`, when given, are the cell libraries LibreLane's
     STAPostPNR read for the graded corner; they replace `liberty` for timing
     only."""
-    read_libs = []
-    extra = []
-    for lib in (sta_liberties or [liberty]):
-        liberty_ctr, lib_mount = _tdf._resolve_liberty_mount(project, lib)
-        read_libs.append(f"read_liberty {liberty_ctr}\n")
-        if lib_mount and lib_mount not in extra:
-            extra.append(lib_mount)
-    extra = extra or None
+    resolved, mounts = _tdf._resolve_liberties(project, sta_liberties or liberty, pdk_dir)
+    read_libs = [f"read_liberty {path}\n" for path in resolved]
+    extra = mounts or None
     rpt_rel = "phase2/stage2/dft/pdf/sta_paths.rpt"
     (project / rpt_rel).parent.mkdir(parents=True, exist_ok=True)
     tcl_rel = "phase2/stage2/dft/pdf/_pdf_sta.tcl"
@@ -588,8 +583,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
 
     # 0. AUTHORITATIVE FLOP IDENTIFICATION (shared with DT1) — the design's own
     # Liberty says which cells hold state; their names do not.
+    logic_libraries = (timing_source or {}).get("liberties") or liberty
     lib_text, lib_source = _tdf._liberty_structure_text(
-        project, liberty, pdk_dir, timeout=min(timeout, 120))
+        project, logic_libraries, pdk_dir, timeout=min(timeout, 120))
     lib_seq = _tdf._far.liberty_sequential_cells(lib_text) if lib_text else set()
     base["liberty_source"] = lib_source
     base["liberty_sequential_cells_declared"] = len(lib_seq)
@@ -606,16 +602,11 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     if (project / flat_rel).exists() and (project / flat_rel).stat().st_size > 0:
         base["gate_levelise"] = f"reused existing flat core: {flat_rel}"
     else:
-        liberty_ctr, lib_mount = _tdf._resolve_liberty_mount(project, liberty)
-        # The corner libraries STAPostPNR read also model the netlist's pad
-        # cells; without them a padded top cannot be levelised.
-        if (timing_source or {}).get("liberties"):
-            liberty_ctr = list(timing_source["liberties"])
-            lib_mount = None
+        resolved, mounts = _tdf._resolve_liberties(project, logic_libraries, pdk_dir)
+        liberty_ctr = resolved[0] if len(resolved) == 1 else list(resolved)
         ok, msg = _tdf._gate_levelise(
             project, cut_rel, liberty_ctr, top, flat_rel, pdk_dir,
-            timeout=min(timeout, 300),
-            extra_mounts=([lib_mount] if lib_mount else None))
+            timeout=min(timeout, 300), extra_mounts=mounts or None)
         base["gate_levelise"] = msg
         if not ok:
             base.update({"verdict": "ERROR", "status": "ERROR", "reasons": [msg]})
