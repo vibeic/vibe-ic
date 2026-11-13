@@ -160,7 +160,12 @@ def test_two_d_skips_one_d_rule90():
     q[512]) are both zero (off).
     """
     assert C.synth(rule90, "TopModule") is None
-    assert C1D.synth(rule90, "TopModule") is not None  # 1-D owns it
+    assert C1D.synth(rule90, "TopModule") is None
+    complete = rule90 + (
+        " Wolfram convention. Off-array boundaries are zero."
+        " Left=q[i+1], right=q[i-1]. Positive edge clock. Load high copies data.")
+    assert C.synth(complete, "TopModule") is None
+    assert C1D.synth(complete, "TopModule") is not None
 
 
 def test_one_d_skips_conway():

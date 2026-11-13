@@ -54,11 +54,17 @@ positive edge of the clock.
 """
 
 
+_EXPLICIT_RULE_CONTROLS = (
+    " Wolfram convention. Off-array boundaries are zero."
+    " Left=q[i+1], right=q[i-1]. Load high copies data.\n")
+
+
 # ===========================================================================
 # POSITIVE — the synth fires and is structurally correct
 # ===========================================================================
 def test_rule90_fires_and_wiring_is_correct():
-    rtl = C.synth(_RULE90, "TopModule")
+    assert C.synth(_RULE90, "TopModule") is None
+    rtl = C.synth(_RULE90 + _EXPLICIT_RULE_CONTROLS, "TopModule")
     assert rtl is not None
     # canonical CA interface + sequential load/advance
     assert "output reg [511:0] q" in rtl
@@ -87,8 +93,15 @@ def test_rule110_lookup_matches_prompt_table():
 def test_rule_number_fully_determines_sop():
     # Different rule numbers must produce different next-state logic (general,
     # not name-keyed): rule 90 != rule 110 emitted SOP.
-    r90 = C.synth(_RULE90, "TopModule")
-    r110 = C.synth(_RULE90.replace("Rule 90", "Rule 110"), "TopModule")
+    original110 = _RULE90.replace("Rule 90", "Rule 110")
+    assert C.synth(_RULE90, "TopModule") is None
+    assert C.synth(original110, "TopModule") is None
+    complete = _RULE90.replace(
+        "the XOR of the cell's two\ncurrent neighbours",
+        "the stated Wolfram rule applied to the cell and its two\ncurrent neighbours")
+    r90 = C.synth(complete + _EXPLICIT_RULE_CONTROLS, "TopModule")
+    r110 = C.synth(complete.replace("Rule 90", "Rule 110") + _EXPLICIT_RULE_CONTROLS,
+                   "TopModule")
     assert r90 is not None and r110 is not None
     n90 = re.search(r"wire \[511:0\] nxt = (.+);", r90).group(1)
     n110 = re.search(r"wire \[511:0\] nxt = (.+);", r110).group(1)
