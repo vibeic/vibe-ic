@@ -16,6 +16,7 @@ _HOST_FILES = {
     "execution_modes_portfolio.json", "verify_fail_triage.py",
     "tb_vcs_only_construct_detect.py", "tb_vcs_only_construct_remediate.py",
     "verilator_timing_fallback_check.py", "blindness_audit.py",
+    "eda_image_preflight.py", "harness_verdict_forgery_gate.py",
 }
 
 
@@ -26,7 +27,7 @@ def stage(destination: Path, source: Path = Path(__file__).resolve().parents[1])
         return {name for name in names if name in _PRIVATE_DIRS or name in _HOST_FILES
                 or name.startswith("benchmark_") or (Path(directory) / name).is_symlink()}
     # Copy only runtime roots. Nothing under host benchmark/history is inspected.
-    for name in ("programs", "agents", "skills", "flow", "schemas", "templates"):
+    for name in ("programs", "agents", "skills", "flow", "schemas", "templates", ".claude-plugin"):
         root = source / name
         if root.is_dir() and not root.is_symlink():
             shutil.copytree(root, destination / name, ignore=ignore, dirs_exist_ok=True)

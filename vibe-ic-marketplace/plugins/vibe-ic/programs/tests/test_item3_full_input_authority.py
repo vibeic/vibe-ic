@@ -81,6 +81,34 @@ def test_f003_candidate_default_cannot_supply_expected_ratio():
     assert check.derive_contract('A clock divider using DIV.', ports, {'DIV': 7}, 'out', True) is None
 
 
+def test_f003_native_candidate_cannot_override_input_default():
+    import clock_divider_ratio_oracle_check as check
+    if not check._iverilog():
+        pytest.skip('native simulator unavailable')
+    rtl = '''module divider #(parameter NUM_DIV=8)(input clk, input rst_n, output reg clk_div);
+    integer count;
+    always @(posedge clk or negedge rst_n)
+      if(!rst_n) begin count<=0; clk_div<=0; end
+      else if(count==NUM_DIV/2-1) begin count<=0; clk_div<=~clk_div; end
+      else count<=count+1;
+    endmodule'''
+    r = check.analyze(rtl, 'A clock divider using NUM_DIV. Parameter NUM_DIV default 4.')
+    assert r['verdict'] == 'BLOCK' and r['failure'] == 'ratio_mismatch', r
+    assert r['expected_ratio'] == 4 and r['measured_ratio'] == 8
+
+
+def test_f003_duty_bound_is_not_an_unstated_percentage_band():
+    import clock_divider_ratio_oracle_check as check
+    if not check._iverilog():
+        pytest.skip('native simulator unavailable')
+    rtl = '''module generator #(parameter PERIOD=40)(output reg clk);
+    initial begin clk=0; forever begin #15 clk=1; #25 clk=0; end end
+    endmodule'''
+    r = check.analyze(rtl, 'A clock generator. Parameter PERIOD=40. Duty cycle is 60%.')
+    assert r['verdict'] == 'BLOCK' and r['failure'] == 'duty_mismatch', r
+    assert r['measured_duty'] == 0.625
+
+
 @pytest.mark.parametrize('duty,expected', [('', False), (' Duty cycle is 25%.', True)])
 def test_f003_duty_requires_input(duty, expected):
     import clock_divider_ratio_oracle_check as check
@@ -157,13 +185,20 @@ def test_f016_actual_db_delivery(tmp_path):
     assert 'reset polarity and reset synchronicity from the supplied FSM contract' in body
 
 
-def test_f018_f019_no_score_or_hidden_coverage_promise():
+def test_f019_no_score_denominator_exception():
     author = (ROOT / 'agents/ic-expert-agent.md').read_text()
     assert "flagged designs don't count against pass rate" not in author
-    for path in ['skills/benchmark-verify/SKILL.md', 'skills/spec-to-rtl/SKILL.md', 'benchmark/gates_atomic.py']:
-        body = (ROOT / path).read_text()
-        for claim in ['as complete as\n> the hidden scorer', 'or the hidden TB\n   will catch', 'bug shapes the hidden TB will catch']:
-            assert claim not in body
+
+
+@pytest.mark.parametrize('path,claim', [
+    ('skills/benchmark-verify/SKILL.md', 'as complete as\n> the hidden scorer'),
+    ('skills/spec-to-rtl/SKILL.md', 'or the hidden TB\n   will catch'),
+    ('benchmark/gates_atomic.py', 'bug shapes the hidden TB will catch'),
+])
+def test_f018_local_coverage_does_not_claim_hidden_coverage(path, claim):
+    body = (ROOT / path).read_text()
+    assert claim not in body
+    assert 'spec_coverage_check' in body or 'structural_emit_block' in body
 
 
 def test_f023_measurement_convention_is_conditional():
@@ -188,6 +223,10 @@ def test_f027_verification_sources_stay_in_current_input_or_flow(tmp_path):
     outside.write_text('module tb_private; endmodule')
     (own.parent / 'tb_link.sv').symlink_to(outside)
     assert own in flow_native_adapters.testbenches(project, {})
+    supplied = project / 'input/verification/tb_public.sv'
+    supplied.parent.mkdir(parents=True)
+    supplied.write_text('module tb_public; endmodule')
+    assert flow_native_adapters.testbenches(project, {'testbenches': [str(supplied)]}) == [supplied]
     assert outside not in flow_native_adapters.testbenches(project, {'testbenches': [str(outside)]})
     assert all(p.resolve() != outside for p in flow_native_adapters.testbenches(project, {}))
 
@@ -205,7 +244,7 @@ def test_f036_f037_f038_actual_author_tool_bundle(tmp_path):
     assert (tools / 'programs/port_parser.py').is_file()
     assert (tools / 'agents/ic_expert_db/ic_expert_db.json').is_file()
     assert not (tools / 'benchmark').exists()
-    for name in ['tests', 'calibration', 'cvdp_complete_census_baseline.json', 'benchmark_golden_capture.py', 'verify_fail_triage.py']:
+    for name in ['tests', 'calibration', 'cvdp_complete_census_baseline.json', 'benchmark_golden_capture.py', 'verify_fail_triage.py', 'eda_image_preflight.py', 'harness_verdict_forgery_gate.py']:
         assert not (tools / 'programs' / name).exists()
     assert not list(tools.rglob('execution_modes_portfolio.json'))
     assert not list((ROOT / 'benchmark/canonical_samples').rglob('*.sv'))
@@ -222,3 +261,56 @@ def test_f038_sibling_symlink_is_not_copied(tmp_path):
     staged = stage(tmp_path / 'author_tools', source)
     assert (staged / 'programs/public.py').read_text() == 'VALUE = 9'
     assert not (staged / 'programs/linked.py').exists()
+
+
+def test_f039_staged_archetypes_keep_standards_without_supplying_task_facts(tmp_path):
+    from blind_author_tools import stage
+    tools = stage(tmp_path / 'tools')
+    template = (tools / 'agents/class_kb/templates/crypto-engine.yaml').read_text()
+    reference = (tools / 'agents/defaults/class_reference.yaml').read_text()
+    lesson = (tools / 'agents/lessons/ic_expert_L1.md').read_text()
+    assert 'FIPS-197' in template and 'block_width_bits' in template
+    assert 'sha256_round_count' in reference
+    for body in [template, reference]:
+        assert 'Illustrative sample values' in body and 'not missing task facts' in body
+    assert 'Populate values from the current\ninput' in lesson
+
+
+@pytest.mark.parametrize('stated_top', [None, 'visible'])
+def test_f001_public_gate_keeps_only_input_declared_names(stated_top, tmp_path):
+    import subprocess
+    import shutil
+    import re
+    if not shutil.which('iverilog') or not shutil.which('yosys'):
+        pytest.skip('native frontend unavailable')
+    key = 'cvdp_copilot_synthetic_widget_0001'
+    source = 'module unit(input [7:0] a, output [7:0] y); assign y=a; endmodule\n'
+    prompt = 'Pass the 8-bit input a to output y combinationally.'
+    if stated_top:
+        prompt += '\n```verilog\nmodule visible(input [7:0] a, output [7:0] y);\nendmodule\n```'
+    batch, prompts, out = (tmp_path / n for n in ('draft.jsonl', 'input.jsonl', 'out.jsonl'))
+    batch.write_text(json.dumps({'id': key, 'completion': source}) + '\n')
+    prompts.write_text(json.dumps({'id': key, 'prompt': prompt}) + '\n')
+    result = subprocess.run([sys.executable, str(ROOT / 'benchmark/cvdp_gate.py'),
+                             '--batch', str(batch), '--prompts', str(prompts),
+                             '--out', str(out)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
+    assert len(rows) == 1
+    names = set(re.findall(r'\bmodule\s+(\w+)', rows[0]['completion']))
+    assert names == {'unit'} if stated_top is None else stated_top in names and names <= {'unit', stated_top}
+
+
+def test_f031_recipe_and_result_boundaries_are_preserved(tmp_path):
+    from _reference_flow_boundary import design_input_denial
+    root = tmp_path / 'input/reference_flow'
+    root.mkdir(parents=True)
+    recipe = root / 'config.mk'
+    recipe.write_text('export CLOCK_PERIOD = 10\n')
+    assert design_input_denial(tmp_path, recipe) is None
+    answer = root / 'expected_rules.json'
+    answer.write_text('{}')
+    assert design_input_denial(tmp_path, answer) is not None
+    unknown = root / 'misc.json'
+    unknown.write_text('{}')
+    assert design_input_denial(tmp_path, unknown) is not None

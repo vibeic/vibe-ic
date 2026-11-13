@@ -73,5 +73,3 @@ def test_skip_modify_partial():
 
 def test_skip_with_context():
     assert S.solve(_rec("d", _PROMPT, ctx={"rtl/x.sv": "module x;"})) is None
-
-

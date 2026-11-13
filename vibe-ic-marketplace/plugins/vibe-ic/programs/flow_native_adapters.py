@@ -238,8 +238,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
 def testbenches(project, tool):
     if tool.get("testbenches"):
         paths = [Path(p) if Path(p).is_absolute() else project / p for p in tool["testbenches"]]
-        return [p for p in paths if p.resolve().is_relative_to(project.resolve())
-                and p.resolve().relative_to(project.resolve()).parts[0] in {"input", "phase2"}]
+        return [p for p in paths if p.resolve().is_relative_to(project.resolve())]
     from testbench_gen import is_unit_tb
     paths = []
     for name in ("sim", "sim_unit", "sim_full_stack", "sim_professional"):

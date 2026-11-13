@@ -502,9 +502,9 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
                    reason=(f"spec states {outport} resets to {contract.reset_val} "
                            f"but the RTL resets it to {meas['rstval']}"))
         return res
-    # Finite timestamp resolution is bounded by one driven time unit at each
-    # edge. This is measurement uncertainty, not an unstated duty requirement.
-    duty_uncertainty = 2.0 / mean_p
+    # The measurement trace uses %0f (six decimal places). Bound rounding at
+    # both edges; this is trace precision, not a design duty-cycle allowance.
+    duty_uncertainty = 2e-6 / mean_p
     if contract.duty is not None and mean_duty is not None \
             and abs(mean_duty - contract.duty) > duty_uncertainty:
         res.update(verdict="BLOCK", failure="duty_mismatch",

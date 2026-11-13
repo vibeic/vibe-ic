@@ -30,8 +30,7 @@ directive "get that correct + verified before adding patterns"):
   per-stage-register-insertion template yet; emitting one would risk a wrong function).
 
 §4.05 PARSE-or-SKIP / NO-CHEAT (binding):
-  * NEVER read the golden/reference RTL. `output['context']` is the EMPTY answer slot
-    in CVDP v1.1.0; `input['context']` may hold a buggy/partial skeleton — we parse ONLY
+  * NEVER read the golden/reference RTL. `output['context']` is withheld reference material; `input['context']` may hold a buggy/partial skeleton — we parse ONLY
     its `module ... ( ... );` HEADER (ports/params), NEVER its body logic. The function
     is reconstructed ONLY from the prompt prose; the body is never copied.
   * SKIP (return None) unless the structure is UNAMBIGUOUSLY parseable AND every

@@ -179,7 +179,7 @@ def _verdict(iface: List[dict], inputs: List[str], outputs: List[str],
              gaps: List[dict], have_oracle: bool) -> Tuple[str, str]:
     """Roll per-signal gaps into ONE completeness verdict (general; extracted from
     the proven `_completeness`). `have_oracle` is True when SOME interface source
-    was present (a harness or a supplied port list) — distinguishes 'no interface
+    was present (a supplied header, table or port list) — distinguishes 'no interface
     to bind' (SPEC_ABSENT) from 'interface present but a width missed' (GAP)."""
     has_ext = any(g["kind"] == "INCOMPLETE_EXTRACTION_GAP" for g in gaps)
     has_abs = any(g["kind"] == "INCOMPLETE_SPEC_ABSENT" for g in gaps)
@@ -619,7 +619,7 @@ def assess_spec(prompt: str, inputs: List[str], outputs: List[str], *,
     param_defaults  — OPTIONAL NAME->int param table; default: parsed from `prompt`.
     table           — OPTIONAL test-case hex-column width table; default: {}.
     tb              — ignored legacy argument; no testbench-derived facts.
-    params          — OPTIONAL recognised config-parameter set (harness-driven).
+    params          — OPTIONAL config-parameter names declared by the supplied input.
     ctx_widths      — OPTIONAL name->width from a provided context module header.
 
     Returns the spec dict (same shape as the historical cvdp extract())."""
