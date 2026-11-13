@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -251,6 +252,24 @@ def test_segments_below_the_process_minimum_are_refused():
     with pytest.raises(segments.SegmentRefused) as refused:
         segments.apply(_flat_ir(200.0), 0.3, {}, a3.safe_eval, min_length_um=0.5)
     assert refused.value.status == segments.NOT_REALISABLE
+
+
+def test_impossible_small_segment_is_refused_without_unbounded_count_search():
+    ir = _flat_ir(200.0, r_end=-0.02)
+    program = f'''
+import analog_resistor_segments as segments
+try:
+    segments.apply({ir!r}, 1e-6, {{}}, lambda expression, values: 0, min_length_um=0.5)
+except segments.SegmentRefused as exc:
+    assert exc.status == segments.NOT_REALISABLE
+    print('PDK_MINIMUM_REFUSED')
+else:
+    raise AssertionError('physically impossible segmentation was accepted')
+'''
+    result = subprocess.run([sys.executable, '-c', program], capture_output=True,
+                            text=True, timeout=3)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'PDK_MINIMUM_REFUSED' in result.stdout
 
 
 def test_a_name_collision_is_refused_rather_than_merging_two_nets():

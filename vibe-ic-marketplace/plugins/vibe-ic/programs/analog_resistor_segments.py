@@ -102,6 +102,10 @@ def apply(ir, maximum, env, safe_eval, min_length_um=None):
         if length is None or length <= maximum:
             devices.append(device)
             continue
+        if min_length_um is not None and maximum < min_length_um:
+            raise SegmentRefused(NOT_REALISABLE,
+                                 f"{name}: maximum segment {maximum} um is below "
+                                 f"this PDK's minimum length {min_length_um} um")
         count = _segment_count(length, maximum, added_length)
         each = (length - (count - 1) * added_length) / count
         if each <= 0 or (min_length_um is not None and each < min_length_um):
