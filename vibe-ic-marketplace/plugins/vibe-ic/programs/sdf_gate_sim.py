@@ -2123,7 +2123,7 @@ def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, s
 
 
 def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
-                              sdc_text: str) -> Tuple[str, dict]:
+                              sdc_text: str, *, producer_text: str = "") -> Tuple[str, dict]:
     """Observe existing clocked output captures at their SDC output deadline.
 
     An RTL bench's `@(posedge clk); #1 word = output;` can sample a physical
@@ -2155,7 +2155,7 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
     clock = connections.get(clock_port)
     if not clock:
         return tb_text, {}
-    edits, observations = [], {}
+    edits, observations, deadlines = [], {}, {}
     for port, values in delays.items():
         signal = connections.get(port)
         if len(values) != 1 or not signal or not re.fullmatch(r"[A-Za-z_][\w$]*", signal):
@@ -2163,16 +2163,30 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
         deadline = (period - (next(iter(values)) + uncertainties[0]) * clocks['unit_s']) / unit
         if deadline <= 0:
             continue
+        value = f"{deadline:.9f}".rstrip('0').rstrip('.')
+        if deadline < period / unit:
+            deadlines[signal] = value
         pattern = re.compile(r"(@\(\s*posedge\s+" + re.escape(clock) +
             r"\s*\)\s*;\s*#)([0-9.]+)(\s+[A-Za-z_][\w$]*\s*=\s*" +
             re.escape(signal) + r"\s*;)")
         for match in pattern.finditer(tb_text):
-            value = f"{deadline:.9f}".rstrip('0').rstrip('.')
             edits.append((match.start(2), match.end(2), value))
             observations[port] = {'sample_offset': value, 'bench_default': match[2],
                                   'basis': 'SDC T - output_delay - clock_uncertainty'}
     for a, b, value in sorted(edits, reverse=True):
         tb_text = tb_text[:a] + value + tb_text[b:]
+    if producer_text:
+        from reset_invariant_oracle_tb_gen import (
+            bind_gls_glitch_observations, bind_gls_retention_observations,
+        )
+        tb_text, reset_samples = bind_gls_glitch_observations(
+            tb_text, producer_text, clock, deadlines)
+        observations.update(reset_samples)
+        tb_text, retention_samples = bind_gls_retention_observations(
+            tb_text, producer_text, clock, deadlines, period / unit / 2,
+            {connections[port]: value for port, value in
+             bench_input_delays(tb_text, clocks, sdc_text).items() if port in connections})
+        observations.update(retention_samples)
     return tb_text, observations
 
 
