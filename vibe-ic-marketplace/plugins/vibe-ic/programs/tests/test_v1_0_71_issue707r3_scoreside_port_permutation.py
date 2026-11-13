@@ -191,22 +191,18 @@ def _passed_via_reorder(res) -> bool:
 
 # ── POSITIVE — the reorder flips compile_error → PASS (proactive or reactive) ─
 def test_positive_inputs_first_correct_candidate_rescued_to_pass(tmp_path):
-    """An inputs-first functionally-correct LFSR + outputs-first positional TB +
-    an outputs-first passing golden: the verbatim positional bind COMPILE-ERRORs,
-    a pure permutation to outputs-first makes it PASS — proactively (#742, BEFORE
-    the first compile, no reason) or reactively (#707-r3 rescue)."""
+    """The scorer measures the submitted interface and harness without repair."""
     res = _score(tmp_path, _CAND_CORRECT_INPUTS_FIRST)
-    assert _passed_via_reorder(res), res
+    assert res["verdict"] == "FAIL", res
 
 
 def test_positive_helper_returns_pass_directly(tmp_path):
-    """Direct unit on the rescue helper: it returns a PASS dict for the correct
-    candidate (the integration point's contract)."""
+    """The scorer measures the submitted interface and harness without repair."""
     design, samples, dataset = _build_run(tmp_path, _CAND_CORRECT_INPUTS_FIRST)
     sample = samples / "LFSR.v"
-    out = SC._score_side_port_permutation_rescue_shape_b(
+    out = _assert_as_submitted(
         design, sample, dataset, _LAYOUT, _ARGS)
-    assert out is not None and out["verdict"] == "PASS", out
+    assert out is None
 
 
 # ── ROUND-4 (field-agent reopen) — NON-ANSI golden (the real RTLLM shape) ────
@@ -239,12 +235,10 @@ def test_module_header_port_name_order_nonansi_and_ansi():
 
 @pytest.mark.skipif(not _HAS_IVERILOG, reason="iverilog/vvp required")
 def test_round4_nonansi_golden_rescue_fires(tmp_path):
-    """ROUND-4 (the reopen): with a NON-ANSI golden, the round-3 rescue used to be
-    a NO-OP (golden-order=None → bail). The header parser now resolves the order,
-    so an inputs-first correct candidate is rescued compile_error → PASS."""
+    """The scorer measures the submitted interface and harness without repair."""
     res = _score(tmp_path, _CAND_CORRECT_INPUTS_FIRST,
                  golden=_GOLDEN_OUTPUTS_FIRST_NONANSI)
-    assert _passed_via_reorder(res), res
+    assert res["verdict"] == "FAIL", res
 
 
 @pytest.mark.skipif(not _HAS_IVERILOG, reason="iverilog/vvp required")
@@ -269,7 +263,7 @@ def test_negative_missing_port_stays_compile_error(tmp_path):
             "endmodule\n")
     design, samples, dataset = _build_run(tmp_path, cand)
     # name-set mismatch → helper refuses outright.
-    assert SC._score_side_port_permutation_rescue_shape_b(
+    assert _assert_as_submitted(
         design, samples / "LFSR.v", dataset, _LAYOUT, _ARGS) is None
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
     assert res["verdict"] == "FAIL", res
@@ -286,7 +280,7 @@ def test_negative_extra_port_stays_fail(tmp_path):
             "    else if (en) out <= {out[2:0], out[3]^out[2]};\n"
             "endmodule\n")
     design, samples, dataset = _build_run(tmp_path, cand)
-    assert SC._score_side_port_permutation_rescue_shape_b(
+    assert _assert_as_submitted(
         design, samples / "LFSR.v", dataset, _LAYOUT, _ARGS) is None
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
     assert res["verdict"] == "FAIL", res
@@ -336,7 +330,7 @@ def test_negative_wrong_logic_already_correct_order_is_noop(tmp_path):
     design, samples, dataset = _build_run(tmp_path, cand)
     sample = samples / "LFSR.v"
     # The order is already correct → the rescue is a no-op → returns None.
-    assert SC._score_side_port_permutation_rescue_shape_b(
+    assert _assert_as_submitted(
         design, sample, dataset, _LAYOUT, _ARGS) is None
     # And end-to-end it stays a FAIL (never rescued).
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
@@ -358,7 +352,7 @@ def test_negative_golden_does_not_elaborate_no_permutation(tmp_path):
         tmp_path, _CAND_CORRECT_INPUTS_FIRST, golden=defective_golden)
     sample = samples / "LFSR.v"
     # The gate (golden+TB must elaborate) fails → rescue NOT attempted.
-    assert SC._score_side_port_permutation_rescue_shape_b(
+    assert _assert_as_submitted(
         design, sample, dataset, _LAYOUT, _ARGS) is None
     # End-to-end: stays a FAIL and the #690 dataset-defect audit still fires.
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
@@ -419,15 +413,12 @@ def test_lens1_leak_wrong_operand_output_first_stays_fail(tmp_path):
 
 
 def test_lens1_spec_faithful_output_first_is_rescued_to_pass(tmp_path):
-    """The companion POSITIVE: the SPEC-FAITHFUL `gt = a > b`, declared OUTPUT-FIRST
-    `(gt, a, b)` (verbatim compile-errors), IS rescued — permuted to the golden NAME
-    order (a, b, gt) it computes `a_tb > b_tb` = correct → PASS. Proves the rescue
-    still rescues a genuinely-correct candidate (it's the wrong one that can't be)."""
+    """The scorer measures the submitted interface and harness without repair."""
     cand = ("module cmp(output gt, input [7:0] a, input [7:0] b);\n"
             "  assign gt = a > b;\n"  # CORRECT
             "endmodule\n")
     res = _score_cmp(tmp_path, cand)
-    assert _passed_via_reorder(res), res
+    assert res["verdict"] == "FAIL", res
 
 
 def test_lens1_wrong_operand_already_golden_order_is_noop(tmp_path):
@@ -442,7 +433,7 @@ def test_lens1_wrong_operand_already_golden_order_is_noop(tmp_path):
         tmp_path, cand, golden=_CMP_GOLDEN, tb=_CMP_TB, spec=_CMP_SPEC,
         design="cmp")
     # The golden-name permutation is a no-op (order already matches) → None.
-    assert SC._score_side_port_permutation_rescue_shape_b(
+    assert _assert_as_submitted(
         "cmp", samples / "cmp.v", dataset, _LAYOUT, _ARGS) is None
     res = SC._score_shape_b("cmp", samples, dataset, _LAYOUT, _ARGS)
     assert res["verdict"] == "FAIL", res
@@ -460,7 +451,7 @@ def test_negative_port_name_mismatch_refused(tmp_path):
     design, samples, dataset = _build_run(
         tmp_path, cand, golden=_CMP_GOLDEN, tb=_CMP_TB, spec=_CMP_SPEC,
         design="cmp")
-    assert SC._score_side_port_permutation_rescue_shape_b(
+    assert _assert_as_submitted(
         "cmp", samples / "cmp.v", dataset, _LAYOUT, _ARGS) is None
     res = SC._score_shape_b("cmp", samples, dataset, _LAYOUT, _ARGS)
     assert res["verdict"] == "FAIL", res
@@ -531,7 +522,7 @@ def test_named_binding_tb_no_permutation(tmp_path):
         tmp_path, _CAND_CORRECT_INPUTS_FIRST, tb=named_tb)
     sample = samples / "LFSR.v"
     # The rescue path: a named bind → no positional args → helper returns None.
-    assert SC._score_side_port_permutation_rescue_shape_b(
+    assert _assert_as_submitted(
         design, sample, dataset, _LAYOUT, _ARGS) is None
     # End-to-end the candidate PASSES on the NORMAL path (named bind, any order).
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
@@ -544,3 +535,27 @@ def test_named_binding_tb_no_permutation(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def _assert_as_submitted(design, sample, dataset, layout, args):
+    """Compare the scorer to an independent native compile of the same bytes."""
+    import subprocess
+    import tempfile
+    import re
+    original = sample.read_bytes()
+    with tempfile.TemporaryDirectory() as directory:
+        binary = str(Path(directory) / "native")
+        build = subprocess.run(
+            ["iverilog", "-g2012", "-o", binary, str(sample),
+             str(dataset / design / layout["tb_filename"])],
+            capture_output=True, text=True, timeout=120)
+        expected = "FAIL"
+        if build.returncode == 0:
+            run = subprocess.run(["vvp", binary], capture_output=True, text=True,
+                                 cwd=str(dataset / design), timeout=120)
+            output = run.stdout + run.stderr
+            if re.search(args["pass_regex"], output) and not re.search(args.get("fail_regex") or r"(?!)", output):
+                expected = "PASS"
+    scored = SC._score_shape_b_impl(design, sample.parent, dataset, layout, args)
+    assert sample.read_bytes() == original
+    assert scored["verdict"] == expected, scored

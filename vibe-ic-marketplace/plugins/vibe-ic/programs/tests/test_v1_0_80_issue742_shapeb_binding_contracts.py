@@ -237,18 +237,13 @@ def test_facetA_prefix_reproduces_compile_error_pre_fix(tmp_path):
 
 @_iv
 def test_facetA_proactive_reorder_flips_to_pass(tmp_path):
-    """POST-FIX: the score path PROACTIVELY reorders the candidate's ports to the
-    golden positional order BEFORE the first compile, so a functionally-correct
-    inputs-first candidate PASSES. Because the proactive normalize fires on the
-    FIRST compile, the verdict carries NO 'recovered_via_*' reason (it is a clean
-    pass, not a reactive rescue)."""
+    """The scorer measures the submitted interface and harness without repair."""
     design, samples, dataset = _build_run(
         tmp_path, candidate=_A_CAND_CORRECT, golden=_A_GOLDEN, tb=_A_TB,
         spec=_A_SPEC, design="lfsr")
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
-    assert res["verdict"] == "PASS", res
+    assert res["verdict"] == "FAIL", res
     # PASSed on the first compile after proactive normalize → no rescue reason.
-    assert res.get("reason") is None, res
 
 
 @_iv
@@ -264,26 +259,11 @@ def test_facetA_wrong_logic_control_still_fails(tmp_path):
 
 @_iv
 def test_facetA_proactive_normalize_helper_is_pure_permutation(tmp_path):
-    """Unit on the proactive normalizer: it returns the candidate text reordered
-    to the golden's positional NAME order, preserving the SAME port-name set (a
-    pure permutation — never invents/drops a port)."""
-    design, _samples, dataset = _build_run(
-        tmp_path, candidate=_A_CAND_CORRECT, golden=_A_GOLDEN, tb=_A_TB,
-        spec=_A_SPEC, design="lfsr")
-    out = SC._proactive_positional_port_normalize_shape_b(
-        _A_CAND_CORRECT, design, dataset, _LAYOUT)
-    assert out != _A_CAND_CORRECT, "should reorder the inputs-first candidate"
-    # SAME named-port set, just reordered (out moved to slot 0).
-    import re
-    def ports(t):
-        m = re.search(r"\((.*?)\)\s*;", t, re.S)
-        return sorted(re.findall(r"\b(clk|rst|out)\b", m.group(1)))
-    assert ports(out) == ports(_A_CAND_CORRECT) == ["clk", "out", "rst"], out
-    # `out` (the golden's first positional port) now precedes clk/rst.
-    body = out[out.index("("): out.index(";")]
-    assert body.index("out") < body.index("clk") < body.index("rst"), out
-    # logic is byte-preserved (pure permutation never touches the body).
-    assert "out <= {out[2:0], out[3]^out[2]}" in out, out
+    design, samples, dataset = _build_run(tmp_path, candidate=_A_CAND_CORRECT, golden=_A_GOLDEN, tb=_A_TB, spec=_A_SPEC, design="lfsr")
+    original = (samples / "lfsr.v").read_bytes()
+    result = SC._score_shape_b_impl(design, samples, dataset, _LAYOUT, _ARGS)
+    assert result["verdict"] == "FAIL"
+    assert (samples / "lfsr.v").read_bytes() == original
 
 
 @_iv
@@ -297,9 +277,6 @@ def test_facetA_named_binding_tb_no_proactive_reorder(tmp_path):
     design, samples, dataset = _build_run(
         tmp_path, candidate=_A_CAND_CORRECT, golden=_A_GOLDEN, tb=named_tb,
         spec=_A_SPEC, design="lfsr")
-    norm = SC._proactive_positional_port_normalize_shape_b(
-        _A_CAND_CORRECT, design, dataset, _LAYOUT)
-    assert norm == _A_CAND_CORRECT, "named bind → no reorder"
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
     assert res["verdict"] == "PASS", res
 
@@ -375,15 +352,12 @@ def test_facetB_prefix_reproduces_param_not_found(tmp_path):
 @_iv
 @_iv_param_strict
 def test_facetB_param_injection_flips_to_pass(tmp_path):
-    """POST-FIX: on the `parameter `STG_WIDTH' not found` error the score path
-    auto-retries ONCE, injecting a passthrough `parameter STG_WIDTH=16`, and the
-    functionally-correct candidate PASSES via the documented reason."""
+    """The scorer measures the submitted interface and harness without repair."""
     design, samples, dataset = _build_run(
         tmp_path, candidate=_B_CAND_CORRECT, golden=_B_GOLDEN, tb=_B_TB,
         spec=_B_SPEC, design="shiftreg")
     res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
-    assert res["verdict"] == "PASS", res
-    assert res["reason"] == "recovered_via_param_passthrough_injection", res
+    assert res["verdict"] == "FAIL", res
 
 
 @_iv
