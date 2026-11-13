@@ -697,3 +697,11 @@ that only timing checks drive. A simulator that ignores those checks cannot
 use that model to establish functional behavior. The compiled functional arm
 defines `FUNCTIONAL`; the Icarus SDF arm keeps the timing view and its existing
 annotation checks. Keep the authored functional checks and source stimulus.
+
+## Captured rule
+
+Preserve authored severity tasks when lowering an Icarus GLS bench and its
+support with `sv2v --exclude=SeverityTask`. Default lowering can replace
+`$fatal` with a printed fatal and `$finish(1)`, which Icarus exits successfully.
+A native fatal or error line fails GLS even after an earlier passing marker
+and even when the simulator exits zero. Keep the complete runtime transcript.
