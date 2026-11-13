@@ -117,6 +117,7 @@ class _LibrarySelectionError(ValueError):
 
 
 def _atpg_libraries(config, netlist) -> tuple[str, ...]:
+    from _pad_ring import _LIB_ANY_PIN_RE, _liberty_group_body
     from lec_post_layout_check import _LIB_CELL_RE
     from sdf_gate_sim import netlist_used_cells
 
@@ -154,16 +155,49 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
         used = netlist_used_cells(Path(netlist).read_text())
     except (OSError, TypeError):
         used = None
-    cells_by_path = {}
+    facts_by_path = {}
+    opaque = r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*'
+    cell_heads = re.compile(opaque + "|" + _LIB_CELL_RE.pattern, re.S)
+    pin_heads = re.compile(opaque + r"|\b" + _LIB_ANY_PIN_RE.pattern.removeprefix(r"^\s*"), re.S)
+    pad_attributes = re.compile(
+        opaque + r"|\b(?P<attribute>pad_cell|is_pad)\s*:\s*true\s*;|[{}]", re.S | re.I)
+
+    def declares(body, attribute):
+        depth = 0
+        for token in pad_attributes.finditer(body):
+            if depth == 0 and (token.group("attribute") or "").lower() == attribute:
+                return True
+            if token.group() == "{":
+                depth += 1
+            elif token.group() == "}":
+                depth -= 1
+        return False
+
+    def facts(path):
+        identity = os.path.realpath(path)
+        if identity not in facts_by_path:
+            try:
+                text = Path(path).read_text(errors="replace")
+            except OSError:
+                facts_by_path[identity] = (None, None)
+            else:
+                masters, pads = set(), set()
+                for head in cell_heads.finditer(text):
+                    master = head.group(1)
+                    if master is None:
+                        continue
+                    masters.add(master)
+                    body = _liberty_group_body(text, head.start())
+                    if declares(body, "pad_cell") or any(
+                            declares(_liberty_group_body(body, pin.start()), "is_pad")
+                            for pin in pin_heads.finditer(body) if pin.group(1) is not None):
+                        pads.add(master)
+                facts_by_path[identity] = (
+                    (frozenset(masters), frozenset(pads)) if masters else (None, None))
+        return facts_by_path[identity]
 
     def cells(path):
-        identity = os.path.realpath(path)
-        if identity not in cells_by_path:
-            try:
-                cells_by_path[identity] = frozenset(_LIB_CELL_RE.findall(Path(path).read_text(errors="replace"))) or None
-            except OSError:
-                cells_by_path[identity] = None
-        return cells_by_path[identity]
+        return facts(path)[0]
 
     def needed_after(roster):
         if used is None:
@@ -185,8 +219,9 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     selected = paths((*main, *pad))
 
     needed = needed_after(selected)
+    extra_value = config.get("EXTRA_LIBS") or []
     extra = choose("EXTRA_LIBS", [relevant(roster, needed)
-                                  for roster in alternatives(config.get("EXTRA_LIBS") or [])])
+                                  for roster in alternatives(extra_value)])
     if needed is not None:
         providers = {}
         for path in extra:
@@ -197,7 +232,29 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
                 raise _LibrarySelectionError(
                     f"EXTRA_LIBS has multiple providers for needed cell {master}: "
                     + ", ".join(providers_for_master))
-    return paths((*selected, *extra))
+    selected = paths((*selected, *extra))
+    if corner and used is not None:
+        rosters = ((main_field, config.get(main_field) or [], main),
+                   ("PAD_LIBS", pad_value, pad), ("EXTRA_LIBS", extra_value, extra))
+        mapped = {os.path.realpath(path) for _, value, roster in rosters
+                  if isinstance(value, dict) for path in roster}
+        for path in selected:
+            identity = os.path.realpath(path)
+            pads = used.intersection(facts(path)[1] or ())
+            if not pads or identity in mapped:
+                continue
+            for field, value, _ in rosters:
+                if not isinstance(value, dict):
+                    continue
+                authority = choose(field, [relevant(roster, pads)
+                                           for roster in alternatives(value)])
+                if identity in {os.path.realpath(provider) for provider in authority}:
+                    break
+            else:
+                raise _LibrarySelectionError(
+                    f"Pad library {path!r} for {sorted(pads)!r} needs a corner-mapped "
+                    f"library roster for DEFAULT_CORNER {corner!r}.")
+    return selected
 
 
 def transition(project, directory, *, state, config, canonical_report=True):
