@@ -615,6 +615,75 @@ def test_unstated_interface_width_stays_unresolved_from_public_entry(tmp_path):
         assert row.get("lsb") is None, row
 
 
+@pytest.mark.parametrize("header,row,expected,symbolic", [
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | optional | payload", None, None),
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | ≥ 1-bit | payload", None, None),
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | | payload", None, None),
+    ("Signal | Direction | Package pin | Type | Description",
+     "data_in | input | 40 | payload_t | payload", None, "payload_t"),
+    ("Signal | Direction | Package pin | Description",
+     "data_in[7:0] | input | 40 | payload", 8, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in[DATA_W-1:0] | input | 40 | payload", "[DATA_W-1:0]", "DATA_W-1:0"),
+    ("Port group | Direction | Package pin | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package start pin | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin LSB | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | 40-47 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | 40, 41 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | - | payload", None, None),
+])
+def test_package_assignment_does_not_override_interface_uncertainty(
+        tmp_path, header, row, expected, symbolic):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    count = len(header.split("|"))
+    text = ("# External interface\n\n| " + header + " |\n|"
+            + "---|" * count + "\n| " + row + " |\n")
+    extracted = {"ports.md": text}
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        port = next(port for port in doc[key] if port["name"] == "data_in")
+        assert port.get("width") == expected, port
+        assert port.get("width_symbolic") == symbolic, port
+        assert not any(field.startswith("_package") or field == "_width_declared"
+                       for field in port), port
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_unknown_width_wins_over_package_assignment_in_any_document_order(
+        tmp_path, reverse):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    inputs = [
+        ("ports.md", "# External interface\n\n"
+         "| Signal | Width | Direction | Description |\n"
+         "|---|---|---|---|\n| data_in | | input | payload |\n"),
+        ("bond_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin | Description |\n"
+         "|---|---|---|---|\n| data_in | input | 40 | payload |\n"),
+    ]
+    extracted = dict(reversed(inputs) if reverse else inputs)
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        port = next(port for port in doc[key] if port["name"] == "data_in")
+        assert port.get("width") is None, port
+        assert port.get("msb") is None, port
+        assert port.get("lsb") is None, port
+
+
 @pytest.mark.parametrize("header,row,width,description", [
     ("Signal | Direction | Package pin | Width | Description",
      "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
