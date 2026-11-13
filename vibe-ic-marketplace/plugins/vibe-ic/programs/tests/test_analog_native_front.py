@@ -734,3 +734,78 @@ def test_a05_conflicting_explicit_alias_methods_refuse_before_native_run(tmp_pat
     assert result['status'] == 'FAIL', result
     assert 'conflicting source measurement methods' in result['detail']
     assert not any(program == '@ngspice' for program, _, _ in commands.calls)
+
+
+def test_a05_refreshes_generated_netlist_after_topology_changes(tmp_path):
+    import shutil
+    simulator = shutil.which('ngspice')
+    if simulator is None:
+        pytest.skip('native ngspice required')
+    project, declared, _ = _op_project(tmp_path)
+    bdir = project / 'phase3/analog/cell_alpha'
+    declared['spec'] = {'specs': [{'name': 'Vout', 'min': .79, 'max': .81, 'unit': 'V',
+        'measurement': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}}]}
+    topology = {'testbench': {}, 'chosen_bottom_ohm': 2000}
+    _put(project, 'phase3/analog/cell_alpha/topology.json', topology)
+    netlist = bdir / 'cell_alpha.sp'
+    def circuit(bottom):
+        return ('* _provenance: producer=analog_a3_netlist_emit schema=1\n'
+                '.subckt cell_alpha supply out\nRtop supply out 1k\n'
+                f'Rbottom out 0 {bottom}\n.ends cell_alpha\n')
+    netlist.write_text(circuit(1000))
+    class ProducerAndNative(Commands):
+        def __call__(self, program, args, *, cwd=None, outputs=None):
+            if program == 'analog_a3_netlist_emit.py':
+                self.calls.append((program, args, cwd))
+                netlist.write_text(circuit(json.loads((bdir / 'topology.json').read_text())['chosen_bottom_ohm']))
+                return {'returncode': 0, 'stdout': '', 'stderr': ''}
+            if program == '@ngspice':
+                self.calls.append((program, args, cwd))
+                result = subprocess.run([simulator, *map(str, args)], cwd=cwd, capture_output=True, text=True)
+                return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+            return super().__call__(program, args, cwd=cwd, outputs=outputs)
+    commands = ProducerAndNative(mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['op_measurements']['vout'] == pytest.approx(.8)
+    assert 'Rbottom out 0 2000' in netlist.read_text()
+
+
+def test_a05_keeps_user_supplied_netlist_when_topology_exists(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    before = netlist.read_bytes()
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert netlist.read_bytes() == before
+    assert not any(program == 'analog_a3_netlist_emit.py' for program, _, _ in commands.calls)
+
+
+def test_a05_does_not_refresh_generated_netlist_while_block_is_active(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    netlist.write_text('* _provenance: producer=analog_a3_netlist_emit schema=1\n' + netlist.read_text())
+    before = netlist.read_bytes()
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {'active_blocks': ['cell_alpha']}, commands)
+    assert result['status'] == 'NOT_MEASURED', result
+    assert netlist.read_bytes() == before
+    assert not any(program in ('analog_a3_netlist_emit.py', '@ngspice') for program, _, _ in commands.calls)
+
+
+def test_a05_preserves_user_netlist_that_mentions_the_producer(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    netlist.write_text('* User-authored circuit; do not regenerate.\n'
+                       '* A comparison with analog_a3_netlist_emit is planned.\n'
+                       + netlist.read_text())
+    before = netlist.read_bytes()
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert netlist.read_bytes() == before
+    assert not any(program == 'analog_a3_netlist_emit.py' for program, _, _ in commands.calls)
