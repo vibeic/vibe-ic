@@ -114,6 +114,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from uuid import uuid4
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -452,8 +453,8 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
     L.append("  output trig;")
     for b, _, _ in pairs:
         L.append(f"  wire {cid(b)}_f1d, {cid(b)}_g2d, {cid(b)}_fbd;")
-    for n, _ in prim_out:
-        L.append(f"  wire {n}_g2, {n}_fb, {n}_f1;")
+    for n, r in prim_out:
+        L.append(f"  wire {r + ' ' if r else ''}{n}_g2, {n}_fb, {n}_f1;")
 
     def instance(mod, iname, q_of, dsuf, posuf):
         c = [f".{n}({n})" for n, _ in prim_in]
@@ -470,7 +471,7 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
              "fbd", "_fb")                                           # frame2 faulty (launched)
 
     terms = [f"({cid(b)}_g2d ^ {cid(b)}_fbd)" for b, _, _ in pairs]
-    terms += [f"({n}_g2 ^ {n}_fb)" for n, _ in prim_out]
+    terms += [f"(|({n}_g2 ^ {n}_fb))" for n, _ in prim_out]
     L.append("  assign trig = " + (" | ".join(terms) if terms else "1'b0") + ";")
     L.append("endmodule")
     return "\n".join(L) + "\n"
@@ -1287,11 +1288,61 @@ def _detect_sat_solver(project: Path, pdk_dir: Path | None,
     return chosen
 
 
+def _loc_model_ports(prim_in, prim_out, pairs):
+    def raw(name):
+        return name.lstrip('\\').rstrip()
+
+    return {
+        "format": "yosys_wavejson",
+        "primary_inputs": [{"name": raw(n), "range": r} for n, r in prim_in],
+        "primary_outputs": [{"name": raw(n), "range": r} for n, r in prim_out],
+        "scan_state": [{"instance": b, "input": raw(pi), "output": raw(po),
+                        "initial": "s" + re.sub(r'\W', '_', b) + "_q",
+                        "launch": "s" + re.sub(r'\W', '_', b) + "_f1d",
+                        "capture": "s" + re.sub(r'\W', '_', b) + "_g2d"}
+                       for b, pi, po in pairs],
+        "primary_output_signals": [{"port": raw(n), "range": r,
+                                    "launch": raw(n) + "_f1", "capture": raw(n) + "_g2"}
+                                   for n, r in prim_out],
+    }
+
+
+def _loc_model_signals(ports):
+    names = [item["name"] for item in ports["primary_inputs"]]
+    names += [item[key] for item in ports["scan_state"] for key in ("initial", "launch", "capture")]
+    names += [item[key] for item in ports["primary_output_signals"] for key in ("launch", "capture")]
+    return list(dict.fromkeys(names))
+
+
+def _native_model_files(project, entries):
+    models, missing = [], []
+    for entry in entries:
+        (models if (project / entry["path"]).is_file() else missing).append(entry)
+    return {"models": models, "missing_models": missing}
+
+
+def _native_model_directory(project, directory):
+    path = directory / ("models-" + uuid4().hex)
+    path.mkdir()
+    return path.relative_to(project).as_posix()
+
+
+def _capture_control(value):
+    name, separator, level = value.rpartition("=")
+    if (not separator or level not in ("0", "1")
+            or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*|\\[^\s;\"#]+", name) is None):
+        raise argparse.ArgumentTypeError("capture control must be NAME=0 or NAME=1")
+    return name, int(level)
+
+
 def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
                         faults: list, prim_in_names: list[str],
-                        select_solver: str = "") -> str:
+                        select_solver: str = "", *, model_directory: str | None = None,
+                        show_signals: list[str] | None = None,
+                        capture_controls: dict[str, int] | None = None) -> str:
     """Solve each requested fault in one native SAT batch."""
-    show = " ".join(f"-show {n}" for n in prim_in_names)
+    show = " ".join(f"-show {n}" for n in (show_signals or prim_in_names))
+    controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
     # #ATPG-SAT: route the per-fault prove at a modern external CDCL solver
     # (kissat/cadical) wired into the fork's `sat` command when the image
     # supports it. The built-in ezMiniSAT (MiniSAT-2.2) times out (ABORT) on the
@@ -1309,8 +1360,9 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
         "design -save baseflat",
         f"log {_SETUP_MARKER}",
     ]
-    for net, kind, stuck, init in faults:
+    for index, (net, kind, stuck, init) in enumerate(faults):
         raw = net.lstrip('\\')
+        export = f" -dump_json /work/{model_directory}/{index:06d}.json" if model_directory else ""
         L += [
             "design -load baseflat",
             # SOUND stuck-at injection on the flat faulty-instance net (see
@@ -1322,7 +1374,7 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
             f"connect -nomap -set fb.{raw} {stuck}",
             f"log VIBEICTDF {raw} {kind}",
             "sat -prove trig 0 "
-            f"{sel}-set f1.{raw} {init} {show}".rstrip(),
+            f"{sel}-set f1.{raw} {init} {controls} {show}{export}".rstrip(),
         ]
     return "\n".join(L) + "\n"
 
@@ -1465,7 +1517,8 @@ def _to_container_path(project: Path, p: str) -> str:
 def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
                  top: str, clock: str, dff_cells: str | None,
                  floor: float | None, max_faults: int, pdk_dir: Path | None,
-                 timeout: int = 1800
+                 timeout: int = 1800,
+                 capture_controls: dict[str, int] | None = None,
                  ) -> tuple[int, dict]:
     """Full producer. Returns (exit_code, report_dict)."""
     dft_dir = (_pl.dft_dir(project) if _pl is not None
@@ -1623,24 +1676,33 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
 
     miter_text = build_loc_miter(_top, prim_in, prim_out, pairs)
     (project / miter_rel).write_text(miter_text)
+    model_directory = _native_model_directory(project, tdf_dir)
+    model_ports = _loc_model_ports(prim_in, prim_out, pairs)
+    model_ports["capture_controls"] = dict(capture_controls or {})
 
     base["sat_solver"] = "native default"
 
     def _run_batch(sample, tag):
         batch = _build_batch_script(flat_rel, miter_rel, _top, sample,
-                                    prim_in_names)
+                                    prim_in_names, model_directory=model_directory,
+                                    show_signals=_loc_model_signals(model_ports),
+                                    capture_controls=capture_controls)
         batch = _local_script(project, batch, pdk_dir)
         batch_rel = f"phase2/stage2/dft/tdf/_tdf_{tag}.ys"
         (project / batch_rel).write_text(batch)
         t0 = time.time()
-        ec, out, err = _run_in_docker(project, f"yosys /work/{batch_rel}",
+        ec, out, err = _run_in_docker(project, "yosys " + shlex.quote(f"/work/{batch_rel}"),
                                       timeout=timeout, pdk_dir=pdk_dir)
         return ec, (out + "\n" + err), time.time() - t0
 
     faults, _ = sample_faults(all_faults, max_faults)
     real_ec, log, real_elapsed = _run_batch(faults, "batch")
-    (tdf_dir / "sat_run.log").write_text(log[-200000:])
+    (tdf_dir / "sat_run.log").write_text(log)
     results, example, setup_done = _parse_batch_log(log, faults, prim_in_names)
+    model_ports.update(_native_model_files(project, [
+        {"net": n, "kind": k, "path": f"{model_directory}/{index:06d}.json"}
+        for index, (n, k, verdict) in enumerate(results) if verdict == "DET"]))
+    base["native_two_pattern_models"] = model_ports
 
     tool_err = [(n, k) for n, k, v in results if v == "TOOL_ERROR"]
     if tool_err or real_ec:
@@ -1791,6 +1853,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dff-cells", default=None,
                    help="Flop cell names for `fault cut` (auto-detected + "
                         "unioned when omitted)")
+    p.add_argument("--capture-control", action="append", type=_capture_control, default=[],
+                   help="Fix a documented capture-mode input as NAME=0 or NAME=1; may be repeated.")
     coverage = p.add_mutually_exclusive_group()
     coverage.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
                    help=f"TDF logic-coverage floor %% (chosen; default "
@@ -1879,7 +1943,8 @@ def main(argv: list[str] | None = None) -> int:
         project, netlist_rel=args.netlist, cut_rel=args.cut_netlist,
         liberty=args.liberty, top=args.top, clock=args.clock,
         dff_cells=args.dff_cells, floor=None if args.observe_only else args.floor, max_faults=args.max_faults,
-        pdk_dir=pdk_dir, timeout=args.timeout)
+        pdk_dir=pdk_dir, timeout=args.timeout,
+        capture_controls=dict(args.capture_control))
 
     if args.json:
         json_path = Path(args.json)

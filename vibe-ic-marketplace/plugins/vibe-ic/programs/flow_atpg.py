@@ -101,7 +101,18 @@ def declared_stuck_at_checks(project, *, config=None, metrics=None):
     return _declared_coverage_checks(project, "final_test_pattern_coverage")
 
 
-def transition(project, directory, *, state, config):
+def _capture_controls(project, clock=None):
+    from flow_dft_steps import scan_intent
+    from librelane.steps import StepException
+
+    try:
+        chain, _ = scan_intent(project)
+    except StepException:
+        return {}
+    return {chain["scan_enable"]: 0, chain["scan_in"]: 0, **({clock: 0} if clock else {})}
+
+
+def transition(project, directory, *, state, config, canonical_report=True):
     from flow_native_adapters import Commands
 
     state, config = state or {}, config or {}
@@ -116,11 +127,18 @@ def transition(project, directory, *, state, config):
     commands = Commands(directory)
     report = directory / "transition_fault_atpg_run.json"
     relative = lambda path: os.path.relpath(path, project)
-    process = commands.run([sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
+    argv = [sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
         project, "--netlist", relative(netlist), "--clock", clocks[0], "--top", config["DESIGN_NAME"],
         "--liberty", libraries[0], "--cut-netlist", relative(directory / "cut_netlist.v"),
-        "--max-faults", "0", "--observe-only", "--json", report])
+        "--max-faults", "0", "--observe-only", "--json", report]
+    for name, level in _capture_controls(project, clocks[0]).items():
+        argv += ["--capture-control", f"{name}={level}"]
+    process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
+    if report.is_file() and canonical_report:
+        canonical = project / "reports/phase2/dft/transition_coverage.json"
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        canonical.write_text(report.read_text())
     metrics = {key: data[key] for key in ("tdf_test_coverage_pct", "tdf_fault_coverage_pct",
                "tdf_faults_total", "tdf_faults_sampled", "tdf_faults_graded", "detected", "redundant", "aborted")
                if data.get(key) is not None}
@@ -157,7 +175,7 @@ def stuck_at(project, directory, *, state, config):
     commands = Commands(directory)
     report = directory / "fault_atpg_run.json"
     try:
-        _, reset = scan_intent(project)
+        chain, reset = scan_intent(project)
     except StepException as exc:
         return {"ran": False, "exit_code": None, "detail": str(exc)}
     targets = [check["limit"]["min"] for check in declared_stuck_at_checks(project)
@@ -166,10 +184,16 @@ def stuck_at(project, directory, *, state, config):
         "--netlist", os.path.relpath(state["nl"], project), "--clock", clocks[0], "--pdk", "custom",
         "--reset", reset["signal"], "--cell-model-path", " ".join(map(str, models)), "--json", report]
     argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
+    argv += ["--bypassing", chain["scan_enable"] + "=0",
+             "--bypassing", chain["scan_in"] + "=0"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
+    if report.is_file():
+        canonical = project / "reports/phase2/dft/coverage.json"
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        canonical.write_text(report.read_text())
     metrics = {key: data[key] for key in ("coverage_pct", "test_coverage_pct", "faults_total", "faults_detected")
                if data.get(key) is not None}
     valid = (data.get("coverage_measured") is True and data.get("atpg_exit") == 0
@@ -239,7 +263,8 @@ def path_delay(project, directory, *, state, config):
         liberty=main[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
         k=0, floor=None,
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
-        timing_source={"corner": corner, "liberties": selected})
+        timing_source={"corner": corner, "liberties": selected},
+        capture_controls=_capture_controls(project, clocks[0]))
     report = directory / "path_delay_coverage.json"
     report.write_text(json.dumps(data, indent=2) + "\n")
     canonical = project / "reports/phase2/dft/path_delay_coverage.json"
@@ -293,22 +318,109 @@ def small_delay(project, directory, *, config):
                       + "; ".join(data.get("reasons", []))}
 
 
+def _native_pattern_manifest(project, directory, *, state, config):
+    import atpg_pattern_replay as producer
+    from l_doc_consumer_contract import l_doc_fields
+    from librelane.steps import StepException
+
+    l20 = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+    fields = l_doc_fields(json.loads(l20.read_text())) if l20.is_file() else {}
+    required = set(fields.get("fault_models") or ["stuck_at"])
+    plans = [("stuck_at", "coverage.json"), ("transition", "transition_coverage.json"),
+             ("path_delay", "path_delay_coverage.json")]
+    if "small_delay" in required:
+        required.add("path_delay")
+    cases, models, missing, details = [], [], [], []
+    for model, report_name in plans:
+        if model not in required:
+            continue
+        try:
+            folder = directory / model
+            folder.mkdir(parents=True, exist_ok=True)
+            if model == "transition":
+                # Physical stitching can move scan_out to a different state bit.
+                native_folder = folder / "atpg"
+                details.append("Transition patterns generated on the final implementation; early coverage retained.")
+                native_folder.mkdir()
+                generation = transition(project, native_folder, state=state, config=config,
+                                        canonical_report=False)
+                missing.extend(step for step in generation.get("native_steps", []) if step["status"] != "PASS")
+                source = native_folder / "transition_fault_atpg_run.json"
+            else:
+                source = project / "reports/phase2/dft" / report_name
+            report = json.loads(source.read_text())
+            if model == "stuck_at":
+                verdict = ("ERROR" if report.get("atpg_exit") not in (None, 0) else
+                           "PASS" if report.get("atpg_exit") == 0 and report.get("coverage_measured") is True
+                           else "NOT_MEASURED")
+            else:
+                verdict = report.get("verdict")
+            if verdict != "PASS":
+                failed = verdict in {"ERROR", "FAIL"}
+                missing.append({"name": model + " native generation", "ran": failed,
+                    "exit_code": 1 if failed else None, "status": "FAIL" if failed else "NOT_MEASURED",
+                    "detail": "Native ATPG generation verdict " + str(verdict)})
+            if model == "stuck_at":
+                path = producer.prepare_stuck_at_replay(project, folder, state=state, config=config)
+            else:
+                path = producer.prepare_two_pattern_replay(project, folder, state=state, config=config,
+                                                          report=report, model_name=model)
+            manifest = json.loads(path.read_text())
+            cases.extend(manifest["cases"])
+            models.extend(manifest.get("models") or [])
+        except (StepException, OSError, ValueError) as exc:
+            missing.append({"name": model + " native patterns", "ran": False, "exit_code": None,
+                            "status": "NOT_MEASURED", "detail": str(exc)})
+    if "small_delay" in required:
+        try:
+            grade = json.loads((project / "reports/phase2/dft/sdd_coverage.json").read_text())
+            verdict = grade.get("verdict")
+            if verdict != "PASS":
+                failed = verdict in {"ERROR", "FAIL"}
+                missing.append({"name": "small_delay native grading", "ran": failed,
+                    "exit_code": 1 if failed else None, "status": "FAIL" if failed else "NOT_MEASURED",
+                    "detail": "Native small-delay grading verdict " + str(verdict)})
+            if not grade.get("sdd_records"):
+                raise StepException("Native small-delay grading has no path population")
+            details.append("Small-delay grading reuses the path-delay LOC population; replayed once.")
+        except (StepException, OSError, ValueError) as exc:
+            missing.append({"name": "small_delay native patterns", "ran": False, "exit_code": None,
+                            "status": "NOT_MEASURED", "detail": str(exc)})
+    for model in sorted(required - {"stuck_at", "transition", "path_delay", "small_delay"}):
+        missing.append({"name": str(model) + " native patterns", "ran": False, "exit_code": None,
+                        "status": "NOT_MEASURED", "detail": "No native pattern importer for this fault model."})
+    path = directory / "pattern_replay.json"
+    if cases:
+        path.write_text(json.dumps({"compile_flags": "-g2012 -DFUNCTIONAL",
+            "models": list(dict.fromkeys(models)), "cases": cases}, indent=2) + "\n")
+    return path, missing, " ".join(details)
+
+
 def final_patterns(project, directory, *, state, config):
     from flow_native_adapters import Commands
     from librelane.state import DesignFormat
     from librelane.steps import StepError, StepException
     from librelane_plugins.librelane_plugin_vibeic import TestPatternReplay
+    from uuid import uuid4
 
     config, state = config or {}, state or {}
-    manifest = Path(config.get("VIBEIC_PATTERN_MANIFEST") or project / "phase2/stage2/dft/pattern_replay.json")
-    if not manifest.is_absolute():
-        manifest = project / manifest
-    if not manifest.is_file() or not state.get("nl"):
-        return Commands(directory).result(detail="Final pattern replay needs native pattern/testbench input and the implementation netlist; a scan-flush bench is not manufacturing-pattern replay.")
+    started = time.perf_counter()
+    if not state.get("nl"):
+        return Commands(directory).result(detail="Final pattern replay needs the implementation netlist.")
+    directory = project / "phase2/stage2/dft/replay" / ("run-" + uuid4().hex)
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest, missing, preparation = _native_pattern_manifest(project, directory, state=state, config=config)
+    if not manifest.is_file():
+        result = Commands(directory).result(detail="Final pattern replay needs native manufacturing patterns. " + preparation)
+        if missing:
+            result["native_steps"] = missing
+            if any(step["status"] == "FAIL" for step in missing):
+                result.update(ran=True, exit_code=1)
+        result["tool_seconds"] = time.perf_counter() - started
+        return result
     step = SimpleNamespace(id=TestPatternReplay.id, step_dir=str(directory),
         config={"VIBEIC_PATTERN_MANIFEST": str(manifest)}, _run=TestPatternReplay._run)
-    started = time.perf_counter()
-    metrics, code, status, detail = {}, 0, "PASS", ""
+    metrics, code, status, detail = {}, 0, "PASS", preparation
     try:
         _, metrics = TestPatternReplay.run(step, {DesignFormat.NETLIST: state["nl"]})
     except (StepException, FileNotFoundError) as exc:
@@ -324,5 +436,5 @@ def final_patterns(project, directory, *, state, config):
     return {"ran": ran, "exit_code": code, "metrics": metrics,
             "reports": [str(manifest), *map(str, directory.rglob("*.json")), *map(str, directory.rglob("*.log"))],
             "tool_seconds": time.perf_counter() - started,
-            "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}],
+            "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}, *missing],
             "detail": detail + " Native pattern-bench results only; export roundtrip errors have no native measurement."}

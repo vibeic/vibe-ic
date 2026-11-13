@@ -92,6 +92,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -301,8 +302,8 @@ def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
     L.append("  output ok;")
     for b, _, _ in pairs:
         L.append(f"  wire {_cid(b)}_f1d, {_cid(b)}_g2d;")
-    for n, _ in prim_out:
-        L.append(f"  wire {n}_f1, {n}_g2;")
+    for n, r in prim_out:
+        L.append(f"  wire {r + ' ' if r else ''}{n}_f1, {n}_g2;")
 
     def instance(iname, q_of, dsuf, posuf):
         c = [f".{n}({n})" for n, _ in prim_in]
@@ -478,7 +479,10 @@ def _parse_period_ns(project: Path, sdc: str) -> float | None:
 
 
 def _build_pdf_batch(flat_rel: str, miters_rel: str, specs: list,
-                     prim_in_names: list[str], select_solver: str = "") -> str:
+                     prim_in_names: list[str], select_solver: str = "", *,
+                     model_directory: str | None = None,
+                     show_signals: list[str] | None = None,
+                     capture_controls: dict[str, int] | None = None) -> str:
     """One Yosys script that solves every (path, variant) miter in a single
     process via design -save/-load. Each entry: reload base, select the miter
     module, flatten, mark, `sat -prove ok 0` with the primary inputs -show'd so
@@ -490,16 +494,19 @@ def _build_pdf_batch(flat_rel: str, miters_rel: str, specs: list,
     large LOC miters here (and DT3/SDD reuses these verdicts verbatim, so this
     fix covers DT2 AND DT3). `-select-solver` is EMPTY → built-in engine
     (unchanged) on an image without the backend. chip/PDK/vendor-AGNOSTIC."""
-    show = " ".join(f"-show {n}" for n in prim_in_names)
+    show = " ".join(f"-show {n}" for n in (show_signals or prim_in_names))
+    controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
     sel = f"-select-solver {select_solver} " if select_solver else ""
     L = [f"read_verilog /work/{flat_rel} /work/{miters_rel}", "design -save base"]
     for idx, variant, mod in specs:
+        export = (f" -dump_json /work/{model_directory}/{idx}.json"
+                  if model_directory and variant == "nr" else "")
         L += [
             "design -load base",
             f"hierarchy -top {mod}",
             "flatten",
             f"log VIBEICPDF {idx} {variant}",
-            f"sat -prove ok 0 {sel}{show}".rstrip(),
+            f"sat -prove ok 0 {sel}{controls} {show}{export}".rstrip(),
         ]
     return "\n".join(L) + "\n"
 
@@ -545,7 +552,8 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
                  top: str, clock: str, dff_cells: str | None, k: int,
                  floor: float | None, timing_fraction: float, pdk_dir: Path | None,
                  timeout: int = 1800,
-                 timing_source: dict | None = None) -> tuple[int, dict]:
+                 timing_source: dict | None = None,
+                 capture_controls: dict[str, int] | None = None) -> tuple[int, dict]:
     """Full PDF ATPG producer. Returns (exit_code, report_dict).
 
     `timing_source` is `librelane_contract.post_pnr_timing_inputs`'s answer
@@ -731,16 +739,27 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
 
     (project / miters_rel).write_text("\n".join(miters))
     base["sat_solver"] = "native default"
-    batch = _build_pdf_batch(flat_rel, miters_rel, specs, prim_in_names)
+    model_directory = _tdf._native_model_directory(project, pdf_dir)
+    model_ports = _tdf._loc_model_ports(prim_in, prim_out, pairs)
+    model_ports["capture_controls"] = dict(capture_controls or {})
+    batch = _build_pdf_batch(flat_rel, miters_rel, specs, prim_in_names,
+                             model_directory=model_directory,
+                             show_signals=_tdf._loc_model_signals(model_ports),
+                             capture_controls=capture_controls)
     batch = _tdf._local_script(project, batch, pdk_dir)
     batch_rel = "phase2/stage2/dft/pdf/_pdf_batch.ys"
     (project / batch_rel).write_text(batch)
     ec, out, err = _tdf._run_in_docker(
-        project, f"yosys /work/{batch_rel}", timeout=timeout, pdk_dir=pdk_dir)
+        project, "yosys " + shlex.quote(f"/work/{batch_rel}"), timeout=timeout, pdk_dir=pdk_dir)
     log = out + "\n" + err
-    (pdf_dir / "sat_run.log").write_text(log[-300000:])
+    (pdf_dir / "sat_run.log").write_text(log)
 
     verdicts, examples = _parse_pdf_batch_log(log, specs, prim_in_names)
+    model_ports.update(_tdf._native_model_files(project, [
+        {"idx": str(idx), "variant": "nr", "path": f"{model_directory}/{idx}.json"}
+        for idx, variant, _ in specs
+        if variant == "nr" and verdicts.get((str(idx), variant)) == "DET"]))
+    base["native_two_pattern_models"] = model_ports
     if ec:
         base.update({"verdict": "ERROR", "status": "ERROR",
                      "reasons": [f"PDF SAT failed (yosys exit {ec})",
@@ -826,6 +845,8 @@ def main(argv: list[str] | None = None) -> int:
                         "netlist's name/first module when omitted)")
     p.add_argument("--dff-cells", default=None,
                    help="Flop cells for `fault cut` (auto-detected if omitted)")
+    p.add_argument("--capture-control", action="append", type=_tdf._capture_control, default=[],
+                   help="Fix a documented capture-mode input as NAME=0 or NAME=1; may be repeated.")
     p.add_argument("--k", type=int, default=DEFAULT_K,
                    help=f"Number of longest paths to grade (DISCLOSED; default "
                         f"{DEFAULT_K}; <=0 = all LOC-launchable)")
@@ -929,7 +950,8 @@ def main(argv: list[str] | None = None) -> int:
         spef=args.spef, liberty=args.liberty, top=args.top, clock=args.clock,
         dff_cells=args.dff_cells, k=args.k, floor=None if args.observe_only else args.floor,
         timing_fraction=args.timing_fraction, pdk_dir=pdk_dir,
-        timeout=args.timeout, timing_source=timing_source)
+        timeout=args.timeout, timing_source=timing_source,
+        capture_controls=dict(args.capture_control))
 
     if args.json:
         json_path = Path(args.json)

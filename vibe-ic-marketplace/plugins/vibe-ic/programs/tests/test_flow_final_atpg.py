@@ -41,6 +41,7 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
         calls.append(argv)
         assert argv[argv.index("--reset") + 1] == "rst"
         assert "--no-transition" not in argv
+        assert [argv[index + 1] for index, value in enumerate(argv) if value == "--bypassing"] == ["shift=0", "sin=0"]
         if declared is None:
             assert "--observe-only" in argv
             assert "--min-coverage" not in argv
