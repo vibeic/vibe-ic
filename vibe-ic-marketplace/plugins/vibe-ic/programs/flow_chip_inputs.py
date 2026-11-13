@@ -72,18 +72,19 @@ def _scan_ports(project: Path, core_ports: list[dict]) -> list[dict]:
     return result
 
 
-def _scan_source_documents(project: Path):
+def _interface_source_documents(project: Path, scanned: list[str]):
     from l_doc_consumer_contract import load_l_doc, l_doc_fields
     from step_input_scope import deny_segments, DENY_FILENAME_RE
     from _reference_flow_boundary import has_name_word, ORACLE_TREE_SEGMENTS
 
     _, document = load_l_doc(project, "L20")
-    sources = l_doc_fields(document).get("scan_topology_scan", {}).get("documents_scanned", [])
+    sources = [*scanned, *l_doc_fields(document).get(
+        "scan_topology_scan", {}).get("documents_scanned", [])]
     project_root = project.resolve()
     root = (project / "input/docs").resolve()
     excluded = set(deny_segments())
     result = []
-    for source in sources:
+    for source in dict.fromkeys(sources):
         path = project / source
         resolved = path.resolve()
         if not resolved.is_relative_to(root):
@@ -104,15 +105,12 @@ def _scan_source_documents(project: Path):
 
 
 def _interface_pad_sides(project: Path, ports: list[dict], params: dict, scanned: list[str]):
-    from _reference_flow_boundary import has_name_word, ORACLE_TREE_SEGMENTS
     from l20_dft_scan_topology_extract import _HEADING_RE, _INTENT_OPTION_RE
 
     by_name = {port["name"]: port for port in ports}
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
     sides = {side: [] for side in SIDES}
     for path in scanned:
-        if has_name_word(Path(path).stem, ORACLE_TREE_SEGMENTS):
-            continue
         columns, fence, sections = None, None, []
         for line in (project / path).read_text(errors="replace").splitlines():
             marker = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
@@ -283,19 +281,21 @@ def _native_core(project: Path, core_config: dict, destination: Path, on_tool_ru
 
 def _side_ports(project: Path, ports: list[dict]):
     placement, params, unreadable, scanned = placement_docs.read_project_placement(project)
-    for source in _scan_source_documents(project):
-        if source in scanned:
-            continue
-        scanned.append(source)
+    interface_sources = _interface_source_documents(project, scanned)
+    interface_params = {}
+    for source in interface_sources:
+        if source not in scanned:
+            scanned.append(source)
         try:
             text = (project / source).read_text(errors="replace")
             for name, value in placement_docs.parse_parameter_defaults(text).items():
-                if name in params and params[name] != value:
-                    raise placement_docs.PadPlacementError(
-                        "L_DOC_PARAMETER_DEFAULT_AMBIGUOUS",
-                        f"parameter {name!r} is given two different defaults "
-                        f"({params[name]} and {value}) across the design's own documents")
-                params[name] = value
+                for defaults in (params, interface_params):
+                    if name in defaults and defaults[name] != value:
+                        raise placement_docs.PadPlacementError(
+                            "L_DOC_PARAMETER_DEFAULT_AMBIGUOUS",
+                            f"parameter {name!r} is given two different defaults "
+                            f"({defaults[name]} and {value}) across the design's own documents")
+                    defaults[name] = value
         except OSError as exc:
             unreadable.append({"file": source, "reason": placement_docs.pathless_os_error(exc)})
         except placement_docs.PadPlacementError as exc:
@@ -316,7 +316,7 @@ def _side_ports(project: Path, ports: list[dict]):
         for side in SIDES:
             for name in [*declared.get(side, []), *groups.get(side, [])]:
                 sides[side].extend(by_name.get(name, [name]))
-    for side, names in _interface_pad_sides(project, ports, params, scanned).items():
+    for side, names in _interface_pad_sides(project, ports, interface_params, interface_sources).items():
         sides[side].extend(name for name in names if name not in sides[side])
     assigned = [bit for side in sides.values() for bit in side]
     if len(set(assigned)) != len(assigned):
