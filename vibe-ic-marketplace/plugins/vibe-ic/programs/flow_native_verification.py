@@ -666,7 +666,7 @@ def gls_signal_netlist(directory, netlist, text, used, closure, config, commands
     for name in used:
         pins = roles.get(name)
         if (classes.get(name) in {"CORE SPACER", "CORE WELLTAP"} and pins
-                and all(direction == "INOUT" and use in {"POWER", "GROUND"}
+                and all(direction in {"", "INOUT"} and use in {"POWER", "GROUND"}
                         for direction, use in pins.values())):
             physical_candidates.add(name)
     for instance in native._INSTANCE_STMT_RE.finditer(text):
