@@ -632,6 +632,108 @@ def _emit_retention_oracle(case: dict, dut: str, inputs, outputs, inouts,
     return "\n".join(lines) + "\n"
 
 
+def bind_gls_glitch_observations(tb_text: str, producer_text: str, clock: str,
+                                deadlines: dict) -> tuple[str, dict]:
+    """Observe this producer's reset response without moving its release event."""
+    if ("// family=RESET_GLITCH_NO_RACE (reset_invariant_oracle_tb_gen)" not in producer_text
+            or "// Auto-generated RESET-INVARIANT oracle TB for case=" not in producer_text):
+        return tb_text, {}
+    pulse = re.compile(
+        r"(?P<edge>    @\(posedge " + re.escape(clock) + r"\);)\n"
+        r"    @\(negedge " + re.escape(clock) + r"\);\n"
+        r"(?P<check>    if \(\((?P<signal>[A-Za-z_$]\w*)\) === 1'b1\) begin\n"
+        r".*?\n    end)\n"
+        r"(?P<release>    [A-Za-z_$]\w* = 1'b[01];)\n"
+        r"(?=    for \(_i = 0;)", re.DOTALL)
+    matches = list(pulse.finditer(tb_text))
+    if len(matches) != 1:
+        return tb_text, {}
+    match = matches[0]
+    checked = set(re.findall(r"if \(\^\(([A-Za-z_$]\w*)\) === 1'bx\)", tb_text))
+    checked.add(match['signal'])
+    if not checked <= deadlines.keys() or len({deadlines[name] for name in checked}) != 1:
+        return tb_text, {}
+    offset = deadlines[match['signal']]
+    sampling = f"      @(posedge {clock}); @(negedge {clock});"
+    after = tb_text[match.end():]
+    if after.count(sampling) != 1:
+        return tb_text, {}
+    replacement = (match['edge'] + "\n    fork\n      begin\n        #" + offset + ";\n"
+                   + match['check'] + "\n      end\n      begin\n"
+                   + f"        @(negedge {clock});\n" + match['release']
+                   + "\n      end\n    join\n")
+    after = after.replace(sampling, f"      @(posedge {clock}); #{offset};", 1)
+    return (tb_text[:match.start()] + replacement + after,
+            {name: {'sample_offset': offset, 'bench_default': 'negedge',
+                    'basis': 'SDC T - output_delay - clock_uncertainty',
+                    'reset_release': 'unchanged negedge'} for name in sorted(checked)})
+
+
+def bind_gls_retention_observations(tb_text: str, producer_text: str, clock: str,
+                                    deadlines: dict, half_period: float,
+                                    input_arrivals: dict) -> tuple[str, dict]:
+    """Bind the request launch and six effective reset edges to the native SDC."""
+    headers = [line[len(RETENTION_HEADER):] for line in producer_text.splitlines()
+               if line.startswith(RETENTION_HEADER)]
+    if len(headers) != 1:
+        return tb_text, {}
+    try:
+        memory = json.loads(headers[0])
+        checked = {memory[role] for role in ('we', 'waddr', 'wdata')}
+    except (ValueError, KeyError, TypeError):
+        return tb_text, {}
+    if not checked <= deadlines.keys() or len({deadlines[name] for name in checked}) != 1:
+        return tb_text, {}
+    offset = deadlines[memory['we']]
+    after_negedge = float(offset) - half_period
+    if not 0 <= after_negedge < half_period:
+        return tb_text, {}
+    pending = (f"    for (active_cycles = 0; active_cycles < {RETENTION_ACTIVE_CYCLES} && !pending_found; "
+               f"active_cycles = active_cycles + 1) begin\n      @(negedge {clock});")
+    sampling = f"        @(posedge {clock}); @(negedge {clock});"
+    task = "  task observe_reset(input integer arm);\n    begin\n"
+    if any(tb_text.count(text) != 1 for text in (pending, sampling, task)):
+        return tb_text, {}
+    reset = re.search(r"\n      (?P<signal>[A-Za-z_$]\w*) = (?P<asserted>1'b[01]);\n"
+                      r"      for \(edge_number = 0;", tb_text)
+    start = tb_text.index(pending)
+    condition = re.search(r"\n      if \((.*?)\) pending_found = 1;",
+                          tb_text[start:tb_text.index("\n    end", start)], re.DOTALL)
+    records = [line for line in tb_text.splitlines()
+               if '$display("RESET_RETENTION PENDING address=' in line]
+    failures = [line.strip() for line in tb_text.splitlines()
+                if "if (errors != 0)" in line and "invalid write transaction" in line]
+    if (not reset or not condition or len(records) != 1 or len(failures) != 1
+            or reset['signal'] not in input_arrivals
+            or not 0 <= float(input_arrivals[reset['signal']]) < 2 * half_period):
+        return tb_text, {}
+    # A request observed late in a cycle launches at the next SDC edge. Its
+    # first effective sample is the following edge, before the memory NBA.
+    launch = ("      if (arm == 1) begin\n"
+              + f"        @(posedge {clock}); {reset['signal']} <= {reset['asserted']};\n"
+              + '        $display("RESET_RETENTION LEGAL_LAUNCH time=%t", $realtime);\n'
+              + f"        @(posedge {clock});\n"
+              + f"        if (!({condition[1]})) begin\n"
+              + "          " + failures[0] + "\n"
+              + '          $display("RESET_RETENTION NOT_MEASURED: no non-idempotent pending write at the SDC reset capture");\n'
+              + "          $finish;\n        end\n"
+              + '        $display("RESET_RETENTION VALID_CAPTURE time=%t", $realtime);\n'
+              + records[0] + "\n      end\n")
+    wait = f"{after_negedge:.9f}".rstrip('0').rstrip('.')
+    text = tb_text.replace(records[0], records[0].replace('PENDING address=', 'SEARCH_PENDING address='), 1)
+    text = text.replace(task, task + launch, 1)
+    text = text.replace(pending, pending + f" #{wait};", 1)
+    text = text.replace(sampling,
+        f"        if (arm == 0 || edge_number != 0) @(posedge {clock}); #{offset};", 1)
+    return (text, {name: {'sample_offset': offset, 'bench_default': 'negedge',
+                         'basis': 'SDC T - output_delay - clock_uncertainty',
+                         'pending_offset_after_negedge': wait,
+                         'reset_launch': 'next SDC posedge',
+                         'effective_reset_capture': 'following SDC posedge before memory NBA',
+                         'reset_input_arrival': input_arrivals[reset['signal']]}
+                   for name in sorted(checked)})
+
+
 def bind_gls_retention_startup(tb_text: str, producer_text: str, clock: dict,
                                input_delays: dict) -> tuple[str, dict]:
     """Launch only this producer's initial reset release on the SDC clock.
