@@ -124,3 +124,28 @@ def test_an_escaped_bit_named_net_is_spelt_as_yosys_names_the_flat_wire():
     assert "connect -nomap -set fb.c[0] 1'b0" in script and "-set f1.c[0] 1'b0" in script
     assert "fb.\\c[0]" not in script and "f1.\\c[0]" not in script
     assert "log VIBEICTDF c[0] STR" in script and "connect -nomap -set fb.n1 1'b1" in script
+
+
+def test_final_transition_generation_uses_final_view_without_replacing_early_coverage(tmp_path, monkeypatch):
+    import flow_atpg
+    early = tmp_path / "reports/phase2/dft/transition_coverage.json"
+    early.parent.mkdir(parents=True)
+    early.write_text('{"netlist":"early.v","tdf_test_coverage_pct":99}\n')
+    original = early.read_bytes()
+    folder = tmp_path / "final-models"
+    folder.mkdir()
+    def run(self, argv, **kwargs):
+        argv = list(map(str, argv))
+        assert argv[argv.index("--netlist") + 1] == "final.v"
+        assert argv[argv.index("--cut-netlist") + 1] == "final-models/cut_netlist.v"
+        Path(argv[argv.index("--json") + 1]).write_text(json.dumps({
+            "verdict": "PASS", "netlist": "final.v", "tdf_test_coverage_pct":100}))
+        self.records.append({"exit_code": 0, "log": str(self.directory / "native.log")})
+        return subprocess.CompletedProcess(argv, 0)
+    monkeypatch.setattr(adapters.Commands, "run", run)
+    result = flow_atpg.transition(tmp_path, folder, state={"nl": str(tmp_path / "final.v")},
+        config={"CLOCK_PORT":"clk", "DESIGN_NAME":"core", "LIB":{"*":["native.lib"]}},
+        canonical_report=False)
+    assert result["native_steps"][0]["status"] == "PASS"
+    assert early.read_bytes() == original
+    assert json.loads((folder / "transition_fault_atpg_run.json").read_text())["netlist"] == "final.v"

@@ -1838,6 +1838,7 @@ def run_fault(
     cell_model_override: str | None = None,
     dff_cells_override: str | None = None,
     json_out: "Path | str | None" = None,
+    bypassing: list[str] | None = None,
 ) -> tuple[int, dict]:
     """Run Fault cut+atpg in the Docker container. Returns (exit, report_dict).
 
@@ -2090,6 +2091,8 @@ def run_fault(
     atpg_cmd += ["--reset", _bypass_name]
     if reset_active_low and _bypass_name != _ATPG_NO_RESET_BYPASS:
         atpg_cmd += ["--reset-active-low"]
+    for control in bypassing or []:
+        atpg_cmd += ["--bypassing", shlex.quote(control)]
     generation_target = min_coverage
     if generation_target is not None:
         atpg_cmd += ["-m", str(generation_target)]
@@ -2356,6 +2359,7 @@ def run_fault(
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
             "generation_target_pct": generation_target,
+            "bypassed_inputs": list(bypassing or []),
             "stuck_at_ge_target": None if min_coverage is None or not measured else coverage_ratio >= min_coverage,
             "atpg_exit": ec,
             # Retry history + crash classification, so a consumer can tell "the
@@ -2438,7 +2442,7 @@ def run_fault(
                         coverage_rel=cov_out, liberty=_activation_lib,
                         cell_model=eff_cell_model, clock=clock,
                         target=generation_target,
-                        mounted_root=_activation_root,
+                        mounted_root=_activation_root, bypassing=bypassing,
                         execute=lambda argv: _run_docker(
                             project, argv, pdk_dir=pdk_dir, supervised=True))
                     if output_activation_recovery["verdict"] == "RECOVERED":
@@ -2610,6 +2614,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-transition", action="store_true",
                    help="Skip the transition (at-speed) fault-model pass "
                         "entirely (stuck-at only).")
+    p.add_argument("--bypassing", action="append", default=[],
+                   help="Pass a documented fixed input, NAME=0 or NAME=1, to native Fault; repeat for multiple inputs.")
     p.add_argument("--tv-count", type=int, default=100,
                    help="Initial test-vector batch size (default 100)")
     p.add_argument("--json", help="Write report JSON to this path "
@@ -2659,6 +2665,7 @@ def main(argv: list[str] | None = None) -> int:
         cell_model_override=args.cell_model_path,
         dff_cells_override=args.dff_cells,
         json_out=json_path,
+        bypassing=args.bypassing,
     )
 
     # Idempotent safety net: run_fault writes coverage.json itself on every path

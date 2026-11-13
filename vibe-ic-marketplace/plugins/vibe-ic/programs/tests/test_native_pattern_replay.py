@@ -88,6 +88,44 @@ def test_native_pattern_replay_rejects_wrong_implementation(tmp_path):
     assert result["runs"][0]["marker_count"] == 0
 
 
+@pytest.mark.parametrize("outcome,wrong_netlist,expected", [
+    ("pass", False, "NOT_MEASURED"), ("fail", False, "NOT_MEASURED"), ("pass", True, "NOT_MEASURED"),
+])
+def test_diagnostic_manifest_without_native_manufacturing_data_is_unmeasured(
+        tmp_path, outcome, wrong_netlist, expected):
+    import flow_engine as engine
+    import flow_native_adapters as adapters
+
+    instance, state, _ = _subject(tmp_path, outcome, wrong_netlist=wrong_netlist)
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "final_test_pattern_replay")
+    config = {"VIBEIC_PATTERN_MANIFEST": instance.config["VIBEIC_PATTERN_MANIFEST"]}
+    native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "steps" / row["name"],
+        row["tool"], {}, state={"nl": state[DesignFormat.NETLIST]}, config=config))
+    result = engine.finish_step(tmp_path, row, row["tool"], native, config,
+                                {"requires_dft": True}, elapsed=0)
+
+    assert result["status"] == expected
+    assert "export_roundtrip_errors" not in result["native_metrics"]
+    observation = next(item for item in result["observations"]
+                       if item["metric"] == "export_roundtrip_errors")
+    assert observation["status"] == "NOT_MEASURED"
+    assert observation["values"] == {}
+
+
+def test_final_replay_row_still_requires_native_patterns(tmp_path):
+    import flow_engine as engine
+    import flow_native_adapters as adapters
+
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "final_test_pattern_replay")
+    native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "steps" / row["name"],
+        row["tool"], {}, state={"nl": str(tmp_path / "missing.v")}, config={}))
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {},
+                                {"requires_dft": True}, elapsed=0)
+    assert result["status"] == "NOT_MEASURED"
+
+
 def _timed_subject(tmp_path, *, sdf=None):
     instance, state, folder = _subject(tmp_path)
     netlist = Path(state[DesignFormat.NETLIST])
@@ -217,8 +255,8 @@ def test_native_replay_has_no_clock_cutoff(tmp_path, monkeypatch):
     assert PatternReplayStep.run(instance, state)[1]["final_pattern_good_machine_errors"] == 0
 
 
-@pytest.mark.parametrize("wrong_netlist,expected", [(False, "NOT_MEASURED"), (True, "FAIL")])
-def test_selected_pattern_row_uses_native_results_and_keeps_roundtrip_unmeasured(tmp_path, wrong_netlist, expected):
+@pytest.mark.parametrize("wrong_netlist,expected", [(False, "NOT_MEASURED"), (True, "NOT_MEASURED")])
+def test_selected_pattern_row_requires_native_manufacturing_data(tmp_path, wrong_netlist, expected):
     import flow_engine as engine
     import flow_native_adapters as adapters
 
@@ -227,8 +265,116 @@ def test_selected_pattern_row_uses_native_results_and_keeps_roundtrip_unmeasured
     result = adapters.execute(tmp_path, tmp_path / "row", row["tool"], {},
         state={"nl": state[DesignFormat.NETLIST]}, config=instance.config)
     native = engine.ToolResult(**result)
-    assert native.ran
-    assert "final_pattern_good_machine_errors" in native.metrics
+    assert not native.ran
+    assert "final_pattern_good_machine_errors" not in native.metrics
     assert "export_roundtrip_errors" not in native.metrics
     checks = engine.measure(row["checks"], native.metrics, {}, {"requires_dft": True})
     assert engine.evaluate(native, checks) == expected
+
+
+@pytest.mark.parametrize("required,expected", [(["stuck_at"], "PASS"),
+    (["stuck_at", "transition"], "NOT_MEASURED"),
+    (["stuck_at", "unsupported_model"], "NOT_MEASURED")])
+def test_generated_native_manifest_keeps_partial_replay_and_missing_models(
+        tmp_path, monkeypatch, required, expected):
+    import atpg_pattern_replay as producer
+    import flow_atpg
+    import flow_engine as engine
+
+    instance, state, _ = _subject(tmp_path)
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {"fault_models": required}}))
+    reports = tmp_path / "reports/phase2/dft"
+    reports.mkdir(parents=True)
+    (reports / "coverage.json").write_text(json.dumps({"coverage_measured": True, "atpg_exit": 0}))
+    source = Path(instance.config["VIBEIC_PATTERN_MANIFEST"])
+    monkeypatch.setattr(producer, "prepare_stuck_at_replay", lambda *args, **kwargs: source)
+    result = flow_atpg.final_patterns(tmp_path, tmp_path / "row",
+        state={"nl": state[DesignFormat.NETLIST]}, config={})
+    native = engine.ToolResult(**result)
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "final_test_pattern_replay")
+    checks = engine.measure(row["checks"], native.metrics, {}, {"requires_dft": True})
+    assert engine.evaluate(native, checks) == expected
+    assert native.metrics["final_pattern_good_machine_errors"] == 0
+    assert native.metrics["vibeic__pattern_replay__vector__count"] == 2
+    manifest = next(Path(path) for path in native.reports if Path(path).name == "pattern_replay.json")
+    assert manifest.is_relative_to(tmp_path / "phase2/stage2/dft/replay")
+    assert (manifest.parent / "pattern_replay_results.json").is_file()
+
+
+@pytest.mark.parametrize("verdict,expected", [("PASS", "PASS"), ("ERROR", "FAIL"),
+                                               ("NOT_MEASURED", "NOT_MEASURED")])
+def test_partial_native_models_never_hide_the_producer_verdict(tmp_path, monkeypatch, verdict, expected):
+    import atpg_pattern_replay as producer
+    import flow_atpg
+    import flow_engine as engine
+
+    instance, state, _ = _subject(tmp_path)
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {"fault_models": ["transition"]}}))
+    reports = tmp_path / "reports/phase2/dft"
+    reports.mkdir(parents=True)
+    (reports / "transition_coverage.json").write_text(json.dumps({"verdict": verdict}))
+    _stub_final_transition(monkeypatch, verdict, state[DesignFormat.NETLIST])
+    monkeypatch.setattr(producer, "prepare_two_pattern_replay",
+                        lambda *args, **kwargs: Path(instance.config["VIBEIC_PATTERN_MANIFEST"]))
+    result = flow_atpg.final_patterns(tmp_path, tmp_path / "row",
+        state={"nl": state[DesignFormat.NETLIST]}, config={})
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "final_test_pattern_replay")
+    native = engine.ToolResult(**result)
+    assert native.metrics["final_pattern_good_machine_errors"] == 0
+    assert engine.evaluate(native, engine.measure(row["checks"], native.metrics, {},
+                                                 {"requires_dft": True})) == expected
+
+
+@pytest.mark.parametrize("source", ["explicit", "default"])
+def test_printed_pass_without_dut_or_pattern_execution_is_not_final_replay(tmp_path, source):
+    import flow_atpg
+    instance, state, _ = _subject(tmp_path)
+    manifest = Path(instance.config["VIBEIC_PATTERN_MANIFEST"])
+    data = json.loads(manifest.read_text())
+    Path(data["cases"][0]["testbench"]).write_text('module pattern_tb; initial begin $display("VIBEIC_PATTERN_REPLAY PASS declared 2"); $finish; end endmodule\n')
+    config = instance.config if source == "explicit" else {}
+    if source == "default":
+        target = tmp_path / "phase2/stage2/dft/pattern_replay.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps(data))
+    result = flow_atpg.final_patterns(tmp_path, tmp_path / "row",
+        state={"nl": state[DesignFormat.NETLIST]}, config=config)
+    assert result["ran"] is False
+    assert "final_pattern_good_machine_errors" not in result["metrics"]
+    assert all(step["status"] == "NOT_MEASURED" for step in result["native_steps"])
+
+
+@pytest.mark.parametrize("verdict,expected", [("ERROR", "FAIL"), ("NOT_MEASURED", "NOT_MEASURED")])
+def test_native_generation_failure_without_any_replay_case_keeps_its_status(tmp_path, monkeypatch, verdict, expected):
+    import flow_atpg
+    import flow_engine as engine
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {"fault_models": ["transition"]}}))
+    reports = tmp_path / "reports/phase2/dft"
+    reports.mkdir(parents=True)
+    (reports / "transition_coverage.json").write_text(json.dumps({"verdict": verdict}))
+    netlist = tmp_path / "core.v"
+    netlist.write_text("module core; endmodule\n")
+    _stub_final_transition(monkeypatch, verdict, str(netlist))
+    native = engine.ToolResult(**flow_atpg.final_patterns(tmp_path, tmp_path / "row",
+        state={"nl": str(netlist)}, config={}))
+    assert "final_pattern_good_machine_errors" not in native.metrics
+    assert engine.evaluate(native, []) == expected
+
+
+def _stub_final_transition(monkeypatch, verdict, final_netlist):
+    import flow_atpg
+    def generate(project, directory, *, state, config, canonical_report):
+        assert state["nl"] == final_netlist
+        assert canonical_report is False
+        (directory / "transition_fault_atpg_run.json").write_text(json.dumps({"verdict": verdict}))
+        return {"native_steps": []}
+    monkeypatch.setattr(flow_atpg, "transition", generate)

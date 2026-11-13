@@ -3798,8 +3798,11 @@
       },
       {
         "old_name": "export_roundtrip_errors",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "The native replay tool reports good-machine mismatches but produces no export/import roundtrip measurement. Report that item as NOT_MEASURED; native pattern replay remains required.",
+        "native_metrics": [
+          "export_roundtrip_errors"
+        ]
       }
     ],
     "implemented_security_and_debug_access": [

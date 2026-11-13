@@ -4890,24 +4890,27 @@
           },
           "unit": "count",
           "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
-        },
+        }
+      ],
+      "legacy_id": {
+        "registry": "D72",
+        "native": []
+      },
+      "observations": [
         {
           "metric": "export_roundtrip_errors",
-          "operator": "==",
-          "limit": 0,
+          "native_metrics": [
+            "export_roundtrip_errors"
+          ],
           "when": "requires_dft",
           "source": {
             "file": "flow/flow109.json",
             "line": 17086
           },
           "unit": "count",
-          "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+          "reason": "The native replay tool reports good-machine mismatches but produces no export/import roundtrip measurement. Report that item as NOT_MEASURED; native pattern replay remains required."
         }
-      ],
-      "legacy_id": {
-        "registry": "D72",
-        "native": []
-      }
+      ]
     },
     {
       "name": "implemented_security_and_debug_access",
