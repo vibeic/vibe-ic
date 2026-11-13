@@ -157,3 +157,24 @@ def test_a6_consumes_one_native_batch_in_selected_runtime(tmp_path, native, monk
     assert len(calls) == 1
     assert 'w=0.58u' in (work / 'unit_lvs_source.spice').read_text()
     assert 'w=.57u' in source.read_text()
+
+
+def test_a6_local_runtime_resolves_native_magicrc_without_docker(tmp_path, native, monkeypatch):
+    import analog_a6_native_pv as pv
+    run, calls, pdk = native
+    source = tmp_path / 'unit.sp'
+    source.write_text('.subckt unit d g s b\nM1 d g s b sg13_lv_nmos w=.57u l=1u ng=2\n.ends unit\n')
+    (tmp_path / 'layout_provenance.json').write_text(json.dumps({
+        'pdk_sources': {'magic_tech': str(pdk / 'libs.tech/magic/ihp-sg13g2.tech')}}))
+    work = tmp_path / 'work'
+    monkeypatch.setattr(pv, '_tool_on_path', lambda *args: 'klayout')
+    monkeypatch.setattr(pv, '_to_container_path', lambda container, path: path)
+    def execute(container, cmd, **kwargs):
+        assert container == 'host'
+        if cmd.startswith('magic '):
+            return 0, run((work / 'unit_mos_widths.tcl').read_text()), ''
+        return 1, '', 'stop after comparison preparation'
+    monkeypatch.setattr(pv, '_docker_exec', execute)
+    pv._klayout_lvs_runset_runner('deck.lvs', 'raw.gds', str(source), 'unit', 'host', work)
+    assert len(calls) == 1
+    assert 'w=0.58u' in (work / 'unit_lvs_source.spice').read_text()

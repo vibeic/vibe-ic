@@ -590,10 +590,13 @@ def _klayout_lvs_runset_runner(deck: str, gds: str, netlist: str, block: str,
         from analog_a7_post_layout_emit import layout_tech
         from analog_a8_hardmacro_emit import magicrc_for
         tech = layout_tech(Path(netlist).parent).stem
-        rc, root, _ = _docker_exec_raw(container, 'printf "%s" "${PDK_ROOT:-}"')
-        if rc != 0:
-            raise RuntimeError("selected runtime did not answer PDK_ROOT")
-        magicrc = magicrc_for(root.strip(), container, tech)
+        if container == "host":
+            root = os.environ.get("PDK_ROOT", "")
+        else:
+            rc, root, _ = _docker_exec_raw(container, 'printf "%s" "${PDK_ROOT:-}"')
+            if rc != 0:
+                raise RuntimeError("selected runtime did not answer PDK_ROOT")
+        magicrc = magicrc_for(root.strip(), "" if container == "host" else container, tech)
         script_path = work / f"{block}_mos_widths.tcl"
         script_path.write_text(script_text)
         rc, out, err = _docker_exec(
