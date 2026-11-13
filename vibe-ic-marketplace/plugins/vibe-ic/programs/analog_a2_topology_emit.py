@@ -6221,6 +6221,8 @@ def read_sizing_inputs(project: Path, block: str) -> Dict[str, Any]:
 
     Geometry uses the IR's micrometre units. This input does not waive source
     requirements or establish convergence; native measurements must do that.
+    max_resistor_segment_um chooses a contact-correct series implementation;
+    any document-declared maximum remains binding.
     """
     path = project / _CANONICAL_ANALOG / block / "sizing_inputs.json"
     if not path.is_file():
@@ -6231,15 +6233,16 @@ def read_sizing_inputs(project: Path, block: str) -> Dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise SizingInputsInvalid(f"cannot read sizing_inputs.json: {exc}") from exc
     if not isinstance(data, dict) or set(data) - {
-            "knobs", "device_parameters", "matched_gain_length_um", "topology_evidence", "rationale"}:
-        raise SizingInputsInvalid("sizing_inputs.json expects knobs, device_parameters, optional matched_gain_length_um, topology_evidence and rationale")
+            "knobs", "device_parameters", "matched_gain_length_um", _segments.FIELD, "topology_evidence", "rationale"}:
+        raise SizingInputsInvalid("sizing_inputs.json expects knobs, device_parameters, optional matched_gain_length_um or max_resistor_segment_um, topology_evidence and rationale")
     for key in ("knobs", "device_parameters"):
         if not isinstance(data.get(key, {}), dict):
             raise SizingInputsInvalid(f"sizing_inputs.{key} must be an object")
     if "topology_evidence" in data and not isinstance(data["topology_evidence"], dict):
         raise SizingInputsInvalid("sizing_inputs.topology_evidence must be an object")
-    if "matched_gain_length_um" in data:
-        _positive_sizing_number(data["matched_gain_length_um"], "matched_gain_length_um")
+    for key in ("matched_gain_length_um", _segments.FIELD):
+        if key in data:
+            _positive_sizing_number(data[key], key)
     data["input_view"] = {"path": str(path)}
     return data
 
@@ -8058,6 +8061,13 @@ def emit_for_block(project: Path, entry: Dict[str, Any],
     try:
         max_segment_um = _segments.declared_max_um(
             _read_json(Path(spec_path)) if spec_path else None)
+        chosen_segment_um = read_sizing_inputs(project, name).get(_segments.FIELD)
+        if chosen_segment_um is not None:
+            if max_segment_um is not None and chosen_segment_um > max_segment_um:
+                raise SizingInputsInvalid(
+                    f"{_segments.FIELD} sizing choice {chosen_segment_um}um "
+                    f"exceeds declared maximum {max_segment_um}um")
+            max_segment_um = chosen_segment_um
         if max_segment_um is not None:
             ir = _segments.apply(
                 ir, max_segment_um,
@@ -8067,6 +8077,9 @@ def emit_for_block(project: Path, entry: Dict[str, Any],
     except _segments.SegmentRefused as exc:
         return _gap(exc.status, [{"requirement": _segments.FIELD, "detail": str(exc)}],
                     informational)
+    except SizingInputsInvalid as exc:
+        return _gap("INVALID_SIZING_INPUT",
+                    [{"requirement": _segments.FIELD, "detail": str(exc)}], informational)
     try:
         ir = _ties.apply(ir, _ties.declared(_read_json(Path(spec_path)) if spec_path else None))
     except _ties.TieRefused as exc:

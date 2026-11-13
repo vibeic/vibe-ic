@@ -95,6 +95,60 @@ def test_long_resistors_render_as_a_series_chain_with_the_same_total_resistance(
     assert ("R" + long_names[0] + "_s0 ") in (directory / "mod_alpha.lvs.cdl").read_text()
 
 
+def test_sizing_choice_segments_without_changing_electrical_requirements(tmp_path):
+    project, directory, result = _case(
+        tmp_path, measured={"r_per_um_ohm": 520.0, "r_end_ohm": 3.0}, **STARTUP)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert run_prog(A3, project).returncode == 0
+    before = _cards(directory)
+    spec_before = (directory / "spec.json").read_bytes()
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: 50.0}))
+    emitted = run_prog(A2, project)
+    assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+    assert run_prog(A3, project).returncode == 0
+    after = _cards(directory)
+    long_names = [name for name, card in before.items() if card["l"] > 50.0]
+    assert long_names
+    for name in long_names:
+        total, members = _chain_total_r(after, name, 520.0, 3.0)
+        assert total == pytest.approx(520.0 * before[name]["l"] + 6.0, rel=2e-5)
+        assert name not in after
+        assert all(card["l"] <= 50.0 for card in members)
+    assert (directory / "spec.json").read_bytes() == spec_before
+
+
+@pytest.mark.parametrize("choice", [0, -1, True, "50", None, float("inf"), float("nan")])
+def test_invalid_segment_sizing_choice_is_refused(tmp_path, choice):
+    project, directory, result = _case(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: choice}))
+    emitted = run_prog(A2, project)
+    assert emitted.returncode != 0
+    gap = read_json(directory / "topology_gap.json")
+    assert gap["status"] == "INVALID_SIZING_INPUT"
+    assert "finite positive number" in json.dumps(gap)
+    assert not (directory / "topology.json").exists()
+
+
+@pytest.mark.parametrize("choice", [80.0, 100.0, 120.0])
+def test_segment_sizing_choice_preserves_document_upper_bound(tmp_path, choice):
+    project, directory, result = _case(tmp_path, ROW)
+    assert result.returncode == 0, result.stdout + result.stderr
+    spec_before = (directory / "spec.json").read_bytes()
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: choice}))
+    emitted = run_prog(A2, project)
+    if choice > ROW["target"]:
+        assert emitted.returncode != 0
+        gap = read_json(directory / "topology_gap.json")
+        assert gap["status"] == "INVALID_SIZING_INPUT"
+        assert "exceeds declared" in json.dumps(gap)
+        assert not (directory / "topology.json").exists()
+    else:
+        assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+        assert read_json(directory / "topology.json")[segments.RECORD_KEY]["max_segment_um"] == choice
+    assert (directory / "spec.json").read_bytes() == spec_before
+
+
 def test_a_spec_sized_length_stays_spec_bound(tmp_path):
     project, directory, result = _case(tmp_path, ROW, **STARTUP)
     assert result.returncode == 0, result.stdout + result.stderr
