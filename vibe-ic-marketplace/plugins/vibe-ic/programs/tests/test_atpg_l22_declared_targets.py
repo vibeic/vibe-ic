@@ -173,3 +173,24 @@ def test_explicit_advisory_table_role_is_not_overridden_by_its_prose_clone(tmp_p
         "| --- | --- | --- |\n| Stuck-at fault coverage | 99% PASS | no |\n")
     assert any(goal["signoff_gate"] is False for goal in goals)
     assert _result(tmp_path, *MODELS[0][1:])["status"] == "PASS"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Stuck-at fault coverage shall be at least 99% and transition fault coverage shall be at least 95%.\n",
+     "NOT_MEASURED"),
+    ("Line coverage shall be at least 99% and branch coverage shall be at least 95%.\n", "PASS"),
+])
+def test_unbound_document_targets_are_not_confused_with_absent_targets(tmp_path, text, expected):
+    assert _emit(tmp_path, text) == []
+    reconstructed = emitter.reconstruct_canonical_goals(tmp_path)
+    assert not reconstructed["goals"]
+    assert reconstructed["skipped"]
+    assert "multiple percentages" in reconstructed["skipped"][0]["reason"]
+    for model, row, metric, feature in MODELS[:2]:
+        result = _result(tmp_path, row, metric, feature)
+        assert result["status"] == expected
+        if expected == "NOT_MEASURED":
+            assert any("could not be bound" in item.get("missing", "") for item in result["metrics"])
+            assert all(item["limit"] is None for item in result["metrics"] if item["metric"] == metric)
+    for model, row, metric, feature in MODELS[2:]:
+        assert _result(tmp_path, row, metric, feature)["status"] == "PASS"

@@ -26,21 +26,32 @@ _FAULT_COVERAGE_MODELS = {
 
 def _declared_coverage_checks(project, metric):
     from l_doc_consumer_contract import l_doc_fields
-    from l22_coverage_goal_emit import TOOL, reconstruct_canonical_goals
+    import l22_coverage_goal_emit as producer
 
     path = project / "phase1/generated_docs/L22_VERIFICATION_PLAN.json"
     data = json.loads(path.read_text()) if path.is_file() else {}
-    goals = reconstruct_canonical_goals(project).get("goals", [])
+    reconstructed = producer.reconstruct_canonical_goals(project)
+    goals = reconstructed.get("goals", [])
+    if reconstructed.get("skipped"):
+        gate = producer._gate_module()
+        for hit in producer.framed_hits(producer.input_doc_texts(project), gate._COVERAGE_TARGET_RE,
+                                       include_non_normative=True):
+            _, refusal = producer._hit_targets(hit)
+            if refusal:
+                text = hit.get("line_text") or hit.get("match", "")
+                source, _ = producer.project_relative_source(hit.get("source"), project)
+                goals.append({"name": text, "signoff_gate": None,
+                              "binding_refusal": refusal, "source": source, "line": hit.get("line")})
     for goal in l_doc_fields(data).get("coverage_goals", []) or []:
         if goal not in goals:
             goals.append(goal)
     tables = {(goal.get("source"), goal.get("line")) for goal in goals if isinstance(goal, dict)
-              and goal.get("extraction_strategy") == TOOL + ".acceptance_table"}
+              and goal.get("extraction_strategy") == producer.TOOL + ".acceptance_table"}
     checks = []
     for goal in goals:
         if not isinstance(goal, dict) or goal.get("signoff_gate") is False:
             continue
-        if (goal.get("extraction_strategy") == TOOL
+        if (goal.get("extraction_strategy") == producer.TOOL
                 and (goal.get("source"), goal.get("line")) in tables):
             continue
         text = " ".join(str(goal.get(key) or "") for key in ("name", "evidence"))
@@ -58,7 +69,9 @@ def _declared_coverage_checks(project, metric):
                 continue
         target = goal.get("target_pct")
         issue = None
-        if len(models) != 1:
+        if goal.get("binding_refusal"):
+            issue = "Declared fault-coverage target could not be bound: " + goal["binding_refusal"]
+        elif len(models) != 1:
             issue = "Declared fault-coverage target has an unresolved fault model."
         elif goal.get("signoff_gate") is not True:
             issue = "Declared fault-coverage target has an unsettled signoff role."

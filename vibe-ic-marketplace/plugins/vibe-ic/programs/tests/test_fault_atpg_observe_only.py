@@ -1,4 +1,4 @@
-"""An absent acceptance target preserves Fault's native generation objective."""
+"""Fault verdicts require native measurements and preserve the generation objective."""
 
 import json
 from pathlib import Path
@@ -16,6 +16,9 @@ import fault_output_activation as activation
     (None, 1, .6, 10, 1), (None, 139, .6, 10, 1),
     (None, 0, None, 10, 2), (None, 0, .6, 0, 2), (None, 0, 150, 10, 2),
     (None, 0, 0, 10, 0),
+    (0, 0, None, 10, 2), (0, 0, 0, 10, 0),
+    (0, 1, .6, 10, 1), (95, 1, 1, 10, 1),
+    (0, 0, .6, 0, 2), (0, 0, 150, 10, 2),
 ])
 def test_observe_only_keeps_generation_and_requires_a_native_measurement(tmp_path, monkeypatch, target, native_code, ratio, population, expected):
     synth = tmp_path / "phase2/stage2/synth"
@@ -52,16 +55,31 @@ def test_observe_only_keeps_generation_and_requires_a_native_measurement(tmp_pat
         target, 4, cell_model_override="/work/cells.v", dff_cells_override="MYDFF", run_transition=False)
     assert code == expected
     assert report["target_pct"] == target
-    assert report["generation_target_pct"] == 95
-    assert all("-m 95" in command for command in calls if "fault atpg" in command)
-    if native_code == 0 and ratio is not None and 0 <= ratio < .95 and population:
-        assert recoveries == [95]
+    generation_target = 95.0 if target is None else target
+    assert report["generation_target_pct"] == generation_target
+    assert all(f"-m {generation_target}" in command for command in calls if "fault atpg" in command)
+    if native_code == 0 and ratio is not None and 0 <= ratio * 100 < generation_target and population:
+        assert recoveries == [generation_target]
     else:
         assert not recoveries
     if ratio is not None:
         assert report["coverage_pct"] == (ratio * 100 if ratio <= 1 else ratio)
-    if target is None:
+    if native_code or expected == 2:
+        assert report["coverage_measured"] is False
         assert report["stuck_at_ge_target"] is None
+    elif target is None:
+        assert report["stuck_at_ge_target"] is None
+    else:
+        assert report["stuck_at_ge_target"] == (expected == 0)
+    if expected == 1:
+        result = "FAIL"
+    elif expected == 2:
+        result = "NOT_MEASURED"
+    elif target is None:
+        result = "OBSERVED"
+    else:
+        result = "PASS"
+    assert f"Result        : {result}\n" in (dft / "atpg_coverage.rpt").read_text()
 
 
 @pytest.mark.parametrize("program,limit", [

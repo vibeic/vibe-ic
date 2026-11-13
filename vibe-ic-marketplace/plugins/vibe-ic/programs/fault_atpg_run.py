@@ -1777,7 +1777,7 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
                         coverage_ratio: float, faults_covered: int,
                         faults_total: int, min_coverage: float | None,
                         trans_line: str, cov_out: str, tv_out: str,
-                        coverage_measured: bool = True) -> None:
+                        coverage_measured: bool = True, native_exit: int = 0) -> None:
     """Write the human-readable stuck-at coverage report (atpg_coverage.rpt).
 
     Factored out of run_fault so the CONTRACT-NAMED report can be written twice:
@@ -1786,8 +1786,14 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     target = "not declared" if min_coverage is None else f"{min_coverage:.2f}"
-    result = ("OBSERVED" if coverage_measured else "NOT_MEASURED") if min_coverage is None else (
-        "PASS" if coverage_ratio >= min_coverage else "FAIL")
+    if native_exit:
+        result = "FAIL"
+    elif not coverage_measured or faults_total <= 0 or not 0 <= coverage_ratio <= 100:
+        result = "NOT_MEASURED"
+    elif min_coverage is None:
+        result = "OBSERVED"
+    else:
+        result = "PASS" if coverage_ratio >= min_coverage else "FAIL"
     path.write_text(
         "Fault ATPG Coverage Report\n"
         "==========================\n"
@@ -2292,6 +2298,7 @@ def run_fault(
     output_activation_recovery = None
 
     def _assemble_report(transition_block):
+        measured = ec == 0 and coverage_measured and faults_total > 0 and 0 <= coverage_ratio <= 100
         rep = {
             "tool": "fault",
             "clock": clock,
@@ -2341,14 +2348,14 @@ def run_fault(
             "faults_total": faults_total,
             # DFT_FCC / 11-d3 — the producer DECLARES whether this is a real
             # measurement, and names the artefact each number came from.
-            "coverage_measured": coverage_measured,
+            "coverage_measured": measured,
             "coverage_source": coverage_source,
             "faults_total_source": faults_total_source,
             "cell_model": cell_model,
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
             "generation_target_pct": generation_target,
-            "stuck_at_ge_target": None if min_coverage is None else coverage_ratio >= min_coverage,
+            "stuck_at_ge_target": None if min_coverage is None or not measured else coverage_ratio >= min_coverage,
             "atpg_exit": ec,
             # Retry history + crash classification, so a consumer can tell "the
             # engine crashed" from "the engine answered".
@@ -2404,7 +2411,7 @@ def run_fault(
         coverage_ratio=coverage_ratio, faults_covered=faults_covered,
         faults_total=faults_total, min_coverage=min_coverage,
         trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out,
-        coverage_measured=coverage_measured)
+        coverage_measured=coverage_measured, native_exit=ec)
     _write_coverage_json(json_out_path, _assemble_report(None))
 
     # Preserve the completed random-pattern measurement above before trying
@@ -2468,7 +2475,7 @@ def run_fault(
             coverage_ratio=coverage_ratio, faults_covered=faults_covered,
             faults_total=faults_total, min_coverage=min_coverage,
             trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out,
-            coverage_measured=coverage_measured)
+            coverage_measured=coverage_measured, native_exit=ec)
         _write_coverage_json(json_out_path, _assemble_report(None))
 
     # ── Transition (at-speed) fault model — SECOND model, own target ──
@@ -2507,7 +2514,7 @@ def run_fault(
         coverage_ratio=coverage_ratio, faults_covered=faults_covered,
         faults_total=faults_total, min_coverage=min_coverage,
         trans_line=trans_line, cov_out=cov_out, tv_out=tv_out,
-        coverage_measured=coverage_measured)
+        coverage_measured=coverage_measured, native_exit=ec)
 
     # ── `scan_netlist.v` IS NOT THIS PROGRAM'S TO WRITE ────────────────────
     # This used to be:
@@ -2538,11 +2545,11 @@ def run_fault(
     report = _assemble_report(transition)
     _write_coverage_json(json_out_path, report)
 
+    if ec:
+        return 1, report
+    if not report["coverage_measured"]:
+        return 2, report
     if min_coverage is None:
-        if ec:
-            return 1, report
-        if not coverage_measured or faults_total <= 0 or not 0 <= coverage_ratio <= 100:
-            return 2, report
         return 0, report
     return (0 if report["stuck_at_ge_target"] else 1), report
 
