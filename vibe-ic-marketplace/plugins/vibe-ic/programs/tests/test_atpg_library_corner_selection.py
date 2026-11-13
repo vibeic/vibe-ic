@@ -1,5 +1,3 @@
-"""Library selection at the public adapters, with native producers replaced."""
-
 import json
 from pathlib import Path
 import subprocess

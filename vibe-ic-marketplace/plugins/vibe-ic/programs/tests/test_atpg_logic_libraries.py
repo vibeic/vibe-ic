@@ -1,4 +1,3 @@
-"""ATPG reads the full selected native cell-library set without mount collisions."""
 import json
 from pathlib import Path
 import shutil
