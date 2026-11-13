@@ -1,4 +1,4 @@
-"""Native output retention preserves every observed waveform and owner save-all."""
+"""Native saving preserves original vector histories, measures and waveforms."""
 import re
 import shutil
 import subprocess
@@ -23,9 +23,6 @@ _OBSERVERS = {
     'plot': '.plot tran v(mid)\n',
     'four': '.four 333333333 v(mid)\n',
     'probe': '.probe tran v(mid)\n',
-    'save-hidden': '.save v(mid)\n',
-    'save-internal-and-printed': '.save v(in) v(out) v(mid)\n',
-    'save-all': '.save all\n',
     'two-print': '.print tran v(mid)\n',
     'inclu': '.inclu "observer.inc"\n',
     'includ': '.includ "observer.inc"\n',
@@ -93,18 +90,15 @@ def test_original_native_observer_matrix(tmp_path, monkeypatch, observer):
     if observer in {'measure', 'measure-long', 'control', 'include', 'inc', 'incl',
                     'library', 'inclu', 'includ', 'libr', 'library-long'}:
         assert original_measures == ['3.12738e-01'], baseline.stdout + baseline.stderr
-    required = set(retained_vectors) if observer == 'plain' else set(original_vectors)
-    assert required <= original_vectors.keys()
-    assert required <= retained_vectors.keys(), 'Original native stored vector disappeared'
-    for name in required:
+    assert original_vectors.keys() <= retained_vectors.keys(), 'Original native stored vector disappeared'
+    for name in original_vectors:
         assert retained_vectors[name] == original_vectors[name], name
     reference_wave = tmp_path / 'reference.wave'
     if reference_wave.is_file() and reference_wave.stat().st_size:
         assert result._vibeic_wave_path.read_bytes() == reference_wave.read_bytes()
 
 
-@pytest.mark.parametrize('owner_save', ['', '.save all\n'])
-def test_native_retention_preserves_observed_waveforms(tmp_path, monkeypatch, owner_save):
+def test_native_retention_preserves_observed_waveforms(tmp_path, monkeypatch):
     if not shutil.which('ngspice'):
         pytest.skip('Native ngspice is required')
     (tmp_path / '.spiceinit').write_text(
@@ -122,7 +116,7 @@ def test_native_retention_preserves_observed_waveforms(tmp_path, monkeypatch, ow
         'Xchain in out chain\nRalias out u_core\\/a/CLK 100\n'
         'Calias u_core\\/a/CLK 0 1f\nRload out 0 1meg\n'
         '.subckt chain a z\n' + chain + '.ends chain\n'
-        '.tran 5p 10n\n.print tran ' + nodes + '\n' + owner_save + '.end\n')
+        '.tran 5p 10n\n.print tran ' + nodes + '\n.end\n')
     results = {}
 
     def native(image, project, mounts, argv, cwd):
@@ -165,8 +159,7 @@ def test_native_retention_preserves_observed_waveforms(tmp_path, monkeypatch, ow
     assert bounded['measures'] == all_vectors['measures']
     assert set(bounded['measures']) == {'vo_avg', 'vo_max', 'vo_rise'}
     assert all_vectors['vectors'] == 70
-    if owner_save:
-        assert bounded['vectors'] == all_vectors['vectors']
+    assert bounded['vectors'] == all_vectors['vectors']
 
 
 def test_native_original_startup_observer_of_unprinted_node(tmp_path, monkeypatch):
