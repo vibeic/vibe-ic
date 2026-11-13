@@ -1,4 +1,4 @@
-"""Fault verdicts require native measurements and preserve the generation objective."""
+"""Fault verdicts require native measurements and use native generation defaults without a declared target."""
 
 import json
 from pathlib import Path
@@ -12,7 +12,7 @@ import fault_output_activation as activation
 
 
 @pytest.mark.parametrize("target,native_code,ratio,population,expected", [
-    (None, 0, .6, 10, 0), (95, 0, .6, 10, 1),
+    (None, 0, .6, 10, 0), (95, 0, .6, 10, 1), (90, 0, .6, 10, 1),
     (None, 1, .6, 10, 1), (None, 139, .6, 10, 1),
     (None, 0, None, 10, 2), (None, 0, .6, 0, 2), (None, 0, 150, 10, 2),
     (None, 0, 0, 10, 0),
@@ -20,7 +20,7 @@ import fault_output_activation as activation
     (0, 1, .6, 10, 1), (95, 1, 1, 10, 1),
     (0, 0, .6, 0, 2), (0, 0, 150, 10, 2),
 ])
-def test_observe_only_keeps_generation_and_requires_a_native_measurement(tmp_path, monkeypatch, target, native_code, ratio, population, expected):
+def test_observe_only_uses_native_default_and_requires_a_native_measurement(tmp_path, monkeypatch, target, native_code, ratio, population, expected):
     synth = tmp_path / "phase2/stage2/synth"
     dft = tmp_path / "phase2/stage2/dft"
     synth.mkdir(parents=True)
@@ -55,10 +55,12 @@ def test_observe_only_keeps_generation_and_requires_a_native_measurement(tmp_pat
         target, 4, cell_model_override="/work/cells.v", dff_cells_override="MYDFF", run_transition=False)
     assert code == expected
     assert report["target_pct"] == target
-    generation_target = 95.0 if target is None else target
+    generation_target = target
     assert report["generation_target_pct"] == generation_target
-    assert all(f"-m {generation_target}" in command for command in calls if "fault atpg" in command)
-    if native_code == 0 and ratio is not None and 0 <= ratio * 100 < generation_target and population:
+    for command in calls:
+        if "fault atpg" in command:
+            assert (f"-m {target}" in command) if target is not None else " -m " not in command
+    if target is not None and native_code == 0 and ratio is not None and 0 <= ratio * 100 < target and population:
         assert recoveries == [generation_target]
     else:
         assert not recoveries

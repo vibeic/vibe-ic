@@ -21,12 +21,16 @@ import flow_native_adapters as adapters
     (0, 99, "PASS", True, 1, "FAIL"),
     (0, float("nan"), "PASS", True, 0, "NOT_MEASURED"),
 ])
-def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch, code, coverage, protocol, measured, atpg_exit, expected):
+@pytest.mark.parametrize("declared", [None, 90, 99, 0])
+def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch, code, coverage, protocol, measured, atpg_exit, expected, declared):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
         "scan_chains": [{"scan_in": "sin", "scan_out": "sout", "scan_enable": "shift", "clock": "clk"}],
         "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}))
+    if declared is not None:
+        (docs / "L22_VERIFICATION_PLAN.json").write_text(json.dumps({"fields": {"coverage_goals": [{
+            "name": "Stuck-at fault coverage", "target_pct": declared, "signoff_gate": True}]}}))
     netlist, database, model = (tmp_path / name for name in ["core.v", "core.odb", "models.v"])
     for path in [netlist, database, model]:
         path.write_text("")
@@ -37,7 +41,12 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
         calls.append(argv)
         assert argv[argv.index("--reset") + 1] == "rst"
         assert "--no-transition" not in argv
-        assert "--observe-only" in argv
+        if declared is None:
+            assert "--observe-only" in argv
+            assert "--min-coverage" not in argv
+        else:
+            assert "--observe-only" not in argv
+            assert float(argv[argv.index("--min-coverage") + 1]) == declared
         report = Path(argv[argv.index("--json") + 1])
         report.write_text(json.dumps({"faults_total": 10 if coverage is not None else 0,
                                      "coverage_pct": coverage, "test_coverage_pct": 100,

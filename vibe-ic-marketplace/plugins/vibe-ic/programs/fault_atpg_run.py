@@ -2090,11 +2090,12 @@ def run_fault(
     atpg_cmd += ["--reset", _bypass_name]
     if reset_active_low and _bypass_name != _ATPG_NO_RESET_BYPASS:
         atpg_cmd += ["--reset-active-low"]
-    generation_target = min_coverage if min_coverage is not None else FOUNDRY_STUCK_AT_DEFAULT
+    generation_target = min_coverage
+    if generation_target is not None:
+        atpg_cmd += ["-m", str(generation_target)]
     atpg_cmd += [
         "-o", f"/work/{tv_out}",
         "--output-coverage-metadata", f"/work/{cov_out}",
-        "-m", str(generation_target),
         "-v", str(tv_count),
         cut_abs,
     ]
@@ -2417,7 +2418,7 @@ def run_fault(
     # Preserve the completed random-pattern measurement above before trying
     # directed stimulus. SAT supplies patterns, never a detection count or an
     # untestable-fault exclusion. Fault regrades from zero on the same sites.
-    if ec == 0 and coverage_measured and coverage_ratio < generation_target:
+    if ec == 0 and coverage_measured and generation_target is not None and coverage_ratio < generation_target:
         try:
             import yaml
             import fault_output_activation as activation

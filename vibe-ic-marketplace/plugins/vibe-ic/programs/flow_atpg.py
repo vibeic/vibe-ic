@@ -160,9 +160,12 @@ def stuck_at(project, directory, *, state, config):
         _, reset = scan_intent(project)
     except StepException as exc:
         return {"ran": False, "exit_code": None, "detail": str(exc)}
+    targets = [check["limit"]["min"] for check in declared_stuck_at_checks(project)
+               if not check.get("missing") and check.get("limit") is not None]
     argv = [sys.executable, Path(__file__).with_name("fault_atpg_run.py"), project,
         "--netlist", os.path.relpath(state["nl"], project), "--clock", clocks[0], "--pdk", "custom",
-        "--reset", reset["signal"], "--cell-model-path", " ".join(map(str, models)), "--observe-only", "--json", report]
+        "--reset", reset["signal"], "--cell-model-path", " ".join(map(str, models)), "--json", report]
+    argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
     process = commands.run(argv)
