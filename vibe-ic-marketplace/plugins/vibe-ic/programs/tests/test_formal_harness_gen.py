@@ -153,10 +153,8 @@ def test_generated_local_reset_state_does_not_break_native_floor(tmp_path, expli
     assert all(row["target"] != "local_state" for row in result["properties"]), result
 
 
-def test_only_generated_local_reset_state_requires_expert_floor(tmp_path):
-    if not shutil.which("yosys"):
-        pytest.skip("Native Yosys is required")
-    _write_project_rtl(tmp_path, """module local_only(
+def _only_generated_local_reset_project(project):
+    _write_project_rtl(project, """module local_only(
       input clk,rst_n,input [1:0] data,output [1:0] mixed);
       for (genvar lane=0; lane<2; lane=lane+1) begin: bank
         reg local_state;
@@ -166,12 +164,34 @@ def test_only_generated_local_reset_state_requires_expert_floor(tmp_path):
       end
     endmodule
     """)
+
+
+def test_only_generated_local_reset_state_requires_expert_floor(tmp_path):
+    if not shutil.which("yosys"):
+        pytest.skip("Native Yosys is required")
+    _only_generated_local_reset_project(tmp_path)
     result = G.generate(project=tmp_path, top="local_only", assertion_form="immediate")
     assert result["verdict"] == "INCOMPLETE", result
     assert result["fallback_skill"] == "formal-verify", result
     assert result["authored_property_count"] == 0, result
     request = json.loads((tmp_path / "phase2/stage1/formal/formal_authoring_request.json").read_text())
     assert request["unresolved_obligations"], request
+
+
+@pytest.mark.parametrize("fragment", ["", "// Expert assertions have not been authored.\n"])
+def test_empty_expert_fragment_does_not_supply_generated_reset_floor(tmp_path, fragment):
+    if not shutil.which("yosys"):
+        pytest.skip("Native Yosys is required")
+    _only_generated_local_reset_project(tmp_path)
+    formal = tmp_path / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    (formal / G.EXPERT_PROPERTIES_SVH).write_text(fragment)
+    result = G.generate(project=tmp_path, top="local_only", assertion_form="immediate")
+    assert result["verdict"] == "INCOMPLETE", result
+    assert result["authored_property_count"] == 0, result
+    assert result["fallback_skill"] == "formal-verify", result
+    assert (formal / G.EXPERT_PROPERTIES_SVH).read_text() == fragment
+    assert not (formal / "formal_local_only.sv").exists()
 
 
 def test_strip_comments():
