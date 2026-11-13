@@ -155,7 +155,7 @@ def test_native_scan_uses_declared_pad_core_pins(buffered_design, endpoint):
 @pytest.mark.parametrize("stage", ["insertion", "restitch"])
 @pytest.mark.parametrize("preparation", ["absent", "null", "null_root", "root_list",
                                         "pads_missing", "pads_list", "null_entry", "entry_list",
-                                        "invalid_pin", "invalid_json"])
+                                        "invalid_pin", "invalid_json", "blank_instance", "blank_pin"])
 def test_chip_scan_requires_preparation(buffered_design, stage, preparation):
     from flow_dft_steps import PhysicalScan, ScanInsertion
     from librelane.steps import StepException
@@ -171,7 +171,11 @@ def test_chip_scan_requires_preparation(buffered_design, stage, preparation):
                 "null_entry": {"pads": {**pads, "control_receiver": None}},
                 "entry_list": {"pads": {**pads, "control_receiver": []}},
                 "invalid_pin": {"pads": {**pads, "control_receiver": {
-                    **pads["control_receiver"], "core_pin": ["Z"]}}}}
+                    **pads["control_receiver"], "core_pin": ["Z"]}}},
+                "blank_instance": {"pads": {**{k: v for k, v in pads.items() if k != "serial_driver"},
+                                              " ": pads["serial_driver"]}},
+                "blank_pin": {"pads": {**pads, "serial_driver": {
+                    **pads["serial_driver"], "core_pin": " "}}}}
     if preparation != "absent":
         prepared = project / "work/flow/chip/preparation.json"
         prepared.parent.mkdir(parents=True)
