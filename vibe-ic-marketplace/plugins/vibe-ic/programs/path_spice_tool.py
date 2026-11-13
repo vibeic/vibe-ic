@@ -738,13 +738,21 @@ def _read_waveform(path: Path, simulator: str, nodes: Optional[Sequence[str]] = 
                    ) -> Dict[str, List[Tuple[float, float]]]:
     with path.open(errors='replace') as table:
         first = table.readline()
-        split = (lambda line: line.split(',')) if ',' in first else str.split  # noqa: E731
+        csv = ',' in first
         def fields(line):
-            return [word for value in split(line) if (word := value.strip())]
+            return [value.strip() for value in line.split(',')] if csv else line.split()
+
+        def number(value):
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError('nonfinite waveform value')
+            return parsed
 
         head = next((fields(line) for line in chain((first,), table) if line.split()), None)
         if head is None:
             raise IndexError('list index out of range')
+        if any(not name for name in head):
+            raise ValueError('empty waveform column name')
         key = lambda n: re.sub(r'^v\((.*)\)$', r'\1', n.lower()).replace('\\', '')  # noqa: E731
         t = next(i for i, name in enumerate(head) if name.lower() == 'time')
         skip = {t} | ({head.index('Index')} if simulator == 'xyce' and 'Index' in head else set())
@@ -752,13 +760,25 @@ def _read_waveform(path: Path, simulator: str, nodes: Optional[Sequence[str]] = 
                    if i not in skip]
         last = dict(columns)
         wave = {name: [] for name in last if nodes is None or name in nodes}
+        trailer = False
         for line in table:
+            if not line.strip():
+                continue
+            if simulator == 'xyce' and line.strip() == 'End of Xyce(TM) Simulation':
+                if trailer:
+                    raise ValueError('duplicate Xyce waveform trailer')
+                trailer = True
+                continue
+            if trailer:
+                raise ValueError('data after Xyce waveform trailer')
             row = fields(line)
             if len(row) != len(head):
-                continue
+                raise ValueError(f'waveform row has {len(row)} fields; expected {len(head)}')
+            time_ = number(row[t])
+            for i in skip - {t}:
+                number(row[i])
             for name, i in columns:
-                time_ = float(row[t])
-                value = float(row[i])
+                value = number(row[i])
                 if name in wave and last[name] == i:
                     wave[name].append((time_, value))
         return wave

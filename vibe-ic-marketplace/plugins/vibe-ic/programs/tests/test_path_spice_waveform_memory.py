@@ -23,7 +23,6 @@ def test_public_reader_keeps_every_node_and_last_normalized_column(tmp_path, sim
         rows = [[str(i), *row] for i, row in enumerate(rows)]
     path.write_text(separator.join(header) + '\n\n'
                     + separator.join(rows[0]) + '\n'
-                    + separator.join(rows[0][:-1]) + '\n'
                     + separator.join(rows[1]) + '\n')
     assert PST.read_waveform(path, simulator) == {
         'u/a': [(0.0, 1.0), (1e-9, 2.0)],
@@ -73,7 +72,6 @@ def test_measure_keeps_native_delay_across_table_formats(tmp_path, simulator, se
         header.insert(0, 'Index')
         rows = [[str(i), *row] for i, row in enumerate(rows)]
     path.write_text(separator.join(header) + '\n\n'
-                    + separator.join(rows[0][:-1]) + '\n'
                     + '\n'.join(separator.join(row) for row in rows) + '\n')
     if simulator == 'xyce':
         deck.write_text(deck.read_text() + f'.print tran format=csv file={path}\n')
@@ -81,6 +79,57 @@ def test_measure_keeps_native_delay_across_table_formats(tmp_path, simulator, se
         'status': 'MEASURED', 'spice_ns': pytest.approx(2),
         'start_pin': 'u/launch/Q', 'end_pin': 'u/capture/D', 'edges': ['rise', 'rise'],
     }
+
+
+@pytest.mark.parametrize('simulator,separator,index', [
+    ('ngspice', ' ', False), ('xyce', ',', True), ('xyce', ' ', True),
+])
+@pytest.mark.parametrize('damage', ['short', 'long', 'bad_index', 'nonfinite_time', 'nonfinite_signal', 'empty_csv', 'extra_csv'])
+@pytest.mark.parametrize('consumer', ['public', 'measure'])
+def test_malformed_nonempty_samples_are_rejected(tmp_path, simulator, separator, index, damage, consumer):
+    if damage == 'bad_index' and not index:
+        pytest.skip('Only Xyce has an Index column')
+    if damage in ('empty_csv', 'extra_csv') and separator != ',':
+        pytest.skip('Only CSV has empty delimited fields')
+    deck, _, sta = fixture(tmp_path)
+    path = deck.with_suffix('.wave')
+    header = ['time', 'v(u/launch/q)', 'v(u/capture/d)']
+    rows = [line.split() for line in path.read_text().splitlines()[1:]]
+    if index:
+        header.insert(0, 'Index')
+        rows = [[str(i), *row] for i, row in enumerate(rows)]
+    if damage == 'short':
+        rows[2].pop()
+    elif damage == 'long':
+        rows[2].append('0')
+    elif damage == 'bad_index':
+        rows[2][0] = 'not-a-number'
+    elif damage == 'nonfinite_time':
+        rows[2][int(index)] = 'NaN'
+    elif damage == 'nonfinite_signal':
+        rows[2][-1] = 'inf'
+    elif damage == 'empty_csv':
+        rows[2][-1] = ''
+    else:
+        rows[2].append('')
+    path.write_text(separator.join(header) + '\n' + '\n'.join(separator.join(r) for r in rows) + '\n')
+    if simulator == 'xyce':
+        deck.write_text(deck.read_text() + f'.print tran format=csv file={path}\n')
+    with pytest.raises(ValueError):
+        if consumer == 'public':
+            PST.read_waveform(path, simulator)
+        else:
+            PST.measure(deck, simulator, sta, {})
+
+
+def test_xyce_native_prn_trailer_and_blank_lines(tmp_path):
+    path = tmp_path / 'table'
+    path.write_text('Index TIME V(in)\n0 0 0\n\n1 1e-9 1\nEnd of Xyce(TM) Simulation\n\n')
+    assert PST.read_waveform(path, 'xyce') == {'in': [(0.0, 0.0), (1e-9, 1.0)]}
+    with path.open('a') as output:
+        output.write('2 2e-9 0\n')
+    with pytest.raises(ValueError):
+        PST.read_waveform(path, 'xyce')
 
 
 def _write_wide_table(path, count):
