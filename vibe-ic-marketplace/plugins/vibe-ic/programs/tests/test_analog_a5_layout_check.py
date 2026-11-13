@@ -846,3 +846,19 @@ def test_local_macro_bound_does_not_reject_unrelated_actual_block(tmp_path, evid
     gds.parent.mkdir(parents=True)
     gds.write_bytes(build_gds(600, 500))
     assert gate.die_fit(tmp_path, 'cell')['status'] == 'PASS'
+
+
+@pytest.mark.parametrize('predicate', ['not obsolete', 'not\nobsolete'])
+def test_negated_withdrawal_preserves_actual_gds_core_bound(tmp_path, predicate):
+    import analog_a5_layout_check as gate
+    from test_analog_lef_gds_outline_check import build_gds
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    evidence = 'Core dimensions must be 128 x 128 um. This core constraint is ' + predicate + '.'
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({
+        'fields': {'die_area_budget_um': [2000, 2000]},
+        'constraints': {'implementation_constraints': [{'heading': 'Floorplan', 'evidence': evidence}]}}))
+    gds = tmp_path / 'phase3/analog/cell/cell.gds'
+    gds.parent.mkdir(parents=True)
+    gds.write_bytes(build_gds(600, 500))
+    assert gate.die_fit(tmp_path, 'cell')['status'] == 'FAIL'

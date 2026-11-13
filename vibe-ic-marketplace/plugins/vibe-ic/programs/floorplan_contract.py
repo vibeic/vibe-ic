@@ -275,6 +275,10 @@ def _bound_namespace(heading, inherited='unknown', root=False):
 
 def _owned_bound_modifier(text, role):
     text = re.sub(r'[*`_()\[\]{}]', ' ', text)
+    # Negating a withdrawn/approximate label makes it current, not withdrawn.
+    text = re.sub(r"\b(?:not|never|no\s+longer)\s+(?:(?:an?|the)\s+)?"
+                  r"(?:historical|obsolete|example|comparison|approx\w*|"
+                  r"estimated|target|baseline)\b", " ", text, flags=re.I)
     if not (_NONCURRENT_BOUND_RE.search(text) or _NONEXACT_BOUND_RE.search(text)
             or _DIE_NEGATION_RE.search(text)):
         return False

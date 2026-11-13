@@ -896,3 +896,15 @@ def test_wrapped_bound_scope_stays_within_its_prose_or_table_record(tmp_path, te
     _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
     core = FPC.documented_block_bounds(tmp_path)['core']
     assert (core['size_um'] if core else None) == expected
+
+
+@pytest.mark.parametrize('statement', [
+    'This core constraint is not obsolete.',
+    'This core constraint is not\nobsolete.',
+    'This core constraint is not historical.',
+    'This core constraint is no longer obsolete.',
+])
+def test_negated_noncurrent_predicate_keeps_current_core(tmp_path, statement):
+    _block_bounds_docs(tmp_path, ['Core dimensions must be 128 x 128 um. ' + statement],
+                       fields={'die_area_budget_um': [2000, 2000]})
+    assert FPC.documented_block_bounds(tmp_path)['core']['size_um'] == [128, 128]
