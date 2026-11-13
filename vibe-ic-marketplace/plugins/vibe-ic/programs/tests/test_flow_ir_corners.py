@@ -270,6 +270,14 @@ def test_complete_owner_source_map_needs_no_pad_geometry_query(pad_step):
     assert all(config["VSRC_LOC_FILES"] == owner for config, *_ in calls)
 
 
+def test_empty_analysis_net_lists_are_not_expanded_to_fallback_pins(pad_step):
+    step, calls, state, queries = pad_step
+    step.config.update(VDD_NETS=[], GND_NETS=[], VDD_PIN="core_power", GND_PIN="core_ground")
+    step.run(state)
+    assert not queries
+    assert all(config["VSRC_LOC_FILES"] is None for config, *_ in calls)
+
+
 @pytest.mark.parametrize("change", ["no_chip", "different_top", "different_database"])
 def test_non_chip_or_nonmatching_native_state_keeps_existing_source_behavior(pad_step, change):
     step, calls, state, queries = pad_step
