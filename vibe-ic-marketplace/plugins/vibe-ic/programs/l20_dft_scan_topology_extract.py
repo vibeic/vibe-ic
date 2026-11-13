@@ -411,11 +411,13 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             if (assignment and re.search(r"\bfunctional\s+(?:behavio[u]?r|operation)\b", text, re.I)
                     and re.search(r"\b(?:retain(?:s|ed)?|preserve[sd]?)\b", text, re.I)):
                 claim = text[assignment.end():].strip()
-                affirmative = (re.match(
+                affirmative = not text[:assignment.start()].strip() and (re.fullmatch(
                     rf"(?:the\s+)?(?:{_IDENTIFIER}\s+)?(?:must|shall|will)\s+(?:retain|preserve)\s+"
-                    r"(?:all\s+)?functional\s+(?:behavio[u]?r|operation)\b", claim, re.I)
-                    or re.match(r"(?:all\s+)?functional\s+(?:behavio[u]?r|operation)\s+"
-                        r"(?:is|must\s+be|shall\s+be|will\s+be)\s+(?:retained|preserved)\b", claim, re.I))
+                    r"(?:all\s+)?functional\s+(?:behavio[u]?r|operation)"
+                    r"(?:,\s*reset\s+behavio[u]?r\s+and\s+timing\s+requirements\s+"
+                    r"in\s+the\s+other\s+design\s+documents)?[.!]?", claim, re.I)
+                    or re.fullmatch(r"(?:all\s+)?functional\s+(?:behavio[u]?r|operation)\s+"
+                        r"(?:is|must\s+be|shall\s+be|will\s+be)\s+(?:retained|preserved)[.!]?", claim, re.I))
                 if affirmative:
                     functional.setdefault(assignment[1], set()).add(int(assignment[2]))
                 else:
