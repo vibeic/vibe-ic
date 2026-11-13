@@ -151,10 +151,24 @@ class ScanTool(OpenROADStep):
         chip = kind == "Chip"
         endpoints = {key: chain[key] for key in ("scan_enable", "scan_in", "scan_out")}
         prepared = Path(self.config["DESIGN_DIR"]) / "work/flow/chip/preparation.json"
-        chip_pads = json.loads(prepared.read_text()).get("pads") if chip and prepared.is_file() else None
         if chip:
-            pins = {pad["port"]: instance + "/" + pad["core_pin"]
-                    for instance, pad in (chip_pads or {}).items() if pad.get("port") and pad.get("core_pin")}
+            try:
+                document = json.loads(prepared.read_text())
+            except (OSError, ValueError) as exc:
+                raise StepException("NOT_MEASURED: chip scan pad preparation is missing or unusable") from exc
+            chip_pads = document.get("pads") if isinstance(document, dict) else None
+            if not isinstance(chip_pads, dict):
+                raise StepException("NOT_MEASURED: chip scan pad mappings are missing or unusable")
+            pins = {}
+            for instance, pad in chip_pads.items():
+                if not isinstance(pad, dict):
+                    raise StepException("NOT_MEASURED: chip scan pad mapping is unusable")
+                port, pin = pad.get("port"), pad.get("core_pin")
+                if port is None or pin is None:
+                    continue
+                if not all(isinstance(value, str) and value for value in (instance, port, pin)):
+                    raise StepException("NOT_MEASURED: chip scan pad mapping is unusable")
+                pins[port] = instance + "/" + pin
             for role, port in endpoints.items():
                 if port not in pins:
                     raise StepException(f"NOT_MEASURED: {port} has no chip pad core pin")
