@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -51,6 +52,131 @@ def dut_instance(tb_text: str, dut_module: str) -> Optional[Tuple[str, str]]:
                      + r"\s*(?:#\s*\((?:[^()]|\([^()]*\))*\)\s*)?"
                      r"([A-Za-z_][A-Za-z0-9_$]*)\s*\(", text[top.end():])
     return (top.group(1), inst.group(1)) if inst else None
+
+
+def parameter_instances(text, module):
+    from _hdl_code_text import strip_hdl_comments_and_strings
+    from _specrtl_common import _skip_balanced_parens
+
+    code = strip_hdl_comments_and_strings(text)
+    found = []
+    for match in re.finditer(r"\b" + re.escape(module) + r"\s*(#\s*\()", code):
+        end = _skip_balanced_parens(code, match.end() - 1)
+        instance = re.match(r"\s*([A-Za-z_][\w$]*)\s*\(", code[end:]) if end else None
+        if instance:
+            found.append((instance[1], match.start(1), end))
+    return found
+
+
+def _parameter_members(body):
+    members = {}
+    for member in body.get("members", []):
+        if member.get("isLocal"):
+            continue
+        if member.get("kind") == "TypeParameter":
+            raise ValueError("Native scalar parameter values are unavailable for a type parameter.")
+        if member.get("kind") == "Parameter":
+            members[member["name"]] = (member["type"], member["value"])
+    return members
+
+
+def _parameter_root(files, top, parameters, arguments, directory, commands):
+    directory.mkdir(parents=True, exist_ok=True)
+    args = ["--top", top, "--dump-ast", "--ast-compilation-only", *arguments,
+            *["-G" + name + "=" + value for name, value in parameters.items()], *map(str, files)]
+    (directory / "arguments.f").write_text("\n".join(json.dumps(value) for value in args) + "\n")
+    process = commands.run(["yosys", "-Q", "-T", "-p", "read_slang -f arguments.f"], cwd=directory)
+    if process is None or process.returncode:
+        raise ValueError("Native parameter elaboration did not complete; see the native command log.")
+    start = re.search(r"(?m)^\{", process.stdout)
+    tree = json.JSONDecoder().raw_decode(process.stdout[start.start():])[0] if start else {}
+    (directory / "hierarchy.json").write_text(json.dumps(tree, indent=2) + "\n")
+    roots = [node["body"] for node in tree.get("members", [])
+             if node.get("kind") == "Instance" and node.get("body", {}).get("name") == top]
+    if len(roots) != 1:
+        raise ValueError("Native parameter elaboration left no unique selected root.")
+    return roots[0]
+
+
+def gate_parameters(project, top, config, directory, commands):
+    """Read the realized DUT parameters in the native producer's context."""
+    from flow_config import design_parameters, resolve_rtl_inputs
+
+    project = Path(project)
+    files = [Path(path) if Path(path).is_absolute() else project / path
+             for path in config.get("VERILOG_FILES") or []]
+    if not files:
+        files = resolve_rtl_inputs(project).files
+    parameters = design_parameters(project, config)
+    includes = list(dict.fromkeys([*[Path(path) if Path(path).is_absolute() else project / path
+                                    for path in config.get("VERILOG_INCLUDE_DIRS") or []],
+                                   *(path.parent for path in files)]))
+    defines = [*(config.get("VERILOG_DEFINES") or []), "__librelane__", "__pnr__"]
+    if not config.get("USE_SLANG"):
+        defines.append("YOSYS")
+    for key, prefix in (("PDK", "PDK_"), ("STD_CELL_LIBRARY", "SCL_")):
+        if config.get(key):
+            defines.append(prefix + str(config[key]).replace("-", "_"))
+    if config.get("VERILOG_POWER_DEFINE"):
+        defines.append(config["VERILOG_POWER_DEFINE"])
+    arguments = [*(config.get("SLANG_ARGUMENTS") or []),
+                 *([] if config.get("USE_SLANG") else ["--single-unit"]),
+                 *["-D" + value for value in defines], *["-I" + str(path) for path in includes]]
+    body = _parameter_root(files, top, parameters, arguments, directory, commands)
+    return {"project": project, "top": top, "files": files, "includes": includes, "selected": parameters,
+            "realized": _parameter_members(body)}
+
+
+def prepare_gate_testbench(bench, binding, directory, commands, simulator, flags=()):
+    """Remove only parameter syntax already realized by the fixed gate model."""
+    from flow_native_adapters import simulation_sources
+
+    text = bench.read_text()
+    spans = parameter_instances(text, binding["top"])
+    if not spans:
+        return text, {}
+    root = _MODULE.search(_COMMENTS.sub("", text))
+    if root is None:
+        raise ValueError("The parameterized gate case has no testbench root.")
+    directory.mkdir(parents=True, exist_ok=True)
+    files, includes = simulation_sources(binding["project"], binding["files"], binding["top"], [bench])
+    prepared = directory / "preprocessed.sv"
+    include_flags = ["-I" + str(path) for path in dict.fromkeys([*binding["includes"], *includes])]
+    argv = (["iverilog", *flags, "-E", "-o", prepared] if simulator == "iverilog"
+            else ["verilator", "-E", *flags])
+    process = commands.run([*argv, *include_flags, *files, bench], cwd=directory)
+    if process is None or process.returncode:
+        raise ValueError("Native testbench preprocessing did not complete; see the native command log.")
+    if simulator == "verilator":
+        prepared.write_text(process.stdout)
+    arguments = ["--single-unit", "--no-synthesis-define", "--no-default-translate-off-format"]
+    body = _parameter_root([prepared], root[1], binding["selected"], arguments,
+                           directory / "root_parameters", commands)
+    names = {member["name"] for member in body.get("members", [])
+             if member.get("kind") == "Parameter" and not member.get("isLocal")}
+    retained = {name: value for name, value in binding["selected"].items() if name in names}
+    if retained != binding["selected"]:
+        body = _parameter_root([prepared], root[1], retained, arguments,
+                               directory / "selected_parameters", commands)
+    instances = []
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") == "Instance" and node.get("body", {}).get("name") == binding["top"]:
+                instances.append((node["name"], _parameter_members(node["body"])))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(body)
+    aliases = {name for name, _ in instances}
+    if (not aliases or any(values != binding["realized"] for _, values in instances)
+            or any(sum(name == alias for name, _, _ in spans) != 1 for alias in aliases)):
+        raise ValueError("The HDL case's native DUT binding differs from the fixed gate configuration.")
+    for alias, start, end in sorted(spans, key=lambda span: span[1], reverse=True):
+        if alias in aliases:
+            text = text[:start] + "".join("\n" if char == "\n" else " " for char in text[start:end]) + text[end:]
+    return text, retained
 
 
 def module_ports(path: Path, module: str) -> List[Dict[str, Any]]:
@@ -146,7 +272,8 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
                                     Tuple[int, str, str]]] = None,
          *, testbench_dut_module: Optional[str] = None,
          sample_clock: Optional[str] = None,
-         sample_offset_ns: Optional[float] = None
+         sample_offset_ns: Optional[float] = None,
+         testbench_parameters: Optional[Dict[str, str]] = None
          ) -> Dict[str, Any]:
     """Simulate the first testbench that instantiates `dut_module`, dumping it."""
     exec_fn = exec_fn or _local
@@ -195,8 +322,10 @@ def dump(rtl: Sequence[str], tbs: Sequence[str], dut_module: str,
     for d in [tb.parent] + [Path(f).parent for f in rtl]:
         if str(d) not in dirs:
             dirs.append(str(d))
+    from flow_config import parameter_args
     rc, out, err = exec_fn(["iverilog", "-g2012", "-o", str(vvp),
                             "-s", tb_top, "-s", DUMP_TOP,
+                            *parameter_args(testbench_parameters or {}, "iverilog", tb_top),
                             *[f"-I{d}" for d in dirs],
                             str(tb), *simulation_rtl, str(dumper)],
                            str(out_dir))
