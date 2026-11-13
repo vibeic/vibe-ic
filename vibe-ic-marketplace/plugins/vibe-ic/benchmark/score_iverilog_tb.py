@@ -702,13 +702,14 @@ FORK_SIM_TIMEOUT = "__FORK_SIM_TIMEOUT__"
 
 
 class _ForkOutput(str):
-    def __new__(cls, output, compile_log):
+    def __new__(cls, output, compile_log, compile_options=None):
         result = super().__new__(cls, output)
         result.compile_log = compile_log
+        result.compile_options = compile_options
         return result
 
 
-def _fork_iverilog_compile_run(sources, top: str, preserve=()):
+def _fork_iverilog_compile_run(sources, top: str, preserve=(), compile_options=None):
     """Compile exact source bytes with fork Icarus; retain native tool streams."""
     container = _IV13_CONTAINER
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_forkiv_")
@@ -731,9 +732,10 @@ def _fork_iverilog_compile_run(sources, top: str, preserve=()):
                 return None
             staged.append(destination)
         compile_result = None
-        for select_top in (["-s", top], []):
+        choices = [compile_options] if compile_options is not None else [["-g2012", "-s", top], ["-g2012"]]
+        for selected_options in choices:
             command = _ce.docker_exec_argv(
-                container, "iverilog", "-g2012", *select_top, "-o", tagdir + "/bin", *staged)
+                container, "iverilog", *selected_options, "-o", tagdir + "/bin", *staged)
             compile_result = _run(command, capture_output=True, text=True, timeout=120)
             if compile_result.returncode == 0:
                 break
@@ -748,7 +750,7 @@ def _fork_iverilog_compile_run(sources, top: str, preserve=()):
         if runtime.returncode in (124, 137):
             return FORK_SIM_TIMEOUT
         return _ForkOutput(runtime.stdout + runtime.stderr,
-                           compile_result.stdout + compile_result.stderr)
+                           compile_result.stdout + compile_result.stderr, selected_options)
     except subprocess.TimeoutExpired:
         return FORK_SIM_TIMEOUT if built else None
     except OSError:
@@ -996,7 +998,7 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
                     "reason": "tool_gap_sv2012 (iverilog + verilator)"}
         run_out = out.split("__VBUILT__", 1)[1]
         if r.returncode in (124, 137) or "TIMEOUT" in run_out:
-            return {"verdict": "FAIL", "reason": "sim_timeout"}
+            return {"verdict": "FAIL", "reason": "sim_timeout", "_timeout_output": run_out}
         if pass_re.search(run_out) and "TIMEOUT" not in run_out:
             if fail_re and fail_re.search(run_out):
                 return {"verdict": "FAIL",
@@ -1020,32 +1022,137 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
             scratch.cleanup()
 
 
-def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
-                         refs: "List[Path]", tmpdir: str):
-    """ORGANIC #709 — shared golden-module-name canonicalization for BOTH the
-    #690 COMPILE audit and the #679 RUNTIME audit (so they can never drift again).
+_HARNESS_TIMEOUT_LABEL = "PASS (harness timeout: the reference also times out)"
 
-    The Shape-B `verified_*.v` convention names the golden module `verified_<X>`
-    while an instantiation uses the canonical DUT name `<X>` from the input
-    module declaration. A VERBATIM compile of such a golden + TB ALWAYS fails
-    elaboration (`Unknown module type: <X>`), so the audit must first ALIAS the
-    golden's top-module name to the canonical DUT name the TB binds.
 
-    Returns (srcs, golden_ports):
-      srcs        — reference order preserved; only the resolved hierarchy root
-                    declaration is aliased in a temporary copy of its file.
-                    Helpers and all other files remain verbatim.
-      golden_ports— the golden header's declared port set.
-    Returns (None, set()) when the canonical name or the golden's module name
-    cannot be resolved (→ no determination; the caller returns its undetermined
-    sentinel). chip-AGNOSTIC: registry layout + the spec's own Module-name line."""
-    dut_name = _canonical_dut_name_shape_b(design, dataset, layout)
+def _zero_mismatch_samples(output):
+    summaries = []
+    for line in output.splitlines():
+        match = re.fullmatch(r"Mismatches: (\d+) in (\d+) samples", line)
+        if match is None:
+            match = re.fullmatch(r".*?\b(\d+)\s*/\s*(\d+)\s+failures\b.*", line)
+        if match:
+            summaries.append((int(match.group(1)), int(match.group(2))))
+    if not summaries or any(errors for errors, _ in summaries):
+        return None
+    samples = max(total for _, total in summaries)
+    return samples if samples > 0 else None
+
+
+def _compiler_options(command, sources):
+    options = list(command[1:-len(sources)])
+    output = options.index("-o")
+    del options[output:output + 2]
+    return options
+
+
+def _measure_reference_timeout(refs, dut_name, tb, simulator, options, cwd,
+                               include_original=False, pass_re=None, fail_re=None):
+    """Private scorer control, measured under the selected trial's tool/options."""
+    directory = Path(tempfile.mkdtemp(prefix="reference-timeout-", dir=evidence_directory()))
+    result = {"reference_timed_out": False, "measured": False,
+              "simulator": simulator, "compile_options": options,
+              "runtime_cwd": str(cwd), "testbench": str(tb)}
+    if not refs or not all(Path(ref).is_file() for ref in refs):
+        return {**result, "status": "reference_unavailable"}
+    try:
+        aliased, _ports = _reference_dut_sources(refs, dut_name, str(directory))
+        if aliased is None:
+            return {**result, "status": "reference_interface_unresolved"}
+        result["reference_as_dut_sources"] = aliased
+        sources = aliased + [str(tb)]
+        if include_original:
+            sources += [str(ref) for ref in refs]
+        if simulator == "verilator":
+            if len(aliased) != 1:
+                return {**result, "status": "reference_bundle_unsupported"}
+            trial = _verilator_compile_run(
+                "reference_control", aliased[0], tb, Path(cwd), pass_re, fail_re)
+            if trial is None or trial.get("verdict") not in {"PASS", "FAIL"}:
+                return {**result, "status": "reference_not_simulated"}
+            output = trial.get("_timeout_output", "")
+            return {**result, "measured": True,
+                    "reference_timed_out": "TIMEOUT" in output,
+                    "status": "simulated", "reference_output": output}
+        if options is None:
+            return {**result, "status": "selected_options_unavailable"}
+        if simulator == "fork-iverilog-14":
+            output = _fork_iverilog_compile_run(sources, "tb", compile_options=options)
+            if output is None:
+                return {**result, "status": "reference_compile_failed"}
+            if output == FORK_SIM_TIMEOUT:
+                return {**result, "measured": True, "status": "reference_wall_timeout"}
+        else:
+            binary = directory / "bin"
+            compile_result = _run(
+                ["iverilog", *options, "-o", str(binary), *sources],
+                capture_output=True, text=True, timeout=120)
+            if compile_result.returncode != 0:
+                return {**result, "status": "reference_compile_failed"}
+            try:
+                runtime = _bounded_vvp(binary, timeout=120, cwd=str(cwd))
+                output = runtime.stdout + runtime.stderr
+            except subprocess.TimeoutExpired:
+                return {**result, "measured": True, "status": "reference_wall_timeout"}
+        return {**result, "measured": True, "status": "simulated",
+                "reference_timed_out": "TIMEOUT" in output,
+                "reference_output": str(output)}
+    except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+        return {**result, "status": "reference_not_measured", "error": str(error)}
+
+
+def _apply_harness_timeout_rule(result, output, reference_trial):
+    if result.get("verdict") != "FAIL" or "TIMEOUT" not in output:
+        return result
+    samples = _zero_mismatch_samples(output)
+    qualification = {"candidate_compared_samples": samples,
+                     "reference_timed_out": None, "measured": False}
+    if samples is not None:
+        qualification.update(reference_trial())
+    else:
+        qualification["status"] = "zero_mismatches_not_established"
+    qualified = samples is not None and qualification["measured"] and qualification["reference_timed_out"]
+    qualification["qualified"] = bool(qualified)
+    path = evidence_directory() / f"harness-timeout-{len(list(evidence_directory().glob('harness-timeout-*.json'))):03d}.json"
+    path.write_text(json.dumps(qualification, indent=2) + "\n")
+    answer = {**result, "harness_timeout": bool(qualified),
+              "harness_timeout_qualification": str(path)}
+    if qualified:
+        answer.update(verdict="PASS", verdict_label=_HARNESS_TIMEOUT_LABEL,
+                      upstream_verdict=result["verdict"],
+                      reason="harness_timeout_reference_also_times_out")
+    return answer
+
+
+def _shape_c_timeout_rule(result, output, ref, test, options, simulator, cwd,
+                          include_original):
+    if result.get("upstream_code") != "T":
+        return result
+    return _apply_harness_timeout_rule(result, output, lambda: _measure_reference_timeout(
+        [ref] if ref else [], "TopModule", test, simulator, options, cwd,
+        include_original=include_original))
+
+
+def _shape_b_timeout_rule(result, output, design, dataset, layout, args,
+                          options, simulator):
+    directory = dataset / design
+    refs = sorted(directory.glob(layout["ref_glob"])) if layout.get("ref_glob") else []
+    cwd = directory if args.get("cwd_design_dir", True) else Path(_VVP_SCRATCH_CWD)
+    return _apply_harness_timeout_rule(result, output, lambda: _measure_reference_timeout(
+        refs, _canonical_dut_name_shape_b(design, dataset, layout),
+        directory / layout["tb_filename"], simulator, options, cwd,
+        pass_re=re.compile(args["pass_regex"]),
+        fail_re=re.compile(args["fail_regex"]) if args.get("fail_regex") else None))
+
+
+def _reference_dut_sources(refs, dut_name, tmpdir):
+    """Alias only a resolved reference root declaration to the declared DUT name."""
     if not dut_name:
         return (None, set())
     if not refs:
         return (None, set())
     from module_port_audit import lexical_mask, parse_modules
-    texts = [ref.read_text(errors="replace") for ref in refs]
+    texts = [ref.read_bytes().decode("utf-8") for ref in refs]
     modules = [(index, module) for index, (ref, text) in enumerate(zip(refs, texts))
                for module in parse_modules(text, str(ref))]
     names = [module.name for _, module in modules]
@@ -1082,10 +1189,16 @@ def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
     for start, end in sorted(edits, reverse=True):
         text = text[:start] + dut_name + text[end:]
     alias_f = os.path.join(tmpdir, "golden_alias.v")
-    Path(alias_f).write_text(text)
+    Path(alias_f).write_bytes(text.encode("utf-8"))
     srcs = [str(ref) for ref in refs]
     srcs[index] = alias_f
     return (srcs, set(top.ports))
+
+
+def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
+                         refs: "List[Path]", tmpdir: str):
+    return _reference_dut_sources(
+        refs, _canonical_dut_name_shape_b(design, dataset, layout), tmpdir)
 
 
 def _golden_ref_fails_own_tb_runtime(design: str, dataset: Path,
@@ -1348,9 +1461,11 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
                                pass_re, fail_re)
     if not isinstance(v, dict) or v.get("verdict") not in {"PASS", "FAIL"}:
         return None
+    output = v.pop("_timeout_output", "")
+    v = _shape_b_timeout_rule(v, output, design, dataset, layout, args, None, "verilator")
     note = ("primary simulator could not pass this problem's own reference; "
             "re-decided on the qualified escalation rung (verilator)")
-    out = {"design": design, "verdict": v["verdict"],
+    out = {**v, "design": design, "verdict": v["verdict"],
            "reason": f"{v.get('reason', '')} [{note}]".strip(),
            "tool_escalation": "verilator",
            "tool_escalation_trigger": "golden_ref_fails_own_tb_runtime"}
@@ -1539,6 +1654,9 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                 (dataset / design) if args.get("cwd_design_dir", True) else Path(os.getcwd()),
                 pass_re, fail_re)
             if v is not None:
+                output = v.pop("_timeout_output", "")
+                v = _shape_b_timeout_rule(v, output, design, dataset, layout, args,
+                                          None, "verilator")
                 v["design"] = design
                 return v
         if c.returncode != 0:
@@ -1551,6 +1669,11 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
         except subprocess.TimeoutExpired:
             return {"design": design, "verdict": "FAIL", "reason": "sim_timeout"}
         out = r.stdout + r.stderr
+        if "TIMEOUT" in out:
+            return {"design": design, "tool": f"iverilog-{dialect}",
+                    **_shape_b_timeout_rule(
+                        {"verdict": "FAIL", "reason": "sim_timeout"}, out,
+                        design, dataset, layout, args, [f"-{dialect}"], "iverilog-host")}
         pass_re = re.compile(args["pass_regex"])
         fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
         if pass_re.search(out) and "TIMEOUT" not in out:
@@ -1843,6 +1966,9 @@ def _score_shape_c_impl(prob: str, samples: Path, dataset: Path,
                         return {"problem": prob, **result, "tool": "fork-iverilog-14"}
                     if output is not None:
                         result = _upstream_verdict(sample, getattr(output, "compile_log", ""), output)
+                        result = _shape_c_timeout_rule(
+                            result, output, ref, test, getattr(output, "compile_options", None),
+                            "fork-iverilog-14", _VVP_SCRATCH_CWD, args.get("tb_compile_with_ref", False))
                         return {"problem": prob, **result, "tool": "fork-iverilog-14"}
                 result = _upstream_verdict(sample, c.stdout + c.stderr, "")
                 return {"problem": prob, **result, "verdict": "FAIL",
@@ -1853,8 +1979,13 @@ def _score_shape_c_impl(prob: str, samples: Path, dataset: Path,
                 cwd=str(dataset) if args.get("cwd_design_dir", False) else _VVP_SCRATCH_CWD)
         except subprocess.TimeoutExpired:
             return {"problem": prob, **_upstream_verdict(sample, c.stdout + c.stderr, "TIMEOUT\n")}
-        return {"problem": prob, **_upstream_verdict(
-            sample, c.stdout + c.stderr, runtime.stdout + runtime.stderr)}
+        output = runtime.stdout + runtime.stderr
+        result = _upstream_verdict(sample, c.stdout + c.stderr, output)
+        result = _shape_c_timeout_rule(
+            result, output, ref, test, _compiler_options(c.args, sources),
+            "iverilog-host", str(dataset) if args.get("cwd_design_dir", False) else _VVP_SCRATCH_CWD,
+            args.get("tb_compile_with_ref", False))
+        return {"problem": prob, **result}
 
 
 
@@ -2059,7 +2190,11 @@ def main():
             _prev = None
     delta = previous_record_delta(_prev, results, ident, provenance)
 
+    timeout_passes = [r[ident] for r in results
+                      if r.get("harness_timeout") and r["verdict"] == "PASS"]
     summary = {
+        "harness_timeout_pass_count": len(timeout_passes),
+        "harness_timeout_passes": timeout_passes,
         "benchmark": entry["title"],
         "shape": shape,
         "tool": (f"iverilog {host_iverilog_version} (host) substituting for "
@@ -2105,6 +2240,16 @@ def main():
     if delta is not None:
         summary["previous_record"] = delta
     (run / "pass_at_1.json").write_text(json.dumps(summary, indent=2) + "\n")
+    report = [f"# {entry['title']}", "", f"Passed: {npass}/{n}",
+              f"Qualified harness timeouts: {len(timeout_passes)}", "",
+              "| Problem | Verdict |", "| --- | --- |"]
+    for row in results:
+        label = row.get("verdict_label", row["verdict"])
+        name = str(row[ident]).replace("|", "\\|").replace("\n", " ")
+        report.append(f"| {name} | {label} |")
+        if row.get("harness_timeout") and row["verdict"] == "PASS":
+            print(f"{row[ident]}: {label}")
+    (run / "score_report.md").write_text("\n".join(report) + "\n")
     if delta is not None and (delta["verdict_moved"] or delta["only_in_previous"]
                               or delta["only_in_this_run"]
                               or delta["samples_digest_matches"] is False):

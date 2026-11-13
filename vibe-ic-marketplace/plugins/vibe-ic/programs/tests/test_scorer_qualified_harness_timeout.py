@@ -1,4 +1,4 @@
-"""A timeout waiver requires a measured reference timeout and zero comparisons."""
+"""A timeout waiver requires a measured reference timeout and zero mismatches."""
 import importlib.util
 import json
 from pathlib import Path
@@ -101,3 +101,70 @@ def test_summary_labels_and_counts_qualified_timeout(tmp_path, monkeypatch, caps
     assert result["harness_timeout_pass_count"] == 1
     assert result["harness_timeout_passes"] == ["case"]
     assert LABEL in capsys.readouterr().out
+    assert LABEL in (run / "score_report.md").read_text()
+
+
+@pytest.mark.parametrize("replacement", [
+    ('repeat(0)', 'Mismatches: %0d in 0 samples'),
+    ('repeat(4)', 'Mismatches: 1 in 4 samples'),
+])
+def test_positive_zero_mismatch_evidence_is_required(tmp_path, replacement):
+    dataset, samples, layout, args = make_case(tmp_path)
+    test = dataset / "case_test.sv"
+    source = test.read_text().replace('repeat(4)', replacement[0])
+    source = source.replace('Mismatches: %0d in 4 samples', replacement[1])
+    test.write_text(source)
+    result = SCORER._score_shape_c_impl("case", samples, dataset, layout, args)
+    assert result["verdict"] == "FAIL"
+    assert not result["harness_timeout"]
+
+
+def test_reference_is_measured_again_after_its_input_changes(tmp_path):
+    dataset, samples, layout, args = make_case(tmp_path)
+    first = SCORER._score_shape_c_impl("case", samples, dataset, layout, args)
+    assert first["verdict"] == "PASS"
+    reference = dataset / "case_ref.sv"
+    reference.write_text(reference.read_text().replace('finished=0', 'finished=1'))
+    second = SCORER._score_shape_c_impl("case", samples, dataset, layout, args)
+    assert second["verdict"] == "FAIL"
+    evidence = json.loads(Path(second["harness_timeout_qualification"]).read_text())
+    assert evidence["measured"] is True
+    assert evidence["reference_timed_out"] is False
+
+
+def test_reference_output_is_not_author_feedback(tmp_path, monkeypatch, capsys):
+    dataset, samples, layout, args = make_case(tmp_path, reference_finishes=True)
+    reference = dataset / "case_ref.sv"
+    reference.write_text(reference.read_text().replace(
+        'endmodule', 'initial $display("PRIVATE_INSTRUMENT_OUTPUT"); endmodule'))
+    run = samples.parent
+    (run / "problems.list").write_text("case\n")
+    tasklist = run / "feedback.json"
+    monkeypatch.setattr(SCORER, "_load_bench", lambda _name: {
+        "title": "generic harness", "shape": "C", "layout": layout, "scorer_args": args})
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--bench", "generic",
+        "--dataset", str(dataset), "--run", str(run),
+        "--emit-close-loop-tasklist", str(tasklist)])
+    SCORER.main()
+    feedback = tasklist.read_text() + capsys.readouterr().out
+    assert "PRIVATE_INSTRUMENT_OUTPUT" not in feedback
+    assert '"reference_output":' not in feedback
+
+
+def test_reference_wall_deadline_does_not_prove_harness_timeout(tmp_path, monkeypatch):
+    dataset, samples, layout, args = make_case(tmp_path)
+    native = SCORER._bounded_vvp
+    calls = []
+
+    def bounded(binary, **kwargs):
+        calls.append(binary)
+        if len(calls) == 1:
+            return native(binary, **kwargs)
+        raise SCORER.subprocess.TimeoutExpired(["vvp", str(binary)], kwargs["timeout"])
+
+    monkeypatch.setattr(SCORER, "_bounded_vvp", bounded)
+    result = SCORER._score_shape_c_impl("case", samples, dataset, layout, args)
+    assert result["verdict"] == "FAIL"
+    qualification = json.loads(Path(result["harness_timeout_qualification"]).read_text())
+    assert qualification["status"] == "reference_wall_timeout"
+    assert qualification["reference_timed_out"] is False
