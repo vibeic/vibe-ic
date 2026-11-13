@@ -696,6 +696,29 @@ def test_explicit_unknown_width_wins_over_package_assignment_in_any_document_ord
         assert port.get("lsb") is None, port
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unresolved_package_configuration_blocks_scalar_across_documents(tmp_path, reverse):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    inputs = [
+        ("first_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin at SIZE = 8 | Description |\n"
+         "|---|---|---|---|\n| data_in | input | 40 | payload |\n"),
+        ("other_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin at SIZE = 16 | Description |\n"
+         "|---|---|---|---|\n| data_in | input | TBD | payload |\n"),
+    ]
+    extracted = dict(reversed(inputs) if reverse else inputs)
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        port = next(port for port in doc[key] if port["name"] == "data_in")
+        assert port.get("width") is None, port
+        assert port.get("msb") is None, port
+        assert port.get("lsb") is None, port
+
+
 @pytest.mark.parametrize("header,row,width,description", [
     ("Signal | Direction | Package pin | Width | Description",
      "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
