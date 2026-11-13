@@ -1082,53 +1082,23 @@ _Captured by benchmark-enhancement-capture 2026-05-28._
 
 _Captured by benchmark-enhancement-capture 2026-05-28._
 
-### Skill: misspelled leaf name — emit BOTH spellings (declared primary + canonical alias wrapper)
+### Skill: compatibility aliases require an explicit input interface contract
 
-**Pattern**: A supplied leaf name can be a probable misspelling of a conventional hardware term. When the input leaves aliasing open, the DEFAULT is a thin canonical-spelling alias alongside the primary module, preserving both visible spellings.
+Preserve the exact module name supplied by the design input. A familiar word,
+record identifier or likely misspelling does not request another public module.
+Emit an alias only when the input explicitly names the compatibility interface.
+The explicit adapter in `programs/leaf_typo_alias_emit.py --alias NAME` forwards
+the declared ports and parameters; it does not choose the alias name. Do not
+hide the requested interface from a selected native frontend.
 
-**When to apply**: The visible leaf has a single-letter transposition, omission, duplication, or missing short connective syllable relative to a conventional term. Confirm that it is a probable typo rather than an intentional name. An explicit supplied interface header wins for the primary name; check any public instantiation supplied as input.
+### Skill: positional interfaces follow the declared input order
 
-**What to do**: Emit the primary module under the declared name, or the supplied leaf default when no name is declared, and add a canonical-spelling passthrough alias wrapper. Preserve every port and parameter. Keep the alias default on silent or ambiguous input; only explicit contrary input overrides it. Record the pair in `SOURCE_MANIFEST.md` as 'typo-alias-wrapper'. For a real source conflict, choose by declared precedence, record it, and emit RTL.
-
-**BOUNDARY — do NOT over-apply**: A module-name alias never invents, renames, or drops ports. Port identity comes from the supplied interface, including any explicit reset or ready name.
-
-**Why this is GENERAL**: A small alias preserves useful visible naming compatibility without changing the datapath or its declared interface.
-
-**NOW DETERMINISTIC (ORGANIC #517)** — the high-confidence half of this lesson is no longer
-prose-only: `programs/leaf_typo_alias_emit.py` decides it without judgment. A leaf token that is
-edit-distance EXACTLY 1 from EXACTLY ONE curated canonical hardware-term root (both ≥6 chars,
-unambiguous closest, not an inflected/British/real-word form) is a typo; the program emits the
-canonical-spelled passthrough alias wrapper automatically (inheriting the leaf's `#(...)` parameter
-block when it is parameterized, so the wrapper elaborates). It will NOT fire on a correct canonical
-leaf, a leaf far from every term, an ambiguous tie, or a short abbreviation (addr/alu/mux/ram).
-**Wired into the runner**: `design_one_shot_runner` calls it automatically over the emitted RTL
-after authoring, so the rescue no longer depends on the author remembering this section; the
-residual judgment (a typo of a term NOT in the curated root set, or a non-arithmetic novel-name
-typo) stays here. (distance was tightened from the original 1..2 to exactly 1 in the #517 reopen,
-because distance-2 collides with legitimate words like `recorder`→`decoder`.)
-
-_Captured by benchmark-enhancement-capture 2026-06-08 (ORGANIC #506); promoted to a deterministic
-program 2026-06-08 (ORGANIC #517)._
-
-### Skill: positional instantiation — output-first ordering convention
-
-**Pattern**: Some testbench families use POSITIONAL instantiation (`Mod DUT(out, clk, rst)`) rather than named connections. The conventional ordering is OUTPUT FIRST, then clock, then reset, then other inputs — NOT the description's port-list order.
-
-**When to apply**: Any benchmark where the prior single-shot fails with `Port N (X) expects 1 bit, got M` positional-mismatch error. Indication: the failing TB error message mentions a port-WIDTH or port-INDEX mismatch even though the named widths look right.
-
-**What to do**: Reorder the module's port declaration to `output … , clk, rst[, other inputs]`. The body logic is unchanged.
-
-**Worked pattern** (anonymized): an LFSR-class design listed ports (clk, rst, out) in the description. TB did positional `LFSR DUT(out_tb, clk_tb, rst_tb)`. Reordering the module to `(out, clk, rst)` resolved a compile_error.
-
-**Why this is GENERAL**: Output-first positional ordering is a common testbench convention. When in doubt for benchmarks using positional instantiation, declare ports output-first.
-
-**CONVENTION CORPUS (ORGANIC #520)** — this ordering and the optional-handshake-port case below are
-codified in `programs/port_convention_corpus.py`: `genre_order_policy(ic_class)` + `order_ports(...)`
-give the per-class positional order (outputs-first for combinational/arithmetic primitives; outputs →
-clk → reset → inputs for clocked designs) as a PURE reorder (never adds/drops/renames). Use it instead
-of re-deriving the order by hand.
-
-_Captured by benchmark-enhancement-capture 2026-05-28._
+Preserve the design input's module header and parameter semantics. A positional
+binding can be checked against an integration contract explicitly supplied as
+input; do not infer that contract from a testbench family, a class label or a
+scorer failure. Named connections retain their stated identifiers. An explicit
+input ordering policy can use `programs/port_convention_corpus.py::order_ports`;
+there is no class-derived default and no consumer-derived parameter addition.
 
 ### Skill: optional handshake port — infer + graceful-degrade (ORGANIC #520)
 
@@ -1942,6 +1912,10 @@ _Captured by benchmark-enhancement-capture 2026-06-15._
 > record the assumption, and emit; an open choice is not a reason to stop.
 
 ### Skill: clock divider conventions — half-integer pulse-set + dual-edge, odd via async reset
+
+These authoring choices do not establish a validation requirement. A candidate
+may use another implementation; only an input-stated waveform, ordering or
+implementation constraint can justify rejecting or rewriting it.
 
 **Pattern**: A non-power-of-two clock divider's structure is genre-determined. For an INTEGER divider, toggle the output every `N/2` source cycles. For a HALF-INTEGER ratio (e.g. 3.5×), the conventional design generates the intermediate clock by pulse-SETTING the output at specific counter values (not free toggling) and COMBINES a counter clocked on the rising edge with one on the falling edge (dual-edge) to realise the half cycle. ODD integer dividers use an asynchronous active-low reset so the duty-cycle phases align.
 
@@ -2761,17 +2735,13 @@ Read the existing craft in [the routed review skill](../skills/rtl-review/SKILL.
 
 **Why this is GENERAL**: "name a protocol → owe its full contract" is exactly how an experienced designer reads a spec; the standard defines the rest. *`why_not_bucket_a`*: knowing which signals + defaults a named protocol mandates is domain knowledge a regex cannot supply.
 
-### Skill: an `input` / `inout` port is a NET — never declare it `reg`; only `output` ports may be `reg`
+### Skill: port kinds follow the input-selected HDL dialect and native elaboration
 
-**Pattern**: Port direction fixes the object kind. An `input` or `inout` port is a net (it is DRIVEN from outside the module), so it can never be a `reg` — `reg` is a procedurally-assigned variable. `input reg [W-1:0] p` / `inout reg p` is illegal in strict `SystemVerilog` and raises an elaboration error on the official icarus-13 scorer (`error: Port <p> of module <m> is declared as input and as a reg type`) even though some lax host simulators (iverilog-11) tolerate it — so a design that simulates locally can still score 0/N on every test. Only an `output` port may be `reg` (a driven variable).
-
-**When to apply**: every port declaration — inputs and inouts are always nets; reach for `reg`/`logic`-variable only on `output` ports the module drives procedurally.
-
-**What to do**: write `input [W-1:0] x;` (implicit wire) and `inout [W-1:0] z;`; use `output reg [W-1:0] y;` only when the output is assigned in an `always` block. The deterministic guard `rtl_hygiene_lint --fix` rewrites `input reg`/`inout reg` -> `input`/`inout` (the `reg` on a net is always removable without semantic change).
-
-**Why this is GENERAL**: direction-implies-object-kind is a universal Verilog/`SystemVerilog` rule — no chip / vendor / protocol specific. *`why_not_bucket_a`*: the classic "compiles on my host, fails on the grader" trap; the strict-elaboration rule is a fixed language fact, not a design judgement.
-
-_Captured by benchmark-enhancement-capture 2026-07-03._
+Respect the input's language, module-port scope and variable/net declarations.
+SystemVerilog data types and port kinds are distinct; task/function declarations
+have their own scope rules. Do not remove `reg` because a spelling pattern matched.
+For an IEEE1364 module interface, check the actual declaration with that selected
+frontend. Preserve legal forms and report the native error for illegal forms.
 
 ### Skill: line-code decoder — two-level dispatch with separate sync-error vs decode-error flags
 

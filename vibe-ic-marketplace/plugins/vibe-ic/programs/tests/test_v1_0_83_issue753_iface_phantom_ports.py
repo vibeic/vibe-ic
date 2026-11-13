@@ -302,7 +302,7 @@ def test_noleak_real_direction_flip(tmp_path):
 
 def test_noleak_module_name_case_iir_preserved(tmp_path):
     r = _run_cli(tmp_path, "module IIR_FILTER(input clk); endmodule",
-                 "Design an IIR filter.", rid="cvdp_copilot_iir_filter_0001",
+                 "module iir_filter(input clk); endmodule", rid="cvdp_copilot_iir_filter_0001",
                  strict=True)
     assert r.returncode == 1 and "MODULE-NAME-CASE" in r.stdout
 
