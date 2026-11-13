@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-output constants explicitly stated by the input."""
+"""Single-output constants and equality relations stated by the input."""
 from __future__ import annotations
 
 import re
@@ -86,6 +86,27 @@ def _synth_constant_output(text: str, top: str) -> Optional[str]:
                  [f"assign {oname} = {val};"])
 
 
+def _synth_equality_comparator(text: str, top: str) -> Optional[str]:
+    if _disqualified(text):
+        return None
+    ins, outs = parse_ports(text)
+    if len(ins) != 2 or len(outs) != 1 or outs[0][1] != 1:
+        return None
+    (left, width), (right, other_width) = ins
+    if width != other_width:
+        return None
+    output = outs[0][0]
+    relation = rf"(?:{re.escape(left)}\s*(?:==|=|equals?)\s*{re.escape(right)}|{re.escape(right)}\s*(?:==|=|equals?)\s*{re.escape(left)})"
+    if not re.search(
+        rf"\b{re.escape(output)}\s+(?:should\s+be|is)\s+1\s+(?:if|when)\s+{relation}"
+        rf"\s*,?\s*otherwise\s+(?:{re.escape(output)}\s+)?(?:should\s+be|is)\s+0\b",
+        text, re.I,
+    ):
+        return None
+    return _emit(top, [_decl("input", left, width), _decl("input", right, width),
+                       _decl("output", output, 1)],
+                 [f"assign {output} = ({left} == {right});"])
+
 
 
 # --------------------------------------------------------------------------- #
@@ -93,6 +114,7 @@ def _synth_constant_output(text: str, top: str) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 _SUBSHAPES = (
     _synth_constant_output,
+    _synth_equality_comparator,
 )
 
 

@@ -154,9 +154,64 @@ def _map_record(top="seg_decode"):
     return _make_record(top, f"rtl/{top}.v", MAP_PROMPT)
 
 
-def test_partial_code_map_declines_without_per_output_parser():
+def test_code_map_with_stated_default_solves():
     rec = _map_record()
-    assert S.solve(rec) is None
+    rtl = S.solve(rec)
+    assert rtl is not None
+    assert S.variant_of(rec) == "map"
+    assert re.search(r"input\s+\[3:0\]\s+code", rtl)
+    assert re.search(r"output reg\s+\[7:0\]\s+seg", rtl)
+    assert "4'd0: begin seg = 8'd63" in rtl
+    assert "4'd3: begin seg = 8'd79" in rtl
+    assert "default: begin seg = 8'd0; end" in rtl
+    import spec_artifact_registry as registry
+    import deterministic_emit_chain as chain
+    assert registry.generate_from_record(rec) is not None
+    _, ordinary = chain.try_emit(MAP_PROMPT, top="seg_decode")
+    assert ordinary is not None
+
+
+def test_single_invalid_code_does_not_default_the_remaining_domain():
+    prompt = MAP_PROMPT.replace(
+        "For any other / invalid code value the\noutput `seg` is set to 0.",
+        "For invalid code 4 the output seg is 0.")
+    assert prompt != MAP_PROMPT
+    assert S.solve(_make_record("seg_decode", "rtl/seg_decode.v", prompt)) is None
+    import deterministic_emit_chain as chain
+    assert chain.try_emit(prompt, top="seg_decode") == (None, None)
+
+
+@pytest.mark.parametrize("extra", ["", " All unlisted even codes drive 1 on seg."])
+def test_conditioned_other_codes_are_not_a_global_default(extra):
+    prompt = MAP_PROMPT.replace(
+        "For any other / invalid code value the\noutput `seg` is set to 0.",
+        "For any other odd code, output seg is 0." + extra)
+    assert S.solve(_make_record("seg_decode", "rtl/seg_decode.v", prompt)) is None
+    import deterministic_emit_chain as chain
+    assert chain.try_emit(prompt, top="seg_decode") == (None, None)
+
+
+@pytest.mark.parametrize("clause", [
+    "Invalid codes drive 1 on the output.",
+    "The value of seg is 1 when code is 4.",
+    "Then force it to 1.",
+])
+def test_unconsumed_output_clause_does_not_use_the_global_default(clause):
+    prompt = MAP_PROMPT + "\n" + clause
+    assert S.solve(_make_record("seg_decode", "rtl/seg_decode.v", prompt)) is None
+    import deterministic_emit_chain as chain
+    assert chain.try_emit(prompt, top="seg_decode") == (None, None)
+
+
+@pytest.mark.parametrize("extra", [
+    "\n| Condition | Required behavior |\n|---|---|\n| code is 4 | seg must be 1 |\n",
+    "\n| code is 4 | seg must be 1 |\n",
+])
+def test_unconsumed_table_rows_do_not_disappear(extra):
+    prompt = MAP_PROMPT + "\n" + extra
+    assert S.solve(_make_record("seg_decode", "rtl/seg_decode.v", prompt)) is None
+    import deterministic_emit_chain as chain
+    assert chain.try_emit(prompt, top="seg_decode") == (None, None)
 
 
 # --------------------------------------------------------------------------- #
@@ -381,15 +436,11 @@ def test_gp_truth_table_functional_oracle():
 
 @pytest.mark.skipif(not _HAVE_SIM, reason="iverilog/vvp not installed")
 def test_code_map_functional_oracle():
-    """Expand the stated default into a supported complete-domain table, then
-    exercise the same lookup values. The original partial form still declines."""
-    prompt = "module seg_decode(input [3:0] code, output [7:0] seg); endmodule\n"
-    prompt += MAP_PROMPT[MAP_PROMPT.index("## Lookup Table"):]
-    prompt += "".join(f"| 4'h{code:X} | 8'h00 |\n" for code in range(4, 16))
-    rtl = S.solve(_make_record("seg_decode", "rtl/seg_decode.v", prompt))
+    """Check the original listed mappings and its source-stated default."""
+    rtl = S.solve(_map_record())
     assert rtl is not None
     tb = """module tb;
-  reg [3:0] code; wire [7:0] seg; integer errs;
+  reg [3:0] code; wire [7:0] seg; integer errs, i;
   seg_decode u(.code(code),.seg(seg));
   initial begin errs=0;
     code=4'h0;#1; if(seg!==8'h3F) errs=errs+1;
@@ -398,6 +449,7 @@ def test_code_map_functional_oracle():
     code=4'h3;#1; if(seg!==8'h4F) errs=errs+1;
     code=4'hA;#1; if(seg!==8'h00) errs=errs+1;   // unlisted -> stated default 0
     code=4'hF;#1; if(seg!==8'h00) errs=errs+1;   // unlisted -> stated default 0
+    for(i=4;i<16;i=i+1) begin code=i; #1; if(seg!==8'h00) errs=errs+1; end
     $display("ERRS %0d", errs); end endmodule"""
     out = _run_sim(rtl, tb)
     m = re.search(r"ERRS (\d+)", out)

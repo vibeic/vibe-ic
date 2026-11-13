@@ -99,8 +99,7 @@ def _markdown_tables(prompt: str) -> List[Tuple[List[str], List[List[str]]]]:
             while j < len(lines) and lines[j].strip().startswith("|"):
                 cells = [c.strip().strip("`*").strip()
                          for c in lines[j].strip().strip("|").split("|")]
-                if len(cells) == len(hdr):
-                    rows.append(cells)
+                rows.append(cells)
                 j += 1
             out.append((hdr, rows))
             i = j
@@ -212,6 +211,59 @@ _DEFAULT_CLAUSE_RE = re.compile(
     r"outside|out[- ]of[- ]range|default)\b")
 
 
+def _stated_defaults(prompt: str, outputs: List[Port]) -> Optional[List[int]]:
+    values = {name: set() for name, _ in outputs}
+    literal = r"(?:\d+'[bBhHdD][0-9A-Fa-f_]+|0[xX][0-9A-Fa-f]+|\d+|zero)"
+    scope = (r"(?:(?:for\s+)?(?:any|all)\s+other(?:\s*/\s*(?:invalid|unlisted|unsupported))?"
+             r"\s+(?:codes?|inputs?|values?)(?:\s+values?)?|"
+             r"(?:invalid|unlisted|unsupported)\s+(?:codes|inputs|values)|"
+             r"otherwise|(?:by\s+)?default)\s*[:,]?\s*")
+    prose = re.sub(
+        r"(?m)^[ \t]*\|[^\n]*\n[ \t]*\|?[ :|\-]+\|?[ \t]*\n(?:[ \t]*\|[^\n]*(?:\n|$))+",
+        "", prompt.replace("`", ""), count=1,
+    )
+    prose = re.sub(r"\bmodule\s+\w+\s*(?:#\s*\(.*?\)\s*)?\(.*?\)\s*;",
+                   "", prose, flags=re.S)
+    prose = re.sub(r"(?m)^\s*#+\s*(?:(?:lookup|truth)\s+)?table\s*$|\bendmodule\b",
+                   "", prose, flags=re.I)
+    for clause in re.split(
+        r"[.;]|\n(?=\s*(?:(?:for\s+)?(?:any|all)\s+other|invalid|unlisted|unsupported|otherwise|default)\b)",
+        prose, flags=re.I,
+    ):
+        if not clause.strip():
+            continue
+        if not _DEFAULT_CLAUSE_RE.search(clause):
+            if re.fullmatch(r"(?:a\s+)?combinational\s+(?:literal\s+)?(?:map|table)", clause.strip(), re.I):
+                continue
+            if len(outputs) == 1 and re.fullmatch(
+                    rf"(?:Design\s+)?a\s+combinational\s+(?:lookup\s+)?module\s+\w+\s+(?:that\s+)?maps\s+a\s+\d+[- ]bit\s+(?:selector|input)\s+\w+\s+to\s+a\s+{outputs[0][1]}[- ]bit\s+(?:display\s+)?output\s+{re.escape(outputs[0][0])}",
+                    clause.strip(), re.I,
+            ):
+                continue
+            return None
+        matched_clause = False
+        for name, width in outputs:
+            target = re.escape(name)
+            if len(outputs) == 1:
+                target = rf"(?:{target}|outputs?)"
+            for pattern in (
+                rf"(?:the\s+)?(?:output\s+)?{target}\s+(?:is\s+|are\s+)?(?:set\s+to\s+|defaults?\s+to\s+|=\s*)?({literal})",
+                rf"set\s+{target}\s+to\s+({literal})",
+            ):
+                match = re.fullmatch(scope + pattern, clause.strip(), re.I)
+                if match:
+                    matched_clause = True
+                    token = match.group(1)
+                    parsed = (0, 0) if token.lower() == "zero" else _parse_literal(token)
+                    if parsed is None or parsed[0] >= (1 << width):
+                        return None
+                    values[name].add(parsed[0])
+        if not matched_clause:
+            return None
+    if any(len(found) != 1 for found in values.values()):
+        return None
+    return [next(iter(values[name])) for name, _ in outputs]
+
 
 
 # --------------------------------------------------------------------------- #
@@ -287,10 +339,13 @@ def _solve_table(prompt: str, top: str) -> Optional[Tuple[str, str]]:
     """Try every markdown table in the prompt; return (rtl, mode) for the FIRST
     that is a complete enumerated combinational function. None if none qualifies
     (§4.05 SKIP)."""
-    for headers, rows in _markdown_tables(prompt):
+    tables = _markdown_tables(prompt)
+    if len(tables) != 1:
+        return None
+    for headers, rows in tables:
         ncol = len(headers)
         nrow = len(rows)
-        if ncol < 2 or nrow < 3:
+        if ncol < 2 or nrow < 3 or any(len(row) != ncol for row in rows):
             continue
         # SKIP a sequential / waveform / TB-vector table outright.
         if any(_SEQ_HEADER_RE.search(h) for h in headers):
@@ -340,6 +395,10 @@ def _solve_table(prompt: str, top: str) -> Optional[Tuple[str, str]]:
             rtl = _emit_case_rtl(top, in_cols, out_cols, rows_keys, rows_outs,
                                  "truth", default_vals=[0] * len(out_cols))
             return rtl, "truth"
+        defaults = _stated_defaults(prompt, out_cols)
+        if defaults is not None:
+            return _emit_case_rtl(top, in_cols, out_cols, rows_keys, rows_outs,
+                                  "map", defaults), "map"
     return None
 
 
@@ -367,11 +426,20 @@ def _solve_with_mode(record: dict) -> Optional[Tuple[str, str]]:
     if _COMPOSITE_RE.search(prompt) or _SEQ_PROSE_RE.search(prompt):
         return None
     result = _solve_table(prompt, top)
-    iface = _bridge.extract_interface(record, top)
-    if not result or not iface:
+    if not result:
         return None
     from port_parser import parse_ports
-    if [sorted(ports) for ports in parse_ports(result[0])] != [sorted(ports) for ports in iface]:
+    emitted_ports = parse_ports(result[0])
+    iface = _bridge.extract_interface(record, top)
+    if not iface and all(re.search(
+        rf"\b{width}\s*-?\s*bits?\s+(?:\w+\s+){{0,3}}"
+        rf"(?:{role})\s+{re.escape(name)}\b", prompt.replace("`", ""), re.I,
+    ) for ports, role in zip(emitted_ports, ("input|selector", "output"))
+       for name, width in ports):
+        iface = emitted_ports
+    if not iface:
+        return None
+    if [sorted(ports) for ports in emitted_ports] != [sorted(ports) for ports in iface]:
         return None
     return result
 

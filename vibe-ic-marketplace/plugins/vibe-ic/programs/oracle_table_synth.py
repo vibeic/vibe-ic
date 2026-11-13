@@ -2,6 +2,7 @@
 """Combinational RTL from complete input-disclosed tables."""
 from __future__ import annotations
 import sys
+import re
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -15,7 +16,10 @@ def _normalize_in_specs(in_field):
 def synth(prompt_text: str, top: str = "TopModule"):
     oracle = _O.build_oracle(prompt_text)
     if not oracle:
-        return None
+        import table_lut_synth
+        rtl = table_lut_synth.solve({"input": {"prompt": prompt_text}})
+        return (re.sub(r"\bmodule\s+[A-Za-z_]\w*", f"module {top}", rtl, count=1)
+                if rtl else None)
     _kind, in_field, out_name, table = oracle
     in_specs = _normalize_in_specs(in_field)
     if not in_specs or not table:

@@ -145,7 +145,13 @@ module LookupUnit(input [1:0] code_in, output [2:0] data_out, output [2:0] flag_
 | 2'b01 | 3'b010 | 3'b011 |
 | 2'b10 | 3'b011 | 3'b100 |
 """
-    assert lut.solve({"input":{"prompt":text}}) is None
+    rtl = lut.solve({"input":{"prompt":text}})
+    assert rtl is not None
+    assert "default: begin data_out = 3'd1; flag_out = 3'd2; end" in rtl
+    assert lut.solve({"input":{"prompt":text.replace(
+        "Invalid codes set flag_out to 3'b010.", "")}}) is None
+    assert lut.solve({"input":{"prompt":text +
+        "\nInvalid codes set flag_out to 3'b001."}}) is None
 
 
 def test_complete_declared_table_remains_supported():
