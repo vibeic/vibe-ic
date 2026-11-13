@@ -419,6 +419,7 @@ def test_public_analog_keeps_declared_active_block_guard(tmp_path, monkeypatch):
 @pytest.mark.parametrize('native_pdk,config_pdk,expected', [
     (None, 'gf180mcuD', None),
     (None, 'ihp-sg13g2', 'ihp-sg13g2'),
+    (None, None, 'ihp-sg13g2'),
     ('ihp-sg13g2', 'gf180mcuD', 'ihp-sg13g2'),
     ('gf180mcuD', 'ihp-sg13g2', None),
 ])
