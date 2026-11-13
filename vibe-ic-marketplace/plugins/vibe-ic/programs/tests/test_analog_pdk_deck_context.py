@@ -363,3 +363,15 @@ def test_curated_diode_requires_the_exact_two_terminal_model(tmp_path, monkeypat
         'spice_libs': [str(model)]}, required=('diode',))
     assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
     assert 'diode' not in ctx.device_map
+
+
+def test_curated_diode_must_exist_in_selected_corner_section(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    model = tmp_path / 'model.lib'
+    model.write_text('.lib tt\n.param x=1\n.endl tt\n.lib ff\n'
+                     '.subckt foundry_protect a b\n.ends foundry_protect\n.endl ff\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(model)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+    assert 'diode' not in ctx.device_map
