@@ -1,0 +1,103 @@
+"""A timeout waiver requires a measured reference timeout and zero comparisons."""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import sys
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "benchmark/score_iverilog_tb.py"
+SPEC = importlib.util.spec_from_file_location("qualified_timeout_scorer", SCRIPT)
+SCORER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SCORER)
+LABEL = "PASS (harness timeout: the reference also times out)"
+pytestmark = pytest.mark.skipif(not shutil.which("iverilog"), reason="native Icarus required")
+
+
+def make_case(tmp_path, shape="C", reference_finishes=False, wrong=False, top="tb"):
+    dataset, samples = tmp_path / "inputs", tmp_path / "run/samples"
+    dataset.mkdir()
+    samples.mkdir(parents=True)
+    candidate = ("module TopModule(output value, output finished); "
+                 f"assign value={int(wrong)}; assign finished=0; endmodule\n")
+    reference = ("module RefModule(output value, output finished); "
+                 f"assign value=0; assign finished={int(reference_finishes)}; endmodule\n")
+    tb = f"""module {top};
+  wire actual, expected, finished, expected_finished;
+  integer errors=0;
+  TopModule dut(actual, finished);
+  RefModule reference(expected, expected_finished);
+  initial begin
+    repeat(4) begin #1; if(actual !== expected) errors=errors+1; end
+    $display("Mismatches: %0d in 4 samples", errors);
+    if(finished) $finish;
+    #1;
+    $display("TIMEOUT");
+    $finish;
+  end
+endmodule
+"""
+    if shape == "C":
+        (samples / "case_sample01.sv").write_text(candidate)
+        (dataset / "case_ref.sv").write_text(reference)
+        (dataset / "case_test.sv").write_text(tb)
+        layout = {"tb_suffix": "_test.sv", "ref_suffix": "_ref.sv",
+                  "prompt_suffix": "_prompt.txt", "module_name_strategy": "always_TopModule"}
+    else:
+        tb = tb.replace("RefModule reference(expected, expected_finished);",
+                        "assign expected=0; assign expected_finished=0;")
+        design = dataset / "case"
+        design.mkdir()
+        (samples / "case.v").write_text(candidate)
+        (design / "ref.v").write_text(reference)
+        (design / "tb.v").write_text(tb)
+        (design / "prompt.txt").write_text("Module name: TopModule\n")
+        layout = {"tb_filename": "tb.v", "ref_glob": "ref.v", "prompt_filename": "prompt.txt"}
+    return dataset, samples, layout, {
+        "tb_compile_with_ref": True,
+        "pass_regex": r"Mismatches:\s*0\s+in\s+\d+\s+samples"}
+
+
+@pytest.mark.parametrize("shape", ["C", "B"])
+@pytest.mark.parametrize("reference_finishes", [False, True])
+@pytest.mark.parametrize("wrong", [False, True])
+def test_timeout_requires_both_measured_conditions(tmp_path, shape, reference_finishes, wrong):
+    dataset, samples, layout, args = make_case(tmp_path, shape, reference_finishes, wrong)
+    before = {str(p): p.read_bytes() for p in tmp_path.rglob("*.v*") if p.is_file()}
+    score = SCORER._score_shape_c_impl if shape == "C" else SCORER._score_shape_b_impl
+    result = score("case", samples, dataset, layout, args)
+    qualified = not reference_finishes and not wrong
+    assert result["verdict"] == ("PASS" if qualified else "FAIL")
+    if qualified:
+        assert result["verdict_label"] == LABEL
+        assert result["harness_timeout"] is True
+        evidence = json.loads(Path(result["harness_timeout_qualification"]).read_text())
+        assert evidence["reference_timed_out"] is True
+        assert evidence["candidate_compared_samples"] == 4
+    assert all(Path(name).read_bytes() == contents for name, contents in before.items())
+
+
+def test_reference_uses_the_same_selected_host_options(tmp_path):
+    dataset, samples, layout, args = make_case(tmp_path, top="monitor")
+    result = SCORER._score_shape_c_impl("case", samples, dataset, layout, args)
+    assert result["verdict"] == "PASS"
+    qualification = json.loads(Path(result["harness_timeout_qualification"]).read_text())
+    assert qualification["compile_options"] == ["-g2012"]
+    assert qualification["simulator"] == "iverilog-host"
+
+
+def test_summary_labels_and_counts_qualified_timeout(tmp_path, monkeypatch, capsys):
+    dataset, samples, layout, args = make_case(tmp_path)
+    run = samples.parent
+    (run / "problems.list").write_text("case\n")
+    monkeypatch.setattr(SCORER, "_load_bench", lambda _name: {
+        "title": "generic harness", "shape": "C", "layout": layout, "scorer_args": args})
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--bench", "generic",
+        "--dataset", str(dataset), "--run", str(run)])
+    SCORER.main()
+    result = json.loads((run / "pass_at_1.json").read_text())
+    assert result["passed"] == 1
+    assert result["harness_timeout_pass_count"] == 1
+    assert result["harness_timeout_passes"] == ["case"]
+    assert LABEL in capsys.readouterr().out
