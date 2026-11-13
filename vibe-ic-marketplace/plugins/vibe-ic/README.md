@@ -1,4 +1,4 @@
-# vibe-ic — AI-Native IC Design plugin (**v1.42.2**)
+# vibe-ic — AI-Native IC Design plugin (**v1.42.3**)
 
 **Design rules: [CHARTER.md](CHARTER.md).** Fixed by the owner: use the tools, judge on their native results, add no self-imposed gates.
 
