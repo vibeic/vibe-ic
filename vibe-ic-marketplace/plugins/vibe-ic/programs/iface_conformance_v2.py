@@ -3,8 +3,7 @@
 
 Check module-name case, missing ports and port directions. Interface facts
 come from prompt headers, signal tables, structured port bullets, wavedrom
-entries and supplied context. Record-key-derived names are a legacy fallback;
-they do not replace an explicit module declaration in the input. Scope each
+entries and supplied context. Record identifiers do not declare module names. Scope each
 port to its owning module, excluding module identifiers from signal checks.
 
 Extraction can confuse internal signals with ports, so the default is advisory.
@@ -75,28 +74,6 @@ def _iface_provenance(sources: Set[str]) -> str:
 # `cvdp_copilot_<stem>[_NNNN]`; the harness TOPLEVEL stem is `<stem>` (the id
 # minus the `cvdp_copilot_` prefix and any trailing `_NNNN` variant suffix).
 # For a non-CVDP id we fall back to the id minus a trailing `_NNNN`.
-_CVDP_VARIANT_RE = re.compile(r"^cvdp_copilot_(.+?)_\d{3,}$")
-_CVDP_PLAIN_RE = re.compile(r"^cvdp_copilot_(.+)$")
-_TRAILING_NUM_RE = re.compile(r"^(.+?)_\d{3,}$")
-
-
-def harness_top_from_id(rid: Optional[str]) -> Optional[str]:
-    """The canonical harness TOPLEVEL stem derived from the problem id, or
-    None when no id is given. The harness derives its cocotb TOPLEVEL from
-    this canonical name, so the RTL module must match it CASE-EXACTLY."""
-    rid = (rid or "").strip()
-    if not rid:
-        return None
-    m = _CVDP_VARIANT_RE.match(rid)
-    if m:
-        return m.group(1)
-    m = _CVDP_PLAIN_RE.match(rid)
-    if m:
-        return m.group(1)
-    m = _TRAILING_NUM_RE.match(rid)
-    if m:
-        return m.group(1)
-    return rid
 
 
 # ── RTL parsing (case-PRESERVING) ───────────────────────────────────────────
@@ -1523,30 +1500,14 @@ def check_conformance(rid: Optional[str], prompt: str, rtl_text: str,
     # net which a real port could coincidentally share a name with.
     given_params = given_code_param_names(prompt)
 
-    # (1) MODULE-NAME-CASE: harness top from id must match the RTL module name
-    # CASE-EXACTLY. Only flag when the names match case-INSENSITIVELY but
-    # differ in case (a genuinely different name is the author's design freedom
-    # / the prompt's `Module Name:` may legitimately rename — that is NOT this
-    # gate's concern, and flagging it would false-fire constantly).
-    #
-    # (#726c) SUPPRESS when the prompt's RTL block LITERALLY declares the module
-    # name verbatim (case-exact): a code-completion skeleton instantiates that
-    # exact name, so the harness uses it as-is — the lowercase id stem is then
-    # NOT the elaboration top, and flagging a "case mismatch" pushes a WRONG
-    # rename that breaks the harness.
-    top = harness_top_from_id(rid)
-    prompt_declares_verbatim = (
-        pif.given_module is not None and rtl.module_name is not None
-        and pif.given_module == rtl.module_name)
+    # Only a module explicitly named by the design input owns its spelling.
+    top = pif.given_module
     if top and rtl.module_name and rtl.module_name != top \
-            and rtl.module_name.lower() == top.lower() \
-            and not prompt_declares_verbatim:
+            and rtl.module_name.lower() == top.lower():
         findings.append(Finding(
             "MODULE-NAME-CASE",
-            f"MODULE-NAME-CASE: harness top is '{top}' (derived from the "
-            f"canonical id) but the RTL declares '{rtl.module_name}' — the "
-            f"hidden harness elaborates `-s {top}` CASE-EXACTLY, so this "
-            f"ELAB_ERRORs at scoring"))
+            f"MODULE-NAME-CASE: design input declares '{top}' but the RTL "
+            f"declares '{rtl.module_name}'; module identifiers are case-sensitive."))
 
     # (2) MISSING-PORT: a prompt-named port absent from EVERY module's port list
     # (case-insensitive — the harness binds by name; case is checked only for
@@ -1681,7 +1642,7 @@ def run(rid: Optional[str], prompt_path: Path, rtl_path: Path,
         "program": "iface_conformance_v2",
         "version": "1.0.1",
         "id": rid,
-        "harness_top": harness_top_from_id(rid),
+        "harness_top": extract_prompt_iface(prompt).given_module,
         "rtl_module": rtl.module_name,
         "rtl_ports": rtl.ports,
         "findings": [{"kind": f.kind, "message": f.message,

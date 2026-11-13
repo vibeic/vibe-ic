@@ -335,7 +335,7 @@ def test_gate_scoping_docs_only_context_still_bare():
             td, "cvdp_copilot_ctx_widget_0007",
             "```verilog\n" + _CTX_WIDGET + "\n```",
             {"docs/specification.md": "# spec prose"})
-        assert "cvdp_copilot_ctx_widget" in G.completion_module_names(out)
+        assert "cvdp_copilot_ctx_widget" not in G.completion_module_names(out)
 
 
 def test_gate_scoping_bare_known_empty_context_gets_wrappers():
@@ -353,7 +353,7 @@ def test_gate_scoping_bare_known_empty_context_gets_wrappers():
             {})
         declared = G.completion_module_names(out)
         # author declared `bus_arbiter` (a candidate) — wrappers fire anyway
-        assert "cvdp_copilot_bus_arbiter" in declared
+        assert "cvdp_copilot_bus_arbiter" not in declared
         assert "bus_arbiter" in declared
 
 
@@ -392,14 +392,14 @@ def test_gate_end_to_end_binds_harness_top_via_iverilog():
         recs = [json.loads(x) for x in open(outp)]
         assert len(recs) == 1
         code, kind = G.extract_code(recs[0]["completion"])
-        assert "cvdp_copilot_bus_arbiter" in G.completion_module_names(
+        assert "cvdp_copilot_bus_arbiter" not in G.completion_module_names(
             recs[0]["completion"])
         sv = os.path.join(td, "emit.sv")
         with open(sv, "w") as f:
             f.write(code or "")
         elab = subprocess.run(
             ["iverilog", "-g2012", "-t", "null",
-             "-s", "cvdp_copilot_bus_arbiter", sv],
+             "-s", "bus_arbiter", sv],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert elab.returncode == 0, (
             "harness top did not bind:\n" + elab.stdout.decode("utf-8", "replace"))

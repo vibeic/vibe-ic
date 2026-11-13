@@ -5145,7 +5145,6 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
             continue
         result = sample_export.export(
             paths[0].parent, pid, samples,
-            dataset=dataset, design=design,
             prompt=Path(str(task.get("prompt_path") or "")),
             project=Path(str(task.get("project") or "")),
             rtl_input=_task_rtl_input(task))

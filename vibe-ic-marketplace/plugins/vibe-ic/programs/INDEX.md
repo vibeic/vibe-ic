@@ -222,7 +222,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `dynamic_ir_vectored_emit` | any | — | TRANSIENT (dynamic) IR-drop EMITTER (real PSM). |
 | `eda_image_preflight` | any | — | verify the CVDP scoring sim image matches the official Dockerfile.sim tool spec BEFORE any scoring run (ORGANIC #536). |
 | `eda_report_audit` | any | — | eda_report_audit.py -- Multi-mode EDA report checker for backend skills. |
-| `edge_history_reset_phantom_check` | any | — | a history register reset to a constant fabricates an edge the moment reset releases. |
+| `edge_history_reset_phantom_check` | any | — | Describe constant-reset history structure without choosing event semantics. |
 | `edp_protocol_synth` | any | v0.1.95 | VESA Embedded DisplayPort (eDP) protocol synth helper. |
 | `em_current_density_check` | any | — | REAL electromigration current-density sign-off. |
 | `em_peak_current_authority_check` | any | — | the EM peak current must reach a COMPARISON, or the step must name the authority it lacks. |
@@ -414,7 +414,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `l_doc_taxonomy` | any | v0.1.51 | L-doc taxonomy single source of truth. |
 | `latchup_esd_spacing_check` | any | v0.2.30 | the OPEN-SOURCE GEOMETRY-LAYER half of PERC latch-up / ESD sign-off (v0.2.30), built from the routed DEF, deterministic + pure + chip-AGN... |
 | `latency_conformance_check` | any | — | v1.0 plugin gate (ORGANIC #705). |
-| `leaf_typo_alias_emit` | any | v0.3.18 | v0.3.18 (ORGANIC #517). |
+| `leaf_typo_alias_emit` | any | — | Emit only an explicitly requested interface alias from the design input. |
 | `lec_observable_cone` | any | — | Keep observable aliases as match points, with the complete sequential cone. |
 | `lec_post_layout_check` | any | — | POST-LAYOUT logic-equivalence gate. |
 | `lec_run` | any | — | Step 13 LEC PRODUCER (RTL ≡ synthesized gate netlist). |
@@ -521,7 +521,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `plugin_version_prose_sync_check` | any | — | a version STATED IN PROSE must be the shipped one. |
 | `png_ocr_extractor` | any | — | for #36 Bug 3: PNG OCR Tier-2 fallback. |
 | `pnr_timing_repair_completeness_check` | any | v0.1.26 | chip-AGNOSTIC static audit of an OpenROAD P&R Tcl script for the MANDATORY setup-timing-repair sequence. |
-| `port_convention_corpus` | any | — | legacy interface-compatibility helpers. |
+| `port_convention_corpus` | any | — | Input-derived optional-handshake and explicit interface-order helpers. |
 | `port_parser` | any | — | the SHARED interface-port reader for the deterministic solvers. |
 | `post_route_signoff_corner_check` | any | — | Step-23 multi-corner sign-off SLACK gate. |
 | `power_domain_signal_crossing_check` | any | — | M2 gate (DERIVATION engine). |
@@ -941,7 +941,7 @@ _(no programs in this group)_
 - `dynamic_ir_vectored_emit` — TRANSIENT (dynamic) IR-drop EMITTER (real PSM).
 - `eda_image_preflight` — verify the CVDP scoring sim image matches the official Dockerfile.sim tool spec BEFORE any scoring run (ORGANIC #536).
 - `eda_report_audit` — eda_report_audit.py -- Multi-mode EDA report checker for backend skills.
-- `edge_history_reset_phantom_check` — a history register reset to a constant fabricates an edge the moment reset releases.
+- `edge_history_reset_phantom_check` — Describe constant-reset history structure without choosing event semantics.
 - `edp_protocol_synth` — VESA Embedded DisplayPort (eDP) protocol synth helper.  _[v0.1.95]_
 - `em_current_density_check` — REAL electromigration current-density sign-off.
 - `em_peak_current_authority_check` — the EM peak current must reach a COMPARISON, or the step must name the authority it lacks.
@@ -1133,7 +1133,7 @@ _(no programs in this group)_
 - `l_doc_taxonomy` — L-doc taxonomy single source of truth.  _[v0.1.51]_
 - `latchup_esd_spacing_check` — the OPEN-SOURCE GEOMETRY-LAYER half of PERC latch-up / ESD sign-off (v0.2.30), built from the routed DEF, deterministic + pure + chip-AGN...  _[v0.2.30]_
 - `latency_conformance_check` — v1.0 plugin gate (ORGANIC #705).
-- `leaf_typo_alias_emit` — v0.3.18 (ORGANIC #517).  _[v0.3.18]_
+- `leaf_typo_alias_emit` — Emit only an explicitly requested interface alias from the design input.
 - `lec_observable_cone` — Keep observable aliases as match points, with the complete sequential cone.
 - `lec_post_layout_check` — POST-LAYOUT logic-equivalence gate.
 - `lec_run` — Step 13 LEC PRODUCER (RTL ≡ synthesized gate netlist).
@@ -1240,7 +1240,7 @@ _(no programs in this group)_
 - `plugin_version_prose_sync_check` — a version STATED IN PROSE must be the shipped one.
 - `png_ocr_extractor` — for #36 Bug 3: PNG OCR Tier-2 fallback.
 - `pnr_timing_repair_completeness_check` — chip-AGNOSTIC static audit of an OpenROAD P&R Tcl script for the MANDATORY setup-timing-repair sequence.  _[v0.1.26]_
-- `port_convention_corpus` — legacy interface-compatibility helpers.
+- `port_convention_corpus` — Input-derived optional-handshake and explicit interface-order helpers.
 - `port_parser` — the SHARED interface-port reader for the deterministic solvers.
 - `post_route_signoff_corner_check` — Step-23 multi-corner sign-off SLACK gate.
 - `power_domain_signal_crossing_check` — M2 gate (DERIVATION engine).

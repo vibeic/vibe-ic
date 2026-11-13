@@ -182,7 +182,6 @@ def test_graceful_idiom_elaborates_connected_and_unconnected(tmp_path):
 # ── Part 2: genre-conventional port ordering ────────────────────────────
 
 def test_arithmetic_primitive_outputs_first():
-    assert C.genre_order_policy("digital_arithmetic_primitive") == "outputs_first"
     ports = [("input", "[7:0]", "a"), ("input", "[7:0]", "b"),
              ("output", "[7:0]", "y")]
     ordered = C.order_ports(ports, "outputs_first")
@@ -190,8 +189,6 @@ def test_arithmetic_primitive_outputs_first():
 
 
 def test_sequential_outputs_clk_reset_inputs():
-    assert (C.genre_order_policy("digital_sequential_primitive")
-            == "outputs_clk_reset_inputs")
     ports = [("input", "", "clk"), ("input", "", "rst_n"),
              ("input", "[3:0]", "d"), ("output", "[3:0]", "q")]
     ordered = C.order_ports(ports, "outputs_clk_reset_inputs")
@@ -209,8 +206,3 @@ def test_already_conventional_unchanged():
     # outputs already first → outputs_first returns the same order.
     ports = [("output", "", "y"), ("input", "", "a"), ("input", "", "b")]
     assert C.order_ports(ports, "outputs_first") == ports
-
-
-def test_unknown_class_falls_back_to_default():
-    assert C.genre_order_policy("some_novel_class") == "outputs_first"
-    assert C.genre_order_policy(None) == "outputs_first"

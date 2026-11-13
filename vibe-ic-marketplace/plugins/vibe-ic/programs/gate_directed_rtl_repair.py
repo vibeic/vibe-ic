@@ -57,31 +57,14 @@ presents in that same cycle. Deleted statements are replaced by the null
 statement `;`, which is legal wherever a statement is legal, so the surrounding
 `if` / `case` structure survives untouched.
 
-WHAT IS NOT REPAIRED, AND WHY
------------------------------
-`clock-divider-phase-form` — `clock_divider_phase_form_check` is a STRUCTURAL
-gate: it matches an OR of >=2 self-toggling, reset-LOW intermediates. Its own
-docstring states the property it stands for is "a wrong FIRST-CYCLE phase at a
-CORRECT period", and the one measuring oracle we have for dividers,
-`clock_divider_ratio_oracle_check`, measures period / duty / reset value — by
-construction blind to a first-cycle phase error at a correct period. There is
-therefore NO independent oracle that could accept a repair for this class, and
-the gate's own condition is trivially satisfiable by flipping a reset literal.
-See `why_not_bucket_a` in NOT_REPAIRABLE below.
-
-`edge-history-reset-to-constant` and `counter-decode-lookahead-phase` require
-input-defined timing before a structural finding can authorize a repair.
-For a history register, read the reset-release and edge-validity requirements.
-For a status flag, read whether it represents current or look-ahead state.
-If the input leaves the relevant relation open, name the ambiguity and route
-to the author rather than choose an initializer or phase from RTL shape.
-
-THIS IS THE ROUTER, NOT THE EMIT GATE, and that is what makes the wiring
-admissible. `ESCALATE`/rc 1 here discards nothing and refuses no delivery — it
-says a defect stands unrepaired and names who decides. A signature with a
-measured false-fire rate may therefore reach THIS verdict, where it may not
-reach an emit gate's BLOCK or `step_determinism_gates`' FAIL list (§4.05: a
-false BLOCK is irreversible; a false ESCALATE costs one author one look).
+UNMEASURED TIMING IS NOT A DEFECT
+-------------------------------
+An OR/self-toggle divider or constant-reset history register does not by itself
+violate an input contract. Neither pattern authorizes a phase/reset rewrite,
+a discarded interval, or a defect escalation. Only a demonstrated violation of
+a supplied timing requirement can justify a repair. The existing worked-example
+oracle below uses input-stated cycle traces; unsupported contracts are left
+unchanged. Counter/decode hints likewise cannot choose an unstated relation.
 
 chip-AGNOSTIC: the logic reads a spec string and an RTL string. It contains no
 benchmark record format, no design name, and no expected value.
@@ -109,43 +92,6 @@ if str(_HERE) not in sys.path:
 # A class is REPAIRABLE only when an oracle MEASURES the property its gate
 # stands for. See the module docstring for why this is the deciding question.
 NOT_REPAIRABLE: Dict[str, Dict[str, str]] = {
-    "clock-divider-phase-form": {
-        "gate": "clock_divider_phase_form_check",
-        "why_not_bucket_a":
-            "The program would see: the RTL text, and the gate's finding "
-            "{output, or_operands, self_toggled}. From that input it cannot "
-            "decide the ONE thing a repair needs — the correct level-decode "
-            "threshold for each intermediate — because the gate names the "
-            "wrong FORM, not the right VALUE, and the divisor lives in the "
-            "spec prose plus the RTL's own parameter in forms a static read "
-            "cannot resolve uniquely. Worse, no oracle can ACCEPT a candidate: "
-            "clock_divider_ratio_oracle_check measures period/duty/reset value "
-            "and is by construction blind to a first-cycle phase error at a "
-            "correct period, which is exactly this defect. The gate's own "
-            "condition is satisfiable by flipping a reset literal from 1'b0 to "
-            "1'b1, which changes the waveform without being known to fix it. A "
-            "repair accepted on that basis would ship a wrong design under a "
-            "green gate.",
-        "escalate_to":
-            "agents/lessons/ic_expert_L9 (RTL authoring craft) — author the "
-            "level-decode form from the spec's divisor rather than patching "
-            "the self-toggle form after the fact.",
-    },
-    "edge-history-reset-to-constant": {
-        "gate": "edge_history_reset_phantom_check",
-        "why_not_bucket_a":
-            "A history register's initialization must follow the input's reset, "
-            "edge-validity and rearming requirements. Constant initialization and "
-            "sampling the source during reset serve different contracts. Without a "
-            "declared reset-release behavior, this structural pattern cannot authorize "
-            "a repair.",
-        "escalate_to":
-            "the RTL author (and agents/lessons/ic_expert_L9, RTL authoring "
-            "craft) — decide from the STIMULUS whether `sig` can be high when "
-            "reset releases; if it can, reset the history register as "
-            "`prev <= sig` and discard the first measured interval after reset "
-            "before any threshold verdict.",
-    },
     "counter-decode-lookahead-phase": {
         "gate": "counter_decode_lookahead_phase_check",
         "why_not_bucket_a":
@@ -611,54 +557,6 @@ def repair(rtl: str, spec: str) -> dict:
                               "spec-derived oracle "
                               f"({after.get('verdict')}) — discarded")
         return res
-
-    # ── non-repairable class: report the routing rather than guessing
-    try:
-        import clock_divider_phase_form_check as _cdp
-        pf = _cdp.analyze(rtl)
-        if pf.get("phase_risky"):
-            info = NOT_REPAIRABLE["clock-divider-phase-form"]
-            res.update(verdict="ESCALATE", defect="clock-divider-phase-form",
-                       evidence={"gate": info["gate"],
-                                 "finding": pf["findings"][0]},
-                       why_not_bucket_a=info["why_not_bucket_a"],
-                       escalate_to=info["escalate_to"])
-            return res
-    except Exception:
-        pass
-
-    # ── non-repairable class: a history register reset to a CONSTANT.
-    # Ordered AFTER the divider branch deliberately: that class was here first
-    # and its routing must not change. A design that trips both is reported as
-    # the divider, unchanged from before this branch existed.
-    #
-    # This is the one consumer whose VERDICT this gate can honestly move.
-    # `edge_history_reset_phantom_check` emits WARN and only WARN, so
-    # `cvdp_gate._structural_finding_gate` (which blocks on ERROR) is provably
-    # invariant under it, and `step_determinism_gates`' FAIL list is closed to a
-    # signature with a measured false-fire rate. ESCALATE is neither: it refuses
-    # no delivery and rewrites no RTL, it names an unrepaired defect and routes
-    # it to whoever holds the missing evidence. See NOT_REPAIRABLE above.
-    try:
-        import edge_history_reset_phantom_check as _ehr
-        _findings, _ = _ehr.check_text(rtl)
-        if _findings:
-            info = NOT_REPAIRABLE["edge-history-reset-to-constant"]
-            f0 = _findings[0]
-            res.update(verdict="ESCALATE",
-                       defect="edge-history-reset-to-constant",
-                       evidence={"gate": info["gate"],
-                                 "finding": {"rule": f0.rule,
-                                             "severity": f0.severity,
-                                             "symbol": f0.symbol,
-                                             "line": f0.line,
-                                             "message": f0.message},
-                                 "further_findings": len(_findings) - 1},
-                       why_not_bucket_a=info["why_not_bucket_a"],
-                       escalate_to=info["escalate_to"])
-            return res
-    except Exception:
-        pass
 
     # ── non-repairable class: a level decoded from a counter LOOKAHEAD on the
     # very edge that advances that counter, so it is published one source cycle

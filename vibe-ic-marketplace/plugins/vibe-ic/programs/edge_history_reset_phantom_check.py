@@ -1,31 +1,10 @@
 #!/usr/bin/env python3
-"""edge_history_reset_phantom_check.py — a history register reset to a constant
-fabricates an edge the moment reset releases.
+"""Describe constant-reset history structure without choosing event semantics.
 
-An edge detector keeps the previous value of a signal and compares:
-
-    always @(posedge clk)
-      if (!rst_n) prev <= 1'b0;     // <-- the defect
-      else        prev <= sig;
-    wire rise = sig & ~prev;
-
-If `sig` is already high when reset releases, `prev` holds the constant 0 and
-`rise` fires on a transition that never happened. Downstream that phantom arms
-counters, starts intervals and produces verdicts about a measurement window that
-does not exist -- and it is invisible in any test whose stimulus happens to
-start low.
-
-The fix the message names is `prev <= sig` in the reset arm: the history of a
-signal at reset is that signal, not zero.
-
-ADVISORY ONLY: whether a reset constant fabricates an observable edge depends
-on the input's reset and source-signal contract. The same RTL pattern can be
-correct when the source is guaranteed low at reset release. This checker
-cannot decide that from RTL alone; inspect the visible input before changing
-history initialization.
-
-Exit: 0 always for findings (advisory); 2 = CANNOT CHECK (no RTL). Use --strict
-to exit 1 on a finding when a caller genuinely wants a hard stop.
+An input reset/rearming/valid-window contract is needed to decide whether a
+pre-existing level counts as an event or an interval may be discarded. This
+source-only observer has no such contract and emits information, not a behavior
+verdict or repair. Native input-derived verification owns any demonstrated error.
 """
 from __future__ import annotations
 
@@ -96,7 +75,7 @@ class Finding:
 @dataclass
 class AuditResult:
     program: str
-    passed: bool
+    passed: Optional[bool]
     findings: List[Finding] = field(default_factory=list)
     summary: dict = field(default_factory=dict)
 
@@ -128,7 +107,7 @@ def check_text(code: str):
 
     resets = _reset_blocks(text)
     if not resets:
-        return findings, "PASS"
+        return findings, "NOT_MEASURED"
 
     seen = set()
     for m in _HISTORY_ASSIGN.finditer(text):
@@ -138,7 +117,7 @@ def check_text(code: str):
         # It is only a HISTORY register if an edge term over the pair exists.
         if not any(p.search(text) for p in _edge_terms(sig, prev)):
             continue
-        # ...and only a DEFECT if a reset arm drives it to a constant.
+        # Record the structural constant-reset relationship without inferring a defect.
         const = re.compile(
             rf"(?<![\w$]){re.escape(prev)}\s*<=\s*("
             rf"\d*'\s*[bhdoBHDO]?[0-9a-fA-FxXzZ_]+|\d+)\s*;")
@@ -149,26 +128,22 @@ def check_text(code: str):
             seen.add(prev)
             findings.append(Finding(
                 rule="EDGE_HISTORY_RESET_TO_CONSTANT",
-                severity="WARN",
+                severity="INFO",
                 symbol=prev,
                 line=text.count("\n", 0, m.start()) + 1,
                 message=(
-                    f"'{prev}' holds the previous value of '{sig}' (an edge term "
-                    f"over the pair exists) but its reset arm assigns the constant "
-                    f"{hit.group(1)}. If '{sig}' is high when reset releases, the "
-                    f"edge fires on a transition that never happened, and any "
-                    f"counter or interval it arms measures a window that does not "
-                    f"exist. Reset it as '{prev} <= {sig};' — the history of a "
-                    f"signal at reset is that signal — and discard the first "
-                    f"measured interval after reset before any threshold verdict."),
+                    f"'{prev}' tracks '{sig}' and resets to {hit.group(1)}. "
+                    "Whether reset release creates a valid event depends on the "
+                    "input's reset, rearming and valid-window contract; no "
+                    "history initialization or interval discard is inferred."),
             ))
             break
-    return findings, ("FAIL" if findings else "PASS")
+    return findings, "NOT_MEASURED"
 
 
 def audit(path: str) -> AuditResult:
     root = Path(path).resolve()
-    res = AuditResult(program="edge_history_reset_phantom_check", passed=True)
+    res = AuditResult(program="edge_history_reset_phantom_check", passed=None)
     if not root.exists():
         res.passed = False
         res.summary = {"files_scanned": 0, "status": "CANNOT_CHECK"}
@@ -184,9 +159,8 @@ def audit(path: str) -> AuditResult:
         for x in fs:
             x.file = str(f.relative_to(base)) if str(f).startswith(str(base)) else str(f)
         res.findings.extend(fs)
-    res.passed = not res.findings
     res.summary = {"files_scanned": len(files),
-                   "violations": len(res.findings), "status": "CHECKED"}
+                   "violations": None, "status": "NOT_MEASURED"}
     return res
 
 
@@ -195,7 +169,7 @@ def main() -> int:
     ap.add_argument("path", nargs="?", default=".")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--strict", action="store_true",
-                    help="exit 1 on a finding (default: advisory, exit 0)")
+                    help="legacy option; structural observations do not establish violations")
     a = ap.parse_args()
     r = audit(a.path)
     if a.json:
@@ -204,14 +178,10 @@ def main() -> int:
         for f in r.findings:
             loc = f"{f.file}:{f.line}" if f.line else f.file
             print(f"[{f.severity}] {f.rule} ({loc}): {f.message}")
-        print(f"\n{'PASS' if r.passed else 'FAIL'} — {r.summary}")
+        print(f"\nINFO — {r.summary}")
     if r.summary.get("status") == "CANNOT_CHECK":
         return 2
-    # Advisory by default: see the module docstring for the measurement that
-    # forbids blocking. `_structural_finding_gate` blocks only on ERROR
-    # findings, and every finding here is WARN, so wiring this into the gate
-    # surfaces it without ever refusing an emit.
-    return 1 if (a.strict and not r.passed) else 0
+    return 0
 
 
 if __name__ == "__main__":
