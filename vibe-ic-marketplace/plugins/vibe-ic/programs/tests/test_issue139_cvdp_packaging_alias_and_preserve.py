@@ -96,3 +96,13 @@ def test_preserve_takes_only_completion_and_input_context():
     assert set(params) <= {"emitted", "ctx_texts", "ctx_by_path"}, params
     for banned in ("harness", "dataset", "expected_files", "output"):
         assert not any(banned in x for x in params), (banned, params)
+
+
+def test_alias_derivation_takes_only_the_record_id():
+    # the record-id alias derivation accepts ONLY the id string — it structurally
+    # CANNOT read a harness `.env`/TOPLEVEL/golden path (no dataset/file/path
+    # parameter). Purity: same id → same output, with no file argument.
+    assert list(inspect.signature(G.candidate_tops_from_id).parameters) == ["rid"]
+    assert list(inspect.signature(G.required_top_from_id).parameters) == ["rid"]
+    rid = "cvdp_copilot_bus_arbiter_0001"
+    assert G.candidate_tops_from_id(rid) == G.candidate_tops_from_id(rid)
