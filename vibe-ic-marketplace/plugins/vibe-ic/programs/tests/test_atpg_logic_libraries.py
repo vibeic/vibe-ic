@@ -174,15 +174,17 @@ endmodule
 
     top, inputs, outputs, pairs = tdf.parse_cut_ports((tmp_path / 'after/flat.v').read_text())
     (tmp_path / 'miter.v').write_text(tdf.build_loc_miter(top, inputs, outputs, pairs))
+    faults = [('mid', 'STR', "1'b0", "1'b0"), ('out_A', 'STR', "1'b0", "1'b0")]
     script = tdf._build_batch_script('after/flat.v', 'miter.v', top,
-        [('mid', 'STR', "1'b0", "1'b0")], [name for name, _ in inputs])
+        faults, [name for name, _ in inputs])
     script_path = tmp_path / 'native-atpg.ys'
     script_path.write_text(tdf._local_script(tmp_path, script))
     result = subprocess.run(['yosys', '-Q', '-T', '-s', str(script_path)], cwd=tmp_path,
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert pairs and ('y', '') in outputs, repr((top, inputs, outputs, pairs)) + '\n' + (tmp_path / 'after/flat.v').read_text()
-    assert 'model found: FAIL' in result.stdout, repr((inputs, outputs, pairs)) + '\n' + (tmp_path / 'after/flat.v').read_text() + '\n' + (tmp_path / 'miter.v').read_text() + '\n' + result.stdout + result.stderr
+    results, _, setup = tdf._parse_batch_log(result.stdout, faults, [name for name, _ in inputs])
+    assert setup and results == [('mid', 'STR', 'RED'), ('out_A', 'STR', 'DET')], repr((inputs, outputs, pairs)) + '\n' + (tmp_path / 'after/flat.v').read_text() + '\n' + (tmp_path / 'miter.v').read_text() + '\n' + result.stdout + result.stderr
 
 
 def test_local_rewrite_does_not_rewrite_resolved_sources_or_other_mount_ids(tmp_path, monkeypatch):
