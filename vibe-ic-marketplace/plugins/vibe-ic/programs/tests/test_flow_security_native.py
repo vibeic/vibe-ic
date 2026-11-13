@@ -1,5 +1,7 @@
 """Security rows use supplied security proofs and retain unmeasured targets."""
 import json
+from pathlib import Path
+import shutil
 
 import pytest
 
@@ -236,3 +238,95 @@ def test_malformed_additional_target_is_not_dropped_when_original_bound_passes(t
     assert result["status"] == "NOT_MEASURED"
     assert any(c["metric"] == "extra_target" and c["status"] == "NOT_MEASURED"
                for c in result["metrics"])
+
+
+def test_security_row_reads_decks_shipped_with_the_documents(tmp_path, monkeypatch):
+    shipped = tmp_path / "input/verification/formal/security"
+    produced = tmp_path / "phase2/stage1/formal/security"
+    shipped.mkdir(parents=True)
+    produced.mkdir(parents=True)
+    (shipped / "supplied.sby").write_text("")
+    (produced / "produced.sby").write_text("")
+    seen = []
+
+    def formal(project, directory, tool, commands):
+        seen.extend(tool["properties"])
+        return {"ran": True, "exit_code": 0, "metrics": {"unproved_required_properties": 0}, "detail": "Native SBY result"}
+
+    monkeypatch.setattr(adapters, "formal", formal)
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "requirement_derived_security_verification")
+    tool = engine.choose_tool(row["tool"], {"has_analog": False, "has_digital": True})
+    result = adapters.execute(tmp_path, tmp_path / "step", tool, {})
+    assert seen == [shipped / "supplied.sby", produced / "produced.sby"]
+    assert result["metrics"]["security_counterexample_failures"] == 0
+    (produced / "supplied.sby").write_text("")
+    seen.clear()
+    clash = adapters.execute(tmp_path, tmp_path / "step2", tool, {})
+    assert seen == [shipped / "supplied.sby", produced / "produced.sby", produced / "supplied.sby"]
+    assert clash["metrics"]["security_counterexample_failures"] == 0
+
+
+def test_same_named_deck_property_reference_uses_the_qualified_path(tmp_path):
+    steps = [native_property(tmp_path / "shipped"), native_property(tmp_path / "produced")]
+    paths = ["input/verification/formal/security/access_control.sby",
+             "phase2/stage1/formal/security/access_control.sby"]
+    for step, path in zip(steps, paths):
+        step["deck"] = path
+    assert security._property_check(reference(), steps)["status"] == "NOT_MEASURED"
+    for path in paths:
+        assert security._property_check({**reference(), "deck": path}, steps)["status"] == "PASS"
+
+
+def test_same_named_security_decks_keep_both_native_task_results(tmp_path):
+    if any(shutil.which(tool) is None for tool in ("yosys", "sby")):
+        from _tool_probes import skip_not_verified
+        skip_not_verified("same-name security deck test needs yosys/sby", "Run in the pinned EDA image")
+    shipped = tmp_path / "input/verification/formal/security"
+    produced = tmp_path / "phase2/stage1/formal/security"
+    for root, comparison in ((shipped, "!="), (produced, "==")):
+        root.mkdir(parents=True)
+        (root / "fixture.sv").write_text(f"""module fixture(input clk);
+  reg valid = 0;
+  reg q = 0;
+  always @(posedge clk) begin
+    valid <= 1;
+    q <= !q;
+    if (valid) Check: assert(q {comparison} $past(q));
+  end
+endmodule
+""")
+        (root / "same.sby").write_text("""[tasks]
+safety
+[options]
+mode prove
+depth 8
+timeout 60
+aigsmt none
+multiclock on
+[engines]
+abc pdr
+[script]
+read_verilog -formal -sv fixture.sv
+prep -top fixture
+[files]
+fixture.sv
+""")
+    directory = tmp_path / "native"
+    directory.mkdir()
+    result = security.requirements(tmp_path, directory, {"top": "fixture"})
+    rows = [row for row in result["native_steps"] if row.get("mode") == "prove"]
+    shipped_path = (shipped / "same.sby").relative_to(tmp_path).as_posix()
+    produced_path = (produced / "same.sby").relative_to(tmp_path).as_posix()
+    assert [(row["deck"], row["status"]) for row in rows] == [
+        (shipped_path, "PASS"), (produced_path, "FAIL")], result
+    assert len({row["name"] for row in rows}) == 2
+    assert {row["deck_path"] for row in rows} == {shipped_path, produced_path}
+    assert [Path(row["status_file"]).parent.name for row in rows] == ["proof_1_1", "proof_2_1"]
+    assert [Path(row["status_file"]).read_text().split()[0] for row in rows] == ["PASS", "FAIL"]
+    assert result["metrics"]["security_counterexample_failures"] == 1, result
+    assert result["exit_code"] != 0, result
+    coverage = result["metrics"]["proof_partition_coverage"]
+    assert len(coverage["required"]) == len(set(coverage["required"]))
+    assert set(coverage["required"]) == set(coverage["observed"])
+    assert {f"{path}:safety" for path in (shipped_path, produced_path)} <= set(coverage["required"])

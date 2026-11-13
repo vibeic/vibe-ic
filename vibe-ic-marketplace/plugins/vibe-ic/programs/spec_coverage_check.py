@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """spec_coverage_check.py — ORGANIC #697 [P1, chip-AGNOSTIC]
 
-SPEC-FIRST COVERAGE ATTRIBUTION across the WHOLE INPUT CHAIN. A hidden scoring
-testbench is generated from the SAME specification the author sees, so
-everything the scorer checks is — by construction — a SUBSET of the spec UNLESS
-the benchmark couples to something the spec never states. It follows that a
-verification FAILURE is almost always ONE OF OUR OWN GAPS, not an unfixable
-floor.
+Trace stated requirements across the input chain and compare the self-test
+coverage with those requirements. A grading result cannot supply a missing
+clause or prove that the input specified every tested behavior.
 
 "SPEC" IS THE ENTIRE INPUT CHAIN — a requirement is "in spec" if it exists at
 ANY station:
@@ -28,8 +25,7 @@ WHICH station last held the requirement so the fix routes to the right place:
         * L-docs / prompt had it but spec-to-rtl didn't read it out -> route:
           enhance SPEC-TO-RTL extraction (spec-to-rtl).
   (2) TESTBENCH-COVERAGE GAP — we DID extract it, but our own self-testbench
-      never exercised it, so the bug passed our gate and only the hidden TB
-      caught it. Fix: enhance our TB coverage.
+      never exercised it. Add an input-derived check for that requirement.
 
 FLOOR is allowed ONLY when the TB-tested thing is NOWHERE in the entire input
 chain (white-box internal name / cross-problem convention / unstated value) —
@@ -339,7 +335,7 @@ _SET_CONTEXT_RE = re.compile(
     r"valid\s+(?:value|values|state|states|mode|modes|enum\w*)|"
     r"enumerat\w*|\bstate\s*=|\bmode\s+in\b|\bopcode\s+in\b)\b",
     re.I)
-# ORGANIC-20260618 (hamming_code_tx_and_rx_0003) — the OBJECT-GOVERNING membership
+# ORGANIC-20260618 (Hamming-code datapath) — the OBJECT-GOVERNING membership
 # markers (`one of` / `any of` / `each of` / `member of` / `in (the) set`) license
 # an identifier-only brace as an enumerated value set ONLY when the brace is the
 # OBJECT of the phrase (`one of {A,B,C}`). The shipped `_SET_CONTEXT_RE` matched
@@ -396,7 +392,7 @@ _SET_DESCRIPTIVE_RE = re.compile(
 # that appears in coefficient/tap specs WITHOUT meaning an enumerated dispatch
 # set — so a single-signal packed concatenation `data_in = {6'b…, 6'b…}` in a
 # "configurable low-pass filter" spec was wrongly KEPT as a value-set and
-# hard-blocked (configurable_digital_low_pass_filter_0001). A genuine value set
+# hard-blocked (configurable digital low pass filter). A genuine value set
 # is marked by EXPLICIT membership / outside-the-set semantics: "any other value
 # is reserved/illegal", "one of", "accepts only", "each of these must be
 # handled", "legal/allowed values". A bare `name = {fields}` with none of those
@@ -432,7 +428,7 @@ def _is_value_enum(member_blob: str, members: List[str], context: str,
         of / in the set) that directly PRECEDES the brace (the brace is its
         object: `one of {A,B,C}`).
     Otherwise it is treated as a concatenation/expression and NOT charged as an
-    enum requirement (the decoder_0011 {E7..E0} output-assembly false positive;
+    enum requirement (the decoder {E7..E0} output-assembly false positive;
     the hamming {c1,c2,c3} signal-concat false positive)."""
     if any(_VALUE_MEMBER_RE.fullmatch(m) for m in members):
         return True
@@ -516,7 +512,7 @@ def _detect_reset_mode_polarity(text: str):
 # conventions never matched: `\brst\b` fails inside `rst_in` / `rst_n` / `srst`
 # (the `_`/adjacent letter kills the word boundary) and `clr`/`sclr` matched
 # nothing. A TB that faithfully drives the design's real reset port was scored
-# UNCOVERED (decoder_0001 `rst_in`, Muller_C `srst`/`clr`, gaussian_div `rst_n`).
+# UNCOVERED (e.g. `rst_in`, `srst`, `clr` or `rst_n`).
 # The stem is bound to an identifier delimiter (start / `_` / trailing n|ni|digit)
 # so it matches rst/reset/clr/clear/por/srst/sclr conventions but NOT unrelated
 # identifiers that merely contain the letters (first / burst / worst).
@@ -703,7 +699,7 @@ def _ambiguous_port_names(rtl_text: Optional[str],
     is tied to a constant) would otherwise be wrongly credited as exercising the
     DUT handshake. Empty when the TB instantiates <2 distinct module types (the
     common single-DUT self-TB), so the legitimate single-design alias path
-    (r6 FP, axis_joiner_0001) is untouched. chip-AGNOSTIC."""
+    (r6 FP, stream joiner) is untouched. chip-AGNOSTIC."""
     if not rtl_text or not tb_text:
         return set()
     mods = set(re.findall(r"\bmodule\s+(\w+)\b", rtl_text))
@@ -741,7 +737,7 @@ def _rtl_has_clocked_block(rtl_text: Optional[str]) -> Optional[bool]:
     return bool(_CLOCKED_BLOCK_RE.search(stripped))
 
 
-# ORGANIC R13C3 (cvdp_copilot_ir_receiver_0001) — RTL BIT-ORDERING SIGNATURE, for
+# ORGANIC R13C3 (infrared receiver) — RTL BIT-ORDERING SIGNATURE, for
 # byte_order corroboration. A serial-receiver / packer that assembles a vector one
 # bit at a time has a structural shift-insert signature that fixes the bit order:
 #   LSB-first: the FIRST-arriving bit ends up in bit[0]; each new bit is inserted
@@ -846,7 +842,7 @@ _TB_ORDER_ASSERT_RE = re.compile(
     r"([A-Za-z_]\w*)(?:\s*\[\s*[A-Za-z_]\w*\s*\])?(?!\s*[\w'])")
 
 
-# ORGANIC-20260618 (data_serializer_0001) — a TB binds a DUT port to a LOCAL net
+# ORGANIC-20260618 (data serializer) — a TB binds a DUT port to a LOCAL net
 # at instantiation (`data_serializer ... (.s_data_o(c_sd), …)`), then writes its
 # ordering assertion against that local net (`c_sd !== expvec[k]`). The DUT-tie
 # check compared the assertion operand to the DUT PORT NAME (`s_data_o`) and so
@@ -1392,7 +1388,7 @@ def _mention_present_unnegated(text: str, keyword_re: str,
     governed by a negation token. If EVERY clause mentioning the keyword negates
     it, the feature is genuinely absent and no requirement is derived.
 
-    ORGANIC #845 (gmii_axis_0001) — a markdown SECTION HEADING (`## Reset`) is a
+    ORGANIC #845 (streaming network interface) — a markdown SECTION HEADING (`## Reset`) is a
     topic LABEL, not an affirmative requirement statement. Split into its own
     clause it carries the keyword with no negation token, so it would wrongly
     count as an affirmative mention even when the section BODY documents the
@@ -1441,7 +1437,7 @@ def _has_clock(text: str) -> bool:
     return _mention_present_unnegated(text, r"\bclock\b|\bclk\b")
 
 
-# #760 (arithmetic_progression_generator_0015) — preventive/structural-fact
+# #760 (arithmetic progression generator) — preventive/structural-fact
 # guard for the overflow/saturation/truncation structural-keyword extractor.
 # The #743 clause-scoped negation guard (_mention_present_unnegated / _clauses)
 # is wired ONLY into _has_reset/_has_clock; the overflow/signed/byteorder/
@@ -1620,7 +1616,7 @@ def _worked_example_is_covered_parent_gloss(coverage_tokens: List[str],
     binary-nibble NOTATIONAL gloss (LHS bits == RHS value, e.g. `0101 -> 5`) that
     is a per-digit STEP of a LARGER grouped binary value present in the spec OR
     the TESTBENCH — i.e. the parent example input the TB actually stimulates
-    (binary_to_BCD_0010: the spec lists MSD/Middle/LSD digits separately but the
+    (binary-to-BCD converter: the spec lists MSD/Middle/LSD digits separately but the
     TB drives the full `bcd_in = 0010_0101_0111`, so `0101 -> 5` is an
     intermediate algorithm step of a COVERED parent, not an independent I/O
     vector). The extraction-time `we_structural_artifact` only sees the SPEC, so
@@ -1724,7 +1720,7 @@ def _worked_example_structural_artifact(text: str, m) -> bool:
       (A) the LHS digit is the numeric SUFFIX of an identifier — the char
           immediately before it is [A-Za-z_] — e.g. the "2" of `GRANT_2`,
           `STATE_3`. A state-encoding localparam legend, not a data operand.
-          (cvdp_copilot_bus_arbiter_0001: "GRANT_2 = 3'b010" -> phantom 2->3.)
+          (bus arbiter: "GRANT_2 = 3'b010" -> phantom 2->3.)
       (B) the RHS digit is the bit-WIDTH field of a sized literal — the char
           immediately after it is an apostrophe — e.g. the "3" of `3'b010`.
           A sized-literal width, not a data value. (same case.)
@@ -1733,7 +1729,7 @@ def _worked_example_structural_artifact(text: str, m) -> bool:
           prefix) whose binary value EQUALS the RHS decimal AND differs from its
           own decimal reading — e.g. "0101 = 5" (bin 0101 = 5). This is a
           per-digit decomposition gloss of ONE worked example, not an
-          independent input->output vector. (cvdp_copilot_binary_to_BCD_0010:
+          independent input->output vector. (binary-to-BCD converter:
           the single example bcd_in=0010_0101_0111 -> 257 is split into
           0010=2 / 0101=5 / 0111=7 by the per-digit "Process MSD/Middle/LSD"
           annotation lines.)
@@ -1920,7 +1916,7 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
         # structural fact so run() downgrades it to advisory (CONTRADICTED), and
         # do NOT emit the outside-the-set boundary for it (a concat literal has no
         # member-level boundary). A genuine value set is untouched (still blocks).
-        # (configurable_digital_low_pass_filter_0001)
+        # (configurable digital low pass filter)
         if _is_single_signal_concat_assignment(spec_text, m):
             items.append(ChecklistItem(
                 kind="enum_set",
@@ -1977,7 +1973,7 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
         # The unambiguous worked-example arrows (-> => →) bypass this guard.
         # Without it the gate misparses an enumeration legend as I/O vectors and
         # decides coverage by coincidental numeric-substring overlap
-        # (image_rotate_0015).
+        # (image-rotation datapath).
         if sep == "=" and _is_control_code_legend(spec_text, m):
             continue
         key = (lhs, rhs)
@@ -2273,7 +2269,7 @@ def _output_timing_table_text(text: str) -> str:
     The shipped Step-2.7 `_markdown_table_text` returns EVERY table row, so the
     latency promotion fired on an `## Internal Signals` helper table whose
     Description cell merely says 'Registered version of the sel signal'
-    (axis_mux_0001) — re-blocking a pure-combinational design. Scoping the
+    (stream multiplexer) — re-blocking a pure-combinational design. Scoping the
     latency/timing promotion to OUTPUT-TIMING rows fixes that while a genuine
     `| Output latency | 1 clock cycle |` row still promotes (no-leak). A row
     qualifies if its KEY cell (or any column header of its table) matches the
@@ -2319,7 +2315,7 @@ def _output_timing_table_text(text: str) -> str:
                 # NARROW internal-helper exclusion: only skip a row whose KEY is an
                 # internal-net descriptor AND whose value cell is the specific
                 # 'Registered version of the <sig> signal' helper phrasing
-                # (axis_mux_0001) — never a blanket Signal/Description-table skip.
+                # (stream multiplexer) — never a blanket Signal/Description-table skip.
                 is_internal_helper = bool(
                     re.search(r"registered\s+version\s+of\s+the\s+\w+\s+signal",
                               row_text)
@@ -2375,7 +2371,7 @@ def _extract_table_rows(text: str) -> List[dict]:
     return rows
 
 
-# #760 (bcd_adder_0001) — VALUE-REGION coverage for the overflow/saturation/
+# #760 (bcd adder) — VALUE-REGION coverage for the overflow/saturation/
 # truncation item. The shipped attribute_coverage() marked the overflow item
 # covered ONLY via a whole-word literal match of the SPEC word (e.g. 'truncated')
 # in non-comment TB code. That conflates VOCABULARY with coverage and is gameable
@@ -2485,7 +2481,7 @@ def _tb_exercises_saturation_region(tb_code: str, rtl_text: Optional[str]) -> bo
     return False
 
 
-# ORGANIC-20260618 (car_parking_management_0015) — `rounding` and `truncation`
+# ORGANIC-20260618 (car parking management) — `rounding` and `truncation`
 # are lumped into the overflow family by `_OVERFLOW_RE`, but they are NOT a
 # saturation/wrap value-region decision: a ceil/floor-division design has no
 # range comparator selecting an "overflow path", so the range-decision model
@@ -2520,7 +2516,7 @@ def _tb_exercises_rounding(tb_clean: str) -> bool:
     return bool(_TB_REF_EQ_RE.search(tb_clean))
 
 
-# ORGANIC #770 round-2 (axis_joiner_0001) — STRUCTURAL-STIMULUS coverage for the
+# ORGANIC #770 round-2 (stream joiner) — STRUCTURAL-STIMULUS coverage for the
 # handshake item, the value-region analogue applied to a valid/ready protocol.
 # The shipped attribute_coverage() marked the handshake item covered ONLY when
 # the TB literally NAMES one of the spec coverage tokens (e.g. the noun
@@ -2556,7 +2552,7 @@ _HS_DRIVE_RE = re.compile(
 # ORGANIC #770 r3 — a valid/ready signal that is ASSIGNED AT ALL (any RHS: a
 # variable, an expression, a stall-loop control — `m_tready = (i % 3 != 0)`),
 # not only a literal 0/1. The r2 literal-toggle detector missed a backpressure
-# pattern driven through a loop/expression (axis_joiner_0001), so a correct AXIS
+# pattern driven through a loop/expression (stream joiner), so a correct AXIS
 # TB with real backpressure was scored UNCOVERED. Capture every LHS assignment.
 _HS_ANY_DRIVE_RE = re.compile(
     r"\b([A-Za-z_]\w*)\s*(?:<=|=)(?!=)\s*\S",
@@ -2582,7 +2578,7 @@ _NAMED_CONN_RE = re.compile(
 def _tb_local_to_dut_port(tb_clean: str) -> Dict[str, str]:
     """Map each TB-local signal name -> the DUT port it is connected to via a
     NAMED instance connection `.dut_port(local)`. chip-AGNOSTIC, pure grammar.
-    (ORGANIC #770 r6, axis_joiner_0001 `.m_axis_tready(m_tready)`.)"""
+    (ORGANIC #770 r6, stream joiner `.m_axis_tready(m_tready)`.)"""
     amap: Dict[str, str] = {}
     for m in _NAMED_CONN_RE.finditer(tb_clean):
         dut_port, local = m.group(1).lower(), m.group(2).lower()
@@ -2612,7 +2608,7 @@ def _tb_exercises_handshake_region(tb_clean: str,
     parameter/macro/named-constant, or a constant arithmetic expression like
     `2-1` — is just HOLDING the line and does NOT exercise the handshake (r3
     Step-2.7 caught the syntactic "non-literal ⇒ non-constant" conflation).
-    chip-AGNOSTIC. (axis_joiner_0001, #770 r2/r3)"""
+    chip-AGNOSTIC. (stream joiner, #770 r2/r3)"""
     # ORGANIC #770 r6 — TB-local → DUT-port alias from named connections, so a
     # toggled local reg (`m_tready`) wired to a DUT handshake port
     # (`.m_axis_tready(m_tready)`) is recognised as exercising that DUT port.
@@ -2680,7 +2676,7 @@ def _tb_exercises_handshake_region(tb_clean: str,
     return any(len(v) >= 2 for v in rhs_seen.values())
 
 
-# ORGANIC #770 round-2 (configurable_digital_low_pass_filter_0001) — a
+# ORGANIC #770 round-2 (configurable digital low pass filter) — a
 # SINGLE-SIGNAL packed-vector CONCATENATION literal is NOT an enumerated value
 # set. `data_in = {6'b001100, 6'b110011, 6'b010101, 6'b101010}` is one Verilog
 # assignment whose `{...}` RHS positionally concatenates sub-fields into ONE
@@ -2719,7 +2715,7 @@ def _is_single_signal_concat_assignment(spec_text: str, brace_match) -> bool:
     # from this override — it fired on DSP/filter prose describing the bit-fields
     # ('each tap is one of the calibrated levels') and wrongly KEPT a real
     # single-signal packed concatenation as a value-set
-    # (configurable_digital_low_pass_filter_0001). Only the NARROWED strong-marker
+    # (configurable digital low pass filter). Only the NARROWED strong-marker
     # `_ENUM_VALUE_CTX_RE` gates the override now.
     ctx_window = spec_text[max(0, brace_match.start() - 200):
                            brace_match.end() + 120]
@@ -3574,7 +3570,7 @@ def attribute_coverage(items: List[ChecklistItem], tb_text: Optional[str],
             # boundary requirement is structurally unsatisfiable for ANY TB.
             # Auto-satisfy it instead of unconditionally failing — the legacy
             # `... if members_norm else set()` made it impossible to pass
-            # (decoder_0011). A value set with members still demands a real
+            # (decoder). A value set with members still demands a real
             # outside-the-set stimulus below.
             if not members_norm:
                 it.covered = True
@@ -3679,7 +3675,7 @@ def attribute_coverage(items: List[ChecklistItem], tb_text: Optional[str],
                 it.coverage_note = ("no TB stimulus into the overflow region and "
                                     f"no reference to {it.coverage_tokens}")
             continue
-        # ORGANIC #770 r2 (axis_joiner_0001): the handshake item is a
+        # ORGANIC #770 r2 (stream joiner): the handshake item is a
         # STRUCTURAL-STIMULUS requirement, not a vocabulary one. A faithful
         # valid/ready TB exercises the protocol by TOGGLING the concrete
         # `m_tready`/`s_tvalid` handshake signals (backpressure) and need never
@@ -3748,7 +3744,7 @@ def attribute_coverage(items: List[ChecklistItem], tb_text: Optional[str],
                                     "readings differ on an RTL-signed operand "
                                     f"and no reference to {it.coverage_tokens}")
             continue
-        # ORGANIC R13C3 (cvdp_copilot_ir_receiver_0001): the byte_order item is a
+        # ORGANIC R13C3 (infrared receiver): the byte_order item is a
         # STRUCTURAL-STIMULUS requirement, not a vocabulary one. A faithful
         # ordering TB drives a vector ONE INDEXED BIT AT A TIME and asserts the
         # packed output equals the source vector (`out === frame`), proving the
@@ -4022,7 +4018,7 @@ def run(stations: dict, rtl_text: Optional[str], tb_text: Optional[str],
     # ORGANIC #770 r2 — the LATENCY/TIMING promotion is scoped to OUTPUT-TIMING
     # table rows only; the shipped promotion fired on an `Internal Signals` helper
     # table whose Description cell merely says 'Registered version of the sel
-    # signal' (axis_mux_0001), re-blocking a pure-combinational design. A genuine
+    # signal' (stream multiplexer), re-blocking a pure-combinational design. A genuine
     # `| Output latency | 1 clock cycle |` row still promotes (no-leak). The other
     # behavioral kinds (reset/overflow/handshake/signedness/byte_order) are not
     # the over-promotion class and keep the full-table source.
@@ -4076,7 +4072,7 @@ def run(stations: dict, rtl_text: Optional[str], tb_text: Optional[str],
                 # NO handshake-shaped port has no structural backing → advisory.
                 # When the RTL DOES have handshake ports, an uncovered handshake is
                 # a genuine coverage gap and STILL blocks (CORROBORATED). No-leak:
-                # None (no RTL) keeps the block. (axis_joiner_0001)
+                # None (no RTL) keeps the block. (stream joiner)
                 if rtl_has_handshake is True:
                     corr = _prov.CORROBORATED
                 elif rtl_has_handshake is False:
@@ -4088,7 +4084,7 @@ def run(stations: dict, rtl_text: Optional[str], tb_text: Optional[str],
                 # each be 'handled'. The structural shape CONTRADICTS the
                 # enumerated-set reading → advisory. A genuine enumerated value set
                 # (is_concat_literal=False) keeps STRUCTURAL → blocks.
-                # (configurable_digital_low_pass_filter_0001)
+                # (configurable digital low pass filter)
                 corr = _prov.CONTRADICTED
             elif it.kind == "worked_example":
                 # ORGANIC #780 (#770 r7, R8C1) — a worked_example gap blocks only
@@ -4103,8 +4099,8 @@ def run(stations: dict, rtl_text: Optional[str], tb_text: Optional[str],
                 # blocking power (UNKNOWN → block), so a worked example the TB
                 # never stimulates STILL hard-blocks. No-leak biased: only the
                 # provably-non-data shapes downgrade.
-                # (cvdp_copilot_bus_arbiter_0001: phantom 2->3 from "GRANT_2 =
-                #  3'b010"; cvdp_copilot_binary_to_BCD_0010: the single example
+                # (bus arbiter: phantom 2->3 from "GRANT_2 =
+                #  3'b010"; binary-to-BCD converter: the single example
                 #  0010_0101_0111->257 split into 0010=2 / 0101=5 / 0111=7.)
                 if it.we_structural_artifact:
                     corr = _prov.NO_CORROBORATION
@@ -4125,7 +4121,7 @@ def run(stations: dict, rtl_text: Optional[str], tb_text: Optional[str],
                         _all_spec + "\n" + (tb_text or "")):
                     corr = _prov.NO_CORROBORATION
             elif it.kind == "byte_order":
-                # ORGANIC R13C3 (cvdp_copilot_ir_receiver_0001) — a PROSE/example
+                # ORGANIC R13C3 (infrared receiver) — a PROSE/example
                 # byte_order requirement (not in a markdown table -> not in
                 # _structural_kinds) corroborated against the RTL's structural
                 # bit-ordering signature. The shipped code had NO elif here, so
@@ -4179,7 +4175,7 @@ def run(stations: dict, rtl_text: Optional[str], tb_text: Optional[str],
                 # shared tri-state `_rtl_declares_signed()` detector: no structural
                 # signed declaration -> NO_CORROBORATION -> advisory (a prose
                 # "unsigned integers" mention is backed by the signed-absence, the
-                # Verilog default; e.g. montgomery_0001); present -> CORROBORATED ->
+                # Verilog default; e.g. modular-arithmetic datapath); present -> CORROBORATED ->
                 # keep block (e.g. 16qam_mapper); no RTL -> UNKNOWN -> keep block.
                 # No-leak: a markdown-table signedness stays structural.
                 _sg = _rtl_declares_signed(rtl_text)
@@ -4301,7 +4297,7 @@ def _print_human(report: dict) -> None:
 #: minted the requirement for it, while that same document's structured answers
 #: read `dft_present: false`, `jtag_tap: null`, `bist_mbist: []`,
 #: `scan_chains: []`. The gate then told the author, in its own doctrine line,
-#: that "a hidden scorer derived from the same spec WILL test it" -- directing a
+#: a predicted grading expectation rather than a stated requirement -- directing a
 #: design with no test infrastructure to grow a TAP controller and a BIST
 #: engine, and BLOCKING under `--strict`.
 #: chip-AGNOSTIC: these are L-doc schema keys, no chip / vendor / SKU literal.

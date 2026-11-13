@@ -400,11 +400,31 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
         return fields
 
     controls = {key: set() for key in ("scan_enable", "scan_in", "scan_out", "clock")}
-    resets, chain_counts, models = set(), set(), set()
+    resets, chain_counts, models, functional, rejected = set(), set(), set(), {}, set()
     conventional = {"scan_enable": ("scan_enable", "input"), "scan_in": ("scan_in", "input"),
                     "scan_out": ("scan_out", "output")}
     roles = {"scan_enable": "enable", "scan_in": "(?:in|input)", "scan_out": "(?:out|output)"}
     for text, source in statements:
+        section = source.get("section", "")
+        if not (_INTENT_OPTION_RE.search(text) or _INTENT_OPTION_RE.search(section)
+                or _INTENT_NEGATIVE_RE.search(section) or _POLARITY_RE.search(section)
+                or re.search(r"\brejected\b", section, re.I)
+                or re.search(r"\b(?:if|unless)\b", text, re.I)):
+            assignment = re.search(rf"\bwith\s+`({_IDENTIFIER})`\s+at\s+([01])\s*,", text, re.I)
+            if (assignment and re.search(r"\bfunctional\s+(?:behavio[u]?r|operation)\b", text, re.I)
+                    and re.search(r"\b(?:retain(?:s|ed)?|preserve[sd]?)\b", text, re.I)):
+                claim = text[assignment.end():].strip()
+                affirmative = not text[:assignment.start()].strip() and (re.fullmatch(
+                    rf"(?:the\s+)?(?:{_IDENTIFIER}\s+)?(?:must|shall|will)\s+(?:retain|preserve)\s+"
+                    r"(?:all\s+)?functional\s+(?:behavio[u]?r|operation)"
+                    r"(?:,\s*reset\s+behavio[u]?r\s+and\s+timing\s+requirements\s+"
+                    r"in\s+the\s+other\s+design\s+documents)?[.!]?", claim, re.I)
+                    or re.fullmatch(r"(?:all\s+)?functional\s+(?:behavio[u]?r|operation)\s+"
+                        r"(?:is|must\s+be|shall\s+be|will\s+be)\s+(?:retained|preserved)[.!]?", claim, re.I))
+                if affirmative:
+                    functional.setdefault(assignment[1], set()).add(int(assignment[2]))
+                else:
+                    rejected.add((assignment[1], int(assignment[2])))
         if not _NON_CURRENT_RE.search(text) and not re.search(r"\b(?:not|no|without)\b", text, re.I):
             for match in re.finditer(rf"`({_IDENTIFIER})`\s+is\s+([^,.;]+)", text, re.I):
                 known = conventional.get(match.group(1).lower())
@@ -443,6 +463,12 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     if len(resets) == 1:
         signal, value = next(iter(resets))
         fields["test_mode"] = {"reset": {"signal": signal, "shift_value": value}}
+    values = {chain["scan_enable"]: next(iter(functional[chain["scan_enable"]]))
+              for chain in fields["scan_chains"] if chain.get("scan_enable") in functional
+              and len(functional[chain["scan_enable"]]) == 1
+              and (chain["scan_enable"], next(iter(functional[chain["scan_enable"]]))) not in rejected}
+    if values:
+        fields.setdefault("test_mode", {})["functional_values"] = values
     fields["fault_models"] = sorted(models)
     return fields
 

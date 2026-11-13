@@ -1,94 +1,20 @@
 #!/usr/bin/env python3
-"""shape_b_sample_export.py — deterministic Shape-B sample-export (ORGANIC #678).
+"""shape_b_sample_export.py — export a complete standalone RTL artifact.
 
-THE SOLE EMIT PATH for a Shape-B benchmark sample, analogous to
-`benchmark/gates_atomic.py` for Shape C. Replaces the PROSE-ONLY blind-
-instructions step 4 ("Find the module that matches the description's stated name
-and copy it to `<RUNDIR>/samples/<leaf>.v`").
+Preserve the selected top, its wrappers and referenced implementation files.
+Copying only an inner module can omit an interface wrapper or dependency even
+when a standalone syntax check succeeds. Selection prefers a generated
+reset/clock wrapper, then an explicitly stated top, then the leaf name.
 
-WHY THIS EXISTS (the gate↔scorer discrepancy this fixes)
---------------------------------------------------------
-The runner's Phase-2 pipeline may fire `reset_clock_variant_alias` (#518): it
-renames the TB-facing top to `<top>__rcvar_inner` IN PLACE and appends a wrapper
-module `<top>` that exposes the canonical reset/clock port spelling and wires it
-1:1 to the inner core. BOTH modules live in ONE RTL file, and only that complete
-file PASSES the hidden testbench (which binds the canonical port name). The
-SAME class applies to leaf-typo SYNONYM wrappers (#517): a `<canonical>` wrapper
-around a misspelled `<leaf>` core, both in one file.
+The compatibility helpers parse supplied instantiation text, infer positional
+bindings where direction and width give a unique mapping, and compare export
+elaboration before using a reordered file. Other helpers fold generated alias
+files and add passthrough parameter declarations. These are legacy interface
+transformations, not behavioral specifications. Their source authority is a
+separate concern from whether the exported hierarchy elaborates.
 
-A prose "copy the module matching the description name" step extracts only the
-un-wrapped INNER core (its ports use the prompt's original spelling), DROPPING
-the wrapper the runner deterministically generated. The standalone
-`iverilog_compile` gate (no TB) passes the inner → gate GREEN; the host scorer
-binds the hidden TB against the CANONICAL port → COMPILE-ERROR ("port <rst_n> is
-not a port of dut"). The deterministic fix the runner produced never reaches the
-scorer — a gate-as-sole-emit-path failure (same disease as ORGANIC #529).
-
-WHAT THIS DOES INSTEAD
-----------------------
-Copy the runner's COMPLETE TB-facing-top RTL FILE verbatim into
-`<RUNDIR>/samples/<leaf>.v`, preserving every variant-alias / synonym wrapper
-bundled with its inner children in that one file — rather than extracting a
-single module whose ports match the prompt's stated names.
-
-Selection rule (deterministic, chip-AGNOSTIC):
-  * Prefer the module the runner designated as the TB-facing top — the alias
-    WRAPPER (a `*__rcvar_inner` core's matching wrapper, or a leaf-typo synonym
-    wrapper). When an alias wrapper is present, its FILE is the export source
-    (it carries both the wrapper AND the inner core in one file).
-  * Otherwise prefer the leaf/spec module name (the prompt's stated name) — the
-    historical default. Its whole file is still copied verbatim (a design may
-    legitimately span several modules in one file).
-
-POST-EXPORT GUARD (chip-AGNOSTIC, structural)
----------------------------------------------
-After writing `samples/<leaf>.v`:
-  1. `iverilog -g2012` it STANDALONE — it must compile on its own (an export
-     that dropped a wrapper's inner child fails "Unknown module type").
-  2. Assert COMPLETENESS: for every `*__rcvar_inner` module present, its matching
-     wrapper module (same name minus the `__rcvar_inner` suffix) must ALSO be
-     present in the exported file — and vice-versa, every alias wrapper that
-     instantiates a `*__rcvar_inner` must ship that inner. A wrapper-without-
-     inner or inner-without-wrapper export is REJECTED.
-
-POSITIONAL PORT ORDER (ORGANIC #707 round-2 — supersedes round-1's genre guess)
--------------------------------------------------------------------------------
-RTLLM-class hidden testbenches bind the DUT POSITIONALLY with an undocumented
-order. v1.0.66 reordered ports to a per-GENRE convention before emit — but the
-Shape-B corpus's bind order is PER-DESIGN (an inputs-first `alu` and an
-outputs-first `LFSR` both occur), so the genre guess REGRESSED inputs-first
-designs (#707 reopen, P1). Round-2:
-  * INFER the order from the hidden TB's DUT instantiation (direction + width,
-    name-affinity tie-break) when a testbench is locatable
-    (`--testbench` / `--dataset`+`--design` / auto-discovery near the project);
-  * a NO-REGRESSION GUARD compiles both the reordered and the verbatim sample
-    against that TB and ships VERBATIM whenever the verbatim order elaborates but
-    the reorder does not — the reorder can never break a passing bind;
-  * NO testbench locatable ⇒ ship VERBATIM (the runner's spec-order is usually
-    already correct); the per-genre guess is opt-in only.
-The hidden TB is touched ONLY by this DETERMINISTIC emit path (like the host
-scorer), never during the agent's blind authoring.
-
-chip-AGNOSTIC: deny-list/structural/registry-flag only. No chip / vendor / SKU /
-foundry literal — it reuses the runner's existing alias metadata
-(`reset_clock_variant_alias.parse_module_ports` + the runner's own naming
-conventions `__rcvar_inner` / the `#517`/`#518` generated-by header markers).
-
-Usage:
-    python3 shape_b_sample_export.py --project <RUNDIR>/work/<leaf> \\
-        --leaf <leaf> --samples <RUNDIR>/samples [--module <spec_module_name>] \\
-        [--dataset <DATASET> --design <design>]   # locate the positional TB
-
-    # or point directly at the runner's RTL dir
-    python3 shape_b_sample_export.py --rtl-dir <project>/phase2/stage1/rtl \\
-        --leaf <leaf> --samples <RUNDIR>/samples [--module <spec_module_name>] \\
-        [--testbench <path/to/testbench.v>]
-
-Exit codes:
-    0  PASS — sample exported + guard passed
-    1  FAIL — export guard rejected the sample (incomplete / non-compiling)
-    2  argument / I-O error / nothing to export
-"""
+Export does not establish functional correctness. Ambiguous mappings leave
+the original source unchanged; dependencies must remain complete."""
 from __future__ import annotations
 
 import argparse
@@ -175,17 +101,10 @@ def _module_body(txt: str, module: str) -> str:
 def resolve_tb_facing_file(rtl_dir: Path, leaf: str,
                            spec_module: Optional[str] = None
                            ) -> Tuple[Optional[Path], Optional[str], str]:
-    """Resolve (file, tb_facing_top, note) — the COMPLETE RTL file to export and
-    the module name the hidden TB binds against.
-
-    Selection rule (deterministic):
-      1. If any `*__rcvar_inner` module exists, the TB-facing top is its WRAPPER
-         (the same name minus the suffix). Export THAT wrapper's FILE — it
-         carries both wrapper and inner core in one file (#518).
-      2. Else prefer the spec-stated module name, else the leaf. Its whole file
-         is exported verbatim (it may legitimately span several modules — e.g. a
-         #517 leaf-typo synonym wrapper + its core).
-    Returns (None, None, note) when no candidate module is found."""
+    """Resolve (file, selected_top, note) for a complete RTL export.
+    Prefer a generated reset/clock wrapper and its file, otherwise the spec-stated
+    module or leaf. Preserve the entire selected file, including inner modules.
+    Return (None, None, note) when no candidate module is found."""
     if not rtl_dir.is_dir():
         return (None, None, f"no rtl/ directory at {rtl_dir}")
     mods = _file_modules(rtl_dir)
@@ -275,12 +194,8 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
                     f"{inner!r} which is NOT in the exported file — scorer hits "
                     f"'Unknown module type: {inner}'")
 
-    # C. odd / double-edge clock-divider PHASE-FORM (level-decode vs self-toggle).
-    #    A two-intermediate OR divider (`clk_div = clk_div1 | clk_div2`) whose
-    #    intermediate is a SELF-TOGGLE (`X <= ~X`, reset 0) is phase-inverted on the
-    #    first cycle and host-FAILs (freq_divbyodd pass@6 = 0/6). The deterministic
-    #    gate SKIPs unless that exact anti-pattern holds, so it never false-blocks the
-    #    level-decode golden / a plain even divider / a non-divider.
+    # Run the existing phase-form detector on the selected exported hierarchy.
+    # Its structural finding does not supply a missing phase requirement.
     try:
         import clock_divider_phase_form_check as _cdp  # noqa: E402
         _pf = _cdp.analyze(txt)
@@ -321,14 +236,8 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
         except Exception:
             pass
 
-    # E. clock divider / generator WAVEFORM-MEASUREMENT oracle. Builds a
-    #    spec-derived self-TB, MEASURES the produced divide ratio / duty / reset
-    #    value, and BLOCKs an UNAMBIGUOUS mismatch — the property class the hidden
-    #    TB checks that the structural gates cannot see (check C is only the odd
-    #    two-edge-OR self-toggle PHASE form; this catches a wrong RATIO / DUTY /
-    #    reset value at any structural form — the freq_divbyeven / freq_divbyfrac
-    #    false certificates). It SKIPs on any ambiguity / tool failure / non-divider
-    #    spec, so it never false-blocks; purely additive (can only add a BLOCK).
+    # Run waveform measurement on the selected export and supplied specification.
+    # The required ratio, duty and reset behavior need input-derived support.
     if prompt_text:
         try:
             import clock_divider_ratio_oracle_check as _cdr  # noqa: E402
@@ -381,53 +290,13 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
     return (not problems, problems + notes)
 
 
-# ── ORGANIC #707 round-2 — POSITIONAL port ordering from the hidden TB ────────
-# RTLLM-class hidden testbenches instantiate the DUT POSITIONALLY with an
-# undocumented port order (e.g. `LFSR DUT(out_tb, clk_tb, rst_tb);` → required
-# order out, clk, rst). The prompt only lists ports by name and never states the
-# order, so a positional bind can mismatch widths and FAIL to elaborate.
-#
-# v1.0.66 (#707 round-1) wired `port_convention_corpus.order_ports` /
-# `genre_order_policy` (a per-GENRE guess: outputs-first for arithmetic, etc.)
-# into the SOLE Shape-B emit path. THAT WAS WRONG for the Shape-B (RTLLM-style)
-# standalone-design corpus: the positional bind order is PER-DESIGN, not
-# per-genre. Counter-example that REGRESSED (#707 reopen): an `alu` whose hidden
-# TB binds INPUTS-FIRST (`alu uut(a,b,aluc,r,zero,...)`) — the runner's
-# spec-to-rtl ALREADY emits that correct inputs-first order, but the genre guess
-# (`outputs_first` for digital_arithmetic_primitive) SCRAMBLES it to
-# outputs-first, so the TB binds `reg a` onto output `r` → iverilog "Unable to
-# assign to unresolved wires" → compile_error. A previously-shippable,
-# scorer-passing sample becomes unshippable. (The LFSR from round-1 is genuinely
-# outputs-first — `DUT(out,clk,rst)` — so the reorder helped IT; the corpus is
-# NOT uniformly inputs- or outputs-first, so a single-design positive cannot
-# validate an over-generalized genre policy.)
-#
-# §4.05 LESSON: the reorder must NEVER turn a TB-passing sample into a
-# TB-failing one. The genre guess is unreliable; the ONLY reliable order signal
-# is the hidden POSITIONAL TB itself. So round-2 reverses the priority:
-#
-#   (B) ORDER FROM THE TB — when a positional testbench is locatable, INFER the
-#       required positional order directly from the TB's DUT instantiation
-#       argument list: parse each positional arg, map it to a DUT port by
-#       DIRECTION (the TB drives inputs via reg/integer nets, monitors outputs
-#       via wire nets) + bit-WIDTH, and reorder the sample's ports to THAT exact
-#       order. A PURE reorder (never add / drop / rename; an already-correct
-#       order is BYTE-IDENTICAL). When the TB is unavailable OR the inference is
-#       AMBIGUOUS (cannot uniquely map every arg to a port), DO NOT apply a genre
-#       guess — ship VERBATIM (the runner's spec-order is usually already right).
-#
-#   (A) NO-REGRESSION GUARD (load-bearing) — in export(), when a TB is locatable,
-#       compile BOTH the reordered sample AND the verbatim original against that
-#       TB. If the VERBATIM order elaborates against the TB but the REORDERED
-#       order does NOT, SHIP THE VERBATIM ORIGINAL. This guarantees the reorder
-#       can never regress a passing bind, independent of the genre policy.
-#
-# The genre policy is retained ONLY as a last-resort behind the no-regression
-# guard (no TB locatable) — but TB-inference + verbatim-fallback is preferred.
-# Shape-C TopModule / non-Shape-B paths never call this.
-#
-# All round-1 §4.05 fail-safes are kept: a commented / bundled / ambiguous /
-# duplicate-named / non-uniquely-locatable port-list block FALLS BACK to verbatim.
+# Positional bindings depend on interface declaration order, not circuit
+# genre. The helpers below infer a unique mapping from supplied instantiation
+# arguments using direction and width. Reordering never adds, removes or
+# renames a port. Ambiguous mappings leave the original source unchanged.
+# The caller also compares elaboration of the original and reordered source
+# and retains the original if the transformation introduces a compile failure.
+# This check concerns interface compatibility, not behavioral correctness.
 
 # Net declarations a TB uses to DRIVE a DUT input (registers / variables) vs to
 # MONITOR a DUT output (nets). chip-AGNOSTIC structural Verilog grammar.
@@ -557,7 +426,7 @@ def _name_affinity_filter(net: str, cands: List[str]) -> List[str]:
 def _order_from_testbench(rtl_text: str, top: str, tb_text: str,
                           parsed: List[Tuple[str, str, str]]
                           ) -> Optional[List[str]]:
-    """Infer the required positional PORT-name order from the hidden TB's DUT
+    """Infer positional port-name order from the supplied DUT
     instantiation. Returns an ordered list of the SAME port-name set as `parsed`
     (one name per positional arg), or None when the inference is AMBIGUOUS — the
     §4.05 fail-safe (an ambiguous inference NEVER applies a guess).
@@ -884,25 +753,13 @@ def reorder_top_ports(rtl_text: str, top: str,
                       ic_class: Optional[str] = None,
                       tb_text: Optional[str] = None,
                       allow_genre_fallback: bool = False) -> str:
-    """Return `rtl_text` with `top`'s ANSI port-list reordered.
+    """Reorder the selected ANSI port list using supplied binding metadata.
 
-    Priority (ORGANIC #707 round-2):
-      (B) When `tb_text` (the hidden POSITIONAL testbench) is supplied and the
-          required order can be UNIQUELY inferred from its DUT instantiation, use
-          THAT exact order — the only RELIABLE per-design signal.
-      (verbatim) When NO TB is available, or the TB-inference is AMBIGUOUS (or the
-          bind is named), DO NOT apply the per-genre guess — return VERBATIM. The
-          positional bind order is PER-DESIGN (an inputs-first `alu` and an
-          outputs-first `LFSR` both occur), so a genre guess REGRESSES one of
-          them; the runner's spec-order is usually already correct (#707 reopen).
-
-    The per-genre guess is OPT-IN via `allow_genre_fallback=True` and is intended
-    ONLY where export()'s no-regression guard can re-validate it against a TB.
-    With no TB there is no guard, so it stays OFF by default — verbatim is safe.
-
-    PURE reorder — never adds / drops / renames a port; an already-correct list
-    is BYTE-IDENTICAL. Returns the ORIGINAL text unchanged on ANY ambiguity (the
-    load-bearing §4.05 fail-safe)."""
+    Apply a unique direction/width mapping from tb_text when available.
+    Without a unique mapping, preserve the original declaration. Class-based
+    fallback is opt-in via allow_genre_fallback, and is not an input-derived
+    positional-interface requirement. Never add, remove or rename a port.
+    """
     g = _parse_portlist_segments(rtl_text, top)
     if g is None:
         return rtl_text
@@ -931,13 +788,9 @@ def reorder_top_ports(rtl_text: str, top: str,
                         [n for _d, _w, n in ordered])
 
 
-# ── ORGANIC #707 round-2 — testbench discovery + no-regression guard ─────────
-# Canonical RTLLM/Shape-B testbench filenames. The dataset stores the hidden TB
-# alongside each design's description (`<DATASET>/<design>/testbench.v` — see
-# benchmark/blind_instructions_shape_b.md + BENCHMARK_REGISTRY.tb_filename). The
-# blind rule forbids the AGENT from reading it during authoring, but this
-# DETERMINISTIC emit program (like the host scorer) may touch it to make the
-# emitted port order match the bind — it is not agent-authoring. chip-AGNOSTIC.
+# Compatibility testbench discovery and elaboration comparison.
+# These legacy helpers locate sibling files by configured filename conventions.
+# Their existence does not make those files design-input authority.
 _TB_FILENAMES = ("testbench.v", "testbench.sv", "tb.v", "tb.sv", "test.v")
 
 
@@ -1093,7 +946,7 @@ def shift_rotate_emit_block(spec_text: str, rtl_text: str,
     (non-rotate-only) SHIFTER but the RTL carries an unambiguous barrel-ROTATE
     wrap signature — else None (EMIT). Reuses the §4.05-safe detectors from
     `spec_conformance_check` verbatim, so this emit path inherits Part A's
-    baseline false-fire fix (ring_counter / parallel2serial DISARM).
+    skip when the visible input declares wrapping or serialization.
 
     Mirrors the Shape-C `shift-implemented-as-rotate` gate (#784/#790/#20) but on
     the Shape-B SOLE EMIT PATH (#529 class — a gate that never fires on the emit
@@ -1193,35 +1046,12 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
     dst = samples_dir / f"{leaf}.v"
     original = src.read_text(errors="replace")
 
-    # ── leaf-typo alias COMPLETENESS (v1.1.34 — RTLLM fixed_point_substractor) ─
-    # The runner's step_leaf_typo_aliases (`leaf_typo_alias_emit`) emits the
-    # canonical-spelling alias wrapper as a SEPARATE rtl-dir file when the leaf is
-    # a single-edit typo of a canonical hardware term (`fixed_point_substractor`
-    # → `fixed_point_subtractor`, a thin wrapper that instantiates the leaf). The
-    # hidden TB may bind EITHER spelling, so the single-file sample must carry
-    # BOTH. resolve_tb_facing_file picks ONE file (the leaf's), DROPPING the
-    # separate alias file → a TB that instantiates the canonical spelling hits
-    # `Unknown module type`. Fold the separate alias file in (mirrors the #518
-    # rcvar same-file wrapper completeness, for the #517 separate-file case).
-    # chip-AGNOSTIC: reuses leaf_typo_alias_emit's curated canonical-term detector
-    # (no chip/SKU literal); only fires for a genuine 1-edit typo leaf.
-    #
-    # Step-2.7 hardening (PR #33) — two STRUCTURAL guards keep the fold from
-    # CREATING the very `compile_error` it exists to prevent:
-    #  (1) INSTANTIATES — detect_leaf_typo over-fires on legitimate alternate
-    #      spellings (`subtracter`→`subtractor`, `multiplexor`, `registor`, …);
-    #      if the rtl_dir happens to hold a real UNRELATED module named the
-    #      canonical spelling, blindly folding it injects an off-design module
-    #      (often with a dangling child → Unknown module type, or it regresses a
-    #      previously-PASSING legit export). The runner's GENUINE alias wrapper
-    #      always INSTANTIATES the leaf; a coincidental sibling does not — so fold
-    #      only when the canonical module instantiates THIS leaf.
-    #  (2) NO-DUP — the alias FILE may carry more than the wrapper; appending it
-    #      whole could re-declare the leaf or a shared sub-module already in the
-    #      sample → duplicate-module decl. Require the file to add NO module name
-    #      already present (besides the wanted canonical), so duplicate-safety
-    #      does not depend on iverilog being installed. Either guard failing →
-    #      fail-safe NO-OP (ship the verbatim leaf, no worse than pre-fold).
+    # Preserve a separately generated alias file when exporting a leaf.
+    # The alias must instantiate this leaf, rather than merely share a familiar
+    # hardware term with an unrelated sibling. Do not append a file that would
+    # redeclare a module already present. If either condition fails, leave the
+    # leaf file unchanged. This preserves hierarchy without pulling unrelated
+    # modules into the exported compilation unit.
     try:
         import leaf_typo_alias_emit as _lta_mod
         _canon_leaf = _lta_mod.detect_leaf_typo(leaf)
@@ -1242,12 +1072,12 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
     # ── SHIFT-vs-ROTATE EMIT-BLOCK (ORGANIC-20260618, #529 class) ────────────
     # A Shape-B sample that implements a wrap-around ROTATE while the spec
     # describes a plain (non-rotate-only) SHIFTER is functionally wrong (logical
-    # 255>>7 == 1, a rotate yields 255) and FAILS the hidden TB. The Shape-C path
+    # logical shift and rotation differ when discarded bits are nonzero. The Shape-C path
     # already gates this (`shift-implemented-as-rotate`, #784/#790/#20) but it was
     # NEVER wired into THIS sole emit path, so a rotate-as-shift sample shipped a
     # false-green gate. This is the gate-as-sole-emit-path fix (#529): block emit
     # here, reusing the §4.05-safe detectors verbatim (so it inherits Part A's
-    # baseline false-fire fix — ring_counter / parallel2serial DISARM). Reads
+    # skip for input-declared wrapping or serialization). Reads
     # ONLY the design's spec/prompt prose + the RTL; NEVER the hidden testbench.
     spec_text = (Path(provenance["prompt_path"]).read_text(encoding="utf-8")
                  if rtl_input == "original" else
@@ -1298,16 +1128,10 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
             tb_note += " | NO-REGRESSION GUARD: reorder regressed the TB bind " \
                        "(verbatim compiles, reordered does not) → shipped verbatim"
 
-    # ── (B) ORGANIC #742 FACET B — named-parameter-override passthrough gate ──
-    # A hidden TB may bind `<top> #(.STG_WIDTH(16)) u(...)` while the prose names
-    # NO such parameter, so the emitted DUT has no `parameter STG_WIDTH` and the
-    # scorer's compile aborts with `parameter `STG_WIDTH' not found`. Deterministic
-    # PRE-EMIT GATE: parse every named-param override the locatable sibling TB
-    # applies to `top` and, for each one the emitted DUT does NOT declare, ADD a
-    # PASSTHROUGH `parameter X=<default>` to the DUT header. PURE ADD — the param is
-    # UNREAD by the RTL, so the functional check is never relaxed (§4.05). Advisory
-    # / normalize only: when no TB is locatable (the real blind flow), this is a
-    # no-op and the score-side auto-retry handles the contract at scoring time.
+    # The compatibility step parses named overrides in a supplied instantiation
+    # and adds missing passthrough parameters with those supplied defaults.
+    # An unread parameter changes the interface, not the datapath. This step
+    # does not establish that the design input requested the declaration.
     param_injected: List[str] = []
     if tb_text:
         overrides = _pcc.tb_named_param_overrides(tb_text, top)

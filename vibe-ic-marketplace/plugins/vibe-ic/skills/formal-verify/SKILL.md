@@ -607,3 +607,38 @@ legal concurrency, values and response delays. Report every assumption and
 native free-input count, and reach explicit post-reset request and response
 covers. A missing vendor formal header is an input dependency to restore
 from the pinned source; a dummy assertion header is not a formal substitute.
+
+## Captured rule — ship the security decks with the documents and partition a large deck
+
+Verification collateral is design input. A design that owns security property decks
+ships them under `input/verification/formal/security/` (decks for the implemented
+netlist: `implemented_security/`); the security step reads them from there together
+with any deck in the project's own formal folder. A shipped deck names its sources
+relative to its own folder (SymbiYosys is started there), so it carries no path of
+the machine it was written on.
+
+Decks in different input or project folders may share a filename. Run each actual
+path through the native adapter and retain its separate task and proof directory.
+When basenames collide, use the project-relative deck path in task labels and
+property references. A wrapper naming collision must not prevent measurement.
+
+When one task over every assertion does not reach a final status, partition instead
+of waiting on it:
+
+- Tasks by block or hierarchy, not by trial per assertion. Make the last block the
+  complement of the named ones (`select -set keep t:$check t:$assert %u <named
+  blocks> %d`), so the union is the full list by construction; check it on the
+  tool's own per-task assertion counts.
+- Statements that need helpers go in scoped tasks with those helpers as assertions;
+  exclude them from the block tasks by an asserted count (`select -assert-count N`),
+  so a renamed statement stops the read instead of leaving the partition silently.
+- A bmc task over a set whose prove task passes adds nothing. A whole-deck task that
+  cannot prove the helper-dependent statements only spends its run budget.
+- `timeout` is a run budget: a task that stops at it has not been measured yet, so
+  rerun it with a budget that lets the tool finish. Report each task's wall time.
+- The cover run uses the task's depth. A scenario that needs more cycles (a handshake
+  across two clocks, a reseed before a first advance) gets the depth it needs, stated
+  beside the result. A cover that only a fault can reach stays unreached in a model
+  without fault injection: report it with that reason, never drop it.
+- Keep each explicit cover in one task and remove it from the others, or every task
+  repeats the same cover run.

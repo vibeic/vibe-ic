@@ -293,7 +293,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
 # =========================================================================== #
 #
 #  (width, direction, shift-in value, clocking) is PARSED from prose; ANY unstated
-#  barrel_shifter's prose does NOT state shift LEFT vs RIGHT, so it honestly SKIPs
+#  an input that does NOT state shift LEFT vs RIGHT, so it honestly SKIPs
 #  (a guessed direction is a coin-flip cheat). Ports read via the prose bridge.
 # =========================================================================== #
 

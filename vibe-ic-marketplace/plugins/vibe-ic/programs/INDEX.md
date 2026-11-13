@@ -160,8 +160,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `child_input_prepare` | any | — | Prepare physical child inputs from the native, parent-bound port interface. |
 | `clause_smoke_tb` | any | — | ORGANIC #740 (G2) [chip-AGNOSTIC] |
 | `clock_contract` | any | — | one clock name declares exactly one period. |
-| `clock_divider_phase_form_check` | any | — | deterministic emit gate for the odd / double-edge clock-divider PHASE-FORM trap. |
-| `clock_divider_ratio_oracle_check` | any | — | deterministic emit gate that MEASURES a clock divider / generator's produced waveform and compares it to the ratio the SPEC states, via a... |
+| `clock_divider_phase_form_check` | any | — | inspect a two-edge clock-divider form. |
+| `clock_divider_ratio_oracle_check` | any | — | measure a clock waveform against a contract extracted from the supplied specification and candidate RTL. |
 | `clock_target_provenance` | any | — | say WHERE the clock period a run signs off against came from, and mark it ASSUMED when the design never stated one. |
 | `comb_advanced_synth` | any | — | Emit supported input-described combinational formulas. |
 | `comb_gate_synth` | any | — | Emit input-defined combinational logic or cellular updates. |
@@ -248,7 +248,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `fibre_channel_protocol_synth` | any | — | Fibre Channel (INCITS T11 FC-FS / FC-PH) protocol synth helper. |
 | `figure_extractor` | any | — | the VISION tier's deterministic program side. |
 | `file_extend_preserve_check` | any | — | the deterministic half of the general "extend, don't replace, given files" lesson (issue #139, the functional-modification clobber class). |
-| `firstbit_synth` | any | — | DETERMINISTIC solver for the CVDP first-bit decoder. |
+| `firstbit_synth` | any | — | emit a registered lowest-set-bit decoder. |
 | `flexray_protocol_synth` | any | — | FlexRay Communications System protocol synth helper (protocol #49). |
 | `floorplan_contract` | any | — | G-FIXED-DIE-1 — shared design-PROVIDED fixed-floorplan-contract helpers. |
 | `floorplan_pdn_check` | any | — | Step 15 (Floorplan + PDN) SUBSTANCE gate. |
@@ -334,7 +334,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `graycode_parity_synth` | any | — | a DETERMINISTIC solver for the CVDP gray-code and parity families. |
 | `gshare_predictor_synth` | any | — | Emit a gshare predictor from explicit indexing and state-update facts. |
 | `hamming_synth` | any | — | a DETERMINISTIC solver for the CVDP Hamming / ECC family. |
-| `handshake_livelock_result_stability_check` | any | v0.3.22 | v0.3.22 (ORGANIC #523). |
+| `handshake_livelock_result_stability_check` | any | — | inspect multi-cycle handshakes. |
 | `hardmacro_supply_intent` | any | — | is a hard macro's LEF-typed POWER/GROUND pin ACCOUNTED FOR by the design's own power-intent layer? |
 | `hardware_pass_attestation_check` | any | v0.50 | v0.50 plugin gate (third layer) |
 | `harness_verdict_forgery_gate` | any | — | refuse to score a submission that prints the scorer's own verdict string. |
@@ -350,7 +350,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `ic_class_profile` | any | Wave 36 | IC class detection helper (Wave 36, v0.119.68). |
 | `ic_expert_backup_pack` | any | — | assemble the IC-Expert-Agent AI-backup context pack. |
 | `ic_expert_db_query` | any | — | GENERAL-CORE retrieval over the IC Expert DB. |
-| `iface_conformance_v2` | any | — | prompt→interface conformance gate (ORGANIC #695). |
+| `iface_conformance_v2` | any | — | compare visible interface declarations with RTL. |
 | `in_order_watchdog_synth` | any | — | Declared-contract in-order transaction watchdog RTL (not prose inference). |
 | `infiniband_protocol_synth` | any | — | InfiniBand Architecture (IBTA) protocol synth helper. |
 | `interface_bindings` | any | — | Explicit source-bound Phase-1 physical interface authoring. |
@@ -520,7 +520,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `plugin_version_prose_sync_check` | any | — | a version STATED IN PROSE must be the shipped one. |
 | `png_ocr_extractor` | any | — | for #36 Bug 3: PNG OCR Tier-2 fallback. |
 | `pnr_timing_repair_completeness_check` | any | v0.1.26 | chip-AGNOSTIC static audit of an OpenROAD P&R Tcl script for the MANDATORY setup-timing-repair sequence. |
-| `port_convention_corpus` | any | v0.3.18 | v0.3.18 (ORGANIC #520, Bucket C). |
+| `port_convention_corpus` | any | — | legacy interface-compatibility helpers. |
 | `port_parser` | any | — | the SHARED interface-port reader for the deterministic solvers. |
 | `post_route_signoff_corner_check` | any | — | Step-23 multi-corner sign-off SLACK gate. |
 | `power_domain_signal_crossing_check` | any | — | M2 gate (DERIVATION engine). |
@@ -568,7 +568,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `rs485_protocol_synth` | any | v0.1.84 | RS-485-class protocol synth helper. |
 | `rtl_final_bundle_integrity` | any | — | Prove that post-translation RTL remains the reviewed RTL bundle. |
 | `rtl_hierarchy_drivers` | any | — | Resolve hierarchy driver credit over the linter's exact supplied RTL files. |
-| `rtl_hygiene_lint` | any | v0.1.10 | General-purpose RTL hygiene checker. |
+| `rtl_hygiene_lint` | any | v0.1.24 | General-purpose RTL hygiene checker. |
 | `rtl_interface_recover` | any | — | recover a module's PORT INTERFACE from RTL text. |
 | `rtl_provenance` | any | — | provenance ledger for ``phase2/stage1/rtl/``. |
 | `rtl_repair_contract` | any | — | Source-bound contracts for bounded RTL repair. |
@@ -598,7 +598,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `serial_parallel_mul_synth` | any | — | Structured serial-parallel integer multiplier emitter with existing project contracts. |
 | `serial_protocol_fsm_synth` | any | — | Source-bound word-message and LSB-first serial arithmetic protocols. |
 | `sgmii_protocol_synth` | any | — | Serial-GMII (SGMII) protocol synth helper. |
-| `shape_b_sample_export` | any | — | deterministic Shape-B sample-export (ORGANIC #678). |
+| `shape_b_sample_export` | any | — | export a complete standalone RTL artifact. |
 | `shift_counter_synth` | any | — | Shift/rotate datapaths and explicitly stated unit-step saturating counters. |
 | `shift_register_synth` | any | — | Shift and rotate logic from explicit code maps, clock events and control priority. |
 | `shipped_path_portability_check` | any | — | shipped-source path-portability guard. |
@@ -640,7 +640,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `spec_regmap_extract` | any | — | PROGRAM-FIRST structural register-map extractor. |
 | `spec_required_artifact_check` | any | — | generic gate. |
 | `spec_review_lint` | any | v0.2.14 | deterministic structural presence lint for a NL spec. |
-| `spec_selftb_coverage_detect` | any | — | PROGRAM-FIRST self-TB coverage advisory. |
+| `spec_selftb_coverage_detect` | any | — | advisory coverage slices from visible input. |
 | `spec_signedness_extract` | any | — | PROGRAM-FIRST per-SIGNAL signedness extractor (chip-AGNOSTIC, §4.05 no-leak). |
 | `spec_test_debug_extract` | any | — | PROGRAM-FIRST structural extractor for the L7 TEST/DEBUG facet of a design doc / prompt. |
 | `spec_worked_example_extract` | any | — | PROGRAM-FIRST structural worked-example / latency extractor for CVDP worked-example-style prompts. |
@@ -673,8 +673,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `tapeout_readiness_check` | any | — | the EXTERNAL refusal interface, pointed at a shuttle that still exists. |
 | `task_nature_route` | any | — | WHICH ENTRY does an IC-design task come in at? |
 | `tb_timing_extremes_check` | any | — | LL-6. |
-| `tb_toplevel_alias` | any | — | prompt-driven harness-TOPLEVEL alias. |
-| `tb_vcs_only_construct_detect` | any | — | detect VCS/Xcelium-only SystemVerilog testbench constructs that iverilog cannot run. |
+| `tb_toplevel_alias` | any | — | expose an input-declared module name through an alias. |
+| `tb_vcs_only_construct_detect` | any | — | identify simulator feature gaps. |
 | `tb_vcs_only_construct_remediate` | any | — | ORGANIC #717 |
 | `testbench_gen` | any | — | emit unit testbenches from L10 test_cases. |
 | `thermal_screen_check` | any | — | power-density / junction-temperature screen. |
@@ -878,8 +878,8 @@ _(no programs in this group)_
 - `child_input_prepare` — Prepare physical child inputs from the native, parent-bound port interface.
 - `clause_smoke_tb` — ORGANIC #740 (G2) [chip-AGNOSTIC]
 - `clock_contract` — one clock name declares exactly one period.
-- `clock_divider_phase_form_check` — deterministic emit gate for the odd / double-edge clock-divider PHASE-FORM trap.
-- `clock_divider_ratio_oracle_check` — deterministic emit gate that MEASURES a clock divider / generator's produced waveform and compares it to the ratio the SPEC states, via a...
+- `clock_divider_phase_form_check` — inspect a two-edge clock-divider form.
+- `clock_divider_ratio_oracle_check` — measure a clock waveform against a contract extracted from the supplied specification and candidate RTL.
 - `clock_target_provenance` — say WHERE the clock period a run signs off against came from, and mark it ASSUMED when the design never stated one.
 - `comb_advanced_synth` — Emit supported input-described combinational formulas.
 - `comb_gate_synth` — Emit input-defined combinational logic or cellular updates.
@@ -966,7 +966,7 @@ _(no programs in this group)_
 - `fibre_channel_protocol_synth` — Fibre Channel (INCITS T11 FC-FS / FC-PH) protocol synth helper.
 - `figure_extractor` — the VISION tier's deterministic program side.
 - `file_extend_preserve_check` — the deterministic half of the general "extend, don't replace, given files" lesson (issue #139, the functional-modification clobber class).
-- `firstbit_synth` — DETERMINISTIC solver for the CVDP first-bit decoder.
+- `firstbit_synth` — emit a registered lowest-set-bit decoder.
 - `flexray_protocol_synth` — FlexRay Communications System protocol synth helper (protocol #49).
 - `floorplan_contract` — G-FIXED-DIE-1 — shared design-PROVIDED fixed-floorplan-contract helpers.
 - `floorplan_pdn_check` — Step 15 (Floorplan + PDN) SUBSTANCE gate.
@@ -1052,7 +1052,7 @@ _(no programs in this group)_
 - `graycode_parity_synth` — a DETERMINISTIC solver for the CVDP gray-code and parity families.
 - `gshare_predictor_synth` — Emit a gshare predictor from explicit indexing and state-update facts.
 - `hamming_synth` — a DETERMINISTIC solver for the CVDP Hamming / ECC family.
-- `handshake_livelock_result_stability_check` — v0.3.22 (ORGANIC #523).  _[v0.3.22]_
+- `handshake_livelock_result_stability_check` — inspect multi-cycle handshakes.
 - `hardmacro_supply_intent` — is a hard macro's LEF-typed POWER/GROUND pin ACCOUNTED FOR by the design's own power-intent layer?
 - `hardware_pass_attestation_check` — v0.50 plugin gate (third layer)  _[v0.50]_
 - `harness_verdict_forgery_gate` — refuse to score a submission that prints the scorer's own verdict string.
@@ -1068,7 +1068,7 @@ _(no programs in this group)_
 - `ic_class_profile` — IC class detection helper (Wave 36, v0.119.68).  _[Wave 36]_
 - `ic_expert_backup_pack` — assemble the IC-Expert-Agent AI-backup context pack.
 - `ic_expert_db_query` — GENERAL-CORE retrieval over the IC Expert DB.
-- `iface_conformance_v2` — prompt→interface conformance gate (ORGANIC #695).
+- `iface_conformance_v2` — compare visible interface declarations with RTL.
 - `in_order_watchdog_synth` — Declared-contract in-order transaction watchdog RTL (not prose inference).
 - `infiniband_protocol_synth` — InfiniBand Architecture (IBTA) protocol synth helper.
 - `interface_bindings` — Explicit source-bound Phase-1 physical interface authoring.
@@ -1238,7 +1238,7 @@ _(no programs in this group)_
 - `plugin_version_prose_sync_check` — a version STATED IN PROSE must be the shipped one.
 - `png_ocr_extractor` — for #36 Bug 3: PNG OCR Tier-2 fallback.
 - `pnr_timing_repair_completeness_check` — chip-AGNOSTIC static audit of an OpenROAD P&R Tcl script for the MANDATORY setup-timing-repair sequence.  _[v0.1.26]_
-- `port_convention_corpus` — v0.3.18 (ORGANIC #520, Bucket C).  _[v0.3.18]_
+- `port_convention_corpus` — legacy interface-compatibility helpers.
 - `port_parser` — the SHARED interface-port reader for the deterministic solvers.
 - `post_route_signoff_corner_check` — Step-23 multi-corner sign-off SLACK gate.
 - `power_domain_signal_crossing_check` — M2 gate (DERIVATION engine).
@@ -1286,7 +1286,7 @@ _(no programs in this group)_
 - `rs485_protocol_synth` — RS-485-class protocol synth helper.  _[v0.1.84]_
 - `rtl_final_bundle_integrity` — Prove that post-translation RTL remains the reviewed RTL bundle.
 - `rtl_hierarchy_drivers` — Resolve hierarchy driver credit over the linter's exact supplied RTL files.
-- `rtl_hygiene_lint` — General-purpose RTL hygiene checker.  _[v0.1.10]_
+- `rtl_hygiene_lint` — General-purpose RTL hygiene checker.  _[v0.1.24]_
 - `rtl_interface_recover` — recover a module's PORT INTERFACE from RTL text.
 - `rtl_provenance` — provenance ledger for ``phase2/stage1/rtl/``.
 - `rtl_repair_contract` — Source-bound contracts for bounded RTL repair.
@@ -1316,7 +1316,7 @@ _(no programs in this group)_
 - `serial_parallel_mul_synth` — Structured serial-parallel integer multiplier emitter with existing project contracts.
 - `serial_protocol_fsm_synth` — Source-bound word-message and LSB-first serial arithmetic protocols.
 - `sgmii_protocol_synth` — Serial-GMII (SGMII) protocol synth helper.
-- `shape_b_sample_export` — deterministic Shape-B sample-export (ORGANIC #678).
+- `shape_b_sample_export` — export a complete standalone RTL artifact.
 - `shift_counter_synth` — Shift/rotate datapaths and explicitly stated unit-step saturating counters.
 - `shift_register_synth` — Shift and rotate logic from explicit code maps, clock events and control priority.
 - `shipped_path_portability_check` — shipped-source path-portability guard.
@@ -1358,7 +1358,7 @@ _(no programs in this group)_
 - `spec_regmap_extract` — PROGRAM-FIRST structural register-map extractor.
 - `spec_required_artifact_check` — generic gate.
 - `spec_review_lint` — deterministic structural presence lint for a NL spec.  _[v0.2.14]_
-- `spec_selftb_coverage_detect` — PROGRAM-FIRST self-TB coverage advisory.
+- `spec_selftb_coverage_detect` — advisory coverage slices from visible input.
 - `spec_signedness_extract` — PROGRAM-FIRST per-SIGNAL signedness extractor (chip-AGNOSTIC, §4.05 no-leak).
 - `spec_test_debug_extract` — PROGRAM-FIRST structural extractor for the L7 TEST/DEBUG facet of a design doc / prompt.
 - `spec_worked_example_extract` — PROGRAM-FIRST structural worked-example / latency extractor for CVDP worked-example-style prompts.
@@ -1391,8 +1391,8 @@ _(no programs in this group)_
 - `tapeout_readiness_check` — the EXTERNAL refusal interface, pointed at a shuttle that still exists.
 - `task_nature_route` — WHICH ENTRY does an IC-design task come in at?
 - `tb_timing_extremes_check` — LL-6.
-- `tb_toplevel_alias` — prompt-driven harness-TOPLEVEL alias.
-- `tb_vcs_only_construct_detect` — detect VCS/Xcelium-only SystemVerilog testbench constructs that iverilog cannot run.
+- `tb_toplevel_alias` — expose an input-declared module name through an alias.
+- `tb_vcs_only_construct_detect` — identify simulator feature gaps.
 - `tb_vcs_only_construct_remediate` — ORGANIC #717
 - `testbench_gen` — emit unit testbenches from L10 test_cases.
 - `thermal_screen_check` — power-density / junction-temperature screen.

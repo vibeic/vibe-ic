@@ -619,7 +619,7 @@ def _dia_int_words(tok):
 def _dia_prose_width(prompt, name):
     """Read a port's width from its prose port line's explicit `name [hi:lo]:`
     range. The bridge conservatively DROPS a port whose description carries two
-    contradictory width tokens (e.g. ring_counter's `out [7:0]: 8-bit ... Only one
+    contradictory width tokens (e.g. a declaration such as `out [7:0]: 8-bit ... Only one
     bit ...` — '8-bit' vs 'one bit'); the explicit range is authoritative, so the
     builder recovers the width here without touching the bridge. None if no range."""
     m = re.search(rf"^\s*{re.escape(name)}\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*[:：]",

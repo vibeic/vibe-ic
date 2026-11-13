@@ -1,41 +1,11 @@
 #!/usr/bin/env python3
-"""port_convention_corpus.py — v0.3.18 (ORGANIC #520, Bucket C).
+"""port_convention_corpus.py — legacy interface-compatibility helpers.
 
-Two partially-recoverable standalone-design floors share a root: the hidden
-testbench knows a port-shape convention the prompt never spells out. This module
-is the convention CORPUS + the deterministic emitters for the two cases:
-
-  1. OPTIONAL HANDSHAKE PORT (graceful degradation)
-     ------------------------------------------------
-     A hidden TB instantiates a downstream-ready / result-consumed INPUT that
-     the prose never lists → "Unknown port" compile-FAIL. When the prose hints
-     at a downstream-consume / back-pressure flow, the runner can emit a
-     CONVENTIONAL optional handshake input that GRACEFULLY DEGRADES: when the TB
-     leaves it unconnected the design defaults to always-ready, so it elaborates
-     AND behaves correctly whether or not the TB drives it.
-
-  2. GENRE-CONVENTIONAL PORT ORDERING (positional instantiation)
-     ------------------------------------------------------------
-     A hidden TB uses POSITIONAL instantiation with an undocumented port order.
-     Reordering the emitted port list by the per-IC-class genre convention
-     (outputs-first for combinational/arithmetic primitives; outputs → clk →
-     reset → inputs for clocked designs) maximises the positional-match
-     probability.
-
-why_not_bucket_a (recorded): WHICH optional handshake port to add (and its
-graceful default) requires reading the prose's downstream-flow implication, and
-the genre-conventional order depends on the design class — judgement + a
-convention corpus, not a single regex. The corpus below makes the convention
-explicit and testable; the gating keeps it from regressing clean designs.
-
-NO REGRESSION ON CLEAN DESIGNS:
-  * the handshake inference fires ONLY when (a) the prose carries a strong
-    downstream-consume / back-pressure hint AND (b) no equivalent ready input
-    already exists. A design with neither is left untouched.
-  * the ordering is a pure reorder — it never adds, drops, or renames a port,
-    and an already-conventional port list comes back unchanged.
-
-chip-AGNOSTIC: only generic handshake names + genre orderings are baked in.
+Detect explicit downstream-ready vocabulary, order ports by a class policy,
+and parse named parameter overrides. Class-based ordering and a guessed
+interface addition do not establish a contract absent from the design input.
+Named connections need exact identifiers; positional connections need an
+explicit order. The caller must obtain those obligations from its input.
 """
 from __future__ import annotations
 
@@ -214,36 +184,12 @@ def order_ports(ports: List[Tuple[str, str, str]],
     return outs + ins + inouts
 
 
-# ── Part 3: named-parameter-override contract (ORGANIC #742, FACET B) ────────
-# THE FLOOR THIS FIXES
-# --------------------
-# A hidden Shape-B testbench binds the DUT with a NAMED parameter override —
-# `dut #(.DATA_WIDTH(8),.STG_WIDTH(16)) u(...)` — but the prose design
-# description names NO such parameter, so a spec-faithful author emits a module
-# with NO `parameter STG_WIDTH`. iverilog then aborts elaboration with the
-# specific error:
-#
-#     testbench.v:NN: error: parameter `STG_WIDTH' not found in `<dut-inst>'.
-#
-# This is an UNDISCLOSED binding contract: the design is functionally correct
-# (golden-self-consistent) and the TB's functional check is LATENCY/parameter-
-# AGNOSTIC (proof: injecting only an UNUSED `parameter STG_WIDTH=<default>`
-# makes the design PASS with 0 mismatch — the param is never read by the RTL).
-#
-# THE FIX (harness-normalization of an undisclosed contract):
-#   * `iverilog_param_not_found` parses the SPECIFIC error text above (and ONLY
-#     it) — the structural signal, never a design/benchmark SKU.
-#   * `tb_named_param_overrides` parses the `#(.X(...))` named-param overrides
-#     the TB applies to the DUT instantiation (deterministic pre-emit gate).
-#   * `module_declares_param` / `inject_passthrough_param` ADD a missing
-#     `parameter X=<default>` to the emitted DUT header — a PURE ADD that never
-#     relaxes the functional pass/fail comparison (the vvp comparison is
-#     unchanged; an injected param the RTL never reads cannot change behaviour).
-#
-# §4.05 NEGATIVE NO-LEAK: injection only ADDS a missing declaration. A
-# functionally-wrong DUT STILL FAILs (the vvp comparison is untouched); a design
-# that ALREADY declares the param is UNAFFECTED (no-op). chip-AGNOSTIC: the
-# iverilog error grammar + the TB's own `#(.X(...))` instantiation grammar only.
+# Named-parameter compatibility helpers.
+# Parse a missing-parameter elaboration diagnostic and named overrides from
+# an instantiation. inject_passthrough_param adds an otherwise unread header
+# parameter with the supplied default. This is an interface transformation;
+# it does not prove that the design input requires that parameter or default.
+# Callers own the authority of the supplied instantiation metadata.
 
 # `error: parameter `X' not found in `inst'.` — iverilog 12's exact wording.
 # Capture X (the missing parameter name) and tolerate the various quote styles
@@ -353,11 +299,9 @@ def module_declares_param(module_text: str, module: str, param: str) -> bool:
 
 
 def _default_for(param: str, override_val: str = "") -> str:
-    """Pick the injected passthrough default for `param`. Prefer a numeric-literal
-    override the TB supplied (e.g. `.STG_WIDTH(16)` → '16'); fall back to a benign
-    `1` (an UNUSED param's value never affects behaviour — the RTL does not read
-    it). NEVER picks a value that could change the functional comparison, because
-    the param is, by construction, absent from the RTL and thus unread."""
+    """Use a numeric override supplied by the caller, otherwise return "1".
+    This helper does not establish a parameter requirement from the input.
+    """
     v = (override_val or "").strip()
     if re.fullmatch(r"\d+", v):
         return v

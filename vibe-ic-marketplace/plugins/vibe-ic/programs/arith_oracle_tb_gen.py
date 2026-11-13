@@ -72,20 +72,10 @@ _RST_NAMES = {"rst", "reset", "rst_n", "reset_n", "rstn", "i_rst",
               "rst_ni", "arst_n"}
 
 
-# A CLOCK OR RESET IS NEVER AN ARITHMETIC OPERAND, whatever it is called.
-# The exact-name sets above are an ALLOW-LIST, and a design that names its
-# clocks by domain — `wclk`/`rclk`, `clk_a`/`clk_b` — or its resets `wrstn`/
-# `rrstn`/`arstn` walks straight past them. MEASURED 2026-09-06 on the RTLLM
-# asyn_fifo: with `wclk` and `rclk` left in the operand pool and every port
-# resolving to 1 bit (the data buses are parameter-wide, so no numeric width
-# survives), the generator emitted a "closed-form" XOR oracle asserting
-# `wfull == wclk ^ rclk` and FAILED 2 of its 4 vectors against an async FIFO
-# that passes its own dataset testbench. A false rejection is as expensive as a
-# false certificate: the design was sent to repair, the repair was inert, and
-# the emitter's output was waived to AI backup.
-# chip-AGNOSTIC: clock/reset vocabulary by SHAPE, no design or vendor literal.
-#: the bare clock/reset words, matched against a name's own TOKENS rather than
-#: as a substring, so `clocks_per_bit` stays an operand while `wclk` does not.
+# Clock and reset ports are control signals, not arithmetic operands.
+# Recognize domain-qualified names by token shape as well as exact spelling;
+# otherwise a sequential design can be mistaken for a combinational operation.
+# Match whole name tokens so words such as clocks_per_bit remain data operands.
 _CLK_RST_TOKENS = frozenset({"clk", "clock", "rst", "reset", "rstn", "resetn",
                              "nrst", "nreset"})
 #: single-letter domain prefixes a design puts on a clock or reset it owns:
@@ -603,11 +593,8 @@ def extract_arith_spec(project: Path,
     # datapath keeps its more-specific reason. chip-AGNOSTIC: clock/handshake/
     # status port-name grammar.
     _names_lc = {str(p.get("name", "")).lower() for p in ports}
-    # The clock is recognised by SHAPE, not by an exact-name allow-list. This
-    # guard already said the right thing and `wclk`/`rclk` walked straight past
-    # it, so an asynchronous FIFO was handed a closed-form combinational XOR
-    # oracle over its own clocks and failed 2 of 4 vectors while passing its own
-    # dataset testbench (MEASURED 2026-09-06, RTLLM asyn_fifo).
+    # A domain-qualified clock is still a clock. Use the same shape-aware
+    # control-port exclusion here as in operand selection.
     if any(is_clock_or_reset_port(str(p.get("name", ""))) and p.get("dir") == "input"
            for p in ports):
         return None, (

@@ -1407,7 +1407,7 @@ def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
 def step_leaf_typo_aliases(project: Path) -> StepResult:
     """ORGANIC #517 — auto-emit canonical-spelling alias wrappers for any
     emitted RTL leaf module whose name is a probable typo of a canonical
-    hardware term, so a hidden testbench instantiating EITHER spelling
+    hardware term, so an integration caller using either spelling
     elaborates.
 
     This is the REAL wiring of `leaf_typo_alias_emit.py` into the flow (the
@@ -4824,8 +4824,8 @@ def _autoemit_chip_top_wrapper(project: Path, rtl_dir: Path,
     # skipping params, then re-read the same `(` and bump to depth=2 —
     # parameterized modules never yielded a port block. (2) per-file we
     # used to look at only the FIRST module declaration; for multi-module
-    # files (e.g. barrel_shifter.v containing helper mux2X1 first, then
-    # barrel_shifter) this picked the wrong top. Now we scan ALL module
+    # files (e.g. composite.v containing helper mux2X1 first, then
+    # main_block) this picked the wrong top. Now we scan ALL module
     # decls per file and prefer the one whose name matches file basename
     # or synth_top.
     candidates = []

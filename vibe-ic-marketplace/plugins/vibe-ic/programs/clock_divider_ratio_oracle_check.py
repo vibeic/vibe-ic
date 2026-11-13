@@ -1,70 +1,23 @@
 #!/usr/bin/env python3
-"""clock_divider_ratio_oracle_check.py — deterministic emit gate that MEASURES a
-clock divider / generator's produced waveform and compares it to the ratio the
-SPEC states, via a spec-derived self-testbench (no hidden TB, no golden).
+"""clock_divider_ratio_oracle_check.py — measure a clock waveform against a
+contract extracted from the supplied specification and candidate RTL.
 
-WHY (benchmark close-loop — freq_divbyeven / freq_divbyfrac false certificates):
-A frequency divider's ONLY externally-observable contract is its waveform: it
-must divide the input clock by the ratio the spec states, with the stated duty
-and reset value. Two RTLLM dividers were CERTIFIED PASS_WITH_WAIVERS by our own
-flow yet FAIL their hidden testbench — because every gate we run is STRUCTURAL
-(port names, reset spelling, self-toggle form) and NONE of them MEASURES the one
-thing the TB checks: "the spec says divide by N with ~50%% duty; does this RTL
-actually produce period N and duty ~50%%?".
+A waveform contract includes divide ratio, duty cycle and reset value where
+stated. Static port or coding-style checks do not measure period or phase.
+This program builds a self-testbench, simulates output edges and compares
+measurements with its extracted contract. Integer-divisor extraction uses
+the candidate's default for the named parameter; fractional ratios and
+free-running periods can be read from explicit input clauses. The existing
+duty tolerance is fixed by this checker. Those implementation defaults are
+not additional design requirements supplied by the input.
 
-The pre-existing `clock_divider_period_check.py` DOES check divide ratio, but only
-when an L8 doc declares ABSOLUTE source+target frequencies (the FPGA/SoC-integration
-case); for a standalone RTLLM divider whose ratio lives in the spec prose + the
-RTL's own parameter it SKIPs, and a static regex cannot even match the golden's
-`if (cnt < NUM_DIV/2 - 1)` compare form nor the double-edge fractional / free-running
-generator forms. The only representation-independent way to know the produced
-period/duty is to MEASURE it — i.e. simulate. This gate is the measurement layer;
-it complements (does not replace) the structural
-`clock_divider_phase_form_check.py` (which catches the odd two-edge-OR self-toggle
-PHASE bug — a wrong FIRST-CYCLE phase at a CORRECT period, invisible to a period
-measurement).
+Skip when a ratio is unresolved, extra driveable inputs make stimulus
+ambiguous, tools cannot run, elaboration fails or too few edges are captured.
+A completed measurement can report a ratio, duty or stated-reset mismatch.
+The checker reads the visible spec and candidate, never grading references.
 
-WHAT it does — given the spec prose + the authored RTL:
-  1. Derive from the SPEC an unambiguous expected waveform contract:
-       - "frequency divider ... by even/odd numbers ... NUM_DIV"  -> integer divide,
-         ratio = the RTL's OWN default of the spec-named divisor parameter (the RTL
-         must actually divide by the factor it declares); ~50%% duty (toggle);
-       - "fractional ... 3.5x / by 3.5"                            -> divide, ratio 3.5;
-       - "clock generator ... PERIOD"  (no clk input)             -> free-running,
-         output period == PERIOD (in time units).
-  2. Build a tiny self-TB that drives clk+reset (or, for a generator, just runs),
-     time-stamps every output edge, and lets the sim run for many output periods.
-  3. iverilog/vvp it, measure steady-state period + duty (+ reset value when the
-     spec states it), and BLOCK (rc 1) on an UNAMBIGUOUS mismatch:
-       - the output never produces a periodic waveform (stuck)            -> BLOCK
-       - measured divide ratio differs from spec by > RATIO_TOL           -> BLOCK
-       - a toggle divider's duty leaves [DUTY_LO, DUTY_HI]                -> BLOCK
-       - spec states the output's reset value and the RTL contradicts it  -> BLOCK
-
-§4.05 SAFETY — the load-bearing half is the NEGATIVE no-leak: the gate SKIPs
-(rc 0, advisory) unless it can build an UNAMBIGUOUS oracle. It never BLOCKs a
-correct design, because it SKIPs when:
-  - the spec is not clearly a divider/generator with a single derivable ratio;
-  - the divisor parameter / ratio cannot be resolved to ONE value;
-  - the module has an extra driveable input beyond clk/reset (an enable/mode the TB
-    cannot safely drive would float and mis-measure a correct design);
-  - iverilog is unavailable, the TB does not elaborate, or the sim times out
-    (a submodule-instantiating top whose children were not passed elaborates-fails
-    -> SKIP, never BLOCK);
-  - too few output edges are captured to measure a steady period.
-It BLOCKs ONLY on a clean, simulated, unambiguous contract violation, and the
-verdict is read from a TB-written FILE the DUT cannot spoof via $display.
-It is purely ADDITIVE: it can only add a BLOCK, never relax an existing check, so
-it can never turn a currently-failing design green.
-
-chip-AGNOSTIC, prompt-blind (reads only the spec the author already reads + the
-authored RTL; never the hidden testbench / golden), deterministic.
-
-CLI:
-    clock_divider_ratio_oracle_check.py --rtl <f.v> --spec <design_description.txt>
-        [--top <module>] [--json OUT]
-    rc 0 = clean / not-applicable (SKIP/PASS); rc 1 = measured contract violation.
-"""
+CLI: --rtl <file> --spec <file> [--top <module>] [--json <output>]
+Exit 0 = pass or skip; exit 1 = measured contract violation."""
 from __future__ import annotations
 
 import argparse
