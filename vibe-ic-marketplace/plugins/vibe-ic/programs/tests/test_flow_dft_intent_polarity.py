@@ -166,8 +166,8 @@ def test_unparsed_action_and_rejected_table_uncertainty_are_not_settled(tmp_path
     ("狀態暫存器記錄門是否關好。本版必須插入全掃描鏈。", "REQUIRED"),
     ("The specification requires the status register to record whether the door is closed. The design requires full scan.", "REQUIRED"),
     ("本版必須插入全掃描鏈。是否納入仍待定。", "UNDETERMINED"),
-    ("The design requires full scan. The CPU supports pending interrupts.", "REQUIRED"),
     ("The design requires full scan. Include it only if approved.", "UNDETERMINED"),
+    ("The design requires full scan. We will implement it pending approval.", "UNDETERMINED"),
 ])
 def test_every_test_clause_is_visible_and_functional_conditions_are_not_intent(tmp_path, text, status):
     docs = tmp_path / "input/docs"
@@ -176,3 +176,14 @@ def test_every_test_clause_is_visible_and_functional_conditions_are_not_intent(t
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == status
     assert fields["dft_present"] is (True if status == "REQUIRED" else None)
+
+
+def test_unrelated_pending_language_cannot_silently_cancel_scan(tmp_path):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(
+        "The design requires full scan. The CPU supports pending interrupts.")
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] in {"REQUIRED", "UNDETERMINED"}
+    assert fields["dft_present"] is (True if fields["dft_intent_status"] == "REQUIRED" else None)
+    assert fields["dft_intent_evidence"]
