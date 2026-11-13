@@ -33,6 +33,16 @@ def _toplevel_name(record: dict) -> Optional[str]:
 
 def _extract_interface(record: dict, top: str) -> Optional[Tuple[List[Port], List[Port]]]:
     """Read the interface from the supplied prompt/context."""
+    prompt = (record.get("input") or {}).get("prompt") or ""
+    header = re.search(rf"\bmodule\s+{re.escape(top)}\s*\([^;]*\)\s*;", prompt)
+    if header:
+        from port_parser import parse_ports
+        ports = parse_ports(header[0])
+        if ports[0] and ports[1]:
+            skeleton = _bridge._skeleton_ports(record, top)
+            if skeleton and [sorted(group) for group in skeleton] != [sorted(group) for group in ports]:
+                return None
+            return ports
     return _bridge.extract_interface(record, top)
 
 
@@ -125,7 +135,7 @@ def _cmp_classify_ports(ins: List[Port], outs: List[Port]):
     """Classify a comparator interface: the two equal-width data operands, an
     optional 1-bit enable, an optional 1-bit mode, and the gt/lt/eq outputs.
     Returns (a, b, width, enable|None, mode|None, gt, lt, eq) or None."""
-    if len(ins) != 2 or len(outs) != 3:
+    if len(outs) != 3:
         return None
     data = [(n, w) for n, w in ins if w > 1 and n.lower() not in _SEQ_PORTS]
     ctrl = [(n, w) for n, w in ins if w == 1 and n.lower() not in _SEQ_PORTS]
@@ -156,11 +166,81 @@ def _cmp_classify_ports(ins: List[Port], outs: List[Port]):
     return a, b, wa, enable, mode, gt, lt, eq
 
 
+def _comparison_order(prompt: str, operands, relations):
+    """Explicit predicates override the standard roles of an ordered prose pair."""
+    available = set(operands)
+    if len(available) != 2:
+        return None
+    direction = set()
+    expression = r"`?(\w+)`?\s*(==|!=|<=|>=|<|>)\s*`?(\w+)`?"
+    for output, expected in relations:
+        name = re.escape(output)
+        clauses = []
+        for pattern in [rf"\b{name}\s+is\s+1\s+exactly\s+when\s+{expression}",
+                        rf"\b{name}\s*\(\s*{expression}\s*\)",
+                        rf"\b{name}\s*=\s*\(?\s*{expression}\s*\)?"]:
+            clauses.extend(re.findall(pattern, prompt, re.I))
+        if not clauses and re.search(rf"\b{name}\s*(?:is\s+1\s+exactly\s+when|=|\()", prompt, re.I):
+            return None
+        pairs = set()
+        for left, operator, right in clauses:
+            if {left, right} != available:
+                return None
+            if expected == "==":
+                if operator != "==":
+                    return None
+            elif operator in ("<", ">"):
+                pairs.add((left, right) if operator == expected else (right, left))
+            else:
+                return None
+        if len(pairs) > 1:
+            return None
+        direction.update(pairs)
+    if len(direction) > 1:
+        return None
+    if direction:
+        return direction.pop()
+    # Port declaration order is not the operand order of the operation.
+    prose = re.sub(r"\bmodule\s+\w+\s*(?:#\s*\([^;]*?\)\s*)?\([^;]*?\)\s*;", " ", prompt, flags=re.I)
+    operand = r"`?(\w+)`?(?:\s*\[[^\]\n]+\])?"
+    stated = set()
+    for pattern in [rf"\b(?:operands?|values?)\s+{operand}\s*(?:,?\s+and\s+|,\s*){operand}",
+                    rf"\bcompare(?:s|d)?\s+{operand}\s+(?:with|against|to|and)\s+{operand}"]:
+        stated.update(pair for pair in re.findall(pattern, prose, re.I) if set(pair) == available)
+    return stated.pop() if len(stated) == 1 else None
+
+
+def _comparison_controls(prompt: str, enable, mode):
+    """Recover disabled-output and signed-mode levels from their source clauses."""
+    levels = {"low": 0, "0": 0, "high": 1, "1": 1}
+    enable_high = signed_high = True
+    if enable:
+        clauses = [text for text in re.split(r"\.(?:\s|$)", prompt) if re.search(rf"\b{re.escape(enable)}\b", text)]
+        disabled = {levels[value.lower()] for text in clauses for value in re.findall(
+            rf"\bwhen\s+(?:{re.escape(enable)}\s*(?:is|=|==)\s*)?(low|high|0|1)\b[^.]*?all\s+outputs\s+(?:are\s+)?(?:0|zero)\b", text, re.I)}
+        if len(disabled) != 1:
+            return None
+        enable_high = disabled.pop() == 0
+    if mode:
+        clauses = [text for text in re.split(r"\.(?:\s|$)", prompt) if re.search(rf"\b{re.escape(mode)}\b", text)]
+        interpretations = {"signed": set(), "unsigned": set()}
+        for text in clauses:
+            for value, kind in re.findall(r"\b(low|high|0|1)\s+for\s+(signed|unsigned|magnitude)\b", text, re.I):
+                interpretations["signed" if kind.lower() == "signed" else "unsigned"].add(levels[value.lower()])
+        if any(len(values) != 1 for values in interpretations.values()):
+            return None
+        signed = interpretations["signed"].pop()
+        if signed in interpretations["unsigned"]:
+            return None
+        signed_high = signed == 1
+    return enable_high, signed_high
+
+
 def _emit_comparator(top: str, a: str, b: str, w: int, enable: Optional[str],
                      mode: Optional[str], gt: str, lt: str, eq: str,
-                     signedness: str, parameterized: bool) -> str:
-    """Combinational comparator. signedness in {'signed','unsigned','mode'}. When
-    'mode', a 1-bit `mode` port selects signed (high) vs magnitude/unsigned (low)."""
+                     signedness: str, parameterized: bool,
+                     enable_high: bool = True, signed_high: bool = True) -> str:
+    """Combinational comparator with input-owned enable and signed-mode levels."""
     L: List[str] = []
     wexpr = "WIDTH" if parameterized else str(w)
     rng = f"[{wexpr}-1:0]" if (parameterized or w > 1) else ""
@@ -190,10 +270,11 @@ def _emit_comparator(top: str, a: str, b: str, w: int, enable: Optional[str],
     else:  # mode-select
         L.append(f"    wire signed {rng} sa = {a};")
         L.append(f"    wire signed {rng} sb = {b};")
-        cgt = f"({mode} ? (sa >  sb) : ({a} >  {b}))"
-        clt = f"({mode} ? (sa <  sb) : ({a} <  {b}))"
-        ceq = f"({mode} ? (sa == sb) : ({a} == {b}))"
-    gate = f"{enable} && " if enable else ""
+        signed_mode = mode if signed_high else "!" + mode
+        cgt = f"({signed_mode} ? (sa >  sb) : ({a} >  {b}))"
+        clt = f"({signed_mode} ? (sa <  sb) : ({a} <  {b}))"
+        ceq = f"({signed_mode} ? (sa == sb) : ({a} == {b}))"
+    gate = f"{enable if enable_high else '!' + enable} && " if enable else ""
     L.append(f"    assign {gt} = {gate}{cgt};")
     L.append(f"    assign {lt} = {gate}{clt};")
     L.append(f"    assign {eq} = {gate}{ceq};")
@@ -332,20 +413,15 @@ def solve(record: dict) -> Optional[str]:
         if not cp:
             return None
         a, b, w, enable, mode, gt, lt, eq = cp
-        bindings = []
-        for output, operator in [(gt, ">"), (lt, "<"), (eq, "==")]:
-            pairs = set(re.findall(rf"\b{re.escape(output)}\s+is\s+1\s+exactly\s+when\s+(\w+)\s*{operator}\s*(\w+)\b", prompt, re.I))
-            pairs.update(re.findall(rf"\b{re.escape(output)}\s*\(\s*(\w+)\s*{operator}\s*(\w+)\s*\)", prompt, re.I))
-            if len(pairs) != 1:
-                return None
-            pair = pairs.pop()
-            if set(pair) != {a, b}:
-                return None
-            bindings.append(pair)
-        if len(set(bindings)) != 1:
+        bindings = _comparison_order(prompt, (a, b), [(gt, ">"), (lt, "<"), (eq, "==")])
+        if bindings is None or len(outs) != 3 or len({gt, lt, eq}) != 3:
             return None
-        a, b = bindings[0]
+        a, b = bindings
         if signedness == "mode" and not mode:
+            return None
+        used = {a, b} | ({enable} if enable else set()) | ({mode} if signedness == "mode" else set())
+        controls = _comparison_controls(prompt, enable, mode if signedness == "mode" else None)
+        if {name for name, _ in ins} != used or controls is None:
             return None
         # `w` is the CONCRETE operand width the bridge resolved from the prompt
         # (a `WIDTH` parameter is already resolved to its stated default). When the
@@ -355,7 +431,7 @@ def solve(record: dict) -> Optional[str]:
         if param:
             w = _width_default(prompt, w)
         return _emit_comparator(top, a, b, w, enable, mode, gt, lt, eq,
-                                signedness, param)
+                                signedness, param, *controls)
 
     # ---- MIN / MAX of N inputs ----
     if is_minmax:
@@ -374,7 +450,41 @@ def solve(record: dict) -> Optional[str]:
             return None
         return _emit_minmax(top, data, out_d[0][0], kind, signed)
 
-    if is_mux and not is_demux:
+    if is_demux:
+        count = len(outs)
+        selector_width = (count - 1).bit_length()
+        if len(ins) != 2 or count < 2 or count != 1 << selector_width or any(n.lower() in _SEQ_PORTS for n, _ in ins):
+            return None
+        stated_counts = {int(value) for value in re.findall(r"\b1\s*-?\s*to\s*-?\s*(\d+)\b", prompt, re.I)}
+        inactive_clauses = re.findall(r"\b(?:non[-\s]?selected|unselected)\s+(?:outputs?|channels?)[^.\n]*", prompt, re.I)
+        if (stated_counts and stated_counts != {count}) or any(not re.search(r"\bare\s+(?:driven\s+to\s+|set\s+to\s+)?(?:0|zero)\b", clause, re.I) for clause in inactive_clauses):
+            return None
+        candidates = [(n, w) for n, w in ins if w == selector_width]
+        named = [port for port in candidates if re.search(r"sel|select|index", port[0], re.I)]
+        if len(named) == 1:
+            select = named[0][0]
+        elif len(candidates) == 1:
+            select = candidates[0][0]
+        else:
+            return None
+        data, width = next(port for port in ins if port[0] != select)
+        channels = {}
+        for name, output_width in outs:
+            match = re.fullmatch(r"\w*?(\d+)", name)
+            if not match or output_width != width or int(match[1]) in channels:
+                return None
+            channels[int(match[1])] = name
+        if set(channels) != set(range(count)):
+            return None
+        declarations = [f"input [{w-1}:0] {n}" if w > 1 else f"input {n}" for n, w in ins]
+        declarations += [f"output reg [{w-1}:0] {n}" if w > 1 else f"output reg {n}" for n, w in outs]
+        lines = [f"module {top} (" + ", ".join(declarations) + ");", "always @(*) begin"]
+        lines += [f"{name} = 0;" for name, _ in outs]
+        lines.append(f"case ({select})")
+        lines += [f"{selector_width}'d{index}: {channels[index]} = {data};" for index in range(count)]
+        return "\n".join(lines + ["endcase", "end", "endmodule", ""])
+
+    if is_mux:
         order = re.search(r"data\s+inputs?\s+([\w,\s]+?)\s+by\b", prompt, re.I)
         if not order:
             return None
