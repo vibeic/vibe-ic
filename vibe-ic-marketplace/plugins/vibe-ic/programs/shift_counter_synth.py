@@ -304,11 +304,18 @@ def _try_barrel_rotate(prompt: str, ins, outs, top) -> Optional[str]:
                                    r"output\s+(?:must\s+)?change\s+immediately", low))
     clocked = clk is not None and bool(re.search(
         r"rising\s+edge|posedge|synchronous|on\s+(?:the\s+)?clock", low))
+    if combinational and clocked:
+        return None
     if combinational and not clocked:
         clk = None  # pure combinational
-    else:
+    elif not clocked or rst is None:
         # no clock and not stated combinational -> can't decide timing -> SKIP
         return None
+    else:
+        rk = _reset_kind(prompt, rst[0])
+        edges = {e["edge"] for e in event_declarations(prompt, clock_name=clk[0]) if e["name"] == clk[0]}
+        if rk is None or edges != {"posedge"} or not re.search(r"reset[^.\n]*outputs?[^.\n]*(?:to\s+0|to\s+zero)\b", low):
+            return None
 
     status = None
     for n, w in outs:
@@ -316,7 +323,8 @@ def _try_barrel_rotate(prompt: str, ins, outs, top) -> Optional[str]:
             status = (n, w)
             break
 
-    if len(outs) != 1 or len(ins) != 3 or status:
+    expected = {din_name, amt_name, dir_name} | ({clk[0], rst[0]} if clk else set())
+    if len(outs) != 1 or {n for n, _ in ins} != expected or status:
         return None
 
     # the amount may exceed W for a rotate (mod W). For a shift, amounts >= W zero out.
@@ -359,6 +367,16 @@ def _try_barrel_rotate(prompt: str, ins, outs, top) -> Optional[str]:
             lines.append(f"    assign {status[0]} = 1'b1;")
         lines += ["endmodule", ""]
         return "\n".join(lines)
+    is_async, active_high = rk
+    condition = rst[0] if active_high else "!" + rst[0]
+    sensitivity = "posedge " + clk[0]
+    if is_async:
+        sensitivity += " or " + ("posedge " if active_high else "negedge ") + rst[0]
+    ports = [_decl("input", name, width) for name, width in ins]
+    ports.append(_decl("output", dout_name, W, reg=True))
+    return "\n".join([f"module {top} (" + ", ".join(ports) + ");",
+        f"always @({sensitivity}) begin", f"if ({condition}) {dout_name} <= 0;",
+        f"else {dout_name} <= {body_expr};", "end", "endmodule", ""])
 
 # =========================================================================== #
 # FAMILY 2 — saturating / specialized counter
@@ -419,7 +437,18 @@ def _try_saturating_counter(prompt: str, ins, outs, top) -> Optional[str]:
     dirn = _find_re(ins, r"(up_?down|^dir$|direction|down$)")
     ena = _find_re(ins, r"(^en$|enable|valid)")
     others = [(n, w) for n, w in ins if n not in (clk[0], rst_name)]
-    if dirn or ena or others or not re.search(rf"(?m)^\s*{re.escape(q_name)}\s*(?:<=|=)\s*{re.escape(q_name)}\s*\+\s*1\s*;?\s*$", prompt):
+    if ena:
+        return None
+    direction_test = None
+    if dirn:
+        mappings = set(re.findall(rf"\b{re.escape(dirn[0])}\b[^\n]*?when\s+([01])\s+increment\w*\s*[,;]\s*when\s+([01])\s+decrement\w*", prompt, re.I))
+        if len(mappings) != 1 or dirn[1] != 1:
+            return None
+        up, down = mappings.pop()
+        if up == down:
+            return None
+        direction_test = dirn[0] if up == "1" else "!" + dirn[0]
+    elif not re.search(rf"(?m)^\s*{re.escape(q_name)}\s*(?:<=|=)\s*{re.escape(q_name)}\s*\+\s*1\s*;?\s*$", prompt):
         return None
 
     ports = [_decl("input", clk[0], 1), _decl("input", rst_name, 1)]
@@ -444,7 +473,7 @@ def _try_saturating_counter(prompt: str, ins, outs, top) -> Optional[str]:
 
     if dirn:
         step_body = (
-            f"            if ({dirn[0]}) begin\n"
+            f"            if ({direction_test}) begin\n"
             f"                if ({q_name} < {cmax}) {q_name} <= {q_name} + 1;\n"
             f"            end else begin\n"
             f"                if ({q_name} > {cmin}) {q_name} <= {q_name} - 1;\n"
