@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""A gshare predictor DECOMPOSES into structural parts, each of which a fully-stated
-prompt determines blind:
-
-  (a) a global history shift register of width H,
-  (b) a Pattern History Table (PHT) of 2**H entries of K-bit saturating counters,
-  (c) an index function = pc[H-1:0] XOR global_history,
-  (d) the PREDICT path: read PHT[predict_index]; predict_taken = the counter MSB;
-      output predict_history = the history register used to make the prediction,
-  (e) the TRAIN/update path: on a resolved branch, move the K-bit saturating
-      counter toward taken/not-taken WITH clamp (no wrap), and shift the predicted
-      outcome into the global history; on a misprediction RECOVER the history,
-  (f) the precise reset + the read/write port timing + the same-cycle
-      train-vs-predict precedence and predict-sees-pre-train-PHT bypass.
-
-This solver READS that structure (the stated H / PC widths, the stated XOR index,
-the stated K-bit saturating increment/decrement/clamp, the stated train>predict
-history precedence, the stated next-clock PHT-write bypass, the stated reset
-timing) and EMITS the datapath — OR returns None (SKIP) on ANY ambiguity. The
-emitted RTL REPLACES the AI's guess and still flows through every downstream gate.
-
-§4.05 NO-LEAK doctrine — a WRONG branch predictor is far worse than a SKIP, because
-it silently passes lint/synth and only the testbench catches it. Branch predictors
-carry two notoriously convention-dependent, host-OBSERVABLE details:
-
-  * the K-bit saturating-counter RESET VALUE. "Weakly not taken" (2'b01) vs
-    "strongly not taken" (2'b00) vs "weakly taken" (2'b10) are all legitimate
-    not-taken/taken reset conventions in real silicon. The reset value is NOT just
-    the predict_taken MSB — the counter's DISTANCE to the taken threshold after a
-    few trains is observable, so 2'b00 and 2'b01 (same MSB) still diverge.
-  * the history-register RESET VALUE (0 vs any other seed) — also host-observable
-    because it XOR-indexes the very first predictions.
-
-API: synth(prompt_text, top="TopModule") -> RTL str | None
-"""
+"""Emit a gshare predictor from explicit indexing and state-update facts."""
 from __future__ import annotations
 
 import os
@@ -126,21 +93,14 @@ def _pht_entries(text: str, h):
     return n if n == (1 << h) else None
 
 
-def _index_is_history_xor_pc(text: str) -> bool:
-    """(c) index = history XOR pc, explicitly stated."""
-    t = text.lower()
-    return ("xor" in t) and ("index" in t) and ("history" in t) and (
-        "pc" in t or "program counter" in t)
+def _index_is_history_xor_pc(text: str, h: int) -> bool:
+    return all(re.search(rf"\b{lane}_index\s*=\s*{history}\s*(?:xor|\^)\s*{lane}_pc\[{h-1}:0\]", text, re.I)
+               for lane, history in (("predict", "history"), ("train", "train_history")))
 
 
-def _predict_taken_is_msb(text: str) -> bool:
-    """(d) predicted direction = the saturating-counter MSB ('taken' = high bit).
-    A 2-bit saturating counter's [1]=MSB is the prediction; the prompt frames it as
-    'produces the predicted branch direction' from the counter. We require the
-    counter to be SATURATING (so the MSB-as-prediction convention holds) and that
-    the table is what's read for the prediction."""
-    t = text.lower()
-    return "saturat" in t and "predict" in t and "table" in t
+def _predict_taken_is_msb(text: str, k: int) -> bool:
+    return bool(re.search(rf"predict_taken\s*=\s*pht\[predict_index\]\[{k-1}\]", text, re.I)
+                and re.search(r"predict_valid=0: outputs are unspecified", text, re.I))
 
 
 def _train_precedence_stated(text: str) -> bool:
@@ -163,22 +123,12 @@ def _predict_sees_pretrain_pht(text: str) -> bool:
 
 
 def _history_update_on_predict_stated(text: str) -> bool:
-    """(e) on a prediction, the history register shifts in the predicted outcome at
-    the next positive edge — stated verbatim."""
-    return bool(re.search(
-        r"history\s+register\s+is\s+then\s+updated.*next\s+positive\s+clock\s+edge",
-        text, re.I | re.S))
+    return bool(re.search(r"predict_valid=1: history = \(history << 1\) \| predict_taken", text, re.I)
+                and re.search(r"positive clock edge|posedge (?:clk|clock)\b", text, re.I))
 
 
 def _misprediction_recovery_stated(text: str) -> bool:
-    """(e) on a mispredicted train, the history register is RECOVERED to the state
-    immediately after that branch — stated verbatim, and the recovery value is
-    {train_history, train_taken} (the trained branch's pre-state shifted with its
-    true outcome)."""
-    return bool(re.search(
-        r"if\s+the\s+branch\s+being\s+trained\s+is\s+mispredict",
-        text, re.I)) and bool(re.search(
-        r"recover\s+the\s+branch\s+history\s+register", text, re.I))
+    return bool(re.search(r"train_valid=1 and train_mispredicted=1: history = \(train_history << 1\) \| train_taken", text, re.I))
 
 
 def _reset_timing(text: str):
@@ -186,7 +136,7 @@ def _reset_timing(text: str):
     or None when ambiguous."""
     t = text.lower()
     is_async = "asynchronous" in t
-    is_sync = "synchronous" in t and not is_async
+    is_sync = bool(re.search(r"\bsynchronous\b", t))
     if is_async == is_sync:                       # neither or both -> ambiguous
         return None
     active_high = "active-high" in t or "active high" in t
@@ -216,8 +166,9 @@ def _reset_values(text: str, k, h):
             r"(?:to\s+)?(\d+)\s*'\s*[bB]([01]+)",
             text, re.I):
         v = int(m.group(2), 2)
-        if v < (1 << k):
-            pht_val = v
+        if int(m.group(1)) != k or v >= (1 << k) or pht_val is not None and pht_val != v:
+            return None
+        pht_val = v
     # also accept "reset ... pht/counters to <decimal>" or "to <named>=<binary>".
     if pht_val is None:
         m = re.search(
@@ -225,11 +176,13 @@ def _reset_values(text: str, k, h):
             r"to\s+(\d+)\s*'\s*[bB]([01]+)", text, re.I)
         if m:
             v = int(m.group(2), 2)
-            if v < (1 << k):
+            if int(m.group(1)) == k and v < (1 << k):
                 pht_val = v
 
     # history reset value: an explicit literal tied to the history register reset.
     hist_val = None
+    if len(re.findall(r"history\s+register[^.\n]{0,80}?reset", text, re.I)) != 1:
+        return None
     m = re.search(
         r"(?:global\s+)?(?:branch\s+)?history\s+register[^.\n]{0,80}?reset"
         r"[^.\n]{0,40}?to\s+(?:(\d+)\s*'\s*[bBhH]([0-9a-fA-F]+)|(zero|0)\b)",
@@ -239,18 +192,15 @@ def _reset_values(text: str, k, h):
             hist_val = 0
         else:
             base = 16 if "'h" in m.group(0).lower() else 2
-            hist_val = int(m.group(2), base)
-    defaulted = []
-    if pht_val is None:
-        pht_val = (1 << (k - 1)) - 1           # weakly-not-taken (K=2 -> 2'b01)
-        defaulted.append(f"PHT counter reset = weakly-not-taken {k}'b"
-                         f"{format(pht_val, '0%db' % k)} (house default; spec silent)")
-    if hist_val is None:
-        hist_val = 0
-        defaulted.append("history register reset = 0 (house default; spec silent)")
-    if hist_val >= (1 << h):
+            try:
+                hist_val = int(m.group(2), base)
+            except ValueError:
+                return None
+            if int(m.group(1)) != h:
+                return None
+    if pht_val is None or hist_val is None or hist_val >= (1 << h):
         return None
-    return (pht_val, hist_val, defaulted)
+    return (pht_val, hist_val)
 
 
 # --------------------------------------------------------------------------- #
@@ -306,7 +256,7 @@ def _emit(top, clk, areset, ports, h, pc_w, k, pht_n, async_reset,
         "        end else begin",
         # (e) predict path updates the history (shift in the predicted outcome) ...
         f"            if ({pv})",
-        f"                history_r <= {{history_r[{h-2}:0], {pt}}};",
+        f"                history_r <= (history_r << 1) | {pt};",
         # (e) train path: saturating up/down with clamp (no wrap) ...
         f"            if ({tv}) begin",
         f"                if (pht[train_index] < {k}'d{maxv} && {tt})",
@@ -316,12 +266,10 @@ def _emit(top, clk, areset, ports, h, pc_w, k, pht_n, async_reset,
         # (f) train-mispredict RECOVERS + takes PRECEDENCE over the predict update
         #     (this assignment is later in the block, so it wins the history reg).
         f"                if ({tm})",
-        f"                    history_r <= {{{th}[{h-2}:0], {tt}}};",
+        f"                    history_r <= ({th} << 1) | {tt};",
         "            end",
         "        end",
         "    end",
-        # (d) predict_taken = counter MSB; outputs are X when predict_valid is low
-        #     (matches the reference's don't-care convention so the TB X-match holds).
         f"    assign {pt}   = {pv} ? pht[predict_index][{msb}] : 1'bx;",
         f"    assign {phist} = {pv} ? history_r : {{{h}{{1'bx}}}};",
         "endmodule",
@@ -351,6 +299,13 @@ def synth(prompt_text: str, top: str = "TopModule"):
     if any(_find(outs, n) is None for n in needed_out):
         return None
 
+    if len(ins) != 9 or len(outs) != 2:
+        return None
+    if any(w != 1 for n, w in ins + outs if n.lower() not in {"predict_pc", "train_pc", "predict_history", "train_history"}):
+        return None
+    if not re.search(r"train_taken=1 increments; train_taken=0 decrements", prompt_text, re.I):
+        return None
+
     # --- (a)/(b)/(c) widths + index ---
     h = _history_width(prompt_text, ins, outs)
     if h is None or h < 1:
@@ -364,11 +319,11 @@ def synth(prompt_text: str, top: str = "TopModule"):
     pht_n = _pht_entries(prompt_text, h)
     if pht_n is None:
         return None
-    if not _index_is_history_xor_pc(prompt_text):
+    if not _index_is_history_xor_pc(prompt_text, h):
         return None
 
     # --- (d) predict path ---
-    if not _predict_taken_is_msb(prompt_text):
+    if not _predict_taken_is_msb(prompt_text, k):
         return None
 
     # --- (e) train/update + history shift + misprediction recovery ---
@@ -387,20 +342,13 @@ def synth(prompt_text: str, top: str = "TopModule"):
         return None
     async_reset, active_high = rt
 
-    # --- reset VALUES: use the stated values, else the owner-directed house
-    #     defaults (PHT -> weakly-not-taken, history -> 0). `_reset_values` only
-    #     returns None on a structurally-impossible value (e.g. history width
-    #     overflow), so a missing reset value no longer SKIPs. ---
     rv = _reset_values(prompt_text, k, h)
     if rv is None:
         return None
-    pht_reset, hist_reset, _reset_defaulted = rv
+    pht_reset, hist_reset = rv
 
     rtl = _emit(top, clk, areset, ports, h, pc_w, k, pht_n,
                 async_reset, active_high, pht_reset, hist_reset)
-    if _reset_defaulted and rtl:
-        prov = "".join(f"// {n}\n" for n in _reset_defaulted)
-        rtl = prov + rtl
     return rtl
 
 
