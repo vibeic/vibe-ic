@@ -51,7 +51,6 @@ def case(tmp_path, monkeypatch):
 
     # Synthetic process endpoints; the compile/run/report code remains real.
     monkeypatch.setattr(SCORER.subprocess, "run", completed)
-    monkeypatch.setattr(SCORER, "_power_up_fixed", lambda sample, _td: str(sample))
     monkeypatch.setattr(SCORER, "_proactive_positional_port_normalize_shape_b",
                         lambda text, *_args: text)
     monkeypatch.setattr(SCORER, "_resolve_vvp_route", lambda: None)

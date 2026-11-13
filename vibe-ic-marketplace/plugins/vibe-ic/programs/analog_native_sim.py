@@ -48,7 +48,7 @@ def _measurement_key(value):
     return sweep.normalize_spec_label(str(value)) or str(value).casefold()
 
 
-def _measurement_methods(text):
+def _measurement_methods(text, *, raw_labels=False):
     methods, vectors, analysis, uncertain = [], {}, None, False
     for line in text.splitlines():
         line = line.strip()
@@ -65,7 +65,7 @@ def _measurement_methods(text):
         measured = _METHOD.match(line)
         if measured:
             kind, label, statistic, tail = measured.groups()
-            method = {"label": _measurement_key(label), "analysis": kind.upper(),
+            method = {"label": label.casefold() if raw_labels else _measurement_key(label), "analysis": kind.upper(),
                       "kind": "meas", "statistic": statistic.upper(), "native": True, "uncertain": uncertain}
             for token, field in (("from", "from_s"), ("to", "to_s"),
                                  ("at", "frequency_hz" if kind.upper() == "AC" else "at")):
@@ -104,7 +104,7 @@ def _measurement_methods(text):
         if re.match(r"(?i)^echo\s+", line) and re.search(r"\bMEAS\b", line, re.I):
             for label, vector in _ECHO_OUTPUT.findall(line):
                 owner, endpoint, unit, expression = vectors.get(vector.casefold(), (None, None, None, None))
-                method = {"label": _measurement_key(label), "analysis": owner,
+                method = {"label": label.casefold() if raw_labels else _measurement_key(label), "analysis": owner,
                           "kind": "echo", "native": vector.casefold() in vectors, "unit": unit, "expression": expression}
                 if endpoint:
                     method["frequency_hz" if owner == "AC" else "at"] = endpoint
@@ -327,13 +327,13 @@ def _included_paths(deck, seen=None, *, text=None):
     return seen
 
 
-def _measurement_names(text):
+def _measurement_names(text, *, raw_labels=False):
     """Native .meas names and MEAS echoes of measured ngspice vectors.
 
     The existing OP producer uses ``let value = v(node)`` then an echo of
     ``$&value``. A numeric echo or a let of a constant is not a DUT measure.
     """
-    return sorted({row["label"] for row in _measurement_methods(text) if row["native"]})
+    return sorted({row["label"] for row in _measurement_methods(text, raw_labels=raw_labels) if row["native"]})
 
 
 def _validate_deck(netlist, deck, config):
@@ -355,7 +355,7 @@ def _validate_deck(netlist, deck, config):
     stop = span.get("declared_stop_s")
     if stop is not None and any(row["end_s"] > stop for row in span["windowed"]):
         return "FAIL", "measurement window extends beyond the declared transient record", []
-    measures = _measurement_names(top_text)
+    measures = _measurement_names(top_text, raw_labels=config.get("raw_measurement_labels") is True)
     required = config.get("required_measurements", measures)
     if not isinstance(required, list) or not required or any(not isinstance(x, str) for x in required):
         return "NOT_MEASURED", "testbench has no declared measurement names", []
