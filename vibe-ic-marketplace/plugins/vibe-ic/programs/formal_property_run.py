@@ -1166,6 +1166,8 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
     before, marker, rest = body.partition("[script]")
     script, separator, after = rest.partition("[files]")
     if not marker:
+        if native:
+            raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
         return body
     pattern = re.compile(r"(?m)^(?P<tag>[ \t]*(?:[\w ~-]+:[ \t]*)?)"
                          r"(?P<command>prep|hierarchy|read_slang)\b(?P<args>[^\n]*)")
@@ -1189,7 +1191,7 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
                        if other["command"] != "read_slang" and shares_scope(command, other)} - {None}
             selected = next(iter(choices)) if len(choices) == 1 else None
         if selected is None:
-            if native:
+            if native and command["command"] == "read_slang":
                 raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
             return command[0]
         parameters = parameters_for_top(selected)
@@ -1205,6 +1207,8 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
                           for name, value in parameters.items())
         return binding + command[0]
 
+    if native and not any(command_top(command) for command in commands):
+        raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
     return before + marker + pattern.sub(bind, script) + separator + after
 
 

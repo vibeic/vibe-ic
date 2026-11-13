@@ -1,3 +1,5 @@
+import pytest
+
 from test_named_root_parameter_binding import project_with_parameters
 
 
@@ -88,7 +90,7 @@ def test_native_auto_top_does_not_guess_a_documented_root():
     from formal_property_run import bind_sby_parameters
 
     selected = []
-    body = "[script]\nread_verilog -formal leaf.v\nprep -auto-top\n[files]\nleaf.v\n"
+    body = "[script]\nread_verilog -formal leaf.v\n{command}\n[files]\nleaf.v\n"
     def parameters(top):
         selected.append(top)
         return {"WIDTH": "4"}
@@ -96,9 +98,9 @@ def test_native_auto_top_does_not_guess_a_documented_root():
     assert selected == []
 
 
-def test_native_binding_without_a_selected_top_keeps_the_existing_refusal(tmp_path):
+@pytest.mark.parametrize("command", ["prep -auto-top", "flatten\ncheck"])
+def test_native_binding_without_a_selected_top_keeps_the_existing_refusal(tmp_path, command):
     import json
-    import pytest
     from flow_native_adapters import Commands, formal
 
     project = project_with_parameters(tmp_path, [])
@@ -108,7 +110,7 @@ def test_native_binding_without_a_selected_top_keeps_the_existing_refusal(tmp_pa
     leaf = project / "phase2/stage1/rtl/leaf.v"
     leaf.write_text("module leaf(input clk); reg q=0; always @(posedge clk) q<=!q; endmodule")
     deck = project / "leaf.sby"
-    deck.write_text(f"[options]\nmode prove\n[engines]\nabc pdr\n[script]\nread_verilog -formal leaf.v\nprep -auto-top\n[files]\n{leaf}\n")
+    deck.write_text(f"[options]\nmode prove\n[engines]\nabc pdr\n[script]\nread_verilog -formal leaf.v\n{command}\n[files]\n{leaf}\n")
     directory = project / "native"
     directory.mkdir()
     with pytest.raises(FileNotFoundError, match="explicit top"):
