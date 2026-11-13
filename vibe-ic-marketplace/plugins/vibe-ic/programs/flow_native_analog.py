@@ -315,6 +315,10 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
     run = command_bridge(commands, project)
     rows, reports, metrics, native_steps = [], [], {}, []
     try:
+        analog_config = _read(project / "input" / "analog_flow.json", {})
+        if not isinstance(analog_config, dict):
+            raise ValueError("input/analog_flow.json must contain an object")
+        options["config"] = analog_config
         blocks = declared_blocks(project)
         if step == "A19":
             checks = declared_spec_checks(project, config=config)

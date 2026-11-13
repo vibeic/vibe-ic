@@ -365,3 +365,37 @@ def test_native_extraction_reaches_technology_check_with_actual_inputs(tmp_path,
     result = physical._extract(tmp_path, "unit", "", "", "", {})
     assert result["status"] == "NOT_MEASURED"
     assert result["detail"] == "native extraction technology is absent"
+
+
+def test_public_analog_layout_forwards_block_configuration(tmp_path, monkeypatch):
+    import analog_native_physical as physical
+
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({
+        'blocks': {'unit': {'steps': {'A11': {'max_row_width_um': 350}}}}
+    }))
+    output = tmp_path / 'output'
+    output.mkdir()
+    commands = CapturedCommands(output, report={})
+    monkeypatch.setattr(analog_native_flow, '_dispatch',
+                        lambda step, project, block, options, run:
+                        physical.run_step(step, project, block, options, run))
+    analog.execute(project, output, {'step': 'analog_layout'}, commands)
+    argv = commands.calls[0][0]
+    assert argv[argv.index('--max-row-width-um') + 1] == '350'
+
+
+def test_public_analog_rejects_non_object_config_without_dispatch(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text('[]')
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    monkeypatch.setattr(analog_native_flow, '_dispatch', lambda *args: calls.append(args))
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output))
+    assert not calls
+    assert result['ran'] is False
+    assert any('analog_flow.json must contain an object' in row.get('reason', '')
+               for row in result['native_steps'])
