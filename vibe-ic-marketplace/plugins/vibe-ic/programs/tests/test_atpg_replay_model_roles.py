@@ -83,9 +83,15 @@ output EXTRA;
 endmodule
 ''', "wire rail;\nfunctional_logic unknown(.RAIL(rail));",
      {"functional_logic": frozenset({"RAIL"})}),
+    ("module functional_logic(inout RAIL, (* keep = 1 *) output EXTRA); endmodule\n",
+     "wire rail,extra;\nfunctional_logic unknown(.RAIL(rail),.EXTRA(extra));",
+     {"functional_logic": frozenset({"RAIL"})}),
+    ("module functional_logic(inout [1:0] RAIL); endmodule\n",
+     "wire [1:0] rail;\nfunctional_logic unknown(.RAIL(rail));",
+     {"functional_logic": frozenset({"RAIL"})}),
 ], ids=["inout_signal", "mixed_signal_pg", "unknown_master", "extra_model_port",
         "mismatched_model_port", "unused_supply", "zero_mterms", "zero_model_ports",
-        "conditional_model_port"])
+        "conditional_model_port", "attributed_extra_model_port", "wide_model_pg_port"])
 def test_blackbox_without_complete_native_pg_authority_stays_unmeasured(
         tmp_path, monkeypatch, model, instance, roles):
     state, config, vectors = _fixture(tmp_path, monkeypatch)
