@@ -108,17 +108,11 @@ def detect_lint_review(prompt: str) -> Dict[str, Any]:
     if is_lint:
         checklist = (" Named classes: " + ", ".join(issues) + "." if issues else "")
         requirement = (
-            "This is a LINT-review task — the graded axis is lint-cleanliness, not "
-            "just function. Run `verilator --lint-only -Wall` (via "
-            "verilog_selfcheck_lint) on your RTL and drive EVERY warning to zero "
-            "before emit (size intermediate regs to their used width to kill "
-            "UNUSEDSIGNAL; no inferred latches; no unused params; fully drive every "
-            "declared signal). The harness lint gate fails on ANY non-zero return "
-            "(`verilator --lint-only -Wall -Wno-EOFNEWLINE`), so a SINGLE residual "
-            "warning fails the task — do NOT leave a WIDTHTRUNC/WIDTHEXPAND or any "
-            "warning as 'pre-existing' or 'out of scope'; every warning on the "
-            "reviewed module must be resolved (width-cast the operand, don't just "
-            "note it)." + checklist)
+            "Review the input-declared lint issues using the tool, flags and scope "
+            "stated in the input. Report actual native diagnostics. Do not expand "
+            "the requested scope or infer a grading policy from the task format."
+            + checklist)
+
 
     return {
         "is_lint_review": is_lint,

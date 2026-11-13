@@ -6089,9 +6089,7 @@ def rule_multiop_arith_width_consistency(src: str, path: str) -> List[Finding]:
         declared at the SAME width as a single operand rather than the
         algorithmic max width the product needs.
     (b) A wide dividend divided by a BARE narrower divisor identifier with no
-        value-preserving zero-extend (the golden CVDP `gcd` pattern
-        `product / {{WIDTH{1'b0}}, gcd_result}` wraps the divisor in a
-        zero-extend concat, so the bare-identifier regex never matches it).
+        value-preserving zero-extend. Only resolved symbolic widths are compared.
 
     Fails safe whenever any operand's width can't be symbolically related to
     the others (unresolvable decl shape, or different named bases)."""
@@ -6338,9 +6336,8 @@ def rule_booth_shift_before_signext(src: str, path: str) -> List[Finding]:
     radix-4 recode-and-shift idiom): if `term`'s own declared width (or, when
     `term` is a function call, the function's own RETURN width) is narrower
     than `target`'s, the sign/overflow bits are lost during the shift before
-    the result is ever widened. The golden CVDP `modified_booth_mul` design's
-    recoder function already returns the FULL product width, so this never
-    fires on it. Fails safe when either width is unresolvable."""
+    the result is ever widened. Compare resolved operand and destination widths;
+    leave unresolved expressions unclassified."""
     findings: List[Finding] = []
     dwmap = _decl_width_map(src)
     func_widths = _func_return_width_map(src)

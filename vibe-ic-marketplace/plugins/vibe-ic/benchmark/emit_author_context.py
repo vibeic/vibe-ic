@@ -61,6 +61,9 @@ def main() -> int:
         print(f"DIGEST_MODULE_UNAVAILABLE {e}", file=sys.stderr)
         return 0
 
+    from blind_author_tools import stage
+    stage(out / "author_tools")
+
     n = _ld.render_ic_expert_db_digest(out, prompt.read_text(errors="replace"), k=a.k)
     if n:
         print(f"staged {n} expert-DB design-class lesson(s) -> {out / 'ic_expert_db.md'}")

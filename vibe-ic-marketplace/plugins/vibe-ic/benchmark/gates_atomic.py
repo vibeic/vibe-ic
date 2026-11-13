@@ -458,7 +458,7 @@ def main():
             "verdict": "BLOCK", "findings": blocking,
             "note": ("EMIT BLOCKED — fix sample.sv per each finding above and "
                      "re-run this gate. These allow-listed structural rules "
-                     "are high-confidence bug shapes the hidden TB will catch "
+                     "report the input-derived/native findings listed here "
                      "(ORGANIC-20260605-shapec-existing-guards-nonblocking).")}
 
     hard_ok = (steps["phase1_run_all"]["verdict"] == "PASS"

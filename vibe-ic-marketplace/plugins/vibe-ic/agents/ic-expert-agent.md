@@ -829,28 +829,9 @@ number, so it is wrong. General rule: *sign-extend* replicates the sign/MSB `(ou
 times; *whole-vector replicate* needs `out_width == k·in_width` with `k` the operand COUNT — never
 overwrite a stated count to make a reading fit.
 
-### Skill: canonical / textbook circuit recognition
-When a spec **names a standard circuit by its textbook name** — serial 2's-complementer, serial
-adder, LFSR (Galois/Fibonacci), Gray-code counter, one-hot/Johnson counter, parity
-generator/checker, priority encoder, barrel shifter, edge detector — implement its **canonical
-form** from domain knowledge rather than re-deriving from scratch; the reference is the standard
-implementation. This is general IC knowledge applied to a spec that explicitly invokes a known
-circuit (NOT reading any hidden reference). **Moore vs Mealy when realising a named serial circuit —
-the prose's machine-type label is BINDING:** when a spec explicitly says **"Moore"**, the output is
-a function of the registered **STATE ONLY**, never of the current input — even when the named
-function has a tempting compact Mealy form. A serial 2's-complementer, for example, *can* be written
-in 2 states with a combinational `z = x ^ (state==B)`, but that Mealy output asserts ONE CYCLE EARLY
-and mismatches a Moore reference on ≈ HALF the vectors. The faithful **Moore** realisation keeps the
-output state-only and accepts the one-cycle lag the Moore testbench samples for: the canonical
-3-state form `A: x?C:A;  B: x?B:C;  C: x?B:C;` (async reset→A) with `z = (state==C)` — the output
-reads STATE, not `x`. Recognise the named algorithm, then realise it in the machine TYPE the prose
-states.
-*Discriminating signature:* a **≈N/2 (~50%) mismatch on a "Moore"-declared serial scanner is the
-one-cycle output-timing error** — fix it by moving to the state-only registered Moore output; do
-**NOT** mislabel it an output-latency underspecification / spec defect (the Moore reference is
-faithful — the prose already bound the machine type). Cross-ref the "A Moore machine registers its
-output" skill. (A genuine spec-defect flag stays reserved for a function that is provably correct
-under BOTH machine types yet still mismatches — not for choosing the wrong type against a stated one.)
+### Skill: named circuits follow their stated semantics
+
+Use standard algorithm and protocol knowledge for a named circuit, constrained by the supplied interface, timing and reset requirements. A stated Moore output depends only on registered state; a Mealy output may also depend on current input. Neither a mismatch percentage nor a previous answer determines state count, reset state or latency. Derive the implementation and independent tests from the current input.
 
 ### Skill: a FREE interface choice is DECLARED at the moment it is made, never recovered afterwards from prose
 **When to apply:** any design whose spec asks the implementer to record interface/build decisions
@@ -1293,12 +1274,6 @@ _Captured by benchmark-enhancement-capture 2026-05-28._
 **v0.1.38**: extended `programs/rtl_hygiene_lint.py::autofix_uninit_registered_output` to cover ALL internal `reg` declarations in reset-less modules (previously only registered output ports + their direct continuous-assign sources). v0.1.39 honesty correction (audit Finding 3): broader corpus sweep (362 samples) shows the extension fires on ~42 (~11.6%), not the "3 samples" the v0.1.38 note claimed. Behavior unchanged — `initial X = 0;` insertion only, steady-state semantics preserved, idempotent. Zero functional regressions across the 42. The AI doesn't need to remember this — the autofix enforces it before sample emit.
 
 _Promoted to program rule 2026-05-28 v0.1.38._
-
-### ~~Skill: iverilog 12 substitution gaps~~ → **NOW A SCORER FEATURE**
-
-**v0.1.38**: this is being upgraded to a `BENCHMARK_REGISTRY.scorer_substitution_gap` field + scorer support so flagged designs don't count against pass rate. The scorer infrastructure ships in v0.1.38; the per-design corpus is filed as `ORGANIC-20260528-scorer-substitution-gap-registry-population` (P2) for the per-benchmark population sweep. The AI doesn't need to remember which designs are gaps — the scorer tracks them.
-
-_Promoted to scorer feature 2026-05-28 v0.1.38._
 
 ## Captured by benchmark-enhancement-capture — 2026-05-28 (v0.1.44 asyn-FIFO close-loop)
 
@@ -2082,17 +2057,9 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 _Captured by benchmark-enhancement-capture 2026-06-30._
 
-### Skill: a value a later consumer (or a delayed checker) reads must be HELD through the consume window — not pulsed or reset before it
+### Skill: value lifetime follows the declared consumer window
 
-**Pattern**: A signal that another block — or a testbench that samples N cycles after the event — depends on must remain valid until it is consumed. Two recurring forms: (1) a result a MODIFY task newly consumes must survive PAST the terminal/done event the original RTL used to clear it (e.g. trained weights that the old code zeroed on convergence must now stay held at the outputs because a newly-added stage reads them); (2) a status/error strobe a checker samples several cycles later must be HELD asserted across that window, not pulsed for one cycle and cleared on the next state transition.
-
-**When to apply**: whenever a registered value or flag is read by a downstream consumer, by a newly-added unit in a modify task, or by a checker that samples it some cycles after it is produced. The tell is a first assertion that fails because the value already reset to 0 / the flag is already deasserted.
-
-**What to do**: hold the value in its register across the consume window — do not reset it in the old terminal/stop branch if a new consumer needs it afterward, and keep an error/status flag asserted until the consuming event (handshake/ack/sample) rather than for a single cycle.
-
-**Why this is GENERAL**: "a produced value must outlive its consumer's read" is fundamental data-lifetime discipline; a flag cleared before it is sampled is a real liveness bug against any consumer. *`why_not_bucket_a`*: a program cannot infer that a previously-transient signal must now PERSIST — recognizing that a modify-task added a reader with a later data dependence, and that the value must therefore survive past its old reset event, requires reading the new consumer's relationship to the signal, not its structure.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+Hold data and status for the consumer window stated by the input protocol or modification. Preserve a specified one-cycle pulse as one cycle. A delayed evaluation read does not authorize extending a flag or changing its clear event. Verify data retention, pulse duration and acknowledgment using the declared contract.
 
 ### Skill: a sub-word / partial-strobe write completes with the OK response and leaves the register unchanged — error responses are reserved for decode faults
 
@@ -2218,41 +2185,17 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 _Captured by benchmark-enhancement-capture 2026-06-30._
 
-### Skill: edge/change detection on a SYNCHRONOUS input compares two REGISTERED samples — so the pulse lands one cycle after the sampled change
+### Skill: edge detection follows the input latency contract
 
-**Pattern**: When the data input is itself synchronous (already clocked) and the checker applies the input, advances one clock to SAMPLE it, then reads the change-pulse on the SECOND clock, the detector must compare two REGISTERED samples (`pulse = d_reg1 ^ d_reg2`), so the pulse asserts exactly one cycle after the sampled change. The recurring defect compares the LIVE input against a single registered copy (`pulse = d ^ d_reg`) plus one output flop — at the sampling edge `d_reg` also updates, so the pulse appears at the FIRST edge and is already gone when the checker reads it one cycle later.
+Use the input-stated sampling edge and output latency to choose detector registers. Synchronous input timing alone does not require an extra pipeline stage. Both live-versus-registered and two-registered-sample forms can be valid under different stated contracts. Verify the selected form with an input-derived waveform.
 
-**When to apply**: change/edge/transition detection on a synchronous data input whose checker samples the pulse one cycle after applying the change. Contrast with a combinational Mealy edge output, which is correct only when the spec's example shows SAME-cycle assertion on an asynchronous/level input.
+### Skill: register read timing follows the interface contract
 
-**What to do**: register the input into two successive samples and XOR them; do not derive the pulse from live-vs-registered. Confirm the pulse aligns to the cycle the checker reads, not the cycle the input changed.
+Implement the input-declared read latency and handshake. When timing is unstated, record a compatible implementation choice or the missing requirement; do not infer a combinational read from an evaluation sampling instant. Verify read data and acceptance against the supplied interface.
 
-**Why this is GENERAL**: two-register synchronous edge detection is the textbook form for a clocked input; a live-vs-registered pulse is a real one-cycle-early defect. *`why_not_bucket_a`*: choosing the two-register form over live-vs-registered depends on whether the input is synchronous and WHEN the checker samples the pulse — a reading judgment of the sampling protocol, not derivable from the detector's structure alone.
+### Skill: request and acknowledge follow the declared protocol
 
-_Captured by benchmark-enhancement-capture 2026-06-30._
-
-### Skill: a register read the checker compares against the LIVE register value must be 0-cycle combinational — unless a read latency is stated
-
-**Pattern**: When a register-block / status read is compared by the checker against the concurrently free-running register value (it samples the read port then asserts it equals the live counter/register in the same evaluation), the read must be a 0-cycle combinational mux over the live registers. A registered/handshaked read returns a value latched a cycle or two earlier; if the register is free-running (a counter that reloads/wraps), the stale-but-once-valid read no longer equals the live value and the equality fails. A handshaked read is a legitimate implementation, but it loses the same-cycle equality the checker demands.
-
-**When to apply**: a toy/lite register-map read whose spec says only "read the current value" and gives no read latency, and whose checker compares the read against a value that can change between the request and a registered response. The tell is a read that matches a static register but fails a free-running one.
-
-**What to do**: default such reads to a combinational mux over the live registers (continuous `rdata` reflecting the current value) unless the spec explicitly states a read latency or handshake.
-
-**Why this is GENERAL**: matching read latency to the consumer's timing expectation is standard register-interface design. *`why_not_bucket_a`*: when the spec omits read latency, a program cannot infer the convention — recognizing that the checker's live-value equality demands a 0-cycle combinational read is a reading judgment of the (unstated) timing the test encodes.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
-
-### Skill: a request/interrupt output deasserts in the SAME cycle as its acknowledge — no overlap cycle
-
-**Pattern**: For a request/acknowledge handshake whose invariant is "request is low whenever ack is high", the request/IRQ must drop COMBINATIONALLY in the cycle its acknowledge asserts — not be cleared by a registered branch one clock later, which leaves a one-cycle window where both request and ack are high and violates the invariant. The recurring defect clears the output in a clocked block gated on `(request && ack)`, so it stays asserted through the ack cycle.
-
-**When to apply**: any req/ack or interrupt/ack handshake where the consumer's invariant (or the checker) requires no overlap between an asserted request and its acknowledge. The convention is often unstated in prose, so apply it as the default handshake discipline.
-
-**What to do**: gate the request/IRQ combinationally so it deasserts the instant ack is sampled (e.g. `out = pending && !ack`), rather than registering the clear one cycle late.
-
-**Why this is GENERAL**: no request/ack overlap is a standard handshake convention; an extra overlap cycle is a real protocol violation. *`why_not_bucket_a`*: the no-overlap timing is usually NOT stated in the prompt — a program cannot derive a cycle-accurate handshake convention from prose that omits it; applying the default req-drops-with-ack rule is a protocol-knowledge judgment.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+Implement no-overlap only when the input protocol requires it. Edge-accepted request/acknowledge protocols may require both signals high at the acceptance edge. Derive request lifetime and deassertion from that protocol, not a checker convention.
 
 ### Skill: conflicting supplied interface sources — the explicit interface header wins
 
@@ -2350,17 +2293,9 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 _Captured by benchmark-enhancement-capture 2026-06-30._
 
-### Skill: a stated "inputs are synchronous to clk" / registered-input requirement adds one input pipeline cycle — consuming inputs combinationally fires the FSM one cycle early
+### Skill: synchronous timing is distinct from a registered input stage
 
-**Pattern**: When a spec emphasizes that inputs are "synchronous to clk" (a registered input stage), the design must register the inputs before the FSM consumes them, adding one pipeline cycle. The recurring defect consumes inputs combinationally, so every FSM transition fires one cycle early — e.g. after asserting enable the checker waits two clocks and expects the FSM in its second state, but a non-input-registered FSM is already a state further along.
-
-**When to apply**: any FSM/datapath whose spec calls the inputs synchronous/registered and whose checker measures state/output at exact cycle offsets after applying an input. The tell is a functionally-correct datapath that is uniformly one cycle early.
-
-**What to do**: add the registered input stage the spec calls for (sample inputs into flops before the FSM acts on them), so the FSM's cycle alignment matches the registered-input latency the checker assumes.
-
-**Why this is GENERAL**: honoring a stated registered-input stage is standard pipeline-latency fidelity; skipping it is a real off-by-one. *`why_not_bucket_a`*: a program measuring latency can flag the mismatch post-hoc, but it cannot know from RTL that the spec REQUIRED a registered input stage — the "inputs synchronous to clk" requirement lives in prose, and adding that stage is a reading judgment.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+Inputs synchronous to a clock meet its timing convention; this statement does not by itself add a pipeline cycle. Add a registered input stage only when the supplied architecture or latency contract requires it. Verify transitions at the input-stated clock offsets.
 
 ### Skill: derive indexing, polarity, priority, and cadence from declared input contracts
 
@@ -2769,17 +2704,9 @@ _Captured by benchmark-enhancement-capture 2026-07-04._
 
 **Why this is GENERAL**: Burst-pointer advancement, whole-bus CDC synchronization, and gated address decode are structural requirements of any multi-clock-domain bus bridge, independent of the specific protocol or datapath behind it.
 
-### Skill: phase-checkpoint DUT must key its own phase advance off the same event the testbench uses to sequence stimulus
+### Skill: phase advancement follows the supplied event model
 
-**Pattern**: When a design has distinct sequential phases (e.g. train-then-test) driven by a testbench that samples outputs at fixed checkpoints rather than via an explicit handshake, the DUT must advance its internal phase using the SAME signal/event the testbench uses to pace stimulus (e.g. input-change detection via registered comparators plus a fixed-length tick counter) — not an independently-derived timing source. Otherwise phase-N results can land on the wrong checkpoint depending on how long each stimulus vector is held.
-
-**When to apply**: Authoring a multi-phase sequential datapath (training/inference, calibrate/run, load/execute, etc.) whose testbench has no explicit ready/valid handshake and instead samples at implied fixed intervals.
-
-**What to do**: Derive the phase-boundary condition from input-change detection (registered comparators against the previous sample) combined with a fixed slot/tick counter matching the testbench's stimulus-hold convention, so that any hold duration still produces phase-N output at checkpoint-N. Separately, keep signed arithmetic honest across the datapath: sign-extend narrow signed operands to the full accumulator width before any comparison, and size products/accumulators wide enough to avoid truncation.
-
-**Worked pattern** (anonymized): A two-phase (train/test) numeric datapath whose internal phase counter free-ran independent of stimulus timing produced correct results only when stimulus happened to be held for exactly the assumed duration; tying phase advance to registered input-change detection plus the testbench's known slot length made results checkpoint-accurate regardless of hold duration.
-
-**Why this is GENERAL**: Any DUT tested via fixed-checkpoint sampling (rather than handshake) must track the testbench's implicit timing model explicitly in its own state machine; this applies across any multi-phase pipeline/datapath class, not one specific circuit.
+Advance each phase on the supplied start, mode, valid, handshake or timing event. Repeated identical samples can be independent transactions. Input-change detection and fixed slot counters apply only when stated by the input. Preserve explicit iteration cadence, signed operand widths and per-phase result lifetime.
 
 ### Skill: parallelized per-lane stateful encoders — independent replicated state, and emit-and-restart-at-1 termination
 
@@ -2865,29 +2792,13 @@ _Captured by benchmark-enhancement-capture 2026-07-04._
 
 **Why this is GENERAL**: Default-deassert registered strobe generation is a universal technique for any one-cycle command-pulse FSM; literal truth-table polarity decoding (rather than assumed convention) applies to any spec that defines its own bit-level command encoding.
 
-### Skill: single-transfer bus-protocol bridge — combinational address-phase passthrough with double byte-enable decode
+### Skill: bus bridges preserve the supplied protocol and latency
 
-**Pattern**: In a bus-protocol bridge handling SINGLE transfers, the destination's address-phase attributes (transfer type, size, direction, address, write data) must be driven COMBINATIONALLY from the source request so they are valid in the same cycle the request is presented — a registered (one-cycle-delayed) version arrives too late for a checker sampling mid-transfer. The source's byte-enable/select vector must be decoded TWICE: once into a size encoding (word/half-word/byte), and once to patch the low address bits so they point at the active byte lane within the word. Completion/acknowledge must be gated on the destination's own ready signal, firing only when the downstream transfer actually finishes, not merely when the bridge issues the request.
+Implement byte-lane and transfer-size decoding from the source and destination protocols. Choose combinational forwarding or registers from their declared latency and clock-domain contracts. Complete a transfer only at the downstream acceptance event. A checker sampling mid-transfer cannot establish an unstated zero-cycle path.
 
-**When to apply**: Authoring any protocol-to-protocol bus bridge (e.g. a lightweight bus to a more full-featured one) that forwards single (non-burst) transfers.
+### Skill: stream upsizers preserve declared packing and timing
 
-**What to do**: Wire the destination's address-phase signals directly (combinationally) from the source's request fields — no register stage on the address phase. Decode the byte-enable vector into both a transfer-size field and an adjustment to the low address bits identifying the specific byte/half-word lane. Register or gate the bridge's own completion signal on the downstream ready/ack, not on the request being issued.
-
-**Worked pattern** (anonymized): A bridge that registered the address-phase signals before presenting them to the destination missed the destination's sampling window on single-cycle transfers; switching to a purely combinational address-phase passthrough, combined with decoding the byte-enable vector into both size and low-address-bit patches, resolved both the timing and the misaligned-byte-lane failures.
-
-**Why this is GENERAL**: Combinational address-phase forwarding and dual byte-enable decoding (size + address-bit patch) are structural requirements of any bus-protocol bridge handling single transfers with sub-word granularity, independent of the specific source/destination protocols.
-
-### Skill: stream width upsizer with format/sign-extension — single register stage, carry bit replaces original MSB
-
-**Pattern**: For a stream (AXI-Stream style) width upsizer that also performs format conversion or sign-extension, the widening logic itself should be purely combinational, with exactly ONE register stage placed on the payload+valid path so the output valid/data appear the cycle AFTER the input valid (a clean one-cycle latency). The input-ready signal should pass straight through combinationally from the output-ready, so an input transfer is accepted only in cycles the downstream can absorb the pipelined result. The subtle correctness trap is bit assembly when the format/sign option is enabled: a carried/sign bit REPLACES the original most-significant bit of the source word and drives the upper fill, giving an output layout of `{fill, carry_bit, data[MSB-1:0]}` — NOT a blind zero-extend or straight concatenation of the full source word onto the wider field.
-
-**When to apply**: Authoring any stream width-upsizing adapter that includes a configurable sign-extension or format-conversion mode alongside plain zero-extension.
-
-**What to do**: Build the widened word combinationally, register only the final payload+valid (single stage), and pass ready through combinationally. When the format/sign-extend option is enabled, replace the source word's original MSB with a dedicated carry/sign bit fed to the upper fill, rather than concatenating the source word unchanged. Gate this special bit-assembly behind the enable so the disabled path is a plain zero-extend of the full source word.
-
-**Worked pattern** (anonymized): A width upsizer with an optional sign-extend mode that simply zero-extended the source word (ignoring the sign-fill requirement) produced numerically wrong widened values whenever the mode was enabled and the source's top bit was set; replacing the top bit with the dedicated carry/sign bit and filling above it fixed the output for all signed test vectors.
-
-**Why this is GENERAL**: The single-register-stage pipeline structure and the "carry/sign bit replaces original MSB" bit-assembly rule apply to any width-upsizing stream adapter offering a signed/format-aware mode, independent of the specific width ratio.
+Derive widened bit layout, sign extension, carry handling, pipeline depth and READY behavior from the supplied interface and format. Do not replace an original MSB or prescribe one register stage unless specified. Preserve payload and valid together across stalls and verify the declared acceptance and output timing.
 
 ### Skill: command-sequencer FSM — snapshot configuration on accept, exempt only a continuously-monitored abort input
 
@@ -3021,17 +2932,9 @@ _Captured by benchmark-enhancement-capture 2026-07-04._
 
 **Why this is GENERAL**: The blocking-feedback/non-blocking-taps mixed idiom is the standard, well-known correct construction for any LFSR-based polynomial encoder in Verilog/`SystemVerilog`, independent of the specific generator polynomial or width.
 
-### Skill: chained registered pipeline stages — align data latency to the downstream consumer's own register depth
+### Skill: chained pipelines align data and validity end to end
 
-**Pattern**: When a registered producer stage (e.g. a serial-to-parallel shift register that signals completion via a "done" pulse) feeds a registered consumer stage (e.g. a CRC/checksum generator with its own internal register latency), the producer's output must be delayed by exactly the consumer's own latency before being presented to the consumer, so the consumer's output validity coincides with the producer's "done" signal. Wiring the live/unregistered producer output straight into the consumer makes the downstream checker sample a stale or partial word, because the consumer's own pipeline adds extra delta cycles the producer's "done" timing doesn't account for.
-
-**When to apply**: Chaining any two register-based stages (shift register → CRC/ECC/checksum block, FIFO → downstream combiner, etc.) where each stage has its own internal register latency and a shared "valid"/"done" signal is expected to line up with both.
-
-**What to do**: Insert exactly as many delay registers on the producer's output path as the consumer's internal register depth (e.g. if the consumer registers its result twice before presenting `valid`, delay the producer's parallel output by two cycles before feeding it in), so the delayed data and the consumer's output become valid on the same cycle as the shared "done"/"valid" flag. Separately, match reset polarity and synchronicity PER PORT when stages come from different sub-blocks (e.g. one stage may use async active-low reset while another uses synchronous active-low reset) — do not assume uniform reset semantics across sub-blocks. Keep purely combinational encode/syndrome logic fed from unregistered nets where the spec calls for zero added latency, so only the intended pipeline stages add delay.
-
-**Worked pattern** (anonymized): a shift register completes a parallel word and asserts `done`; a CRC generator downstream needs 2 cycles of internal latency before its checksum is valid. The parallel word is piped through two extra delay registers (`parallel_out_q1`, `parallel_out_q2`) before being fed to the CRC generator, so the CRC's valid output lines up with `done` rather than lagging or leading it.
-
-**Why this is GENERAL**: Any multi-stage registered datapath composed of independently-designed sub-blocks needs this pipeline-alignment discipline; it is a general consequence of composing register-latency stages, not specific to shift-registers or CRC.
+Account for each stage's input acceptance and output latency. Carry or regenerate validity alongside its matching data according to the supplied protocol. Delaying producer data by the consumer depth does not itself align the consumer result with an unchanged producer done pulse. Match reset polarity and synchronicity per supplied port.
 
 ### Skill: APB-attached peripherals — drive PREADY/PSLVERR only in the ACCESS phase, cross clock domains with a glitch-free mux
 

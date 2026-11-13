@@ -1,0 +1,33 @@
+"""Stage the plugin runtime for an author without private host/test assets.
+
+The caller mounts this directory, the current input and the work directory.
+The source checkout, benchmark datasets and host result storage stay outside
+that mount. This does not sandbox an actor running directly on the host.
+"""
+from pathlib import Path
+import shutil
+
+
+_PRIVATE_DIRS = {"tests", "test", "calibration", "benchmark", "node_modules",
+                 "__pycache__", ".pytest_cache", ".git"}
+_HOST_FILES = {
+    "cvdp_complete_census_baseline.json", "published_record_staleness_baseline.json",
+    "execution_backend_policy.json", "execution_analog_contracts.json",
+    "execution_modes_portfolio.json", "verify_fail_triage.py",
+    "tb_vcs_only_construct_detect.py", "tb_vcs_only_construct_remediate.py",
+    "verilator_timing_fallback_check.py", "blindness_audit.py",
+}
+
+
+def stage(destination: Path, source: Path = Path(__file__).resolve().parents[1]) -> Path:
+    destination, source = Path(destination), Path(source)
+    destination.mkdir(parents=True, exist_ok=False)
+    def ignore(directory, names):
+        return {name for name in names if name in _PRIVATE_DIRS or name in _HOST_FILES
+                or name.startswith("benchmark_") or (Path(directory) / name).is_symlink()}
+    # Copy only runtime roots. Nothing under host benchmark/history is inspected.
+    for name in ("programs", "agents", "skills", "flow", "schemas", "templates"):
+        root = source / name
+        if root.is_dir() and not root.is_symlink():
+            shutil.copytree(root, destination / name, ignore=ignore, dirs_exist_ok=True)
+    return destination

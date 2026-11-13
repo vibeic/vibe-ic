@@ -82,52 +82,10 @@ endmodule
 """
 
 
-def test_candidate_tops_from_id_convention():
-    # id-with-prefix + bare stem + reversed multi-token stem
-    assert G.candidate_tops_from_id("cvdp_copilot_bus_arbiter_0001") == [
-        "cvdp_copilot_bus_arbiter", "bus_arbiter", "arbiter_bus"]
-    # the measured 64b66b family: the bare stem `64b66b_encoder` starts with a
-    # DIGIT → an illegal Verilog module name → dropped; the reversed token order
-    # `encoder_64b66b` (the real harness top) is a legal identifier → kept.
-    assert G.candidate_tops_from_id("cvdp_copilot_64b66b_encoder_0001") == [
-        "cvdp_copilot_64b66b_encoder", "encoder_64b66b"]
-    # a stem whose bare + reversed forms both start with a digit yields only the
-    # legal prefixed form (never emit `module 16qam_mapper` — a syntax error).
-    assert G.candidate_tops_from_id("cvdp_copilot_16qam_mapper_0001") == [
-        "cvdp_copilot_16qam_mapper", "mapper_16qam"]
-    # non-cvdp id → no id-derived candidate (blindness-clean, convention only)
-    assert G.candidate_tops_from_id("some_other_module") == []
-    assert G.candidate_tops_from_id("") == []
 
 
-def test_multi_alias_emits_prefix_wrapper_and_skips_authored_and_declared():
-    # the emit path feeds a NORMALIZED (bare RTL) completion, so appended
-    # wrappers land inside the extracted code.
-    completion = _BUS_ARBITER
-    cands = G.candidate_tops_from_id("cvdp_copilot_bus_arbiter_0001")
-    out = A.maybe_alias_completion_multi(
-        completion, cands, G.completion_module_names)
-    declared = G.completion_module_names(out)
-    # the id-prefix wrapper (the real harness top) is now declared
-    assert "cvdp_copilot_bus_arbiter" in declared
-    # the reversed candidate is emitted (dead code, harmless)
-    assert "arbiter_bus" in declared
-    # the bare-stem candidate == the AUTHORED top → NOT re-declared (skip)
-    assert sorted(n for n in declared if n == "bus_arbiter") == ["bus_arbiter"]
-    # author RTL left intact
-    assert "bus_arbiter__rcvar_inner" in declared
 
 
-def test_multi_alias_context_module_excluded_by_caller():
-    # a candidate that collides with a context module must be excluded BEFORE
-    # calling the multi-alias (the gate does this) so no duplicate declaration.
-    completion = _BUS_ARBITER
-    cands = [c for c in G.candidate_tops_from_id("cvdp_copilot_bus_arbiter_0001")
-             if c not in {"arbiter_bus"}]     # pretend arbiter_bus is context
-    out = A.maybe_alias_completion_multi(
-        completion, cands, G.completion_module_names)
-    assert "arbiter_bus" not in G.completion_module_names(out)
-    assert "cvdp_copilot_bus_arbiter" in G.completion_module_names(out)
 
 
 def test_multi_alias_noop_when_all_candidates_satisfied():
@@ -203,49 +161,8 @@ def test_normalize_wrapper_port_decl_strips_kind_and_init():
     assert n("input [A==1 ? 4 : 2-1:0] z") == "input [A==1 ? 4 : 2-1:0] z"
 
 
-def test_reg_init_header_wrapper_is_net_and_initfree():
-    cands = G.candidate_tops_from_id("cvdp_copilot_pulse_pair_0001")
-    out = A.maybe_alias_completion_multi(
-        _REG_INIT_DRAFT, cands, G.completion_module_names)
-    assert out != _REG_INIT_DRAFT, "expected alias wrappers to be appended"
-    wrapper_section = out[len(_REG_INIT_DRAFT):]
-    assert "cvdp_copilot_pulse_pair" in wrapper_section
-    # the wrapper's re-declared ports carry NO variable kind and NO initializer
-    assert "reg" not in wrapper_section.replace("u_pulse_pair", ""), \
-        "wrapper port decls must be plain nets (no `reg`)"
-    assert "=" not in wrapper_section, \
-        "wrapper port decls must carry no `= <initializer>`"
-    # the AUTHOR module is byte-intact (initializers untouched inside it)
-    assert out.startswith(_REG_INIT_DRAFT)
 
 
-def test_reg_init_header_wrapper_compiles_and_elaborates():
-    """The measured sigma-class fix: draft+wrapper must compile rc=0 under
-    iverilog -g2012 AND `-s <id-prefix top>` must elaborate. Before the fix
-    this failed with `Unable to assign to unresolved wires`."""
-    if not _iverilog_available():
-        import pytest
-        pytest.skip("iverilog not on PATH")
-    cands = G.candidate_tops_from_id("cvdp_copilot_pulse_pair_0001")
-    out = A.maybe_alias_completion_multi(
-        _REG_INIT_DRAFT, cands, G.completion_module_names)
-    with tempfile.TemporaryDirectory() as td:
-        sv = os.path.join(td, "reg_init_alias.sv")
-        with open(sv, "w") as f:
-            f.write(out)
-        comp = subprocess.run(
-            ["iverilog", "-g2012", "-o", os.devnull, sv],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        assert comp.returncode == 0, (
-            "draft+wrapper failed to compile:\n"
-            + comp.stdout.decode("utf-8", "replace"))
-        elab = subprocess.run(
-            ["iverilog", "-g2012", "-t", "null",
-             "-s", "cvdp_copilot_pulse_pair", sv],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        assert elab.returncode == 0, (
-            "harness top did not elaborate:\n"
-            + elab.stdout.decode("utf-8", "replace"))
 
 
 # ── PR#98 round-2 — BARE/CONTEXT SCOPING of the id-derived alias ─────────────

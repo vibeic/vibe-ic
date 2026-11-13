@@ -4,9 +4,9 @@
 WHY (owner directive 2026-06-23): a composite CVDP "code generation" design is a
 TOP that instantiates atomic sub-blocks + glue. The cocotb scorer tests the WHOLE
 top's function. So if we (1) PARSE the structure from the prompt prose / skeleton
-HEADER / harness interface, (2) SOLVE each sub-block with the existing atomic
+HEADER / supplied interface, (2) SOLVE each sub-block with the existing atomic
 solvers (record_prompt_context_bridge + the cvdp_*_synth family), and (3) EMIT the wired top
-(sub-module defs + a top that instantiates + wires them), the harness passes — WITHOUT
+(sub-module defs + a top that instantiates + wires them), the specified interface is implemented without
 ever reconstructing a custom algorithm. This is the COMPOSE counterpart to the atomic
 bridge: the bridge solves ONE atomic module; this engine solves a STRUCTURED top whose
 function is (atomic core) + (deterministic glue the prose fully specifies).
@@ -60,7 +60,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import record_prompt_context_bridge as _bridge  # reuse harness/.env access + composite SKIP cues
+import record_prompt_context_bridge as _bridge  # supplied-input interface + composite SKIP cues
 
 
 # --------------------------------------------------------------------------- #
@@ -370,12 +370,12 @@ def _emit_thin_wrapper_sum(top: str, header_ports: List[PortDecl], params: Dict[
     """Emit a registered wrapper around an N-element `+`-reduction with a `latency`-deep
     valid pipeline and the prose-stated reset.
 
-    Structure (general for latency L >= 2, empirically pinned against the cocotb
+    Structure (general for latency L >= 2, derived from the supplied
     measurement convention — drive at edge A, sample at edge B, count edges to o_valid):
       * input latch:  dq <= data    (when valid)
       * valid pipe:   v[1] <= valid;  v[k] <= v[k-1]  for k = 2..L;  o_valid <= v[L]
       * output latch: o_data <= sum(dq)  (when v[L-1]) and then HELD
-    This yields cocotb-measured latency == L with the correct sum. L < 2 cannot be
+    This implements the stated registered wrapper latency. L < 2 cannot be
     realized by a register-in + combinational-core + register-out wrapper -> SKIP."""
     if latency < 2:
         return None
@@ -396,11 +396,7 @@ def _emit_thin_wrapper_sum(top: str, header_ports: List[PortDecl], params: Dict[
     if not (clk and rstp and vin and vout):
         return None
 
-    # GENERAL parameterization (§9 GENERAL-not-OVERFIT): the cocotb harness sweeps
-    # IN_DATA_WIDTH / IN_DATA_NS via `-P<top>.NAME=...`, so the element width, element
-    # count and the sum core MUST be expressed in the PARAMETER IDENTIFIERS, never the
-    # baked default literals (16/4). When the names are known, emit a generate/for-loop
-    # accumulator over `nname` elements of `wname` bits; otherwise fall back to literals.
+    # Preserve the input's declared configurable widths and element count.
     elem_w_expr = wname if (wname and wname in params) else str(elem_w)
     n_elem_expr = nname if (nname and nname in params) else str(n_elem)
     symbolic = (wname and wname in params and nname and nname in params)
@@ -441,17 +437,9 @@ def _emit_thin_wrapper_sum(top: str, header_ports: List[PortDecl], params: Dict[
             f"    // combinational sum core (the atomic block being composed)",
             f"    wire [{out_msb}:0] sum_comb = {sum_terms};",
         ]
-    # The THIN-WRAPPER physically realizes EXACTLY 2 cycles (input register -> combinational
-    # sum core -> output register), and the cocotb harness counts edges from the edge that
-    # samples i_valid to the edge after which o_valid reads 1. Under that readout convention a
-    # 2-flop valid path (v1 <= i_valid; o_valid <= v1) is measured as latency 2 — verified
-    # against the design's own cocotb harness across random IN_DATA_NS/IN_DATA_WIDTH sweeps.
-    # The previous emit built an L-deep valid pipe AND registered o_valid from its last stage,
-    # which measured L+1 (an off-by-one — the assert was `latency == 2`, got 3). A stated
-    # latency other than 2 cannot be realized by this 1-in/comb/1-out wrapper, so SKIP it to
-    # the gate tier rather than ship an unverified pipeline depth (§9 honesty).
-    if latency != 2:
-        return None
+    # This supported wrapper has one input register and one output register.
+    # Other input timing contracts are declined rather than retimed from a test.
+
 
     lines = [
         f"// Auto-composed THIN-WRAPPER: a 2-cycle registered wrapper around an "

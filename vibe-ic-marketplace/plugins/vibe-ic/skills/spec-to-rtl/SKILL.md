@@ -210,12 +210,11 @@ When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
    any finding exit 1 once you've confirmed the named signals really are ports.
    FIX every confirmed finding before emit — these are deterministic
    elaboration/bind failures implied by the supplied interface.
-6c. **Spec-first coverage attribution pre-emit gate (ORGANIC #697)**. The
-   hidden scorer is built from the SAME spec you read — where "spec" is the
-   WHOLE input chain (prompt → fact graph → the L1-L27 the runner just emitted).
-   So your self-TB must cover every spec-derived requirement, or the hidden TB
-   will catch a bug yours never exercised. Run the deterministic gate — it reads
-   ONLY the chain + your RTL + your TB (BLIND; never the oracle):
+6c. **Spec-first coverage attribution pre-emit gate (ORGANIC #697)**.
+   Enumerate requirements from the complete supplied input chain and exercise
+   them with independent tests. This local coverage check cannot predict the
+   coverage or expected behavior of held-back tests. It reads only supplied
+   inputs, generated L-docs, candidate RTL and the current self-testbench.
 
    ```bash
    python3 plugins/vibe-ic/programs/spec_coverage_check.py \
@@ -388,12 +387,14 @@ measurement.** An expected model derived from the same mistaken edge convention
 can confirm incorrect RTL. Derive the event, counting edge and observation point
 independently from the current supplied timing contract.
 
-`latency_conformance_check.py` IS that yard-stick. It generates its OWN canonical
-measurement testbench, **uses the documented canonical event/edge-counting DEFAULT** (pulse the event
-HIGH for exactly one clock = one latch edge, then count posedges until the output
-first asserts), resolves the spec literal against the module's real parameters,
-and **BLOCKS on any mismatch**. Run it and fix the RTL until it prints
-`latency-conformance ok`:
+`latency_conformance_check.py` measures the selected event and output. Its
+one-clock active-high event pulse and positive-edge count are an explicit
+measurement convention, not a universal interface contract. Use this mode only
+when it implements the supplied event polarity, duration, counting edge and
+observation point. If that contract differs, adapt the measurement stimulus to
+the input or report the unsupported measurement. Never change RTL to match an
+inapplicable measurement convention. A mismatch calls for RTL repair only after
+confirming that the measurement implements the input contract.
 
 ```bash
 python3 plugins/vibe-ic/programs/latency_conformance_check.py \
@@ -406,8 +407,8 @@ python3 plugins/vibe-ic/programs/latency_conformance_check.py \
   a `--param NAME=VAL` override). It is evaluated by a tiny SAFE evaluator
   (digits, param names, `+ - * // ( )` only — never `eval`).
 - `LATENCY-MISMATCH: measured=<m> but spec <expr>=<e>` (rc 1) = your RTL's real
-  latency is `<m>`, the spec demands `<e>` — an off-by-one. Fix the RTL (one
-  iteration / one register stage off) and re-run.
+  latency under this measurement is `<m>`. Confirm its event and edge convention
+  against the input before repairing RTL or correcting the measurement.
 - `latency-conformance ok: measured=<m> == spec <expr>` (rc 0) = the measured
   latency matches the spec literal — emit.
 - iverilog absent → a distinct `SKIP` (rc 0), **never** a fabricated PASS; the

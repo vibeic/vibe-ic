@@ -891,17 +891,11 @@ def _load_synth_scored_map(path) -> Dict[str, bool]:
 
 
 def _load_response_contract_map(path) -> Dict[str, List[str]]:
-    """Return ``{id: [response file, ...]}`` from scorer-visible routing data.
+    """Return public response paths from sanitized response_contract metadata.
 
-    CVDP's official ``dataset_processor.py`` takes the *keys* of
-    ``output.context`` before authoring, appends ``Name the files as: [...]`` to
-    the candidate's question, and selects direct-text versus JSON from that file
-    count.  The paths are therefore part of the exam question's response
-    contract, while the mapping VALUES remain the held-back reference solution.
-    Read keys only; never inspect or copy a value.
-
-    A sanitized export may carry the same public contract as
-    ``response_contract.files`` so the gate does not need the full dataset.
+    The author path accepts only response_contract.files. Host adapters may
+    extract routing metadata after generation; held-back output is not an
+    author input, including its keys.
     Unknown contracts are omitted rather than guessed from module skeletons.
     """
     out: Dict[str, List[str]] = {}
@@ -923,10 +917,6 @@ def _load_response_contract_map(path) -> Dict[str, List[str]]:
             continue
         contract = d.get("response_contract")
         files = contract.get("files") if isinstance(contract, dict) else None
-        if not isinstance(files, list):
-            output = d.get("output")
-            context = output.get("context") if isinstance(output, dict) else None
-            files = list(context) if isinstance(context, dict) else None
         if not isinstance(files, list):
             continue
         clean = [str(k) for k in files
@@ -2045,50 +2035,13 @@ _GENERIC_TOP_STOPWORDS = frozenset({
 
 
 def required_top_from_id(rid):
-    """ORGANIC #642 — the id-derived top-module name `cvdp_copilot_<stem>` for
-    a CVDP draft id (the id minus a trailing `_NNNN` variant suffix), or None
-    when the id does not follow the `cvdp_copilot_` convention. ADVISORY-only
-    (round-2 field-agent reopen): the harness TOPLEVEL is the prompt's stated
-    `Module Name:` for 293/302 problems, so a mismatch against this id-derived
-    name is a WARN note, never a hard BLOCK — only a PROMPT-derived name
-    (required_module_names_from_prompt) is authoritative enough to block."""
-    rid = (rid or "").strip()
-    if not rid.startswith("cvdp_copilot_"):
-        return None
-    m = _V642_VARIANT_SUFFIX_RE.match(rid)
-    return m.group(1) if m else rid
+    """A record key is routing metadata, not an interface requirement."""
+    return None
 
 
 def candidate_tops_from_id(rid):
-    """Return distinct module-alias candidates derived from a record key.
-    Strip the format prefix and numeric variant suffix; include the prefixed,
-    bare, and reversed-token forms. These are compatibility guesses, not a
-    module declaration from the design input. Return [] for other key formats.
-    Alias wrappers are guarded for Verilator to avoid unused-root warnings."""
-    prefixed = required_top_from_id(rid)          # cvdp_copilot_<stem> | None
-    if not prefixed:
-        return []
-    stem = prefixed[len("cvdp_copilot_"):]
-    cands = [prefixed, stem]
-    toks = [t for t in stem.split("_") if t]
-    if len(toks) > 1:
-        cands.append("_".join(reversed(toks)))
-    # a Verilog module name MUST be a legal identifier (`[A-Za-z_]\w*`); a stem
-    # that starts with a digit (`16qam_mapper`) is NOT a legal module name — an
-    # alias wrapper named after it is a SYNTAX error, so drop it. Dedup, order-
-    # preserving.
-    out: List[str] = []
-    for c in cands:
-        if not (c and c not in out and re.fullmatch(r"[A-Za-z_]\w*", c)):
-            continue
-        # #139(a) — the id-PREFIXED form (`cvdp_copilot_<stem>`) is always
-        # specific; a BARE stem / reversed-token candidate that is a generic
-        # stop-word (`top`/`dut`/`core`/…) is dropped — an alias wrapper named
-        # after it would be meaningless or collide with a real design submodule.
-        if c != prefixed and c.lower() in _GENERIC_TOP_STOPWORDS:
-            continue
-        out.append(c)
-    return out
+    """Record keys do not declare module names. Use supplied interface names."""
+    return []
 
 
 def _module_block(text: str, name: str) -> Optional[str]:
