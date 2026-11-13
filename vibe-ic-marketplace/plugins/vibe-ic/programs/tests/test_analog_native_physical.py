@@ -184,6 +184,26 @@ def test_layout_environment_gap_is_not_clean(project):
     assert "magic" in result["detail"]
 
 
+@pytest.mark.parametrize("declared_root", [None, "/explicit pdk"])
+def test_layout_forwards_native_pdk_root_without_overriding_the_declared_root(project,
+                                                                          declared_root):
+    calls = []
+    options = {"native_config": {"PDK_ROOT": "/selected native pdk"}}
+    if declared_root is not None:
+        options["config"] = {"steps": {"A11": {"blocks": {"unit": {
+            "pdk_root": declared_root}}}}}
+
+    def run(program, argv, **kwargs):
+        calls.append(argv)
+        return {"returncode": 69}
+
+    physical.run_step("A11", project, {"name": "unit"}, options, run)
+
+    argv = calls[0]
+    assert argv[argv.index("--pdk-root") + 1] == (declared_root or "/selected native pdk")
+    assert argv.count("--pdk-root") == 1
+
+
 @pytest.mark.parametrize("rc", [130, 137, 143, -9, -15])
 def test_layout_interruption_without_measured_failure_is_unmeasured(project, rc):
     result = physical.run_step("A11", project, {"name": "unit"}, {},
