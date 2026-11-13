@@ -186,6 +186,24 @@ def test_f003_stated_duty_is_checked_per_observed_cycle():
     assert r['verdict'] == 'BLOCK' and r['failure'] == 'duty_mismatch', r
 
 
+@pytest.mark.parametrize('reset', ['rst', 'rst_n'])
+def test_f003_reset_value_is_observed_during_the_stated_reset(reset):
+    import clock_divider_ratio_oracle_check as check
+    if not check._iverilog():
+        pytest.skip('native simulator unavailable')
+    rtl = '''module divider(input clk, input RESET, output clk_div);
+    reg count=0, state=0;
+    always @(posedge clk or posedge RESET)
+      if(RESET) begin count<=0; state<=0; end
+      else if(count) begin count<=0; state<=~state; end else count<=1;
+    assign clk_div = RESET ? 1'b1 : state;
+    endmodule'''.replace('RESET', reset)
+    spec = ('A clock divider divides the input clock by 4. Use an active-high reset '
+            + reset + '. clk_div is reset to zero.')
+    r = check.analyze(rtl, spec)
+    assert r['verdict'] == 'BLOCK' and r['failure'] == 'reset_value_mismatch', r
+
+
 @pytest.mark.parametrize('duty,expected', [('', False), (' Duty cycle is 25%.', True)])
 def test_f003_duty_requires_input(duty, expected):
     import clock_divider_ratio_oracle_check as check
