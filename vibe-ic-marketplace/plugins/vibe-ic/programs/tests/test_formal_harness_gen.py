@@ -153,6 +153,27 @@ def test_generated_local_reset_state_does_not_break_native_floor(tmp_path, expli
     assert all(row["target"] != "local_state" for row in result["properties"]), result
 
 
+def test_only_generated_local_reset_state_requires_expert_floor(tmp_path):
+    if not shutil.which("yosys"):
+        pytest.skip("Native Yosys is required")
+    _write_project_rtl(tmp_path, """module local_only(
+      input clk,rst_n,input [1:0] data,output [1:0] mixed);
+      for (genvar lane=0; lane<2; lane=lane+1) begin: bank
+        reg local_state;
+        always @(posedge clk or negedge rst_n)
+          if (!rst_n) local_state <= 1'b0; else local_state <= data[lane];
+        assign mixed[lane] = local_state ^ data[lane];
+      end
+    endmodule
+    """)
+    result = G.generate(project=tmp_path, top="local_only", assertion_form="immediate")
+    assert result["verdict"] == "INCOMPLETE", result
+    assert result["fallback_skill"] == "formal-verify", result
+    assert result["authored_property_count"] == 0, result
+    request = json.loads((tmp_path / "phase2/stage1/formal/formal_authoring_request.json").read_text())
+    assert request["unresolved_obligations"], request
+
+
 def test_strip_comments():
     assert "secret" not in G.strip_comments("a // secret\n/* b\n c */d")
     # newlines preserved so line structure survives
