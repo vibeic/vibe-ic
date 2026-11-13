@@ -14,7 +14,8 @@ import fault_output_activation as activation
 @pytest.mark.parametrize("target,native_code,ratio,population,expected", [
     (None, 0, .6, 10, 0), (95, 0, .6, 10, 1),
     (None, 1, .6, 10, 1), (None, 139, .6, 10, 1),
-    (None, 0, None, 10, 2), (None, 0, .6, 0, 2), (None, 0, 1.5, 10, 2),
+    (None, 0, None, 10, 2), (None, 0, .6, 0, 2), (None, 0, 150, 10, 2),
+    (None, 0, 0, 10, 0),
 ])
 def test_observe_only_keeps_generation_and_requires_a_native_measurement(tmp_path, monkeypatch, target, native_code, ratio, population, expected):
     synth = tmp_path / "phase2/stage2/synth"
@@ -53,12 +54,12 @@ def test_observe_only_keeps_generation_and_requires_a_native_measurement(tmp_pat
     assert report["target_pct"] == target
     assert report["generation_target_pct"] == 95
     assert all("-m 95" in command for command in calls if "fault atpg" in command)
-    if native_code == 0 and ratio is not None and 0 < ratio < .95 and population:
+    if native_code == 0 and ratio is not None and 0 <= ratio < .95 and population:
         assert recoveries == [95]
     else:
         assert not recoveries
     if ratio is not None:
-        assert report["coverage_pct"] == ratio * 100
+        assert report["coverage_pct"] == (ratio * 100 if ratio <= 1 else ratio)
     if target is None:
         assert report["stuck_at_ge_target"] is None
 

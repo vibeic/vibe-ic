@@ -1036,11 +1036,11 @@ def parse_atpg_coverage(cov_text: str, atpg_log: str, atpg_exit: int) -> dict:
         (spm × ihp-sg13g2): ``len(faultPoints) == 1000`` == the value the
         stdout scrape reports, so the two channels agree exactly.
       * ``coverage_measured`` is stated explicitly, and requires ALL of
-        rc==0, a coverage number from a NAMED source, a non-zero coverage and
+        rc==0, a valid coverage number from a NAMED source and
         a non-empty fault universe — so an engine that could not elaborate the
         netlist (no cell model, generic netlist, DFF-detect failure) still
-        reports False and keeps its honest disclosed capability gap. A 0% from
-        a non-run is NOT a measurement.
+        reports False and keeps its honest disclosed capability gap. A measured
+        0% is valid; an absent coverage value is not.
 
     ``coverage_source`` / ``faults_total_source`` name the channel each number
     came from so a reviewer can tell a parsed number from a counted one.
@@ -1059,12 +1059,12 @@ def parse_atpg_coverage(cov_text: str, atpg_log: str, atpg_exit: int) -> dict:
             coverage_source = "fault_coverage_metadata_yaml:ratio"
 
     # Fallbacks from stdout log
-    if coverage_ratio == 0.0:
+    if coverage_source is None:
         m = re.search(r"Final coverage:\s*([0-9.]+)\s*%", atpg_log)
         if m:
             coverage_ratio = float(m.group(1))
             coverage_source = "atpg_stdout:Final coverage"
-    if coverage_ratio == 0.0:
+    if coverage_source is None:
         m = re.search(r"[Cc]overage[^0-9]*([0-9.]+)\s*%", atpg_log)
         if m:
             coverage_ratio = float(m.group(1))
@@ -1092,7 +1092,7 @@ def parse_atpg_coverage(cov_text: str, atpg_log: str, atpg_exit: int) -> dict:
         "faults_total_source": faults_total_source,
         "coverage_measured": bool(
             atpg_exit == 0 and coverage_source is not None
-            and coverage_ratio > 0.0 and faults_total > 0),
+            and 0 <= coverage_ratio <= 100 and faults_total > 0),
     }
 
 
