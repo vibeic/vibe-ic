@@ -109,13 +109,7 @@ class Refusal(Exception):
             f"{sentence} (declared-field `{field}`)" + (f" — {detail}" if detail else ""))
 
 
-def _rows(project: Path) -> Dict[str, float]:
-    """``{row name: numeric value}`` over every analog block's declared specs.
-
-    A row counts only when it carries a FINITE numeric `target` (else `min`) —
-    the same admission rule `analog_resolution_stimulus` applies, so a field
-    this generator calls declared is one that reader calls declared too.
-    """
+def _source_rows(project: Path) -> list[dict]:
     path = _pl.generated_docs_dir(project) / L5_REL
     if not path.is_file():
         raise Refusal("L5_ADI_SPEC", "an analog/mixed-signal specification",
@@ -125,26 +119,43 @@ def _rows(project: Path) -> Dict[str, float]:
     except (OSError, ValueError) as exc:
         raise Refusal("L5_ADI_SPEC", "a readable analog/mixed-signal "
                       "specification", f"{path}: {exc}") from exc
-    out: Dict[str, float] = {}
+    out = []
     blocks = data.get("analog_blocks") if isinstance(data, dict) else None
-    for blk in (blocks if isinstance(blocks, list) else []):
+    if not isinstance(blocks, list):
+        raise Refusal("L5_ADI_SPEC.analog_blocks", "a readable analog block list")
+    for blk in blocks:
         if not isinstance(blk, dict):
-            continue
+            raise Refusal("L5_ADI_SPEC.analog_blocks", "readable analog block declarations")
         spec = blk.get("spec")
         rows = spec.get("specs") if isinstance(spec, dict) else None
-        for row in (rows if isinstance(rows, list) else []):
-            if not isinstance(row, dict):
-                continue
-            name = str(row.get("name", "")).strip().lower()
-            if not name:
-                continue
-            value: Any = row.get("target")
-            if not (isinstance(value, (int, float))
-                    and not isinstance(value, bool) and math.isfinite(value)):
-                value = row.get("min")
-            if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                    and math.isfinite(value)):
-                out.setdefault(name, float(value))
+        if not isinstance(rows, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("name"), str)
+                or not row["name"].strip() for row in rows):
+            raise Refusal("L5_ADI_SPEC.analog_blocks.spec.specs", "readable analog specification rows")
+        out.extend(rows)
+    return out
+
+
+def has_declared_datapath(project: Path) -> bool:
+    """A CIC structure is a digital subject even when its dimensions are invalid."""
+    structural = {alias for field, aliases, _ in DECLARED_FIELDS
+                  if field in {"stages", "differential_delay"} for alias in aliases}
+    return any(row["name"].strip().lower() in structural
+               for row in _source_rows(project))
+
+
+def _rows(project: Path) -> Dict[str, float]:
+    """Declared finite numeric targets (or minima), without rounding or defaults."""
+    out: Dict[str, float] = {}
+    for row in _source_rows(project):
+        name = row["name"].strip().lower()
+        value: Any = row.get("target")
+        if not (isinstance(value, (int, float))
+                and not isinstance(value, bool) and math.isfinite(value)):
+            value = row.get("min")
+        if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value)):
+            out.setdefault(name, float(value))
     return out
 
 
