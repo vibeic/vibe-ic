@@ -8,9 +8,9 @@ Do not obtain a target name from a grading testbench or reference output.
 alias_wrapper builds the pass-through module with its parameter list;
 maybe_alias_completion appends it only when the required name is absent and
 a single parseable ANSI top is available. JSON file envelopes retain their
-packaging. Unused aliases are guarded for Verilator to avoid extra lint roots.
-Ambiguous interfaces remain unchanged. Explicit input declarations take
-precedence over record-key compatibility guesses."""
+packaging. Explicit adapters remain visible to native frontends and forward
+public parameters by name. Ambiguous interfaces remain unchanged; record keys
+do not supply additional interface names."""
 from __future__ import annotations
 
 import json as _json
@@ -373,7 +373,7 @@ def maybe_alias_completion(
         completion_module_names_fn: Callable[[str], Set[str]],
 ) -> str:
     """If `harness_top` is set and NOT among the completion's declared modules,
-    append a thin alias wrapper so the harness finds its TOPLEVEL. No-op when
+    append an adapter for this explicitly input-declared name. No-op when
     harness_top is None, already declared, or the author top/ports are not
     parseable (never corrupt a completion). Returns the (possibly extended)
     completion string.

@@ -73,3 +73,13 @@ def test_skip_modify_partial():
 
 def test_skip_with_context():
     assert S.solve(_rec("d", _PROMPT, ctx={"rtl/x.sv": "module x;"})) is None
+
+
+def test_dataset_mshr_negative_cases_when_present():
+    if not _DATASET.exists():
+        pytest.skip("dataset not present")
+    recs = {json.loads(line)["id"]: json.loads(line) for line in _DATASET.read_text().splitlines()}
+    for mid in ("MSHR_0001", "MSHR_0008"):
+        record = recs.get(f"cvdp_copilot_{mid}")
+        if record is not None:
+            assert S.solve(record) is None, f"{mid} should SKIP"

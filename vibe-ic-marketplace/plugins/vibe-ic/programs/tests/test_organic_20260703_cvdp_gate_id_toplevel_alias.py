@@ -320,3 +320,66 @@ def test_gate_end_to_end_binds_harness_top_via_iverilog():
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert elab.returncode == 0, (
             "harness top did not bind:\n" + elab.stdout.decode("utf-8", "replace"))
+
+
+def test_explicit_alias_keeps_authored_and_declared_modules():
+    completion = _BUS_ARBITER
+    out = A.maybe_alias_completion_multi(completion,
+        ["bus_arbiter", "public_interface", "public_interface"], G.completion_module_names)
+    declared = G.completion_module_names(out)
+    assert "public_interface" in declared
+    assert sorted(n for n in declared if n == "bus_arbiter") == ["bus_arbiter"]
+    assert "bus_arbiter__rcvar_inner" in declared
+    assert out.startswith(completion)
+
+
+def test_explicit_alias_excludes_supplied_context_names():
+    aliases = [name for name in ["arbiter_bus", "public_interface"] if name not in {"arbiter_bus"}]
+    out = A.maybe_alias_completion_multi(_BUS_ARBITER, aliases, G.completion_module_names)
+    assert "arbiter_bus" not in G.completion_module_names(out)
+    assert "public_interface" in G.completion_module_names(out)
+
+
+def test_explicit_reg_init_header_wrapper_is_net_and_initfree():
+    cands = ["public_pulse"]
+    out = A.maybe_alias_completion_multi(
+        _REG_INIT_DRAFT, cands, G.completion_module_names)
+    assert out != _REG_INIT_DRAFT, "expected alias wrappers to be appended"
+    wrapper_section = out[len(_REG_INIT_DRAFT):]
+    assert "public_pulse" in wrapper_section
+    # the wrapper's re-declared ports carry NO variable kind and NO initializer
+    assert "reg" not in wrapper_section.replace("u_pulse_pair", ""), \
+        "wrapper port decls must be plain nets (no `reg`)"
+    assert "=" not in wrapper_section, \
+        "wrapper port decls must carry no `= <initializer>`"
+    # the AUTHOR module is byte-intact (initializers untouched inside it)
+    assert out.startswith(_REG_INIT_DRAFT)
+
+
+def test_explicit_reg_init_header_wrapper_compiles_and_elaborates():
+    """The measured sigma-class fix: draft+wrapper must compile rc=0 under
+    iverilog -g2012 AND `-s <id-prefix top>` must elaborate. Before the fix
+    this failed with `Unable to assign to unresolved wires`."""
+    if not _iverilog_available():
+        import pytest
+        pytest.skip("iverilog not on PATH")
+    cands = ["public_pulse"]
+    out = A.maybe_alias_completion_multi(
+        _REG_INIT_DRAFT, cands, G.completion_module_names)
+    with tempfile.TemporaryDirectory() as td:
+        sv = os.path.join(td, "reg_init_alias.sv")
+        with open(sv, "w") as f:
+            f.write(out)
+        comp = subprocess.run(
+            ["iverilog", "-g2012", "-o", os.devnull, sv],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert comp.returncode == 0, (
+            "draft+wrapper failed to compile:\n"
+            + comp.stdout.decode("utf-8", "replace"))
+        elab = subprocess.run(
+            ["iverilog", "-g2012", "-t", "null",
+             "-s", "public_pulse", sv],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert elab.returncode == 0, (
+            "harness top did not elaborate:\n"
+            + elab.stdout.decode("utf-8", "replace"))

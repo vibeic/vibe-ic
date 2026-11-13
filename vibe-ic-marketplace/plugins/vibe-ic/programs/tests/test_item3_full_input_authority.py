@@ -9,9 +9,10 @@ sys.path.insert(0, str(ROOT / 'programs'))
 sys.path.insert(0, str(ROOT / 'benchmark'))
 
 
-def test_f001_record_key_is_not_an_interface():
+@pytest.mark.parametrize("key", ["cvdp_copilot_synthetic_widget_0001", "some_other_module", ""])
+def test_f001_record_key_is_not_an_interface(key):
     import cvdp_gate
-    assert cvdp_gate.candidate_tops_from_id('cvdp_copilot_synthetic_widget_0001') == []
+    assert cvdp_gate.candidate_tops_from_id(key) == []
 
 
 @pytest.mark.parametrize("width", [5, 11])
