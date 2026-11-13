@@ -260,7 +260,7 @@ def derive_contract(spec: str, ports: Dict[str, Tuple[str, Optional[int]]],
                     params: Dict[str, int], outport: str,
                     has_clk: bool) -> Optional[Contract]:
     low = spec.lower()
-    if re.search(r"toleran|±|\+\s*/\s*-|approximately|roughly", low):
+    if re.search(r"toleran|±|\+\s*/\s*-|approximately|roughly|average[^.\n]{0,40}duty|duty[^.\n]{0,40}average", low):
         return None  # ranged/approximate contracts need an explicit supported bound
     divider_words = bool(re.search(r"frequency\s+divider|divid\w+\s+the\s+.*clock|"
                                    r"clock\s+divider|divides?\s+the\s+input\s+clock",
@@ -517,10 +517,12 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
     if contract.kind == "generator":
         mismatch = any(abs(period - contract.ratio) > 2 * TRACE_QUANTUM for period in periods)
     if mismatch:
-        res.update(verdict="BLOCK", failure="ratio_mismatch",
-                   reason=(f"measured divide ratio {measured_ratio:.3f} != "
-                           f"expected ratio {contract.ratio:.3f} "
-                           f"({contract.note})"))
+        reason = (f"observed period range [{min(periods):.6f}, {max(periods):.6f}] "
+                  f"differs from input period {contract.ratio}"
+                  if contract.kind == "generator" else
+                  f"measured divide ratio {measured_ratio:.6f} differs from "
+                  f"input ratio {contract.ratio} ({contract.note})")
+        res.update(verdict="BLOCK", failure="ratio_mismatch", reason=reason)
         return res
     # (b) reset value (only when the spec unambiguously states it)
     if contract.reset_val is not None and meas["rstval"] is not None \
@@ -529,14 +531,17 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
                    reason=(f"spec states {outport} resets to {contract.reset_val} "
                            f"but the RTL resets it to {meas['rstval']}"))
         return res
-    # The measurement trace uses %0f (six decimal places). Bound rounding at
-    # both edges; this is trace precision, not a design duty-cycle allowance.
-    duty_uncertainty = 2 * TRACE_QUANTUM / mean_p
-    if contract.duty is not None and mean_duty is not None \
-            and abs(mean_duty - contract.duty) > duty_uncertainty:
-        res.update(verdict="BLOCK", failure="duty_mismatch",
-                   reason=f"measured duty {mean_duty:.2%} differs from input {contract.duty:.2%}")
-        return res
+    # %0f records six decimal places; only trace rounding is uncertain.
+    if contract.duty is not None:
+        if len(stats["duties"]) != len(periods):
+            res.update(verdict="SKIP", reason="not every observed cycle has a measurable high interval")
+            return res
+        res["measured_duty_range"] = [min(stats["duties"]), max(stats["duties"])]
+        if any(abs(duty - contract.duty) > 2 * TRACE_QUANTUM / period
+               for duty, period in zip(stats["duties"], periods)):
+            res.update(verdict="BLOCK", failure="duty_mismatch",
+                       reason=f"observed duty range {res['measured_duty_range']} differs from input {contract.duty:.2%}")
+            return res
     res["verdict"] = "PASS"
     res["reason"] = (f"measured ratio {measured_ratio:.3f} ~ expected "
                      f"{contract.ratio} [{contract.note}] "
