@@ -15531,18 +15531,40 @@ _RE_PORT_HEADING_SCOPE = re.compile(
     r"(?:I/?O|DIR(?:ECTION)?|TYPE|MODE)\b"
     r")"
 )
-_RE_NEXT_MARKDOWN_HEADING = re.compile(r"(?m)^#{1,6}\s+\S")
+_RE_NEXT_MARKDOWN_HEADING = re.compile(
+    r"(?m)^(?P<level>#{1,6})[ \t]+(?P<title>\S[^\n]*)")
+_RE_INTERNAL_PORT_HEADING = re.compile(
+    r"^(?:\d+(?:\.\d+)*[.)]?[ \t]+)?(?:internal|implementation)\b", re.I)
 
 
 def _port_context_heading_ranges(text: str) -> List[Tuple[int, int]]:
-    """Return byte-offset ranges covered by port-context section
-    headings. Each range runs from the heading line to the next
-    heading or 4000 chars further down, whichever comes first."""
+    """Return character ranges covered by port-context headings.
+
+    Explicit internal sections and their descendants cannot introduce
+    external pins. Other ranges end at the next heading, or 4000 chars
+    after the current heading when no later heading exists.
+    """
     if not text:
         return []
     ranges: List[Tuple[int, int]] = []
+    headings = list(_RE_NEXT_MARKDOWN_HEADING.finditer(text))
+    internal_sections: List[Tuple[int, int]] = []
+    internal_level: Optional[int] = None
+    for i, heading in enumerate(headings):
+        level = len(heading.group("level"))
+        if internal_level is not None and level <= internal_level:
+            internal_level = None
+        if (internal_level is None
+                and _RE_INTERNAL_PORT_HEADING.match(heading.group("title"))):
+            internal_level = level
+        if internal_level is not None:
+            end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+            internal_sections.append((heading.start(), end))
     for m in _RE_PORT_HEADING_SCOPE.finditer(text):
         start = m.start()
+        content_start = start + len(m.group()) - len(m.group().lstrip("\n"))
+        if any(s <= content_start < e for s, e in internal_sections):
+            continue
         nm = _RE_NEXT_MARKDOWN_HEADING.search(text, m.end())
         end = nm.start() if nm else min(len(text), m.end() + 4000)
         ranges.append((start, end))
