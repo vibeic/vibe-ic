@@ -184,6 +184,10 @@ def _native_batch(project, site):
     return grades, modules
 
 
+def _cell_frame(name):
+    return name.removeprefix("$flatten\\").split(".", 1)[0]
+
+
 def _good_connections(module):
     aliases = {}
     for name, wire in module["netnames"].items():
@@ -196,13 +200,14 @@ def _good_connections(module):
 
     return {name: (cell["type"], cell["parameters"],
                    {pin: tuple(identity(bit) for bit in bits) for pin, bits in cell["connections"].items()})
-            for name, cell in module["cells"].items() if name.startswith(("f1.", "g2."))}
+            for name, cell in module["cells"].items()
+            if _cell_frame(name) in ("f1", "g2") and cell["type"] != "$scopeinfo"}
 
 
 def _assert_fault_isolated(modules, target, alias, decoy=None):
     before, *after = modules
     good = _good_connections(before)
-    assert {name.split(".", 1)[0] for name in good} == {"f1", "g2"}
+    assert {_cell_frame(name) for name in good} == {"f1", "g2"}
     for module in after:
         wires = module["netnames"]
         target_bits = wires["fb." + target]["bits"]
@@ -217,7 +222,7 @@ def _assert_fault_isolated(modules, target, alias, decoy=None):
             decoy_bits = wires["fb." + decoy]["bits"]
             assert target_bits != decoy_bits
             assert any(cell["type"] == "$or" and cell["connections"]["Y"] == decoy_bits
-                       for name, cell in module["cells"].items() if name.startswith("fb."))
+                       for name, cell in module["cells"].items() if _cell_frame(name) == "fb")
 
 
 @pytest.mark.parametrize("site,other_alias", [("alias_a", "alias_b"), ("alias_b", "alias_a"), ("n", "alias_a")])
