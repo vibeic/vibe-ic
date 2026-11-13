@@ -167,6 +167,7 @@ def declared_ports(modules: Dict[str, Any], top: str,
             "direction": str(getattr(port, "direction", "") or ""),
             "data_type": str(getattr(port, "data_type", "") or ""),
             "width_expr": str(getattr(port, "width_expr", "") or ""),
+            "unpacked_dims": str(getattr(port, "unpacked_dims", "") or ""),
             "line": getattr(port, "line", None),
             "source_file": src,
             "module": top,
@@ -202,19 +203,67 @@ def staged_top_ports(project, vendor_dir,
     return declared_ports(modules, top, project=project)
 
 
+def _stage_package_inputs(root, packages, include_dirs, destination):
+    """Copy only the closed input-owned include graph for native preprocessing."""
+    import os
+    from module_port_audit import lexical_mask
+
+    root = root.resolve()
+    staged = {}
+
+    def stage(path):
+        path = Path(os.path.abspath(path))
+        if not path.is_relative_to(root) or not path.resolve().is_relative_to(root):
+            raise ValueError(f"package include leaves design input: {path}")
+        if path in staged:
+            return staged[path]
+        target = destination / path.relative_to(root)
+        staged[path] = target
+        text = path.read_text()
+        replacements = []
+        for match in re.finditer(r"`include\b", lexical_mask(text)):
+            operand = re.match(r'[ \t]+"([^"\r\n]+)"', text[match.end():])
+            if operand is None or "\\" in operand[1]:
+                raise ValueError(f"package include is not a literal input path: {path}")
+            for directory in (path.parent, *include_dirs):
+                included = Path(os.path.abspath(directory / operand[1]))
+                if (not included.is_relative_to(root)
+                        or not included.resolve().is_relative_to(root)):
+                    raise ValueError(f"package include leaves design input: {included}")
+                if included.is_file():
+                    included = stage(included)
+                    break
+            else:
+                raise ValueError(f"package include absent from design input: {operand[1]}")
+            replacements.append((match.end() + operand.start(1) - 1,
+                                 match.end() + operand.end(1) + 1,
+                                 json.dumps(str(included))))
+        for start, end, replacement in reversed(replacements):
+            text = text[:start] + replacement + text[end:]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        return target
+
+    return [stage(path) for path in packages]
+
+
 def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
     """Enrich unresolved document pins from the supplied port's native type.
 
     The header parser identifies the source declaration; Verilator evaluates
     its package type. No Python struct sizing or numeric fallback is used.
-    A missing package or failed elaboration leaves the original pin unresolved.
+    Arrays, nonliteral/open includes and failed elaboration remain unresolved.
     """
     import shutil
     import vibeic_temp
     from testbench_gen import package_first_order, _hdl_code_only
     from _physical_current import run_native
 
-    vendor = project / "input/vendor_rtl"
+    input_root = (project / "input").resolve()
+    vendor = input_root / "vendor_rtl"
+    sources = sorted(p for p in vendor.rglob("*") if p.suffix in {".sv", ".v"})
+    if any(not p.resolve().is_relative_to(input_root) for p in sources):
+        return
     declared = staged_top_ports(project, vendor, (p.get("name") for p in pins))
     by_name = {p["name"]: p for p in declared}
     selected = []
@@ -222,11 +271,11 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
         port = by_name.get(pin.get("name"), {})
         typ = port.get("data_type", "")
         if (pin.get("width") is None and not port.get("width_expr")
+                and not port.get("unpacked_dims")
                 and re.fullmatch(r"[A-Za-z_]\w*::[A-Za-z_]\w*", typ)):
             selected.append((pin, port))
     if not selected:
         return
-    sources = sorted(p for p in vendor.rglob("*") if p.suffix in {".sv", ".v"})
     packages = [p for p in sources if re.search(
         r"\bpackage\s+[A-Za-z_]\w*\s*;", _hdl_code_only(p.read_text()))]
     if not packages:
@@ -234,6 +283,7 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
     report = project / "reports/phase1/port_types"
     report.mkdir(parents=True, exist_ok=True)
     (report / "widths.log").unlink(missing_ok=True)
+    (report / "error.log").unlink(missing_ok=True)
     probe = report / "type_probe.sv"
     lines = ["module vibeic_type_probe;"]
     lines += [f"  {port['data_type']} {pin['name']};" for pin, port in selected]
@@ -249,10 +299,13 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
     try:
         with vibeic_temp.TemporaryDirectory(prefix="port-types-") as scratch:
             obj = Path(scratch) / "obj"
+            staged_input = Path(scratch) / "input"
+            packages = _stage_package_inputs(input_root, package_first_order(packages),
+                                            sorted({p.parent for p in sources}), staged_input)
             args = ["--binary", "--timing", "-j", "2", "--Mdir", str(obj),
                     "--top-module", "vibeic_type_probe", "-Wno-fatal", "-DSYNTHESIS"]
-            args += ["-I" + str(p) for p in sorted({p.parent for p in sources})]
-            args += [str(p) for p in package_first_order(packages)] + [str(probe)]
+            args += ["-I" + str(staged_input)]
+            args += [str(p) for p in packages] + [str(probe)]
             rc, _ = run_native(project, "verilator", args, report / "compile.log", image=image)
             if rc:
                 return
@@ -271,7 +324,7 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
                        rtl_declaration_evidence=port["source_file"],
                        extraction_strategy=pin.get("extraction_strategy", "")
                        + "+native_package_type_width")
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         (report / "error.log").write_text(str(exc))
 
 

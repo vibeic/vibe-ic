@@ -62,6 +62,7 @@ class PortDecl:
     # 100-bit struct. Empty string when the declaration names no type
     # (`input logic clk_i`) — never None, so a consumer can test it plainly.
     data_type: str = ""
+    unpacked_dims: str = ""
 
 
 @dataclass
@@ -649,7 +650,7 @@ def parse_port_list_ansi(header: str, file_path: str, base_line: int,
             # An unpacked dimension after the name, e.g.
             # `input logic [33:0] imd_val_d_ex_i[2]`. Legal SystemVerilog, and
             # without it the anchored match fails and the port disappears.
-            r'(?:\s*\[[^\]]+\])*\s*(?:=\s*\S.*?)?$',
+            r'(?P<unpacked>(?:\s*\[[^\]]+\])*)\s*(?:=\s*\S.*?)?$',
             part_stripped
         )
         if m:
@@ -676,6 +677,7 @@ def parse_port_list_ansi(header: str, file_path: str, base_line: int,
                 line=line_num,
                 file=file_path,
                 data_type=(m.group('type') or '').strip(),
+                unpacked_dims=(m.group('unpacked') or '').strip(),
             )
             if duplicate:
                 ports[name].direction = 'UNKNOWN'
