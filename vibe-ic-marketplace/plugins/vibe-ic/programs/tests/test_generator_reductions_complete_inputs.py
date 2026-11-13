@@ -19,7 +19,7 @@ def simulate(tmp_path, text, body):
 def test_population_count_accepts_definition_with_redundant_facts(tmp_path):
     text = '''Implement a combinational population count: tally is the number of ones in sample.
 Each of the six positions contributes one exactly for a set bit. The result fits in three bits.
-No clock or memory is present. For stable inputs the output settles when observed later.
+No clock or memory is present. No truncation. For stable inputs the output settles when observed later.
 module unit(input [5:0] sample, output [2:0] tally); endmodule'''
     simulate(tmp_path, text, '''reg[5:0]sample;wire[2:0]tally;integer n,k,expected;
 unit dut(sample,tally);initial begin for(n=0;n<64;n=n+1)begin
@@ -48,4 +48,11 @@ if(result!==({expression}))$fatal(1,"parity sense");end $finish;end''')
 def test_population_count_does_not_override_additional_output_constraints(extra):
     text = 'Count the number of ones in sample. ' + extra
     text += '\nmodule unit(input [5:0] sample, output [2:0] tally);endmodule'
+    assert counter.synth(text, 'unit') is None
+
+
+@pytest.mark.parametrize('modifier', ['saturated at 3', 'modulo 3', 'plus 1'])
+def test_population_count_does_not_discard_operation_modifiers(modifier):
+    text = 'Return the population count of data, ' + modifier + '.'
+    text += '\nmodule unit(input [4:0] data, output [2:0] count);endmodule'
     assert counter.synth(text, 'unit') is None

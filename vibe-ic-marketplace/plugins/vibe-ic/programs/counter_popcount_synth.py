@@ -29,6 +29,9 @@ def _emit(top, ports_decl, body):
 # ---------------------------------------------------------------------------
 def _unparsed_output_constraint(prompt, inputs, output):
     # Operation names define the reduction; additional conditional assignments do not.
+    for modifier in re.finditer(r"\b(?:saturat\w*|modulo|truncat\w*|clipp?\w*|round\w*|offset|plus|minus)\b", prompt, re.I):
+        if not re.search(r"\b(?:no|without|neither|nor)\s+(?:any\s+)?$", prompt[:modifier.start()], re.I):
+            return True
     names = r"\b(?:" + "|".join(re.escape(n) for n in inputs + [output]) + r"|output|result)\b"
     for clause in re.findall(r"\b(?:if|when|whenever|unless|except)\b[^.!?\n]*", prompt, re.I):
         if re.search(names, clause, re.I):
