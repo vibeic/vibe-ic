@@ -106,10 +106,11 @@ def _capture_controls(project, clock=None):
     from librelane.steps import StepException
 
     try:
-        chain, _ = scan_intent(project)
+        chain, reset = scan_intent(project)
     except StepException:
         return {}
-    return {chain["scan_enable"]: 0, chain["scan_in"]: 0, **({clock: 0} if clock else {})}
+    return {chain["scan_enable"]: 0, chain["scan_in"]: 0,
+            reset["signal"]: reset["shift_value"], **({clock: 0} if clock else {})}
 
 
 def transition(project, directory, *, state, config, canonical_report=True):
