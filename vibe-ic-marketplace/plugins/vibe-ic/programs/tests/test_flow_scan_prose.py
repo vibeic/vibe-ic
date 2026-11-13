@@ -58,6 +58,37 @@ def selected_test_rows(project):
         row["name"] for row in flow_engine.select_steps(table, route, features, None, None))
 
 
+@pytest.mark.parametrize("enable,value", [("scan_enable", 0), ("SHIFT_CTRL", 1)])
+def test_functional_scan_level_reaches_its_owning_field(tmp_path, enable, value):
+    text = PRODUCTION_TEST.format(polarity="active-low", reset="rst_n", level=1,
+                                 models="stuck-at faults and transition faults")
+    text = text.replace("`scan_enable`", f"`{enable}`").replace(
+        f"With `{enable}` at 0,", f"With `{enable}` at {value},")
+    if enable != "scan_enable":
+        text += f"\nThe scan enable input is `{enable}`.\n"
+    fields = extractor.extract_dft_scan_topology(project(tmp_path, text))
+    assert fields["test_mode"]["functional_values"] == {enable: value}
+    assert fields["test_mode"]["reset"] == {"signal": "rst_n", "shift_value": 1}
+
+
+@pytest.mark.parametrize("declaration", [
+    "",
+    "For example, with `scan_enable` at 0, functional operation is retained.",
+    "With `scan_enable` at 0, functional operation is retained. "
+    "With `scan_enable` at 1, functional operation is retained.",
+])
+def test_missing_or_conflicting_functional_scan_levels_are_not_invented(tmp_path, declaration):
+    text = """# Production test
+Production test requires full scan of all functional flip-flops.
+Provide one serial scan chain.
+`scan_enable` is an active-high input, `scan_in` is an input, and `scan_out` is an output.
+Use `clk` as the scan shift and capture clock.
+During scan shifting, hold the active-low reset `rst_n` at 1.
+""" + declaration
+    fields = extractor.extract_dft_scan_topology(project(tmp_path, text))
+    assert "functional_values" not in fields.get("test_mode", {})
+
+
 @pytest.mark.parametrize("polarity,reset,level,models,delay_models", [
     ("active-high", "rst", 0,
      "stuck-at faults, transition faults, path-delay faults and small-delay defects", True),

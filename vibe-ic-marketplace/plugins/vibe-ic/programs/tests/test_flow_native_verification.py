@@ -617,6 +617,54 @@ def reset_docs(project):
         "resets": [{"name": "rst_n", "polarity": "active_low", "sync": "synchronous"}]}}))
 
 
+@pytest.mark.parametrize("shared_output", [False, True])
+@pytest.mark.parametrize("change", ["none", "serial", "logic"])
+def test_actual_eqy_compares_scan_implementation_in_functional_mode(tmp_path, shared_output, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    output = "y" if shared_output else "serial_out"
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": output}],
+        "test_mode": {"functional_values": {"shift": 0}}}}))
+    gold, gate, liberty = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text("module unit(input a,output y);assign y=a;endmodule\n")
+    functional = {"none": "a", "serial": "a ^ serial", "logic": "~a"}[change]
+    gate.write_text("module unit(input a,shift,serial,output y"
+        + ("" if shared_output else ",serial_out") + ");\n"
+        + f"assign y=shift ? serial : ({functional});\n"
+        + ("" if shared_output else "assign serial_out=a;\n") + "endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    original = gold.read_bytes(), gate.read_bytes()
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert result["native_steps"][0]["status"] == ("PASS" if change == "none" else "FAIL"), result
+    assert result["metrics"]["unproved_equivalence"] == int(change != "none"), result
+    assert "serial" in (tmp_path / "scratch/gold.ids").read_text()
+    assert (gold.read_bytes(), gate.read_bytes()) == original
+
+
+@pytest.mark.parametrize("values", [{}, {"shift": None}, {"shift": True}])
+def test_eqy_does_not_guess_the_functional_scan_level(tmp_path, values):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": {"functional_values": values}}}))
+    gold, gate, liberty = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text("module unit(input a,output y);assign y=a;endmodule\n")
+    gate.write_text("module unit(input a,shift,serial,output y,serial_out);"
+                    "assign y=shift?serial:a;assign serial_out=a;endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert result["metrics"] == {}, result
+    assert "functional scan-enable level" in result["detail"], result
+
+
 def test_ambiguous_reset_declarations_do_not_invent_a_boundary(tmp_path):
     reset_docs(tmp_path)
     assert reset_boundary(tmp_path) == (("clk", "posedge"), ("rst_n", "active_low"))
