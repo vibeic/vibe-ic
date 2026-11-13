@@ -455,6 +455,21 @@ and retain the original reset model, engines and bounds. Preserve an explicit
 request/acknowledgement completion cover in the scoped model and measure it at
 the same bound; conditional-enable covers alone do not establish completion.
 
+## Captured rule — use a known witness step for bounded cover existence
+
+Read the input contract before changing cover search order. If it requires a
+witness within the declared bound, an existing native trace can supply a step
+for SBY cover's `skip` option. Keep the same prepared model, every cover target,
+free inputs, clocks, assumptions, engine, depth, and timeout. Native `skip N`
+omits earlier cover queries while retaining initialization and every transition
+in the prefix. It does not shorten the trace or start the design in a new state.
+
+Accept only the native PASS that reaches every required cover within the
+original limits. Missing earlier queries cannot establish unreachability or the
+earliest response time. Keep the original query order when the contract requires
+those results. Do not apply this choice to prove or BMC tasks, change a safety
+obligation, or promote component cover witnesses to a complete row verdict.
+
 ## Captured rule — prove sampling identities as additional assertions
 
 A temporal monitor can store a comparison and its operands in distinct native
