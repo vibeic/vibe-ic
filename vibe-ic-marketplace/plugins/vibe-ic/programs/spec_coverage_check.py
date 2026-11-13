@@ -4255,8 +4255,8 @@ def _print_human(report: dict) -> None:
     if report.get("coverage_gaps"):
         print(f"\nTESTBENCH-COVERAGE GAPs: {report['coverage_gaps']} chain "
               f"requirement(s) have no covering assertion in the authored TB.")
-        print("  Doctrine (#697): this is OUR gap (enhance TB coverage), NOT a "
-              "FLOOR — a hidden scorer derived from the same spec WILL test it.")
+        print("  Add assertions for the uncovered requirements identified in "
+              "the input chain. Derive each check from its stated behavior.")
     if "failure_attribution" in report:
         fa = report["failure_attribution"]
         print(f"\nFAILURE ATTRIBUTION: {fa['attribution']}")
