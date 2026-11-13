@@ -437,7 +437,8 @@ class OwnerSession:
         destinations = {source: directory / source.name for source in sources}
         names = Counter(source.name for source in sources)
         private = [source for source, target in destinations.items()
-                   if names[source.name] > 1 or target.is_dir() or target.is_symlink()
+                   if target.name == "result.json" or names[source.name] > 1
+                   or target.is_dir() or target.is_symlink()
                    or (target.exists() and not target.samefile(source)
                        and any(target.samefile(other) for other in sources))]
         if private:
