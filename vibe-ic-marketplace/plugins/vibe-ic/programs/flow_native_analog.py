@@ -226,53 +226,90 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
             for corner in corners:
                 if not isinstance(corner, dict):
                     continue
-                actual = _corner_measured(corner)
-                for field in ("measurements", "meas"):
-                    actual.update(corner.get(field) or {} if isinstance(corner.get(field), dict) else {})
-                normalized = {normalize_spec_label(k, kind) or str(k).casefold(): v for k, v in actual.items()}
-                for native_key, canonical in (("vout_v", "vout"), ("sndr_db", "sndr"),
-                                               ("snr_db", "snr"), ("psrr_db", "psrr")):
-                    if native_key in actual:
-                        normalized.setdefault(canonical, actual[native_key])
-                value = normalized.get(key)
-                native_value, unit_reason = value, ""
-                units = corner.get("units") or measured.get("units") or {}
-                native_unit = units.get(key) if isinstance(units, dict) else None
-                if _number(value):
-                    value, unit_reason = _source_unit_value(value, key, spec, native_unit)
-                executed = (corner["simulator_run"] is True if "simulator_run" in corner else
-                            corner.get("executed") is True or isinstance(corner.get("execution"), dict)
-                            and corner["execution"].get("returncode") == 0)
-                status, reason = "NOT_MEASURED", "native SPICE number is missing"
-                if unit_reason:
-                    reason = unit_reason
-                if _number(value) and executed:
-                    lo, hi = spec.get("min"), spec.get("max")
-                    malformed = any(edge in spec and spec[edge] is not None and not _number(spec[edge])
-                                    for edge in ("min", "max", "target"))
-                    if malformed:
-                        reason = "original numeric spec bound is malformed"
-                    elif _number(lo) or _number(hi):
-                        status = "FAIL" if _violates(value, lo if _number(lo) else None,
-                                                     hi if _number(hi) else None) else "PASS"
-                        reason = "native SPICE number compared with original L5 bounds"
-                    elif (_number(spec.get("target")) and target.get("key") == key
-                          and target.get("target_source") == "L5" and _number(target.get("tol"))):
-                        limit["tolerance"] = target["tol"]
-                        status = _verdict({key: value}, target)
-                        reason = "native SPICE number compared with original target and native tolerance"
-                    else:
-                        reason = "original numeric bounds or target tolerance are missing"
-                elif _number(value):
-                    reason = "corner has no executed SPICE result; derived numbers are not measurements"
-                    value = None
-                checks.append({"metric": f"{name}.{label}", "block": name, "name": label,
-                               "value": value if _number(value) else None, "limit": limit,
-                               "native_value": native_value if _number(native_value) else None,
-                               "native_unit": native_unit,
-                               "unit": spec.get("unit"), "corner": corner.get("name") or corner.get("corner"),
-                               "status": status, "source": str(source), "report": str(report),
-                               "reason": reason})
+                has_attribution = "attributed_measurements" in corner
+                attributed = corner.get("attributed_measurements")
+                contexts = ([row for row in attributed if isinstance(row, dict) and
+                             row.get("name") == key] if isinstance(attributed, list) else [])
+                for context in (contexts or [None]) if has_attribution else [None]:
+                    actual = _corner_measured(corner)
+                    for field in ("measurements", "meas"):
+                        actual.update(corner.get(field) or {} if isinstance(corner.get(field), dict) else {})
+                    normalized = {normalize_spec_label(k, kind) or str(k).casefold(): v for k, v in actual.items()}
+                    for native_key, canonical in (("vout_v", "vout"), ("sndr_db", "sndr"),
+                                                   ("snr_db", "snr"), ("psrr_db", "psrr")):
+                        if native_key in actual:
+                            normalized.setdefault(canonical, actual[native_key])
+                    value = normalized.get(key)
+                    native_value, unit_reason = value, ""
+                    units = corner.get("units") or measured.get("units") or {}
+                    native_unit = units.get(key) if isinstance(units, dict) else None
+                    if has_attribution:
+                        native_value = context.get("native_value") if context else None
+                        native_unit = context.get("native_unit") if context else None
+                        value = native_value if context and context.get("status") == "PASS" else None
+                    if _number(value):
+                        value, unit_reason = _source_unit_value(value, key, spec, native_unit)
+                    if (has_attribution and context and
+                            context.get("interpretation") == "upper_bound_when_regulated" and
+                            _number(value)):
+                        regulation = [row for row in attributed if isinstance(row, dict) and
+                            row.get("label") == context.get("regulation_measurement")]
+                        output_specs = [row for row in _spec_rows(block) if
+                            normalize_spec_label(str(row.get("name") or row.get("spec") or ""), kind) == "vout"]
+                        regulated = None
+                        reg_reason = ""
+                        if (len(regulation) == len(output_specs) == 1 and
+                                _number(regulation[0].get("native_value"))):
+                            regulated, reg_reason = _source_unit_value(
+                                regulation[0].get("native_value"), "vout", output_specs[0],
+                                regulation[0].get("native_unit"))
+                        bounds = output_specs[0] if len(output_specs) == 1 else {}
+                        edges = [bounds[edge] for edge in ("min", "max") if edge in bounds]
+                        if (not _number(regulated) or reg_reason or not edges or
+                                any(not _number(edge) for edge in edges) or
+                                _violates(regulated, bounds.get("min"), bounds.get("max")) or
+                                value < 0 or _number(spec.get("min")) or
+                                not _number(spec.get("max")) or value > spec["max"]):
+                            value = None
+                            unit_reason = "upper bound or paired regulation does not establish the original L5 limit"
+                    executed = (corner["simulator_run"] is True if "simulator_run" in corner else
+                                corner.get("executed") is True or isinstance(corner.get("execution"), dict)
+                                and corner["execution"].get("returncode") == 0)
+                    status, reason = "NOT_MEASURED", "native SPICE number is missing"
+                    if has_attribution and context and context.get("status") != "PASS":
+                        reason = context.get("detail") or "source measurement context is not established"
+                    if unit_reason:
+                        reason = unit_reason
+                    if _number(value) and executed:
+                        lo, hi = spec.get("min"), spec.get("max")
+                        malformed = any(edge in spec and spec[edge] is not None and not _number(spec[edge])
+                                        for edge in ("min", "max", "target"))
+                        if malformed:
+                            reason = "original numeric spec bound is malformed"
+                        elif _number(lo) or _number(hi):
+                            status = "FAIL" if _violates(value, lo if _number(lo) else None,
+                                                         hi if _number(hi) else None) else "PASS"
+                            reason = "native SPICE number compared with original L5 bounds"
+                        elif (_number(spec.get("target")) and target.get("key") == key
+                              and target.get("target_source") == "L5" and _number(target.get("tol"))):
+                            limit["tolerance"] = target["tol"]
+                            status = _verdict({key: value}, target)
+                            reason = "native SPICE number compared with original target and native tolerance"
+                        else:
+                            reason = "original numeric bounds or target tolerance are missing"
+                    elif _number(value):
+                        reason = "corner has no executed SPICE result; derived numbers are not measurements"
+                        value = None
+                    checks.append({"metric": f"{name}.{label}", "block": name, "name": label,
+                                   "value": value if _number(value) else None, "limit": limit,
+                                   "native_value": native_value if _number(native_value) else None,
+                                   "native_unit": native_unit,
+                                   "unit": spec.get("unit"), "corner": corner.get("name") or corner.get("corner") or corner.get("style"),
+                                   "status": status, "source": str(source), "report": str(report),
+                                   "reason": reason})
+                    if context:
+                        checks[-1]["measurement"] = context.get("label")
+                        checks[-1]["study"] = (corner.get("native_measurement_study") or {}).get("pre_result")
     return checks
 
 
