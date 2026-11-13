@@ -275,6 +275,10 @@ endmodule
     closure = verilog_model_closure([model], netlist_used_cells(netlist.read_text()))
     assert {"native_physical_corner", "native_supply0", "native_supply1"} <= set(closure["blackboxed"])
     assert closure["unresolved"] == closure["clashes"] == []
+    monkeypatch.setattr(replay, "_native_chain", lambda *args: replay.NativeChain(("f0", "f1"), {}, {
+        "native_physical_corner": frozenset({"VDD", "VSS"}),
+        "native_supply1": frozenset({"VDD"}), "native_supply0": frozenset({"VSS"}),
+    }))
     manifest = replay.prepare_two_pattern_replay(tmp_path, tmp_path / "patterns", state=state,
         config=config, report=report, model_name="transition")
     metrics = _run(manifest, state, tmp_path / "simulate")
@@ -286,16 +290,11 @@ def test_native_replay_fails_for_an_observable_functional_blackbox(tmp_path, mon
     state, config, report = _native_loc_report(tmp_path, monkeypatch)
     Path(config["CELL_VERILOG_MODELS"][0]).write_text(
         "module native_scan_ff(input CLK,SE,SI,D,output Q); endmodule\n")
-    manifest = replay.prepare_two_pattern_replay(tmp_path, tmp_path / "patterns", state=state,
-        config=config, report=report, model_name="transition")
-    directory = tmp_path / "simulate"
-    with pytest.raises(StepError, match="pattern replay verdict FAIL"):
-        _run(manifest, state, directory)
-    result = json.loads((directory / "pattern_replay_results.json").read_text())
-    assert result["verdict"] == "FAIL"
-    assert result["runs"][0]["compile_rc"] == 0
-    assert result["runs"][0]["sim_rc"] != 0
-    assert result["runs"][0]["good_machine_errors"] > 0
+    directory = tmp_path / "patterns"
+    with pytest.raises(StepException, match="NOT_MEASURED.*native_scan_ff"):
+        replay.prepare_two_pattern_replay(tmp_path, directory, state=state,
+            config=config, report=report, model_name="transition")
+    assert not (directory / "pattern_replay.json").exists()
 
 
 def test_native_replay_with_a_missing_functional_model_stays_unmeasured(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ bench; native ATPG supplies every response and the existing Icarus step judges i
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
@@ -33,6 +33,7 @@ class Port:
 class NativeChain:
     cells: tuple[str, ...]
     supplies: dict[str, int]
+    power_only_ports: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,44 @@ def _native_chain(database_path, config, controls):
                 for name in config.get(key) or []}
     supplies.update({port.getName(): int(port.getSigType() == "POWER")
                      for port in ports.values() if port.getSigType() in ("POWER", "GROUND")})
-    return NativeChain(names, supplies)
+    master_ports, conflicts = {}, set()
+    for instance in block.getInsts():
+        master = instance.getMaster()
+        if master is None:
+            continue
+        name = master.getName()
+        roles = frozenset((term.getName(), term.getSigType()) for term in master.getMTerms())
+        if name in master_ports and master_ports[name] != roles:
+            conflicts.add(name)
+        master_ports[name] = roles
+    power_only_ports = {
+        name: frozenset(pin for pin, _ in roles)
+        for name, roles in master_ports.items()
+        if name not in conflicts and roles and all(role in ("POWER", "GROUND") for _, role in roles)
+    }
+    return NativeChain(names, supplies, power_only_ports)
+
+
+def _power_only_model(master, files, native_ports):
+    from sdf_gate_sim import _MODULE_BODY_RE, strip_comments
+
+    if not native_ports:
+        return False
+    definitions = []
+    for path in files:
+        try:
+            text = strip_comments(Path(path).read_text(errors="replace"))
+        except OSError:
+            return False
+        definitions.extend(match.group() for match in _MODULE_BODY_RE.finditer(text)
+                           if match.group(1) == "module" and match.group(2) == master)
+    if len(definitions) != 1 or "`" in definitions[0]:
+        return False
+    try:
+        ports = _ports(definitions[0], master)
+    except StepException:
+        return False
+    return all(port.width == 1 and port.name in native_ports for port in ports)
 
 
 def _tv_port(raw, direction):
@@ -329,8 +367,10 @@ def _context(project, state, config):
     declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
                 for path in config.get(key) or []]
     closure = verilog_model_closure(declared, netlist_used_cells(text))
-    if closure["unresolved"] or closure["clashes"]:
-        _missing("has no complete native simulation models: " + str(closure))
+    blackboxed = [master for master in closure["blackboxed"]
+                  if not _power_only_model(master, closure["files"], chain.power_only_ports.get(master))]
+    if closure["unresolved"] or closure["clashes"] or blackboxed:
+        _missing("has no complete native simulation models: " + str({**closure, "blackboxed": blackboxed}))
     return ReplayContext(config["DESIGN_NAME"], ports, chain, controls, reset, period,
                          tuple(map(str, closure["files"])))
 
