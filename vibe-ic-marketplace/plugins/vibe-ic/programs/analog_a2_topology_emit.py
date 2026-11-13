@@ -1102,11 +1102,6 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
             "+ resistive feedback divider (Gray & Meyer ch.8; Rincon-Mora, "
             "Analog IC Design with Low-Dropout Regulators ch.2)"),
         "ports": ["vdd", "vss", "vref", "vout"],
-        "interface_pins": [
-            {"name": "vdd", "direction": "inout", "type": "power"},
-            {"name": "vss", "direction": "inout", "type": "ground"},
-            {"name": "vref", "direction": "input", "type": "analog"},
-            {"name": "vout", "direction": "output", "type": "analog"}],
         "rails": {"vdd": "vdd", "vss": "vss"},
         "internal_nets": ["nbias", "ntail", "nd1", "vg", "vfb"],
         "constants": {"l_unit": 20.0, "w_res": 0.35,
@@ -1589,14 +1584,6 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
             "1993; Razavi, IEEE SSC Magazine 2015) with a NAND set-reset "
             "latch holding the decision across the reset phase"),
         "ports": ["vdd", "vss", "vin", "vrefp", "vrefn", "clk", "bit_out"],
-        "interface_pins": [
-            {"name": "vdd", "direction": "inout", "type": "power"},
-            {"name": "vss", "direction": "inout", "type": "ground"},
-            {"name": "vin", "direction": "input", "type": "analog"},
-            {"name": "vrefp", "direction": "input", "type": "analog"},
-            {"name": "vrefn", "direction": "input", "type": "analog"},
-            {"name": "clk", "direction": "input", "type": "analog"},
-            {"name": "bit_out", "direction": "output", "type": "analog"}],
         "rails": {"vdd": "vdd", "vss": "vss"},
         # `vcm` and the last integrator's output `vint` are INTERNAL — they
         # were pins only for as long as nothing on the block generated the
@@ -7488,13 +7475,11 @@ def build_ir(block: str, btype: str, entry: Dict[str, Any],
     # GDS text and the Verilog view all say the SAME word as the RTL that
     # instantiates the block. See `bind_ports_to_declaration` for the rule and
     # for the measured failure that motivated it.
-    if "interface_pins" in lib:
-        ir["interface_pins"] = [dict(pin) for pin in lib["interface_pins"]]
     _declared = declared_interface_pins(project, block)
     _pmap, _prefusal = bind_ports_to_declaration(ir["ports"], _declared)
     _renames = {k: v for k, v in _pmap.items() if k != v}
     if _renames:
-        for _key in ("ports", "interface_pins", "rails", "internal_nets", "devices",
+        for _key in ("ports", "rails", "internal_nets", "devices",
                      "constants", "device_param_exprs", "measurements",
                      "testbench", "stimulus", "input_drain_cascodes", "folded_first_stage", "miller_nulling",
                      "loop_declaration", "startup_reset", "incremental_startup", "ota1_options", "ota_bias_network"):
