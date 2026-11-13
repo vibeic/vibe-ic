@@ -523,3 +523,31 @@ def test_public_block_drc_reports_real_klayout_counts_for_all_blocks(tmp_path, m
     assert result["metrics"].get("klayout__drc_error__count") == expected
     assert "magic__illegal_overlap__count" not in result["metrics"]
     assert "design__lvs_error__count" not in result["metrics"]
+
+
+@pytest.mark.parametrize('values,expected', [
+    ([{'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0},
+      {'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0}], (0, 0)),
+    ([{'magic__illegal_overlap__count': 2, 'design__lvs_error__count': 1},
+      {'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 3}], (2, 4)),
+    ([{'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0},
+      {'magic__illegal_overlap__count': 0}], (0, None)),
+    ([{'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0},
+      {'magic__illegal_overlap__count': True, 'design__lvs_error__count': 0}], (None, 0)),
+])
+def test_public_block_lvs_counts_require_each_native_block(tmp_path, monkeypatch, values, expected):
+    project = project_at(tmp_path)
+    doc = project / 'phase1/generated_docs/L5_ADI_SPEC.json'
+    body = json.loads(doc.read_text())
+    body['analog_blocks'].append({'name': 'second', 'type': 'ldo'})
+    doc.write_text(json.dumps(body))
+    output = tmp_path / 'output'
+    output.mkdir()
+    def dispatch(_step, _project, block, _options, _run):
+        index = 0 if block['name'] == 'unit' else 1
+        return {'native_ran': True, 'status': 'PASS', 'metrics': {
+            'librelane_lvs': {'metrics': values[index]}}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    result = analog.execute(project, output, {'step': 'analog_block_physical_verification'}, CapturedCommands(output))
+    assert (result['metrics'].get('magic__illegal_overlap__count'),
+            result['metrics'].get('design__lvs_error__count')) == expected
