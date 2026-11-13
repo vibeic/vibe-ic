@@ -702,6 +702,35 @@ def test_actual_chip_eqy_conditions_the_core_facing_scan_pad(tmp_path, change):
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
 
 
+def test_actual_scan_eqy_keeps_unconnected_power_ports_as_arbitrary_inputs(tmp_path):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": {"functional_values": {"shift": 0}}}}))
+    gold, gate, liberty, pads, lef = [tmp_path / name for name in
+                                     ("gold.v", "gate.v", "cells.lib", "pads.v", "pads.lef")]
+    gold.write_text("module unit(input a,inout power,output y);\n"
+                    "POWERPAD supply(.P(power));\nassign y=a;endmodule\n")
+    gate.write_text("module unit(input a,shift,serial,inout power,output y,serial_out);"
+                    "assign y=shift?serial:a;assign serial_out=a;endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    pads.write_text("(* blackbox *) module POWERPAD(inout P);endmodule\n")
+    lef.write_text("MACRO POWERPAD\n CLASS PAD POWER ;\n PIN P\n"
+                   " DIRECTION INOUT ;\n USE POWER ;\n END P\nEND POWERPAD\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(liberty)]}, "PAD_VERILOG_MODELS": [str(pads)],
+              "PAD_LEFS": [str(lef)]}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert "native_steps" in result, result
+    rows = {row["name"]: row["status"] for row in result["native_steps"]}
+    assert rows["Yosys.EQY.Core"] == "PASS", result
+    assert rows["Yosys.Wrapper"] == "FAIL", result
+    assert result["metrics"]["unproved_equivalence"] > 0, result
+
+
 def test_ambiguous_reset_declarations_do_not_invent_a_boundary(tmp_path):
     reset_docs(tmp_path)
     assert reset_boundary(tmp_path) == (("clk", "posedge"), ("rst_n", "active_low"))
