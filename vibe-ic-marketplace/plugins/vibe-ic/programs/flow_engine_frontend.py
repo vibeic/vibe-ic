@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict
 import json
 import os
@@ -432,13 +433,36 @@ class OwnerSession:
                 sources.append(source if source.is_absolute() else self.project / source)
         if self.log:
             sources.append(self.log)
+        sources = [source for source in dict.fromkeys(sources) if source.is_file()]
+        destinations = {source: directory / source.name for source in sources}
+        names = Counter(source.name for source in sources)
+        private = [source for source, target in destinations.items()
+                   if names[source.name] > 1 or target.is_dir() or target.is_symlink()
+                   or (target.exists() and not target.samefile(source)
+                       and any(target.samefile(other) for other in sources))]
+        if private:
+            flat_names = {source.name for source in sources if source not in private}
+            generation = 1
+            while True:
+                publication = directory / f"owner-outputs-{generation}"
+                generation += 1
+                if publication.name in flat_names:
+                    continue
+                try:
+                    publication.mkdir(exist_ok=False)
+                    break
+                except FileExistsError:
+                    continue
+            canonical = {source: source.parent.resolve() / source.name for source in private}
+            common = Path(os.path.commonpath([path.parent for path in canonical.values()]))
+            for index, source in enumerate(private):
+                destinations[source] = publication / f"{index:04d}" / canonical[source].relative_to(common)
         reports = []
-        for source in dict.fromkeys(sources):
-            if source.is_file():
-                destination = directory / source.name
-                if source != destination:
-                    shutil.copyfile(source, destination)
-                reports.append(str(destination))
+        for source, destination in destinations.items():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if not destination.exists() or not destination.samefile(source):
+                shutil.copyfile(source, destination)
+            reports.append(str(destination))
         return {"ran": bool(own) or authoring, "exit_code": None, "metrics": metrics,
                 "reports": reports, "tool_seconds": sum(item["tool_seconds"] for item in tools),
                 "native_steps": [*native, *tools],
