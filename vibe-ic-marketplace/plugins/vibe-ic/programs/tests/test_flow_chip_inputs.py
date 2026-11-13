@@ -601,6 +601,51 @@ def test_supplemental_pad_parameters_preserve_conflicting_default_refusal(tmp_pa
         chip._side_ports(tmp_path, ports)
 
 
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+def test_signal_first_fenced_tables_do_not_configure_non_dft_pads(tmp_path, marker):
+    _write(tmp_path / "input/docs/interface.md", marker + "markdown\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `example_signal` | input | South |\n" + marker + "\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("section", [
+    "Optional test pads", "Future test pads", "Example bond map", "Pads not bonded in this revision",
+])
+def test_signal_first_noncurrent_sections_do_not_configure_non_dft_pads(tmp_path, section):
+    _write(tmp_path / "input/docs/interface.md", "# " + section + "\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+def test_signal_first_section_scope_covers_nested_headings_and_ends_at_sibling(tmp_path):
+    _write(tmp_path / "input/docs/interface.md", "# Future test interface\n"
+           "## Pad interface\n### Signal assignments\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `example_signal` | input | North |\n\n"
+           "## Another child section\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `another_example` | input | West |\n\n"
+           "# Current chip interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
 @pytest.mark.parametrize("constant", [False, True])
 def test_native_pad_sdc_models_dc_bonds_and_preserves_dynamic_outputs(inputs, constant):
     import shutil
