@@ -135,6 +135,7 @@ def test_delivery_words_do_not_replace_a_bound_test_requirement(tmp_path, text):
     ("DFT is required in the delivered chip.", "REQUIRED"),
     ("Scan insertion is mandatory. DFT remains undecided.", "UNDETERMINED"),
     ("Scan insertion is mandatory. Is DFT required?", "UNDETERMINED"),
+    ("Scan insertion is mandatory. Whether to include it in this delivery remains open.", "UNDETERMINED"),
 ])
 def test_complete_predicates_and_current_uncertainty_control_the_intent(tmp_path, text, status):
     docs = tmp_path / "input/docs"

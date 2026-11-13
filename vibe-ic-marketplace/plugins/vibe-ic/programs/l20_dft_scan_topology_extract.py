@@ -68,7 +68,7 @@ _INTENT_ADMIN_ACTION_RE = re.compile(
 _INTENT_DELIVERY_RE = re.compile(
     r"\b(?:acceptance|deliverables?|delivery\s+(?:items|scope|includes)|contract\s+(?:includes|covers))\b|验收|驗收|交付(?:项|項|内容|內容|清单|清單|范围|範圍)", re.I)
 _INTENT_SCOPE_RE = re.compile(
-    r"\b(?:includ\w*|requir\w*|options?|scope|deliver\w*|revision|contract)\b|是否|需求|要求|范围|範圍|交付|本版|这版|這版", re.I)
+    r"\b(?:includ\w*|requir\w*|options?|scope|deliver\w*|revision|contract)\b|需求|要求|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|\bnon[-\s]|-free\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
 _TEST_HEADS = {
@@ -163,8 +163,7 @@ def _open_test_intent(text: str) -> bool:
     question = text.rstrip().endswith(("?", "？")) and _REQUIREMENT_RE.search(text)
     if _test_objects(text) and (pending or question):
         return True
-    explicit = any(match.group(0).lower() not in {"if", "whether", "是否"} for match in pending)
-    return bool(explicit and _INTENT_SCOPE_RE.search(text))
+    return bool(pending and _INTENT_SCOPE_RE.search(text))
 
 
 def _delivered_test_claim(text: str) -> bool:
