@@ -25,7 +25,7 @@ What stays vibe-ic's (the gate), applied to the tool's result:
   native driver waveform, the same cell view/models/PVT and actual dcalc
   slew/Ceff. The expected design delay is their original bilinear sum plus
   the unchanged STA wire residual. Raw error, PDK gap and design residual
-  are all retained. Incomplete references leave the raw comparison intact;
+  are all retained. Incomplete selected references cannot produce a PASS;
 * the SPEF-MUTATION CONTROL: every `*CAP` (and `*D_NET` total) is scaled by
   ``MUTATION_FACTOR`` and the same start/end pins are re-timed and
   re-simulated. A SPICE delay that does not move is not a post-layout
@@ -89,6 +89,7 @@ import time
 import re
 import subprocess
 import sys
+from decimal import Decimal, InvalidOperation, localcontext
 from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -1020,22 +1021,82 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     argv = (['ngspice', '-b'] if arm['simulator'] == 'ngspice' else ['Xyce']) + [str(deck.with_suffix('.run.sp'))]
     result['executions'].append({'tool': arm['simulator'], 'rc': sim.returncode,
                                  'argv': argv, 'script': str(deck.with_suffix('.run.sp')), 'log': str(log)})
-    got = measure(deck, arm['simulator'], parsed, hdr)
     if sim.returncode != 0:
         got = {'status': 'NOT_MEASURED', 'reason': 'native reference simulator exited non-zero'}
+    elif _ngspice_transient_aborted(arm['simulator'], sim):
+        got = {'status': 'NOT_MEASURED', 'reason': 'native reference transient aborted'}
+    elif not getattr(sim, '_vibeic_transient_complete', False):
+        got = {'status': 'NOT_MEASURED', 'reason': 'native reference transient did not reach its stop time'}
+    else:
+        got = measure(deck, arm['simulator'], parsed, hdr, getattr(sim, '_vibeic_wave_path', None))
+    if getattr(sim, '_vibeic_wave_path', None):
+        result['waveform'] = str(sim._vibeic_wave_path)
     result.update(got, sta_ns=stages[0]['sta_delay_ns'], deck=str(deck))
     write_json(directory / 'result.json', result)
     return result
 
 
-def measure(deck: Path, simulator: str, sta: dict, header: dict) -> Dict[str, Any]:
+def _waveform_reached_stop(deck: Path, wave: Path, simulator: str) -> bool:
+    """Compare the final native table time with the deck's requested stop."""
+    try:
+        match = re.search(r'^\.tran\s+\S+\s+(\S+)', deck.read_text(errors='replace'), re.M | re.I)
+        number = re.fullmatch(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmunpf])?',
+                              match.group(1), re.I) if match else None
+        if number is None:
+            return False
+        scale = {'': '1', 't': '1e12', 'g': '1e9', 'meg': '1e6', 'k': '1e3',
+                 'm': '1e-3', 'u': '1e-6', 'n': '1e-9', 'p': '1e-12', 'f': '1e-15'}
+        stop = Decimal(number[1]) * Decimal(scale[(number[2] or '').lower()])
+        if not stop.is_finite() or stop <= 0:
+            return False
+        with wave.open(errors='replace') as stream:
+            first = stream.readline()
+            comma = ',' in first
+            split = (lambda line: [field.strip() for field in line.split(',')]) if comma else str.split
+            head = split(first)
+            time_column = next(i for i, name in enumerate(head) if name.lower() == 'time')
+            last = None
+            trailer = False
+            for line in stream:
+                if not line.strip():
+                    continue
+                if simulator == 'xyce' and line.strip() == 'End of Xyce(TM) Simulation':
+                    if trailer:
+                        return False
+                    trailer = True
+                    continue
+                if trailer:
+                    return False
+                last = split(line)
+        if last is None or len(last) != len(head):
+            return False
+        observed = Decimal(last[time_column])
+        if not observed.is_finite() or observed <= 0:
+            return False
+        # Native table text rounds the final time to its printed precision.
+        quantum = Decimal(1).scaleb(observed.as_tuple().exponent)
+        with localcontext() as context:
+            context.prec = max(50, len(observed.as_tuple().digits) + len(stop.as_tuple().digits) + 4)
+            return stop.quantize(quantum) == observed
+    except (OSError, ValueError, InvalidOperation, StopIteration, IndexError):
+        return False
+
+
+def _ngspice_transient_aborted(simulator: str, result: subprocess.CompletedProcess) -> bool:
+    return simulator == 'ngspice' and bool(re.search(
+        r'^\s*tran simulation\(s\) aborted\s*$', result.stdout + '\n' + result.stderr,
+        re.I | re.M))
+
+
+def measure(deck: Path, simulator: str, sta: dict, header: dict,
+            wave_path: Optional[Path] = None) -> Dict[str, Any]:
     """Same STA pins/edges, using OpenSTA's absolute delay-card thresholds.
 
     Native cards account for each pin's related power and ground. Their
     input-threshold basis also applies to the endpoint; the former global
     header/output-percentage approximation is not a per-pin declaration.
     """
-    wave_path = xyce_table(deck) if simulator == 'xyce' else deck.with_suffix('.wave')
+    wave_path = wave_path or (xyce_table(deck) if simulator == 'xyce' else deck.with_suffix('.wave'))
     if not wave_path.is_file():
         return {'status': 'NOT_MEASURED', 'reason': 'no waveform'}
     start = sta.get('start_row') or sta['rows'][0]
@@ -1111,7 +1172,10 @@ def xyce_table(deck: Path) -> Path:
     tool's deck names (`format=csv`), else Xyce's default `<netlist>.prn`."""
     m = re.search(r'^\.print\s+tran\b[^\n]*?\bfile=(\S+)', deck.read_text(errors='replace'),
                   re.M | re.I)
-    return Path(m.group(1)) if m else deck.with_suffix('.run.sp.prn')
+    if not m:
+        return deck.with_suffix('.run.sp.prn')
+    table = Path(m.group(1))
+    return table if table.is_absolute() else deck.parent / table
 
 
 def runnable_subckts(text: str, deck_dir: Path) -> str:
@@ -1147,8 +1211,17 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
         # `v(u_core\/a/CLK)` in a control line is "no such vector").
         vectors = ' '.join('v(' + n.lower().replace('\\', '\\\\') + ')' for n in names)
         run = f'tran {step_s:.6g} {stop}' if step_s else 'run'
+        # Reserve a fresh normal output exclusively. If a prior file or alias
+        # already exists, keep it intact and use a private location instead.
+        wave = deck.with_suffix('.wave')
+        try:
+            wave.touch(exist_ok=False)
+        except FileExistsError:
+            import tempfile
+            output_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-ngspice-', dir=deck.parent))
+            wave = output_dir / 'wave.dat'
         control = (f'.control\nset wr_vecnames\nset wr_singlescale\n{run}\n'
-                   f'wrdata {deck.with_suffix(".wave")} {vectors}\nquit\n.endc\n')
+                   f'wrdata {wave} {vectors}\nquit\n.endc\n')
         # `quit`: in batch mode ngspice otherwise runs the deck's own `.tran`
         # card after the control block (MEASURED on spm: the 1e-13 card took
         # 30-57 min after the control-block transient had finished in ~1 min).
@@ -1156,11 +1229,42 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
         # doubled backslashes above as escapes and undo them.
         runnable.write_text(re.sub(r'^\.end\s*$', lambda _m: control + '.end', text,
                                    flags=re.M))
-        return _docker(image, project, mounts, ['ngspice', '-b', str(runnable)], deck.parent)
+        result = _docker(image, project, mounts, ['ngspice', '-b', str(runnable)], deck.parent)
+        result._vibeic_wave_path = wave
+        result._vibeic_transient_complete = _waveform_reached_stop(deck, wave, simulator)
+        return result
     if step_s:
         text = re.sub(r'^\.tran\s+\S+', f'.tran {step_s:.6g}', text, count=1, flags=re.M | re.I)
+    # Do not trust a deck's output filename as a cleanup target. A unique
+    # directory gives this invocation its own waveform without touching any
+    # prior file, including paths reached through symlinks or parent traversal.
+    import tempfile
+    output_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-xyce-', dir=deck.parent))
+    outputs = []
+    primary = []
+    def output_file(match):
+        # Join SPICE continuation lines before replacing file=, so an output
+        # path cannot hide on a continuation of the .print directive.
+        line = re.sub(r'\r?\n[ \t]*\+[ \t]*', ' ', match.group(0))
+        kind = re.match(r'(?i)^[ \t]*\.print[ \t]+(\S+)', line)
+        is_tran = kind and kind.group(1).lower() == 'tran'
+        extension = '.csv' if re.search(r'(?i)\bformat\s*=\s*csv\b', line) else '.prn'
+        output = output_dir / f'wave-{len(outputs)}{extension}'
+        outputs.append(output)
+        if is_tran and not primary:
+            primary.append(output)
+        pattern = r'(?i)\bfile\s*=\s*(?:"[^"]*"|\'[^\']*\'|\S+)'
+        line = re.sub(pattern, '', line)
+        return re.sub(r'(?i)^([ \t]*\.print[ \t]+\S+)',
+                      lambda m: m.group(1) + f' file={output}', line, count=1)
+    text = re.sub(r'(?im)^[ \t]*\.print[ \t]+\S+[^\r\n]*(?:\r?\n[ \t]*\+[^\r\n]*)*',
+                  output_file, text)
+    wave = primary[0] if primary else output_dir / 'missing-transient-output'
     runnable.write_text(text)
-    return _docker(image, project, mounts, ['Xyce', str(runnable)], deck.parent)
+    result = _docker(image, project, mounts, ['Xyce', str(runnable)], deck.parent)
+    result._vibeic_wave_path = wave
+    result._vibeic_transient_complete = _waveform_reached_stop(deck, wave, simulator)
+    return result
 
 
 def mutate_spef(source: Path, factor: float, out: Path) -> Dict[str, Any]:
@@ -1347,15 +1451,20 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
         sim = _simulate(deck, simulator, arm['image'], arm['project'], arm['mounts'],
                         step_s=step)
         deck.with_suffix('.log').write_text(sim.stdout + '\n' + sim.stderr)
-        got = measure(deck, simulator, parsed, header)
+        if sim.returncode != 0:
+            got = {'status': 'NOT_MEASURED', 'reason': 'simulator exited non-zero'}
+        elif _ngspice_transient_aborted(simulator, sim):
+            got = {'status': 'NOT_MEASURED', 'reason': 'native transient aborted'}
+        elif not getattr(sim, '_vibeic_transient_complete', False):
+            got = {'status': 'NOT_MEASURED', 'reason': 'native transient did not reach its stop time'}
+        else:
+            got = measure(deck, simulator, parsed, header, getattr(sim, '_vibeic_wave_path', None))
         row.update(tran_step_ns=step * 1e9, deck_tran_step_ns=asked * 1e9,
                    simulator_execution={'tool': simulator, 'rc': sim.returncode,
                        'argv': (['ngspice', '-b'] if simulator == 'ngspice' else ['Xyce'])
                                + [str(deck.with_suffix('.run.sp'))],
                        'script': str(deck.with_suffix('.run.sp')),
                        'log': str(deck.with_suffix('.log'))})
-        if sim.returncode != 0:
-            got = {'status': 'NOT_MEASURED', 'reason': 'simulator exited non-zero'}
         sta_derated_ns = parsed['path_delay_ns']
         sta_ns = sta_derated_ns / late_derate
         stages = path_stages(parsed['rows'], arm['liberty_text'])
@@ -1369,6 +1478,8 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
         row.update(startpoint=parsed['startpoint'], endpoint=parsed['endpoint'],
                    sta_ns=sta_ns, sta_derated_ns=sta_derated_ns, ocv_late_derate=late_derate,
                    stages=len(stages), sim_rc=sim.returncode, **got)
+        if getattr(sim, '_vibeic_wave_path', None):
+            row['waveform'] = str(sim._vibeic_wave_path)
         if getattr(sim, '_vibeic_lifecycle', None):
             row['lifecycle'] = sim._vibeic_lifecycle
         if got.get('status') == 'MEASURED':
@@ -1386,6 +1497,10 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
                         reference_arm, refs / str(index), source, request))
                 row['pdk_characterisation'] = characterisation
                 row.update(_scc.native_path_comparison(row))
+                references = characterisation.get('references', [])
+                if (not characterisation.get('complete')
+                        or any(ref.get('status') != 'MEASURED' for ref in references)):
+                    row.update(status='NOT_MEASURED', reason='selected native reference was not measured')
         return row
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1399,9 +1514,13 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
 def judge(arm: Dict[str, Any], mutated: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """CORRELATED only when every measured path is within its derived
     tolerance AND responds to the SPEF mutation."""
-    rows = [r for r in arm['paths'] if r.get('status') == 'MEASURED']
+    paths = arm['paths']
+    rows = [r for r in paths if r.get('status') == 'MEASURED']
+    incomplete = any(r.get('status') != 'MEASURED' for r in paths)
+    incomplete |= any(r.get('status') != 'MEASURED' for r in (mutated or {}).get('paths', []))
     if not rows:
-        return {'verdict': 'NOT_MEASURED', 'reason': 'no path was simulated'}
+        return {'verdict': 'NOT_MEASURED', 'reason': 'no path was simulated',
+                'incomplete': incomplete}
     response = []
     for row in rows:
         other = next((m for m in (mutated or {}).get('paths') or []
@@ -1427,8 +1546,11 @@ def judge(arm: Dict[str, Any], mutated: Optional[Dict[str, Any]]) -> Dict[str, A
                'MUTATION_NOT_MEASURED' if unmeasured else
                'CORRELATED' if verdicts == {'CORRELATED'} else
                'TOLERANCE_UNDERIVABLE')
+    if incomplete and verdict == 'CORRELATED':
+        verdict = 'NOT_MEASURED'
     return {'verdict': verdict, 'worst_path': worst['path'],
-            'worst_error_pct': worst.get('error_pct'), 'mutation': response}
+            'worst_error_pct': worst.get('error_pct'), 'mutation': response,
+            'incomplete': incomplete}
 
 
 def _tran_step_ns(deck: Any) -> float:
@@ -1461,6 +1583,11 @@ def step_verdict(judgments: Dict[str, Dict[str, Any]],
     * No CORRELATED arm: the measured arms' verdict (FAIL), or NOT_MEASURED.
     """
     verdicts = {s: (j or {}).get('verdict') for s, j in judgments.items()}
+    incomplete = [s for s, j in judgments.items() if (j or {}).get('incomplete')]
+    if incomplete and all(v in ('CORRELATED', 'NOT_MEASURED', 'MUTATION_NOT_MEASURED',
+                                'TOLERANCE_UNDERIVABLE', None) for v in verdicts.values()):
+        return {'verdict': 'NOT_MEASURED', 'verdict_basis': 'INCOMPLETE_SELECTED_PATHS',
+                'not_measured': sorted(incomplete)}
     correlated = sorted(s for s, v in verdicts.items() if v == 'CORRELATED')
     unmeasured = sorted(s for s, v in verdicts.items() if v in ('NOT_MEASURED', None))
     others = sorted(s for s in verdicts if s not in correlated and s not in unmeasured)

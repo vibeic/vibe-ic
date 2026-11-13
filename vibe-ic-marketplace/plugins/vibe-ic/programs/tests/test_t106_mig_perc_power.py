@@ -730,6 +730,7 @@ def _wps_edge(calls):
                 q = 0.0 if t >= 0.5e-9 + 0.71e-9 else 4.5
                 d = 0.0 if t >= 0.5e-9 + 0.71e-9 + cone else 4.5
                 rows.append(f' {t} {clk} {q} {d}\n')
+            rows.append(' 2e-08 4.5 0.0 0.0\n')
             write(Path(wrdata[0]), ''.join(rows))
             return SimpleNamespace(returncode=0, stdout='', stderr='')
         raise AssertionError(argv)
