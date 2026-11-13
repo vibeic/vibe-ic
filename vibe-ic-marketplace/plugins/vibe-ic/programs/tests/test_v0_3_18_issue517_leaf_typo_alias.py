@@ -24,76 +24,8 @@ import _progress_run as _pr  # noqa: E402
 
 # ── detection: positive (typo) cases ────────────────────────────────────
 
-def test_detect_whole_name_typos():
-    assert L.detect_leaf_typo("substractor") == "subtractor"
-    assert L.detect_leaf_typo("multipler") == "multiplier"
-    assert L.detect_leaf_typo("accumulater") == "accumulator"
-    assert L.detect_leaf_typo("comparater") == "comparator"
-
-
-def test_detect_token_typo_in_compound():
-    # exactly one token is a typo → corrected, other tokens preserved.
-    assert L.detect_leaf_typo("fast_multipler") == "fast_multiplier"
-    assert L.detect_leaf_typo("pipelined_substractor") == "pipelined_subtractor"
-
 
 # ── detection: corpus-sweep — must NOT false-fire ───────────────────────
-
-def test_correct_canonical_leaf_does_not_fire():
-    for good in ("counter", "multiplier", "divider", "register", "shifter",
-                 "decoder", "fast_multiplier", "pipelined_subtractor"):
-        assert L.detect_leaf_typo(good) is None, good
-
-
-def test_far_and_short_leaves_do_not_fire():
-    # novel / unrelated names and short abbreviations stay untouched.
-    for novel in ("my_block", "fifo", "alu", "mux", "ram", "addr", "spi_core",
-                  "frobnicator", "widget", "top", "dut", "uart_tx"):
-        assert L.detect_leaf_typo(novel) is None, novel
-
-
-def test_legitimate_english_word_forms_do_not_fire():
-    # ADVERSARIAL-REVIEW REGRESSION (#517): inflected real words sit at
-    # edit-distance 1 from canonical -er/-or terms but are NOT typos — they are
-    # ordinary RTL signal/module names (past-tense, plural, gerund). None may
-    # be aliased.
-    legit = [
-        "shifted",     # vs shifter   (d1, -ed)
-        "encoded",     # vs encoder   (d1, -ed)
-        "decoded",     # vs decoder   (d1, -ed)
-        "scheduled",   # vs scheduler (d1, -ed)
-        "counters",    # vs counter   (d1, plural)
-        "registers",   # vs register  (d1, plural)
-        "decoders",    # plural
-        "encoders",    # plural
-        "shifting",    # gerund
-        "counting",    # gerund
-        "recorder",    # real word, d2 from decoder/encoder
-        "resister",    # real word, d1 from register
-        "reminder",    # real word
-    ]
-    for w in legit:
-        assert L.detect_leaf_typo(w) is None, f"false-fire on legit word {w!r}"
-
-
-def test_distance_two_typos_are_not_auto_aliased():
-    # honest limit: a distance-2 (transposition / double) typo is NOT rescued
-    # — the single-edit restriction trades that coverage for false-fire safety.
-    # `recorder` (d2 from decoder) must NOT alias to a HW term.
-    assert L.detect_leaf_typo("recorder") is None
-
-
-def test_british_spelling_variants_do_not_fire():
-    # RE-REVIEW REGRESSION (#517 round-2): British -iser spelling is an
-    # intentional variant, not a typo — handled as a CLASS (s↔z), not one word.
-    for brit in ("normaliser", "serialiser", "deserialiser"):
-        assert L.detect_leaf_typo(brit) is None, brit
-
-
-def test_real_agent_noun_collisions_do_not_fire():
-    # RE-REVIEW REGRESSION (#517 round-2): real verb+er agent nouns at d1.
-    for word in ("diviner", "deceiver", "resister"):
-        assert L.detect_leaf_typo(word) is None, word
 
 
 def test_emit_skips_when_canonical_module_already_exists(tmp_path):
@@ -112,16 +44,6 @@ def test_emit_skips_when_canonical_module_already_exists(tmp_path):
     # but no NEW divider.v wrapper clobbered/duplicated the existing module:
     # the pre-existing divider.v is untouched (still the real module).
     assert "assign y = ~clk" in (tmp_path / "divider.v").read_text()
-
-
-def test_two_typo_tokens_is_ambiguous_no_fire():
-    # more than one typo token → do not guess.
-    assert L.detect_leaf_typo("substractor_multipler") is None
-
-
-def test_empty_and_garbage():
-    assert L.detect_leaf_typo("") is None
-    assert L.detect_leaf_typo("   ") is None
 
 
 # ── emit + elaborate BOTH spellings ─────────────────────────────────────
@@ -179,14 +101,6 @@ def test_main_no_typo_is_success_no_wrapper(tmp_path):
     assert sorted(p.name for p in tmp_path.glob("*.v")) == ["d.v"]
 
 
-def test_main_typo_writes_wrapper(tmp_path):
-    rtl = tmp_path / "design.v"
-    rtl.write_text(_leaf_rtl("substractor"))
-    rc = L.main(["--rtl", str(rtl), "--leaf", "substractor"])
-    assert rc == 0
-    assert (tmp_path / "subtractor.v").is_file()
-
-
 # ── REOPEN REGRESSION (#517): parameterized ANSI module (fixed_point target) ──
 
 def _param_leaf_rtl(leaf: str) -> str:
@@ -209,7 +123,7 @@ def test_parameterized_module_parses_and_emits(tmp_path):
     pblock, pnames = L.parse_module_params(rtl.read_text(), "substractor")
     assert pblock is not None and "parameter N" in pblock
     assert pnames == ["N"]
-    rc = L.main(["--rtl", str(rtl), "--leaf", "substractor"])
+    rc = L.main(["--rtl", str(rtl), "--leaf", "substractor", "--alias", "subtractor"])
     assert rc == 0
     assert (tmp_path / "subtractor.v").is_file()
 
@@ -219,7 +133,7 @@ def test_parameterized_wrapper_elaborates_both_spellings(tmp_path):
     # forward the parameter, else its `[N-1:0]` ports reference an undefined N.
     rtl = tmp_path / "design.v"
     rtl.write_text(_param_leaf_rtl("substractor"))
-    L.main(["--rtl", str(rtl), "--leaf", "substractor"])
+    L.main(["--rtl", str(rtl), "--leaf", "substractor", "--alias", "subtractor"])
     wrap = (tmp_path / "subtractor.v")
     assert wrap.is_file()
     wtxt = wrap.read_text()
@@ -234,38 +148,6 @@ def test_parameterized_wrapper_elaborates_both_spellings(tmp_path):
             [iv, "-g2012", "-s", top, "-o", str(tmp_path / f"{top}.out"),
              str(rtl), str(wrap)], capture_output=True, text=True)
         assert r.returncode == 0, f"{top}: {r.stderr}"
-
-
-def test_wired_into_phase2_runner(tmp_path):
-    # REOPEN REGRESSION (#517): the program must be ACTUALLY CALLED by the
-    # runner (it was dormant — referenced only by skill prose). The phase2
-    # step sweeps rtl/ and auto-emits the alias.
-    import sys as _sys
-    _sys.path.insert(0, str(PROGRAMS))
-    import design_one_shot_runner as P
-    import _path_layout as _pl
-    rtl_dir = _pl.rtl_dir(tmp_path)
-    rtl_dir.mkdir(parents=True)
-    (rtl_dir / "substractor.v").write_text(_param_leaf_rtl("substractor"))
-    r = P.step_leaf_typo_aliases(tmp_path)
-    assert r.status == "PASS", (r.status, r.detail)
-    assert (rtl_dir / "subtractor.v").is_file()
-    # idempotent + collision-safe: re-run emits nothing new.
-    r2 = P.step_leaf_typo_aliases(tmp_path)
-    assert r2.status == "NOT_APPLICABLE"
-
-
-def test_step_skips_when_no_typo(tmp_path):
-    import sys as _sys
-    _sys.path.insert(0, str(PROGRAMS))
-    import design_one_shot_runner as P
-    import _path_layout as _pl
-    rtl_dir = _pl.rtl_dir(tmp_path)
-    rtl_dir.mkdir(parents=True)
-    (rtl_dir / "counter.v").write_text(_leaf_rtl("counter"))
-    r = P.step_leaf_typo_aliases(tmp_path)
-    assert r.status == "NOT_APPLICABLE"
-    assert not (rtl_dir / "subtractor.v").exists()
 
 
 # ── REOPEN ROUND-3 REGRESSIONS (#517) ───────────────────────────────────

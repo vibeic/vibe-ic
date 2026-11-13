@@ -107,7 +107,6 @@ def rtl_owner(project, route):
     if first in {"1", "D09", "rtl_authoring"}:
         plan.append(owner.step_rtl_gen(project, ic_class))
         plan.append(owner.step_reused_ip_consume(project, top))
-        plan.append(owner.step_leaf_typo_aliases(project))
         plan.append(owner.step_reset_clock_variant_aliases(project, top))
     if last not in {"1", "D09", "rtl_authoring"}:
         plan.append(native_lint(project, top, route.get("container")))
@@ -525,8 +524,6 @@ def native_diagnostics(process, argv, project, require_phase2=True):
                 "argv": argv, "rc": process.rc}
     return {"status": "REPORTS_AVAILABLE", "fresh_reports": [name],
             "argv": argv, "rc": process.rc, "native_verdict": report.get("verdict", "NOT_MEASURED")}
-
-
 
 
 def run_public(args):

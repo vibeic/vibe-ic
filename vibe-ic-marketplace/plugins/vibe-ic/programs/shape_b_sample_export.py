@@ -6,12 +6,8 @@ Copying only an inner module can omit an interface wrapper or dependency even
 when a standalone syntax check succeeds. Selection prefers a generated
 reset/clock wrapper, then an explicitly stated top, then the leaf name.
 
-The compatibility helpers parse supplied instantiation text, infer positional
-bindings where direction and width give a unique mapping, and compare export
-elaboration before using a reordered file. Other helpers fold generated alias
-files and add passthrough parameter declarations. These are legacy interface
-transformations, not behavioral specifications. Their source authority is a
-separate concern from whether the exported hierarchy elaborates.
+Export preserves the reviewed interface. It does not discover testbenches,
+change ports to match an external binding, or add unused parameters.
 
 Export does not establish functional correctness. Ambiguous mappings leave
 the original source unchanged; dependencies must remain complete."""
@@ -32,7 +28,6 @@ if str(HERE) not in sys.path:
 
 import _path_layout as _pl  # noqa: E402
 import reset_clock_variant_alias as _rcv  # noqa: E402
-import port_convention_corpus as _pcc  # noqa: E402
 import spec_conformance_check as _scc  # noqa: E402
 import emit_attestation as _ea  # noqa: E402
 
@@ -193,22 +188,6 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
                     f"{inner!r} which is NOT in the exported file — scorer hits "
                     f"'Unknown module type: {inner}'")
 
-    # Run the existing phase-form detector on the selected exported hierarchy.
-    # Its structural finding does not supply a missing phase requirement.
-    try:
-        import clock_divider_phase_form_check as _cdp  # noqa: E402
-        _pf = _cdp.analyze(txt)
-        if _pf.get("phase_risky"):
-            _f = _pf["findings"][0]
-            problems.append(
-                f"clock-divider phase-form trap: output {_f['output']!r} ORs "
-                f"intermediates {_f['or_operands']} but {_f['self_toggled']} is a "
-                f"SELF-TOGGLE (`X <= ~X`) — the reset-0 toggle form is phase-INVERTED "
-                f"on the first cycle and the TB rejects it. Use the level-decode form "
-                f"`clk_divK <= (cntK < N/2)`, each intermediate reset HIGH (`1'b1`).")
-    except Exception:
-        pass
-
     # D. spec WORKED-EXAMPLE self-TB oracle (output-timing Moore/Mealy & logic).
     #    When the spec discloses a cycle-by-cycle input→output worked example
     #    (e.g. pulse_detect "if data_in is 01010, the data_out is 00101"), build a
@@ -286,222 +265,6 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
             "NOTE: iverilog unavailable — standalone-compile check skipped "
             "(structural completeness check still enforced)")
     return (not problems, problems + notes)
-
-
-# Positional bindings depend on interface declaration order, not circuit
-# genre. The helpers below infer a unique mapping from supplied instantiation
-# arguments using direction and width. Reordering never adds, removes or
-# renames a port. Ambiguous mappings leave the original source unchanged.
-# The caller also compares elaboration of the original and reordered source
-# and retains the original if the transformation introduces a compile failure.
-# This check concerns interface compatibility, not behavioral correctness.
-
-# Net declarations a TB uses to DRIVE a DUT input (registers / variables) vs to
-# MONITOR a DUT output (nets). chip-AGNOSTIC structural Verilog grammar.
-_TB_DRIVER_KW = ("reg", "integer", "logic")   # drives → DUT input
-_TB_MONITOR_KW = ("wire",)                     # monitors → DUT output
-
-
-def _normalize_width(width: str) -> Optional[int]:
-    """Best-effort bit-width of a `[msb:lsb]` packed range (e.g. `[31:0]`→32,
-    `[3:0]`→4, ``→1 scalar). Returns None when the bounds are non-literal
-    (parameter-driven, e.g. `[W-1:0]`) — an unknown width never forces a
-    mismatch (the caller treats None as a wildcard)."""
-    w = width.strip()
-    if not w:
-        return 1  # scalar (1 bit)
-    m = re.fullmatch(r"\[\s*(\d+)\s*:\s*(\d+)\s*\]", w)
-    if not m:
-        return None  # non-literal bound → unknown
-    hi, lo = int(m.group(1)), int(m.group(2))
-    return abs(hi - lo) + 1
-
-
-def _widths_compatible(a: Optional[int], b: Optional[int]) -> bool:
-    """Two widths match when both are known-and-equal, or either is unknown
-    (None acts as a wildcard so a parameterised width never blocks a match)."""
-    return a is None or b is None or a == b
-
-
-# A TB net declaration: `reg [7:0] a, b;` / `wire zero;` / `integer i;` /
-# `reg clk=0, rst=1;` (inline initializers). The name-list after the optional
-# width captures one or more comma-separated `name[= init]` items up to the `;`.
-_TB_NET_RE = re.compile(
-    r"\b(reg|wire|logic|integer)\b\s*(?:signed\s+)?(\[[^\]]+\])?\s*"
-    r"([A-Za-z_][^;]*?)\s*;")
-# One declared name (with any `= initializer` stripped) inside the name-list.
-_TB_NAME_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:=.*)?$")
-
-
-def _tb_net_table(tb_text: str) -> Dict[str, Tuple[str, Optional[int]]]:
-    """Map each TB net name -> (role, width) where role is 'driver' (reg/integer/
-    logic → drives a DUT INPUT) or 'monitor' (wire → monitors a DUT OUTPUT).
-    `integer` is a 32-bit signed driver but is treated as width-unknown so it can
-    match any-width input. Inline initializers (`reg clk=0, rst=1;`) are
-    tolerated. comment/string-stripped."""
-    table: Dict[str, Tuple[str, Optional[int]]] = {}
-    s = _strip(tb_text)
-    for m in _TB_NET_RE.finditer(s):
-        kw, width, names = m.group(1), m.group(2) or "", m.group(3)
-        if kw in _TB_DRIVER_KW:
-            role = "driver"
-        elif kw in _TB_MONITOR_KW:
-            role = "monitor"
-        else:
-            continue
-        w = None if kw == "integer" else _normalize_width(width)
-        for item in _rcv._split_top_level_commas(names):
-            nm = _TB_NAME_RE.match(item)
-            if nm:
-                table.setdefault(nm.group(1), (role, w))
-    return table
-
-
-def _tb_positional_args(tb_text: str, top: str) -> Optional[List[str]]:
-    """Return the POSITIONAL argument NET names of the TB's `<top> <inst> (...)`
-    instantiation, or None when there is no instantiation, the bind is NAMED
-    (`.port(net)` — order-independent, no reorder needed), an arg is a non-bare-
-    identifier expression, or the top is instantiated more than once (ambiguous).
-    comment/string-stripped."""
-    s = _strip(tb_text)
-    inst = re.compile(
-        rf"\b{re.escape(top)}\b\s*(?:#\s*\([^;]*?\)\s*)?"
-        rf"[A-Za-z_]\w*\s*\((.*?)\)\s*;", re.DOTALL)
-    matches = list(inst.finditer(s))
-    if len(matches) != 1:
-        return None  # zero or ambiguous-multiple instantiations
-    arglist = matches[0].group(1)
-    if "." in arglist:
-        return None  # NAMED binding — order is irrelevant, never reorder
-    args = [a.strip() for a in _rcv._split_top_level_commas(arglist)]
-    out: List[str] = []
-    for a in args:
-        if not a:
-            return None  # empty / trailing-comma arg → bail (don't guess)
-        if not re.fullmatch(r"[A-Za-z_]\w*", a):
-            return None  # an expression / concat / literal arg — can't map 1:1
-        out.append(a)
-    return out or None
-
-
-# Common TB-net suffix/prefix decorations a testbench appends to the port name
-# it binds (e.g. a port `clk` driven by `clk_tb` / `tb_clk` / `clk_i` / `r_clk`).
-# chip-AGNOSTIC: generic harness decorations, not a chip/signal-name literal.
-_TB_NET_DECOR = ("_tb", "tb_", "_t", "t_", "_i", "_in", "_r", "r_",
-                 "_w", "_dut", "dut_", "_sig", "_d")
-
-
-def _affinity_core(net: str) -> str:
-    """Strip one conventional TB-net decoration from `net` so `clk_tb`→`clk`,
-    `tb_rst`→`rst`. Lower-cased; returns the bare core for a substring compare."""
-    low = net.lower()
-    for d in _TB_NET_DECOR:
-        if d.startswith("_") or d.endswith("_"):
-            if low.endswith(d):
-                return low[: -len(d)]
-            if low.startswith(d):
-                return low[len(d):]
-    return low
-
-
-def _name_affinity_filter(net: str, cands: List[str]) -> List[str]:
-    """Among `cands` (DUT ports tied on direction+width), keep only those whose
-    name has a UNIQUE affinity to the TB arg `net` — its decoration-stripped core
-    EQUALS or CONTAINS / is contained by a candidate's lowercased name. Returns
-    the single unique match, or the input list unchanged when the tie cannot be
-    UNIQUELY broken (caller then treats >1 as ambiguous → verbatim)."""
-    core = _affinity_core(net)
-    exact = [c for c in cands if c.lower() == core]
-    if len(exact) == 1:
-        return exact
-    partial = [c for c in cands
-               if c.lower() and (c.lower() in core or core in c.lower())]
-    if len(partial) == 1:
-        return partial
-    return cands  # cannot uniquely resolve → leave ambiguous
-
-
-def _order_from_testbench(rtl_text: str, top: str, tb_text: str,
-                          parsed: List[Tuple[str, str, str]]
-                          ) -> Optional[List[str]]:
-    """Infer positional port-name order from the supplied DUT
-    instantiation. Returns an ordered list of the SAME port-name set as `parsed`
-    (one name per positional arg), or None when the inference is AMBIGUOUS — the
-    §4.05 fail-safe (an ambiguous inference NEVER applies a guess).
-
-    `parsed` is [(segment_text, dir, name)] from the sample's own port list.
-    Mapping rule (per positional arg slot i): the DUT port bound at slot i must
-    have the DIRECTION the TB net plays (driver↔input, monitor↔output) and a
-    COMPATIBLE bit-width. The arg-count must equal the port-count, and EVERY arg
-    must map to exactly ONE remaining unused port — otherwise ambiguous → None."""
-    args = _tb_positional_args(tb_text, top)
-    if args is None:
-        return None
-    if len(args) != len(parsed):
-        return None  # arg count ≠ port count → can't be a 1:1 positional bind
-    nets = _tb_net_table(tb_text)
-    # Resolve each DUT port's width from the sample's own declaration.
-    port_w: Dict[str, Optional[int]] = {}
-    port_dir: Dict[str, str] = {}
-    for seg, d, n in parsed:
-        wm = re.search(r"\[[^\]]+\]", seg)
-        port_w[n] = _normalize_width(wm.group(0)) if wm else 1
-        port_dir[n] = d
-    remaining = [n for _s, _d, n in parsed]
-    order: List[str] = []
-    for a in args:
-        if a not in nets:
-            return None  # an arg whose net the TB never declares → can't map
-        role, net_w = nets[a]
-        want_dir = "input" if role == "driver" else "output"
-        cands = [n for n in remaining
-                 if port_dir.get(n) == want_dir
-                 and _widths_compatible(port_w.get(n), net_w)]
-        if len(cands) > 1:
-            # Direction+width alone is ambiguous (e.g. clk and rst are both
-            # 1-bit inputs). Tie-break by NAME AFFINITY between the TB arg net
-            # and the DUT port — a generic, chip-AGNOSTIC signal (the TB names
-            # its driver `clk_tb`/`rst_tb` after the port it binds). Only a
-            # UNIQUE affinity match resolves the tie; still ambiguous → None.
-            cands = _name_affinity_filter(a, cands)
-        if len(cands) != 1:
-            return None  # zero or >1 candidate port for this slot → ambiguous
-        order.append(cands[0])
-        remaining.remove(cands[0])
-    if remaining:
-        return None  # some port never bound → not a clean 1:1 map
-    if sorted(order) != sorted(n for _s, _d, n in parsed):
-        return None  # defensive: name set must be preserved exactly
-    return order
-
-
-def _top_is_sequential(rtl_text: str, top: str,
-                       ports: List[Tuple[str, str, str]]) -> bool:
-    """Structural sequential-detector (#707 part 2): the policy must be driven
-    by RTL SHAPE, not only the coarse ic_class string — an LFSR is `clocked` but
-    classified `digital_arithmetic_primitive`. A top with a clock input AND a
-    reset input AND an edge-triggered (`posedge`/`negedge`) always block is
-    sequential → outputs→clk→reset→inputs order."""
-    has_clk = any(d == "input" and _pcc._is_clock(n) for d, _w, n in ports)
-    has_rst = any(d == "input" and _pcc._is_reset(n) for d, _w, n in ports)
-    if not (has_clk and has_rst):
-        return False
-    body = _module_body(rtl_text, top)
-    return bool(re.search(r"\b(pos|neg)edge\b", body))
-
-
-def _resolve_order_policy(rtl_text: str, top: str,
-                          ports: List[Tuple[str, str, str]],
-                          ic_class: Optional[str]) -> str:
-    """genre_order_policy(ic_class) with a structural sequential OVERRIDE so a
-    clocked design gets outputs→clk→reset→inputs even when ic_class is a coarse
-    arithmetic/combinational tag. LAST-RESORT genre guess — only consulted when
-    no positional TB is locatable (the reorder is then protected by export()'s
-    no-regression guard)."""
-    policy = _pcc.genre_order_policy(ic_class)
-    if _top_is_sequential(rtl_text, top, ports):
-        policy = "outputs_clk_reset_inputs"
-    return policy
 
 
 def _parse_portlist_segments(rtl_text: str, top: str
@@ -748,129 +511,18 @@ def _module_for_block(rtl_text: str, parsed: List[Tuple[str, str, str]]
 
 
 def reorder_top_ports(rtl_text: str, top: str,
-                      ic_class: Optional[str] = None,
-                      tb_text: Optional[str] = None,
-                      allow_genre_fallback: bool = False) -> str:
-    """Reorder the selected ANSI port list using supplied binding metadata.
-
-    Apply a unique direction/width mapping from tb_text when available.
-    Without a unique mapping, preserve the original declaration. Class-based
-    fallback is opt-in via allow_genre_fallback, and is not an input-derived
-    positional-interface requirement. Never add, remove or rename a port.
-    """
-    g = _parse_portlist_segments(rtl_text, top)
-    if g is None:
+                      port_order: Optional[List[str]] = None) -> str:
+    """Apply only an explicit input interface order; never infer it from a TB."""
+    parsed = _parse_portlist_segments(rtl_text, top)
+    if parsed is None or port_order is None:
         return rtl_text
-    block, parsed = g
-
-    # (B) TB-inference — the reliable per-design order.
-    if tb_text:
-        order = _order_from_testbench(rtl_text, top, tb_text, parsed)
-        if order is not None:
-            return _apply_order(rtl_text, block, parsed, order)
-        # A TB IS present but the inference is ambiguous (or the bind is named):
-        # ship VERBATIM. Do NOT substitute a genre guess — the bind is
-        # per-design and the runner's spec-order is usually already correct.
+    block, ports = parsed
+    if len(port_order) != len(ports) or set(port_order) != {n for _, _, n in ports}:
         return rtl_text
-
-    # No TB. The per-genre guess is unreliable (it regresses inputs-first
-    # designs) and there is no TB to re-validate it against — so DEFAULT to
-    # verbatim. Only an explicit opt-in (guarded caller) may request it.
-    if not allow_genre_fallback:
-        return rtl_text
-    policy = _resolve_order_policy(rtl_text, top,
-                                   [(d, "", n) for _seg, d, n in parsed],
-                                   ic_class)
-    ordered = _pcc.order_ports([(d, "", n) for _seg, d, n in parsed], policy)
-    return _apply_order(rtl_text, block, parsed,
-                        [n for _d, _w, n in ordered])
+    return _apply_order(rtl_text, block, ports, port_order)
 
 
-# Compatibility testbench discovery and elaboration comparison.
-# These legacy helpers locate sibling files by configured filename conventions.
-# Their existence does not make those files design-input authority.
-_TB_FILENAMES = ("testbench.v", "testbench.sv", "tb.v", "tb.sv", "test.v")
-
-
-def _tb_instantiates_top(tb_path: Path, top: str) -> bool:
-    """True iff `tb_path` instantiates module `top` (comment/string-stripped).
-    The guard that keeps auto-discovery from binding a FOREIGN testbench: a TB is
-    only accepted when it actually instantiates THIS design's top module."""
-    try:
-        txt = tb_path.read_text(errors="replace")
-    except OSError:
-        return False
-    return _rcv_instantiates(_strip(txt), top)
-
-
-def discover_testbench(rtl_dir: Path, leaf: str,
-                       explicit: Optional[Path] = None,
-                       dataset: Optional[Path] = None,
-                       design: Optional[str] = None,
-                       top: Optional[str] = None) -> Optional[Path]:
-    """Best-effort locate the hidden POSITIONAL testbench for this design.
-
-    Resolution order (first hit wins):
-      1. `explicit` (a `--testbench` path) — used verbatim if it exists (an
-         explicit path is trusted; no instantiation guard).
-      2. `<dataset>/<design>/<tb_filename>` — the dataset's canonical location
-         (`--dataset` + `--design`, the same place the host scorer reads).
-      3. Auto-discovery near the project: a `testbench.v` (any of `_TB_FILENAMES`)
-         in the rtl_dir's project tree or a sibling design dir named after
-         `leaf` — but ONLY a candidate that actually INSTANTIATES `top` (when
-         `top` is known) is accepted, so a foreign/stray TB is never bound.
-    Returns None when nothing is locatable (export then keeps the verbatim
-    spec-order — it never fabricates a TB or a pass)."""
-    if explicit is not None:
-        return explicit if explicit.is_file() else None
-    if dataset is not None and design:
-        for name in _TB_FILENAMES:
-            cand = dataset / design / name
-            if cand.is_file():
-                return cand
-    # Auto-discovery: walk up from rtl_dir, probing a few conventional locations
-    # a runner / harness might stage the TB into. To avoid binding a FOREIGN TB,
-    # an auto-discovered candidate is accepted ONLY when it instantiates `top`.
-    # The walk stops at a `work/` boundary or a directory that no longer carries
-    # `leaf` in its path, so it never climbs into a shared parent (e.g. /tmp).
-    seen: set = set()
-    bases: List[Path] = []
-    p = rtl_dir.resolve()
-    for _ in range(8):
-        bases.append(p)
-        if p.parent == p or p.name == "work":
-            break  # stop at the run-dir's work/ boundary
-        p = p.parent
-    for base in bases:
-        for sub in (".", leaf, "design", "src"):
-            d = (base / sub) if sub != "." else base
-            if not d.is_dir():
-                continue
-            for name in _TB_FILENAMES:
-                cand = d / name
-                rc = cand.resolve()
-                if cand.is_file() and rc not in seen:
-                    seen.add(rc)
-                    if top is None or _tb_instantiates_top(cand, top):
-                        return cand
-    return None
-
-
-# ── ORGANIC-20260618 — spec-text resolution for the shift-vs-rotate emit-block ─
-# The shift-vs-rotate emit-block (#529 class) needs the design's SPEC/PROMPT
-# prose — the SAME single readable file the Shape-B blindness rule allows
-# (`<dataset>/<design>/design_description.txt`). It reads ONLY that prompt, never
-# the hidden testbench / golden `verified_*.v`. Resolution order mirrors
-# `discover_testbench` but targets the prompt: an explicit `--prompt`, then the
-# dataset `<dataset>/<design>/<prompt_filename>`, then the runner's own staged
-# prompt under the project (`phase1/input_prompt/` / `input/`). Returns "" (an
-# empty string → emit-block stays disarmed, fail-safe) when no prompt is
-# locatable. chip-AGNOSTIC: generic prompt-filename vocabulary only.
-# ORGANIC-20260618 round-2 (Step-2.7): include the RUNNER-STAGED prompt names so
-# the gate actually fires on the documented `--project`-only Shape-B invocation
-# (else it is a dead #529-class gate). `README.md` is REMOVED — it is too generic
-# and may carry testbench / golden text (a blindness risk); only spec/prompt-
-# specific names are read.
+# Resolve only the published design prompt or the project's staged input prose.
 _PROMPT_FILENAMES = ("design_description.txt", "design_description.md",
                      "phase1_prompt.md", "phase1_prompt.txt",
                      "PROMPT.txt", "prompt.txt", "description.txt", "spec.md")
@@ -982,32 +634,9 @@ def shift_rotate_emit_block(spec_text: str, rtl_text: str,
             f"unless the spec EXPLICITLY says rotate/circular.")
 
 
-def _compiles_with_tb(sample: Path, tb: Path) -> Optional[bool]:
-    """Compile `sample` + `tb` with `iverilog -g2012`, cwd = the TB's directory
-    so `$readmemh`/`$readmemb` relative paths resolve. Returns:
-      True  — elaborates against the TB.
-      False — does NOT elaborate against the TB.
-      None  — undetermined (iverilog unavailable / tool error) → caller must not
-              flip a verdict on a non-determination."""
-    if not _iverilog_available():
-        return None
-    try:
-        with tempfile.TemporaryDirectory() as td:
-            binp = Path(td) / "tb.bin"
-            # watchdog-exempt: bounded single-file iverilog compile (elaboration/sim build); fixed budget adequate — not an open-ended EDA generator
-            r = subprocess.run(
-                ["iverilog", "-g2012", "-o", str(binp), str(sample), str(tb)],
-                capture_output=True, text=True, timeout=120,
-                cwd=str(tb.resolve().parent))
-            return r.returncode == 0 and binp.exists()
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
 def export(rtl_dir: Path, leaf: str, samples_dir: Path,
            spec_module: Optional[str] = None,
            ic_class: Optional[str] = None,
-           testbench: Optional[Path] = None,
            dataset: Optional[Path] = None,
            design: Optional[str] = None,
            prompt: Optional[Path] = None,
@@ -1016,15 +645,9 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
     """Deterministic Shape-B export. Returns a result dict; writes
     `samples/<leaf>.v` on a passing guard. Never mutates rtl_dir.
 
-    ORGANIC #707 round-2 — when the hidden POSITIONAL testbench is locatable, the
-    TB-facing top's ports are reordered to the order the TB BINDS (inferred from
-    its DUT instantiation), a PURE reorder. A NO-REGRESSION GUARD then compiles
-    BOTH the reordered sample and the verbatim original against that TB and ships
-    the VERBATIM original whenever the verbatim order elaborates but the reorder
-    does NOT — so the reorder can never turn a TB-passing sample into a
-    TB-failing one (the §4.05 invariant), independent of any genre policy. When
-    NO testbench is locatable, the verbatim spec-order is kept (the genre guess
-    is a last resort, still protected by the standalone guard)."""
+    Port order and parameter declarations are preserved from the reviewed RTL.
+    Export reads the candidate and its authorized design prompt only.
+    """
     # The explicit project remains authoritative for immutable candidate
     # snapshots outside its ordinary RTL tree. Original input is opt-in and
     # binds the canonical prompt before any export work; it never fabricates
@@ -1043,29 +666,6 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
     samples_dir.mkdir(parents=True, exist_ok=True)
     dst = samples_dir / f"{leaf}.v"
     original = src.read_text(errors="replace")
-
-    # Preserve a separately generated alias file when exporting a leaf.
-    # The alias must instantiate this leaf, rather than merely share a familiar
-    # hardware term with an unrelated sibling. Do not append a file that would
-    # redeclare a module already present. If either condition fails, leave the
-    # leaf file unchanged. This preserves hierarchy without pulling unrelated
-    # modules into the exported compilation unit.
-    try:
-        import leaf_typo_alias_emit as _lta_mod
-        _canon_leaf = _lta_mod.detect_leaf_typo(leaf)
-    except Exception:
-        _canon_leaf = None
-    if _canon_leaf and _canon_leaf != leaf \
-            and _canon_leaf not in set(_module_names(original)):
-        _alias_src = _file_modules(rtl_dir).get(_canon_leaf)
-        # only fold a GENUINELY-separate file whose alias module is not already
-        # in the exported text (never duplicate a module → no compile clash).
-        if _alias_src and _alias_src[0] != src:
-            _canon_body = _module_body(_alias_src[1], _canon_leaf)
-            _added_mods = set(_module_names(_alias_src[1])) - {_canon_leaf}
-            if _canon_body and _instantiates(_canon_body, leaf) \
-                    and not (_added_mods & set(_module_names(original))):
-                original = original.rstrip() + "\n\n" + _alias_src[1].lstrip()
 
     # ── SHIFT-vs-ROTATE EMIT-BLOCK (ORGANIC-20260618, #529 class) ────────────
     # A Shape-B sample that implements a wrap-around ROTATE while the spec
@@ -1090,75 +690,7 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
                 "note": note, "block_reason": block_reason,
                 "prompt_resolved": bool(spec_text.strip()), "exported": None}
 
-    tb = discover_testbench(rtl_dir, leaf, testbench, dataset, design, top)
-    tb_text = None
-    tb_note = "no testbench locatable — keeping verbatim spec-order"
-    if tb is not None:
-        try:
-            tb_text = tb.read_text(errors="replace")
-            tb_note = f"testbench {tb} used to infer positional order"
-        except OSError:
-            tb_text = None
-            tb_note = f"testbench {tb} unreadable — keeping verbatim spec-order"
-
-    reordered = reorder_top_ports(original, top, ic_class, tb_text)
-
-    # ── (A) NO-REGRESSION GUARD (load-bearing) ──────────────────────────────
-    # When a TB is locatable, the reorder must never regress a passing bind: if
-    # the VERBATIM original elaborates against the TB but the REORDERED order
-    # does NOT, ship the verbatim original. This holds regardless of HOW the new
-    # order was chosen (TB-inference or last-resort genre guess).
-    reorder_reverted = False
-    if reordered != original and tb is not None:
-        # Materialise both candidates in a scratch dir to compile against the TB.
-        with tempfile.TemporaryDirectory() as td:
-            r_path = Path(td) / f"{leaf}.reordered.v"
-            o_path = Path(td) / f"{leaf}.verbatim.v"
-            r_path.write_text(reordered)
-            o_path.write_text(original)
-            r_ok = _compiles_with_tb(r_path, tb)
-            o_ok = _compiles_with_tb(o_path, tb)
-        # Revert ONLY on a definite regression: verbatim compiles, reorder does
-        # not. A None (iverilog unavailable / error) is never treated as proof.
-        if o_ok is True and r_ok is False:
-            reordered = original
-            reorder_reverted = True
-            tb_note += " | NO-REGRESSION GUARD: reorder regressed the TB bind " \
-                       "(verbatim compiles, reordered does not) → shipped verbatim"
-
-    # The compatibility step parses named overrides in a supplied instantiation
-    # and adds missing passthrough parameters with those supplied defaults.
-    # An unread parameter changes the interface, not the datapath. This step
-    # does not establish that the design input requested the declaration.
-    param_injected: List[str] = []
-    if tb_text:
-        overrides = _pcc.tb_named_param_overrides(tb_text, top)
-        for pname, pval in overrides.items():
-            if _pcc.module_declares_param(reordered, top, pname):
-                continue
-            default = _pcc._default_for(pname, pval)
-            new_text = _pcc.inject_passthrough_param(
-                reordered, top, pname, default)
-            if new_text is not None:
-                reordered = new_text
-                param_injected.append(f"{pname}={default}")
-        if param_injected:
-            tb_note += (" | #742 FACET B: injected passthrough parameter(s) "
-                        + ", ".join(param_injected)
-                        + " (TB binds a named override the prose omits — PURE ADD,"
-                          " functional check unchanged)")
-
-    dst.write_text(reordered)
-    if reordered != original:
-        # Defensive standalone fallback: never let the reorder turn a shippable
-        # sample unshippable even when no TB was locatable for the bind check.
-        ok0, _ = guard_export(dst)
-        if not ok0:
-            dst.write_text(original)
-            reordered = original
-            reorder_reverted = True
-            tb_note += " | reorder failed the standalone guard → shipped verbatim"
-
+    dst.write_text(original)
     ok, problems = guard_export(dst, spec_text)
     repair_note = None
     if not ok:
@@ -1203,7 +735,7 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
                 "tb_facing_top": top, "source_file": str(src),
                 "note": note, "problems": problems, "exported": None}
     # GATE-AS-SOLE-EMIT-PATH: attest that this sample passed the Shape-B emit guard
-    # (+ port-reorder) so the score-time check can prove it was not authored direct.
+    # so the existing score-time record remains attached to this export.
     try:
         # A frozen Program/AI candidate may be exported from an immutable
         # snapshot outside the project tree.  In that case the explicit
@@ -1212,8 +744,7 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
         if rtl_input == "original" and not _ea.provenance_is_current(provenance):
             raise ValueError("original input changed during export")
         _ea.record(samples_dir, dst,
-                   gates=["shape_b_guard_export",
-                          "port_reorder" if (reordered != original and not reorder_reverted) else "verbatim"],
+                   gates=["shape_b_guard_export", "verbatim"],
                    shape="B", phase1=provenance)
     except Exception as exc:
         if rtl_input == "original":
@@ -1223,11 +754,6 @@ def export(rtl_dir: Path, leaf: str, samples_dir: Path,
     return {"verdict": "PASS", "tb_facing_top": top,
             "source_file": str(src), "note": note,
             "exported": str(dst),
-            "testbench": (str(tb) if tb is not None else None),
-            "tb_note": tb_note,
-            "reorder_applied": (reordered != original),
-            "reorder_reverted": reorder_reverted,
-            "param_injected": param_injected,
             "repair_note": repair_note,
             "guard_notes": [p for p in problems if p.startswith("NOTE:")]}
 
@@ -1251,24 +777,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "name:' line); preferred over the bare leaf when no "
                          "alias wrapper is present")
     ap.add_argument("--json", default=None, help="write the result dict here")
-    ap.add_argument("--ic-class", default=None,
-                    help="optional ic_class for the LAST-RESORT genre-order "
-                         "policy (#707; only used when NO testbench is "
-                         "locatable). auto-detected from --project when omitted.")
-    ap.add_argument("--testbench", default=None,
-                    help="optional explicit path to the hidden POSITIONAL "
-                         "testbench (#707 round-2). The emitted port order is "
-                         "inferred from its DUT instantiation; a no-regression "
-                         "guard ships verbatim if the reorder would break the "
-                         "bind. Touched by this DETERMINISTIC emit path only "
-                         "(like the host scorer), never during blind authoring.")
     ap.add_argument("--dataset", default=None,
-                    help="optional dataset root; with --design the testbench is "
-                         "auto-located at <dataset>/<design>/testbench.v "
-                         "(the same place the host scorer reads).")
+                    help="optional dataset root containing the published design prompt.")
     ap.add_argument("--design", default=None,
-                    help="optional design dir (relative to --dataset) for "
-                         "testbench auto-location.")
+                    help="design input directory relative to --dataset (prompt only).")
     ap.add_argument("--prompt", default=None,
                     help="optional explicit path to the design's SPEC/PROMPT "
                          "prose (the shift-vs-rotate emit-block reads it; "
@@ -1285,19 +797,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("error: pass --rtl-dir or --project", file=sys.stderr)
         return 2
 
-    # #707 — resolve ic_class best-effort for the genre-order policy. The
-    # structural sequential-detector is the primary driver, so a missing
-    # ic_class never blocks the (sequential) reorder.
-    ic_class = a.ic_class
-    if ic_class is None and a.project:
-        try:
-            from ic_class_profile import detect_ic_class
-            ic_class = detect_ic_class(Path(a.project)).get("ic_class")
-        except Exception:
-            ic_class = None
-
-    res = export(rtl_dir, a.leaf, Path(a.samples), a.module, ic_class,
-                 testbench=(Path(a.testbench) if a.testbench else None),
+    res = export(rtl_dir, a.leaf, Path(a.samples), a.module,
                  dataset=(Path(a.dataset) if a.dataset else None),
                  design=a.design,
                  prompt=(Path(a.prompt) if a.prompt else None),

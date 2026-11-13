@@ -5833,34 +5833,8 @@ def rule_narrow_bitwise_not_wider_context(src: str, path: str) -> List[Finding]:
 
 
 # ---------------------------------------------------------------------------
-# Rule 25: Use-before-declaration (iverilog-13 / the official cvdp-sim REJECTS;
-# the host iverilog-12 elaboration gate TOLERATES — a FALSE-PASS gap).
-#
-# The host elaboration gate runs Icarus Verilog 12, which ACCEPTS a module-scope
-# net/var REFERENCED in an expression BEFORE its declaration line (a forward
-# reference, rc=0). The OFFICIAL CVDP scorer runs Icarus Verilog 13, which
-# REJECTS use-before-declaration with "Could not find variable X". So the host
-# gate FALSE-PASSES code that fails official scoring. Real case:
-# interrupt controller read `any_pending`/`best_idx` inside a clocked block
-# and then declared them as `wire` several lines LATER.
-#
-# Zero-FP discipline (BLOCK-eligible — pure structural SV parse, no design
-# literal). A name is flagged ONLY when ALL of these hold:
-#   * it is a module-scope `wire`/`reg`/`logic` declaration — NOT a port,
-#     parameter/localparam, genvar, or function/task arg-or-local (all of which
-#     are subtracted, function/task + generate bodies are MASKED out first), and
-#     NOT a name that is ALSO a port/param,
-#   * it is REFERENCED inside a CLOCKED/COMBINATIONAL `always @(...)` body OR on
-#     the RHS of a continuous `assign` (the two contexts iverilog-13 rejects),
-#   * that reference's source line is STRICTLY ABOVE the declaration line,
-#   * the reference is a real read — not the member of a hierarchical `a.b`, not
-#     a call `name(...)`; string literals are blanked so a word inside a
-#     `$display("…")` format string is never read as an identifier,
-#   * the analysis is confined to a SINGLE module region, so a sibling module's
-#     same-named net declared later never cross-fires.
-# When unsure, do NOT flag (forward references in instance port connections,
-# decl-initializer RHS, and sensitivity lists are intentionally NOT scanned).
-# ---------------------------------------------------------------------------
+# Scope helpers shared by structural diagnostics. Source declaration order
+# alone is not an elaboration verdict; the selected native frontend resolves it.
 def _mask_function_task_bodies(src: str) -> str:
     """Replace `function … endfunction` and `task … endtask` BODIES with
     equal-length whitespace (newlines kept) so function/task ARGUMENTS and
@@ -5950,143 +5924,6 @@ def _collect_all_port_names(text: str) -> Set[str]:
                         'wire', 'reg', 'logic', 'signed', 'unsigned'):
                     ports.add(nm)
     return ports
-
-
-def rule_use_before_declaration(src: str, path: str) -> List[Finding]:
-    """Rule 25 — flag a module-scope net/var read in an `always`/`assign`
-    expression at a line ABOVE its declaration (iverilog-13 rejects; the host
-    iverilog-12 gate tolerates → false-pass). See the rule header above for the
-    full zero-FP exclusion set. chip-AGNOSTIC, deterministic structural parse."""
-    findings: List[Finding] = []
-    # Mask the contexts a module-scope forward reference can never legally come
-    # from (generate / function / task bodies) and blank string contents, so the
-    # decl table and the reference scan both see only module-scope code.
-    masked = _blank_string_literals(
-        _mask_function_task_bodies(_mask_generate_blocks(src)))
-    gen_assigned = _generate_assigned_names(src)
-
-    # offset -> 1-based line, computed once against the (offset-preserving) src.
-    line_starts = [0]
-    for i, c in enumerate(src):
-        if c == '\n':
-            line_starts.append(i + 1)
-
-    def _line_of(off: int) -> int:
-        lo, hi = 0, len(line_starts)
-        while lo < hi:                            # bisect_right, stdlib-free
-            mid = (lo + hi) // 2
-            if off < line_starts[mid]:
-                hi = mid
-            else:
-                lo = mid + 1
-        return lo
-
-    # A module-scope wire/reg/logic declaration (ranges + optional 2nd array
-    # range), capturing a comma-separated name list. Ports come through here too
-    # (e.g. `output reg q`) but are subtracted below.
-    decl_re = re.compile(
-        r'\b(?:wire|reg|logic)\b\s+(?:(?:signed|unsigned)\s+)?'
-        r'(?:\[[^\]]+\]\s*)?(?:\[[^\]]+\]\s*)?'
-        r'([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)')
-    always_re = re.compile(r'\balways(?:_ff|_comb|_latch)?\s*@\s*\(([^)]*)\)')
-    assign_re = re.compile(r'\bassign\b\s+(.+?);', re.DOTALL)
-    assign_op_re = re.compile(r'(?<![<>=!])=(?!=)')
-
-    for _mname, mlo, mhi in _module_regions(masked):
-        region = masked[mlo:mhi]
-
-        # 1. Declaration table: name -> earliest declaration line (this region).
-        decl_line: Dict[str, int] = {}
-        for m in decl_re.finditer(region):
-            ln = _line_of(mlo + m.start())
-            for n in m.group(1).split(','):
-                n = n.strip()
-                if n and n not in VERILOG_KEYWORDS:
-                    if n not in decl_line or ln < decl_line[n]:
-                        decl_line[n] = ln
-        if not decl_line:
-            continue
-
-        # 2. Subtract everything that is NOT a flaggable module-scope net/var.
-        excluded: Set[str] = set(_collect_all_port_names(region))
-        excluded |= gen_assigned
-        for pm in re.finditer(
-                r'\b(?:parameter|localparam)\b[^=;]*?\b([A-Za-z_]\w*)\s*=', region):
-            excluded.add(pm.group(1))
-        for gm in re.finditer(r'\bgenvar\b\s+([A-Za-z_]\w*)', region):
-            excluded.add(gm.group(1))
-        for gm in re.finditer(r'\bfor\b\s*\(\s*genvar\s+([A-Za-z_]\w*)', region):
-            excluded.add(gm.group(1))
-        candidates = {n: ln for n, ln in decl_line.items() if n not in excluded}
-        if not candidates:
-            continue
-
-        # 3. Collect reads inside always bodies + continuous-assign RHS, and the
-        #    EARLIEST line each candidate is read at.
-        use_line: Dict[str, int] = {}
-
-        def _scan_reads(text: str, base_off: int) -> None:
-            for tm in re.finditer(r'[A-Za-z_]\w*', text):
-                nm = tm.group(0)
-                if nm not in candidates:
-                    continue
-                s, e = tm.start(), tm.end()
-                prev = text[s - 1] if s > 0 else ''
-                nxt = text[e] if e < len(text) else ''
-                if prev == '.' or nxt == '.':     # hierarchical `a.b`
-                    continue
-                if nxt == '(':                     # function/task/macro call
-                    continue
-                # Assignment-pattern / struct member KEY (`'{ … name: value … }`)
-                # — `name:` here is a FIELD LABEL of the LHS struct type, NOT a
-                # read of a same-named net. Match only `{`/`,`-preceded
-                # `ident :` (single colon, not `::` scope); that slot is never a
-                # ternary middle-operand (preceded by `?`), so this is zero-FP.
-                # Fixes a false use-before-declaration on OpenTitan reg structs
-                # (e.g. `'{ … data_intg: held_intg.a_user_data_intg }`).
-                j = e
-                while j < len(text) and text[j] in ' \t':
-                    j += 1
-                nxt_ns = text[j] if j < len(text) else ''
-                after_colon = text[j + 1] if j + 1 < len(text) else ''
-                k = s - 1
-                while k >= 0 and text[k] in ' \t\n':
-                    k -= 1
-                prev_ns = text[k] if k >= 0 else ''
-                if nxt_ns == ':' and after_colon != ':' and prev_ns in '{,':
-                    continue
-                ln = _line_of(base_off + s)
-                if nm not in use_line or ln < use_line[nm]:
-                    use_line[nm] = ln
-
-        for bm in always_re.finditer(region):
-            body_start = bm.end()                  # scan the body, NOT the sens list
-            body = _block_body_after(region, body_start)
-            _scan_reads(body, mlo + body_start)
-        for am in assign_re.finditer(region):
-            stmt = am.group(1)
-            op = assign_op_re.search(stmt)
-            if not op:
-                continue
-            _scan_reads(stmt[op.end():], mlo + am.start(1) + op.end())
-
-        # 4. Flag any candidate whose earliest read is strictly above its decl.
-        for nm, dln in sorted(candidates.items(), key=lambda kv: kv[1]):
-            uln = use_line.get(nm)
-            if uln is not None and uln < dln:
-                # ERROR severity (not WARN): an unresolved forward reference is a
-                # hard ELABORATION FAILURE under the official iverilog-13 scorer
-                # ("Could not find variable"), in the same class as undriven-wire
-                # / multidriven-continuous-procedural — so it must survive the
-                # canonical `--severity ERROR` lint gate and trip rc=1, closing
-                # the false-pass. block_eligible stays True (zero-FP on corpus).
-                findings.append(Finding(
-                    path, uln, 'ERROR', 'use-before-declaration', nm,
-                    f"use-before-declaration: '{nm}' is referenced at line "
-                    f"{uln} but declared at line {dln} (>{uln}); iverilog-13 / "
-                    f"the official cvdp-sim REJECTS this (host iverilog-12 "
-                    f"tolerates it). Move the declaration above first use."))
-    return findings
 
 
 # Arithmetic-datapath structural checks remain advisory.
@@ -6529,54 +6366,6 @@ def rule_booth_shift_before_signext(src: str, path: str) -> List[Finding]:
 
 
 # ---------------------------------------------------------------------------
-# A Verilog `input` / `inout` port is a NET; it can never be a `reg` (a driven
-# variable). `input reg <p>` / `inout reg <p>` is illegal in strict
-# SystemVerilog and ELAB_ERRORs on the official CVDP icarus-13 scorer
-#   error: Port <p> of module <m> is declared as input and as a reg type.
-# even though some lax host simulators (iverilog-11) tolerate it. Only an
-# `output` port may be `reg`. The `reg` keyword on an input/inout is ALWAYS
-# removable without semantic change, so `--fix` rewrites `input reg`/`inout reg`
-# -> `input`/`inout`. chip-AGNOSTIC: pure Verilog port-direction grammar.
-_INPUT_REG_RE = re.compile(r"\b(input|inout)\b[ \t]+reg\b")
-
-
-def rule_input_port_reg(src: str, path: str) -> List[Finding]:
-    findings: List[Finding] = []
-    for m in _INPUT_REG_RE.finditer(src):
-        lineno = src[:m.start()].count("\n") + 1
-        direction = m.group(1)
-        findings.append(Finding(
-            path, lineno, 'WARN', 'input-port-reg', direction,
-            f"an `{direction}` port must never be declared `reg` — a net cannot "
-            f"be a driven variable; `{direction} reg` ELAB_ERRORs on icarus-13 "
-            f"(the official CVDP scorer). Only `output` ports may be `reg`. "
-            f"Write `{direction} [W-1:0] x;` (implicit wire). "
-            f"rtl_hygiene_lint --fix removes the redundant `reg`."))
-    return findings
-
-
-def autofix_input_reg_port(path: Path) -> Tuple[int, List[str]]:
-    """ORGANIC-20260703 — rewrite `input reg`/`inout reg` -> `input`/`inout`
-    in-place. The `reg` keyword on an input/inout port is illegal on icarus-13
-    (the CVDP scorer) and ALWAYS removable without semantic change (the port is a
-    net either way). Returns (count_fixed, [directions]); no-op (0, []) when
-    nothing matches. Only the code before an inline `//` comment is rewritten."""
-    raw = path.read_text(errors="replace")
-    count = 0
-    dirs: List[str] = []
-    out_parts: List[str] = []
-    for line in raw.splitlines(keepends=True):
-        cpos = line.find("//")
-        code = line if cpos < 0 else line[:cpos]
-        rest = "" if cpos < 0 else line[cpos:]
-        for m in _INPUT_REG_RE.finditer(code):
-            dirs.append(m.group(1))
-        new_code, n = _INPUT_REG_RE.subn(lambda m: m.group(1), code)
-        count += n
-        out_parts.append(new_code + rest)
-    if count:
-        path.write_text("".join(out_parts))
-    return count, dirs
 
 
 # ---------------------------------------------------------------------------
@@ -6874,25 +6663,13 @@ def _delayed_clock_toggle_sites(raw: str, path: str = "", *, blocking_only=True)
 
 def rule_delayed_blocking_clock_toggle(src: str, path: str) -> List[Finding]:
     return [Finding(
-        path, int(site['line']), 'WARN',
+        path, int(site['line']), 'INFO',
         'delayed-blocking-clock-toggle', str(site['name']),
-        "delay-driven no-input oscillator uses a blocking self-toggle; a "
-        "testbench sampling at the same timestamp races the active-region "
-        "write. Use `<=` for the delayed toggle (rtl_hygiene_lint --fix).")
+        "Delay-driven oscillator uses a blocking self-toggle. Observers in the "
+        "same active region can race; preserve the declared scheduling unless "
+        "the design input specifies an observation and update contract.",
+        block_eligible=False)
         for site in _delayed_clock_toggle_sites(src, path)]
-
-
-def autofix_delayed_blocking_clock_toggle(path: Path) -> Tuple[int, List[str]]:
-    """Change only proven delay-oscillator self-toggle operators from = to <=."""
-    raw = path.read_text(errors='replace')
-    sites = _delayed_clock_toggle_sites(raw, str(path))
-    if not sites:
-        return 0, []
-    for site in sorted(sites, key=lambda item: int(item['op_start']), reverse=True):
-        start, end = int(site['op_start']), int(site['op_end'])
-        raw = raw[:start] + '<=' + raw[end:]
-    path.write_text(raw)
-    return len(sites), [str(site['name']) for site in sites]
 
 
 class NativeElaborationCapabilityAbsent(ValueError):
@@ -7186,7 +6963,6 @@ def lint_file(path: Path, native_design=None, *, hierarchy=None) -> List[Finding
     raw = path.read_text(errors='replace')
     src = strip_comments(raw)
     results = []
-    results += rule_input_port_reg(src, str(path))
     results += rule_output_port_reg_redeclared(src, str(path))
     results += rule_delayed_blocking_clock_toggle(src, str(path))
     if hierarchy is None:
@@ -7250,7 +7026,6 @@ def lint_file(path: Path, native_design=None, *, hierarchy=None) -> List[Finding
     results += rule_mixed_blocking_same_reg(src, str(path))
     results += rule_nonblocking_in_always_comb(src, str(path))
     results += rule_narrow_bitwise_not_wider_context(src, str(path))
-    results += rule_use_before_declaration(src, str(path))
     # Rules 26-31 (ORGANIC-20260704) — advisory-only arithmetic-datapath
     # structural rules; every finding is severity INFO / block_eligible=False
     # (see _mk_advisory), so enabling them cannot change any gate's rc.
@@ -8064,9 +7839,7 @@ def main():
                          'enforcing the power-up determinism lesson; and (b) the '
                          'unguarded-sim-only-assert finding (fence immediate `assert` '
                          'statements in `// synthesis translate_off … translate_on` so '
-                         'they stop false-failing the synth gate); and (c) a narrowly '
-                         'proven delay-driven no-input oscillator blocking self-toggle '
-                         '(rewrite `=` to `<=` to remove active-region sampling races). '
+                         'they stop false-failing the synth gate). '
                          'Also make implicit-X fallthrough explicit in a proven '
                          'literal-only automatic function case (requires native compilation). '
                          'Regardless of caller/prompt.')
@@ -8135,10 +7908,8 @@ def main():
         total = 0
         guarded_total = 0
         cast_total = 0
-        inreg_total = 0
         sens_total = 0
         outreg_total = 0
-        clock_toggle_total = 0
         automatic_case_total = 0
         unread_sink_total = 0
         unread_native_design = None
@@ -8179,17 +7950,9 @@ def main():
                     and unread_native_top is not None) else (0, []))
             if ur:
                 print(f"{f}: removed {ur} proven pure unread local sink(s): {urnames}")
-            # ORGANIC-20260703 — repair an input/inout port illegally declared
-            # `reg` (uncompilable on the icarus-13 CVDP scorer) BEFORE the other
-            # fixers; the `reg` on a net is always removable without semantics.
-            ir, irdirs = autofix_input_reg_port(p)
-            if ir:
-                print(f"{f}: removed illegal `reg` from {ir} input/inout "
-                      f"port(s): {irdirs}")
             # ORGANIC-20260803 — repair an ANSI `output` port re-declared as
             # `reg` in the body (the 'already declared' duplicate-decl compile
-            # error). Runs alongside the input/inout repair; both are pure
-            # port-grammar rewrites with zero semantic change.
+            # error). This is separate from input variable-port semantics.
             orr, orrnames = autofix_output_reg_redeclared(p)
             if orr:
                 print(f"{f}: promoted {orr} ANSI output port(s) to `output reg` "
@@ -8212,12 +7975,6 @@ def main():
             s, slabels = autofix_incomplete_sensitivity(p)
             if s:
                 print(f"{f}: rewrote incomplete sensitivity list(s) to @(*): {slabels}")
-            # Delay-driven no-input oscillator: NBA preserves the half-period
-            # waveform and removes same-timestamp active-region sampling races.
-            ct, ctlabels = autofix_delayed_blocking_clock_toggle(p)
-            if ct:
-                print(f"{f}: rewrote delayed oscillator self-toggle(s) to NBA: "
-                      f"{ctlabels}")
             ac, aclabels = autofix_automatic_case_default(p) if _iv and pre_ok else (0, [])
             if ac:
                 print(f"{f}: made automatic function implicit-X case default(s) explicit: {aclabels}")
@@ -8253,20 +8010,16 @@ def main():
             total += n
             guarded_total += g
             cast_total += w
-            inreg_total += ir
             sens_total += s
             outreg_total += orr
-            clock_toggle_total += ct
             automatic_case_total += ac
             unread_sink_total += ur
             _release_source_edit_lock(source_lock_fd)
         print(f"rtl_hygiene_lint --fix: repaired {total} reset-less registered output(s), "
               f"fenced {guarded_total} sim-only assertion construct(s), "
               f"inserted {cast_total} value-identical width cast(s), "
-              f"removed illegal `reg` from {inreg_total} input/inout port(s), "
               f"promoted {outreg_total} duplicate-declared output port(s) to `output reg`, "
               f"rewrote {sens_total} incomplete sensitivity list(s) to @(*), "
-              f"rewrote {clock_toggle_total} delayed oscillator self-toggle(s) to NBA, "
               f"made {automatic_case_total} automatic function X default(s) explicit, "
               f"removed {unread_sink_total} proven pure unread local sink(s)")
         return 0

@@ -230,14 +230,6 @@ def test_no_id_runs_port_checks_only(tmp_path):
 
 
 # ── unit-level helpers ──────────────────────────────────────────────────────
-def test_harness_top_from_id():
-    assert M.harness_top_from_id("cvdp_copilot_findfasterclock_0001") \
-        == "findfasterclock"
-    assert M.harness_top_from_id("cvdp_copilot_qam16_mapper_0042") \
-        == "qam16_mapper"
-    assert M.harness_top_from_id("cvdp_copilot_foo") == "foo"
-    assert M.harness_top_from_id("") is None
-    assert M.harness_top_from_id(None) is None
 
 
 def test_parse_rtl_nonansi_directions():
@@ -260,8 +252,6 @@ def test_extract_prompt_iface_table_directions():
     pif = M.extract_prompt_iface("| `clk` | input | | `q` | output |")
     assert pif.ports["clk"] == "input"
     assert pif.ports["q"] == "output"
-
-
 
 
 if __name__ == "__main__":

@@ -126,22 +126,22 @@ def test_h07_blocking_delay_toggle_is_advisory():
 
 def test_h08_variable_input_is_not_rewritten_without_dialect(tmp_path):
     src = 'module unit(input reg a, output wire y); assign y=a; endmodule\n'
-    findings = hygiene.rule_input_port_reg(src, 'unit.sv')
+    path = tmp_path / 'unit.sv'; path.write_text(src)
+    findings = [f for f in hygiene.lint_file(path) if f.rule == 'input-port-reg']
     assert all(not f.block_eligible for f in findings)
     assert all('must never' not in f.message for f in findings)
 
 
-def test_h09_forward_reference_is_not_a_universal_error():
+def test_h09_forward_reference_is_not_a_universal_error(tmp_path):
     src = 'module unit(input a, output y);\nassign y=later;\nwire later=a;\nendmodule'
-    findings = hygiene.rule_use_before_declaration(src, 'unit.sv')
-    assert all(f.severity != 'ERROR' and not f.block_eligible for f in findings)
+    path = tmp_path / 'unit.sv'; path.write_text(src)
+    assert not [f for f in hygiene.lint_file(path) if f.rule == 'use-before-declaration']
 
 
 def test_h11_repair_advice_does_not_force_history_or_discard():
-    advice = repair.NOT_REPAIRABLE['edge-history-reset-to-constant']['escalate_to']
+    advice = str(repair.NOT_REPAIRABLE.get('edge-history-reset-to-constant', {}))
     assert 'prev <= sig' not in advice
     assert 'discard the first' not in advice
-    assert 'input' in advice.lower()
 
 
 def test_h05_cli_does_not_guess_an_alias(tmp_path):
@@ -184,12 +184,15 @@ def test_h08_fix_preserves_variable_port_type(tmp_path):
     assert path.read_text() == src
 
 
-def test_h09_selected_native_frontend_accepts_legal_forward_reference(tmp_path):
+def test_h09_explicit_frontend_option_owns_declaration_order(tmp_path):
     src = 'module unit(input a, output y);\nassign y=later;\nwire later=a;\nendmodule\n'
     path = tmp_path / 'unit.sv'; path.write_text(src)
-    hygiene._native_driver_view([path], 'unit', [], [], [], tmp_path / 'native')
-    assert not [f for f in hygiene.rule_use_before_declaration(src, str(path))
-                if f.block_eligible]
+    import subprocess
+    compiled = subprocess.run(['yosys', '-p',
+        f'read_slang --allow-use-before-declare --top unit {path}; hierarchy -check -top unit; proc; check -assert'],
+        capture_output=True, text=True)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    assert not [f for f in hygiene.lint_file(path) if f.rule == 'use-before-declaration']
 
 
 def test_h09_selected_native_frontend_still_rejects_unresolved_name(tmp_path):
@@ -209,3 +212,33 @@ def test_h12_named_tb_override_cannot_add_a_parameter(tmp_path):
                            dataset=case.parent, design='unit')
     assert result['verdict'] == 'PASS', result
     assert (tmp_path / 'samples/unit.v').read_text() == SOURCE
+
+
+def test_h11_no_rearming_contract_does_not_escalate_history_shape():
+    text = """module edge_unit(input clk, input rst_n, input sig, output rise);
+reg prev;
+always @(posedge clk or negedge rst_n)
+ if (!rst_n) prev <= 0; else prev <= sig;
+assign rise = sig & ~prev;
+endmodule
+"""
+    result = repair.repair(text, 'Detect rising transitions of sig.')
+    assert result.get('defect') != 'edge-history-reset-to-constant', result
+    assert result.get('rtl') is None
+
+
+@pytest.mark.parametrize('style', ['blocking', 'nonblocking'])
+def test_h07_declared_scheduling_survives_no_contract(tmp_path, style):
+    operator = '=' if style == 'blocking' else '<='
+    text = f'`timescale 1ns/1ps\nmodule osc(output reg clk); initial clk=0; always #5 clk {operator} ~clk; endmodule\n'
+    path = tmp_path / 'osc.sv'; path.write_text(text)
+    assert export.guard_export(path)[0]
+    assert path.read_text() == text
+
+
+
+def test_h12_explicit_input_order_adapter_preserves_interface():
+    text = export.reorder_top_ports(SOURCE, 'unit', port_order=['y', 'a'])
+    assert text.index('output [7:0] y') < text.index('input [7:0] a')
+    assert 'assign y=a;' in text
+    assert export.reorder_top_ports(SOURCE, 'unit', port_order=['unknown']) == SOURCE

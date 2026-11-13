@@ -419,52 +419,6 @@ def test_facetB_helpers_param_not_found_grammar():
     assert PCC.error_is_only_param_not_found("") is False
 
 
-def test_facetB_helpers_tb_named_overrides():
-    tb = ("module tb;\n shiftreg #(.DATA_WIDTH(8), .STG_WIDTH(16)) DUT(c);\n"
-          "endmodule\n")
-    assert PCC.tb_named_param_overrides(tb, "shiftreg") == {
-        "DATA_WIDTH": "8", "STG_WIDTH": "16"}
-    # positional override → no named contract
-    assert PCC.tb_named_param_overrides(
-        "module tb; shiftreg #(8,16) DUT(c); endmodule", "shiftreg") == {}
-    # no override at all → {}
-    assert PCC.tb_named_param_overrides(
-        "module tb; shiftreg DUT(c); endmodule", "shiftreg") == {}
-
-
-def test_facetB_helpers_inject_pure_add():
-    dut = "module m(input clk, output o);\nendmodule\n"
-    inj = PCC.inject_passthrough_param(dut, "m", "STG_WIDTH", "16")
-    assert inj is not None
-    assert "parameter STG_WIDTH=16" in inj
-    assert "(input clk, output o)" in inj  # port list byte-preserved (pure add)
-    # already-declared → None (no-op)
-    assert PCC.inject_passthrough_param(
-        "module m #(parameter STG_WIDTH=8)(input clk); endmodule",
-        "m", "STG_WIDTH", "16") is None
-    # existing param block → append
-    inj2 = PCC.inject_passthrough_param(
-        "module m #(parameter A=2)(input clk); endmodule", "m", "B", "5")
-    assert inj2 is not None and "parameter A=2" in inj2 and "parameter B=5" in inj2
-
-
-@_iv
-def test_facetB_injected_dut_compiles_and_passes():
-    """The injected passthrough DUT actually elaborates under iverilog and the
-    unused param does not perturb behaviour (the real proof: PASS 0 mismatch)."""
-    dut = _B_CAND_CORRECT
-    inj = PCC.inject_passthrough_param(dut, "shiftreg", "STG_WIDTH", "16")
-    with tempfile.TemporaryDirectory() as td:
-        dpath = Path(td) / "dut.v"; dpath.write_text(inj)
-        tpath = Path(td) / "tb.v"; tpath.write_text(_B_TB)
-        binp = Path(td) / "b"
-        c = _pr.run(["iverilog", "-g2012", "-o", str(binp), str(dpath),
-                            str(tpath)], capture_output=True, text=True)
-        assert c.returncode == 0, (c.stdout + c.stderr)
-        r = _pr.run(["vvp", str(binp)], capture_output=True, text=True)
-    assert "Your Design Passed" in (r.stdout + r.stderr), (r.stdout + r.stderr)
-
-
 # ════════════════════════ chip-AGNOSTIC source guard ═════════════════════════
 
 

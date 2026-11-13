@@ -1943,6 +1943,10 @@ _Captured by benchmark-enhancement-capture 2026-06-15._
 
 ### Skill: clock divider conventions — half-integer pulse-set + dual-edge, odd via async reset
 
+These authoring choices do not establish a validation requirement. A candidate
+may use another implementation; only an input-stated waveform, ordering or
+implementation constraint can justify rejecting or rewriting it.
+
 **Pattern**: A non-power-of-two clock divider's structure is genre-determined. For an INTEGER divider, toggle the output every `N/2` source cycles. For a HALF-INTEGER ratio (e.g. 3.5×), the conventional design generates the intermediate clock by pulse-SETTING the output at specific counter values (not free toggling) and COMBINES a counter clocked on the rising edge with one on the falling edge (dual-edge) to realise the half cycle. ODD integer dividers use an asynchronous active-low reset so the duty-cycle phases align.
 
 **When to apply**: any "divide clock by N" / "generate an output clock that is the input divided by N(.5)" prompt, unless the prose dictates a different structure.
@@ -2761,17 +2765,13 @@ Read the existing craft in [the routed review skill](../skills/rtl-review/SKILL.
 
 **Why this is GENERAL**: "name a protocol → owe its full contract" is exactly how an experienced designer reads a spec; the standard defines the rest. *`why_not_bucket_a`*: knowing which signals + defaults a named protocol mandates is domain knowledge a regex cannot supply.
 
-### Skill: an `input` / `inout` port is a NET — never declare it `reg`; only `output` ports may be `reg`
+### Skill: port kinds follow the input-selected HDL dialect and native elaboration
 
-**Pattern**: Port direction fixes the object kind. An `input` or `inout` port is a net (it is DRIVEN from outside the module), so it can never be a `reg` — `reg` is a procedurally-assigned variable. `input reg [W-1:0] p` / `inout reg p` is illegal in strict `SystemVerilog` and raises an elaboration error on the official icarus-13 scorer (`error: Port <p> of module <m> is declared as input and as a reg type`) even though some lax host simulators (iverilog-11) tolerate it — so a design that simulates locally can still score 0/N on every test. Only an `output` port may be `reg` (a driven variable).
-
-**When to apply**: every port declaration — inputs and inouts are always nets; reach for `reg`/`logic`-variable only on `output` ports the module drives procedurally.
-
-**What to do**: write `input [W-1:0] x;` (implicit wire) and `inout [W-1:0] z;`; use `output reg [W-1:0] y;` only when the output is assigned in an `always` block. The deterministic guard `rtl_hygiene_lint --fix` rewrites `input reg`/`inout reg` -> `input`/`inout` (the `reg` on a net is always removable without semantic change).
-
-**Why this is GENERAL**: direction-implies-object-kind is a universal Verilog/`SystemVerilog` rule — no chip / vendor / protocol specific. *`why_not_bucket_a`*: the classic "compiles on my host, fails on the grader" trap; the strict-elaboration rule is a fixed language fact, not a design judgement.
-
-_Captured by benchmark-enhancement-capture 2026-07-03._
+Respect the input's language, module-port scope and variable/net declarations.
+SystemVerilog data types and port kinds are distinct; task/function declarations
+have their own scope rules. Do not remove `reg` because a spelling pattern matched.
+For an IEEE1364 module interface, check the actual declaration with that selected
+frontend. Preserve legal forms and report the native error for illegal forms.
 
 ### Skill: line-code decoder — two-level dispatch with separate sync-error vs decode-error flags
 
