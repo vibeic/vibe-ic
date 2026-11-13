@@ -452,12 +452,13 @@ def test_prepare_adds_declared_scan_pads_without_changing_the_core_interface(inp
     project, config, _, ports, _ = inputs
     _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
         "scan_chains": [{"scan_enable": "test_en", "scan_in": "serial_in",
-                         "scan_out": "serial_out", "clock": "clk"}]}}))
+                         "scan_out": "serial_out", "clock": "clk"}],
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
     _write(project / "input/docs/production_test.md", """# Test pads and package pins
 | Signal | Direction | Pad side | Package pin |
 |---|---|---|---|
 | `clk` | input | East | 1 |
-| `data[i]`, for each `i` in the port | input | North | i + 2 |
+| `data[i]`, for each `i` from 2 through 5 | input | North | i + 2 |
 | `test_en` | input | South | 10 |
 | `serial_in` | input | South | 11 |
 | `serial_out` | output | West | 12 |
@@ -515,7 +516,7 @@ def test_scan_ports_do_not_reinterpret_existing_outputs_or_invent_bus_width(inpu
 ])
 def test_signal_first_pad_tables_preserve_existing_assignments(inputs, signal, direction, side, expected):
     project, _, _, ports, _ = inputs
-    _write(project / "input/docs/production_test.md", "# Bond map\n"
+    _write(project / "input/docs/bond_interface.md", "# Bond map\n"
            "| Signal | Direction | Pad side |\n|---|---|---|\n"
            f"| `{signal}` | {direction} | {side} |\n")
     if expected:
@@ -528,10 +529,27 @@ def test_signal_first_pad_tables_preserve_existing_assignments(inputs, signal, d
 
 def test_signal_first_pad_tables_do_not_assign_a_denied_row(inputs):
     project, _, _, ports, _ = inputs
-    _write(project / "input/docs/production_test.md", "# Bond map\n"
+    _write(project / "input/docs/bond_interface.md", "# Bond map\n"
            "| Signal | Direction | Pad side | Note |\n|---|---|---|---|\n"
            "| `unknown` | input | North | not bonded in this revision |\n")
     sides, _, _ = chip._side_ports(project, ports)
+    assert "unknown" not in [name for names in sides.values() for name in names]
+
+
+@pytest.mark.parametrize("source", [
+    "reports/tool_report.md", "phase2/stage1/rtl/result.v", "input/docs/oracle/requirements.md",
+    "input/docs/answer.md", "input/docs/scan_ref.md",
+])
+def test_scan_document_sources_do_not_turn_outputs_or_oracles_into_input(inputs, source):
+    project, _, _, ports, _ = inputs
+    _write(project / source, "# Bond map\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `unknown` | input | North |\n")
+    _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": [source]}}}))
+
+    sides, _, _ = chip._side_ports(project, ports)
+
     assert "unknown" not in [name for names in sides.values() for name in names]
 
 
