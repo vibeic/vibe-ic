@@ -77,7 +77,11 @@ def test_serial_bench_measures_the_actual_chain(tmp_path, fault):
 
 @pytest.mark.parametrize("signal_inout", [False, True])
 @pytest.mark.parametrize("supply_ports", [False, True])
-def test_supply_inouts_replay_while_signal_inout_is_unmeasured(tmp_path, monkeypatch, signal_inout, supply_ports):
+@pytest.mark.parametrize("supply_kinds,configured_supplies", [
+    (("POWER", "GROUND"), False), (("SIGNAL", "SIGNAL"), True),
+])
+def test_supply_inouts_replay_while_signal_inout_is_unmeasured(
+        tmp_path, monkeypatch, signal_inout, supply_ports, supply_kinds, configured_supplies):
     if not all(shutil.which(tool) for tool in ("iverilog", "vvp")):
         pytest.skip("Native Icarus is required")
     from flow_dft_steps import replay
@@ -101,7 +105,7 @@ def test_supply_inouts_replay_while_signal_inout_is_unmeasured(tmp_path, monkeyp
         f"scan_cell b1(clk,shift,q[2]{supply_inputs},q[1]);scan_cell b0(clk,shift,q[1]{supply_inputs},q[0]);endmodule\n")
     port_types = {name: ("INPUT", "SIGNAL") for name in ("clk", "rst", "sin", "shift")}
     port_types.update({f"q[{bit}]": ("OUTPUT", "SIGNAL") for bit in range(4)})
-    port_types.update(VDD=("INOUT", "POWER"), VSS=("INOUT", "GROUND"))
+    port_types.update(VDD=("INOUT", supply_kinds[0]), VSS=("INOUT", supply_kinds[1]))
     if signal_inout:
         port_types["data_pad"] = ("INOUT", "SIGNAL")
     ports = [SimpleNamespace(getName=lambda name=name: name, getIoType=lambda direction=direction: direction,
@@ -117,6 +121,8 @@ def test_supply_inouts_replay_while_signal_inout_is_unmeasured(tmp_path, monkeyp
         dbDatabase=SimpleNamespace(create=lambda: database), read_db=lambda *args: None))
     step = SimpleNamespace(step_dir=str(tmp_path), config={"DESIGN_DIR": str(tmp_path),
         "DESIGN_NAME": "core", "CLOCK_PERIOD": 20, "CELL_VERILOG_MODELS": [str(models)]})
+    if configured_supplies:
+        step.config.update(VDD_NETS=["VDD"], GND_NETS=["VSS"])
     state = {DesignFormat.ODB: tmp_path / "routed.odb", DesignFormat.NETLIST: netlist}
     if signal_inout:
         with pytest.raises(StepException, match="bidirectional"):
@@ -129,3 +135,64 @@ def test_supply_inouts_replay_while_signal_inout_is_unmeasured(tmp_path, monkeyp
             assert "assign VDD=1'b1;" in bench and "assign VSS=1'b0;" in bench
         else:
             assert ".VDD(" not in bench and ".VSS(" not in bench
+
+
+@pytest.mark.parametrize("stuck_input", [False, True])
+def test_replay_uses_behavioral_pad_model_siblings(tmp_path, monkeypatch, stuck_input):
+    if not all(shutil.which(tool) for tool in ("iverilog", "vvp")):
+        pytest.skip("Native Icarus is required")
+    from flow_dft_steps import replay
+    from librelane.state import DesignFormat
+    from librelane.steps import StepError
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({
+        "scan_chains": [{"clock": "clk", "scan_in": "sin", "scan_out": "q[0]", "scan_enable": "shift"}],
+        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}))
+    cells, pads = tmp_path / "cells", tmp_path / "pads"
+    cells.mkdir()
+    pads.mkdir()
+    models = cells / "scan_cell.v"
+    models.write_text("module scan_cell(input clk,shift,sin,output reg q);"
+                      "always @(posedge clk) if(shift) q<=sin; endmodule\n")
+    pad_blackbox = pads / "pads_blackbox_pp.v"
+    pad_blackbox.write_text("module clock_pad(input a,output z);endmodule\n"
+                            "module input_pad(input a,output z);endmodule\n")
+    pad_behavior = pads / "pads.v"
+    pad_input = "1'b0" if stuck_input else "a"
+    pad_behavior.write_text("module clock_pad(input a,output z);assign z=a;endmodule\n"
+                            f"module input_pad(input a,output z);assign z={pad_input};endmodule\n")
+    netlist = tmp_path / "routed.v"
+    netlist.write_text("module core(input clk,rst,sin,shift,output[3:0]q);\n"
+                       "wire padded_clk,padded_sin;\n"
+                       "clock_pad p_clk(.a(clk),.z(padded_clk));\n"
+                       "input_pad p_sin(.a(sin),.z(padded_sin));\n"
+                       "scan_cell b3(padded_clk,shift,padded_sin,q[3]);\n"
+                       "scan_cell b2(padded_clk,shift,q[3],q[2]);\n"
+                       "scan_cell b1(padded_clk,shift,q[2],q[1]);\n"
+                       "scan_cell b0(padded_clk,shift,q[1],q[0]);\nendmodule\n")
+    port_types = {name: "INPUT" for name in ("clk", "rst", "sin", "shift")}
+    port_types.update({f"q[{bit}]": "OUTPUT" for bit in range(4)})
+    ports = [SimpleNamespace(getName=lambda name=name: name, getIoType=lambda direction=direction: direction,
+                             getSigType=lambda: "SIGNAL") for name, direction in port_types.items()]
+    cell = SimpleNamespace(getBits=lambda: 4)
+    scan_list = SimpleNamespace(getScanInsts=lambda: [cell])
+    partition = SimpleNamespace(getScanLists=lambda: [scan_list])
+    chain = SimpleNamespace(getScanPartitions=lambda: [partition])
+    block = SimpleNamespace(getBTerms=lambda: ports,
+        getDft=lambda: SimpleNamespace(getScanChains=lambda: [chain]))
+    database = SimpleNamespace(getChip=lambda: SimpleNamespace(getBlock=lambda: block))
+    monkeypatch.setitem(sys.modules, "odb", SimpleNamespace(
+        dbDatabase=SimpleNamespace(create=lambda: database), read_db=lambda *args: None))
+    step = SimpleNamespace(step_dir=str(tmp_path), config={"DESIGN_DIR": str(tmp_path),
+        "DESIGN_NAME": "core", "CLOCK_PERIOD": 20, "CELL_VERILOG_MODELS": [str(models)],
+        "PAD_VERILOG_MODELS": [str(pad_blackbox)]})
+    state = {DesignFormat.ODB: tmp_path / "routed.odb", DesignFormat.NETLIST: netlist}
+    if stuck_input:
+        with pytest.raises(StepError, match="Native scan simulate exited"):
+            replay(step, state, "scan_flush_errors")
+        assert "scan flush mismatch" in (tmp_path / "scan_simulate.log").read_text()
+    else:
+        metrics = replay(step, state, "scan_flush_errors")
+        assert metrics["scan_flush_errors"] == 0 and metrics["dft__scan__checked_edges"] == 32
