@@ -448,6 +448,295 @@ def test_prepare_writes_usable_chip_inputs_and_preserves_pdn(inputs):
     assert result["CORE_AREA"][0] == 22
 
 
+def test_prepare_adds_declared_scan_pads_without_changing_the_core_interface(inputs):
+    project, config, _, ports, _ = inputs
+    _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "test_en", "scan_in": "serial_in",
+                         "scan_out": "serial_out", "clock": "clk"}],
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    _write(project / "input/docs/production_test.md", """# Test pads and package pins
+| Signal | Direction | Pad side | Package pin |
+|---|---|---|---|
+| `clk` | input | East | 1 |
+| `data[i]`, for each `i` from 2 through 5 | input | North | i + 2 |
+| `test_en` | input | South | 10 |
+| `serial_in` | input | South | 11 |
+| `serial_out` | output | West | 12 |
+""")
+
+    result = chip.prepare(project, config)
+
+    report = json.loads((project / "work/flow/chip/preparation.json").read_text())
+    signal_pads = {entry["port"]: (instance, entry) for instance, entry in report["pads"].items()
+                   if entry.get("core_pin")}
+    assert set(signal_pads) == {bit for port in ports for bit in chip._bits(port)} | {
+        "test_en", "serial_in", "serial_out"}
+    for name, side in (("test_en", "S"), ("serial_in", "S"), ("serial_out", "W")):
+        instance, entry = signal_pads[name]
+        assert instance in report["pad_sides"][side]
+        assert entry["direction"] == ("output" if name == "serial_out" else "input")
+    wrapper = Path(result["VERILOG_FILES"][-1]).read_text()
+    core = next(line for line in wrapper.splitlines() if "u_core (" in line)
+    assert all(f".{name}(" not in core for name in ("test_en", "serial_in", "serial_out"))
+    assert ".PAD(test_en), .Y()" in wrapper
+    assert ".PAD(serial_in), .Y()" in wrapper
+    assert ".PAD(serial_out), .A()" in wrapper
+    sdc = Path(result["PNR_SDC_FILE"]).read_text()
+    assert all(name in sdc for name in ("test_en", "serial_in", "serial_out"))
+
+
+def test_scan_ports_reuse_existing_bits_and_shared_controls(tmp_path):
+    ports = chip._ports({"modules": {"core": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3], "offset": 4}}}}}, "core")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "mode", "scan_in": "data[4]", "scan_out": "serial"},
+                        {"scan_enable": "mode", "scan_in": "data[5]", "scan_out": "serial"}]}}))
+
+    assert [(port["name"], port["direction"]) for port in chip._scan_ports(tmp_path, ports)] == [
+        ("mode", "input"), ("serial", "output")]
+
+
+@pytest.mark.parametrize("endpoint, message", [
+    ("result", "scan.*direction"),
+    ("missing_bus[3]", "scan.*width"),
+])
+def test_scan_ports_do_not_reinterpret_existing_outputs_or_invent_bus_width(inputs, endpoint, message):
+    project, _, _, ports, _ = inputs
+    _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "mode", "scan_in": endpoint, "scan_out": "serial"}]}}))
+    with pytest.raises(ValueError, match=message):
+        chip._scan_ports(project, ports)
+
+
+@pytest.mark.parametrize("signal, direction, side, expected", [
+    ("clk", "input", "East", None),
+    ("clk", "input", "South", "Conflicting pad placement"),
+    ("unknown", "input", "North", "Unknown pad placement"),
+    ("clk", "output", "East", "pad.*direction"),
+])
+def test_signal_first_pad_tables_preserve_existing_assignments(inputs, signal, direction, side, expected):
+    project, _, _, ports, _ = inputs
+    _write(project / "input/docs/bond_interface.md", "# Bond map\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           f"| `{signal}` | {direction} | {side} |\n")
+    if expected:
+        with pytest.raises(ValueError, match=expected):
+            chip._side_ports(project, ports)
+    else:
+        sides, _, _ = chip._side_ports(project, ports)
+        assert sides["E"] == ["clk"]
+
+
+def test_signal_first_pad_tables_do_not_assign_a_denied_row(inputs):
+    project, _, _, ports, _ = inputs
+    _write(project / "input/docs/bond_interface.md", "# Bond map\n"
+           "| Signal | Direction | Pad side | Note |\n|---|---|---|---|\n"
+           "| `unknown` | input | North | not bonded in this revision |\n")
+    sides, _, _ = chip._side_ports(project, ports)
+    assert "unknown" not in [name for names in sides.values() for name in names]
+
+
+@pytest.mark.parametrize("source", [
+    "reports/tool_report.md", "phase2/stage1/rtl/result.v", "input/docs/oracle/requirements.md",
+    "input/docs/answer.md", "input/docs/scan_ref.md",
+])
+def test_scan_document_sources_do_not_turn_outputs_or_oracles_into_input(inputs, source):
+    project, _, _, ports, _ = inputs
+    _write(project / source, "# Bond map\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `unknown` | input | North |\n")
+    _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": [source]}}}))
+
+    sides, _, _ = chip._side_ports(project, ports)
+
+    assert "unknown" not in [name for names in sides.values() for name in names]
+
+
+@pytest.mark.parametrize("source", [
+    "phase1/generated_docs/L9_interface.md",
+    "phase1/input_doc/L9_interface.md",
+    "phase3/stage3/pnr/io_pad_placement_plan.md",
+])
+def test_signal_first_source_role_excludes_canonical_outputs(tmp_path, source):
+    _write(tmp_path / source, "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, scanned = chip._side_ports(tmp_path, ports)
+
+    assert source in scanned
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("source", [
+    "phase1/generated_docs/L9_interface.md",
+    "phase1/input_doc/L9_interface.md",
+    "phase3/stage3/pnr/io_pad_placement_plan.md",
+])
+def test_signal_first_source_role_preserves_legacy_canonical_placement(tmp_path, source):
+    _write(tmp_path / source, "# Pad placement\n"
+           "| Side | Signals |\n|---|---|\n| South | `clk` |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, scanned = chip._side_ports(tmp_path, ports)
+
+    assert source in scanned
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
+def test_signal_first_source_role_accepts_original_standalone_interface(tmp_path):
+    _write(tmp_path / "input/docs/interface.md", "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
+def test_signal_first_source_role_does_not_borrow_generated_parameter_defaults(tmp_path):
+    _write(tmp_path / "phase1/generated_docs/L9_interface.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 2 | Bus width |\n")
+    _write(tmp_path / "input/docs/interface.md", "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    with pytest.raises(ValueError, match="Unknown pad placement.*WIDTH"):
+        chip._side_ports(tmp_path, ports)
+
+
+def test_signal_first_source_role_original_defaults_ignore_generated_defaults(tmp_path):
+    _write(tmp_path / "phase1/generated_docs/L9_interface.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 2 | Bus width |\n")
+    _write(tmp_path / "input/docs/production_test.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 4 | Bus width |\n\n"
+           "# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["data[3]", "data[2]", "data[1]", "data[0]"], "W": []}
+
+
+@pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
+def test_signal_first_canonical_alias_preserves_original_source_exclusions(tmp_path, target):
+    _write(tmp_path / "input/docs" / target, "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    (tmp_path / "input/docs/interface.md").symlink_to(target)
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
+def test_supplemental_pad_sources_check_resolved_names(tmp_path, target):
+    document = tmp_path / "input/docs" / target
+    _write(document, "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    (tmp_path / "input/docs/production_test.md").symlink_to(target)
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides["S"] == []
+    assert sides["N"] == ["clk"]
+
+
+def test_supplemental_pad_parameters_resolve_declared_bus_extent(tmp_path):
+    _write(tmp_path / "input/docs/production_test.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 4 | Bus width |\n\n"
+           "# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides["S"] == ["data[3]", "data[2]", "data[1]", "data[0]"]
+
+
+def test_supplemental_pad_parameters_preserve_conflicting_default_refusal(tmp_path):
+    parameters = ("# Parameters\n| Parameter | Default | Description |\n|---|---|---|\n"
+                  "| `WIDTH` | {width} | Bus width |\n")
+    _write(tmp_path / "input/docs/interface.md", parameters.format(width=8))
+    _write(tmp_path / "input/docs/production_test.md", parameters.format(width=4)
+           + "\n# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    with pytest.raises(ValueError, match="parameter 'WIDTH'.*two different defaults"):
+        chip._side_ports(tmp_path, ports)
+
+
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+def test_signal_first_fenced_tables_do_not_configure_non_dft_pads(tmp_path, marker):
+    _write(tmp_path / "input/docs/interface.md", marker + "markdown\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `example_signal` | input | South |\n" + marker + "\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("section", [
+    "Optional test pads", "Future test pads", "Example bond map", "Pads not bonded in this revision",
+])
+def test_signal_first_noncurrent_sections_do_not_configure_non_dft_pads(tmp_path, section):
+    _write(tmp_path / "input/docs/interface.md", "# " + section + "\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+def test_signal_first_section_scope_covers_nested_headings_and_ends_at_sibling(tmp_path):
+    _write(tmp_path / "input/docs/interface.md", "# Future test interface\n"
+           "## Pad interface\n### Signal assignments\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `example_signal` | input | North |\n\n"
+           "## Another child section\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `another_example` | input | West |\n\n"
+           "# Current chip interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
 @pytest.mark.parametrize("constant", [False, True])
 def test_native_pad_sdc_models_dc_bonds_and_preserves_dynamic_outputs(inputs, constant):
     import shutil

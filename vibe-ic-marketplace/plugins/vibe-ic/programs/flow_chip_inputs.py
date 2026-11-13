@@ -49,6 +49,140 @@ def _bits(port: dict) -> list[str]:
     return [f"{port['name']}[{i}]" for i in range(port["msb"], port["lsb"] + step, step)]
 
 
+def _scan_ports(project: Path, core_ports: list[dict]) -> list[dict]:
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+
+    _, document = load_l_doc(project, "L20")
+    directions = {bit: port["direction"] for port in core_ports for bit in _bits(port)}
+    result = []
+    for chain in l_doc_fields(document).get("scan_chains") or []:
+        for key, direction in (("scan_enable", "input"), ("scan_in", "input"), ("scan_out", "output")):
+            name = chain.get(key)
+            if not name:
+                continue
+            if name in directions:
+                if directions[name] != direction:
+                    raise ValueError(f"Conflicting scan endpoint direction: {name}")
+                continue
+            if "[" in name or "]" in name:
+                raise ValueError(f"Missing scan endpoint port width: {name}")
+            result.append({"name": name, "direction": direction, "width": 1,
+                           "msb": 0, "lsb": 0, "indexed": False})
+            directions[name] = direction
+    return result
+
+
+def _interface_source_documents(project: Path, scanned: list[str]):
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    from step_input_scope import deny_segments, DENY_FILENAME_RE
+    from _reference_flow_boundary import has_name_word, ORACLE_TREE_SEGMENTS
+
+    _, document = load_l_doc(project, "L20")
+    sources = [*scanned, *l_doc_fields(document).get(
+        "scan_topology_scan", {}).get("documents_scanned", [])]
+    project_root = project.resolve()
+    root = (project / "input/docs").resolve()
+    excluded = set(deny_segments())
+    result = []
+    for source in dict.fromkeys(sources):
+        path = project / source
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root):
+            continue
+        for candidate in (path.relative_to(project), resolved.relative_to(project_root)):
+            if candidate.suffix.lower() not in {".md", ".txt", ".rst"}:
+                break
+            if any(part.lower() in excluded or has_name_word(part, ORACLE_TREE_SEGMENTS)
+                   for part in candidate.parts[:-1]):
+                break
+            denied = re.search(DENY_FILENAME_RE, candidate.name, re.I)
+            if (denied and not denied[0].lower().startswith("_test.")
+                    or has_name_word(candidate.stem, ORACLE_TREE_SEGMENTS)):
+                break
+        else:
+            result.append(source)
+    return result
+
+
+def _interface_pad_sides(project: Path, ports: list[dict], params: dict, scanned: list[str]):
+    from l20_dft_scan_topology_extract import _HEADING_RE, _INTENT_OPTION_RE
+
+    by_name = {port["name"]: port for port in ports}
+    directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
+    sides = {side: [] for side in SIDES}
+    for path in scanned:
+        columns, fence, sections = None, None, []
+        for line in (project / path).read_text(errors="replace").splitlines():
+            marker = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
+            if fence:
+                if (marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1]
+                        and not marker[2].strip()):
+                    fence = None
+                continue
+            if marker:
+                fence = (marker[1][0], len(marker[1]))
+                columns = None
+                continue
+            heading = _HEADING_RE.match(line)
+            if heading:
+                depth, title = len(heading[1]), heading[2].strip()
+                sections = [(level, name) for level, name in sections if level < depth]
+                sections.append((depth, title))
+                columns = None
+                continue
+            section = " / ".join(title for _, title in sections)
+            if _INTENT_OPTION_RE.search(section) or placement_docs._is_denied(section) is not None:
+                continue
+            cells = placement_docs._cells(line)
+            if not cells:
+                if not line.strip().startswith("|"):
+                    columns = None
+                continue
+            headings = [re.sub(r"[^a-z]", "", cell.lower()) for cell in cells]
+            if headings[0] in {"signal", "signals", "port", "pin", "net"}:
+                side = next((i for i, heading in enumerate(headings) if heading in
+                             {"padside", "dieside", "padedge"}), None)
+                if side is not None:
+                    columns = (side, headings.index("direction") if "direction" in headings else None)
+                    continue
+            if columns is None or placement_docs._is_denied(line) is not None:
+                continue
+            side_column, direction_column = columns
+            if len(cells) <= max(side_column, direction_column or 0):
+                continue
+            prefix = re.match(r"^`[^`]+`(?:\s*(?:,|and|、)\s*`[^`]+`)*", cells[0])
+            names = placement_docs._TICKED_RE.findall(prefix[0]) if prefix else [cells[0]]
+            side = placement_docs._side_of(cells[side_column])
+            if side is None:
+                continue
+            direction = cells[direction_column].lower() if direction_column is not None else None
+            if direction in {"supply", "power", "ground"}:
+                continue
+            for name in names:
+                if not re.fullmatch(r"[A-Za-z_$][\w$]*(?:\[[^\]]+\])?", name):
+                    continue
+                bits = _bits(by_name[name]) if name in by_name else [name]
+                indexed = re.fullmatch(r"(.+)\[([^\]]+)\]", name)
+                if indexed:
+                    base, expression = indexed.groups()
+                    values = placement_docs.resolve_bits(expression, params)
+                    if values is not None:
+                        bits = [f"{base}[{value}]" for value in values]
+                    elif base in by_name:
+                        quantified = re.search(r"\bfor each\s+" + re.escape(expression)
+                            + r"\s+from\s+(.+?)\s+through\s+(.+?)$", cells[0].replace("`", ""), re.I)
+                        values = (placement_docs.resolve_bits(":".join(quantified.groups()), params)
+                                  if quantified else None)
+                        if values is not None:
+                            bits = [f"{base}[{value}]" for value in values]
+                for bit in bits:
+                    if direction in {"input", "output", "inout"} and bit in directions and direction != directions[bit]:
+                        raise ValueError(f"Conflicting pad interface direction: {bit}")
+                    if bit not in sides[side]:
+                        sides[side].append(bit)
+    return sides
+
+
 def netlist_area(config, state, toolbox, directory, on_tool_run=None, *, database=False):
     """Read native area from the current netlist or an imported routed database."""
     from librelane.steps import Step, StepError, StepException
@@ -147,6 +281,24 @@ def _native_core(project: Path, core_config: dict, destination: Path, on_tool_ru
 
 def _side_ports(project: Path, ports: list[dict]):
     placement, params, unreadable, scanned = placement_docs.read_project_placement(project)
+    interface_sources = _interface_source_documents(project, scanned)
+    interface_params = {}
+    for source in interface_sources:
+        if source not in scanned:
+            scanned.append(source)
+        try:
+            text = (project / source).read_text(errors="replace")
+            for name, value in placement_docs.parse_parameter_defaults(text).items():
+                if name in interface_params and interface_params[name] != value:
+                    raise placement_docs.PadPlacementError(
+                        "L_DOC_PARAMETER_DEFAULT_AMBIGUOUS",
+                        f"parameter {name!r} is given two different defaults "
+                        f"({interface_params[name]} and {value}) across the design's own documents")
+                interface_params[name] = value
+        except OSError as exc:
+            unreadable.append({"file": source, "reason": placement_docs.pathless_os_error(exc)})
+        except placement_docs.PadPlacementError as exc:
+            unreadable.append({"file": source, "reason": exc.message})
     if unreadable:
         raise ValueError(f"Unreadable pad placement documents: {unreadable}")
     by_name = {port["name"]: _bits(port) for port in ports}
@@ -163,6 +315,8 @@ def _side_ports(project: Path, ports: list[dict]):
         for side in SIDES:
             for name in [*declared.get(side, []), *groups.get(side, [])]:
                 sides[side].extend(by_name.get(name, [name]))
+    for side, names in _interface_pad_sides(project, ports, interface_params, interface_sources).items():
+        sides[side].extend(name for name in names if name not in sides[side])
     assigned = [bit for side in sides.values() for bit in side]
     if len(set(assigned)) != len(assigned):
         raise ValueError("Conflicting pad placement: a signal occurs more than once")
@@ -522,7 +676,8 @@ def _identifier(name: str) -> str:
 
 
 def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict,
-             supplies: list[str], native: dict, library: dict) -> str:
+             supplies: list[str], native: dict, library: dict, *, test_ports=()) -> str:
+    chip_ports = [*ports, *test_ports]
     ties = {}
     for level, key in ((1, "SYNTH_TIEHI_CELL"), (0, "SYNTH_TIELO_CELL")):
         master, pin = str(_required(native, key)).rsplit("/", 1)
@@ -534,7 +689,7 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
     bidirectional = {entry["port"] for entry in chosen.values() if entry.get("core_pin")
                      and library["cells"][entry["master"]][entry["terminal"]]["direction"] == "inout"}
     declarations = [f"    {'inout' if port['direction'] == 'input' and bidirectional.intersection(_bits(port)) else port['direction']} wire "
-                    f"{ranges(port)}{_identifier(port['name'])}" for port in ports]
+                    f"{ranges(port)}{_identifier(port['name'])}" for port in chip_ports]
     declarations += [f"    inout wire {_identifier(name)}" for name in supplies]
     lines = [f"module {_identifier(top)} (", ",\n".join(declarations), ");"]
     net_for_bit = {}
@@ -560,10 +715,10 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
             pairs = dict(entry.get("supply_connections") or entry.get("power_connections") or {})
             if entry.get("core_pin"):
                 port = entry["port"]
-                match = next((p for p in ports if port in _bits(p)), None)
+                match = next((p for p in chip_ports if port in _bits(p)), None)
                 suffix = port[len(match["name"]):]
                 pairs[entry["terminal"]] = _identifier(match["name"]) + suffix
-                pairs[entry["core_pin"]] = net_for_bit[port]
+                pairs[entry["core_pin"]] = net_for_bit.get(port, "")
             pairs.update(aux.get(instance, {}))
             pairs.update({tie["pin"]: tie["net"] for tie in used.values()
                           if tie.get("source") == "pad" and tie["instance"] == instance})
@@ -748,7 +903,9 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     destination = project / "work/flow/chip"
     destination.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    native, ports, area, runs = _native_core(project, core_config, destination, on_tool_run)
+    native, core_ports, area, runs = _native_core(project, core_config, destination, on_tool_run)
+    test_ports = _scan_ports(project, core_ports)
+    ports = [*core_ports, *test_ports]
     slot = _selected_slot(project)
     if slot is not None:
         native = _slot_geometry(native, slot)
@@ -778,8 +935,8 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     die, core, geometry = _floorplan(native, chosen, ordered, library, area, placement, pdn_settings)
     top = core_config["DESIGN_NAME"] + "_chip"
     wrapper = destination / "wrapper.v"
-    wrapper.write_text(_wrapper(core_config["DESIGN_NAME"], top, ports, chosen, ordered,
-                                supplies, native, library))
+    wrapper.write_text(_wrapper(core_config["DESIGN_NAME"], top, core_ports, chosen, ordered,
+                                supplies, native, library, test_ports=test_ports))
     sdc = destination / "constraints.sdc"
     sdc.write_text(_sdc(project, {**native, **core_config}, ports)
                    + _pad_sdc(chosen, library))
