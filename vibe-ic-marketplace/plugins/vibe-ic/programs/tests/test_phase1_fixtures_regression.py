@@ -649,9 +649,31 @@ def test_unstated_interface_width_stays_unresolved_from_public_entry(tmp_path):
     ("Signal | Direction | Package pin | Package pin LSB | Description",
      "data_in | input | 40 | 40 | payload", None, None),
     ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Description",
-     "data_in | input | 40 | 41 | payload", 1, None),
+     "data_in | input | 40 | 41 | payload", None, None),
     ("Signal | Direction | Package pin | Package pin for other sizes | Description",
+     "data_in | input | 40 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | 40 | payload", 1, None),
+    ("Signal | Direction | Package pin at SIZE = 32 | Package pin for other sizes | Description",
      "data_in | input | 40 | SIZE + 7 | payload", 1, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Package pin for other sizes | Description",
+     "data_in | input | 40 | 41 | SIZE + 7 | payload", 1, None),
+    ("Signal | Direction | Package pin for bit 0 | Package pin for bit 1 | Description",
+     "data_in | input | 40 | 41 | input data bus bits", None, None),
+    ("Signal | Direction | Package pin for phase 0 | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 08 | Package pin for other sizes | Description",
+     "data_in | input | 40 | 41 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at WIDTH = 16 | Package pin for other sizes | Description",
+     "data_in | input | 40 | 41 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin for other widths | Description",
+     "data_in | input | 40 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin for other sizes | Package pin for other sizes | Description",
+     "data_in | input | 40 | SIZE + 7 | SIZE + 9 | payload", None, None),
+    ("Signal | Direction | Package pin | Package pins | Description",
+     "data_in | input | 40 | 41 | payload", None, None),
 ])
 def test_package_assignment_does_not_override_interface_uncertainty(
         tmp_path, header, row, expected, symbolic):
@@ -717,6 +739,27 @@ def test_unresolved_package_configuration_blocks_scalar_across_documents(tmp_pat
         assert port.get("width") is None, port
         assert port.get("msb") is None, port
         assert port.get("lsb") is None, port
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_package_bit_members_block_other_scalar_candidates(tmp_path, reverse):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    inputs = [
+        ("bond_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin | Description |\n"
+         "|---|---|---|---|\n| data_in | input | 40 | payload |\n"),
+        *_load_fixture("package_bit_members").items(),
+    ]
+    extracted = dict(reversed(inputs) if reverse else inputs)
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        row = next(port for port in doc[key] if port["name"] == "data_in")
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
 
 
 @pytest.mark.parametrize("width,expected", [("8", 8), (None, 1)])
