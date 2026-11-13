@@ -158,6 +158,15 @@ def _presence_scope(tail: str) -> bool:
                     "design", "chip", "device", "revision", "release", "hardware", "silicon", "rtl"})
 
 
+def _open_test_intent(text: str) -> bool:
+    pending = list(_INTENT_PENDING_RE.finditer(text))
+    question = text.rstrip().endswith(("?", "？")) and _REQUIREMENT_RE.search(text)
+    if _test_objects(text) and (pending or question):
+        return True
+    explicit = any(match.group(0).lower() not in {"if", "whether", "是否"} for match in pending)
+    return bool(explicit and _INTENT_SCOPE_RE.search(text))
+
+
 def _delivered_test_claim(text: str) -> bool:
     objects = _test_objects(text)
     if not objects:
@@ -295,10 +304,7 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             continue
         context = blocks[source["document"]]
         unresolved = [(sentence, citation) for sentence, citation in context
-                      if ((_INTENT_PENDING_RE.search(sentence)
-                           or sentence.rstrip().endswith(("?", "？")) and _REQUIREMENT_RE.search(sentence))
-                          and (_INTENT_SCOPE_RE.search(sentence) or _test_objects(sentence)))
-                      or _unsettled_polarity(sentence)]
+                      if _open_test_intent(sentence) or _unsettled_polarity(sentence)]
         if unresolved and not source.get("heading"):
             pending.append((text, source))
             contextual.extend(unresolved)
@@ -321,8 +327,10 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
         if re.search(r"\b(?:if|unless|whether)\b|如果|假如|若|是否", frame, re.I):
             pending.append((text, source))
             continue
-        for clause in (clause for clause in clauses if _test_objects(clause)):
-            if _INTENT_PENDING_RE.search(clause) or clause.rstrip().endswith(("?", "？")):
+        for clause in (clause for clause in clauses if _TEST_TOPIC_RE.search(clause)):
+            if not _test_objects(clause):
+                pending.append((text, source))
+            elif _INTENT_PENDING_RE.search(clause) or clause.rstrip().endswith(("?", "？")):
                 pending.append((text, source))
                 unsettled.append((text, source))
             elif _denied_test_claim(clause):

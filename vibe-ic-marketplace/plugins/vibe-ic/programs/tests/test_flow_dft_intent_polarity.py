@@ -156,3 +156,18 @@ def test_unparsed_action_and_rejected_table_uncertainty_are_not_settled(tmp_path
     fields = extractor.extract_dft_scan_topology(tmp_path)
     assert fields["dft_intent_status"] == "UNDETERMINED"
     assert fields["dft_present"] is None
+
+
+@pytest.mark.parametrize("text,status", [
+    ("The customer asks for scan support, but the current scope excludes scan logic.", "UNDETERMINED"),
+    ("交付清單含掃描測試的晶片，成本單卻要求本次不做DFT。", "UNDETERMINED"),
+    ("The status register records whether the door is closed. The design requires full scan.", "REQUIRED"),
+    ("狀態暫存器記錄門是否關好。本版必須插入全掃描鏈。", "REQUIRED"),
+])
+def test_every_test_clause_is_visible_and_functional_conditions_are_not_intent(tmp_path, text, status):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "requirements.md").write_text(text)
+    fields = extractor.extract_dft_scan_topology(tmp_path)
+    assert fields["dft_intent_status"] == status
+    assert fields["dft_present"] is (True if status == "REQUIRED" else None)
