@@ -264,9 +264,16 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary):
         for name, port in original_ports["gate"].items():
             if (name != enable and port["direction"] == "input" and name not in final_gold_inputs
                     and f"{top}/{name}" not in disconnected_ports["gate"]):
-                if name in original_ports["gold"] and original_ports["gold"][name]["direction"] != "input":
-                    return None, None, reports, f"EQY scan input {name} conflicts with a functional Gold port."
-                scan_commands["gold"].append(f"add -input \\{name} {len(port['bits'])} ={top}")
+                if name in original_ports["gold"]:
+                    if original_ports["gold"][name]["direction"] != "input":
+                        return None, None, reports, f"EQY scan input {name} conflicts with a functional Gold port."
+                    disconnected_ports["gold"] = [item for item in disconnected_ports["gold"]
+                                                  if item != f"{top}/{name}"]
+                else:
+                    gold_module = json.loads((core / "gold.json").read_text())["modules"][top]
+                    if name in gold_module["netnames"]:
+                        return None, None, reports, f"EQY scan input {name} conflicts with an internal Gold wire."
+                    scan_commands["gold"].append(f"add -input \\{name} {len(port['bits'])} ={top}")
     for side, module in views.items():
         preserved_outputs = [f"{top}/{name}" for name, port in module["ports"].items()
                              if port["direction"] == "output" and f"{top}/{name}" not in package_outputs]
