@@ -183,15 +183,18 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
             except OSError:
                 facts_by_path[identity] = (None, None)
             else:
+                text = re.sub(
+                    opaque, lambda token: token.group() if token.group().startswith('"')
+                    else re.sub(r"[^\r\n]", " ", token.group()), text, flags=re.S)
                 masters, pads = set(), set()
                 for head in cell_heads.finditer(text):
                     master = head.group(1)
                     if master is None:
                         continue
                     masters.add(master)
-                    body = _liberty_group_body(text, head.start())
+                    body = _liberty_group_body(text, head.end() - 1)
                     if declares(body, "pad_cell") or any(
-                            declares(_liberty_group_body(body, pin.start("kind")), "is_pad")
+                            declares(_liberty_group_body(body, pin.end() - 1), "is_pad")
                             for pin in pin_heads.finditer(body)
                             if (pin.group("kind") or "").lower() in ("pin", "pg_pin")):
                         pads.add(master)
