@@ -32,9 +32,10 @@ def test_model_port_contract_retains_exact_instances_and_good_frames():
 
 def test_transition_batch_exports_each_query_without_replacing_its_native_constraints():
     ports = tdf._loc_model_ports(INPUTS, OUTPUTS, PAIRS)
-    script = tdf._build_batch_script("flat.v", "miter.v", "core", FAULTS, ["a", "mode"],
+    batch = tdf._build_batch_script("flat.v", "miter.v", "core", FAULTS, ["a", "mode"],
         model_directory="phase2/stage2/dft/tdf/models-one",
         show_signals=tdf._loc_model_signals(ports), capture_controls={"mode": 0})
+    script = batch.script
     proves = [line for line in script.splitlines() if line.startswith("sat -prove")]
     assert len(proves) == 2
     for index, line in enumerate(proves):
@@ -42,8 +43,10 @@ def test_transition_batch_exports_each_query_without_replacing_its_native_constr
         assert "-set mode 0" in line
         assert all(f"-show {signal}" in line for signal in tdf._loc_model_signals(ports))
         assert "-show sff0_fbd" not in line
-    assert "connect -nomap -set fb.n0 1'b0" in script
-    assert "connect -nomap -set fb.n0 1'b1" in script
+    assert list(batch.selection_files.values()) == ["miter/fb.n0\n"]
+    assert script.count("cutpoint @__vibeic_tdf_site") == 2
+    assert "-set fb.n0 1'b0" in proves[0]
+    assert "-set fb.n0 1'b1" in proves[1]
     assert "-set f1.n0 1'b0" in proves[0]
     assert "-set f1.n0 1'b1" in proves[1]
 
@@ -61,7 +64,7 @@ def test_pdf_exports_only_full_loc_non_robust_models():
 
 
 def test_legacy_batch_callers_do_not_gain_constraints_or_export_flags():
-    tdf_script = tdf._build_batch_script("flat.v", "miter.v", "core", FAULTS, ["a"])
+    tdf_script = tdf._build_batch_script("flat.v", "miter.v", "core", FAULTS, ["a"]).script
     pdf_script = pdf._build_pdf_batch("flat.v", "miters.v", [("0", "nr", "pdf_0_nr")], ["a"])
     for script in (tdf_script, pdf_script):
         assert "-dump_json" not in script
@@ -118,8 +121,13 @@ endmodule
     (tmp_path / "models").mkdir()
     if kind == "tdf":
         (tmp_path / "miter.v").write_text(tdf.build_loc_miter("core", INPUTS, OUTPUTS, PAIRS))
-        script = tdf._build_batch_script("flat.v", "miter.v", "core", FAULTS, ["a", "mode"],
+        batch = tdf._build_batch_script("flat.v", "miter.v", "core", FAULTS, ["a", "mode"],
             model_directory="models", show_signals=tdf._loc_model_signals(ports), capture_controls={"mode": 0})
+        script = batch.script
+        for relative, contents in batch.selection_files.items():
+            path = tmp_path / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
         filenames = ["000000.json", "000001.json"]
     else:
         (tmp_path / "miter.v").write_text(pdf.build_pdf_miter("core", INPUTS, OUTPUTS, PAIRS,
