@@ -246,3 +246,15 @@ def test_4_05_invariant_outputs_first_design(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_4_05_no_regression_guard_reverts_a_bad_reorder(tmp_path):
+    """Direct exercise of the no-regression guard (A): even if a hypothetical
+    reorder broke the bind, export() ships verbatim. We assert the exported alu
+    is identical to the verbatim source (no scramble survived)."""
+    rtl, dataset = _fixture(tmp_path, _ALU_INPUTS_FIRST, "alu", _ALU_TB)
+    samples = tmp_path / "samples"
+    S.export(rtl, "alu", samples, ic_class="digital_arithmetic_primitive",
+             dataset=dataset, design="alu")
+    assert (samples / "alu.v").read_text() == _ALU_INPUTS_FIRST
+

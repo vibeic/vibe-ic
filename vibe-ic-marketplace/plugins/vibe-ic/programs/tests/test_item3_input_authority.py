@@ -281,3 +281,36 @@ def test_h05_h12_author_instructions_require_input_contracts():
     assert 'genre_order_policy(ic_class)' not in text
     assert 'the input explicitly names the compatibility interface' in text
     assert 'positional interfaces follow the declared input order' in text
+
+
+@pytest.mark.parametrize("key", ["cvdp_copilot_neutral_widget_0001", "cvdp_copilot_other_device_0001"])
+def test_public_emit_does_not_append_record_key_aliases(key, tmp_path):
+    import subprocess
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("yosys"):
+        pytest.skip("native frontend unavailable")
+    plugin = Path(__file__).resolve().parents[2]
+    batch, prompts, out = (tmp_path / n for n in ("draft.jsonl", "input.jsonl", "out.jsonl"))
+    batch.write_text(json.dumps({"id": key, "completion": SOURCE}) + "\n")
+    prompts.write_text(json.dumps({"id": key, "prompt": "Pass an 8-bit input a to the 8-bit output y combinationally."}) + "\n")
+    result = subprocess.run([sys.executable, str(plugin / "benchmark/cvdp_gate.py"),
+                             "--batch", str(batch), "--prompts", str(prompts),
+                             "--out", str(out)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
+    assert len(rows) == 1
+    import re
+    assert re.findall(r"\bmodule\s+(\w+)", rows[0]["completion"]) == ["unit"]
+
+
+@pytest.mark.parametrize("leaf", ['', '   ', 'addr', 'alu', 'asyncronous', 'axi_stream_encode', 'combinatorial_alu', 'counter', 'counters', 'counting', 'deceiver', 'decode', 'decoded', 'decoder', 'decoders', 'decrement', 'demultiplex', 'deserialiser', 'divider', 'diviner', 'dut', 'encode', 'encoded', 'encoder', 'encoders', 'fast_multiplier', 'fifo', 'frobnicator', 'increment', 'multiplex', 'multiplier', 'mux', 'my_block', 'normaliser', 'parallel_in_serial_out', 'pipeline_mac', 'pipelined_subtractor', 'prim_diff_decode', 'ram', 'recorder', 'register', 'registered_output', 'registers', 'reminder', 'resister', 'rgb_color_decode', 'ripple_carry_adder', 'scheduled', 'serialiser', 'shifted', 'shifter', 'shifting', 'spi_core', 'substractor_multipler', 'subtract', 'subtractor', 'synchronus', 'syncronous', 'top', 'uart_tx', 'unidirectional_bridge', 'widget'])
+def test_legitimate_names_keep_no_implicit_alias_cli_behavior(leaf, tmp_path):
+    import leaf_typo_alias_emit as alias
+    import re
+    declared = leaf if re.fullmatch(r"[A-Za-z_]\w*", leaf) else "unit"
+    path = tmp_path / "design.v"
+    source = f"module {declared}(input a, output y); assign y=a; endmodule\n"
+    path.write_text(source)
+    assert alias.main(["--rtl", str(path), "--leaf", leaf]) == 0
+    assert path.read_text() == source
+    assert list(tmp_path.glob("*.v")) == [path]

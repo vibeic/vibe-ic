@@ -76,3 +76,30 @@ def test_unrelated_canonical_module_not_folded(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_multi_module_alias_file_no_duplicate(tmp_path):
+    """Step-2.7 (LOW): the alias FILE may carry more than the wrapper. Folding it
+    whole could re-declare a sub-module already in the sample → duplicate-module
+    compile_error (iverilog-independent). The no-dup guard makes it a fail-safe
+    no-op rather than shipping a duplicate."""
+    rtl = tmp_path / "rtl"
+    rtl.mkdir()
+    _write(rtl, "substractor.v",
+           "module substractor (input [7:0] a, input [7:0] b, output [7:0] c);\n"
+           "  shared_helper h ();\nendmodule\n"
+           "module shared_helper; endmodule\n")
+    # wrapper + a shared_helper that ALSO exists in the leaf file
+    _write(rtl, "subtractor.v",
+           "module subtractor (input [7:0] a, input [7:0] b, output [7:0] c);\n"
+           "  substractor u (.a(a), .b(b), .c(c));\nendmodule\n"
+           "module shared_helper; endmodule\n")
+    samples = tmp_path / "samples"
+    res = EX.export(rtl, "substractor", samples)
+    assert res.get("verdict") == "PASS", res
+    out = (samples / "substractor.v").read_text()
+    import re as _re
+    decls = _re.findall(r"\bmodule\s+(\w+)", out)
+    dups = [m for m in set(decls) if decls.count(m) > 1]
+    assert not dups, f"fold must never create a duplicate module decl: {dups}"
+

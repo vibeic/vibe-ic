@@ -387,3 +387,12 @@ def test_removing_the_routing_branch_goes_red(tmp_path):
         "with the routing branch deleted the router must fall back to "
         f"NOT_APPLICABLE — got {got}. If this is still ESCALATE the tests "
         "above are passing for a reason other than the branch they name.")
+
+
+def test_unambiguous_phase_keeps_independent_clocked_output_protection():
+    res = G.repair(RTL_FALLING_EDGE_WITH_CONSTANT_HISTORY_RESET, SPEC_CLOCKED)
+    assert res["rtl"] is None and res["transform"] is None
+    assert res["verdict"] == "NO_REPAIR", res
+    assert res["evidence"]["one_cycle_late"] is False
+    assert "clocked output" in res["reason"] and "register" in res["reason"]
+    assert res["evidence"]["gate"] == "worked_example_sequence_oracle_check"

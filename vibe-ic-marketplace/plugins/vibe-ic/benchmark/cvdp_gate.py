@@ -3986,16 +3986,6 @@ def main(argv=None) -> int:
                     out_rec["completion"] = maybe_alias_completion(
                         out_rec.get("completion"), _skel_top,
                         completion_module_names)
-                elif (not required_module_names_from_prompt(_prompt_alias)
-                        and _rid_alias not in context_modules):
-                    # Keep key-derived aliases out of context-backed deliveries: adding unused
-                    # roots can create lint or declaration collisions. The existing bare-record
-                    # path retains its alias candidates. A key-derived guess is not an explicit
-                    # module-name requirement from the design input.
-                    _id_cands = candidate_tops_from_id(_rid_alias)
-                    out_rec["completion"] = maybe_alias_completion_multi(
-                        out_rec.get("completion"), _id_cands,
-                        completion_module_names)
                 # #139(b) — packaging-layer file-clobber PRESERVATION: if the
                 # delivered completion DROPPED a provided-context module the
                 # delivered set still instantiates, re-include the provided

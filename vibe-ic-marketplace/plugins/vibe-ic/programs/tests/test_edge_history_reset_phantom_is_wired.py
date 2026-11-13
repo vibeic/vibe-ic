@@ -67,3 +67,20 @@ def test_clean_arm_produces_no_finding():
 
 
 # ── the wiring itself, as the two hygiene gates measure it ──────────────────
+
+
+def test_clean_history_keeps_existing_not_applicable_branch():
+    good = GDR.repair(RTL_CLEAN, SPEC)
+    assert good["verdict"] == "NOT_APPLICABLE", good
+    assert good.get("defect") is None
+
+
+def test_clean_history_router_cli_exit_zero(tmp_path):
+    spec = tmp_path / "spec.txt"
+    spec.write_text(SPEC)
+    rtl = tmp_path / "clean.v"
+    rtl.write_text(RTL_CLEAN)
+    result = subprocess.run([sys.executable, str(_PROGRAMS / "gate_directed_rtl_repair.py"),
+                             "--rtl", str(rtl), "--spec", str(spec)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
