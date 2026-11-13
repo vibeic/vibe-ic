@@ -2016,24 +2016,6 @@ def multifile_incompleteness(completion, prompt_text, context_modules=None):
     return block, warn
 
 
-# A record key can suggest a module stem, but cannot establish a required
-# module name. Keep the key-derived fallback advisory. An explicit module
-# name or filename in the prompt is the conformance authority.
-_V642_VARIANT_SUFFIX_RE = re.compile(r"^(cvdp_copilot_.+?)_\d{3,}$")
-
-# #139(a) — generic stop-words that must NOT become a BARE id-derived alias
-# top: a wrapper `module top(…)` / `module dut(…)` would alias to a meaningless
-# or COLLIDING name rather than the design's real top (a design that legitimately
-# names a submodule `core`/`top`/`ctrl` would get a duplicate-declaration FAIL).
-# The id-PREFIXED form `cvdp_copilot_<stem>` is always specific, so it is exempt;
-# only the bare stem / reversed-token candidates are screened. chip-AGNOSTIC.
-_GENERIC_TOP_STOPWORDS = frozenset({
-    "top", "dut", "test", "tb", "testbench", "module", "core", "wrapper",
-    "design", "unit", "block", "logic", "data", "ctrl", "control", "main",
-    "sys", "system", "chip", "ip", "rtl", "mod", "inst", "u",
-})
-
-
 def required_top_from_id(rid):
     """A record key is routing metadata, not an interface requirement."""
     return None

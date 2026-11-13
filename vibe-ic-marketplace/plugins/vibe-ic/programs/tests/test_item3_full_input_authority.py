@@ -304,6 +304,23 @@ def test_f038_sibling_symlink_is_not_copied(tmp_path):
     assert not (staged / 'programs/linked.py').exists()
 
 
+def test_f038_context_refresh_discards_stale_private_output(tmp_path):
+    from blind_author_tools import stage
+    source = tmp_path / 'source'
+    (source / 'programs').mkdir(parents=True)
+    public = source / 'programs/public.py'
+    public.write_text('VALUE = 9')
+    output = stage(tmp_path / 'author_tools', source)
+    (output / 'programs/tests').mkdir()
+    (output / 'programs/tests/private.py').write_text('PRIVATE = 61')
+    (output / 'programs/stale.py').write_text('STALE = 29')
+    public.write_text('VALUE = 13')
+    refreshed = stage(output, source)
+    assert (refreshed / 'programs/public.py').read_text() == 'VALUE = 13'
+    assert not (refreshed / 'programs/tests').exists()
+    assert not (refreshed / 'programs/stale.py').exists()
+
+
 def test_f039_staged_archetypes_keep_standards_without_supplying_task_facts(tmp_path):
     from blind_author_tools import stage
     tools = stage(tmp_path / 'tools')

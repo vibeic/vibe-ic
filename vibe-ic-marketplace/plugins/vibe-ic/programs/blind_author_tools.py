@@ -22,6 +22,15 @@ _HOST_FILES = {
 
 def stage(destination: Path, source: Path = Path(__file__).resolve().parents[1]) -> Path:
     destination, source = Path(destination), Path(source)
+    if (destination.resolve().is_relative_to(source.resolve())
+            or source.resolve().is_relative_to(destination.resolve())):
+        raise ValueError("Author support output must be outside the plugin source")
+    # This is the caller-owned runtime output, rebuilt on context refresh so
+    # stale private files cannot survive a later, narrower source selection.
+    if destination.is_symlink():
+        destination.unlink()
+    elif destination.exists():
+        shutil.rmtree(destination)
     destination.mkdir(parents=True, exist_ok=False)
     def ignore(directory, names):
         return {name for name in names if name in _PRIVATE_DIRS or name in _HOST_FILES
