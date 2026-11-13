@@ -204,6 +204,25 @@ def test_owner_publication_preserves_occupied_targets(tmp_path, occupied):
         assert (directory / "owner-outputs-2").read_bytes() == outputs[2].read_bytes()
 
 
+def test_owner_publication_preserves_unlisted_hardlink_target(tmp_path):
+    session, directory, outputs = _owner_output_fixture(tmp_path, ("input/value.json",))
+    source = outputs[0]
+    original = source.read_bytes()
+    outside = tmp_path / "unrelated-existing-document.json"
+    outside.write_bytes(b"OUTSIDE MUST SURVIVE\n")
+    directory.mkdir(parents=True)
+    (directory / "value.json").hardlink_to(outside)
+
+    result = session.result(directory, "rtl_gen")
+
+    assert outside.read_bytes() == b"OUTSIDE MUST SURVIVE\n"
+    assert source.read_bytes() == original
+    retained = [Path(path) for path in result["reports"] if Path(path).name == source.name]
+    assert len(retained) == 1
+    assert retained[0].is_relative_to(directory)
+    assert retained[0].read_bytes() == original
+
+
 def test_owner_report_survives_framework_result_publication(tmp_path):
     import flow_engine as engine
 
