@@ -5172,28 +5172,28 @@ def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
         roles["group"] = roles["name"]
     package_headers: List[str] = []
     for i, raw in enumerate(cells):
-        header = " ".join(raw.strip(" *`").replace("`", "").lower().split())
-        if re.match(r"package\b.*\bpins?\b", header):
+        header = " ".join(raw.strip(" *`").replace("`", "").split())
+        if re.match(r"package\b.*\bpins?\b", header, re.IGNORECASE):
             roles["package_pins"] = (*roles.get("package_pins", ()), i)
             package_headers.append(header)
     if package_headers and not (
-            len(package_headers) == 1 and package_headers[0] in {"package pin", "package pins"}):
+            len(package_headers) == 1 and package_headers[0].casefold() in {"package pin", "package pins"}):
         configurations = [
             (match.group(1), int(match.group(2)))
             for header in package_headers
             if (match := re.fullmatch(
-                r"package pins? at ([a-z_][a-z0-9_]*)\s*=\s*(\d+)", header)) is not None
+                r"package pins? at ([a-z_][a-z0-9_]*)\s*=\s*(\d+)", header, re.IGNORECASE)) is not None
         ]
         fallbacks = [
             match.group(1) for header in package_headers
             if (match := re.fullmatch(
-                r"package pins? for other ([a-z_][a-z0-9_]*)", header)) is not None
+                r"package pins? for other ([a-z_][a-z0-9_]*)", header, re.IGNORECASE)) is not None
         ]
         if not (configurations
                 and len({axis for axis, _ in configurations}) == 1
                 and len(set(configurations)) == len(configurations)
                 and len(fallbacks) == 1
-                and fallbacks[0] == configurations[0][0] + "s"
+                and fallbacks[0].casefold() == (configurations[0][0] + "s").casefold()
                 and len(configurations) + len(fallbacks) == len(package_headers)):
             roles["package_grouping"] = True
     return roles
