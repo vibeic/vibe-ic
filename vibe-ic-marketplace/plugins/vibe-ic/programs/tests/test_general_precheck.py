@@ -971,3 +971,43 @@ def test_outside_frame_ignores_rotation_rounding_but_not_one_database_unit(tmp_p
         'chip': {'srefs': [('pad', 0, 0)]}}))
     assert GEOM.outside_frame(layout, 'chip', (2.9e-11, 0, 1000, 1000))['outside_count'] == 0
     assert GEOM.outside_frame(layout, 'chip', (1, 0, 1000, 1000))['outside_count'] == 1
+
+
+def _deep_outside_layout(tmp_path, depth):
+    _, _, project = _sealed_die(tmp_path)
+    cells = {
+        'chip': {
+            'boundaries': [(68, 20, _rect(10000, 10000, 90000, 70000))],
+            'srefs': [('pdk_seal', 0, 0), ('branch_0', 0, 0)],
+        },
+        'pdk_seal': {'boundaries': [(81, 51, _rect(-15000, -15000, 15000, 15000))]},
+        'stray': {'boundaries': [(69, 20, _rect(120000, 10000, 121000, 11000))]},
+    }
+    for index in range(depth):
+        target = f'branch_{index + 1}' if index + 1 < depth else 'stray'
+        cells[f'branch_{index}'] = {'srefs': [(target, 0, 0)]}
+    layout = GEOM.read_layout(write_gds(project / 'final.gds', cells))
+    return project, layout
+
+
+@pytest.mark.parametrize('depth', [8, 80])
+def test_outside_frame_counts_geometry_through_the_whole_hierarchy(tmp_path, depth):
+    _, layout = _deep_outside_layout(tmp_path, depth)
+    result = GEOM.outside_frame(layout, 'chip', (0, 0, 100000, 80000), {'pdk_seal'})
+    assert result['outside_count'] == 1
+    assert result['outside'][0]['cell'] == 'branch_0'
+    assert result['rest_bbox'] == (10000, 10000, 121000, 70000)
+
+
+@pytest.mark.parametrize('depth', [8, 80])
+def test_seal_frame_rejects_deep_outside_geometry_with_complete_extent(tmp_path, depth):
+    project, layout = _deep_outside_layout(tmp_path, depth)
+    extent = {'examined_top_cell': 'chip', 'dbu_um': 0.001,
+              'bbox_um': [-15.0, -15.0, 121.0, 80.0], 'bbox_complete': True}
+    frame = GP._seal_die_frame(project, layout, extent)
+    ev = GP.StepEvidence('KLayout.CheckSize', 'die_origin_and_size', 0, 'KLayout',
+                         GP.NOT_DETERMINED, 'original contract')
+    GP._step_size(ev, extent, TD.DELIVERABLE_DIE, [0.0, 0.0],
+                  [0.0, 0.0, 100.0, 80.0], seal_frame=frame)
+    assert ev.verdict == GP.FAIL
+    assert ev.measured['outside_die_frame_count'] == 1
