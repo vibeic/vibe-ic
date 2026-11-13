@@ -153,7 +153,9 @@ def test_native_scan_uses_declared_pad_core_pins(buffered_design, endpoint):
 
 
 @pytest.mark.parametrize("stage", ["insertion", "restitch"])
-@pytest.mark.parametrize("preparation", ["absent", "null"])
+@pytest.mark.parametrize("preparation", ["absent", "null", "null_root", "root_list",
+                                        "pads_missing", "pads_list", "null_entry", "entry_list",
+                                        "invalid_pin", "invalid_json"])
 def test_chip_scan_requires_preparation(buffered_design, stage, preparation):
     from flow_dft_steps import PhysicalScan, ScanInsertion
     from librelane.steps import StepException
@@ -164,17 +166,25 @@ def test_chip_scan_requires_preparation(buffered_design, stage, preparation):
         direct, state, _ = mapped_flow(project, netlist, "Classic")
         state = ScanInsertion(direct.config, state).start(
             toolbox=toolbox, step_dir=str(project / "initial"))
-    if preparation == "null":
+    payloads = {"null": {"pads": None}, "null_root": None, "root_list": [pads],
+                "pads_missing": {}, "pads_list": {"pads": [pads["control_receiver"]]},
+                "null_entry": {"pads": {**pads, "control_receiver": None}},
+                "entry_list": {"pads": {**pads, "control_receiver": []}},
+                "invalid_pin": {"pads": {**pads, "control_receiver": {
+                    **pads["control_receiver"], "core_pin": ["Z"]}}}}
+    if preparation != "absent":
         prepared = project / "work/flow/chip/preparation.json"
         prepared.parent.mkdir(parents=True)
-        prepared.write_text(json.dumps({"pads": None}))
+        prepared.write_text("{" if preparation == "invalid_json" else json.dumps(payloads[preparation]))
     step = (ScanInsertion if stage == "insertion" else PhysicalScan)(owner.config, state)
-    with pytest.raises(StepException, match="scan_enable.*pad core pin"):
+    with pytest.raises(StepException, match="NOT_MEASURED: .*pad"):
         step.start(toolbox=toolbox, step_dir=str(project / stage))
+    assert not list((project / stage).glob("*.odb"))
 
 
 @pytest.mark.parametrize("stage", ["insertion", "restitch"])
-def test_classic_scan_ignores_retained_chip_preparation(native_design, stage):
+@pytest.mark.parametrize("preparation", ["stale", "null_root", "null_entry", "invalid_json"])
+def test_classic_scan_ignores_retained_chip_preparation(native_design, stage, preparation):
     import odb
     from flow_dft_steps import PhysicalScan, ScanInsertion
     from librelane.state import DesignFormat
@@ -189,10 +199,12 @@ def test_classic_scan_ignores_retained_chip_preparation(native_design, stage):
             toolbox=toolbox, step_dir=str(project / "initial"))
     prepared = project / "work/flow/chip/preparation.json"
     prepared.parent.mkdir(parents=True)
-    prepared.write_text(json.dumps({"pads": {
+    stale = {"pads": {
         "old_enable": {"port": "scan_enable", "core_pin": "Y"},
         "old_input": {"port": "scan_in", "core_pin": "Y"},
-        "old_output": {"port": "scan_out", "core_pin": "A"}}}))
+        "old_output": {"port": "scan_out", "core_pin": "A"}}}
+    payloads = {"stale": stale, "null_root": None, "null_entry": {"pads": {"old_enable": None}}}
+    prepared.write_text("{" if preparation == "invalid_json" else json.dumps(payloads[preparation]))
     step = (ScanInsertion if stage == "insertion" else PhysicalScan)(owner.config, state)
     result = step.start(toolbox=toolbox, step_dir=str(project / stage))
     database = odb.dbDatabase.create()
