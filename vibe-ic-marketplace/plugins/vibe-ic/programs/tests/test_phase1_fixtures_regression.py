@@ -742,14 +742,19 @@ def test_unresolved_package_configuration_blocks_scalar_across_documents(tmp_pat
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_package_bit_members_block_other_scalar_candidates(tmp_path, reverse):
+@pytest.mark.parametrize("parenthesized", [False, True])
+def test_package_bit_members_block_other_scalar_candidates(tmp_path, reverse, parenthesized):
     from programs import phase1_doc_one_shot_runner as producer
 
+    members = _load_fixture("package_bit_members")
+    if parenthesized:
+        members = {filename: text.replace("Package pin for", "Package pin(s) for")
+                   for filename, text in members.items()}
     inputs = [
         ("bond_map.md", "# Package pins\n\n"
          "| Signal | Direction | Package pin | Description |\n"
          "|---|---|---|---|\n| data_in | input | 40 | payload |\n"),
-        *_load_fixture("package_bit_members").items(),
+        *members.items(),
     ]
     extracted = dict(reversed(inputs) if reverse else inputs)
     producer.gen_l1_datasheet(tmp_path, extracted)
