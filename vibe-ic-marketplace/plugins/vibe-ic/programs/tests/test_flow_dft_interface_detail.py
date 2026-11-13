@@ -15,6 +15,10 @@ def read_intent(tmp_path, text):
     "The `SCAN_SEL` pin selects scan shift mode.",
     "The `test_select` port controls DFT mode.",
     "The `shift_i` signal enables scan capture mode.",
+    "The `TEST` pin controls scan mode in test operation.",
+    "The `TEST` pin controls scan mode during test operation.",
+    "The `TEST` pin controls scan mode in scan operation.",
+    "The `TEST` pin controls scan mode during scan operation.",
 ])
 @pytest.mark.parametrize("required", [False, True])
 def test_interface_control_preserves_the_declared_inclusion(tmp_path, detail, required):
@@ -31,6 +35,10 @@ def test_interface_control_preserves_the_declared_inclusion(tmp_path, detail, re
     "Whether the `test_select` port controls DFT mode remains undecided.",
     "The `shift_i` signal never enables scan capture mode.",
     "DFT is required for removing scan circuitry.",
+    "The `TEST` pin controls scan mode during test operation if this revision includes scan.",
+    "The `TEST` pin controls scan mode in test operation unless scan is excluded.",
+    "Whether production scan is included remains undecided. The `TEST` pin controls scan mode during scan operation.",
+    "Production scan is not included. The `TEST` pin controls scan mode during test operation.",
 ])
 def test_unsettled_presence_still_needs_expert_reading(tmp_path, detail):
     fields = read_intent(tmp_path, "The delivered chip requires full scan. " + detail)
