@@ -1015,7 +1015,7 @@ def gls(project, directory, tool, commands, *, state, config):
             return lambda: (row, reports, commands)
         clock_unmeasured = False
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
-        flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus()))]
+        flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus())), "-DFUNCTIONAL"]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
         for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in models)]):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
@@ -1335,7 +1335,7 @@ def gls(project, directory, tool, commands, *, state, config):
                         binary = work / "sim.vvp"
                         bench_source = injected
                         if support:
-                            lowered = commands.run(["sv2v", *["-I" + str(path) for path in include_dirs],
+                            lowered = commands.run(["sv2v", "--exclude=SeverityTask", *["-I" + str(path) for path in include_dirs],
                                                     *support, injected], cwd=work)
                             if lowered is None or lowered.returncode:
                                 return lowered, binary
@@ -1365,6 +1365,9 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["detail"] = "A native GLS compiler, SystemVerilog converter or simulator executable is unavailable."
                 return row, reports, commands
             transcript = completed.stdout + completed.stderr
+            severity_errors = len(native._FATAL_LINE_RE.findall(transcript))
+            if severity_errors:
+                failures = max(failures or 0, severity_errors)
             applied = len(native._SDF_APPLIED_RE.findall(transcript))
             errors = len(native._SDF_ERROR_RE.findall(transcript))
             status = ("FAIL" if completed.returncode or errors or failures else

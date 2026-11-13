@@ -4540,6 +4540,9 @@
     ],
     "final_electrical_analysis": [
       "flow_config.declared_fanout_checks"
+    ],
+    "requirement_derived_security_verification": [
+      "flow_security.declared_checks"
     ]
   }
 }

@@ -100,6 +100,49 @@ def test_native_activity_dump_and_vector_power_read_the_state_netlist(activity_c
     assert "report_power" in (project / "result/power.tcl").read_text()
 
 
+@pytest.mark.parametrize("wrong_output", [False, True])
+def test_native_activity_keeps_authored_package_and_helper_checks(activity_case, wrong_output):
+    native_tools()
+    assert shutil.which("sv2v"), "Native sv2v is required"
+    project, state, config, tool = activity_case
+    rtl = project / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "traffic_pkg.sv").write_text(
+        "package traffic_pkg; typedef struct packed {logic payload;} message_t; endpackage\n")
+    (rtl / "traffic_gen.sv").write_text(
+        "module traffic_gen(input traffic_pkg::message_t request, "
+        "output traffic_pkg::message_t response); assign response=request; endmodule\n")
+    (rtl / "unit.sv").write_text(
+        "module unit(input a, output y); assign y=~a; endmodule\n")
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(
+        "`timescale 1ns/1ps\nmodule workload;\n"
+        "traffic_pkg::message_t request, response; wire y;\n"
+        "traffic_gen support(.request(request), .response(response));\n"
+        "unit dut(.a(response.payload), .y(y));\n"
+        "initial begin request=traffic_pkg::message_t'(1'b0); #1;\n"
+        "request=traffic_pkg::message_t'(1'b1); #1;\n"
+        f"if(y !== 1'b{0 if wrong_output else 1}) $fatal(1, \"wrong output\");\n"
+        "#1 request=traffic_pkg::message_t'(1'b0); #1 $finish; end endmodule\n")
+    original = bench.read_bytes(), Path(state["nl"]).read_bytes()
+
+    result = run_case(activity_case)
+
+    assert evaluate(ToolResult(**result), []) == ("FAIL" if wrong_output else "PASS"), result
+    assert any(row["name"] == "iverilog" and row["exit_code"] == 0
+               for row in result["native_steps"]), result
+    assert any(row["name"] == "vvp" and row["exit_code"] == (1 if wrong_output else 0)
+               for row in result["native_steps"]), result
+    assert (bench.read_bytes(), Path(state["nl"]).read_bytes()) == original
+    if wrong_output:
+        assert any("FATAL:" in path.read_text() and "wrong output" in path.read_text()
+                   for path in map(Path, result["reports"]) if path.suffix == ".log")
+    else:
+        assert result["metrics"]["activity__annotated_pin_count"] > 0
+        manifest = json.loads((project / "result/activity/activity.json").read_text())
+        assert manifest["scope"] == "workload/dut"
+
+
 @pytest.mark.parametrize("ports", ["empty", "input", "output", "inout", "model_empty",
                                    "model_output", "model_inout", "library_error",
                                    "model_conditional_input", "model_conditional_output"])

@@ -14,6 +14,21 @@ the AI inside its own pipeline**, so the surrounding gates still fire.
 
 ## Invocation contract
 
+### Skill: Functional RTL before production scan insertion
+
+When the design declares production scan in L20, complete the functional RTL
+authoring handoff before the native DFT steps. If the deterministic producers
+decline, invoke this skill and write the functional RTL at the requested path.
+The staged fallback is an authoring request; rerunning an empty RTL directory
+does not complete it. Record AI authorship in the existing
+`phase2/stage1/ai_backup_author.json` and reenter the normal public runner.
+
+Preserve the functional interface, reset behavior and timing from the design
+input. Native DFT insertion owns scan-cell replacement, stitching and the added
+test ports specified by L20. Determine chain length from the implemented design.
+Review the native scan replay and subsequent functional replay separately.
+Functional simulation alone does not establish scan or ATPG acceptance.
+
 For an existing AI_BACKUP task carrying `spec_clarification`, read the complete
 original input and its two source-bound observable readings. Choose one
 source-compatible reading for each request and actually author the RTL in

@@ -106,7 +106,7 @@ def _cocotb_activity(files, bench, top, directory, commands):
 
 
 def execute(project, directory, tool, route, *, state=None, config=None):
-    from flow_native_adapters import Commands, testbenches
+    from flow_native_adapters import Commands, simulation_sources, testbenches
     from sdf_gate_sim import library_cell_ports, netlist_used_cells, verilog_model_closure
     import sim_activity_dump
     from _ppa.power import parse_power_report
@@ -203,9 +203,36 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             return completed.returncode, completed.stdout, completed.stderr
 
         files = [str(simulation_netlist[0]), *closure["files"]]
+        activity_benches = list(map(str, benches))
+        if not python_scenario:
+            sources, include_dirs = simulation_sources(project, list(map(Path, files)),
+                                                       simulation_top, [benches[0]])
+            native_files = {Path(path).resolve() for path in files}
+            support = [path for path in sources if path not in native_files]
+            if support:
+                converted = directory / "bench_support"
+                converted.mkdir()
+                completed = commands.run(["sv2v", "--exclude=SeverityTask",
+                                          *["-I" + str(path) for path in include_dirs],
+                                          "--write", converted, *support, benches[0]])
+                if completed is None:
+                    return result("NOT_MEASURED", "Native sv2v is unavailable for authored testbench support.")
+                if completed.returncode:
+                    return result("FAIL", "Native sv2v could not compile authored testbench support.")
+                bench_top, _ = sim_activity_dump.dut_instance(benches[0].read_text(), simulation_top)
+                lowered = converted / f"{bench_top}.v"
+                if not lowered.is_file():
+                    return result("NOT_MEASURED", "Native sv2v wrote no converted functional testbench.")
+                timescale = re.search(r"`timescale[^\n]+", benches[0].read_text())
+                if timescale:
+                    lowered.write_text(timescale[0] + "\n" + lowered.read_text())
+                emitted = sorted(converted.glob("*.v"))
+                files.extend(str(path) for path in emitted if path != lowered)
+                activity_benches = [str(lowered)]
+                model_reports.extend(emitted)
         activity = (_cocotb_activity(files, benches[0], simulation_top, directory / "activity", commands)
                     if python_scenario else sim_activity_dump.dump(files,
-                        [str(path) for path in benches], simulation_top, directory / "activity", simulate))
+                        activity_benches, simulation_top, directory / "activity", simulate))
         activity_reports = [directory / "activity" / sim_activity_dump.MANIFEST]
         if any(row["exit_code"] for row in commands.records) or python_scenario and activity.get("status") == "FAIL":
             return result("FAIL", activity.get("reason", "Native functional simulation failed."), reports=activity_reports)
