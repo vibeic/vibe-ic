@@ -749,17 +749,18 @@ def _read_waveform(path: Path, simulator: str, nodes: Optional[Sequence[str]] = 
         t = next(i for i, name in enumerate(head) if name.lower() == 'time')
         skip = {t} | ({head.index('Index')} if simulator == 'xyce' and 'Index' in head else set())
         columns = [(key(name), i) for i, name in enumerate(head)
-                   if i not in skip and (nodes is None or key(name) in nodes)]
+                   if i not in skip]
         last = dict(columns)
-        wave = {name: [] for name in last}
+        wave = {name: [] for name in last if nodes is None or name in nodes}
         for line in table:
             row = fields(line)
             if len(row) != len(head):
                 continue
             for name, i in columns:
-                point = (float(row[t]), float(row[i]))
-                if last[name] == i:
-                    wave[name].append(point)
+                time_ = float(row[t])
+                value = float(row[i])
+                if name in wave and last[name] == i:
+                    wave[name].append((time_, value))
         return wave
 
 
