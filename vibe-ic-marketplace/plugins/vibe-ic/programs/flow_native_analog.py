@@ -441,6 +441,16 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                         counts.append(value)
                 if len(counts) == len(population):
                     metrics["klayout__drc_error__count"] = sum(counts)
+                for key in ("magic__illegal_overlap__count", "design__lvs_error__count"):
+                    counts = []
+                    for block in population:
+                        name = block.get("name") or block.get("block")
+                        measured = metrics.get(name, {})
+                        value = ((measured.get("librelane_lvs") or {}).get("metrics") or {}).get(key)
+                        if measured.get("native_executed") is True and type(value) is int and value >= 0:
+                            counts.append(value)
+                    if len(counts) == len(population):
+                        metrics[key] = sum(counts)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         native_steps.append({"name": step, "ran": False, "exit_code": None,
                              "status": "NOT_MEASURED", "reason": str(exc)})
