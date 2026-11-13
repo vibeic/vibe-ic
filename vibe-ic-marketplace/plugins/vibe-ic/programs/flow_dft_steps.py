@@ -53,26 +53,34 @@ def serial_bench(top, ports, chain, reset, bits, period, supplies=None):
         match = re.fullmatch(r"(.+)(\[\d+\])", name)
         return _identifier(match[1]) + match[2] if match else _identifier(name)
 
+    helper_names = ("expected", "i", "p", "errors", "checked", "bit_in", "pulse", "dut")
+    used = {name.lstrip("\\").rstrip() for name in groups}
+    prefix = "__vibeic_scan"
+    while any(f"{prefix}_{name}" in used for name in helper_names):
+        prefix += "_"
+    expected, index, pattern, errors, checked, bit_in, pulse, instance = (
+        f"{prefix}_{name}" for name in helper_names)
     clock, enable, source, output = (expression(chain[key]) for key in
                                      ("clock", "scan_enable", "scan_in", "scan_out"))
     return ("`timescale 1ns/1ps\nmodule tb;\n" + "\n".join(declarations)
         + "\n" + "\n".join(f"assign {expression(name)}=1'b{level};" for name, level in supplies.items())
-        + f"\n{_identifier(top)} dut({','.join(connections)});\n"
-        + f"reg [{bits-1}:0] expected; integer i,p,errors=0,checked=0;reg bit_in;\n"
-        + f"task pulse;begin #{period/2};{clock}=1;#{period/2};{clock}=0;end endtask\n"
+        + f"\n{_identifier(top)} {instance}({','.join(connections)});\n"
+        + f"reg [{bits-1}:0] {expected}; integer {index},{pattern},{errors}=0,{checked}=0;reg {bit_in};\n"
+        + f"task {pulse};begin #{period/2};{clock}=1;#{period/2};{clock}=0;end endtask\n"
         + f"initial begin {enable}=1;{expression(reset['signal'])}={reset['shift_value']};{source}=0;\n"
-        + f"for(i=0;i<{bits};i=i+1) pulse; expected=0;\n"
-        + f"for(p=0;p<4;p=p+1) for(i=0;i<{2*bits};i=i+1) begin\n"
-        + f"if({output} !== expected[{bits-1}]) errors=errors+1;\n"
-        + "bit_in=(p==0)?0:(p==1)?1:(p==2)?(i%2):!(i%2);\n"
-        + f"{source}=bit_in;pulse;expected=(expected<<1)|bit_in;\n"
-        + f"if({output} !== expected[{bits-1}]) errors=errors+1;checked=checked+1;end\n"
-        + '$display("SCAN_FLUSH checked=%0d errors=%0d",checked,errors);\n'
-        + 'if(errors) $fatal(1,"scan flush mismatch");$finish;end\nendmodule\n')
+        + f"for({index}=0;{index}<{bits};{index}={index}+1) {pulse}; {expected}=0;\n"
+        + f"for({pattern}=0;{pattern}<4;{pattern}={pattern}+1) for({index}=0;{index}<{2*bits};{index}={index}+1) begin\n"
+        + f"if({output} !== {expected}[{bits-1}]) {errors}={errors}+1;\n"
+        + f"{bit_in}=({pattern}==0)?0:({pattern}==1)?1:({pattern}==2)?({index}%2):!({index}%2);\n"
+        + f"{source}={bit_in};{pulse};{expected}=({expected}<<1)|{bit_in};\n"
+        + f"if({output} !== {expected}[{bits-1}]) {errors}={errors}+1;{checked}={checked}+1;end\n"
+        + f'$display("SCAN_FLUSH checked=%0d errors=%0d",{checked},{errors});\n'
+        + f'if({errors}) $fatal(1,"scan flush mismatch");$finish;end\nendmodule\n')
 
 
 def replay(step, state, metric):
     import odb
+    from sdf_gate_sim import netlist_used_cells, verilog_model_closure
     from testbench_gen import _parse_ports
 
     chain, reset = scan_intent(step.config["DESIGN_DIR"])
@@ -83,13 +91,15 @@ def replay(step, state, metric):
     native_chains = list(dft.getScanChains()) if dft else []
     bits = sum(cell.getBits() for item in native_chains for part in item.getScanPartitions()
                for group in part.getScanLists() for cell in group.getScanInsts())
-    declared = {name for _, _, name in _parse_ports(Path(state[DesignFormat.NETLIST]).read_text(),
-                                                    step.config["DESIGN_NAME"])}
-    supplies = {port.getName(): int(port.getSigType() == "POWER")
-                for port in block.getBTerms() if port.getSigType() in ("POWER", "GROUND")
-                and re.sub(r"\[\d+\]$", "", port.getName()) in declared}
+    text = Path(state[DesignFormat.NETLIST]).read_text()
+    declared = {name for _, _, name in _parse_ports(text, step.config["DESIGN_NAME"])}
+    supplies = {str(name): level for key, level in (("VDD_NETS", 1), ("GND_NETS", 0))
+                for name in step.config.get(key) or []}
+    supplies.update({port.getName(): int(port.getSigType() == "POWER")
+                     for port in block.getBTerms() if port.getSigType() in ("POWER", "GROUND")})
     ports = {port.getName(): port.getIoType() for port in block.getBTerms()
-             if port.getSigType() not in ("POWER", "GROUND") or port.getName() in supplies}
+             if port.getName() not in supplies or re.sub(r"\[\d+\]$", "", port.getName()) in declared}
+    supplies = {name: level for name, level in supplies.items() if name in ports}
     endpoints = [chain[key] for key in ("scan_in", "scan_out", "scan_enable", "clock")]
     if not bits or any(name not in ports for name in [*endpoints, reset["signal"]]):
         raise StepException("NOT_MEASURED: native scan chain or documented endpoint is missing")
@@ -99,9 +109,9 @@ def replay(step, state, metric):
     bench = folder / "scan_tb.v"
     bench.write_text(serial_bench(step.config["DESIGN_NAME"], ports, chain, reset,
                                   bits, float(step.config["CLOCK_PERIOD"]), supplies))
-    models = [Path(str(path)) for path in step.config.get("CELL_VERILOG_MODELS") or []]
-    primitives = [path.parent / "primitives.v" for path in models if (path.parent / "primitives.v").is_file()]
-    models = list(dict.fromkeys([*primitives, *models]))
+    models = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
+              for path in step.config.get(key) or []]
+    models = verilog_model_closure(models, netlist_used_cells(text))["files"]
     if not models:
         raise StepException("NOT_MEASURED: native cell simulation models are missing")
     executable = folder / "scan.vvp"

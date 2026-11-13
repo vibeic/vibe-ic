@@ -10177,6 +10177,16 @@ def _emit_l19_to_l23_skeletons(project: Path) -> List["LDocResult"]:
             print(f"      L19-L23 skeleton emit {doc_name} crashed: {e}",
                   file=sys.stderr)
 
+    # The existing expert track owns its pack, answer convergence and report.
+    try:
+        _l20_path = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+        _l20 = json.loads(_l20_path.read_text()) if _l20_path.is_file() else {}
+        if _l20.get("fields", _l20).get("dft_intent_status") == "UNDETERMINED":
+            import phase1_expert_parse_track as _expert
+            _expert.main([str(project), "--invoked-by", "phase1_doc_one_shot_runner"])
+    except Exception as e:
+        print(f"      L20 DFT intent expert handoff failed: {e}", file=sys.stderr)
+
     # v1.8.79 landed `l21_macro_supply_rail_synth` — the PRODUCER that derives
     # the rail set from the design's OWN hard-macro LEFs — but landed it with
     # NO CALL SITE anywhere in the tree. Its consumer,
@@ -15521,18 +15531,40 @@ _RE_PORT_HEADING_SCOPE = re.compile(
     r"(?:I/?O|DIR(?:ECTION)?|TYPE|MODE)\b"
     r")"
 )
-_RE_NEXT_MARKDOWN_HEADING = re.compile(r"(?m)^#{1,6}\s+\S")
+_RE_NEXT_MARKDOWN_HEADING = re.compile(
+    r"(?m)^(?P<level>#{1,6})[ \t]+(?P<title>\S[^\n]*)")
+_RE_INTERNAL_PORT_HEADING = re.compile(
+    r"^(?:\d+(?:\.\d+)*[.)]?[ \t]+)?(?:internal|implementation)\b", re.I)
 
 
 def _port_context_heading_ranges(text: str) -> List[Tuple[int, int]]:
-    """Return byte-offset ranges covered by port-context section
-    headings. Each range runs from the heading line to the next
-    heading or 4000 chars further down, whichever comes first."""
+    """Return character ranges covered by port-context headings.
+
+    Explicit internal sections and their descendants cannot introduce
+    external pins. Other ranges end at the next heading, or 4000 chars
+    after the current heading when no later heading exists.
+    """
     if not text:
         return []
     ranges: List[Tuple[int, int]] = []
+    headings = list(_RE_NEXT_MARKDOWN_HEADING.finditer(text))
+    internal_sections: List[Tuple[int, int]] = []
+    internal_level: Optional[int] = None
+    for i, heading in enumerate(headings):
+        level = len(heading.group("level"))
+        if internal_level is not None and level <= internal_level:
+            internal_level = None
+        if (internal_level is None
+                and _RE_INTERNAL_PORT_HEADING.match(heading.group("title"))):
+            internal_level = level
+        if internal_level is not None:
+            end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+            internal_sections.append((heading.start(), end))
     for m in _RE_PORT_HEADING_SCOPE.finditer(text):
         start = m.start()
+        content_start = start + len(m.group()) - len(m.group().lstrip("\n"))
+        if any(s <= content_start < e for s, e in internal_sections):
+            continue
         nm = _RE_NEXT_MARKDOWN_HEADING.search(text, m.end())
         end = nm.start() if nm else min(len(text), m.end() + 4000)
         ranges.append((start, end))
@@ -33299,62 +33331,7 @@ def _l4_explicit_no_regmap_sources(
     return sources
 
 
-# v1.7.74 — for #507. L4 keeps every register the input DECLARED.
-#
-# `registers[:128]` was a bare slice with no stated rationale, and the
-# only thing it could ever do was drop registers without saying so. That
-# is tolerable for prose-derived entries — those come from heuristic
-# walkers and a runaway table is a real risk — but a register the input
-# DECLARES is the design's own statement, and dropping one is data loss
-# of exactly the kind #507 is about. The cap is kept for the heuristic
-# entries and raised, per-run, to admit every declared one; whatever it
-# still drops is written down.
-_L4_PROSE_REGISTER_CAP = 128
 _V1_7_75_DECLARED_STRATEGY = "hdl_typedef_enum_address_v1_7_74"
-
-
-def _v1_7_74_register_is_declared(reg: Any) -> bool:
-    """True when this L4 register carries an input DECLARATION."""
-    if not isinstance(reg, dict):
-        return False
-    strat = str(reg.get("extraction_strategy") or "")
-    if _V1_7_75_DECLARED_STRATEGY in strat:
-        return True
-    return bool(str(reg.get("declared_type") or "").strip())
-
-
-def _v1_7_74_cap_registers(
-        registers: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]],
-                                                  Dict[str, Any]]:
-    """Apply the L4 register cap without ever dropping a declared one.
-
-    Returns ``(kept, truncation_record)``. Declaration order is
-    preserved: the cap decides WHICH entries survive, never their order.
-    ``truncation_record["dropped"]`` is 0 when nothing was cut, and the
-    record is emitted either way so the absence of a cut is a stated
-    fact rather than an assumption.
-    """
-    total = len(registers)
-    keep_idx = set(range(min(total, _L4_PROSE_REGISTER_CAP)))
-    for i, reg in enumerate(registers):
-        if _v1_7_74_register_is_declared(reg):
-            keep_idx.add(i)
-    kept = [r for i, r in enumerate(registers) if i in keep_idx]
-    dropped = [r for i, r in enumerate(registers) if i not in keep_idx]
-    record: Dict[str, Any] = {
-        "cap": _L4_PROSE_REGISTER_CAP,
-        "collected": total,
-        "carried": len(kept),
-        "dropped": len(dropped),
-        "declared_never_dropped": True,
-        "dropped_names": [str(r.get("name") or "") for r in dropped[:32]],
-        "reason": (
-            "heuristic prose-derived registers beyond the cap were cut; "
-            "registers the input DECLARES are exempt from the cap"
-            if dropped else
-            "every collected register is carried; the cap did not bite"),
-    }
-    return kept, record
 
 
 def _v1_7_74_absorb_deduped_regmap_row(existing: Dict[str, Any],
@@ -35763,15 +35740,12 @@ def gen_l4_regmap(project: Path,
         registers, extracted, evidence)
     if _v1_7_74_declared["appended"]:
         no_registers_in_input = False
-    _v1_7_74_registers, _v1_7_74_cap_record = (
-        _v1_7_74_cap_registers(registers))
 
     content = {
         "schema_version": 2,
         "doc_class": "regmap",
         "ic_name": ic_name,
-        "registers": _v1_7_74_registers,
-        "register_cap_v1_7_74": _v1_7_74_cap_record,
+        "registers": registers,
         "no_registers_in_input": no_registers_in_input,
         "otp_layout": otp_layout,
         "no_otp_layout_in_input": no_otp_layout_in_input_l4,
@@ -35805,7 +35779,7 @@ def gen_l4_regmap(project: Path,
     # own consumer can only ever confirm itself.
     _v1_7_74_carried_names = {
         str(r.get("declared_name") or "")
-        for r in _v1_7_74_registers if isinstance(r, dict)
+        for r in registers if isinstance(r, dict)
     }
     _v1_7_74_declared_names = [
         str(b.get("name") or "")

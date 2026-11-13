@@ -478,3 +478,36 @@ def test_model_deck_producer_names_what_it_cannot_derive(tmp_path):
     path.write_text(json.dumps(topology))
     with pytest.raises(ValueError, match='no declared device role for xr1'):
         emit(project, 'unit')
+
+
+def test_document_entry_model_measurements_have_the_produced_circuit(tmp_path, monkeypatch):
+    from copy import deepcopy
+    import flow_engine as engine
+    import flow_native_adapters as adapters
+
+    names = {'analog_model_qualification', 'analog_topology', 'analog_netlist_and_sizing'}
+    rows = [deepcopy(row) for row in engine.read_json(engine.TABLE)['steps']
+            if row['name'] in names]
+    for row in rows:
+        row.update(when='always', checks=[])
+
+    def execute(project, directory, tool, route, **kwargs):
+        if tool['step'] == 'analog_netlist_and_sizing':
+            _netlist_project(project)
+        if tool['step'] != 'analog_model_qualification':
+            return vars(engine.ToolResult(True, 0))
+        result = front.run_step('A02', project, {'name': 'unit'}, {}, Commands(
+            native='drain_current = 1.25e-4\nresistor_current = 1.5e-3\nresistance = 1000\n'))
+        return vars(engine.ToolResult(
+            bool(result['executions']), 0 if result['executions'] else None,
+            reports=result['outputs'], detail=result['detail'], native_steps=[
+                {'name': 'model_measurements', 'ran': bool(result['executions']),
+                 'status': result['status']}]))
+
+    monkeypatch.setattr(adapters, 'execute', execute)
+    route = {'entry_step': rows[0]['name'], 'verify_through': rows[-1]['name'],
+             'delivery_target': 'rtl', 'input_contract': 'structured'}
+    report = engine.run(tmp_path, table={'steps': rows}, route=route)
+    model = next(row for row in report['steps'] if row['name'] == 'analog_model_qualification')
+    assert model['status'] == 'PASS', model['detail']
+    assert len(list((tmp_path / 'sim/model_smokes/unit').glob('*.sp'))) == 18
