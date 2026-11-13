@@ -19,6 +19,19 @@ def test_f002_incomplete_firstbit_is_declined():
     assert firstbit_synth.solve({'input': {'prompt': 'Build a lowest set bit decoder.'}}) is None
 
 
+@pytest.mark.parametrize('declaration', ['input [0:7] data_in', 'input [7:0] data_in [0:3]', 'input signed [7:0] data_in'])
+def test_f002_unsupported_input_shape_is_not_normalized(declaration):
+    import firstbit_synth
+    prompt = '''Build a lowest set bit decoder. One-cycle output latency on the
+    rising edge of clk. Synchronous active-high reset: reset all outputs to zero.
+    valid_out follows valid_in. found is high when any bit is set.
+    For zero input the index is zero.
+    module selected(input clk, input reset, INPUT,
+      input valid_in, output [2:0] index, output found, output valid_out);
+    endmodule'''.replace('INPUT', declaration)
+    assert firstbit_synth.solve({'input': {'prompt': prompt}}) is None
+
+
 def test_f002_explicit_contract_runs_native(tmp_path):
     import firstbit_synth
     import shutil
@@ -79,6 +92,14 @@ def test_f003_candidate_default_cannot_supply_expected_ratio():
     import clock_divider_ratio_oracle_check as check
     ports = {'clk': ('input', 1), 'out': ('output', 1)}
     assert check.derive_contract('A clock divider using DIV.', ports, {'DIV': 7}, 'out', True) is None
+
+
+def test_f003_default_is_bound_to_its_named_parameter():
+    import clock_divider_ratio_oracle_check as check
+    assert check._spec_param_defaults('A clock divider. Parameter NUM_DIV default 4.') == {'NUM_DIV': 4}
+    assert check._spec_param_defaults('A clock generator. Parameter PERIOD=40.') == {'PERIOD': 40}
+    assert check._spec_param_defaults('Parameter NUM_DIV=4. Parameter NUM_DIV=8.') == {}
+    assert check.derive_contract('A clock generator. Parameter CHANNELS=40.', {}, {}, 'out', False) is None
 
 
 def test_f003_native_candidate_cannot_override_input_default():
@@ -183,6 +204,26 @@ def test_f016_actual_db_delivery(tmp_path):
     body = (tmp_path / 'ic_expert_db.md').read_text()
     assert 'Async active-high reset must clear both state and output registers' not in body
     assert 'reset polarity and reset synchronicity from the supplied FSM contract' in body
+
+
+@pytest.mark.parametrize('topic,removed,kept', [
+    ('axi stream datawidth upsizer format packing ready latency',
+     'place exactly ONE register stage', 'Derive stream width conversion'),
+    ('sipo multiblock crc ecc datapath data validity latency reset',
+     'delayed by exactly the consumer', 'Align each validity event with its matching data'),
+    ('edge change detector sampling latency mask reset',
+     'A change/edge detector must compare', 'Derive an edge/change detector from the supplied sampling event'),
+    ('optimization indices counters algorithmic maxima timing equivalence',
+     'cuts 3 state bits to 2', 'Bound indices and counters by proven algorithmic maxima'),
+    ('bus protocol bridge address phase byte lane downstream acceptance',
+     'checker samples them mid-transfer', 'Gate completion on downstream acceptance'),
+])
+def test_f020_actual_db_delivery_has_no_forced_recipe(topic, removed, kept, tmp_path):
+    import _lesson_digest
+    assert _lesson_digest.render_ic_expert_db_digest(tmp_path, topic, k=100) > 0
+    body = (tmp_path / 'ic_expert_db.md').read_text()
+    assert removed not in body
+    assert kept in body
 
 
 def test_f019_no_score_denominator_exception():

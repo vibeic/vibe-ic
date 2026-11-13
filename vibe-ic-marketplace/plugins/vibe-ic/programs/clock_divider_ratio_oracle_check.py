@@ -193,11 +193,9 @@ def _resolve_divisor_param(spec: str, params: Dict[str, int]) -> Optional[str]:
         return None
     in_spec = [p for p in params if re.search(rf"\b{re.escape(p)}\b", spec)]
     pool = in_spec or list(params)
-    divlike = [p for p in pool if re.search(r"div|num|ratio|factor", p, re.I)]
+    divlike = [p for p in pool if re.search(r"div|ratio|factor", p, re.I)]
     if len(divlike) == 1:
         return divlike[0]
-    if len(pool) == 1:
-        return pool[0]
     return None
 
 
@@ -207,11 +205,6 @@ def _resolve_period_param(spec: str, params: Dict[str, int]) -> Optional[str]:
     per = [p for p in params if re.search(r"period", p, re.I)]
     if len(per) == 1:
         return per[0]
-    in_spec = [p for p in params if re.search(rf"\b{re.escape(p)}\b", spec)]
-    if len(in_spec) == 1:
-        return in_spec[0]
-    if len(params) == 1:
-        return next(iter(params))
     return None
 
 
@@ -227,6 +220,28 @@ def _spec_reset_value(spec: str, outport: str) -> Optional[int]:
         word = m.group(2)
         return 0 if word in ("zero", "0", "low") else 1
     return None
+
+
+def _spec_param_defaults(spec: str) -> Dict[str, int]:
+    """Literal defaults bound to an explicitly named input parameter clause."""
+    name = r"([A-Za-z_]\w*)"
+    literal = r"((?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|\d+)"
+    end = r"(?=\s*(?:[,;)]|\.(?:\s|$)|$))"
+    default = r"default(?:\s+value)?\s*(?:(?:is|of)\s+|[:=]\s*)?" + literal + end
+    patterns = [
+        r"\b(?:parameter|localparam)\s+(?:(?:int|integer|signed|unsigned)\s+)?" + name + r"\s*=\s*" + literal + end,
+        r"\bparameter\s+" + name + r"\b[^.\n]{0,80}?\b" + default,
+        r"\b" + name + r"\s+parameter\b[^.\n]{0,80}?\b" + default,
+        r"\b" + name + r"\s*,\s*" + default,
+        r"^\s*(?:[-*]\s*)?" + name + r"\s*:\s*" + default,
+    ]
+    values: Dict[str, set] = {}
+    for pattern in patterns:
+        for match in re.finditer(pattern, spec, re.I | re.M):
+            value = _int_literal(match.group(2))
+            if value is not None:
+                values.setdefault(match.group(1), set()).add(value)
+    return {key: next(iter(v)) for key, v in values.items() if len(v) == 1}
 
 
 class Contract:
@@ -259,8 +274,7 @@ def derive_contract(spec: str, ports: Dict[str, Tuple[str, Optional[int]]],
     if duty is None and re.search(r"50\s*%\s*duty|equal high and low", low):
         duty = 0.5
     # Defaults used as requirements must occur in the supplied specification.
-    import verilog_width_resolve
-    stated = verilog_width_resolve.param_defaults(spec, "")
+    stated = _spec_param_defaults(spec)
     if generator_words and not has_clk and not divider_words:
         pp = _resolve_period_param(spec, stated)
         if pp is not None and 1 < stated.get(pp, 0) <= MAX_RATIO:

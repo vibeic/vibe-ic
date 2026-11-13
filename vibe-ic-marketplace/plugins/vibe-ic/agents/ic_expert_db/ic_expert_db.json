@@ -315,7 +315,7 @@
    "ic_class": "axi-stream-datawidth-upsizer",
    "lesson_count": 1,
    "lessons": [
-    "For an AXI-Stream width upsizer with format/sign-extension, keep the widen logic purely combinational and place exactly ONE register stage on the payload+valid path so m_axis_valid/m_axis_data appear the cycle AFTER s_axis_valid (1-cycle latency); pass s_axis_ready straight through from m_axis_ready combinationally so a slave transfer is accepted only in cycles the downstream can absorb the pipelined result. The subtle trap is bit assembly when format-enabled: the carried/sign bit REPLACES the original MSB and drives the upper fill, so the output is {fill[N], carry_bit, data[MSB-1:0]} — do NOT blindly zero-extend or concatenate the full source word, and gate the type/sign options behind the enable so disabled mode is a plain zero-extend."
+    "Derive stream width conversion, sign extension, carry packing, pipeline depth and READY behavior from the supplied interface and format. Preserve payload and validity together across stalls. Do not replace an original MSB, force one register stage or impose combinational READY without an input requirement."
    ],
    "related": [
     "axi-stream",
@@ -514,7 +514,7 @@
    "ic_class": "edge-change-detector",
    "lesson_count": 2,
    "lessons": [
-    "A change/edge detector must compare the current input against a REGISTERED previous sample (delayed by one clock) — the combinational XOR of input vs its own flop is the pulse. When the spec dictates a specific pulse LATENCY (\"pulse one cycle AFTER the change\"), count the flop stages literally: the sequential path must add exactly that many registers (here the per-bit XOR pulse is captured into a register, then OR-reduced into the output register on the next edge), because the checker samples the output at an exact cycle. Also apply the enable/mask BEFORE the reduction and honor async-reset init on every stored state, so disabled/reset cycles produce clean zero pulses rather than stale carry-over.",
+    "Derive an edge/change detector from the supplied sampling event, pulse latency and reset contract. Live-versus-registered and registered-sample comparisons implement different event timings; synchronous input timing alone does not select the number of stages. Apply any declared mask/enable before reduction and verify the source-defined pulse and reset behavior with independent waveforms.",
     "Pattern/pulse detectors: when the spec's worked example shows the output asserting in the SAME cycle the pattern completes (e.g. an input stream and its output response line up with no extra cycle of delay), make the detect output MEALY — a combinational function of the already-registered state and the current input — even if the prose says to set the output 'inside the clocked always block'. Registering the output (Moore) inserts one extra cycle and shifts the asserted cycle late by one; trace the worked example bit-for-bit to decide Mealy vs Moore rather than following the prose's block-placement hint."
    ],
    "related": [
@@ -1150,7 +1150,7 @@
    "ic_class": "sipo-multiblock-crc-ecc-datapath",
    "lesson_count": 1,
    "lessons": [
-    "When chaining a registered producer (SIPO shift register that completes on 'done') into a downstream registered consumer (CRC generator), you must pipeline-align the data: feed the consumer the parallel word delayed by exactly the consumer's own register latency (here two clocks via parallel_out_q1 -> crc_data) so its output validity coincides with 'done'; naively wiring the live shift-register output makes the checker sample a stale/partial word. Also match reset polarity/synchronicity per port (the shift core uses async active-low reset_n while the CRC uses a synchronous active-low rst), and drive combinational encode/syndrome logic (Hamming) from unregistered nets so the current word is encoded without an extra cycle of skew."
+    "Account for producer acceptance, consumer latency and the supplied end-to-end data/valid contract. Align each validity event with its matching data; delaying producer data by the consumer depth does not align a result with an unchanged done pulse. Match reset polarity and synchronicity per supplied port; keep zero-latency combinational paths only where specified."
    ]
   },
   {

@@ -3,7 +3,8 @@
 
 The supported function returns the lowest set bit's index, a found flag and
 a valid handshake. Only an input-declared interface and matching explicit registered timing
-contract are supported; missing facts are declined. Modify/complete tasks,
+contract are supported for literal zero-based vector declarations; missing facts
+and unsupported interface shapes are declined. Modify/complete tasks,
 highest-bit searches and other unsupported variants are declined."""
 from __future__ import annotations
 
@@ -35,8 +36,6 @@ def _port(prompt: str, *names) -> Optional[str]:
         if re.search(rf"`?{n}`?\b", prompt):
             return n
     return None
-
-
 
 
 def solve(record: dict) -> Optional[str]:
@@ -75,6 +74,18 @@ def solve(record: dict) -> Optional[str]:
     # remain for the general author instead of receiving invented defaults.
     import port_parser
     ins, outs = port_parser.parse_ports(prompt)
+    if re.search(r"\bmodule\s+" + re.escape(top) + r"\b", prompt):
+        header = re.search(r"\bmodule\s+" + re.escape(top) + r"\s*\((.*?)\)\s*;", prompt, re.S)
+        if not header:
+            return None
+        for field in header.group(1).split(","):
+            declaration = re.fullmatch(
+                r"\s*(input|output)\s+(?:(?:wire|reg|logic)\s+)?"
+                r"(?:\[\s*(\d+)\s*:\s*0\s*\]\s*)?([A-Za-z_]\w*)\s*", field)
+            if not declaration:
+                return None  # signed, indexed or array shapes need another renderer
+    if re.search(r"\bparameters?\b", prompt, re.I):
+        return None  # public configurable parameters must not become fixed literals
     inputs, outputs = dict(ins), dict(outs)
     clk = _port(prompt, "Clk", "clk", "clock")
     rst = _port(prompt, "Rst", "rst", "reset")
