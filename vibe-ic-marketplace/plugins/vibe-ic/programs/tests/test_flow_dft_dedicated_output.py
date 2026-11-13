@@ -51,8 +51,10 @@ def test_native_scan_keeps_dedicated_output(native_design, endpoint):
     toolbox = Toolbox(str(project / "tool_tmp"))
     step = ScanInsertion(owner.config, state)
     if endpoint == "input":
-        with pytest.raises(StepError, match="not an output port"):
+        with pytest.raises(StepError):
             step.start(toolbox=toolbox, step_dir=str(project / "insertion"))
+        logs = "\n".join(path.read_text() for path in (project / "insertion").glob("*.log"))
+        assert "not an output port" in logs
         return
     inserted = step.start(toolbox=toolbox, step_dir=str(project / "insertion"))
     for name, result in [("insertion", inserted), ("restitch", PhysicalScan(owner.config, inserted).start(
