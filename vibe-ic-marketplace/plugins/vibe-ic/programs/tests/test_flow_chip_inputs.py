@@ -553,6 +553,67 @@ def test_scan_document_sources_do_not_turn_outputs_or_oracles_into_input(inputs,
     assert "unknown" not in [name for names in sides.values() for name in names]
 
 
+@pytest.mark.parametrize("source", [
+    "phase1/generated_docs/L9_interface.md",
+    "phase1/input_doc/L9_interface.md",
+    "phase3/stage3/pnr/io_pad_placement_plan.md",
+])
+def test_signal_first_source_role_excludes_canonical_outputs(tmp_path, source):
+    _write(tmp_path / source, "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, scanned = chip._side_ports(tmp_path, ports)
+
+    assert source in scanned
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("source", [
+    "phase1/generated_docs/L9_interface.md",
+    "phase1/input_doc/L9_interface.md",
+    "phase3/stage3/pnr/io_pad_placement_plan.md",
+])
+def test_signal_first_source_role_preserves_legacy_canonical_placement(tmp_path, source):
+    _write(tmp_path / source, "# Pad placement\n"
+           "| Side | Signals |\n|---|---|\n| South | `clk` |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, scanned = chip._side_ports(tmp_path, ports)
+
+    assert source in scanned
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
+def test_signal_first_source_role_accepts_original_standalone_interface(tmp_path):
+    _write(tmp_path / "input/docs/interface.md", "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
+@pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
+def test_signal_first_canonical_alias_preserves_original_source_exclusions(tmp_path, target):
+    _write(tmp_path / "input/docs" / target, "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    (tmp_path / "input/docs/interface.md").symlink_to(target)
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
 @pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
 def test_supplemental_pad_sources_check_resolved_names(tmp_path, target):
     document = tmp_path / "input/docs" / target
