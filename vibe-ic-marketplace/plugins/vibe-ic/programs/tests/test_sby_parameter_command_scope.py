@@ -115,3 +115,28 @@ def test_native_binding_without_a_selected_top_keeps_the_existing_refusal(tmp_pa
     directory.mkdir()
     with pytest.raises(FileNotFoundError, match="explicit top"):
         formal(project, directory, {"properties": [str(deck)]}, Commands(directory))
+
+
+def test_multiple_child_decks_do_not_reuse_status_paths_as_native_parameters(tmp_path):
+    from flow_native_adapters import Commands, formal
+
+    project = project_with_parameters(tmp_path, [{"name": "WIDTH", "value": "4", "override": True}])
+    leaf = project / "phase2/stage1/rtl/leaf.v"
+    leaf.write_text("""module leaf(input clk);
+reg q=0, valid=0;
+always @(posedge clk) begin
+ q<=!q; valid<=1;
+ if(valid) Good: assert(q != $past(q));
+end
+endmodule
+""")
+    decks = []
+    for index, command in enumerate(["prep -top leaf", "prep -auto-top"]):
+        deck = project / f"child{index}.sby"
+        deck.write_text(f"[options]\nmode prove\ndepth 8\ntimeout 60\nmulticlock on\n[engines]\nabc pdr\n[script]\nread_verilog -formal -sv leaf.v\n{command}\n[files]\n{leaf}\n")
+        decks.append(str(deck))
+    directory = project / "native"
+    directory.mkdir()
+    result = formal(project, directory, {"properties": decks}, Commands(directory))
+    assert result["exit_code"] == 0, result
+    assert result["metrics"]["unproved_required_properties"] == 0, result
