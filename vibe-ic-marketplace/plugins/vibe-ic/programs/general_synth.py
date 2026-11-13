@@ -69,8 +69,27 @@ def _cue(prompt: str, *words: str) -> bool:
 # --------------------------------------------------------------------------- #
 # 1) combinational MAGNITUDE COMPARATOR  (A>B / A==B / A<B, mutually exclusive)
 # --------------------------------------------------------------------------- #
+def _unsigned_arithmetic(prompt):
+    text = re.sub(r"\b(?:without|no)\s+signed\s+interpretation\b", "", prompt, flags=re.I)
+    return not re.search(r"\b(?:signed|negative)\b|\bnot\s+unsigned\b", text, re.I)
+
+
+def _unparsed_arithmetic_constraint(prompt, ins, outs):
+    for modifier in re.finditer(r"\b(?:saturat\w*|modulo|truncat\w*|clipp?\w*|round\w*|offset|plus|minus)\b", prompt, re.I):
+        if not re.search(r"\b(?:no|without|neither|nor)\s+(?:any\s+)?$", prompt[:modifier.start()], re.I):
+            return True
+    names = r"\b(?:" + "|".join(re.escape(n) for n, _ in ins + outs) + r"|output|result)\b"
+    for clause in re.findall(r"\b(?:if|when|whenever|unless|except)\b[^.!?\n]*", prompt, re.I):
+        if re.search(names, clause, re.I):
+            return True
+    outputs = "|".join(re.escape(n) for n, _ in outs)
+    return bool(re.search(rf"\b(?:{outputs})\s*=|\balways\s+(?:all\s+)?(?:ones|zeros|zero|one|[01])\b|"
+                          rf"\b(?:{outputs}|output|result)\s+(?:must|shall)\s+be\s+(?:zero|one|[01])\b",
+                          prompt, re.I))
+
+
 def _try_comparator(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "comparator", "compare"):
+    if not _cue(prompt, "comparator", "compare") or not _unsigned_arithmetic(prompt):
         return None
     data = _data_ports(ins)
     if len(data) != len(ins) or len(data) != 2:
@@ -78,21 +97,49 @@ def _try_comparator(prompt: str, ins: List[Port], outs: List[Port], top: str) ->
     (a, aw), (b, bw) = data
     if aw != bw:
         return None
-    # exactly three 1-bit outputs: greater / equal / less (match by role token).
     if len(outs) != 3 or any(w != 1 for _, w in outs):
         return None
-    g = next((n for n, _ in outs if re.search(r"(?i)great|gt|larger|>", n)), None)
-    e = next((n for n, _ in outs if re.search(r"(?i)equal|eq|==", n)), None)
-    l = next((n for n, _ in outs if re.search(r"(?i)less|lt|smaller|<", n)), None)
-    if not (g and e and l) or len({g, e, l}) != 3:
+    if a.lower() == b.lower():
         return None
-    if not re.fullmatch(rf"Unsigned comparator: {re.escape(g)}\s*=\s*{re.escape(a)}\s*>\s*{re.escape(b)};\s*"
-                        rf"{re.escape(e)}\s*=\s*{re.escape(a)}\s*==\s*{re.escape(b)};\s*"
-                        rf"{re.escape(l)}\s*=\s*{re.escape(a)}\s*<\s*{re.escape(b)}\.", prompt, re.I):
+    operands = rf"({re.escape(a)}|{re.escape(b)})"
+    ordered = re.findall(rf"\bcompare\b[^.!?\n]*?\b{operands}\s+(?:and|with|to)\s+{operands}\b", prompt, re.I)
+    ordered = {(x.lower(), y.lower()) for x, y in ordered if x.lower() != y.lower()}
+    bindings, consumed = {}, []
+    for output, _ in outs:
+        relations = set()
+        symbolic = rf"\b{re.escape(output)}\s*(?:=\s*\(?|is\s+1\s+exactly\s+when\s+)" + operands + r"\s*(==|=|>|<)\s*" + operands + r"\b\)?(?=\s*(?:[;.,]|\n|$))"
+        for match in re.finditer(symbolic, prompt, re.I):
+            left, op, right = match.groups()
+            if left.lower() == right.lower():
+                return None
+            op = "==" if op == "=" else op
+            if left.lower() == b.lower():
+                op = {">": "<", "<": ">", "==": "=="}[op]
+            relations.add(op)
+            consumed.append(match.span())
+        # Ordinal words are bound to an explicit comparison operand list in prose.
+        if len(ordered) == 1:
+            first, _ = next(iter(ordered))
+            verbal = rf"\b{re.escape(output)}\s+when\s+(?:the\s+)?(?:first(?:\s+(?:number|operand|input))?\s+is\s+(larger|greater|smaller|less)|two\s+(?:numbers|operands|inputs)\s+(match|are\s+equal))\b(?=\s*(?:[;.,]|\n|$))"
+            for match in re.finditer(verbal, prompt, re.I):
+                if not re.search(r"\binactive\b[^.]*\b(?:zero|0)\b", prompt, re.I):
+                    return None
+                op = "==" if match[2] else (">" if match[1].lower() in ("larger", "greater") else "<")
+                if first == b.lower():
+                    op = {">": "<", "<": ">", "==": "=="}[op]
+                relations.add(op)
+                consumed.append(match.span())
+        if len(relations) != 1:
+            return None
+        bindings[output] = relations.pop()
+    if set(bindings.values()) != {">", "==", "<"}:
         return None
-    body = (f"    assign {g} = ({a} > {b});\n"
-            f"    assign {e} = ({a} == {b});\n"
-            f"    assign {l} = ({a} < {b});\n")
+    remainder = list(prompt)
+    for start, end in consumed:
+        remainder[start:end] = " " * (end-start)
+    if _unparsed_arithmetic_constraint("".join(remainder), ins, outs):
+        return None
+    body = "".join(f"    assign {n} = ({a} {op} {b});\n" for n, op in bindings.items())
     return ("// program-SOLVED magnitude comparator (mutually-exclusive g/e/l).\n"
             + _ansi_header(top, ins, outs) + body + "endmodule\n")
 
@@ -159,7 +206,7 @@ def _try_bcd_adder(prompt: str, ins: List[Port], outs: List[Port], top: str) -> 
 # 4) combinational MULTIPLIER  (product = A * B), no clock
 # --------------------------------------------------------------------------- #
 def _try_comb_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "multiplier", "multiply", "multiplication"):
+    if not _cue(prompt, "multiplier", "multiply", "multiplication") or not _unsigned_arithmetic(prompt):
         return None
     if _by_name(ins, _is_clock) or _cue(prompt, "float", "floating", "booth", "pipelin*"):
         return None
@@ -172,7 +219,9 @@ def _try_comb_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: st
     p, pw = outs[0]
     if pw != aw + bw:
         return None
-    if not re.fullmatch(rf"Unsigned multiplier: {re.escape(p)}\s*=\s*{re.escape(a)}\s*\*\s*{re.escape(b)}\.", prompt, re.I):
+    equation = rf"\b{re.escape(p)}\s*=\s*\(?\s*(?:{re.escape(a)}\s*\*\s*{re.escape(b)}|{re.escape(b)}\s*\*\s*{re.escape(a)})\s*\)?(?=\s*(?:[;.,]|\n|$))"
+    remainder = re.sub(equation, "", prompt, flags=re.I)
+    if _unparsed_arithmetic_constraint(remainder, ins, outs):
         return None
     body = f"    assign {p} = {a} * {b};\n"
     return ("// program-SOLVED combinational unsigned multiplier (product = a*b).\n"
