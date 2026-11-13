@@ -297,7 +297,7 @@ def _branch(name, project, directory, options, run):
 
 def execute(project, directory, tool, commands, *, state=None, config=None, route=None):
     import analog_native_flow as native
-    from analog_one_shot_runner import _effective_analog_pdk
+    from analog_one_shot_runner import _effective_analog_pdk, _pdk_contradiction
 
     project, directory = Path(project).resolve(), Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -320,6 +320,14 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             raise ValueError("input/analog_flow.json must contain an object")
         options["config"] = analog_config
         options["active_blocks"] = analog_config.get("active_blocks", [])
+        selected_pdk = (config or {}).get("PDK") or analog_config.get("pdk", "")
+        if not isinstance(selected_pdk, str):
+            raise ValueError("analog PDK selection must be a string")
+        pdk_args = SimpleNamespace(pdk=selected_pdk)
+        contradiction = _pdk_contradiction(pdk_args, project)
+        if contradiction:
+            raise ValueError(f"PDK mismatch: requested {contradiction[0]}, declared {contradiction[1]}")
+        options["pdk"] = _effective_analog_pdk(pdk_args, project)
         blocks = declared_blocks(project)
         if step == "A19":
             checks = declared_spec_checks(project, config=config)

@@ -414,3 +414,31 @@ def test_public_analog_keeps_declared_active_block_guard(tmp_path, monkeypatch):
     monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
     analog.execute(project, output, {'step': 'analog_netlist_and_sizing'}, CapturedCommands(output))
     assert calls[0]['active_blocks'] == ['unit']
+
+
+@pytest.mark.parametrize('native_pdk,config_pdk,expected', [
+    (None, 'gf180mcuD', None),
+    (None, 'ihp-sg13g2', 'ihp-sg13g2'),
+    ('ihp-sg13g2', 'gf180mcuD', 'ihp-sg13g2'),
+    ('gf180mcuD', 'ihp-sg13g2', None),
+])
+def test_public_analog_resolves_configured_pdk_before_dispatch(tmp_path, monkeypatch, native_pdk, config_pdk, expected):
+    project = project_at(tmp_path)
+    docs = project / 'phase1/generated_docs'
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': config_pdk}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options['pdk'])
+        return {'status': 'NOT_MEASURED', 'detail': 'selected', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output),
+                            config={'PDK': native_pdk} if native_pdk else None)
+    if expected is None:
+        assert not calls
+        assert any('PDK mismatch' in row.get('reason', '') for row in result['native_steps'])
+    else:
+        assert calls == [expected]
