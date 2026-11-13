@@ -163,14 +163,14 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `clock_divider_ratio_oracle_check` | any | — | deterministic emit gate that MEASURES a clock divider / generator's produced waveform and compares it to the ratio the SPEC states, via a... |
 | `clock_target_provenance` | any | — | say WHERE the clock period a run signs off against came from, and mark it ASSUMED when the design never stated one. |
 | `comb_advanced_synth` | any | — | deterministic SOLVER for ADVANCED purely-combinational spec families that the wave-1/wave-2 registry does not yet read (spec -> RTL). |
-| `comb_gate_synth` | any | — | deterministic SOLVER for the COMBINATIONAL GATE / WIRE / BOOLEAN-EXPRESSION family (spec -> RTL). |
+| `comb_gate_synth` | any | — | Emit input-defined combinational logic or cellular updates. |
 | `comb_state_table_synth` | any | — | deterministic SOLVER for a COMBINATIONAL state transition + output table (the Moore-FSM "combinational portion"). |
 | `commit_msg_nda_check` | any | — | NDA guard for commit MESSAGE text. |
 | `compose_synth` | any | — | a CVDP DECOMPOSE -> SOLVE-EACH -> COMPOSE engine. |
 | `constraint_prose_tokens` | any | — | the ONE reader for constraint declarations that a design states in PROSE rather than in a machine-readable deck. |
 | `container_image_provenance` | any | — | record, and on request enforce, which IMAGE the run's `--container` actually executes. |
 | `conv_encoder_synth` | any | — | DETERMINISTIC solver for the CVDP convolutional encoder family (rate-1/n, constraint length K, generator polynomials stated as binary tap... |
-| `conway_2d_synth` | any | — | DETERMINISTIC 2-D cellular-automaton (Conway's Game of Life-class) -> RTL synth. |
+| `conway_2d_synth` | any | — | Emit input-defined combinational logic or cellular updates. |
 | `coresight_protocol_synth` | any | — | ARM CoreSight on-chip debug & trace architecture synth helper (protocol #64). |
 | `corner_yield_vs_spec_check` | any | — | independent yield-vs-spec.json gate + worst-corner identification (analog-sizing-loop rules 2 & 4). |
 | `counter_advanced_synth` | any | — | deterministic SOLVER for the SUBTLE counter / timer / clock family (bucket-② spec -> bucket-① RTL, blind). |
@@ -880,14 +880,14 @@ _(no programs in this group)_
 - `clock_divider_ratio_oracle_check` — deterministic emit gate that MEASURES a clock divider / generator's produced waveform and compares it to the ratio the SPEC states, via a...
 - `clock_target_provenance` — say WHERE the clock period a run signs off against came from, and mark it ASSUMED when the design never stated one.
 - `comb_advanced_synth` — deterministic SOLVER for ADVANCED purely-combinational spec families that the wave-1/wave-2 registry does not yet read (spec -> RTL).
-- `comb_gate_synth` — deterministic SOLVER for the COMBINATIONAL GATE / WIRE / BOOLEAN-EXPRESSION family (spec -> RTL).
+- `comb_gate_synth` — Emit input-defined combinational logic or cellular updates.
 - `comb_state_table_synth` — deterministic SOLVER for a COMBINATIONAL state transition + output table (the Moore-FSM "combinational portion").
 - `commit_msg_nda_check` — NDA guard for commit MESSAGE text.
 - `compose_synth` — a CVDP DECOMPOSE -> SOLVE-EACH -> COMPOSE engine.
 - `constraint_prose_tokens` — the ONE reader for constraint declarations that a design states in PROSE rather than in a machine-readable deck.
 - `container_image_provenance` — record, and on request enforce, which IMAGE the run's `--container` actually executes.
 - `conv_encoder_synth` — DETERMINISTIC solver for the CVDP convolutional encoder family (rate-1/n, constraint length K, generator polynomials stated as binary tap...
-- `conway_2d_synth` — DETERMINISTIC 2-D cellular-automaton (Conway's Game of Life-class) -> RTL synth.
+- `conway_2d_synth` — Emit input-defined combinational logic or cellular updates.
 - `coresight_protocol_synth` — ARM CoreSight on-chip debug & trace architecture synth helper (protocol #64).
 - `corner_yield_vs_spec_check` — independent yield-vs-spec.json gate + worst-corner identification (analog-sizing-loop rules 2 & 4).
 - `counter_advanced_synth` — deterministic SOLVER for the SUBTLE counter / timer / clock family (bucket-② spec -> bucket-① RTL, blind).
