@@ -100,9 +100,9 @@ def test_supply_inouts_replay_while_signal_inout_is_unmeasured(
         f"always @(posedge clk) if({power_condition}shift) q<=sin; endmodule\n")
     signal_port = ",inout data_pad" if signal_inout else ""
     supply_port = ",inout VDD,VSS" if supply_ports else ""
-    netlist.write_text(f"module core(input clk,rst,sin,shift{supply_port},output[3:0]q{signal_port});"
-        f"scan_cell b3(clk,shift,sin{supply_inputs},q[3]);scan_cell b2(clk,shift,q[3]{supply_inputs},q[2]);"
-        f"scan_cell b1(clk,shift,q[2]{supply_inputs},q[1]);scan_cell b0(clk,shift,q[1]{supply_inputs},q[0]);endmodule\n")
+    netlist.write_text(f"module core(input clk,rst,sin,shift{supply_port},output[3:0]q{signal_port});\n"
+        f"scan_cell b3(clk,shift,sin{supply_inputs},q[3]);\nscan_cell b2(clk,shift,q[3]{supply_inputs},q[2]);\n"
+        f"scan_cell b1(clk,shift,q[2]{supply_inputs},q[1]);\nscan_cell b0(clk,shift,q[1]{supply_inputs},q[0]);\nendmodule\n")
     port_types = {name: ("INPUT", "SIGNAL") for name in ("clk", "rst", "sin", "shift")}
     port_types.update({f"q[{bit}]": ("OUTPUT", "SIGNAL") for bit in range(4)})
     port_types.update(VDD=("INOUT", supply_kinds[0]), VSS=("INOUT", supply_kinds[1]))
