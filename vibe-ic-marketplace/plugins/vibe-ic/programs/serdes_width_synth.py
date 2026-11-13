@@ -1,35 +1,5 @@
 #!/usr/bin/env python3
-"""serdes_width_synth.py — deterministic SOLVER for the serial<->parallel /
-data-width-conversion family (parallel-to-serial, serial-to-parallel, N-to-2N
-width converter), spec prose -> RTL.
-
-Same flow as the VerilogEval-v2 solvers: PARSE the stated structure of the prompt
-into a small structured record, then EMIT correct RTL deterministically, then
-HOST-VERIFY against the dataset testbench. The body is NEVER guessed — every shape
-fires ONLY when the prompt states the structure (width + the STATED packing /
-bit-order) unambiguously, and returns None (SKIP) on any §4.05 ambiguity.
-
-This is a clean prose-parsed canonical solver: it reads the interface through the
-SHARED reader chain `prose_port_block_read.bridge_prompt -> port_parser.parse_ports`
-(a no-op on VerilogEval bullet/header prompts), so the port names/widths come from
-the prompt's "Input ports:/Output ports:" prose, never from a hard-coded table.
-
-chip-AGNOSTIC RECOGNITION (this file's contract):
-  * Each shape is recognised by its STRUCTURE — the operation described in prose +
-    the port DIRECTIONS / WIDTHS / roles — NOT by the dataset's exact port-name set.
-    Renaming the ports to generic equivalents (din/dout/valid) does NOT change
-    whether a shape fires; the actual parsed names are used verbatim in the emitted
-    RTL so the testbench still binds by name.
-  * Direction (packing order, serialization bit-order) is PARSED from the prose,
-    never hard-coded. A "first word in the lower byte" prompt emits lower-first; an
-    "LSB first" serializer emits LSB-first. If the direction is UNSTATED the shape
-    SKIPs (returns None) rather than guessing.
-
-API:  synth(prompt_text, top="TopModule") -> str | None
-      `top` is used verbatim; when it is the caller default ("TopModule") the
-      prompt's "Module name:" token is used instead (the RTLLM TB instance name).
-      Returns None on any §4.05 ambiguity.
-"""
+"""Serial receive words from explicit sample validity, timing, reset and bit order."""
 from __future__ import annotations
 
 import re
@@ -190,113 +160,6 @@ def _parse_bit_order(text: str) -> Optional[str]:
     return None
 
 
-def _parse_packing_order(text: str, half: str) -> Optional[str]:
-    """Where the FIRST arriving word lands in the wider word, PARSED from prose.
-
-    `half` is a human label of the bit-region word size (e.g. "8") only used to
-    recognise phrasings like "higher 8 bits".  Returns "first_upper",
-    "first_lower", or None (unstated -> caller SKIPs).
-    """
-    low = text.lower()
-    # phrasings anchored to the FIRST word's destination
-    first_upper = [
-        r"first[^.]*\b(?:high(?:er)?|upper|most\s+significant|msb)\b",
-        r"\b(?:high(?:er)?|upper|most\s+significant|msb)\b[^.]*\bfirst\b",
-    ]
-    first_lower = [
-        r"first[^.]*\b(?:low(?:er)?|least\s+significant|lsb|bottom)\b",
-        r"\b(?:low(?:er)?|least\s+significant|lsb|bottom)\b[^.]*\bfirst\b",
-    ]
-    up = any(re.search(p, low) for p in first_upper)
-    lo = any(re.search(p, low) for p in first_lower)
-    if up and lo:
-        return None  # contradictory -> SKIP
-    if up:
-        return "first_upper"
-    if lo:
-        return "first_lower"
-    return None
-
-
-# ============================================================ parallel2serial
-def _try_parallel2serial(text: str, top: str, ins, outs) -> Optional[str]:
-    # STRUCTURE: a converter described as parallel-to-serial, with a multi-bit
-    # parallel DATA input and a 1-bit serial DATA output plus a valid output.
-    if not _has(text, "parallel-to-serial", "parallel to serial",
-                "parallel serial"):
-        return None
-    clk = _pick_clk(ins)
-    rst = _pick_rst(ins)
-    if clk is None or rst is None:
-        return None
-    # parallel data input = the multi-bit data input (or 1-bit if width comes from
-    # the prose "every N input bits"); serial data output = the 1-bit data output.
-    in_data = _data_ports(ins)
-    out_data = _data_ports(outs)
-    if len(in_data) != 1 or len(out_data) != 1:
-        return None
-    d_name, d_w = in_data[0]
-    dout_name, dout_w = out_data[0]
-    if dout_w != 1:  # the serial output must be one bit wide
-        return None
-    vouts = _valid_ports(outs)
-    if len(vouts) != 1:
-        return None
-    vout_name = vouts[0][0]
-    # width of the parallel word: from the port width, else from "every N input bits"
-    nbits = d_w if d_w > 1 else None
-    if nbits is None:
-        nbits = _int_after(text, r"every (\d+) input bits")
-    if nbits is None:
-        words = {"two": 2, "three": 3, "four": 4, "eight": 8,
-                 "sixteen": 16, "thirty-two": 32}
-        m = re.search(r"every (\w+(?:-\w+)?) input bits", text, re.I)
-        if m and m.group(1).lower() in words:
-            nbits = words[m.group(1).lower()]
-    if nbits is None or nbits < 2:
-        return None
-    order = _parse_bit_order(text)
-    if order is None:
-        return None  # §4.05: bit-order unstated -> SKIP
-    cntw = max(1, (nbits - 1).bit_length())
-    # serial tap + shift direction depend on the PARSED bit-order.
-    if order == "msb_first":
-        tap = f"    assign {dout_name} = data[{nbits-1}];"
-        shift = f"                data <= {{data[{nbits-2}:0], data[{nbits-1}]}};"
-    else:  # lsb_first
-        tap = f"    assign {dout_name} = data[0];"
-        shift = f"                data <= {{data[0], data[{nbits-1}:1]}};"
-    body = [f"module {top} (",
-            f"    input            {clk},",
-            f"    input            {rst},",
-            f"    input  [{nbits-1}:0]     {d_name},",
-            f"    output reg       {vout_name},",
-            f"    output           {dout_name}",
-            ");",
-            f"    reg [{nbits-1}:0] data;",
-            f"    reg [{cntw-1}:0] cnt;",
-            tap,
-            f"    always @(posedge {clk} or negedge {rst}) begin",
-            f"        if (!{rst}) begin",
-            "            cnt <= 0;",
-            f"            {vout_name} <= 0;",
-            "            data <= 0;",
-            "        end else begin",
-            f"            if (cnt == {nbits-1}) begin",
-            f"                data <= {d_name};",
-            "                cnt <= 0;",
-            f"                {vout_name} <= 1;",
-            "            end else begin",
-            "                cnt <= cnt + 1;",
-            f"                {vout_name} <= 0;",
-            shift,
-            "            end",
-            "        end",
-            "    end",
-            "endmodule"]
-    return "\n".join(body) + "\n"
-
-
 # ============================================================ serial2parallel
 def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
     # STRUCTURE: a serial-to-parallel / series-parallel converter with a 1-bit
@@ -328,9 +191,6 @@ def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
         return None
     dvin = vins[0][0]
     dvout = vouts[0][0]
-    if re.search(r"\b" + re.escape(dvin) +
-                 r"\b[^.]*\b(?:low|0|zero|false|deasserted)\b", text, re.I):
-        return None
     # parallel width from the output port; else from a stated "N-bit data" token.
     w = dout_w if dout_w > 1 else None
     if w is None:
@@ -341,6 +201,19 @@ def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
     order = _parse_bit_order(text)
     if order is None:
         return None  # §4.05: bit-order unstated -> SKIP
+    from _reset_input_semantics import event_declarations
+    from serial_protocol_fsm_synth import _reset_kind
+    edges = {e["edge"] for e in event_declarations(text, clock_name=clk) if e["name"] == clk}
+    if len(ins) != 4 or len(outs) != 2 or edges != {"posedge"} or _reset_kind(text, rst) != (True, False):
+        return None
+    facts = [rf"accept[^.]*iff\s+{re.escape(dvin)}\s*=\s*1\b",
+             rf"{re.escape(dvin)}\s*=\s*0[^.]*\bhold\w*\b",
+             r"reset\s+clears?\s+all\s+receiver\s+state\s+and\s+outputs?\s+to\s+(?:zero|0)\b",
+             rf"{re.escape(dvout)}\s*=\s*1\s+for\s+one\s+cycle\b",
+             rf"clock\s+immediately\s+after\s+{w}\s+accepted\s+samples\b",
+             r"output[- ]cycle\s+ignores?\s+input"]
+    if not all(re.search(fact, text, re.I) for fact in facts):
+        return None
     cntw = max(1, (w).bit_length())  # counts 0..w inclusive
     # MSB-first: shift new bit into LSB, first-received bit migrates to MSB ->
     #   {din_tmp[w-2:0], din_serial}. LSB-first: shift new bit into MSB ->
@@ -383,76 +256,8 @@ def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
     return "\n".join(body) + "\n"
 
 
-# ============================================================ width_8to16
-def _try_width_8to16(text: str, top: str, ins, outs) -> Optional[str]:
-    # STRUCTURE: a width converter with an N-bit DATA input + a valid input, and a
-    # 2N-bit DATA output + a valid output.
-    if not _has(text, "width conversion", "data width conversion",
-                "width converter", "data-width conversion"):
-        return None
-    clk = _pick_clk(ins)
-    rst = _pick_rst(ins)
-    if clk is None or rst is None:
-        return None
-    in_data = _data_ports(ins)
-    out_data = _data_ports(outs)
-    if len(in_data) != 1 or len(out_data) != 1:
-        return None
-    din_name, iw = in_data[0]
-    dout_name, ow = out_data[0]
-    if iw < 1 or ow != 2 * iw:
-        return None  # must be an N -> 2N converter (STRUCTURAL)
-    vins = _valid_ports(ins)
-    vouts = _valid_ports(outs)
-    if len(vins) != 1 or len(vouts) != 1:
-        return None
-    vin = vins[0][0]
-    vout = vouts[0][0]
-    order = _parse_packing_order(text, str(iw))
-    if order is None:
-        return None  # §4.05: packing order unstated -> SKIP
-    # PARSED packing order decides the concatenation: first word in the destination
-    # half it was STATED to land in.
-    if order == "first_upper":
-        concat = f"                {dout_name}  <= {{data_lock, {din_name}}};"
-    else:  # first_lower
-        concat = f"                {dout_name}  <= {{{din_name}, data_lock}};"
-    body = [f"module {top} (",
-            f"    input               {clk},",
-            f"    input               {rst},",
-            f"    input               {vin},",
-            f"    input  [{iw-1}:0]        {din_name},",
-            f"    output reg          {vout},",
-            f"    output reg [{ow-1}:0]   {dout_name}",
-            ");",
-            f"    reg [{iw-1}:0] data_lock;",
-            "    reg flag;",
-            f"    always @(posedge {clk} or negedge {rst}) begin",
-            f"        if (!{rst}) begin",
-            f"            {dout_name}  <= 0;",
-            "            data_lock <= 0;",
-            f"            {vout} <= 0;",
-            "            flag      <= 0;",
-            f"        end else if ({vin}) begin",
-            "            if (!flag) begin",
-            f"                data_lock <= {din_name};",
-            "                flag      <= 1;",
-            f"                {vout} <= 0;",
-            "            end else begin",
-            concat,
-            "                flag      <= 0;",
-            f"                {vout} <= 1;",
-            "            end",
-            "        end else begin",
-            f"            {vout} <= 0;",
-            "        end",
-            "    end",
-            "endmodule"]
-    return "\n".join(body) + "\n"
-
-
 # ============================================================ dispatcher
-_SHAPES = [_try_parallel2serial, _try_serial2parallel, _try_width_8to16]
+_SHAPES = [_try_serial2parallel]
 
 
 def synth(prompt_text: str, top: str = _DEFAULT_TOP) -> Optional[str]:
