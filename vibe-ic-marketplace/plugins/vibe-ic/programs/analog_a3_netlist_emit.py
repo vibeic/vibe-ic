@@ -1653,13 +1653,21 @@ def op_measurements(ir: Dict[str, Any], spec: Dict[str, Any]) -> Dict[str, Dict[
 
     tb = ir.get("testbench") or {}
     defaults = tb.get("measurements") or {}
-    methods = {}
-    for row in spec.get("specs") or []:
-        if not isinstance(row, dict):
+    methods, source_bindings = {}, {}
+    rows = [row for row in spec.get("specs") or [] if isinstance(row, dict)]
+    def quantity(row):
+        return normalize_spec_label(row.get("name", ""), ir.get("block_type")) or row.get("name", "")
+    for row in rows:
+        if "measurement" not in row:
             continue
-        key = normalize_spec_label(row.get("name", ""), ir.get("block_type")) or row.get("name", "")
-        source_owned = "measurement" in row
-        binding = row["measurement"] if source_owned else defaults.get(key)
+        key, binding = quantity(row), row["measurement"]
+        if key in source_bindings and source_bindings[key] != binding:
+            raise ValueError(f"conflicting source measurement methods for {key}")
+        source_bindings[key] = binding
+    for row in rows:
+        key = quantity(row)
+        source_owned = key in source_bindings
+        binding = source_bindings[key] if source_owned else defaults.get(key)
         if not isinstance(binding, dict) or str(binding.get("analysis", "")).upper() != "OP":
             continue
         binding = dict(binding)

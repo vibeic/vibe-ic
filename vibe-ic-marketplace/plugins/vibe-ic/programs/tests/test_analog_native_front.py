@@ -683,3 +683,54 @@ def test_document_entry_model_measurements_have_the_produced_circuit(tmp_path, m
     model = next(row for row in report['steps'] if row['name'] == 'analog_model_qualification')
     assert model['status'] == 'PASS', model['detail']
     assert len(list((tmp_path / 'sim/model_smokes/unit').glob('*.sp'))) == 18
+
+
+@pytest.mark.parametrize('explicit_first', [True, False])
+@pytest.mark.parametrize('invalid', [True, False])
+def test_a05_alias_never_replaces_explicit_source_method(tmp_path, explicit_first, invalid):
+    import shutil
+    from flow_native_analog import declared_spec_checks
+    simulator = shutil.which('ngspice')
+    if simulator is None:
+        pytest.skip('native ngspice required')
+    project, declared, _ = _op_project(tmp_path)
+    binding = {'analysis': 'OP'} if invalid else {'analysis': 'OP', 'expression': 'v(xdut.probe)', 'unit': 'V'}
+    explicit = {'name': 'Vout', 'min': 0.8, 'max': 1.3, 'unit': 'V', 'measurement': binding}
+    alias = {'name': 'output voltage', 'min': 0.8, 'max': 1.3, 'unit': 'V'}
+    declared['spec'] = {'specs': [explicit, alias] if explicit_first else [alias, explicit]}
+    _put(project, 'phase1/generated_docs/L5_ADI_SPEC.json', {'analog_blocks': [declared]})
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'block_type': 'ldo', 'testbench': {
+        'measurements': {'vout': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}}}})
+    _put(project, 'phase3/analog/cell_alpha/cell_alpha.sp',
+         '.subckt cell_alpha supply out\nvpass supply out 0\nvprobe probe 0 1.4\n.ends cell_alpha\n')
+    class NativeCommands(Commands):
+        def __call__(self, program, args, *, cwd=None, outputs=None):
+            if program != '@ngspice':
+                return super().__call__(program, args, cwd=cwd, outputs=outputs)
+            self.calls.append((program, args, cwd))
+            result = subprocess.run([simulator, *map(str, args)], cwd=cwd, capture_output=True, text=True)
+            return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    commands = NativeCommands(mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    if invalid:
+        assert result['status'] == 'FAIL', result
+        assert not any(program == '@ngspice' for program, _, _ in commands.calls)
+    else:
+        assert result['status'] == 'PASS', result
+        assert result['metrics']['op_measurements']['vout'] == pytest.approx(1.4)
+        checks = declared_spec_checks(project, analysis='OP', metrics={declared['name']: {
+            **result['metrics'], 'native_executed': True, 'native_step': 'A05'}})
+        assert len(checks) == 2 and all(row['status'] == 'FAIL' for row in checks)
+
+
+def test_a05_conflicting_explicit_alias_methods_refuse_before_native_run(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    declared['spec'] = {'specs': [
+        {'name': 'Vout', 'measurement': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}},
+        {'name': 'output voltage', 'measurement': {'analysis': 'OP', 'expression': 'v(xdut.other)', 'unit': 'V'}},
+    ]}
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'FAIL', result
+    assert 'conflicting source measurement methods' in result['detail']
+    assert not any(program == '@ngspice' for program, _, _ in commands.calls)
