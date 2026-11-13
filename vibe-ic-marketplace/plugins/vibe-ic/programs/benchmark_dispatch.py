@@ -7975,6 +7975,12 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             task["phase1_provenance"] = current
     def _run_and_collect(job) -> _ResumeRunnerOutcome:
         pid, proj, supplied_rtl, entry, exit_step, *extra = job
+        frozen_backup = (program_reentry is not None and supplied_rtl
+                         and (task_by_id.get(pid) or {}).get("candidate_origin") == "AI_BACKUP")
+        frozen_rtl = None
+        if frozen_backup:
+            prior = Path(program_reentry[2]["archive_path"]) / "prior_project"
+            frozen_rtl = _backup_output_manifest(prior)
         collect_kwargs = extra.pop() if extra and isinstance(extra[-1], dict) else {}
         expected_repaired_output_sha256 = collect_kwargs.pop(
             "expected_repaired_output_sha256", None)
@@ -8047,6 +8053,13 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 break
         diagnostic = _runner_diagnostics(process, argv, proj)
         diagnostics_json = json.dumps(diagnostic) if diagnostic else None
+        if frozen_backup and (process.rc != 0 or
+                (diagnostic or {}).get("native_verdict") == "FAIL" or
+                _backup_output_manifest(proj) != frozen_rtl):
+            return _ResumeRunnerOutcome(
+                problem_id=pid, rc=process.rc, collected_json=None,
+                error="Frozen AI backup validation failed or changed the supplied RTL",
+                diagnostics_json=diagnostics_json, invocation=getattr(process, "invocation", None))
         if process.error is not None:
             return _ResumeRunnerOutcome(
                 problem_id=pid, rc=process.rc, collected_json=None,
@@ -8057,6 +8070,11 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 process, argv, fmt, pid, proj, supplied_rtl=supplied_rtl,
                 **collect_kwargs,
                 required_top=_required_scorer_top(_entry(bench), fmt))
+            if frozen_backup and not got.get("ok"):
+                return _ResumeRunnerOutcome(
+                    problem_id=pid, rc=process.rc, collected_json=None,
+                    error="Frozen AI backup validation produced no current passing result",
+                    diagnostics_json=diagnostics_json, invocation=getattr(process, "invocation", None))
             payload = json.dumps(got)
         except Exception as exc:                          # noqa: BLE001
             return _ResumeRunnerOutcome(
@@ -8127,12 +8145,16 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 "project": (run_p / "projects" /
                             re.sub(r"[^\w.-]", "_", pid)),
                 "reentry_state": reentry_state,
+                "candidate_origin": ("AI_BACKUP" if program_reentry
+                    and (task_by_id.get(pid) or {}).get("candidate_origin") == "AI_BACKUP"
+                    else "PROGRAM"),
+                "backup_provenance": (task_by_id.get(pid) or {}).get("backup_provenance"),
             })
     for pid, reason in retry_blocked:
         repairs.append({"id": pid, "status": "ROUTE_REENTRY_BLOCKED",
                         "reasons": [reason]})
     retry_outcomes = _ordered_parallel_map(
-        [(p["id"], p["project"], False, p["result"].get("entry"),
+        [(p["id"], p["project"], p["candidate_origin"] == "AI_BACKUP", p["result"].get("entry"),
           p["result"].get("exit"), p["result"].get("delivery_route", "ip"),
           p["reentry_state"].get("status") == "D1_ONLY")
          for p in retry_plans], _run_and_collect, jobs)
@@ -8157,6 +8179,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             result.update({"rc": outcome.rc, "worker_status": "ERROR",
                            "worker_error": outcome.error, "runner_invocation": outcome.invocation,
                            "ok": False, "candidate_ready": False, "accepted": False})
+            if plan["candidate_origin"] == "AI_BACKUP":
+                refreshed.add(pid)
             print(f"  {pid:44s} Program worker retry ERROR: {outcome.error}")
             continue
         rc = int(outcome.rc)
@@ -8166,16 +8190,19 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         if got.get("ok"):
             task = _make_ai_review_task(
                 pid, proj, got, result.get("routing_verdict") or {}, rc,
-                run_p, "PROGRAM", program_phases=result.get("phases"),
+                run_p, plan["candidate_origin"], program_phases=result.get("phases"),
                 verification_challenges=program_reentry[1] if program_reentry and pid == program_reentry[0] else None,
                 runner_invocation=outcome.invocation,
                 expected_public_input=(task_by_id.get(pid) or result).get("public_original_input"))
+            if plan["candidate_origin"] == "AI_BACKUP":
+                task["backup_provenance"] = dict(plan["backup_provenance"])
+                task["program_candidate_snapshot"] = task_by_id[pid].get("program_candidate_snapshot")
             task_by_id[pid] = task
             if program_reentry and pid == program_reentry[0]:
                 task["program_regate"] = program_reentry[2]
             result.update({
                 "review_task": task["review_path"],
-                "candidate_origin": "PROGRAM", "ai_repair_required": False,
+                "candidate_origin": task["candidate_origin"], "ai_repair_required": False,
                 "awaiting_ai_review": True, "awaiting_ai": True,
             })
             refreshed.add(pid)
@@ -9715,9 +9742,9 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
     task = tasks[ids.index(pid)]
     if task.get("schema") != _REVIEW_TASK_SCHEMA:
         refuse("wrong task schema")
-    native = task.get("candidate_origin") == "PROGRAM"
-    if task.get("candidate_origin") not in {"PROGRAM", "AI_REPAIR"}:
-        refuse("only an AI_REPAIR or PROGRAM candidate can be re-gated")
+    native = task.get("candidate_origin") in {"PROGRAM", "AI_BACKUP"}
+    if task.get("candidate_origin") not in {"PROGRAM", "AI_BACKUP", "AI_REPAIR"}:
+        refuse("only a PROGRAM, AI_BACKUP or AI_REPAIR candidate can be re-gated")
 
     stale_output = _regate_request_field(request, "stale_output_sha256",
                                          "rtl_sha256")
@@ -9811,6 +9838,9 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
 
     for field in (("candidate_snapshot", "program_candidate_snapshot") if native else
                   ("candidate_snapshot", "program_candidate_snapshot", "repair_parent_candidate_snapshot")):
+        if (task["candidate_origin"] == "AI_BACKUP"
+                and field == "program_candidate_snapshot" and task.get(field) is None):
+            continue
         snapshot(task.get(field))
     working = [bound(p) for p in _rtl_files(project)]
     if ([str(p) for p in working] != task.get("working_rtl_paths")
@@ -9819,6 +9849,27 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
             or task.get("rtl_paths") != task["candidate_snapshot"]["rtl_paths"]):
         refuse("working or frozen RTL drift")
     if native:
+        if task["candidate_origin"] == "AI_BACKUP":
+            record = (task.get("backup_provenance") or {}).get("author_record") or {}
+            if (record.get("rtl_sha256") != task["rtl_sha256"]
+                    or record.get("output_manifest") != _backup_output_manifest(project)):
+                refuse("frozen AI backup differs from its retained author's deliverable")
+            history = run_p / "runner_regates" / _safe_problem_id(pid)
+            for previous in history.glob("program-regate-*"):
+                if not (previous / "terminal.json").is_file():
+                    continue
+                attempted = obj(previous / "request.json")
+                terminal = obj(previous / "terminal.json")
+                if (attempted.get("program_identity") != identity
+                        or _regate_request_field(attempted, "stale_output_sha256", "rtl_sha256") != task["rtl_sha256"]
+                        or terminal.get("status") != "FAILED"):
+                    continue
+                diagnostic = (terminal.get("result") or {}).get("runner_diagnostics") or {}
+                mutated = ((previous / "failed_project").is_dir() and
+                           _backup_output_manifest(previous / "failed_project") !=
+                           _backup_output_manifest(previous / "prior_project"))
+                if diagnostic.get("native_verdict") == "FAIL" or mutated:
+                    refuse("Program identity has not changed since the prior failing native re-entry")
         verdict = _validate_ai_review(task)
         challenge = verdict.get("verified_challenge")
         if verdict.get("status") != "ACCEPTED" or not challenge:
@@ -9832,7 +9883,12 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         shutil.copytree(project, archive / "prior_project", symlinks=True)
         new_task = None
         try:
-            working[0].parent.rename(archive / "prior_rtl")
+            if task["candidate_origin"] == "PROGRAM":
+                working[0].parent.rename(archive / "prior_rtl")
+            else:
+                for report in (project / "reports/flow_engine.json",
+                               project / "reports/orchestrator/phase2_one_shot.json"):
+                    report.unlink(missing_ok=True)
             rc = _cmd_resume_locked(bench, str(dataset), str(run_p), worker_threads=worker_threads,
                                     program_reentry=(pid, inherited, dict(request, actor="PROGRAM", archive_path=str(archive))))
             new_task = next((t for t in _read_jsonl(task_path) if t["id"] == pid and t["review_path"] != task["review_path"]), None)
@@ -9840,6 +9896,14 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
             _write_immutable_json(archive / "terminal.json", {"status": "FRESH_REVIEW_REQUIRED" if new_task else "FAILED",
                                                             "result": next(r for r in _read_json_regular(solve_path)["results"] if r["id"] == pid),
                                                             "reason": str(sys.exc_info()[1] or "")})
+            if new_task is None and task["candidate_origin"] == "AI_BACKUP":
+                project.rename(archive / "failed_project")
+                shutil.copytree(archive / "prior_project", project, symlinks=True)
+                current = _read_json_regular(solve_path)
+                current["results"] = [result if row["id"] == pid else row
+                                      for row in current["results"]]
+                current["four_phase_summary"] = _four_phase_rollup(fpa, current["results"])
+                _atomic_write_json(solve_path, current)
         if new_task is None:
             refuse("Program runner failed; frozen task retained; see " + str(archive))
         return rc
