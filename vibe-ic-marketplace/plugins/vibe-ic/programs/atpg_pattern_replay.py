@@ -329,7 +329,7 @@ def _context(project, state, config):
     declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
                 for path in config.get(key) or []]
     closure = verilog_model_closure(declared, netlist_used_cells(text))
-    if closure["unresolved"] or closure["blackboxed"] or closure["clashes"]:
+    if closure["unresolved"] or closure["clashes"]:
         _missing("has no complete native simulation models: " + str(closure))
     return ReplayContext(config["DESIGN_NAME"], ports, chain, controls, reset, period,
                          tuple(map(str, closure["files"])))
