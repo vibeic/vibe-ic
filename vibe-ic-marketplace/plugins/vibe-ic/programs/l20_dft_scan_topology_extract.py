@@ -164,9 +164,9 @@ def _open_test_intent(text: str) -> bool:
     if _test_objects(text) and (pending or question):
         return True
     for marker in pending:
-        scope = (text[marker.end():] if marker.group(0).lower() in {"if", "whether", "是否"}
-                 else text)
-        if _INTENT_SCOPE_RE.search(scope) or _INTENT_CARRY_RE.search(scope):
+        question_marker = marker.group(0).lower() in {"if", "whether", "是否"}
+        scope = text[marker.end():] if marker.group(0).lower() in {"whether", "是否"} else text
+        if _INTENT_SCOPE_RE.search(scope) or question_marker and _INTENT_CARRY_RE.search(scope):
             return True
     return False
 
