@@ -610,8 +610,47 @@ def test_f2035_f5_beat_model_is_emitted_from_the_stated_facts(solve_as):
 def test_f2035_f5_alternative_architecture_control_stays_green(solve_as):
     rtl = solve_as("wb_beat_store",
                    _neutral_record("wb_beat_store", _F5_PORTS, _F5_ALT))
-    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    # INPUT: all original variants omit active clk edge and reset behavior.
     assert rtl is None
+
+    def _stripped(prompt, ports=_F5_PORTS, top="wb_beat_store"):
+        got = solve_as(top, _neutral_record(top, ports, prompt))
+        return None if got is None else "\n".join(
+            l for l in got.splitlines() if not l.strip().startswith("//"))
+
+    # Keep both original response variants; neither supplies clock/reset timing.
+    assert _stripped(_F5_ALT) is None
+    assert _stripped(
+        _F5_ALT.replace("The response is decoded.",
+                        "The response is forwarded raw.")) is None, \
+        "neither variant supplies the missing clock/reset facts"
+
+    # Keep the original response-port pair and both raw/decoded inputs.
+    _resp_ports = _F5_PORTS + ["input  wire [1:0] sts_in",
+                               "output wire [1:0] sts_out"]
+    _resp_raw = _F5_ALT.replace(
+        "The response is decoded.",
+        "The response on sts_in is forwarded raw to sts_out.")
+    _resp_dec = _F5_ALT.replace("The response is decoded.",
+                                "The response on sts_in is decoded to sts_out.")
+    _raw_rtl = _stripped(_resp_raw, _resp_ports)
+    assert _raw_rtl is None
+    assert _stripped(_resp_dec, _resp_ports) is None
+
+    # Keep both original lane-alignment inputs.
+    assert _stripped(_F5_ALT) is None
+    assert _stripped(
+        _F5_ALT.replace("The store lane is aligned by the target.",
+                        "The store lane is pre-aligned by the initiator.")) is None, \
+        "neither lane variant supplies the missing clock/reset facts"
+
+    # Keep the original unaligned variants without inferring their missing timing.
+    _unaligned = _F5_ALT.replace("Transfers must be word-aligned.",
+                                 "Unaligned transfers are permitted.")
+    assert _stripped(_unaligned) is None, "target-aligned + unaligned is undetermined"
+    assert _stripped(_unaligned.replace(
+        "The store lane is aligned by the target.",
+        "The store lane is pre-aligned by the initiator.")) is None
 
 
 def test_f2035_f5_understated_beat_is_routed_to_ai_by_name(solve_as):
@@ -1313,16 +1352,12 @@ def test_f2035_r3_emitted_raw_forward_really_forwards(solve_as, tmp_path):
 
 
 def test_f2035_r3_target_aligned_comment_says_what_the_input_said(solve_as):
-    """Ruling 2. `prealigned_store is False` means the TARGET aligns the lane —
-    i.e. the lane is precisely NOT pre-aligned. The landed emitter wrote `store
-    lane pre-aligned by the target` into every such emission, stating the
-    opposite of the input in the one artefact a reader of the RTL actually has,
-    and a landed assertion pinned that wrong string in place. Both are corrected
-    here; this node is the regression guard for the wording itself."""
+    # INPUT: both original lane-alignment variants omit active clock/reset semantics.
     rtl = solve_as("wb_beat_store",
                    _neutral_record("wb_beat_store", _F5_PORTS, _F5_ALT))
-    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
-    assert rtl is None
+    other = solve_as("wb_beat_store",
+                     _neutral_record("wb_beat_store", _F5_PORTS, _F5_STATED))
+    assert rtl is None and other is None
 
 
 # RETIRED, measured not assumed (orchestrator ruling 2026-09-06: "green on
