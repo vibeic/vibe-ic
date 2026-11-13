@@ -168,3 +168,52 @@ def test_reference_wall_deadline_does_not_prove_harness_timeout(tmp_path, monkey
     qualification = json.loads(Path(result["harness_timeout_qualification"]).read_text())
     assert qualification["status"] == "reference_wall_timeout"
     assert qualification["reference_timed_out"] is False
+
+
+@pytest.mark.parametrize("shape", ["C", "B"])
+@pytest.mark.parametrize("after_timeout", [False, True])
+def test_timeout_cannot_override_a_separate_failed_check(tmp_path, shape, after_timeout):
+    dataset, samples, layout, args = make_case(tmp_path, shape)
+    candidate = samples / ("case_sample01.sv" if shape == "C" else "case.v")
+    reference = dataset / ("case_ref.sv" if shape == "C" else "case/ref.v")
+    test = dataset / ("case_test.sv" if shape == "C" else "case/tb.v")
+    for source, value in [(candidate, 1), (reference, 0)]:
+        text = source.read_text().replace("output finished)", "output finished, output auxiliary)")
+        source.write_text(text.replace("endmodule", f"assign auxiliary={value}; endmodule"))
+    text = test.read_text().replace("wire actual, expected", "wire auxiliary, ref_auxiliary; wire actual, expected")
+    text = text.replace("dut(actual, finished)", "dut(actual, finished, auxiliary)")
+    text = text.replace("reference(expected, expected_finished)", "reference(expected, expected_finished, ref_auxiliary)")
+    marker = 'if(auxiliary !== 0) $display("TEST FAILED");'
+    timeout = '$display("TIMEOUT");'
+    text = text.replace(timeout, timeout + marker if after_timeout else marker + timeout)
+    test.write_text(text)
+    args["fail_regex"] = "TEST FAILED"
+    score = SCORER._score_shape_c_impl if shape == "C" else SCORER._score_shape_b_impl
+    result = score("case", samples, dataset, layout, args)
+    assert result["verdict"] == "FAIL", result
+    raw = "".join(Path(t["stdout"]).read_text() for t in result["native_trials"])
+    assert "Mismatches: 0 in 4 samples" in raw and "TEST FAILED" in raw and "TIMEOUT" in raw
+
+
+@pytest.mark.parametrize("after_timeout", [False, True])
+@pytest.mark.parametrize("diagnostic", ["error: unrelated check failed", "warning: always_comb process has no sensitivities"])
+def test_timeout_is_not_the_only_upstream_failure(tmp_path, after_timeout, diagnostic):
+    dataset, samples, layout, args = make_case(tmp_path)
+    test = dataset / "case_test.sv"
+    timeout = '$display("TIMEOUT");'
+    message = '$display("' + diagnostic + '");'
+    test.write_text(test.read_text().replace(timeout, timeout + message if after_timeout else message + timeout))
+    result = SCORER._score_shape_c_impl("case", samples, dataset, layout, args)
+    assert result["verdict"] == "FAIL", result
+
+
+@pytest.mark.parametrize("shape", ["C", "B"])
+@pytest.mark.parametrize("summary", ["  Mismatches: 1 in 4 samples", "1 / 4 failures",
+                                     "Mismatches: 0 in 4 samples / Mismatches: 1 in 4 samples"])
+def test_any_nonzero_comparison_summary_blocks_timeout_pass(tmp_path, shape, summary):
+    dataset, samples, layout, args = make_case(tmp_path, shape)
+    test = dataset / ("case_test.sv" if shape == "C" else "case/tb.v")
+    test.write_text(test.read_text().replace('$display("TIMEOUT");', '$display("TIMEOUT"); $display("' + summary + '");'))
+    score = SCORER._score_shape_c_impl if shape == "C" else SCORER._score_shape_b_impl
+    result = score("case", samples, dataset, layout, args)
+    assert result["verdict"] == "FAIL", result

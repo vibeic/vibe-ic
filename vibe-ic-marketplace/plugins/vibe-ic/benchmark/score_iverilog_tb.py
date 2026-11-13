@@ -1027,12 +1027,10 @@ _HARNESS_TIMEOUT_LABEL = "PASS (harness timeout: the reference also times out)"
 
 def _zero_mismatch_samples(output):
     summaries = []
-    for line in output.splitlines():
-        match = re.fullmatch(r"Mismatches: (\d+) in (\d+) samples", line)
-        if match is None:
-            match = re.fullmatch(r".*?\b(\d+)\s*/\s*(\d+)\s+failures\b.*", line)
-        if match:
-            summaries.append((int(match.group(1)), int(match.group(2))))
+    for pattern in (r"\bMismatches:\s*(\d+)\s+in\s+(\d+)\s+samples\b",
+                    r"\b(\d+)\s*/\s*(\d+)\s+failures\b"):
+        summaries.extend((int(match[1]), int(match[2]))
+                         for match in re.finditer(pattern, output))
     if not summaries or any(errors for errors, _ in summaries):
         return None
     samples = max(total for _, total in summaries)
@@ -1125,8 +1123,19 @@ def _apply_harness_timeout_rule(result, output, reference_trial):
 
 
 def _shape_c_timeout_rule(result, output, ref, test, options, simulator, cwd,
-                          include_original):
+                          include_original, fail_regex=None):
     if result.get("upstream_code") != "T":
+        return result
+    result = {**result, "harness_timeout": False}
+    if fail_regex and re.search(fail_regex, output):
+        return result
+    evidence = result["upstream_evidence"]
+    # Replay only the analyzer, not the simulator; preserve the original T/log.
+    timeout_excluded = _upstream_verdict(
+        Path(evidence["verilog"]),
+        Path(evidence["compile_log"]).read_text().replace("TIMEOUT", ""), "")
+    result = {**result, "timeout_excluded_upstream": timeout_excluded}
+    if timeout_excluded["verdict"] != "PASS":
         return result
     return _apply_harness_timeout_rule(result, output, lambda: _measure_reference_timeout(
         [ref] if ref else [], "TopModule", test, simulator, options, cwd,
@@ -1135,6 +1144,9 @@ def _shape_c_timeout_rule(result, output, ref, test, options, simulator, cwd,
 
 def _shape_b_timeout_rule(result, output, design, dataset, layout, args,
                           options, simulator):
+    if (not re.search(args["pass_regex"], output) or
+            (args.get("fail_regex") and re.search(args["fail_regex"], output))):
+        return result
     directory = dataset / design
     refs = sorted(directory.glob(layout["ref_glob"])) if layout.get("ref_glob") else []
     cwd = directory if args.get("cwd_design_dir", True) else Path(_VVP_SCRATCH_CWD)
@@ -1968,7 +1980,8 @@ def _score_shape_c_impl(prob: str, samples: Path, dataset: Path,
                         result = _upstream_verdict(sample, getattr(output, "compile_log", ""), output)
                         result = _shape_c_timeout_rule(
                             result, output, ref, test, getattr(output, "compile_options", None),
-                            "fork-iverilog-14", _VVP_SCRATCH_CWD, args.get("tb_compile_with_ref", False))
+                            "fork-iverilog-14", _VVP_SCRATCH_CWD, args.get("tb_compile_with_ref", False),
+                            args.get("fail_regex"))
                         return {"problem": prob, **result, "tool": "fork-iverilog-14"}
                 result = _upstream_verdict(sample, c.stdout + c.stderr, "")
                 return {"problem": prob, **result, "verdict": "FAIL",
@@ -1984,7 +1997,7 @@ def _score_shape_c_impl(prob: str, samples: Path, dataset: Path,
         result = _shape_c_timeout_rule(
             result, output, ref, test, _compiler_options(c.args, sources),
             "iverilog-host", str(dataset) if args.get("cwd_design_dir", False) else _VVP_SCRATCH_CWD,
-            args.get("tb_compile_with_ref", False))
+            args.get("tb_compile_with_ref", False), args.get("fail_regex"))
         return {"problem": prob, **result}
 
 
