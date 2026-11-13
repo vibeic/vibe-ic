@@ -1,7 +1,6 @@
 """Native PDK and Magic comparison widths, including reviewed false matches."""
 from decimal import Decimal
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -51,7 +50,9 @@ def test_wrong_drawn_finger_width_must_not_match(tmp_path, native, width, ng, fi
     assert all(mapped)
     layout = raw + '\n.subckt unit D G S B\nXdrawn ' + ' '.join(mapped) + ' probe\n.ends unit\n'
     source = f'.subckt unit D G S B\nMunit D G S B sg13_lv_nmos w={width}u l=1u ng={ng}\n.ends unit\n'
-    comparison, _ = prepare_source_netlist(source, 'unit', magic_runner=run)
+    comparison, stats = prepare_source_netlist(source, 'unit', magic_runner=run)
+    assert stats['native_mos_widths'] == 1
+    assert ('w=0.48u' if ng == 3 else 'w=0.58u') in comparison
     comparison = re.sub(r'(?m)^Munit\b', 'Xunit', comparison)
     (tmp_path / 'layout.spice').write_text(layout)
     (tmp_path / 'comparison.spice').write_text(comparison)
@@ -103,3 +104,56 @@ def test_failed_magic_keeps_main_behavior():
     baseline, _ = prepare_source_netlist(source, 'unit')
     actual, _ = prepare_source_netlist(source, 'unit', magic_runner=unavailable)
     assert actual == baseline
+
+
+def test_unknown_converter_and_unsupported_cards_keep_main_widths(native):
+    run, calls, _ = native
+    source = ('.subckt unit d g s b\n'
+              'M1 d g s b unknown w=.57u l=1u ng=2\n'
+              'M2 d g s b sg13_lv_nmos w=.57u l=1u ng=2 nf=2\n'
+              'M3 d g s b sg13_lv_nmos w=.57u l=1u\n'
+              'M4 d g s b sg13_lv_nmos w=.57u l=1u ng=2\n'
+              '.ends unit\n')
+    baseline, _ = prepare_source_netlist(source, 'unit')
+    actual, stats = prepare_source_netlist(source, 'unit', magic_runner=run)
+    assert len(calls) == 1
+    assert stats['native_mos_widths'] == 1
+    for before, after in zip(baseline.splitlines(), actual.splitlines()):
+        if before.startswith('M4 '):
+            assert 'w=0.58u' in after
+        else:
+            assert before == after
+
+
+def test_a6_consumes_one_native_batch_in_selected_runtime(tmp_path, native, monkeypatch):
+    import analog_a6_native_pv as pv
+    import analog_a8_hardmacro_emit as a8
+    run, calls, pdk = native
+    block = tmp_path / 'block'
+    block.mkdir()
+    source = block / 'unit.sp'
+    source.write_text('.subckt unit d g s b\nM1 d g s b sg13_lv_nmos w=.57u l=1u ng=2\n.ends unit\n')
+    (block / 'layout_provenance.json').write_text(json.dumps({
+        'pdk_sources': {'magic_tech': str(pdk / 'libs.tech/magic/ihp-sg13g2.tech')}}))
+    work = tmp_path / 'work'
+    monkeypatch.setattr(pv, '_tool_on_path', lambda *args: 'klayout')
+    monkeypatch.setattr(pv, '_to_container_path', lambda container, path: path)
+    def magicrc(root, container, tech):
+        assert container == 'selected-runtime' and tech == 'ihp-sg13g2'
+        assert root == str(pdk.parent)
+        return str(pdk / 'libs.tech/magic/ihp-sg13g2.magicrc')
+    monkeypatch.setattr(a8, 'magicrc_for', magicrc)
+    def execute(container, cmd, **kwargs):
+        assert container == 'selected-runtime'
+        if 'PDK_ROOT' in cmd:
+            return 0, str(pdk.parent), ''
+        if cmd.startswith('magic '):
+            return 0, run((work / 'unit_mos_widths.tcl').read_text()), ''
+        return 1, '', 'stop after comparison preparation'
+    monkeypatch.setattr(pv, '_docker_exec', execute)
+    monkeypatch.setattr(pv, '_docker_exec_raw', execute)
+    pv._klayout_lvs_runset_runner('deck.lvs', 'raw.gds', str(source),
+                                  'unit', 'selected-runtime', work)
+    assert len(calls) == 1
+    assert 'w=0.58u' in (work / 'unit_lvs_source.spice').read_text()
+    assert 'w=.57u' in source.read_text()
