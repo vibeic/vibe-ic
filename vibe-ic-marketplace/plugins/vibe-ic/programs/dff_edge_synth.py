@@ -174,6 +174,32 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         if re.search(pat, low):
             return None
 
+    if re.search(r"dual[\s-]*edge", low):
+        din = _find(ins, "d")
+        if (clk_info[1] != 1 or len(ins) != 2 or len(outs) != 1
+                or din is None or din[1] != outs[0][1]
+                or not re.search(r"flip[\s-]*flop", low)
+                or not re.search(r"both\s+edges?\s+of\s+the\s+clock", low)
+                or not re.search(r"\bno\s+reset\b", low)
+                or _detect_reset(prompt_text, ins) is not None):
+            return None
+        d, width = din
+        q = outs[0][0]
+        used = {name for name, _ in ins + outs}
+        samples = []
+        for name in ("sample_pos", "sample_neg"):
+            while name in used:
+                name += "_"
+            used.add(name)
+            samples.append(name)
+        pos, neg = samples
+        body = (f"  reg {_decl(width)}{pos};\n"
+                f"  reg {_decl(width)}{neg};\n\n"
+                f"  always @(posedge {clk})\n    {pos} <= {d};\n\n"
+                f"  always @(negedge {clk})\n    {neg} <= {d};\n\n"
+                f"  always @(*)\n    {q} = {clk} ? {pos} : {neg};\n")
+        return _emit_header(top, ins, outs) + "\n" + body + "\nendmodule\n"
+
     # =========================================================================
     # 2) EDGE DETECT / EDGE CAPTURE
     #    "detect"/"capture" of a 0->1 / 1->0 / any transition across cycles

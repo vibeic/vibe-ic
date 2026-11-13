@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit input-specified Galois shift-register structures, or return None."""
+"""Emit input-specified Galois or Fibonacci shift registers, or return None."""
 from __future__ import annotations
 
 import re
@@ -187,8 +187,52 @@ def _galois_synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     return "\n".join(lines) + "\n"
 
 
+def _fibonacci_synth(text: str, top: str) -> Optional[str]:
+    if (not re.search(r"\blfsr\b|linear[- ]feedback\s+shift\s+register", text, re.I)
+            or re.search(r"\bgalois\b|shift\w*\s+right|right[- ]shift", text, re.I)
+            or not re.search(r"shift\w*\s+left|left[- ]shift", text, re.I)
+            or not re.search(r"\blsb\b|least\s+significant\s+bit", text, re.I)):
+        return None
+    import prose_port_block_read as bridge
+    ins, outs = _pp.parse_ports(bridge.bridge_prompt(text))
+    clk = next((n for n, w in ins if w == 1 and n.lower() in ("clk", "clock")), None)
+    rst = next((n for n, w in ins if w == 1 and n.lower() in ("rst", "reset")), None)
+    if clk is None or rst is None or len(ins) != 2 or len(outs) != 1:
+        return None
+    q, width = outs[0]
+    if width < 2 or _stated_width(text) != width:
+        return None
+    ranges = re.findall(rf"\b{re.escape(q)}\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]", text)
+    if any((int(msb), int(lsb)) != (width - 1, 0) for msb, lsb in ranges):
+        return None
+    reset_clause = re.search(
+        rf"on\s+the\s+(?:rising|positive)\s+edge\s+of\s+{re.escape(clk)},?\s+"
+        rf"if\s+{re.escape(rst)}\s+is\s+high,?\s+"
+        r"initialize\s+the\s+register\s+to\s+zero", text, re.I)
+    if (reset_clause is None
+            or re.search(r"asynchronous|active[- ]low|\bnegedge\b|negative\s+edge|falling\s+edge", text, re.I)):
+        return None
+    feedback = re.search(
+        rf"the\s+feedback\s+xors?\s+({re.escape(q)}\s*\[\s*\d+\s*\]"
+        rf"(?:\s+and\s+{re.escape(q)}\s*\[\s*\d+\s*\])+),?\s+"
+        r"then\s+is\s+inverted", text, re.I)
+    if feedback is None:
+        return None
+    taps = [int(index) for index in re.findall(r"\[\s*(\d+)\s*\]", feedback[1])]
+    if len(set(taps)) != len(taps) or any(index >= width for index in taps):
+        return None
+    xor = " ^ ".join(f"{q}[{index}]" for index in taps)
+    return (f"module {top} (\n    input {clk},\n    input {rst},\n"
+            f"    output reg [{width - 1}:0] {q}\n);\n"
+            f"    always @(posedge {clk}) begin\n"
+            f"        if ({rst}) {q} <= {width}'b0;\n"
+            f"        else {q} <= {{{q}[{width - 2}:0], ~({xor})}};\n"
+            "    end\nendmodule\n")
+
+
 def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
-    return _galois_synth(prompt_text, top)
+    rtl = _galois_synth(prompt_text, top)
+    return rtl if rtl is not None else _fibonacci_synth(prompt_text, top)
 
 
 if __name__ == "__main__":
