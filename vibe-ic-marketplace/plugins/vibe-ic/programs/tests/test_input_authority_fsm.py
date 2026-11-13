@@ -127,3 +127,26 @@ $fatal(1,"explicit ignored input changed the defined function");
 end
 $display("CHECKED"); $finish; end endmodule
 """)
+
+
+def test_original_incomplete_state_table_remains_an_explicit_handoff():
+    prompt = """
+Implement a module named TopModule.
+ - input  d
+ - input  ack
+ - input  state (3 bits)
+ - output A_next
+ - output B_next
+ - output go
+
+Implement the Moore state machine using a one-hot encoding.
+
+state   (output)   --input--> next state
+  A     ()         --d=0--> A
+  A     ()         --d=1--> B
+  B     (go=1)     --ack=0--> B
+  B     (go=1)     --ack=1--> A
+
+one-hot encoding: (A, B, C) = (3'b001, 3'b010, 3'b100)
+"""
+    assert onehot.synth(prompt, "TopModule") is None
