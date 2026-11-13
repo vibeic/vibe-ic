@@ -33331,62 +33331,7 @@ def _l4_explicit_no_regmap_sources(
     return sources
 
 
-# v1.7.74 — for #507. L4 keeps every register the input DECLARED.
-#
-# `registers[:128]` was a bare slice with no stated rationale, and the
-# only thing it could ever do was drop registers without saying so. That
-# is tolerable for prose-derived entries — those come from heuristic
-# walkers and a runaway table is a real risk — but a register the input
-# DECLARES is the design's own statement, and dropping one is data loss
-# of exactly the kind #507 is about. The cap is kept for the heuristic
-# entries and raised, per-run, to admit every declared one; whatever it
-# still drops is written down.
-_L4_PROSE_REGISTER_CAP = 128
 _V1_7_75_DECLARED_STRATEGY = "hdl_typedef_enum_address_v1_7_74"
-
-
-def _v1_7_74_register_is_declared(reg: Any) -> bool:
-    """True when this L4 register carries an input DECLARATION."""
-    if not isinstance(reg, dict):
-        return False
-    strat = str(reg.get("extraction_strategy") or "")
-    if _V1_7_75_DECLARED_STRATEGY in strat:
-        return True
-    return bool(str(reg.get("declared_type") or "").strip())
-
-
-def _v1_7_74_cap_registers(
-        registers: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]],
-                                                  Dict[str, Any]]:
-    """Apply the L4 register cap without ever dropping a declared one.
-
-    Returns ``(kept, truncation_record)``. Declaration order is
-    preserved: the cap decides WHICH entries survive, never their order.
-    ``truncation_record["dropped"]`` is 0 when nothing was cut, and the
-    record is emitted either way so the absence of a cut is a stated
-    fact rather than an assumption.
-    """
-    total = len(registers)
-    keep_idx = set(range(min(total, _L4_PROSE_REGISTER_CAP)))
-    for i, reg in enumerate(registers):
-        if _v1_7_74_register_is_declared(reg):
-            keep_idx.add(i)
-    kept = [r for i, r in enumerate(registers) if i in keep_idx]
-    dropped = [r for i, r in enumerate(registers) if i not in keep_idx]
-    record: Dict[str, Any] = {
-        "cap": _L4_PROSE_REGISTER_CAP,
-        "collected": total,
-        "carried": len(kept),
-        "dropped": len(dropped),
-        "declared_never_dropped": True,
-        "dropped_names": [str(r.get("name") or "") for r in dropped[:32]],
-        "reason": (
-            "heuristic prose-derived registers beyond the cap were cut; "
-            "registers the input DECLARES are exempt from the cap"
-            if dropped else
-            "every collected register is carried; the cap did not bite"),
-    }
-    return kept, record
 
 
 def _v1_7_74_absorb_deduped_regmap_row(existing: Dict[str, Any],
@@ -35795,15 +35740,12 @@ def gen_l4_regmap(project: Path,
         registers, extracted, evidence)
     if _v1_7_74_declared["appended"]:
         no_registers_in_input = False
-    _v1_7_74_registers, _v1_7_74_cap_record = (
-        _v1_7_74_cap_registers(registers))
 
     content = {
         "schema_version": 2,
         "doc_class": "regmap",
         "ic_name": ic_name,
-        "registers": _v1_7_74_registers,
-        "register_cap_v1_7_74": _v1_7_74_cap_record,
+        "registers": registers,
         "no_registers_in_input": no_registers_in_input,
         "otp_layout": otp_layout,
         "no_otp_layout_in_input": no_otp_layout_in_input_l4,
@@ -35837,7 +35779,7 @@ def gen_l4_regmap(project: Path,
     # own consumer can only ever confirm itself.
     _v1_7_74_carried_names = {
         str(r.get("declared_name") or "")
-        for r in _v1_7_74_registers if isinstance(r, dict)
+        for r in registers if isinstance(r, dict)
     }
     _v1_7_74_declared_names = [
         str(b.get("name") or "")
