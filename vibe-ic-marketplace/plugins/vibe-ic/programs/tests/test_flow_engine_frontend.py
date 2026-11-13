@@ -102,6 +102,106 @@ def test_owner_session_runs_one_window_for_all_result_readers(tmp_path, monkeypa
     assert json.loads((tmp_path / "steps/lint/phase2_one_shot.json").read_text()) == measured
 
 
+def _owner_output_fixture(project, names, reverse=False, aliased=False):
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit; endmodule\n")
+    outputs = [project / name for name in names]
+    for index, source in enumerate(outputs):
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(json.dumps({"declared_value": index}) + "\n")
+    listed = [*reversed(outputs)] if reverse else outputs
+    if aliased:
+        alias = project.parent / (project.name + "-alias")
+        alias.symlink_to(project, target_is_directory=True)
+        listed = [alias / source.relative_to(project) for source in listed]
+    report = project / "reports/orchestrator/phase2_one_shot.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"steps": [{"name": "rtl_gen", "status": "PASS",
+        "output_files": [str(source.relative_to(project)) if source.is_relative_to(project)
+                         else str(source) for source in [rtl, *listed]]}]}))
+    session = frontend.OwnerSession(project, {"delivery_target": "ip_hardmacro"})
+    session.executed = True
+    return session, project / "steps/author", outputs
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("paths,aliased", [
+    (("plugin_output/declaration.json", "declaration.json"), False),
+    (("block_a/generated/declaration.json", "block_b/generated/declaration.json"), False),
+    (("inputs/data/values.json", "outputs/data/values.json", "metadata/inputs"), False),
+    (("plugin_output/declaration.json", "declaration.json"), True),
+    (("steps/author/artifacts/declaration.json", "artifacts/declaration.json"), False),
+    (("steps/author/note.txt",), False),
+    (("steps/author/note.txt",), True),
+])
+def test_owner_retains_distinct_output_files(tmp_path, paths, aliased, reverse):
+    session, directory, outputs = _owner_output_fixture(tmp_path, paths, reverse, aliased)
+    original = {source: source.read_bytes() for source in outputs}
+    snapshots = []
+    for _ in range(2):
+        result = session.result(directory, "rtl_gen")
+        retained = [Path(path) for path in result["reports"]
+                    if Path(path).name in {source.name for source in outputs}]
+        assert len(set(retained)) == len(outputs)
+        assert {path.read_bytes() for path in retained} == set(original.values())
+        assert all(path.is_relative_to(directory) for path in retained)
+        assert all(source.read_bytes() == value for source, value in original.items())
+        for source in outputs:
+            if sum(other.name == source.name for other in outputs) > 1:
+                tail = source.relative_to(tmp_path).parts
+                assert any(path.parts[-len(tail):] == tail and path.read_bytes() == original[source]
+                           for path in retained)
+        assert all(path.read_bytes() == value for path, value in snapshots)
+        snapshots.extend((path, path.read_bytes()) for path in retained)
+    assert (directory / "unit.v").read_bytes() == (tmp_path / "phase2/stage1/rtl/unit.v").read_bytes()
+    assert (directory / "phase2_one_shot.json").read_bytes() == (
+        tmp_path / "reports/orchestrator/phase2_one_shot.json").read_bytes()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_owner_reenters_a_legacy_flat_publication(tmp_path, reverse):
+    names = ("inputs/data/values.json", "outputs/data/values.json", "metadata/inputs")
+    session, directory, outputs = _owner_output_fixture(tmp_path, names, reverse)
+    original = {source: source.read_bytes() for source in outputs}
+    directory.mkdir(parents=True)
+    (directory / "values.json").write_bytes(outputs[1].read_bytes())
+    (directory / "inputs").write_bytes(outputs[2].read_bytes())
+    result = session.result(directory, "rtl_gen")
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name in {source.name for source in outputs}]
+    assert len(set(retained)) == len(outputs)
+    assert {path.read_bytes() for path in retained} == set(original.values())
+    assert all(source.read_bytes() == value for source, value in original.items())
+    assert (directory / "inputs").read_bytes() == outputs[2].read_bytes()
+
+
+@pytest.mark.parametrize("occupied", ["namespace", "directory", "symlink"])
+def test_owner_publication_preserves_occupied_targets(tmp_path, occupied):
+    names = ("plugin_output/declaration.json", "declaration.json", "metadata/owner-outputs-2")
+    if occupied != "namespace":
+        names = ("input/value.json", "input/other.json")
+    session, directory, outputs = _owner_output_fixture(tmp_path, names)
+    original = {source: source.read_bytes() for source in outputs}
+    directory.mkdir(parents=True)
+    if occupied == "namespace":
+        (directory / "owner-outputs-1").write_text("retained before this publication\n")
+    elif occupied == "directory":
+        (directory / "value.json").mkdir()
+    else:
+        (directory / "value.json").symlink_to(outputs[1])
+    result = session.result(directory, "rtl_gen")
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name in {source.name for source in outputs}]
+    assert len(set(retained)) == len(outputs)
+    assert {path.read_bytes() for path in retained} == set(original.values())
+    assert all(source.read_bytes() == value for source, value in original.items())
+    assert all(path.is_relative_to(directory) for path in retained)
+    if occupied == "namespace":
+        assert (directory / "owner-outputs-1").read_text() == "retained before this publication\n"
+        assert (directory / "owner-outputs-2").read_bytes() == outputs[2].read_bytes()
+
+
 def test_owner_log_does_not_change_the_project_during_generation(tmp_path):
     report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
     report.parent.mkdir(parents=True)
