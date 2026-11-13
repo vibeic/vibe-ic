@@ -81,3 +81,25 @@ def test_failed_retry_is_not_reported_complete(tmp_path, monkeypatch):
     result = native._simulate(deck, 'ngspice', 'native', tmp_path, [], 1e-11)
     assert len(calls) == 2 and not result._vibeic_transient_complete
     assert not result._vibeic_wave_path.is_file()
+
+
+def test_op_retry_abort_still_uses_existing_sparse_fallback(tmp_path, monkeypatch):
+    if not shutil.which('ngspice'):
+        pytest.skip('native ngspice required')
+    deck = fixture(tmp_path)
+    (tmp_path / '.spiceinit').write_text(HINT + 'option klu\n')
+    calls = []
+    def run(_image, _project, _mounts, argv, cwd):
+        calls.append((argv, cwd))
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=0, stdout='', stderr=FAIL + '\ntran simulation(s) aborted')
+        if len(calls) == 2:
+            return SimpleNamespace(returncode=0, stdout='', stderr='tran simulation(s) aborted')
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    monkeypatch.setattr(native, '_docker', run)
+    result = native._simulate(deck, 'ngspice', 'native', tmp_path, [], 1e-11)
+    assert len(calls) == 3 and result.returncode == 0 and result._vibeic_transient_complete
+    assert result._vibeic_wave_path.is_file()
+    assert 'optran' in result._vibeic_optran_retry
+    assert Path(result._vibeic_sparse_retry['retry_log']).is_file()
+    assert 'tran simulation(s) aborted' in Path(result._vibeic_optran_retry['retry_log']).read_text()

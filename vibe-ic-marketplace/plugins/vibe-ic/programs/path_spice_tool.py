@@ -1270,7 +1270,7 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
                                                'first_script': str(runnable), 'first_wave': str(wave),
                                                'retry_script': str(retry_deck), 'retry_log': str(retry_log),
                                                'optran': hint}
-                return retried
+                result, wave, runnable, startup = retried, retry_wave, retry_deck, retry_dir / '.spiceinit'
         if _ngspice_transient_aborted(simulator, result) and startup.is_file():
             profile = startup.read_text(errors='replace')
             sparse_profile, count = re.subn(r'(?im)^[ \t]*option[ \t]+klu[ \t]*(?:;[^\r\n]*)?$',
@@ -1301,6 +1301,8 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
                                                'first_log': str(retry_dir / 'klu.log'),
                                                'retry_script': str(retry_deck),
                                                'retry_log': str(retry_dir / 'sparse.log')}
+                if getattr(result, '_vibeic_optran_retry', None):
+                    retried._vibeic_optran_retry = result._vibeic_optran_retry
                 return retried
         return result
     if step_s:
