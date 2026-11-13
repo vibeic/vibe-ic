@@ -74,6 +74,9 @@ _INTENT_SCOPE_RE = re.compile(
     r"\b(?:includ\w*|requir\w*|options?|scope|deliver\w*|revision|contract)\b|需求|要求|范围|範圍|交付|本版|这版|這版", re.I)
 _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|tutorial)\b", re.I)
 _POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|\bnon[-\s]|-free\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
+_INTERFACE_MODE_RE = re.compile(
+    r"\b(?:pin|port|signal)\s+(?:selects?|controls?|enables?)\s+(?:the\s+)?"
+    r"(?:scan(?:\s+(?:shift|capture|test))?|dft|atpg)\s+mode[.!]?\s*$", re.I)
 _TEST_HEADS = {
     "chain", "chains", "insertion", "logic", "circuit", "circuits", "circuitry",
     "implementation", "netlist", "architecture", "topology", "access", "mode", "capability",
@@ -357,7 +360,8 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
                 required.append((text, source))
             else:
                 pending.append((text, source))
-                unsettled.append((text, source))
+                if not _INTERFACE_MODE_RE.search(clause):
+                    unsettled.append((text, source))
 
     # A typed topology table is a declaration even without a modal sentence.
     # Prose exclusions still prevent an example/optional table becoming DFT.
