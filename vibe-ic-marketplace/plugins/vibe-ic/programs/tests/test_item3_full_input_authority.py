@@ -114,6 +114,7 @@ def test_f003_candidate_default_cannot_supply_expected_ratio():
 def test_f003_default_is_bound_to_its_named_parameter():
     import clock_divider_ratio_oracle_check as check
     assert check._spec_param_defaults('A clock divider. Parameter NUM_DIV default 4.') == {'NUM_DIV': 4}
+    assert check._spec_param_defaults('The NUM_DIV parameter specifies the division factor, default 4.') == {'NUM_DIV': 4}
     assert check._spec_param_defaults('A clock generator. Parameter PERIOD=40.') == {'PERIOD': 40}
     assert check._spec_param_defaults('Parameter NUM_DIV=4. Parameter NUM_DIV=8.') == {}
     assert check.derive_contract('A clock generator. Parameter CHANNELS=40.', {}, {}, 'out', False) is None
@@ -342,7 +343,7 @@ def test_f027_verification_sources_stay_in_current_input_or_flow(tmp_path):
     supplied.parent.mkdir(parents=True)
     supplied.write_text('module tb_public; endmodule')
     assert flow_native_adapters.testbenches(project, {'testbenches': [str(supplied)]}) == [supplied]
-    assert outside not in flow_native_adapters.testbenches(project, {'testbenches': [str(outside)]})
+    assert flow_native_adapters.testbenches(project, {'testbenches': [str(outside)]}) == [outside]
     assert all(p.resolve() != outside for p in flow_native_adapters.testbenches(project, {}))
 
 

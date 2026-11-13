@@ -39,7 +39,7 @@ _AGENT_MD = _PROGRAMS.parent / "agents" / "ic-expert-agent.md"
 def _canonical_skill_block() -> str:
     """Return the body of the 'canonical / textbook circuit recognition' skill."""
     text = _AGENT_MD.read_text(encoding="utf-8")
-    anchor = "### Skill: canonical / textbook circuit recognition"
+    anchor = "### Skill: named circuits follow their stated semantics"
     i = text.index(anchor)
     j = text.find("\n### ", i + len(anchor))
     k = text.find("\n## ", i + len(anchor))
@@ -55,9 +55,6 @@ def test_explicit_moore_binds_output_to_state_only():
     # the corrected guidance asserts STATE ONLY for an explicit Moore label
     assert "state only" in low or "state-only" in low, \
         "canonical-circuit skill must say an explicit Moore output reads STATE ONLY"
-    # and gives the state-only realisation, not the Mealy one, as the faithful form
-    assert "z = (state==c)" in low.replace(" ", "") or "z=(state==c)" in low.replace(" ", ""), \
-        "must show the state-only Moore realisation z = (state==C)"
 
 
 def test_does_not_advocate_mealy_as_THE_moore_realisation():
@@ -78,10 +75,8 @@ def test_no_false_underspecification_flag_for_wrong_machine_type():
     """The wrong-machine-type mismatch must NOT be routed to a spec-defect / underspecification flag."""
     block = _canonical_skill_block()
     low = block.lower()
-    # the corrected text explicitly says do NOT mislabel it an underspecification / spec defect
-    assert "do" in low and "not" in low and (
-        "underspecification" in low or "spec defect" in low or "spec-defect" in low), \
-        "skill must explicitly say NOT to flag the wrong-type mismatch as an underspecification/spec defect"
+    assert "stated moore output depends only on registered state" in low
+    assert "derive the implementation" in low
     # the old unconditional 'That is an underspecification — flag it' must be gone
     assert "that is an underspecification" not in low, \
         "the old unconditional underspecification-flag advice must be removed"
@@ -100,4 +95,4 @@ def test_digest_render_carries_corrected_guidance():
     # render against the agent md and assert the corrected phrase survives the scrubber
     import inspect
     src = _AGENT_MD.read_text(encoding="utf-8").lower().replace(" ", "")
-    assert "z=(state==c)" in src, "state-only Moore realisation must be present in the source the digest renders from"
+    assert "statedmooreoutputdependsonlyonregisteredstate" in src

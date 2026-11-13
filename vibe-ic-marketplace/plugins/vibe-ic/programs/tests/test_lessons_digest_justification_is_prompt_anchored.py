@@ -137,7 +137,8 @@ def test_direct_author_skill_keeps_default_and_explicit_override(tmp_path, start
     assert 'supplied interface header case-exactly' in interface
     assert 'the interface header wins' in interface and 'public instantiation' in interface
     assert 'canonical id stem the harness uses' not in interface
-    assert 'uses the documented canonical event/edge-counting default' in text
+    assert 'when it implements the supplied event polarity, duration, counting edge' in text
+    assert 'uses the documented canonical event/edge-counting default' not in text
     assert 'counts the way a hidden scorer counts' not in text
 
 

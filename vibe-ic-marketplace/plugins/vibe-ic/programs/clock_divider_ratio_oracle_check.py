@@ -228,9 +228,9 @@ def _spec_param_defaults(spec: str) -> Dict[str, int]:
     default = r"default(?:\s+value)?\s*(?:(?:is|of)\s+|[:=]\s*)?" + literal + end
     patterns = [
         r"\b(?:parameter|localparam)\s+(?:(?:int|integer|signed|unsigned)\s+)?" + name + r"\s*=\s*" + literal + end,
-        r"\bparameter\s+" + name + r"\b[^.\n]{0,80}?\b" + default,
+        r"\bparameter\s+" + name + r"\s+(?:(?:has|with)\s+(?:a\s+)?)?" + default,
         r"\b" + name + r"\s+parameter\b[^.\n]{0,80}?\b" + default,
-        r"\b" + name + r"\s*,\s*" + default,
+        r"\b((?-i:[A-Z_][A-Z0-9_]*))\s*,\s*" + default,
         r"^\s*(?:[-*]\s*)?" + name + r"\s*:\s*" + default,
     ]
     values: Dict[str, set] = {}
