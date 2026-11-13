@@ -2410,6 +2410,7 @@ def test_gls_accepts_native_physical_cell_models(tmp_path, connected):
     ("spacer", False), ("tap", False), ("spacer", True),
     ("logic", False), ("signal", False), ("directed", False), ("unknown", False),
     ("supply", False), ("ansi_supply", False), ("comb", False),
+    ("power_only", False), ("power_only", True), ("power_only_active", False),
 ])
 def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
     if not all(shutil.which(name) for name in ("yosys", "iverilog", "vvp")):
@@ -2417,17 +2418,21 @@ def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
     project, directory = tmp_path / "project", tmp_path / "run"
     directory.mkdir()
     state, config = gls_fixture(project, different=different)
-    active = kind in {"supply", "ansi_supply", "comb"}
+    active = kind in {"supply", "ansi_supply", "comb", "power_only_active"}
     model = Path(config["CELL_VERILOG_MODELS"][0])
     behavior = {"logic": "assign rail=1'b0;\n", "supply": "supply0 rail;\n",
-                "comb": "always_comb begin if(rail===1'b0) $fatal(1,\"power model failed\"); end\n"}.get(kind, "")
+                "comb": "always_comb begin if(rail===1'b0) $fatal(1,\"power model failed\"); end\n",
+                "power_only_active": "always_comb begin if(rail===1'b0) $fatal(1,\"power model failed\"); end\n"}.get(kind, "")
     header = "module utility(inout supply0 rail);\n" if kind == "ansi_supply" else "module utility(rail); inout rail;\n"
+    if kind.startswith("power_only"):
+        header = "module utility(rail); input rail;\n"
     model.write_text(model.read_text() + header + behavior + "endmodule\n")
     lef = project / "physical.lef"
     klass = "CORE WELLTAP" if kind == "tap" else "CORE" if kind == "unknown" else "CORE SPACER"
     direction, use = ("OUTPUT" if kind == "directed" else "INOUT"), ("SIGNAL" if kind == "signal" else "POWER")
+    pin_direction = "" if kind.startswith("power_only") else f"  DIRECTION {direction} ;\n"
     lef.write_text(f"MACRO utility\n CLASS {klass} ;\n PIN rail\n"
-                   f"  DIRECTION {direction} ;\n  USE {use} ;\n END rail\nEND utility\n")
+                   f"{pin_direction}  USE {use} ;\n END rail\nEND utility\n")
     config["CELL_LEFS"] = [str(lef)]
     netlist = Path(state["nl"])
     netlist.write_text(netlist.read_text().replace("endmodule", "wire supply;\n"
@@ -2441,7 +2446,7 @@ def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
     assert result["metrics"]["sdf_annotation_errors"] == 0
     assert result["metrics"]["sdf_delays_applied"] > 0
     omitted = json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"]
-    assert omitted == (["utility"] if kind in {"spacer", "tap"} else [])
+    assert omitted == (["utility"] if kind in {"spacer", "tap", "power_only"} else [])
     assert {path: path.read_bytes() for path in originals} == originals
     if omitted:
         assert "physical_0" not in (directory / "signal_netlist.v").read_text()
