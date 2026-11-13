@@ -5170,16 +5170,32 @@ def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
     if {"group", "groups"}.intersection(
             cells[roles["name"]].strip(" *`").lower().split()):
         roles["group"] = roles["name"]
+    package_headers: List[str] = []
     for i, raw in enumerate(cells):
         header = " ".join(raw.strip(" *`").replace("`", "").lower().split())
-        tokens = header.split()
-        if tokens and tokens[0] == "package" and {"pin", "pins"}.intersection(tokens):
+        if re.match(r"package\b.*\bpins?\b", header):
             roles["package_pins"] = (*roles.get("package_pins", ()), i)
-            if (not re.fullmatch(
-                    r"package pins?(?: at [a-z_][a-z0-9_]*\s*=\s*\d+| for [a-z_][a-z0-9_ ]*)?",
-                    header)
-                    or {"start", "first", "base", "lsb", "msb", "range", "group", "groups"}.intersection(tokens)):
-                roles["package_grouping"] = True
+            package_headers.append(header)
+    if package_headers and not (
+            len(package_headers) == 1 and package_headers[0] in {"package pin", "package pins"}):
+        configurations = [
+            (match.group(1), int(match.group(2)))
+            for header in package_headers
+            if (match := re.fullmatch(
+                r"package pins? at ([a-z_][a-z0-9_]*)\s*=\s*(\d+)", header)) is not None
+        ]
+        fallbacks = [
+            match.group(1) for header in package_headers
+            if (match := re.fullmatch(
+                r"package pins? for other ([a-z_][a-z0-9_]*)", header)) is not None
+        ]
+        if not (configurations
+                and len({axis for axis, _ in configurations}) == 1
+                and len(set(configurations)) == len(configurations)
+                and len(fallbacks) == 1
+                and fallbacks[0] == configurations[0][0] + "s"
+                and len(configurations) + len(fallbacks) == len(package_headers)):
+            roles["package_grouping"] = True
     return roles
 
 
