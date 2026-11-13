@@ -465,9 +465,9 @@ def main(argv=None) -> int:
             verdict["compose_needs_env_fix"] = [str(f) for f in needs]
             if needs:
                 deviations.append(
-                    f"{len(needs)} harness compose file(s) would false-FAIL under "
-                    f"the OSS scorer (missing `working_dir` and/or a bare "
-                    f"`pip install`); pass --fix-compose-workdir to repair")
+                    f"{len(needs)} compose file(s) need a writable build directory "
+                    f"and/or package-install options supported by the selected "
+                    f"Python environment; pass --fix-compose-workdir to repair")
 
     # ── #714: OSS_PNR_IMAGE (synth) requirement scan (when --problem-dir) ──
     if args.problem_dir:

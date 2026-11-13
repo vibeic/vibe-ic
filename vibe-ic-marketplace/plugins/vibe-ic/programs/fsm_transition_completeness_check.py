@@ -614,9 +614,9 @@ def check_onehot_continuous_assign(
                 f"next-state equation for {dst!r} omits the {src!r} source term "
                 f"(e.g. `{_vec}[{src}]`"
                 + (f"/`{_vec}[{src_idx}]`" if src_idx is not None else "")
-                + "). The hidden TB exercising that transition will mismatch — "
-                "enumerate EVERY disclosed in-edge (incl self-loops) into the "
-                "destination's one-hot next-state OR."))
+                + "). Include every incoming edge disclosed by the input, "
+                "including self-loops, in the destination's one-hot "
+                "next-state equation."))
     if not checked_any:
         return ([], "SKIP-no-matched-destination")
     return (findings, "CHECKED-ONEHOT")
@@ -871,10 +871,9 @@ def check_single_input_moore(rtl_text: str, spec_text: str
                 "fsm-prompt-transition-mismatch", "ERROR", s,
                 f"prompt discloses {s!r} --{v}--> {want!r} but the RTL "
                 f"next-state for state {s!r} on in={v} evaluates to {got!r}. "
-                "The hidden TB exercising that (state,input) will mismatch — "
-                "wire EACH (state,input) edge from the disclosed transition "
-                "table; a state-INDEPENDENT next-state cannot implement a "
-                "state-DEPENDENT table."))
+                "Implement each (state,input) edge from the input's disclosed "
+                "transition table; preserve its dependence on the current "
+                "state."))
 
     # OUTPUT conformance — INFO only (never blocks): match `out = (state==NAME)`
     out_one = set()

@@ -7116,7 +7116,7 @@ def _native_driver_view(files, top, defines, parameters, include_dirs, output_di
 
 
 def _resolve_native_driver_findings(findings, path, design):
-    """Resolve only driver findings against active native module variants.
+    """Resolve wire and output driver findings against active native variants.
 
     Do not erase malformed/duplicate connection evidence, unrelated rules or
     a used net with a missing/partial driver. Inactive conditional connections
@@ -7150,10 +7150,15 @@ def _resolve_native_driver_findings(findings, path, design):
         variants = [m for name, m in native_modules.items()
                     if name == parent or m.get('attributes', {}).get('hdlname', '').split()[-1:] == [parent]]
         if not variants:
+            if finding.rule == 'undriven-output-port':
+                return False
             # Slang may flatten the child into the selected top. Its successful
             # native check already owns the active closure's driver verdict.
             return True
         for module in variants:
+            if (finding.rule == 'undriven-output-port' and
+                    module.get('ports', {}).get(finding.symbol, {}).get('direction') != 'output'):
+                return False
             net = module.get('netnames', {}).get(finding.symbol)
             if net is None:
                 if finding.rule != 'instance-driver-analysis-unresolved':
@@ -7172,7 +7177,8 @@ def _resolve_native_driver_findings(findings, path, design):
                 if finding.rule != 'instance-driver-analysis-unresolved' or bits & used:
                     return False
         return True
-    return [f for f in findings if f.rule not in ('undriven-wire', 'instance-driver-analysis-unresolved')
+    return [f for f in findings if f.rule not in ('undriven-wire', 'undriven-output-port',
+                                                   'instance-driver-analysis-unresolved')
             or not verdict(f)]
 
 
@@ -7223,7 +7229,9 @@ def lint_file(path: Path, native_design=None, *, hierarchy=None) -> List[Finding
     results += rule_pulse_swallow(src, str(path))
     results += rule_uninit_registered_output(src, str(path))
     if hierarchy is None:
-        results += rule_undriven_output_port(src, str(path))
+        outputs = rule_undriven_output_port(src, str(path))
+        results += (_resolve_native_driver_findings(outputs, path, native_design)
+                    if native_design is not None else outputs)
     results += rule_incomplete_sensitivity(src, str(path))
     results += rule_continuous_function_hidden_globals(raw, str(path))
     results += rule_vector_self_shift_fold(src, str(path))

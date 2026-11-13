@@ -180,9 +180,8 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
         if wrapper not in present:
             problems.append(
                 f"incomplete export: inner core {inner!r} is present but its "
-                f"alias wrapper {wrapper!r} (the TB-facing top) was DROPPED — "
-                f"the hidden TB binds the wrapper's canonical port and will "
-                f"COMPILE-ERROR against the bare inner")
+                f"alias wrapper {wrapper!r} was DROPPED. Preserve the complete "
+                f"declared top-level interface and its implementation modules.")
     # vice-versa: an alias wrapper that instantiates a `*__rcvar_inner` but ships
     # without it (Unknown module type at scoring).
     for mod in sorted(present):
@@ -244,9 +243,9 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
             _wf = _cdr.analyze(txt, prompt_text)
             if _wf.get("verdict") == "BLOCK":
                 problems.append(
-                    f"clock-divider/generator waveform oracle: {_wf.get('reason', '')} "
-                    f"— the spec-stated ratio/duty/reset is not what the RTL produces "
-                    f"(measured via a spec-derived self-testbench, not the hidden TB).")
+                    f"clock-divider/generator waveform oracle: {_wf.get('reason', '')}. "
+                    f"Compare the measured waveform with the ratio, duty and reset "
+                    f"requirements explicitly stated in the input.")
         except Exception:
             pass
 
@@ -262,10 +261,9 @@ def guard_export(sample: Path, prompt_text: str = "") -> Tuple[bool, List[str]]:
             _rw = _rwo.analyze(txt, prompt_text)
             if _rw.get("verdict") == "BLOCK":
                 problems.append(
-                    f"ramp waveform oracle: {_rw.get('reason', '')} — the "
-                    f"spec-stated ramp bounds/step/dwell are not what the RTL "
-                    f"produces (measured via a spec-derived self-testbench, "
-                    f"not the hidden TB).")
+                    f"ramp waveform oracle: {_rw.get('reason', '')}. "
+                    f"Compare the measured bounds, step and dwell with the "
+                    f"requirements explicitly stated in the input.")
         except Exception:
             pass
 
