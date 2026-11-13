@@ -957,10 +957,18 @@ def _native_measurement_produce(project: Path, block: str, container: str,
         deck.write_text(deck_text)
         if native_attempts is not None:
             native_attempts.append({"tool": "ngspice", "operation": "post_layout_op"})
+        startup = {}
+        if container in ("", "host"):
+            from analog_native_flow import _local_ngspice_startup
+            try:
+                startup, _ = _local_ngspice_startup(project, bdir, os.environ.get("VIBEIC_EDA_IMAGE"))
+            except ValueError as exc:
+                return None, str(exc)
+        startup_env = " ".join(f"{key}={shlex.quote(str(value))}" for key, value in startup.items())
         ngspice_rc, ng_out, ng_err = _docker_exec(
             container,
             f"cd {shlex.quote(str(bdir))} && "
-            f"OMP_WAIT_POLICY=PASSIVE GOMP_SPINCOUNT=0 {shlex.quote(ngspice_bin)} -b -o "
+            f"{startup_env} OMP_WAIT_POLICY=PASSIVE GOMP_SPINCOUNT=0 {shlex.quote(ngspice_bin)} -b -o "
             f"{shlex.quote(str(ng_log))} {shlex.quote(str(deck))}",
             marker="a8_native_measurement.sp")
         if not ng_log.is_file():
