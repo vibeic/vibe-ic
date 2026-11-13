@@ -719,6 +719,32 @@ def test_unresolved_package_configuration_blocks_scalar_across_documents(tmp_pat
         assert port.get("lsb") is None, port
 
 
+@pytest.mark.parametrize("width,expected", [("8", 8), (None, 1)])
+def test_type_column_with_suffix_direction_keeps_public_interface(tmp_path, width, expected):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    width_header = " Width |" if width is not None else ""
+    width_row = " " + width + " |" if width is not None else ""
+    columns = 4 if width is not None else 3
+    (source / "interface.md").write_text(
+        "# External interface\n\n| Signal | Type |" + width_header + " Description |\n|"
+        + "---|" * columns + "\n| req_i | logic |" + width_row
+        + " request input payload |\n")
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for ports in [l1["pin_table"], *(l9[key] for key in
+                                    ("ports", "top_ports", "top_module_pins"))]:
+        assert {port["name"]: port.get("width") for port in ports} == {"req_i": expected}
+
+
 @pytest.mark.parametrize("header,row,width,description", [
     ("Signal | Direction | Package pin | Width | Description",
      "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
