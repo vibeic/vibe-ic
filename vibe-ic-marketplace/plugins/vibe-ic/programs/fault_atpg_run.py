@@ -1775,8 +1775,9 @@ def run_transition_atpg(project: Path,
 
 def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
                         coverage_ratio: float, faults_covered: int,
-                        faults_total: int, min_coverage: float,
-                        trans_line: str, cov_out: str, tv_out: str) -> None:
+                        faults_total: int, min_coverage: float | None,
+                        trans_line: str, cov_out: str, tv_out: str,
+                        coverage_measured: bool = True) -> None:
     """Write the human-readable stuck-at coverage report (atpg_coverage.rpt).
 
     Factored out of run_fault so the CONTRACT-NAMED report can be written twice:
@@ -1784,6 +1785,9 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
     version once the (independent, long-running) transition pass has resolved.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    target = "not declared" if min_coverage is None else f"{min_coverage:.2f}"
+    result = ("OBSERVED" if coverage_measured else "NOT_MEASURED") if min_coverage is None else (
+        "PASS" if coverage_ratio >= min_coverage else "FAIL")
     path.write_text(
         "Fault ATPG Coverage Report\n"
         "==========================\n"
@@ -1792,8 +1796,8 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
         f"PDK           : {pdk}\n"
         f"Stuck-at %    : {coverage_ratio:.2f}\n"
         f"Covered / Total: {faults_covered} / {faults_total}\n"
-        f"Target (min)  : {min_coverage:.2f}\n"
-        f"Result        : {'PASS' if coverage_ratio >= min_coverage else 'FAIL'}\n"
+        f"Target (min)  : {target}\n"
+        f"Result        : {result}\n"
         f"{trans_line}"
         "\n"
         f"(coverage metadata: {cov_out})\n"
@@ -1817,7 +1821,7 @@ def run_fault(
     netlist_rel: str,
     clock: str,
     pdk: str,
-    min_coverage: float,
+    min_coverage: float | None,
     tv_count: int,
     pdk_dir: Path | None = None,
     reset: str | None = None,
@@ -2080,10 +2084,11 @@ def run_fault(
     atpg_cmd += ["--reset", _bypass_name]
     if reset_active_low and _bypass_name != _ATPG_NO_RESET_BYPASS:
         atpg_cmd += ["--reset-active-low"]
+    generation_target = min_coverage if min_coverage is not None else FOUNDRY_STUCK_AT_DEFAULT
     atpg_cmd += [
         "-o", f"/work/{tv_out}",
         "--output-coverage-metadata", f"/work/{cov_out}",
-        "-m", str(min_coverage),
+        "-m", str(generation_target),
         "-v", str(tv_count),
         cut_abs,
     ]
@@ -2342,7 +2347,8 @@ def run_fault(
             "cell_model": cell_model,
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
-            "stuck_at_ge_target": coverage_ratio >= min_coverage,
+            "generation_target_pct": generation_target,
+            "stuck_at_ge_target": None if min_coverage is None else coverage_ratio >= min_coverage,
             "atpg_exit": ec,
             # Retry history + crash classification, so a consumer can tell "the
             # engine crashed" from "the engine answered".
@@ -2397,13 +2403,14 @@ def run_fault(
         project / rpt_out, clock=clock, netlist_rel=netlist_rel, pdk=pdk,
         coverage_ratio=coverage_ratio, faults_covered=faults_covered,
         faults_total=faults_total, min_coverage=min_coverage,
-        trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out)
+        trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out,
+        coverage_measured=coverage_measured)
     _write_coverage_json(json_out_path, _assemble_report(None))
 
     # Preserve the completed random-pattern measurement above before trying
     # directed stimulus. SAT supplies patterns, never a detection count or an
     # untestable-fault exclusion. Fault regrades from zero on the same sites.
-    if ec == 0 and coverage_measured and coverage_ratio < min_coverage:
+    if ec == 0 and coverage_measured and coverage_ratio < generation_target:
         try:
             import yaml
             import fault_output_activation as activation
@@ -2422,7 +2429,7 @@ def run_fault(
                         project, cut_rel=cut_out, tv_rel=tv_out,
                         coverage_rel=cov_out, liberty=_activation_lib,
                         cell_model=eff_cell_model, clock=clock,
-                        target=min_coverage,
+                        target=generation_target,
                         mounted_root=_activation_root,
                         execute=lambda argv: _run_docker(
                             project, argv, pdk_dir=pdk_dir, supervised=True))
@@ -2460,7 +2467,8 @@ def run_fault(
             project / rpt_out, clock=clock, netlist_rel=netlist_rel, pdk=pdk,
             coverage_ratio=coverage_ratio, faults_covered=faults_covered,
             faults_total=faults_total, min_coverage=min_coverage,
-            trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out)
+            trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out,
+            coverage_measured=coverage_measured)
         _write_coverage_json(json_out_path, _assemble_report(None))
 
     # ── Transition (at-speed) fault model — SECOND model, own target ──
@@ -2498,7 +2506,8 @@ def run_fault(
         project / rpt_out, clock=clock, netlist_rel=netlist_rel, pdk=pdk,
         coverage_ratio=coverage_ratio, faults_covered=faults_covered,
         faults_total=faults_total, min_coverage=min_coverage,
-        trans_line=trans_line, cov_out=cov_out, tv_out=tv_out)
+        trans_line=trans_line, cov_out=cov_out, tv_out=tv_out,
+        coverage_measured=coverage_measured)
 
     # ── `scan_netlist.v` IS NOT THIS PROGRAM'S TO WRITE ────────────────────
     # This used to be:
@@ -2529,6 +2538,12 @@ def run_fault(
     report = _assemble_report(transition)
     _write_coverage_json(json_out_path, report)
 
+    if min_coverage is None:
+        if ec:
+            return 1, report
+        if not coverage_measured or faults_total <= 0 or not 0 <= coverage_ratio <= 100:
+            return 2, report
+        return 0, report
     return (0 if report["stuck_at_ge_target"] else 1), report
 
 
@@ -2570,11 +2585,14 @@ def main(argv: list[str] | None = None) -> int:
                         "`fault cut --dff`. When omitted, the flop cells are "
                         "auto-detected from the netlist (DFF/SDFF families) and "
                         "unioned with the PDK-config seed.")
-    p.add_argument("--min-coverage", type=float, default=FOUNDRY_STUCK_AT_DEFAULT,
+    coverage = p.add_mutually_exclusive_group()
+    coverage.add_argument("--min-coverage", type=float, default=FOUNDRY_STUCK_AT_DEFAULT,
                    help="Minimum stuck-at coverage %% required — FOUNDRY-GRADE "
                         f"default {FOUNDRY_STUCK_AT_DEFAULT:.0f}%% "
                         "(set 98 for the aggressive target). Below the target "
                         "the run FAILs (exit 1).")
+    coverage.add_argument("--observe-only", action="store_true",
+                          help="Report coverage without an acceptance target; keep the native pattern-search objective.")
     p.add_argument("--transition-target", type=float,
                    default=FOUNDRY_TRANSITION_DEFAULT,
                    help="Minimum transition (at-speed) coverage %% target "
@@ -2623,7 +2641,7 @@ def main(argv: list[str] | None = None) -> int:
         netlist_rel=args.netlist,
         clock=args.clock,
         pdk=args.pdk,
-        min_coverage=args.min_coverage,
+        min_coverage=None if args.observe_only else args.min_coverage,
         tv_count=args.tv_count,
         pdk_dir=pdk_dir,
         reset=args.reset,
@@ -2645,7 +2663,8 @@ def main(argv: list[str] | None = None) -> int:
 
     cov = report.get("coverage_pct", 0.0)
     target = report.get("target_pct", 0.0)
-    print(f"fault_atpg_run: stuck-at coverage={cov:.2f}%  target={target:.2f}%  "
+    target_text = "not declared" if target is None else f"{target:.2f}%"
+    print(f"fault_atpg_run: stuck-at coverage={cov:.2f}%  target={target_text}  "
           f"stuck_at_ge_target={report.get('stuck_at_ge_target', False)}")
     tr = report.get("transition")
     if tr is not None:

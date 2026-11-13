@@ -13,12 +13,15 @@ import flow_engine as engine
 import flow_native_adapters as adapters
 
 
-@pytest.mark.parametrize("code,coverage,protocol,expected", [
-    (0, 99, "PASS", "PASS"), (1, 80, "PASS", "FAIL"),
-    (0, 90, "PASS", "FAIL"), (2, None, "PASS", "NOT_MEASURED"),
-    (0, 99, "FAIL", "FAIL"), (0, 99, "NOT_MEASURED", "NOT_MEASURED"),
+@pytest.mark.parametrize("code,coverage,protocol,measured,atpg_exit,expected", [
+    (0, 99, "PASS", True, 0, "PASS"), (1, 80, "PASS", True, 0, "FAIL"),
+    (0, 90, "PASS", True, 0, "FAIL"), (2, None, "PASS", False, 0, "NOT_MEASURED"),
+    (0, 99, "FAIL", True, 0, "FAIL"), (0, 99, "NOT_MEASURED", True, 0, "NOT_MEASURED"),
+    (0, 99, "PASS", False, 0, "NOT_MEASURED"),
+    (0, 99, "PASS", True, 1, "FAIL"),
+    (0, float("nan"), "PASS", True, 0, "NOT_MEASURED"),
 ])
-def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch, code, coverage, protocol, expected):
+def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch, code, coverage, protocol, measured, atpg_exit, expected):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
@@ -34,9 +37,11 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
         calls.append(argv)
         assert argv[argv.index("--reset") + 1] == "rst"
         assert "--no-transition" not in argv
+        assert "--observe-only" in argv
         report = Path(argv[argv.index("--json") + 1])
         report.write_text(json.dumps({"faults_total": 10 if coverage is not None else 0,
-                                     "coverage_pct": coverage, "test_coverage_pct": 100}))
+                                     "coverage_pct": coverage, "test_coverage_pct": 100,
+                                     "coverage_measured": measured, "atpg_exit": atpg_exit}))
         self.records.append({"exit_code": code, "log": str(self.directory / "native.log")})
         return subprocess.CompletedProcess(argv, code)
 
@@ -56,11 +61,10 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
         state={"nl": str(netlist), "odb": str(database)},
         config={"DESIGN_DIR": str(tmp_path), "DESIGN_NAME": "core", "CLOCK_PORT": "clk",
                 "CELL_VERILOG_MODELS": [str(model)]}))
-    checks = [{**check, **({"limit": {"min": 95}} if check["metric"] == "final_test_pattern_coverage" else {})}
-              for check in row["checks"]]
+    checks = [*row["checks"], {**row["observations"][0], "limit": {"min": 95}}]
     measured = engine.measure(checks, native.metrics, {}, {"requires_dft": True})
     assert len(calls) == 1
     assert engine.evaluate(native, measured) == expected
-    if coverage is not None:
+    if coverage is not None and measured and atpg_exit == 0 and coverage == coverage:
         assert native.metrics["final_test_pattern_coverage"] == coverage
         assert native.metrics["test_coverage_pct"] == 100

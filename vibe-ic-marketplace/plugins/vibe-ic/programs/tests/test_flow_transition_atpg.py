@@ -13,11 +13,14 @@ import transition_fault_atpg_run as tdf
 
 
 @pytest.mark.parametrize("code,coverage,expected", [(0, 95, "PASS"), (1, 80, "FAIL"),
-                                                  (2, None, "NOT_MEASURED")])
+                                                  (2, None, "NOT_MEASURED"),
+                                                  (0, None, "NOT_MEASURED"),
+                                                  (0, float("nan"), "NOT_MEASURED")])
 def test_selected_transition_adapter_reads_native_coverage(tmp_path, monkeypatch, code, coverage, expected):
     def run(self, argv, **kwargs):
         argv = list(map(str, argv))
         assert "--netlist" in argv and "--liberty" in argv
+        assert "--observe-only" in argv
         assert argv[argv.index("--max-faults") + 1] == "0"  # every transition fault, no sample
         report = Path(argv[argv.index("--json") + 1])
         data = {"verdict": "NOT_MEASURED" if code == 2 else "FAIL" if code else "PASS",
@@ -34,17 +37,22 @@ def test_selected_transition_adapter_reads_native_coverage(tmp_path, monkeypatch
         state={"nl": str(tmp_path / "native.v")}, config={"CLOCK_PORT": "clk", "CLOCK_PERIOD": 20,
         "DESIGN_NAME": "core", "DEFAULT_CORNER": "nom", "LIB": {"*": [str(tmp_path / "native.lib")]}})
     native = engine.ToolResult(**result)
-    checks = engine.measure([{**row["checks"][0], "limit": {"min": 90}}],
+    checks = engine.measure([{**row["observations"][0], "limit": {"min": 90}}],
                              native.metrics, {}, {"early_atpg": True})
     assert engine.evaluate(native, checks) == expected
-    if coverage is not None:
+    if expected != "NOT_MEASURED":
         assert native.metrics["early_fault_coverage"] == coverage
         assert native.metrics["tdf_fault_coverage_pct"] == 50
 
 
-@pytest.mark.parametrize("maximum,stop_after,expected", [(0, None, "PASS"), (2, None, "PASS"),
-                                                        (0, 1, "NOT_MEASURED")])
-def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, maximum, stop_after, expected):
+@pytest.mark.parametrize("maximum,stop_after,floor,grade,native_code,expected", [
+    (0, None, 90, "DET", 0, "PASS"), (2, None, 90, "DET", 0, "PASS"),
+    (0, 1, 90, "DET", 0, "NOT_MEASURED"),
+    (0, None, None, "ABORT", 0, "PASS"), (0, None, 90, "ABORT", 0, "FAIL"),
+    (0, None, None, "RED", 0, "NOT_MEASURED"),
+    (0, None, None, "DET", 1, "FAIL"),
+])
+def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, maximum, stop_after, floor, grade, native_code, expected):
     flat = ("module core(d,f0,q,\\f0.d );\ninput d;\ninput f0;\noutput q;\noutput \\f0.d ;\n"
             "wire n0;\nwire n1;\nwire n2;\nassign q=f0;\nassign \\f0.d =d;\nendmodule\n")
     (tmp_path / "mapped.v").write_text("module core;endmodule\n")
@@ -67,22 +75,27 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
         faults = re.findall(r"log VIBEICTDF (\S+) (STR|STF)", text)
         batches.append(faults)
         log = tdf._SETUP_MARKER + "\n"
+        answer = {"DET": "SAT proof finished - model found: FAIL!",
+                  "RED": "SAT proof finished - no model found: SUCCESS!",
+                  "ABORT": "Timeout reached while solving."}[grade]
         for net, kind in faults[:stop_after]:
-            log += f"VIBEICTDF {net} {kind}\nSAT proof finished - model found: FAIL!\n"
-        return 0, log, ""
+            log += f"VIBEICTDF {net} {kind}\n{answer}\n"
+        return native_code, log, ""
 
     monkeypatch.setattr(tdf, "_gate_levelise", flatten)
     monkeypatch.setattr(tdf, "_run_in_docker", run)
     code, report = tdf.run_tdf_atpg(tmp_path, "mapped.v", "cut.v", "native.lib",
-                                   "core", "clk", None, 90, maximum, None)
+                                   "core", "clk", None, floor, maximum, None)
     assert report["verdict"] == expected
+    assert code == {"PASS": 0, "FAIL": 1, "NOT_MEASURED": 2}[expected]
     assert report["tdf_faults_total"] == 6
     assert len(batches) == 1
     assert len(batches[0]) == (maximum or 6)
-    if expected == "NOT_MEASURED":
-        assert code == 2 and "tdf_test_coverage_pct" not in report
+    if stop_after is not None or native_code:
+        assert "tdf_test_coverage_pct" not in report
     else:
-        assert code == 0 and report["tdf_faults_graded"] == (maximum or 6)
+        assert report["tdf_faults_graded"] == (maximum or 6)
+        assert report["ge_floor"] == (None if floor is None else grade == "DET")
 
 
 def test_generated_script_uses_local_files_in_native_yosys(tmp_path, monkeypatch):

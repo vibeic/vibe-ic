@@ -2709,8 +2709,11 @@
     "early_transition_atpg": [
       {
         "old_name": "early_fault_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking.",
+        "native_metrics": [
+          "early_fault_coverage"
+        ]
       }
     ],
     "final_fpga_verification": [
@@ -3279,22 +3282,31 @@
     "path_delay_atpg": [
       {
         "old_name": "path_fault_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking.",
+        "native_metrics": [
+          "path_fault_coverage"
+        ]
       }
     ],
     "small_delay_defect_atpg": [
       {
         "old_name": "sdd_graded_fault_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking.",
+        "native_metrics": [
+          "sdd_graded_fault_coverage"
+        ]
       }
     ],
     "final_test_patterns_and_test_activity": [
       {
         "old_name": "final_test_pattern_coverage",
-        "class": "T",
-        "reason": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+        "class": "R",
+        "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking.",
+        "native_metrics": [
+          "final_test_pattern_coverage"
+        ]
       },
       {
         "old_name": "test_protocol_errors",

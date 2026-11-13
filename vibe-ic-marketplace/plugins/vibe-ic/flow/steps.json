@@ -1656,7 +1656,14 @@
         "kind": "adapter",
         "adapter": "transition_atpg"
       },
-      "checks": [
+      "checks": [],
+      "legacy_id": {
+        "registry": "D28",
+        "native": [
+          "DT1"
+        ]
+      },
+      "observations": [
         {
           "metric": "early_fault_coverage",
           "operator": "within_declared_bounds",
@@ -1666,19 +1673,16 @@
             "file": "flow/flow109.json",
             "line": 7137
           },
-          "limit_from": {
+          "native_metrics": [
+            "early_fault_coverage"
+          ],
+          "declared_limit_from": {
             "kind": "design_or_pdk",
             "metric": "early_fault_coverage"
           },
-          "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
-      ],
-      "legacy_id": {
-        "registry": "D28",
-        "native": [
-          "DT1"
-        ]
-      }
+      ]
     },
     {
       "name": "final_fpga_verification",
@@ -3368,7 +3372,14 @@
         "kind": "adapter",
         "adapter": "path_delay_atpg"
       },
-      "checks": [
+      "checks": [],
+      "legacy_id": {
+        "registry": "D50",
+        "native": [
+          "DT2"
+        ]
+      },
+      "observations": [
         {
           "metric": "path_fault_coverage",
           "operator": "within_declared_bounds",
@@ -3378,19 +3389,16 @@
             "file": "flow/flow109.json",
             "line": 12184
           },
-          "limit_from": {
+          "native_metrics": [
+            "path_fault_coverage"
+          ],
+          "declared_limit_from": {
             "kind": "design_or_pdk",
             "metric": "path_fault_coverage"
           },
-          "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
-      ],
-      "legacy_id": {
-        "registry": "D50",
-        "native": [
-          "DT2"
-        ]
-      }
+      ]
     },
     {
       "name": "small_delay_defect_atpg",
@@ -3400,7 +3408,14 @@
         "kind": "adapter",
         "adapter": "small_delay_atpg"
       },
-      "checks": [
+      "checks": [],
+      "legacy_id": {
+        "registry": "D51",
+        "native": [
+          "DT3"
+        ]
+      },
+      "observations": [
         {
           "metric": "sdd_graded_fault_coverage",
           "operator": "within_declared_bounds",
@@ -3410,19 +3425,16 @@
             "file": "flow/flow109.json",
             "line": 12343
           },
-          "limit_from": {
+          "native_metrics": [
+            "sdd_graded_fault_coverage"
+          ],
+          "declared_limit_from": {
             "kind": "design_or_pdk",
             "metric": "sdd_graded_fault_coverage"
           },
-          "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
-      ],
-      "legacy_id": {
-        "registry": "D51",
-        "native": [
-          "DT3"
-        ]
-      }
+      ]
     },
     {
       "name": "final_test_patterns_and_test_activity",
@@ -3433,21 +3445,6 @@
         "adapter": "final_atpg"
       },
       "checks": [
-        {
-          "metric": "final_test_pattern_coverage",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "requires_dft",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 12474
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "final_test_pattern_coverage"
-          },
-          "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
-        },
         {
           "metric": "test_protocol_errors",
           "operator": "==",
@@ -3464,7 +3461,27 @@
       "legacy_id": {
         "registry": "D52",
         "native": []
-      }
+      },
+      "observations": [
+        {
+          "metric": "final_test_pattern_coverage",
+          "operator": "within_declared_bounds",
+          "limit": null,
+          "when": "requires_dft",
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 12474
+          },
+          "native_metrics": [
+            "final_test_pattern_coverage"
+          ],
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "final_test_pattern_coverage"
+          },
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
+        }
+      ]
     },
     {
       "name": "candidate_gate_level_simulation",
