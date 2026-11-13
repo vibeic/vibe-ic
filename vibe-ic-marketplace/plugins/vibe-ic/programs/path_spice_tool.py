@@ -1853,13 +1853,23 @@ def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
     started = time.monotonic()
     folder = native_sta_folder(project, sta_step_dir)
     corners = sorted(setup_slack_by_corner(folder))
+    from flow_native_adapters import container_cpus
+    workers = max(1, min(CASE_PATHS, container_cpus()))
+    # A fractional CPU quota can run one process, but must not be rounded up
+    # to permit a second memory-heavy simulator at the same time.
+    try:
+        quota, period = Path('/sys/fs/cgroup/cpu.max').read_text().split()
+        if quota != 'max':
+            workers = min(workers, max(1, int(quota) // int(period)))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
     rows, sta_rc = [], 0
     for corner in corners:
         prepared = prepare_arm(project, image, folder / 'state_out.json', corner,
             pdk_root=pdk_root, pdk=pdk, out_dir=project / 'phase3/tool_arms/30/ngspice/current' / corner,
             simulator='ngspice', paths=CASE_PATHS)
         sta_rc = sta_rc or prepared['sta_rc']
-        native = simulate_arm(prepared, workers=CASE_PATHS, characterize=False)
+        native = simulate_arm(prepared, workers=workers, characterize=False)
         rows.extend({**row, 'corner': corner} for row in native['paths'])
     verdict = ('PASS' if rows and all(row.get('status') == 'MEASURED'
                and row.get('verdict') == 'CORRELATED' for row in rows) else
