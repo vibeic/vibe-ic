@@ -1278,3 +1278,42 @@ def test_production_only_reuses_current_unloaded_measurement(tmp_path, monkeypat
         assert attempts == [] and "magic wrote no valid LEF" in result["reason"]
     else:
         assert attempts == ["blk"] and "native rerun reached" in result["reason"]
+
+
+def test_native_a8_uses_selected_pdk_ngspice_startup(tmp_path, monkeypatch):
+    import shlex
+    import analog_native_flow
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    startup = tmp_path / 'selected pdk startup'
+    calls = []
+    monkeypatch.setattr(analog_native_flow, '_local_ngspice_startup',
+        lambda root, cwd, image: ({'SPICE_USERINIT_DIR': str(startup), 'PDK': 'neutral'},
+                                  {'path': str(startup / '.spiceinit')}))
+    execute = E._docker_exec
+    def capture(container, command, **kwargs):
+        if kwargs.get('marker') == 'a8_native_measurement.sp':
+            calls.append(command)
+        return execute(container, command, **kwargs)
+    monkeypatch.setattr(E, '_docker_exec', capture)
+    record, reason = E._native_measurement_produce(project, 'blk', '', '/pdk', b / 'blk.gds', topo)
+    assert record is not None, reason
+    assert len(calls) == 1
+    assert "SPICE_USERINIT_DIR=" + shlex.quote(str(startup)) in calls[0]
+    assert "PDK=neutral" in calls[0]
+
+
+def test_native_a8_missing_pdk_startup_does_not_launch_ngspice(tmp_path, monkeypatch):
+    import analog_native_flow
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    def absent(*args):
+        raise ValueError('NGSPICE_NATIVE_INIT_MISSING: selected PDK startup')
+    monkeypatch.setattr(analog_native_flow, '_local_ngspice_startup', absent)
+    execute = E._docker_exec
+    calls = []
+    def capture(container, command, **kwargs):
+        calls.append(kwargs.get('marker'))
+        return execute(container, command, **kwargs)
+    monkeypatch.setattr(E, '_docker_exec', capture)
+    record, reason = E._native_measurement_produce(project, 'blk', '', '/pdk', b / 'blk.gds', topo)
+    assert record is None and 'NGSPICE_NATIVE_INIT_MISSING' in reason
+    assert 'a8_native_measurement.sp' not in calls
