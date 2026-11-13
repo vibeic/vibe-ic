@@ -109,7 +109,7 @@ def test_public_topology_row_uses_source_limits_and_keeps_missing_noise_visible(
 
 def test_full_scale_range_may_name_one_document_field(tmp_path):
     native = noise(10e-6)
-    native['document_fields']['full_scale'] = {'block': 'converter_unit', 'spec': 'span', 'field': 'target'}
+    native['document_fields']['full_scale'] = {'block': 'converter_unit', 'spec': 'span', 'field': 'target', 'convention': 'peak_to_peak'}
     project = project_at(tmp_path)
     source = project / 'phase1/generated_docs/L5_ADI_SPEC.json'
     data = json.loads(source.read_text())
@@ -281,3 +281,21 @@ def test_aborted_transient_row_is_not_a_measurement(tmp_path):
     assert rows[0]['value'] is None
     row = checks(project_at(tmp_path / 'docs'), rows)[0]
     assert row['status'] == 'NOT_MEASURED' and 'did not complete' in row['reason']
+
+
+@pytest.mark.parametrize('name,noise_v', [('span', 10e-6), ('full_scale_rms_amplitude', 20e-6)])
+def test_unspecified_convention_is_not_invented(tmp_path, name, noise_v):
+    project = project_at(tmp_path)
+    source = next(project.rglob('L5*.json'))
+    data = json.loads(source.read_text())
+    for block in data['analog_blocks']:
+        for item in block['spec']['specs']:
+            if item.get('name') == 'span':
+                item['name'] = name
+    source.write_text(json.dumps(data))
+    native = noise(noise_v)
+    native['document_fields']['full_scale'].update(spec=name, field='target')
+    native['document_fields']['full_scale'].pop('convention')
+    row, = checks(project, [native])
+    assert row['status'] == 'NOT_MEASURED'
+    assert row['limit'] is None and row['value'] is None

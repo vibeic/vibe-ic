@@ -180,9 +180,11 @@ full scale, sampling rate and OSR to derive the allowed in-band noise. When
 the input range is defined relative to the converter reference, use that
 reference's target value for the target ENOB condition; its permitted variation
 is not the full scale. Record the chosen document field and source line.
-For a bound full input range, ENOB uses a sine whose peak-to-peak amplitude
-equals that range (IEEE 1241); no additional convention is needed. Preserve
-an explicitly documented RMS, peak or peak-to-peak amplitude convention and
+When binding a documented full input range, record `convention=peak_to_peak`
+in its structured full-scale binding using IEEE 1241; no further user input
+is needed. A full-scale reference alone does not declare an amplitude's
+meaning. The consumer must preserve missing-convention refusals and any
+explicitly documented RMS, peak or peak-to-peak amplitude convention, and
 convert that actual source quantity to RMS before applying the SINAD bound.
 Compare total input-referred RMS noise from the simulator's noise analysis
 over that band. Missing document inputs or native noise remain NOT_MEASURED;

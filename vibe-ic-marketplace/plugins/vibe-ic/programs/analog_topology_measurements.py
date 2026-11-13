@@ -249,17 +249,16 @@ def compare(project, metrics):
                     noise_sources.add((ref['block'], ref['spec']))
                     enob, _ = number({**ref, 'field': 'min'}, 'minimum ENOB')
                     fields = native.get('document_fields') or {}
-                    range_ref = fields.get('full_scale') or {}
-                    full_scale, fs_spec = number(range_ref, 'full-scale input range')
+                    if not fields.get('full_scale'):
+                        raise ValueError('missing documented full-scale input and amplitude convention')
+                    full_scale, fs_spec = number(fields['full_scale'], 'full-scale input')
                     full_scale, error = _source_unit_value(full_scale, 'vindiff', {'unit': 'V'}, fs_spec.get('unit'))
                     if error or full_scale is None:
                         raise ValueError('full-scale input unit is not convertible to volts')
-                    # A full input range is peak-to-peak (IEEE 1241). Preserve
-                    # an explicitly documented amplitude's own convention.
-                    convention = range_ref.get('convention', 'peak_to_peak')
+                    convention = fields['full_scale'].get('convention')
                     divisors = {'rms': 1.0, 'peak': math.sqrt(2), 'peak_to_peak': 2 * math.sqrt(2)}
                     if convention not in divisors:
-                        raise ValueError('unsupported documented full-scale amplitude convention')
+                        raise ValueError('missing documented full-scale amplitude convention')
                     sample_rate, rate_spec = number(fields.get('sample_rate', {}), 'sampling rate')
                     scale = _UNIT_HZ.get(str(rate_spec.get('unit', '')).casefold())
                     if scale is None:
