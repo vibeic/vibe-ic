@@ -399,3 +399,18 @@ def test_public_analog_rejects_non_object_config_without_dispatch(tmp_path, monk
     assert result['ran'] is False
     assert any('analog_flow.json must contain an object' in row.get('reason', '')
                for row in result['native_steps'])
+
+
+def test_public_analog_keeps_declared_active_block_guard(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'active_blocks': ['unit']}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options)
+        return {'status': 'NOT_MEASURED', 'detail': 'active run', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    analog.execute(project, output, {'step': 'analog_netlist_and_sizing'}, CapturedCommands(output))
+    assert calls[0]['active_blocks'] == ['unit']

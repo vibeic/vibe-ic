@@ -319,6 +319,7 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
         if not isinstance(analog_config, dict):
             raise ValueError("input/analog_flow.json must contain an object")
         options["config"] = analog_config
+        options["active_blocks"] = analog_config.get("active_blocks", [])
         blocks = declared_blocks(project)
         if step == "A19":
             checks = declared_spec_checks(project, config=config)
