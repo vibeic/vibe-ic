@@ -5156,6 +5156,13 @@ def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[Dict[str, int]]:
             if (raw or "").strip(" *`").strip().lower() in {"type", "data type", "datatype"}:
                 roles["type_ref"] = i
                 break
+    if {"group", "groups"}.intersection(
+            cells[roles["name"]].strip(" *`").lower().split()):
+        roles["group"] = roles["name"]
+    for i, raw in enumerate(cells):
+        header = raw.strip(" *`").replace("`", "").lower()
+        if re.fullmatch(r"package pins?(?: at [a-z_][a-z0-9_]*\s*=\s*\d+)?", header):
+            roles.setdefault("package_pin", i)
     return roles
 
 
@@ -5351,6 +5358,7 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
         type_i = roles.get("type_ref")
         width_i = roles.get("width")
         desc_i = roles.get("description")
+        package_i = roles.get("package_pin")
         for cells in rows:
             if name_i >= len(cells) or dir_i >= len(cells):
                 continue
@@ -5390,7 +5398,9 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                         w_int = int(wraw) if wraw.isdigit() else None
                     if w_int is not None:
                         width_arg = str(w_int)
-                    elif _w_sym:
+                    elif (_w_sym and (
+                            _parse_port_width(wraw)[3] is not None
+                            or _V1_6_420_RE_WIDTH_PARAMETRIC.fullmatch(wraw))):
                         width_arg = wraw
             desc_arg = None
             if desc_i is not None and desc_i < len(cells):
@@ -5401,6 +5411,8 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
             # row's direction / width / description apply to each split rail.
             # A single legal name yields one rec unchanged.
             bare_name, name_bracket = _strip_name_bracket(name)
+            individual = ("group" not in roles and re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_$]*", cells[name_i].strip(" *`")) is not None)
             for _split_nm in _v644_split_pair_names(bare_name):
                 rec = {
                     "name": _split_nm + (name_bracket or ""),
@@ -5410,6 +5422,14 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                                  if type_i is not None and type_i < len(cells) else None),
                     "description": desc_arg,
                     "source_row": " | ".join(cells)[:120],
+                    "_width_declared": width_i is not None,
+                    "_package_pin": {
+                        "individual": individual,
+                        "single": (individual and width_i is None
+                                   and type_i is None and not row_optional
+                                   and package_i is not None and package_i < len(cells)
+                                   and cells[package_i].strip(" *`").isdigit()),
+                    },
                 }
                 if row_optional:
                     rec["optional"] = True
@@ -54543,6 +54563,19 @@ def gen_l9_integration_spec(project: Path,
                 _existing_md_names.add(_name_lc)
                 top_module_pins.append(_port_v1_6_381)
 
+    package_pin_names: Set[str] = set()
+    declared_width_names: Set[str] = set()
+    for text in extracted.values():
+        for row in _v0_3_2_emit_pins_from_gfm_tables(text):
+            name, bracket = _strip_name_bracket(row["name"])
+            package_pin = row["_package_pin"]
+            if (row["_width_declared"] or row["type_ref"] is not None
+                    or row.get("optional") or bracket or not package_pin["individual"]):
+                declared_width_names.add(name)
+            if package_pin["single"]:
+                package_pin_names.add(name)
+    package_pin_names.difference_update(declared_width_names)
+
     # v1.6.427 — for #304 P2 ORGANIC. Implicit-1bit default for scalar
     # ports harvested from RST/AsciiDoc grid tables with no width
     # column. Pre-v1.6.427, when a row carried only
@@ -54561,7 +54594,6 @@ def gen_l9_integration_spec(project: Path,
         "rst_grid_interface_table",
         "rst_grid_interface_table_2col",
         "rst_grid_interface_table_ncol",
-        "gfm_multitable_header_role_v0_3_2",
     )
     for _p_v1_6_427 in top_module_pins:
         if not isinstance(_p_v1_6_427, dict):
@@ -54589,8 +54621,9 @@ def gen_l9_integration_spec(project: Path,
             continue
         # Match the strategy prefix so suffix-tagged strategies
         # (e.g. `+width_parametric_v1_6_423`) still trigger.
-        if not any(_strat_v1_6_427.startswith(s)
-                   for s in _V1_6_427_GRID_STRATEGIES):
+        if (not any(_strat_v1_6_427.startswith(s)
+                    for s in _V1_6_427_GRID_STRATEGIES)
+                and _name_v1_6_427 not in package_pin_names):
             continue
         _p_v1_6_427["width"] = 1
         _p_v1_6_427["msb"] = 0
