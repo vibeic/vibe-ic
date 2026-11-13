@@ -569,7 +569,7 @@ def read_pdk(stage: Stage, pdk_root: str, family: str,
     # TECH_LEFS. NOT fatal: without it the pins cannot be derived, and the
     # record says so (`pins_basis`) instead of this emitter guessing a layer.
     lp = tech_lef
-    if not lp:
+    if not lp and pdk_root:
         lp = _resolved_tech_lef(stage, pdk_root, family)
     if lp:
         rc, out, _ = stage.sh(f"cat {shlex.quote(lp)}", timeout=120)
@@ -577,8 +577,8 @@ def read_pdk(stage: Stage, pdk_root: str, family: str,
             facts.tech_lef = tech_lef_layers(out)
             facts.sources["tech_lef"] = lp
             facts.tech_lef_sha256 = hashlib.sha256(out.encode()).hexdigest()
-    cp = _resolved_tech_lef(stage, pdk_root, family,
-                            asset_key="cell_lef_glob")
+    cp = (_resolved_tech_lef(stage, pdk_root, family,
+                             asset_key="cell_lef_glob") if pdk_root else None)
     if cp:
         rc, text, _ = stage.sh(f"cat {shlex.quote(cp)}", timeout=120)
         if rc == 0 and text:
@@ -5680,7 +5680,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--block", action="append", default=[])
     ap.add_argument("--container", default="")
     ap.add_argument("--magicrc")
-    ap.add_argument("--pdk-root", default="/foss/pdks")
+    ap.add_argument("--pdk-root")
     ap.add_argument("--family", default="ihp-sg13g2")
     ap.add_argument("--gencell-tcl")
     ap.add_argument("--drc-tech")
@@ -5727,8 +5727,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "there is nothing for A5 to draw")
         return _finish(out, args, RC_OK)
 
-    magicrc = args.magicrc or (
-        f"{args.pdk_root}/{args.family}/libs.tech/magic/{args.family}.magicrc")
     host_tmp = Path(tempfile.mkdtemp(prefix="a5_layout_emit."))
     stage = Stage(args.container, host_tmp)
     opened, why = stage.open()
@@ -5752,6 +5750,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"fabricated layout.mag is worse than none.")
             return _finish(out, args, RC_ENV_UNAVAILABLE)
 
+        if not args.pdk_root:
+            rc_root, root, _ = stage.sh('printf "%s" "${PDK_ROOT:-}"', timeout=120)
+            args.pdk_root = root.strip() if rc_root == 0 else ""
+            if not args.pdk_root and not all((args.magicrc, args.gencell_tcl,
+                                             args.drc_tech, args.magic_tech)):
+                out["result"] = "ENV_UNAVAILABLE"
+                out["tool"] = "pdk"
+                out["reason"] = "ENV_UNAVAILABLE: selected runtime declares no PDK_ROOT"
+                return _finish(out, args, RC_ENV_UNAVAILABLE)
+        magicrc = args.magicrc or (
+            f"{args.pdk_root}/{args.family}/libs.tech/magic/{args.family}.magicrc")
         facts, why = read_pdk(stage, args.pdk_root, args.family,
                               args.gencell_tcl, args.drc_tech,
                               args.magic_tech, args.tech_lef)

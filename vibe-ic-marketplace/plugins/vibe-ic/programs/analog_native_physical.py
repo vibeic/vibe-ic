@@ -182,6 +182,8 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
             cfg["_pre_result"] = {key: current[key] for key in
                 ("status", "metrics", "input_views", "native_inputs", "executions") if key in current}
     if step_id == "A11":
+        if cfg.get("pdk_root") is None:
+            cfg = {**cfg, "pdk_root": (options.get("native_config") or {}).get("PDK_ROOT")}
         report = work / f"A11-{uuid.uuid4().hex}.json"
         argv = [str(project), "--block", name,
                 "--container", str(options.get("container") or ""),
