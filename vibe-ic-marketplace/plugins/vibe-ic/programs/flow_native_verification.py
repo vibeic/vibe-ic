@@ -1294,7 +1294,8 @@ def gls(project, directory, tool, commands, *, state, config):
                         tb_text, row["retention_startup"] = bind_gls_retention_startup(
                             tb_text, bench.read_text(), row["clock"], input_delays)
                         tb_text, row["output_samples"] = native.bind_bench_output_samples(
-                            tb_text, instance, clocks, Path(sdc).read_text())
+                            tb_text, instance, clocks, Path(sdc).read_text(),
+                            producer_text=bench.read_text())
                 if instance and not (plan or generated) and arm.owns_timing:
                     from _specrtl_common import parse_rtl_ports
                     _, ports = parse_rtl_ports(signal_text, top)
