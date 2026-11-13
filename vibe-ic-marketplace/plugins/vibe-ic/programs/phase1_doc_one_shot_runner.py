@@ -5210,8 +5210,6 @@ def _v0_3_2_iter_gfm_pin_tables(text: str):
                 cells = _v0_3_2_split_pipe_cells(rl)
                 rows.append(cells)
                 j += 1
-                if len(rows) >= 256:
-                    break
             if roles is not None and rows:
                 yield (roles, rows, ncols)
             # Advance past the consumed block (at least past header +
@@ -5222,7 +5220,6 @@ def _v0_3_2_iter_gfm_pin_tables(text: str):
 
 
 def _gfm_pin_table_row_indices(text: str) -> Set[int]:
-    """Rows owned by a pin table's explicit header, including its header."""
     lines = text.splitlines()
     owned: Set[int] = set()
     roles = None
@@ -22587,8 +22584,6 @@ def gen_l1_datasheet(project: Path,
         # debug_observability via the v1.6.241 path; this is the
         # second sink (L9 inherits from L1.pin_table).
         ev = evidence.setdefault(f"input/docs/{fname}", [])
-        # Headered GFM tables have one owner. Positional regexes cannot infer
-        # widths or descriptions from that table's package/pad columns.
         _headered_pin_rows = _gfm_pin_table_row_indices(text or "")
         _legacy_pin_text = "\n".join(
             " " * len(line) if i in _headered_pin_rows else line
