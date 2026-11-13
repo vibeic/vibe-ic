@@ -642,6 +642,16 @@ def test_unstated_interface_width_stays_unresolved_from_public_entry(tmp_path):
      "data_in | input | - | payload", None, None),
     ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Description",
      "data_in | input | 40 | 40-47 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Description",
+     "data_in | input | 40 | TBD | payload", None, None),
+    ("Signal | Direction | Package pin | Package pin for other sizes | Description",
+     "data_in | input | 40 | 40-47 | payload", None, None),
+    ("Signal | Direction | Package pin | Package pin LSB | Description",
+     "data_in | input | 40 | 40 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Description",
+     "data_in | input | 40 | 41 | payload", 1, None),
+    ("Signal | Direction | Package pin | Package pin for other sizes | Description",
+     "data_in | input | 40 | SIZE + 7 | payload", 1, None),
 ])
 def test_package_assignment_does_not_override_interface_uncertainty(
         tmp_path, header, row, expected, symbolic):
