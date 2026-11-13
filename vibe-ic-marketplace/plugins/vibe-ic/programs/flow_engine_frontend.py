@@ -141,7 +141,9 @@ def native_lint(project, top_name=None, container=None):
         detail = "Native lint cannot resolve the selected RTL top."
         from flow_config import resolve_rtl_inputs, parameter_args
         try:
-            files, top, parameters = resolve_rtl_inputs(project)
+            # The top is resolved by the same runtime that lints the files.
+            files, top, parameters = (resolve_rtl_inputs(project, container)
+                                      if container else resolve_rtl_inputs(project))
         except FileNotFoundError as exc:
             detail = str(exc)
     if files and top:
