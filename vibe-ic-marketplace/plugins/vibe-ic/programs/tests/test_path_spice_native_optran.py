@@ -26,6 +26,9 @@ def test_reserved_output_retry_runs_native_and_returns_owned_complete_wave(tmp_p
     if not shutil.which('ngspice'):
         pytest.skip('native ngspice required')
     deck = fixture(tmp_path)
+    profile = HINT + 'source local-startup\n'
+    (tmp_path / '.spiceinit').write_text(profile)
+    (tmp_path / 'local-startup').write_text('* startup fixture\n.control\necho PDK_PROFILE_LOADED\n.endc\n.end\n')
     prior = deck.with_suffix('.wave')
     if existing:
         prior.write_text('prior data\n')
@@ -38,8 +41,10 @@ def test_reserved_output_retry_runs_native_and_returns_owned_complete_wave(tmp_p
     monkeypatch.setattr(native, '_docker', run)
     result = native._simulate(deck, 'ngspice', 'native', tmp_path, [], 1e-11)
     assert len(calls) == 2
+    assert calls[1][1] == tmp_path
     retry = result._vibeic_optran_retry
     assert result.returncode == 0 and result._vibeic_transient_complete
+    assert 'pdk_profile_loaded' in result.stdout.lower()
     assert result._vibeic_wave_path.is_file() and result._vibeic_wave_path.stat().st_size > 0
     assert result._vibeic_wave_path != Path(retry['first_wave'])
     first_wave = Path(retry['first_wave'])
@@ -47,7 +52,7 @@ def test_reserved_output_retry_runs_native_and_returns_owned_complete_wave(tmp_p
     assert FAIL in Path(retry['first_log']).read_text()
     assert 'optran 0 0 0 100p 2n 0' in Path(retry['retry_script']).read_text()
     assert '.tran 10p 10n' in Path(retry['retry_script']).read_text()
-    assert (tmp_path / '.spiceinit').read_text() == HINT
+    assert (tmp_path / '.spiceinit').read_text() == profile
     if existing:
         assert prior.read_text() == 'prior data\n'
 

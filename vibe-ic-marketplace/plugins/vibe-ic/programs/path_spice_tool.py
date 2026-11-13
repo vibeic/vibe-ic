@@ -1246,14 +1246,8 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
             if len(hints) == 1:
                 import tempfile
                 retry_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-optran-', dir=deck.parent))
-                (retry_dir / '.spiceinit').write_text(profile)
                 retry_wave = retry_dir / 'wave.dat'
-                def local_include(match):
-                    included = deck.parent / match.group(2)
-                    return (match.group(1) + str(included.resolve()) + match.group(3)
-                            if included.is_file() else match.group(0))
-                retry_text = re.sub(r'(?im)^(\.include[ \t]+["\'])([^"\']+)(["\'])',
-                                    local_include, runnable.read_text())
+                retry_text = runnable.read_text()
                 retry_text = retry_text.replace(f'wrdata {wave} ', f'wrdata {retry_wave} ', 1)
                 hint = next(iter(hints))
                 retry_text = retry_text.replace('.control\n', '.control\n' + hint + '\n', 1)
@@ -1261,7 +1255,7 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
                 retry_deck.write_text(retry_text)
                 first_log = retry_dir / 'op-failed.log'
                 first_log.write_text(result.stdout + '\n' + result.stderr)
-                retried = _docker(image, project, mounts, ['ngspice', '-b', str(retry_deck)], retry_dir)
+                retried = _docker(image, project, mounts, ['ngspice', '-b', str(retry_deck)], deck.parent)
                 retried._vibeic_wave_path = retry_wave
                 retried._vibeic_transient_complete = _waveform_reached_stop(deck, retry_wave, simulator)
                 retry_log = retry_dir / 'optran.log'
@@ -1270,7 +1264,7 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
                                                'first_script': str(runnable), 'first_wave': str(wave),
                                                'retry_script': str(retry_deck), 'retry_log': str(retry_log),
                                                'optran': hint}
-                result, wave, runnable, startup = retried, retry_wave, retry_deck, retry_dir / '.spiceinit'
+                result, wave, runnable = retried, retry_wave, retry_deck
         if _ngspice_transient_aborted(simulator, result) and startup.is_file():
             profile = startup.read_text(errors='replace')
             sparse_profile, count = re.subn(r'(?im)^[ \t]*option[ \t]+klu[ \t]*(?:;[^\r\n]*)?$',
