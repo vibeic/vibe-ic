@@ -1418,3 +1418,50 @@ def test_malformed_supplied_instance_cannot_be_treated_as_unrelated(tmp_path, mo
     with pytest.raises(ValueError, match='L9'):
         E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice',
                                       topo['ports'], 'blk', topo)
+
+
+@pytest.mark.parametrize('damage', ['empty_instance', 'null_row', 'invalid_ports',
+                                    'matching_conflict', 'null_instances'])
+def test_wrapped_l9_refuses_malformed_or_conflicting_instances_before_deck(
+        tmp_path, monkeypatch, damage):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    payload = json.loads(l9.read_text())
+    topo['interface_pins'] = json.loads(json.dumps(payload['instances'][0]['ports']))
+    if damage == 'matching_conflict':
+        payload['instances'][0]['ports'][-1]['direction'] = 'input'
+    else:
+        payload = {'instances': {
+            'empty_instance': [{}], 'null_row': [None],
+            'invalid_ports': [{'block_type': 'other', 'ports': [{}]}],
+            'null_instances': None,
+        }[damage]}
+    l9.write_text(json.dumps({'layer': 'L9', 'fields': payload}))
+    extracted = b / 'post_layout_extracted.spice'
+    extracted.write_text('.subckt blk vp vn control out\nRBIAS vp vn 100k\nRDRIVE vp out 11k\n.ends blk\n')
+    with pytest.raises(ValueError, match='L9'):
+        E._delivered_measurement_deck(project, 'blk', extracted, topo['ports'], 'blk', topo)
+    assert not (b / 'a8_native_measurement.sp').exists()
+
+
+@pytest.mark.parametrize('matching', [True, False])
+def test_wrapped_valid_l9_contract_preserves_native_unloaded_power(tmp_path, monkeypatch, matching):
+    binary = shutil.which('ngspice')
+    if binary is None:
+        pytest.skip('native ngspice required')
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    payload = json.loads(l9.read_text())
+    topo['interface_pins'] = json.loads(json.dumps(payload['instances'][0]['ports']))
+    if not matching:
+        payload = {'instances': [{'block_type': 'other', 'ports': [{'name': 'foreign'}]}]}
+    l9.write_text(json.dumps({'layer': 'L9', 'instances': [], 'fields': payload}))
+    extracted = b / 'post_layout_extracted.spice'
+    extracted.write_text('.subckt blk vp vn control out\nRBIAS vp vn 100k\nRDRIVE vp out 11k\n.ends blk\n')
+    text, _ = E._delivered_measurement_deck(project, 'blk', extracted, topo['ports'], 'blk', topo)
+    path = b / 'wrapped-valid.sp'
+    path.write_text(text)
+    result = subprocess.run([binary, '-b', str(path)], cwd=b, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    power = re.search(r'(?mi)^pwr\s*=\s*(\S+)', result.stdout)
+    assert power and float(power[1]) == pytest.approx(52.9e-6, rel=1e-6)
