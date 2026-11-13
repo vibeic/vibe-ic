@@ -231,8 +231,6 @@ _TEXT_SUFFIXES = {"", ".md", ".txt", ".rst", ".json", ".tcl", ".cfg",
                   ".yaml", ".yml", ".sdc"}
 _SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".pdf", ".gds", ".zip", ".gz",
                   ".def", ".lef", ".v", ".sv", ".vh", ".lib", ".spef"}
-_MAX_FILES = 400
-_MAX_BYTES_PER_FILE = 400_000
 
 # §4.05 (TIGHT / no-oracle-read): a fixed-floorplan contract is a DESIGN
 # statement (design_src config + spec docs). NEVER derive it from a golden /
@@ -326,7 +324,7 @@ def _die_area_rect_from_value(value: Any) -> Optional[List[float]]:
 
 def _iter_input_files(project: Path) -> List[Tuple[str, Path, str]]:
     """Yield (rel_path, abs_path, text) for scannable design-input files under
-    the canonical input roots. Capped (large-doc doctrine)."""
+    the canonical input roots."""
     out: List[Tuple[str, Path, str]] = []
     seen = set()
     roots = [
@@ -334,13 +332,10 @@ def _iter_input_files(project: Path) -> List[Tuple[str, Path, str]]:
         project / "phase1" / "input_doc",
         project / "input_doc",
     ]
-    n = 0
     for base in roots:
         if not base.is_dir():
             continue
         for f in sorted(base.rglob("*")):
-            if n >= _MAX_FILES:
-                break
             if not f.is_file():
                 continue
             # §4.05 — skip any golden / oracle / reference-flow / solution tree.
@@ -368,11 +363,10 @@ def _iter_input_files(project: Path) -> List[Tuple[str, Path, str]]:
                 continue
             seen.add(rp)
             try:
-                text = f.read_text(errors="replace")[:_MAX_BYTES_PER_FILE]
+                text = f.read_text(errors="replace")
             except OSError:
                 continue
             out.append((_rel(project, f), f, text))
-            n += 1
     return out
 
 

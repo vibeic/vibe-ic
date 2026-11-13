@@ -1,4 +1,3 @@
-"""All provided input can supply the fixed floorplan declaration."""
 import json
 
 import floorplan_contract as contract
