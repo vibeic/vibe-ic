@@ -89,6 +89,7 @@ import time
 import re
 import subprocess
 import sys
+from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -730,17 +731,57 @@ def read_waveform(path: Path, simulator: str) -> Dict[str, List[Tuple[float, flo
     `wr_vecnames`/`wr_singlescale`, or Xyce's `.print` table (`.prn`, or the
     `format=csv` file the tool's deck names). Node names are keyed lowercase
     with `v(...)` and escapes removed."""
-    raw = path.read_text(errors='replace').splitlines()
-    split = (lambda line: line.split(',')) if raw and ',' in raw[0] else str.split  # noqa: E731
-    lines = [[w.strip() for w in split(line)] for line in raw if line.split()]
-    lines = [[w for w in line if w] for line in lines]
-    head = lines[0]
-    rows = [r for r in lines[1:] if len(r) == len(head)]
-    key = lambda n: re.sub(r'^v\((.*)\)$', r'\1', n.lower()).replace('\\', '')  # noqa: E731
-    t = next(i for i, n in enumerate(head) if n.lower() == 'time')
-    skip = {t} | ({head.index('Index')} if simulator == 'xyce' and 'Index' in head else set())
-    return {key(name): [(float(r[t]), float(r[i])) for r in rows]
-            for i, name in enumerate(head) if i not in skip}
+    return _read_waveform(path, simulator)
+
+
+def _read_waveform(path: Path, simulator: str, nodes: Optional[Sequence[str]] = None
+                   ) -> Dict[str, List[Tuple[float, float]]]:
+    with path.open(errors='replace') as table:
+        first = table.readline()
+        csv = ',' in first
+        def fields(line):
+            return [value.strip() for value in line.split(',')] if csv else line.split()
+
+        def number(value):
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError('nonfinite waveform value')
+            return parsed
+
+        head = next((fields(line) for line in chain((first,), table) if line.split()), None)
+        if head is None:
+            raise IndexError('list index out of range')
+        if any(not name for name in head):
+            raise ValueError('empty waveform column name')
+        key = lambda n: re.sub(r'^v\((.*)\)$', r'\1', n.lower()).replace('\\', '')  # noqa: E731
+        t = next(i for i, name in enumerate(head) if name.lower() == 'time')
+        skip = {t} | ({head.index('Index')} if simulator == 'xyce' and 'Index' in head else set())
+        columns = [(key(name), i) for i, name in enumerate(head)
+                   if i not in skip]
+        last = dict(columns)
+        wave = {name: [] for name in last if nodes is None or name in nodes}
+        trailer = False
+        for line in table:
+            if not line.strip():
+                continue
+            if simulator == 'xyce' and line.strip() == 'End of Xyce(TM) Simulation':
+                if trailer:
+                    raise ValueError('duplicate Xyce waveform trailer')
+                trailer = True
+                continue
+            if trailer:
+                raise ValueError('data after Xyce waveform trailer')
+            row = fields(line)
+            if len(row) != len(head):
+                raise ValueError(f'waveform row has {len(row)} fields; expected {len(head)}')
+            time_ = number(row[t])
+            for i in skip - {t}:
+                number(row[i])
+            for name, i in columns:
+                value = number(row[i])
+                if name in wave and last[name] == i:
+                    wave[name].append((time_, value))
+        return wave
 
 
 def crossings(wave: List[Tuple[float, float]], level: float, edge: str) -> List[float]:
@@ -997,9 +1038,10 @@ def measure(deck: Path, simulator: str, sta: dict, header: dict) -> Dict[str, An
     wave_path = xyce_table(deck) if simulator == 'xyce' else deck.with_suffix('.wave')
     if not wave_path.is_file():
         return {'status': 'NOT_MEASURED', 'reason': 'no waveform'}
-    wave = read_waveform(wave_path, simulator)
     start = sta.get('start_row') or sta['rows'][0]
     end = sta['rows'][-1]
+    wave = _read_waveform(wave_path, simulator,
+                          [row['pin'].lower().replace('\\', '') for row in (start, end)])
     a = wave.get(start['pin'].lower().replace('\\', ''))
     b = wave.get(end['pin'].lower().replace('\\', ''))
     if not a or not b:
