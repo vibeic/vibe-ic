@@ -272,6 +272,8 @@ def test_single_cpu_runs_all_native_paths_without_overlapping(tmp_path, monkeypa
     if not shutil.which('ngspice'):
         pytest.skip('Native ngspice is required')
     project, folder, _ = native_project(tmp_path)
+    import flow_native_adapters
+    monkeypatch.setattr(flow_native_adapters, 'container_cpus', lambda: 1)
     monkeypatch.setattr(PST, 'transient_step_s', lambda *_: (1e-11, 1e-11))
     monkeypatch.setattr(PST, 'path_stages', lambda *_: [])
     gate = threading.Lock()
