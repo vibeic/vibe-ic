@@ -166,7 +166,7 @@ class ScanTool(OpenROADStep):
                 port, pin = pad.get("port"), pad.get("core_pin")
                 if port is None or pin is None:
                     continue
-                if not all(isinstance(value, str) and value for value in (instance, port, pin)):
+                if not all(isinstance(value, str) and value.strip() for value in (instance, port, pin)):
                     raise StepException("NOT_MEASURED: chip scan pad mapping is unusable")
                 pins[port] = instance + "/" + pin
             for role, port in endpoints.items():
