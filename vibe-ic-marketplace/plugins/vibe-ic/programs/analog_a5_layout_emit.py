@@ -733,9 +733,16 @@ def parse_cell(text: str, layers: Optional["_lim.LayerIdentity"] = None
         return max(levels) if levels else 1
 
     labels = []
-    for lab in _gl.parse_rlabels(text):
+    port_numbers = []
+    for match in _gl._RLABEL_RE.finditer(text):
+        following = text[match.end():].splitlines()
+        port = re.fullmatch(r"\s*port\s+(\d+)(?:\s+.*)?", following[1]) if len(following) > 1 else None
+        port_numbers.append(int(port.group(1)) if port else None)
+    for lab, port in zip(_gl.parse_rlabels(text), port_numbers):
         lab = dict(lab)
         lab["level"] = metal_level_at(lab["x"], lab["y"])
+        if port is not None:
+            lab["port"] = port
         labels.append(lab)
 
     xs, ys = [], []
@@ -1136,6 +1143,14 @@ def terminal_map(dev: dict, cell: dict
                 out.setdefault(net, []).extend(hits)
             else:
                 unmapped.append(f"{letter}->{net}")
+        return out, ring, unmapped
+
+    if dev.get("class") == "diode":
+        ports = {l.get("port") for l in labels}
+        if len(labels) != len(nets) or ports != set(range(1, len(nets) + 1)):
+            return out, ring, [f"?->{net}" for net in nets]
+        for lab in labels:
+            out.setdefault(nets[lab["port"] - 1], []).append(lab)
         return out, ring, unmapped
 
     ring_labels = [l for l in labels if ring and l["layer"] == ring]

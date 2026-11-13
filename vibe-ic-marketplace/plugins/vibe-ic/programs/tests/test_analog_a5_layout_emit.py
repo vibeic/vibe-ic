@@ -1599,3 +1599,60 @@ def test_gates_stay_separate_when_they_already_meet_the_deck(monkeypatch):
     clear = [(0, 0, 20, 20), (41, 0, 61, 20)]
     devs, drawn = _gate_join_fixture(monkeypatch, clear, ONE_BAR)
     assert drawn == clear and not any(dev.get('join_gates') for dev in devs)
+
+
+def test_diode_ring_uses_declared_port_order():
+    child = '''magic
+tech pdktech
+<< nsubdiffcont >>
+rect -80 60 80 80
+rect -80 -80 80 -60
+rect -80 -60 -60 60
+rect 60 -60 80 60
+<< pdiffc >>
+rect -20 -20 20 20
+<< labels >>
+rlabel nsubdiffcont 0 -70 0 -70 0 D2
+port 1 nsew
+rlabel pdiffc 0 0 0 0 0 D1
+port 2 nsew
+<< end >>
+'''
+    cell = A5E.parse_cell(child, A5L.layer_identity(MAGIC_TECH))
+    mapping, ring, missing = A5E.terminal_map(
+        {'class': 'diode', 'nets': ['vss', 'clk']}, cell)
+    assert ring == 'nsubdiffcont'
+    assert {net: [label['name'] for label in labels]
+            for net, labels in mapping.items()} == {'vss': ['D2'], 'clk': ['D1']}
+    assert missing == []
+
+
+def test_diode_incomplete_or_duplicate_ports_remain_unmapped():
+    for declarations in ('', 'port 1 nsew\n'):
+        text = f'''magic
+<< labels >>
+rlabel metal1 0 0 0 0 0 A
+port 1 nsew
+rlabel metal1 10 0 10 0 0 B
+{declarations}<< end >>
+'''
+        mapping, _, missing = A5E.terminal_map(
+            {'class': 'diode', 'nets': ['a', 'b']}, A5E.parse_cell(text))
+        assert mapping == {}
+        assert missing == ['?->a', '?->b']
+
+
+def test_diode_port_numbers_override_label_file_order():
+    text = '''magic
+<< labels >>
+rlabel metal1 0 0 0 0 0 B
+port 2 nsew
+rlabel metal1 10 0 10 0 0 A
+port 1 nsew
+<< end >>
+'''
+    mapping, _, missing = A5E.terminal_map(
+        {'class': 'diode', 'nets': ['a', 'b']}, A5E.parse_cell(text))
+    assert {net: labels[0]['name'] for net, labels in mapping.items()} == {
+        'a': 'A', 'b': 'B'}
+    assert missing == []
