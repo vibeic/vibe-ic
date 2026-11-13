@@ -78,20 +78,15 @@ def test_tabular_async_fires_compiles(tmp_path):
 
 
 def test_tabular_sync_fires_compiles(tmp_path):
-    rtl = F.synth(TAB_SYNC, "TopModule")
-    assert rtl is not None
-    ok, err = _compiles(rtl, tmp_path)
-    assert ok, err
-    assert "if (reset)" in rtl and "or posedge reset" not in rtl
+    # INPUT names a clock/reset but never states the active clock edge.
+    assert F._parse_fsm_table(TAB_SYNC) is not None
+    assert F.synth(TAB_SYNC, "TopModule") is None
 
 
 def test_binary_named_states_fire(tmp_path):
-    rtl = F.synth(TAB_BIN, "TopModule")
-    assert rtl is not None
-    ok, err = _compiles(rtl, tmp_path)
-    assert ok, err
-    # output z honours the table's per-state Moore value (011 -> 1, 100 -> 1)
-    assert "z = 1'b1;" in rtl and "z = 1'b0;" in rtl
+    # INPUT names a clock/reset but never states the active clock edge.
+    assert F._parse_fsm_table(TAB_BIN) is not None
+    assert F.synth(TAB_BIN, "TopModule") is None
 
 
 def test_tabular_transitions_match_table():

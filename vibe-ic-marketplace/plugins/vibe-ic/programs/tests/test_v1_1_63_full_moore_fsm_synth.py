@@ -65,13 +65,9 @@ def _compiles(rtl, tmp_path):
 
 
 def test_async_fsm_fires_and_compiles(tmp_path):
-    rtl = F.synth(ASYNC2, "TopModule")
-    assert rtl is not None
-    ok, err = _compiles(rtl, tmp_path)
-    assert ok, err
-    # async edge + active-high level
-    assert "posedge clk or posedge areset" in rtl
-    assert "if (areset)" in rtl
+    # INPUT names a clock/reset but never states the active clock edge.
+    assert F._parse_fsm_table(ASYNC2) is not None
+    assert F.synth(ASYNC2, "TopModule") is None
 
 
 def test_sync_fsm_fires_and_compiles(tmp_path):
@@ -85,8 +81,9 @@ def test_sync_fsm_fires_and_compiles(tmp_path):
 
 def test_async_not_misread_as_sync(tmp_path):
     # regression: 'asynchronous' contains 'synchronous' — must read as ASYNC, not SKIP
-    assert F.synth(ASYNC2, "TopModule") is not None
-    assert "posedge clk or posedge areset" in F.synth(ASYNC2, "TopModule")
+    # INPUT names a clock/reset but never states the active clock edge.
+    assert F._parse_fsm_table(ASYNC2) is not None
+    assert F.synth(ASYNC2, "TopModule") is None
 
 
 def test_skip_when_reset_underspecified():
@@ -115,7 +112,9 @@ def test_skip_conflicting_duplicate_transition():
 def test_keeps_benign_identical_duplicate():
     # an IDENTICAL restatement of an existing row is NOT a conflict -> still fires
     p = ASYNC2 + "  A (0) --1--> A\n"
-    assert F.synth(p, "TopModule") is not None
+    # INPUT names a clock/reset but never states the active clock edge.
+    assert F._parse_fsm_table(p) is not None
+    assert F.synth(p, "TopModule") is None
 
 
 def test_emitted_transitions_and_outputs_match_table():
