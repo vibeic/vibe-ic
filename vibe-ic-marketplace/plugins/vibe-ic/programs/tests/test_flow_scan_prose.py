@@ -129,6 +129,30 @@ def test_complete_functional_mode_predicate_owns_the_assignment(tmp_path, predic
     assert fields.get("test_mode", {}).get("functional_values") == ({"scan_enable": 0} if declared else None)
 
 
+@pytest.mark.parametrize("heading,value,declared", [
+    ("Rejected mode statements", 0, False),
+    ("Excluded mode statements", 0, False),
+    ("No functional mode declaration", 0, False),
+    ("Future mode statements", 0, False),
+    ("Production mode", 0, True),
+    ("Production mode", 1, True),
+])
+def test_functional_scan_level_respects_its_source_section(tmp_path, heading, value, declared):
+    from phase1_post_process import emit_l_doc_skeleton
+
+    text = PRODUCTION_TEST.format(polarity="active-low", reset="rst_n", level=1,
+                                 models="stuck-at faults and transition faults")
+    text = text[:text.index("With `scan_enable` at 0,")] + (
+        f"## {heading}\nWith `scan_enable` at {value}, functional operation is preserved.\n")
+    source = project(tmp_path, text)
+    direct = extractor.extract_dft_scan_topology(source)
+    canonical = emit_l_doc_skeleton("L20", project_dir=source)["fields"]
+    for fields in (direct, canonical):
+        assert fields["dft_intent_status"] == "REQUIRED"
+        assert fields.get("test_mode", {}).get("functional_values") == (
+            {"scan_enable": value} if declared else None)
+
+
 @pytest.mark.parametrize("polarity,reset,level,models,delay_models", [
     ("active-high", "rst", 0,
      "stuck-at faults, transition faults, path-delay faults and small-delay defects", True),
