@@ -1,32 +1,5 @@
 #!/usr/bin/env python3
-"""residual_combinational_synth.py — deterministic spec->RTL for the RESIDUAL
-"other" cluster of tiny combinational VerilogEval problems: the grab-bag left
-after the named structured-artifact families (truth table / K-map / FSM table /
-mux / shift / cellular-automaton / LFSR / waveform / one-hot FSM / ...) are
-covered by the wave-1 registry.
-
-These residual problems carry NO structured artifact at all — no table, no grid,
-no transition diagram. The behaviour is stated either as a *constant output* or as
-an *equality comparator*. Each shape is fully determined by the prompt text, so it
-is deterministically solvable WITHOUT any AI judgement. Everything else in the
-residual (named-gate prose, structural net-lists, arithmetic with overflow,
-multi-bit replicated compare, hierarchical sub-module composition) requires
-inference and is left to the AI floor — this module SKIPs (returns None) on all of
-it. (A literal Boolean equation `z = (x^y) & x` is owned by the dedicated
-`comb_gate_synth` family, NOT here — see the v1.1.76 dedup note in section (2).)
-
-Two §4.05-guarded sub-shapes, dispatched internally by `synth`:
-
-§4.05 NO-LEAK: every sub-shape SKIPs on ANY ambiguity. A prompt that mentions a
-clock/register/state/sequence/sub-module/arithmetic-add, or whose stated equation
-references a token that is NOT a declared input, or whose interface does not match
-the sub-shape's exact port signature, returns None. The module never guesses.
-
-General / chip-agnostic. Pure regex + port_parser.parse_ports. No I/O except the
-optional __main__ CLI.
-
-API:  synth(prompt_text, top="TopModule") -> str | None
-"""
+"""Single-output constants and equality relations stated by the input."""
 from __future__ import annotations
 
 import re
@@ -113,44 +86,27 @@ def _synth_constant_output(text: str, top: str) -> Optional[str]:
                  [f"assign {oname} = {val};"])
 
 
-_EQ_CMP_RE = re.compile(
-    r"\b(\w+)\s*(?:=|==|equals?)\s*(\w+)\b[^.\n]*?\botherwise\b[^.\n]*?\b0\b",
-    re.I,
-)
-_EQ_CMP_ALT_RE = re.compile(
-    r"\b1\s+if\s+(\w+)\s*(?:=|==|equals?)\s*(\w+)\b", re.I)
-
-
 def _synth_equality_comparator(text: str, top: str) -> Optional[str]:
     if _disqualified(text):
         return None
     ins, outs = parse_ports(text)
-    # exactly two inputs of equal width + exactly one 1-bit output
-    if len(ins) != 2 or len(outs) != 1:
+    if len(ins) != 2 or len(outs) != 1 or outs[0][1] != 1:
         return None
-    (a_name, a_w), (b_name, b_w) = ins
-    o_name, o_w = outs[0]
-    if a_w != b_w or o_w != 1:
+    (left, width), (right, other_width) = ins
+    if width != other_width:
         return None
-    pair = None
-    m = _EQ_CMP_RE.search(text) or _EQ_CMP_ALT_RE.search(text)
-    if not m:
+    output = outs[0][0]
+    relation = rf"(?:{re.escape(left)}\s*(?:==|=|equals?)\s*{re.escape(right)}|{re.escape(right)}\s*(?:==|=|equals?)\s*{re.escape(left)})"
+    if not re.search(
+        rf"\b{re.escape(output)}\s+(?:should\s+be|is)\s+1\s+(?:if|when)\s+{relation}"
+        rf"\s*,?\s*otherwise\s+(?:{re.escape(output)}\s+)?(?:should\s+be|is)\s+0\b",
+        text, re.I,
+    ):
         return None
-    lhs, rhs = m.group(1), m.group(2)
-    names = {a_name, b_name}
-    if {lhs, rhs} != names:
-        return None  # the equality must be between THE two inputs
-    # confirm the output really is "1 when equal" — the prose must say z is 1
-    # if A==B (we matched it); guard against the negated "z is 1 if A != B" form.
-    # "not ... equal" within a short window (handles "not equal", "not be equal",
-    # "must not be equal", ...), plus the explicit inequality tokens.
-    if re.search(r"\bnot\b\W+(?:\w+\W+){0,3}equal", text, re.I) or \
-       re.search(r"(?:!=|\bdiffer\w*|\bunequal\b)", text, re.I):
-        return None
-    port_decls = [_decl("input", a_name, a_w), _decl("input", b_name, b_w),
-                  _decl("output", o_name, 1)]
-    return _emit(top, port_decls,
-                 [f"assign {o_name} = ({a_name} == {b_name});"])
+    return _emit(top, [_decl("input", left, width), _decl("input", right, width),
+                       _decl("output", output, 1)],
+                 [f"assign {output} = ({left} == {right});"])
+
 
 
 # --------------------------------------------------------------------------- #
