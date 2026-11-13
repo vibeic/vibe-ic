@@ -53,6 +53,15 @@ def test_complete_simulator_stdout_is_retained(tmp_path):
     assert "Mismatches: 0 in 4 samples\n" in stdout
     assert all(Path(t["stderr"]).is_file() for t in trials)
     assert any(t["command"][0] == "vvp" for t in trials)
+    evidence = row["upstream_evidence"]
+    assert payload in Path(evidence["compile_log"]).read_text()
+    class Result:
+        def add_result(self, _problem, _sample, record):
+            self.record = record
+    replay = Result()
+    SCORER._upstream_analyze(replay, "case", 1, evidence["generate_log"],
+                             evidence["compile_log"], evidence["verilog"])
+    assert replay.record.passfail == "."
 
 
 @pytest.mark.skipif(not shutil.which("iverilog"), reason="native Icarus required")

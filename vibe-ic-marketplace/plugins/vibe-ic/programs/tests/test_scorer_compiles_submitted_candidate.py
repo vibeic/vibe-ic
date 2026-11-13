@@ -42,7 +42,7 @@ def test_compile_preserves_submitted_register_startup(
     end
     clk = 1;
     #1;
-    if (q === 1'b1) $display("CHECKS PASSED");
+    if (q === 1'b1) $display("Mismatches: 0 in 1 samples");
     $finish;
   end
 endmodule
@@ -69,7 +69,7 @@ endmodule
         return native_run(argv, **kwargs)
 
     monkeypatch.setattr(SCORER.subprocess, "run", observe_compiler)
-    result = score("case", samples, dataset, layout, {"pass_regex": "CHECKS PASSED"})
+    result = score("case", samples, dataset, layout, {"pass_regex": "Mismatches: 0 in 1 samples"})
 
     assert compiled == [submitted], "compiler received rewritten candidate RTL"
     assert candidate.read_bytes() == submitted
