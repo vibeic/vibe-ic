@@ -248,3 +248,13 @@ failed IDs. AES retains all 2236 compared bits; EQY proved 22 partitions and
 left `chip_top.idle_o` unproved. SAT and PDR reached the diagnostic timeouts,
 and the image lacked Bitwuzla, so EQY exited with an error. This result does
 not meet the original limit.
+
+### Retain native SMT validation of ABC counterexamples
+
+Set EQY's supported `option aigsmt bitwuzla` on the ABC PDR strategy. Yices ran
+out of memory while loading a retained word model for counterexample replay. Bitwuzla
+replayed the same model and witness and returned a validated FAILED result.
+Keep the assertions, assumptions and native witness validation unchanged.
+A validated partition counterexample still needs classification.
+This repairs witness replay only; the complete row still requires zero
+unproved obligations.
