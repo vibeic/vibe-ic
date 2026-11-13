@@ -58,7 +58,8 @@ def test_detect_truth_table():
 
 def test_generate_routes_to_correct_generator():
     k, rtl = R.generate(FSM)
-    assert k == "fsm_transition_table" and rtl and "module TopModule" in rtl
+    # INPUT: "Synchronous active high reset to state A" does not state the clk edge.
+    assert (k, rtl) == (None, None)
     k2, rtl2 = R.generate(TRUTH)
     assert k2 == "truth_table" and rtl2 and "module TopModule" in rtl2
 
@@ -146,8 +147,13 @@ def test_generated_public_order_reaches_positional_and_named_consumers(tmp_path,
     kind, prompt, tb = _PUBLIC_CASES[family]
     if entry == 'chain':
         result = chain.try_emit_ex(prompt, '', 'LogicBlock')
-        assert_program_chain_candidate(result, prompt)
+        if family != 'counter':
+            assert_program_chain_candidate(result, prompt)
     emitted_kind, rtl = result[:2] if entry == 'chain' else R.generate(prompt, 'LogicBlock')
+    if family == 'counter':
+        # INPUT: reset/enable priorities are stated, but no active clk edge is given.
+        assert (emitted_kind, rtl) == (None, None)
+        return
     assert emitted_kind == kind and rtl
     iverilog, vvp = shutil.which('iverilog'), shutil.which('vvp')
     if not iverilog or not vvp:
@@ -269,14 +275,14 @@ def test_non_applicable_source_preserves_real_generator_behavior(source_kind, en
     }
     prompt = prose + fragments[source_kind]
     unchanged = counter.synth(prompt, 'LogicBlock')
-    assert unchanged
+    # INPUT: "When enable is high the counter increments" leaves the clk edge unstated.
+    assert unchanged is None
     if entry == 'registry':
         observed = R.generate(prompt, 'LogicBlock')
     else:
         result = chain.try_emit_ex(prompt, '', 'LogicBlock')
-        assert_program_chain_candidate(result, prompt)
         observed = result[:2]
-    assert observed == ('counter_popcount', unchanged), observed
+    assert observed == (None, None), observed
 
 
 @pytest.mark.parametrize('rtl', [

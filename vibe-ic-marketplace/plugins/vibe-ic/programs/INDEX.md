@@ -26,7 +26,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | Program | Applicable classes | Wave | Title |
 |---|---|---|---|
 | `a2b_protocol_synth` | any | — | Automotive Audio Bus (A2B) protocol synth helper. |
-| `accumulate_synth` | any | — | deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family: |
+| `accumulate_synth` | any | — | Emit supported streamed arithmetic with explicit reset facts. |
 | `ace_protocol_synth` | any | — | AMBA AXI/ACE coherency-extension protocol synth helper. |
 | `afdx_protocol_synth` | any | — | AFDX / ARINC 664 Part 7 protocol synth helper. |
 | `agentic_jsonl_to_shape_d` | any | v0.1.59 | generic agentic-JSONL → Shape-D project-dir extractor. |
@@ -119,11 +119,11 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `area_budget_basis_gen` | any | — | derive step 0.5ic's `synthesis_area_budget` answer from the design's own documents and the OWNER-ATTESTED deliverable. |
 | `area_signoff_baseline` | any | — | resolve the sign-off value a design declares FOR THE TECHNOLOGY THIS RUN BUILDS AGAINST, or refuse by name. |
 | `arinc429_protocol_synth` | any | v0.1.83 | ARINC 429 (Mark 33 DITS) protocol synth helper. |
-| `arith_ext_synth` | any | — | a deterministic SOLVER for the one integer-arithmetic FORM the shipped arithmetic_synth.py does not yet cover: the N-bit ripple/parallel ... |
+| `arith_ext_synth` | any | — | Emit stated combinational addition and construction. |
 | `arith_oracle_tb_gen` | any | — | deterministic CLOSED-FORM oracle TB generator for arithmetic primitives (ORGANIC #745 [P2]). |
 | `arith_ss_corner_risk_check` | any | — | slow-corner arithmetic-architecture advisor. |
-| `arith_variants_synth` | any | — | deterministic SOLVER for the CVDP integer adder/subtractor/multiplier VARIANTS the existing solvers miss. |
-| `arithmetic_synth` | any | — | deterministic SOLVER for the integer-ARITHMETIC family (spec -> RTL). |
+| `arith_variants_synth` | any | — | Emit supported input-described combinational arithmetic. |
+| `arithmetic_synth` | any | — | Emit supported arithmetic from input requirements. |
 | `artefact_digest_ledger` | any | — | a digest record the producing step cannot rewrite without being caught (vibe-ic#1116). |
 | `asap7_finfet_lvs` | any | — | device-level LVS for the ASAP7 (predictive 7nm FinFET) PDK. |
 | `ate_pattern_gen` | any | — | ATE patterns from the Step-5 full-stack traces (Step 38). |
@@ -132,7 +132,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `avalon_protocol_synth` | any | — | Intel/Altera Avalon Interface protocol synth helper (protocol #54). |
 | `axi_stream_protocol_synth` | any | — | ARM AMBA AXI4-Stream Protocol synth helper (protocol #70). |
 | `bcd_synth` | any | — | a DETERMINISTIC solver for the CVDP binary-coded-decimal (BCD) family of "code generation" problems. |
-| `behavioral_fsm_synth` | any | — | deterministic SOLVER for three GENERAL, mechanically- parseable BEHAVIORAL-PROSE Moore-FSM shapes that NO sibling solver covers. |
+| `behavioral_fsm_synth` | any | — | Emit supported input-described Moore machines. |
 | `benchmark_clean_room_check` | any | — | clean-room run-dir guard (ORGANIC-20260604). |
 | `benchmark_completeness` | any | — | THIN per-benchmark adapters over the GENERAL `spec_complete_extract.assess_spec` engine. |
 | `benchmark_dispatch` | any | — | entry point for /vibe-ic-benchmark. |
@@ -140,14 +140,14 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `benchmark_io_adapter` | any | v0.1.25 | the ONLY place a benchmark's file format may appear. |
 | `benchmark_setup` | any | — | environment check + dataset-clone helper for open benchmarks. |
 | `bit_level_full_stack_tb_check` | any | v0.52 | v0.52 plugin gate |
-| `bit_mapping_synth` | any | — | the deterministic consumer of a bit-mapping contract. |
+| `bit_mapping_synth` | any | — | Emit a complete input-described bit mapping. |
 | `bitmanip_synth` | any | — | deterministic SOLVER for the CVDP BIT-MANIPULATION family: combinational pure-functions of a stated-width vector that the registry's plai... |
 | `ble_protocol_synth` | any | v0.1.84 | Bluetooth Low Energy 5.2-class protocol synth helper. |
 | `blindness_audit` | any | — | deterministic prompt-only blindness audit. |
-| `calendar_counter_synth` | any | — | deterministic, chip-AGNOSTIC SOLVER for the CASCADED modulo-counter family (a perpetual calendar / digital clock: sec/min/hour, or any nu... |
+| `calendar_counter_synth` | any | — | Emit a fully described cascade of modulo counters. |
 | `can_protocol_synth` | any | v0.1.81 | CAN-class protocol synth helper. |
 | `canfd_protocol_synth` | any | v0.1.84 | CAN-FD-class protocol synth helper. |
-| `canonical_primitive_synth` | any | — | ONE deterministic SOLVER that emits prompt-derived RTL for SIXTEEN canonical design shapes, keyed on STATED STRUCTURE. |
+| `canonical_primitive_synth` | any | — | Compose supported circuits from explicit source contracts. |
 | `canopen_protocol_synth` | any | — | CANopen (CiA 301) protocol synth helper (protocol #70). |
 | `caravel_integration_runner` | any | v0.1.51 | Caravel chipignite integration runner (B2 from spm pilot). |
 | `caravel_wrapper_emit` | any | v0.1.51 | Caravel user_project_wrapper emitter (B3 from spm pilot). |
@@ -155,27 +155,27 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `catalog_glue_closure_resolver` | any | — | REUSED-IP / catalog-glue staging instantiation-closure resolver + duplicate-module detector (ORGANIC #639). |
 | `catalog_synth_safe_params_check` | any | — | Step 1: every elaborated catalog-IP instance carries its synth-safe values. |
 | `cdc_async_input_check` | any | — | deterministic compliance check derived from <chip-class> v040 debug. |
-| `cellular_automaton_synth` | any | — | DETERMINISTIC 1-D cellular-automaton → RTL synth. |
+| `cellular_automaton_synth` | any | — | cellular_automaton_synth |
 | `child_input_prepare` | any | — | Prepare physical child inputs from the native, parent-bound port interface. |
 | `clause_smoke_tb` | any | — | ORGANIC #740 (G2) [chip-AGNOSTIC] |
 | `clock_contract` | any | — | one clock name declares exactly one period. |
 | `clock_divider_phase_form_check` | any | — | deterministic emit gate for the odd / double-edge clock-divider PHASE-FORM trap. |
 | `clock_divider_ratio_oracle_check` | any | — | deterministic emit gate that MEASURES a clock divider / generator's produced waveform and compares it to the ratio the SPEC states, via a... |
 | `clock_target_provenance` | any | — | say WHERE the clock period a run signs off against came from, and mark it ASSUMED when the design never stated one. |
-| `comb_advanced_synth` | any | — | deterministic SOLVER for ADVANCED purely-combinational spec families that the wave-1/wave-2 registry does not yet read (spec -> RTL). |
-| `comb_gate_synth` | any | — | deterministic SOLVER for the COMBINATIONAL GATE / WIRE / BOOLEAN-EXPRESSION family (spec -> RTL). |
-| `comb_state_table_synth` | any | — | deterministic SOLVER for a COMBINATIONAL state transition + output table (the Moore-FSM "combinational portion"). |
+| `comb_advanced_synth` | any | — | Emit supported input-described combinational formulas. |
+| `comb_gate_synth` | any | — | Emit input-defined combinational logic or cellular updates. |
+| `comb_state_table_synth` | any | — | Emit a complete encoded combinational state table. |
 | `commit_msg_nda_check` | any | — | NDA guard for commit MESSAGE text. |
 | `compose_synth` | any | — | a CVDP DECOMPOSE -> SOLVE-EACH -> COMPOSE engine. |
 | `constraint_prose_tokens` | any | — | the ONE reader for constraint declarations that a design states in PROSE rather than in a machine-readable deck. |
 | `container_image_provenance` | any | — | record, and on request enforce, which IMAGE the run's `--container` actually executes. |
 | `conv_encoder_synth` | any | — | DETERMINISTIC solver for the CVDP convolutional encoder family (rate-1/n, constraint length K, generator polynomials stated as binary tap... |
-| `conway_2d_synth` | any | — | DETERMINISTIC 2-D cellular-automaton (Conway's Game of Life-class) -> RTL synth. |
+| `conway_2d_synth` | any | — | Emit input-defined combinational logic or cellular updates. |
 | `coresight_protocol_synth` | any | — | ARM CoreSight on-chip debug & trace architecture synth helper (protocol #64). |
 | `corner_yield_vs_spec_check` | any | — | independent yield-vs-spec.json gate + worst-corner identification (analog-sizing-loop rules 2 & 4). |
-| `counter_advanced_synth` | any | — | deterministic SOLVER for the SUBTLE counter / timer / clock family (bucket-② spec -> bucket-① RTL, blind). |
+| `counter_advanced_synth` | any | — | Emit supported counters from explicit input facts. |
 | `counter_decode_lookahead_phase_check` | any | — | Report a registered decode of the value used to advance a counter. |
-| `counter_popcount_synth` | any | — | deterministic SOLVER for the counter / popcount / parity-reduction family (bucket-② spec -> bucket-① RTL, blind). |
+| `counter_popcount_synth` | any | — | Emit input-specified counter and reduction structures, or return None. |
 | `cpu_boot_latency_oracle_tb_gen` | any | — | deterministic golden oracle TB generator for the RESET-TO-FIRST-BUS-ACTIVITY LATENCY test-case shape (ORGANIC #778 companion — Step-4/L10... |
 | `cpu_datapath_program` | any | — | a CPU data-path case the flow builds itself (Step 5). |
 | `cpu_functional_oracle_waiver_check` | any | — | legacy-named Step-4 functional evidence requirement. |
@@ -196,10 +196,10 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `declared_pdk_is_the_pdk_used_check` | any | — | the PDK that ran must be the PDK declared. |
 | `def_gds_port_power_restore` | any | — | restore top-level port labels + power-rail markers into a streamed GDS from its routed DEF, so LVS can name ports and unite a FOLLOWPIN p... |
 | `design_one_shot_runner` | any | — | Tool owners and public entry for design_one_shot_runner. |
-| `deterministic_emit_chain` | any | — | try every deterministic RTL emitter, in order. |
+| `deterministic_emit_chain` | any | — | deterministic_emit_chain |
 | `deterministic_rtl_dispatcher` | any | v0.1.9 | Phase-2 program-first RTL router. |
-| `dff_edge_synth` | any | — | deterministic SOLVER for the D-flip-flop / edge-detect / edge-capture family. |
-| `dff_primitive_synth` | any | — | DETERMINISTIC emitter for the canonical single-bit D-FLIP-FLOP primitive (optionally with an active-high SYNCHRONOUS reset). |
+| `dff_edge_synth` | any | — | Emit input-specified clocked register structures, or return None. |
+| `dff_primitive_synth` | any | — | Emit input-specified single-bit register structures, or return None. |
 | `dfm_screen_check` | any | — | Step 35 DFM screen (v2.3). |
 | `dft_atpg_coverage_check` | any | — | REAL stuck-at coverage gate (Step 11 DFT/ATPG). |
 | `dft_signoff_check` | any | — | aggregate DFT sign-off gate (foundry / ATE bar). |
@@ -227,8 +227,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `emit_attestation` | any | — | GATE-AS-SOLE-EMIT-PATH enforcement (shared helper). |
 | `emit_attestation_check` | any | — | score-time GATE-AS-SOLE-EMIT-PATH enforcement. |
 | `emmc_protocol_synth` | any | v0.1.84 | Embedded MultiMediaCard (eMMC, JEDEC JESD84-B51 / eMMC 5.1) protocol synth. |
-| `encoder_decoder_synth` | any | — | deterministic SOLVER for the PRIORITY-ENCODER family. |
-| `encoder_synth` | any | — | deterministic SOLVER for the CVDP PRIORITY-ENCODER / BINARY-DECODER / ONE-HOT family, covering the cases the already-shipped registry sol... |
+| `encoder_decoder_synth` | any | — | Emit input-specified priority encoder structures, or return None. |
+| `encoder_synth` | any | — | Emit input-specified priority encoder and decoder structures, or return None. |
 | `espi_protocol_synth` | any | — | Enhanced Serial Peripheral Interface (eSPI) protocol synth helper. |
 | `ethercat_protocol_synth` | any | v0.1.84 | EtherCAT-class protocol synth helper. |
 | `ethernet_800g_protocol_synth` | any | v0.1.89 | IEEE 802.3df 800 Gigabit Ethernet (800GBASE) protocol synth helper. |
@@ -242,7 +242,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `fault_cut_async_observe` | any | — | restore OBSERVABILITY of a sequential cell's ASYNCHRONOUS set/reset inputs in a `fault cut` full-scan ATPG model. |
 | `fault_output_activation` | any | — | Recover random-pattern starvation using SAT-generated output activations. |
 | `fault_scan_chain_insert` | any | — | REAL scan-chain insertion via `fault chain`. |
-| `ff_truth_table_synth` | any | — | deterministic SOLVER for a flip-flop truth table. |
+| `ff_truth_table_synth` | any | — | Emit input-specified flip-flop truth table structures, or return None. |
 | `fibonacci_synth` | any | — | DETERMINISTIC solver for the CVDP Fibonacci generator. |
 | `fibre_channel_protocol_synth` | any | — | Fibre Channel (INCITS T11 FC-FS / FC-PH) protocol synth helper. |
 | `figure_extractor` | any | — | the VISION tier's deterministic program side. |
@@ -311,12 +311,12 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `foundry_handoff_package_check` | any | Wave 88 | gate (v1.6.13 Wave 88, integerised in v1.6.14 Wave 90, renumbered Step 34 → 35 in v1.6.15 Wave 91, and Step 35 → 38 by the later renumber... |
 | `fpga_on_board_attestation_check` | any | — | Step 28 hardening. |
 | `fpga_test_harness_gen` | any | — | emit FPGA test harness wrapper. |
-| `fsm_prose_synth` | any | — | deterministic SOLVER for the COMBINATIONAL one-hot FSM-DECODE subset of the prose/tabular FSM family that full_moore_fsm_synth.py does NO... |
+| `fsm_prose_synth` | any | — | Emit input-specified explicit state mapping structures, or return None. |
 | `fsm_state_output_check` | any | — | Prompt-derived FSM state-output and generated-strobe timing check. |
 | `fsm_table_rtl_gen` | any | v0.1.6 | deterministic FSM-table → synthesizable RTL generator. |
 | `fsm_transition_completeness_check` | any | v0.3.21 | v0.3.21 (ORGANIC #522). |
-| `fsm_vector_rtl_emit` | any | — | supplemental DETERMINISTIC Tier-1 emitters for the VerilogEval-HUMAN (code-complete, ICCAD-2023) tier pipeline. |
-| `full_moore_fsm_synth` | any | — | deterministic SOLVER for a full Moore FSM. |
+| `fsm_vector_rtl_emit` | any | — | Supplemental emitters for explicitly supplied vector and state relations. |
+| `full_moore_fsm_synth` | any | — | Emit a complete Moore FSM from explicit table and clock/reset facts. |
 | `full_stack_functional_tb` | any | — | the FUNCTIONAL full-stack population (Step 5). |
 | `gate_directed_rtl_repair` | any | — | act on a blocking gate's OWN verdict instead of giving up. |
 | `gate_netlist_rtl_gen` | any | v0.1.8 | deterministic gate-netlist → RTL generator. |
@@ -327,11 +327,11 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `gds_canonical_digest` | any | — | compare two stream-outs of one layout honestly. |
 | `gen_program_inventory` | any | — | single source of truth for every stated count of this plugin's `programs/` population. |
 | `general_precheck` | any | — | the tape-out precheck for a design with NO operator. |
-| `general_synth` | any | — | GENERAL (§4.05-audited) deterministic STRUCTURAL solvers for the RTLLM doc->RTL designs whose function is a STANDARD, fully-specified har... |
-| `gf_synth` | any | — | a DETERMINISTIC solver for the CVDP Galois-field / carry-less multiplication family. |
+| `general_synth` | any | — | Emit input-specified arithmetic structures, or return None. |
+| `gf_synth` | any | — | Emit input-specified finite-field multiplication structures, or return None. |
 | `gls_workload` | any | — | gls_workload |
 | `graycode_parity_synth` | any | — | a DETERMINISTIC solver for the CVDP gray-code and parity families. |
-| `gshare_predictor_synth` | any | — | A gshare predictor DECOMPOSES into structural parts, each of which a fully-stated prompt determines blind: |
+| `gshare_predictor_synth` | any | — | Emit a gshare predictor from explicit indexing and state-update facts. |
 | `hamming_synth` | any | — | a DETERMINISTIC solver for the CVDP Hamming / ECC family. |
 | `handshake_livelock_result_stability_check` | any | v0.3.22 | v0.3.22 (ORGANIC #523). |
 | `hardmacro_supply_intent` | any | — | is a hard macro's LEF-typed POWER/GROUND pin ACCOUNTED FOR by the design's own power-intent layer? |
@@ -365,8 +365,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `jesd204_protocol_synth` | any | v0.1.91 | JESD204B / JESD204C converter-to-logic serial-interface protocol synth. |
 | `jtag_protocol_synth` | any | — | IEEE 1149.1 JTAG TAP controller deterministic L1-L23 synth. |
 | `klayout_pdk_lvs` | any | — | net-correct KLayout transistor-level layout extraction for LVS. |
-| `kmap_grid_synth` | any | — | DETERMINISTIC Karnaugh-map → RTL synthesizer (v1.1.38 clean-room §4.2 absorption). |
-| `kmap_sop_synth` | any | — | deterministic Karnaugh-map (K-map) -> RTL SOLVER. |
+| `kmap_grid_synth` | any | — | Emit input-specified complete Karnaugh grid structures, or return None. |
+| `kmap_sop_synth` | any | — | Emit input-specified complete Karnaugh map structures, or return None. |
 | `kmap_truth_table_oracle_check` | any | — | prompt-disclosed combinational oracle gate. |
 | `known_answer_vector` | any | — | the L10 case kind for a DECLARED reference output. |
 | `known_answer_vector_tb_gen` | any | — | a SELF-CHECKING TB for a declared vector. |
@@ -416,7 +416,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `lec_observable_cone` | any | — | Keep observable aliases as match points, with the complete sequential cone. |
 | `lec_post_layout_check` | any | — | POST-LAYOUT logic-equivalence gate. |
 | `lec_run` | any | — | Step 13 LEC PRODUCER (RTL ≡ synthesized gate netlist). |
-| `lfsr_synth` | any | — | deterministic SOLVER for the LINEAR-FEEDBACK-SHIFT-REGISTER family (Galois form), turning a fully-specified LFSR spec into correct RTL bl... |
+| `lfsr_synth` | any | — | Emit input-specified Galois or Fibonacci shift registers, or return None. |
 | `librelane_contract` | any | — | Project-local LibreLane step handoff. No Phase-3 step opts in implicitly. |
 | `librelane_eqy` | any | — | EQY native script generation and partition report reader. |
 | `librelane_fill_dfm` | any | — | Default Step-34 tool fill and its existing Step-35 DFM consumer. |
@@ -444,9 +444,9 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `magic_port_extract_emit` | any | v0.1.114 | Magic port-labeled GDS-extraction TCL generator. |
 | `mbist_wrapper_gen` | any | — | Memory-BIST (MBIST) March C- wrapper GENERATOR + GATE. |
 | `mdio_protocol_synth` | any | — | IEEE 802.3 Management Data Input/Output (MDIO) protocol synth helper. |
-| `mealy_sequence_synth` | any | — | deterministic SOLVER for the MEALY FSM table / sequence-detector family (the Mealy twin of full_moore_fsm_synth). |
-| `memory_array_synth` | any | — | deterministic SOLVER for the register-array MEMORY family (RAM / ROM / LIFO stack / instruction register), spec prose -> RTL. |
-| `memory_synth` | any | — | a DETERMINISTIC solver for the CVDP parameterized MEMORY family of "code generation" problems: synchronous FIFO, LIFO / stack, single- an... |
+| `mealy_sequence_synth` | any | — | Emit input-specified Mealy transition structures, or return None. |
+| `memory_array_synth` | any | — | Emit input-specified complete combinational ROM structures, or return None. |
+| `memory_synth` | any | — | Emit input-specified RAM and complete ROM structures, or return None. |
 | `metal_fill_config_gen` | any | — | derive a per-layer density metal-fill config from a PDK's OWN declared files (streamout layermap + tech LEF + sign-off DRC deck). |
 | `metal_fill_density_check` | any | — | Verify metal fill was inserted, and judge any PER-LAYER density it carries. |
 | `metal_fill_emit` | any | — | per-layer density metal fill on the streamed GDS. |
@@ -460,26 +460,26 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `mixed_signal_power_domain_run` | any | — | M2: placed protection-cell evidence from UPF + routed Verilog/DEF. |
 | `mixed_signal_top_lvs_run` | any | — | Merge mixed-signal layouts with KLayout and compare Magic extraction in netgen. |
 | `modbus_protocol_synth` | any | v0.1.84 | Modbus-class protocol synth helper. |
-| `modify_complete_synth` | any | — | deterministic SOLVER for two CVDP "complete / enhance a FULLY-and-UNAMBIGUOUSLY-specified atomic function" records whose function is pinn... |
+| `modify_complete_synth` | any | — | RTL from supplied pipeline stages, literal tables and complete beat contracts. |
 | `module_port_audit` | any | v0.36 | Deterministic port-name mismatch detector for multi-module Verilog/SystemVerilog designs. |
 | `moore_arrow_fsm_synth` | any | — | DETERMINISTIC Moore-FSM emitter for the ARROW transition-diagram artifact. |
 | `moore_fsm_table_emit` | any | — | the PROGRAM half of the AI-extracts / program-emits hybrid for behavioral-prose Moore FSMs (Lemmings, PS/2, prose controllers). |
 | `mpw_precheck_cleanup` | any | v0.1.51 | mpw_precheck cleanup automator (B4 from spm pilot). |
 | `mpw_precheck_result_gate` | any | — | mpw_precheck RESULT parser gate (TAPEOUT-SIGNOFF P0#2, parser half). |
-| `mux_compare_synth` | any | — | a DETERMINISTIC solver for the CVDP MULTIPLEXER / DEMUX  +  COMPARATOR / MIN-MAX family. |
-| `mux_synth` | any | — | deterministic SOLVER for the MULTIPLEXER family (spec -> RTL). |
+| `mux_compare_synth` | any | — | Uncontrolled comparisons and extrema from declared operands and signedness. |
+| `mux_synth` | any | — | Multiplexers with an explicit complete selector-to-source mapping. |
 | `nda_diff_scan_check` | any | — | NDA guard for a PR's DIFF CONTENT (added lines + added/renamed file PATHS), across the WHOLE change-set. |
-| `nextstate_misc_synth` | any | — | deterministic SOLVER for the remaining mechanically- complete VerilogEval shapes the existing FSM / K-map family still SKIPs. |
+| `nextstate_misc_synth` | any | — | Combinational next-state logic from explicitly bound encodings and tables. |
 | `nfc_protocol_synth` | any | v0.1.84 | NFC / ISO 14443 contactless-protocol synth helper. |
 | `nvlink_protocol_synth` | any | v0.1.89 | NVIDIA NVLink (high-speed GPU / die-to-die interconnect) protocol synth helper. |
 | `nvm_program_supply_intent` | any | — | does a design that intends to PROGRAM an on-chip non-volatile memory have a physical path to bring the programming supply IN? |
 | `nvme_protocol_synth` | any | v0.1.84 | NVM Express (NVMe) Base storage-protocol synth helper. |
 | `ocp_protocol_synth` | any | — | Open Core Protocol (OCP) SoC-bus protocol synth helper (protocol #70). |
-| `onehot_fsm_synth` | any | — | DETERMINISTIC one-hot FSM next-state/output synthesizer (v1.1.38 clean-room §4.2 absorption). |
+| `onehot_fsm_synth` | any | — | onehot_fsm_synth |
 | `onewire_protocol_synth` | any | v0.1.84 | 1-Wire-class protocol synth helper. |
 | `onfi_protocol_synth` | any | v0.1.84 | ONFI NAND-Flash protocol synth helper. |
 | `openroad_hold_repair_tcl_gen` | any | — | emit the OpenROAD `repair_timing -hold` block with the SKILL's hard guardrails baked in. |
-| `oracle_table_synth` | any | — | deterministic SOLVER from a prompt-disclosed oracle. |
+| `oracle_table_synth` | any | — | Combinational RTL from complete input-disclosed tables. |
 | `oracle_tb_gen` | any | — | deterministic per-IC oracle testbench generator (ORGANIC-20260606 #439). |
 | `otp_image_nonzero_check` | any | — | otp_image_nonzero_check.py |
 | `p0_tool_frontend_check` | any | — | P0 structural front ends: Yosys elaboration and Verilator diagnostic codes. |
@@ -558,7 +558,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `reset_clock_variant_alias` | any | — | Reset/clock spelling proposals and explicit public-interface adaptation. |
 | `reset_invariant_oracle_tb_gen` | any | — | RESET-INVARIANT oracle TBs — the family beside the boot-latency one. |
 | `reset_sync_structural_exception` | any | — | Exact mapped-netlist proof for asynchronous reset release synchronizers. |
-| `residual_combinational_synth` | any | — | deterministic spec->RTL for the RESIDUAL "other" cluster of tiny combinational VerilogEval problems: the grab-bag left after the named st... |
+| `residual_combinational_synth` | any | — | Single-output constants and equality relations stated by the input. |
 | `residual_recognizer` | any | — | routing recognizers for the genuinely-PROSE and VISION element types (the ones with no clean deterministic extractor). Each detects that ... |
 | `reused_ip_erratum` | any | — | apply a pinned upstream ERRATUM to the STAGED copy of a reused IP, as a DISCLOSED deviation. Never a hand edit, never on the input. |
 | `reused_ip_rtl_consume` | any | — | Deterministic reused-IP RTL CONSUME step. |
@@ -591,19 +591,19 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sdmmc_protocol_synth` | any | v0.1.84 | SD/MMC storage-protocol synth helper. |
 | `semantic_spec_floor_check` | any | — | SEMANTIC dataset-defect floor detection. |
 | `sent_protocol_synth` | any | — | Single Edge Nibble Transmission (SENT) protocol synth helper. |
-| `sequential_waveform_synth` | any | — | DETERMINISTIC multi-bit / sequential waveform → RTL. |
+| `sequential_waveform_synth` | any | — | Complete multi-bit relations and unambiguous storage connections from waveforms. |
 | `serdes_decode_synth` | any | — | a DETERMINISTIC solver for two ATOMIC CVDP "code generation" families the shipped solvers MISS: |
-| `serdes_width_synth` | any | — | deterministic SOLVER for the serial<->parallel / data-width-conversion family (parallel-to-serial, serial-to-parallel, N-to-2N width conv... |
-| `serial_parallel_mul_synth` | any | — | deterministic SOLVER for the SERIAL-PARALLEL integer-multiplier subset of ``digital_arithmetic_primitive`` (spec -> RTL). |
-| `serial_protocol_fsm_synth` | any | — | deterministic SOLVER for serial / protocol receiver FSMs whose behaviour is a PRECISE, mechanically-buildable protocol stated in PROSE (n... |
+| `serdes_width_synth` | any | — | Serial receive words from explicit sample validity, timing, reset and bit order. |
+| `serial_parallel_mul_synth` | any | — | Structured serial-parallel integer multiplier emitter with existing project contracts. |
+| `serial_protocol_fsm_synth` | any | — | Source-bound word-message and LSB-first serial arithmetic protocols. |
 | `sgmii_protocol_synth` | any | — | Serial-GMII (SGMII) protocol synth helper. |
 | `shape_b_sample_export` | any | — | deterministic Shape-B sample-export (ORGANIC #678). |
-| `shift_counter_synth` | any | — | deterministic SOLVER for the CVDP barrel-shift / rotate and saturating / specialized-counter families. |
-| `shift_register_synth` | any | — | deterministic SOLVER for the shift-register / rotate / barrel-shift family. |
+| `shift_counter_synth` | any | — | Shift/rotate datapaths and explicitly stated unit-step saturating counters. |
+| `shift_register_synth` | any | — | Shift and rotate logic from explicit code maps, clock events and control priority. |
 | `shipped_path_portability_check` | any | — | shipped-source path-portability guard. |
 | `si_mcf_sta` | any | — | SI-aware STA via Miller Coupling Factor (MCF) bounding. |
 | `si_signoff_timing_aware` | any | — | OPEN-SOURCE timing-window-aware SI ADVISORY screen. |
-| `signal_gen_synth` | any | — | deterministic SOLVER for the waveform/clock GENERATOR and CDC SYNCHRONIZER family (signal_generator triangle wave, square_wave, free-runn... |
+| `signal_gen_synth` | any | — | Signal generators with explicit initialization and complete counting or clock equations. |
 | `signoff_ladder_run` | any | — | Chip-level sign-off ladder runner (B1 from spm pilot) — REAL-gate wired. |
 | `signoff_waiver_emit` | any | v0.1.49 | Chipignite/foundry signoff-waiver scaffold emitter. |
 | `sim_activity_dump` | any | — | a DUT-scoped VCD for vector power, with its scope. |
@@ -619,7 +619,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `spec_analog_iface_extract` | any | — | PROGRAM-FIRST structural extractor for the L5 ANALOG/DIGITAL INTERFACE (ADI) facet of a design doc / prompt (chip-AGNOSTIC, §4.05 no-leak). |
 | `spec_artifact_catalog` | any | — | the MASTER CATALOG of structured ELEMENT TYPES that appear in IC design documents / specs / prompts. The single vocabulary the recognizer... |
 | `spec_artifact_dual_pass` | any | — | the DUAL-PASS understanding layer. |
-| `spec_artifact_registry` | any | — | SINGLE SOURCE OF TRUTH for the canonical STRUCTURED ARTIFACT TYPES that appear in IC specs / design documents / benchmark prompts. |
+| `spec_artifact_registry` | any | — | Canonical artifact parsers and deterministic generators shared by design consumers. |
 | `spec_calibration_extract` | any | — | PROGRAM-FIRST structural extractor for the L13 LAB CALIBRATION / TRIM facet of a design doc / prompt. |
 | `spec_complete_extract` | any | — | the GENERAL (benchmark-agnostic) complete-spec extraction + completeness engine. |
 | `spec_conformance_check` | any | — | Spec↔RTL contract-conformance gate. |
@@ -663,7 +663,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `synth_frontend` | any | — | Shared SystemVerilog-frontend selection logic. |
 | `synth_handoff_netlist_check` | any | — | Step 14 on the tool path: judge the synthesis HANDOFF NETLIST, not its recipe. |
 | `synth_netlist_check` | any | — | Deterministic synthesis netlist validation checker. |
-| `table_lut_synth` | any | — | a DETERMINISTIC solver for the CVDP TABLE-DRIVEN COMBINATIONAL family: a combinational function FULLY specified by an enumerated table st... |
+| `table_lut_synth` | any | — | Literal tables with a complete domain and source-bound port declarations. |
 | `tap_row_coverage_check` | any | — | does every active cell have a well tie in ITS OWN WELL ISLAND within the distance the PDK's DRC deck requires? Judged on the TOOL's DEF. |
 | `tapeout_checklist_gen` | any | — | emit Step 36 (v2.3) reports/audit/tapeout_checklist.json. |
 | `tapeout_declaration_gen` | any | — | Write the initial tapeout contract or measure the final GDS with KLayout. |
@@ -677,7 +677,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `tb_vcs_only_construct_remediate` | any | — | ORGANIC #717 |
 | `testbench_gen` | any | — | emit unit testbenches from L10 test_cases. |
 | `thermal_screen_check` | any | — | power-density / junction-temperature screen. |
-| `threshold_ladder_synth` | any | — | deterministic SOLVER for the SENSOR THRESHOLD LADDER WITH CHANGE-DIRECTION OUTPUT family (spec -> RTL). |
+| `threshold_ladder_synth` | any | — | Threshold ladders with source-bound direction, reset state and clock events. |
 | `tier_d_interconnect_detect` | any | v0.1.90 | Tier-D advanced-interconnect detection predicates (v0.1.90). |
 | `tilelink_protocol_synth` | any | v0.1.84 | TileLink-class protocol synth helper. |
 | `tpm_protocol_synth` | any | v0.1.84 | TPM 2.0 trusted-platform-module protocol synth helper. |
@@ -694,7 +694,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `vacuous_testbench_check` | any | — | Phase-2 gate against VACUOUS testbenches. |
 | `valid_ready_independence_check` | any | — | a producer's VALID must not wait on the consumer's READY. |
 | `vector_op_rtl_gen` | any | v0.1.8 | deterministic vector-operation → RTL generator. |
-| `vector_ops_synth` | any | — | deterministic SOLVER for the VECTOR-MANIPULATION family (spec -> RTL): bit/byte reverse, sign/zero-extend, replicate, split, concat-reorder. |
+| `vector_ops_synth` | any | — | Emit input-specified vector reverse and extension structures, or return None. |
 | `verdict` | any | — | the ONE step-verdict vocabulary of the flow, and its ONE cascade rule. |
 | `verify_fail_triage` | any | — | mechanical CVDP fail-mode classifier (ORGANIC #534). |
 | `verilator_coverage_measure` | any | v0.53 | v0.53 plugin gate |
@@ -706,9 +706,9 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `vibe_ic_one_shot_runner` | any | — | Public all entry for the step-table runner. |
 | `vibeic_temp` | any | — | One Vibe-IC temporary root, with execution-owned allocation and cleanup. |
 | `wafer_space_precheck` | any | — | Run the official wafer.space flow with LibreLane's typed initial state. |
-| `waveform_ext_synth` | any | — | DETERMINISTIC waveform → RTL synthesizer, COMPLEMENT to ``waveform_truth_table_synth.py`` (v1.1.76 completeness wave-2 absorption). |
+| `waveform_ext_synth` | any | — | Complete waveform relations outside the canonical waveform grammar. |
 | `waveform_table_conformance_check` | any | — | ENVELOPE A — COMBINATIONAL truth-table: NO clk column AND no register idiom in the table. Pure input→output value match per row; zero tim... |
-| `waveform_truth_table_synth` | any | — | DETERMINISTIC combinational-waveform → RTL synthesizer (v1.1.38 clean-room §4.2 absorption). |
+| `waveform_truth_table_synth` | any | — | Boolean and observable-state RTL from complete waveform relations. |
 | `wishbone_protocol_synth` | any | v0.1.85 | Wishbone B4 protocol synth helper. |
 | `worked_example_sequence_oracle_check` | any | — | deterministic emit gate that turns a spec's PROSE input→output worked example into a self-checking oracle. |
 | `xlsx_extract` | any | — | Extract tables from .xlsx spec documents into JSON. |
@@ -744,7 +744,7 @@ _(no programs in this group)_
 ### `any` (688 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
-- `accumulate_synth` — deterministic SOLVER for the CVDP sequential ACCUMULATOR / running-op family:
+- `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
 - `ace_protocol_synth` — AMBA AXI/ACE coherency-extension protocol synth helper.
 - `afdx_protocol_synth` — AFDX / ARINC 664 Part 7 protocol synth helper.
 - `agentic_jsonl_to_shape_d` — generic agentic-JSONL → Shape-D project-dir extractor.  _[v0.1.59]_
@@ -836,11 +836,11 @@ _(no programs in this group)_
 - `area_budget_basis_gen` — derive step 0.5ic's `synthesis_area_budget` answer from the design's own documents and the OWNER-ATTESTED deliverable.
 - `area_signoff_baseline` — resolve the sign-off value a design declares FOR THE TECHNOLOGY THIS RUN BUILDS AGAINST, or refuse by name.
 - `arinc429_protocol_synth` — ARINC 429 (Mark 33 DITS) protocol synth helper.  _[v0.1.83]_
-- `arith_ext_synth` — a deterministic SOLVER for the one integer-arithmetic FORM the shipped arithmetic_synth.py does not yet cover: the N-bit ripple/parallel ...
+- `arith_ext_synth` — Emit stated combinational addition and construction.
 - `arith_oracle_tb_gen` — deterministic CLOSED-FORM oracle TB generator for arithmetic primitives (ORGANIC #745 [P2]).
 - `arith_ss_corner_risk_check` — slow-corner arithmetic-architecture advisor.
-- `arith_variants_synth` — deterministic SOLVER for the CVDP integer adder/subtractor/multiplier VARIANTS the existing solvers miss.
-- `arithmetic_synth` — deterministic SOLVER for the integer-ARITHMETIC family (spec -> RTL).
+- `arith_variants_synth` — Emit supported input-described combinational arithmetic.
+- `arithmetic_synth` — Emit supported arithmetic from input requirements.
 - `artefact_digest_ledger` — a digest record the producing step cannot rewrite without being caught (vibe-ic#1116).
 - `asap7_finfet_lvs` — device-level LVS for the ASAP7 (predictive 7nm FinFET) PDK.
 - `ate_pattern_gen` — ATE patterns from the Step-5 full-stack traces (Step 38).
@@ -849,7 +849,7 @@ _(no programs in this group)_
 - `avalon_protocol_synth` — Intel/Altera Avalon Interface protocol synth helper (protocol #54).
 - `axi_stream_protocol_synth` — ARM AMBA AXI4-Stream Protocol synth helper (protocol #70).
 - `bcd_synth` — a DETERMINISTIC solver for the CVDP binary-coded-decimal (BCD) family of "code generation" problems.
-- `behavioral_fsm_synth` — deterministic SOLVER for three GENERAL, mechanically- parseable BEHAVIORAL-PROSE Moore-FSM shapes that NO sibling solver covers.
+- `behavioral_fsm_synth` — Emit supported input-described Moore machines.
 - `benchmark_clean_room_check` — clean-room run-dir guard (ORGANIC-20260604).
 - `benchmark_completeness` — THIN per-benchmark adapters over the GENERAL `spec_complete_extract.assess_spec` engine.
 - `benchmark_dispatch` — entry point for /vibe-ic-benchmark.
@@ -857,14 +857,14 @@ _(no programs in this group)_
 - `benchmark_io_adapter` — the ONLY place a benchmark's file format may appear.  _[v0.1.25]_
 - `benchmark_setup` — environment check + dataset-clone helper for open benchmarks.
 - `bit_level_full_stack_tb_check` — v0.52 plugin gate  _[v0.52]_
-- `bit_mapping_synth` — the deterministic consumer of a bit-mapping contract.
+- `bit_mapping_synth` — Emit a complete input-described bit mapping.
 - `bitmanip_synth` — deterministic SOLVER for the CVDP BIT-MANIPULATION family: combinational pure-functions of a stated-width vector that the registry's plai...
 - `ble_protocol_synth` — Bluetooth Low Energy 5.2-class protocol synth helper.  _[v0.1.84]_
 - `blindness_audit` — deterministic prompt-only blindness audit.
-- `calendar_counter_synth` — deterministic, chip-AGNOSTIC SOLVER for the CASCADED modulo-counter family (a perpetual calendar / digital clock: sec/min/hour, or any nu...
+- `calendar_counter_synth` — Emit a fully described cascade of modulo counters.
 - `can_protocol_synth` — CAN-class protocol synth helper.  _[v0.1.81]_
 - `canfd_protocol_synth` — CAN-FD-class protocol synth helper.  _[v0.1.84]_
-- `canonical_primitive_synth` — ONE deterministic SOLVER that emits prompt-derived RTL for SIXTEEN canonical design shapes, keyed on STATED STRUCTURE.
+- `canonical_primitive_synth` — Compose supported circuits from explicit source contracts.
 - `canopen_protocol_synth` — CANopen (CiA 301) protocol synth helper (protocol #70).
 - `caravel_integration_runner` — Caravel chipignite integration runner (B2 from spm pilot).  _[v0.1.51]_
 - `caravel_wrapper_emit` — Caravel user_project_wrapper emitter (B3 from spm pilot).  _[v0.1.51]_
@@ -872,27 +872,27 @@ _(no programs in this group)_
 - `catalog_glue_closure_resolver` — REUSED-IP / catalog-glue staging instantiation-closure resolver + duplicate-module detector (ORGANIC #639).
 - `catalog_synth_safe_params_check` — Step 1: every elaborated catalog-IP instance carries its synth-safe values.
 - `cdc_async_input_check` — deterministic compliance check derived from <chip-class> v040 debug.
-- `cellular_automaton_synth` — DETERMINISTIC 1-D cellular-automaton → RTL synth.
+- `cellular_automaton_synth` — cellular_automaton_synth
 - `child_input_prepare` — Prepare physical child inputs from the native, parent-bound port interface.
 - `clause_smoke_tb` — ORGANIC #740 (G2) [chip-AGNOSTIC]
 - `clock_contract` — one clock name declares exactly one period.
 - `clock_divider_phase_form_check` — deterministic emit gate for the odd / double-edge clock-divider PHASE-FORM trap.
 - `clock_divider_ratio_oracle_check` — deterministic emit gate that MEASURES a clock divider / generator's produced waveform and compares it to the ratio the SPEC states, via a...
 - `clock_target_provenance` — say WHERE the clock period a run signs off against came from, and mark it ASSUMED when the design never stated one.
-- `comb_advanced_synth` — deterministic SOLVER for ADVANCED purely-combinational spec families that the wave-1/wave-2 registry does not yet read (spec -> RTL).
-- `comb_gate_synth` — deterministic SOLVER for the COMBINATIONAL GATE / WIRE / BOOLEAN-EXPRESSION family (spec -> RTL).
-- `comb_state_table_synth` — deterministic SOLVER for a COMBINATIONAL state transition + output table (the Moore-FSM "combinational portion").
+- `comb_advanced_synth` — Emit supported input-described combinational formulas.
+- `comb_gate_synth` — Emit input-defined combinational logic or cellular updates.
+- `comb_state_table_synth` — Emit a complete encoded combinational state table.
 - `commit_msg_nda_check` — NDA guard for commit MESSAGE text.
 - `compose_synth` — a CVDP DECOMPOSE -> SOLVE-EACH -> COMPOSE engine.
 - `constraint_prose_tokens` — the ONE reader for constraint declarations that a design states in PROSE rather than in a machine-readable deck.
 - `container_image_provenance` — record, and on request enforce, which IMAGE the run's `--container` actually executes.
 - `conv_encoder_synth` — DETERMINISTIC solver for the CVDP convolutional encoder family (rate-1/n, constraint length K, generator polynomials stated as binary tap...
-- `conway_2d_synth` — DETERMINISTIC 2-D cellular-automaton (Conway's Game of Life-class) -> RTL synth.
+- `conway_2d_synth` — Emit input-defined combinational logic or cellular updates.
 - `coresight_protocol_synth` — ARM CoreSight on-chip debug & trace architecture synth helper (protocol #64).
 - `corner_yield_vs_spec_check` — independent yield-vs-spec.json gate + worst-corner identification (analog-sizing-loop rules 2 & 4).
-- `counter_advanced_synth` — deterministic SOLVER for the SUBTLE counter / timer / clock family (bucket-② spec -> bucket-① RTL, blind).
+- `counter_advanced_synth` — Emit supported counters from explicit input facts.
 - `counter_decode_lookahead_phase_check` — Report a registered decode of the value used to advance a counter.
-- `counter_popcount_synth` — deterministic SOLVER for the counter / popcount / parity-reduction family (bucket-② spec -> bucket-① RTL, blind).
+- `counter_popcount_synth` — Emit input-specified counter and reduction structures, or return None.
 - `cpu_boot_latency_oracle_tb_gen` — deterministic golden oracle TB generator for the RESET-TO-FIRST-BUS-ACTIVITY LATENCY test-case shape (ORGANIC #778 companion — Step-4/L10...
 - `cpu_datapath_program` — a CPU data-path case the flow builds itself (Step 5).
 - `cpu_functional_oracle_waiver_check` — legacy-named Step-4 functional evidence requirement.
@@ -913,10 +913,10 @@ _(no programs in this group)_
 - `declared_pdk_is_the_pdk_used_check` — the PDK that ran must be the PDK declared.
 - `def_gds_port_power_restore` — restore top-level port labels + power-rail markers into a streamed GDS from its routed DEF, so LVS can name ports and unite a FOLLOWPIN p...
 - `design_one_shot_runner` — Tool owners and public entry for design_one_shot_runner.
-- `deterministic_emit_chain` — try every deterministic RTL emitter, in order.
+- `deterministic_emit_chain` — deterministic_emit_chain
 - `deterministic_rtl_dispatcher` — Phase-2 program-first RTL router.  _[v0.1.9]_
-- `dff_edge_synth` — deterministic SOLVER for the D-flip-flop / edge-detect / edge-capture family.
-- `dff_primitive_synth` — DETERMINISTIC emitter for the canonical single-bit D-FLIP-FLOP primitive (optionally with an active-high SYNCHRONOUS reset).
+- `dff_edge_synth` — Emit input-specified clocked register structures, or return None.
+- `dff_primitive_synth` — Emit input-specified single-bit register structures, or return None.
 - `dfm_screen_check` — Step 35 DFM screen (v2.3).
 - `dft_atpg_coverage_check` — REAL stuck-at coverage gate (Step 11 DFT/ATPG).
 - `dft_signoff_check` — aggregate DFT sign-off gate (foundry / ATE bar).
@@ -944,8 +944,8 @@ _(no programs in this group)_
 - `emit_attestation` — GATE-AS-SOLE-EMIT-PATH enforcement (shared helper).
 - `emit_attestation_check` — score-time GATE-AS-SOLE-EMIT-PATH enforcement.
 - `emmc_protocol_synth` — Embedded MultiMediaCard (eMMC, JEDEC JESD84-B51 / eMMC 5.1) protocol synth.  _[v0.1.84]_
-- `encoder_decoder_synth` — deterministic SOLVER for the PRIORITY-ENCODER family.
-- `encoder_synth` — deterministic SOLVER for the CVDP PRIORITY-ENCODER / BINARY-DECODER / ONE-HOT family, covering the cases the already-shipped registry sol...
+- `encoder_decoder_synth` — Emit input-specified priority encoder structures, or return None.
+- `encoder_synth` — Emit input-specified priority encoder and decoder structures, or return None.
 - `espi_protocol_synth` — Enhanced Serial Peripheral Interface (eSPI) protocol synth helper.
 - `ethercat_protocol_synth` — EtherCAT-class protocol synth helper.  _[v0.1.84]_
 - `ethernet_800g_protocol_synth` — IEEE 802.3df 800 Gigabit Ethernet (800GBASE) protocol synth helper.  _[v0.1.89]_
@@ -959,7 +959,7 @@ _(no programs in this group)_
 - `fault_cut_async_observe` — restore OBSERVABILITY of a sequential cell's ASYNCHRONOUS set/reset inputs in a `fault cut` full-scan ATPG model.
 - `fault_output_activation` — Recover random-pattern starvation using SAT-generated output activations.
 - `fault_scan_chain_insert` — REAL scan-chain insertion via `fault chain`.
-- `ff_truth_table_synth` — deterministic SOLVER for a flip-flop truth table.
+- `ff_truth_table_synth` — Emit input-specified flip-flop truth table structures, or return None.
 - `fibonacci_synth` — DETERMINISTIC solver for the CVDP Fibonacci generator.
 - `fibre_channel_protocol_synth` — Fibre Channel (INCITS T11 FC-FS / FC-PH) protocol synth helper.
 - `figure_extractor` — the VISION tier's deterministic program side.
@@ -1028,12 +1028,12 @@ _(no programs in this group)_
 - `foundry_handoff_package_check` — gate (v1.6.13 Wave 88, integerised in v1.6.14 Wave 90, renumbered Step 34 → 35 in v1.6.15 Wave 91, and Step 35 → 38 by the later renumber...  _[Wave 88]_
 - `fpga_on_board_attestation_check` — Step 28 hardening.
 - `fpga_test_harness_gen` — emit FPGA test harness wrapper.
-- `fsm_prose_synth` — deterministic SOLVER for the COMBINATIONAL one-hot FSM-DECODE subset of the prose/tabular FSM family that full_moore_fsm_synth.py does NO...
+- `fsm_prose_synth` — Emit input-specified explicit state mapping structures, or return None.
 - `fsm_state_output_check` — Prompt-derived FSM state-output and generated-strobe timing check.
 - `fsm_table_rtl_gen` — deterministic FSM-table → synthesizable RTL generator.  _[v0.1.6]_
 - `fsm_transition_completeness_check` — v0.3.21 (ORGANIC #522).  _[v0.3.21]_
-- `fsm_vector_rtl_emit` — supplemental DETERMINISTIC Tier-1 emitters for the VerilogEval-HUMAN (code-complete, ICCAD-2023) tier pipeline.
-- `full_moore_fsm_synth` — deterministic SOLVER for a full Moore FSM.
+- `fsm_vector_rtl_emit` — Supplemental emitters for explicitly supplied vector and state relations.
+- `full_moore_fsm_synth` — Emit a complete Moore FSM from explicit table and clock/reset facts.
 - `full_stack_functional_tb` — the FUNCTIONAL full-stack population (Step 5).
 - `gate_directed_rtl_repair` — act on a blocking gate's OWN verdict instead of giving up.
 - `gate_netlist_rtl_gen` — deterministic gate-netlist → RTL generator.  _[v0.1.8]_
@@ -1044,11 +1044,11 @@ _(no programs in this group)_
 - `gds_canonical_digest` — compare two stream-outs of one layout honestly.
 - `gen_program_inventory` — single source of truth for every stated count of this plugin's `programs/` population.
 - `general_precheck` — the tape-out precheck for a design with NO operator.
-- `general_synth` — GENERAL (§4.05-audited) deterministic STRUCTURAL solvers for the RTLLM doc->RTL designs whose function is a STANDARD, fully-specified har...
-- `gf_synth` — a DETERMINISTIC solver for the CVDP Galois-field / carry-less multiplication family.
+- `general_synth` — Emit input-specified arithmetic structures, or return None.
+- `gf_synth` — Emit input-specified finite-field multiplication structures, or return None.
 - `gls_workload` — gls_workload
 - `graycode_parity_synth` — a DETERMINISTIC solver for the CVDP gray-code and parity families.
-- `gshare_predictor_synth` — A gshare predictor DECOMPOSES into structural parts, each of which a fully-stated prompt determines blind:
+- `gshare_predictor_synth` — Emit a gshare predictor from explicit indexing and state-update facts.
 - `hamming_synth` — a DETERMINISTIC solver for the CVDP Hamming / ECC family.
 - `handshake_livelock_result_stability_check` — v0.3.22 (ORGANIC #523).  _[v0.3.22]_
 - `hardmacro_supply_intent` — is a hard macro's LEF-typed POWER/GROUND pin ACCOUNTED FOR by the design's own power-intent layer?
@@ -1082,8 +1082,8 @@ _(no programs in this group)_
 - `jesd204_protocol_synth` — JESD204B / JESD204C converter-to-logic serial-interface protocol synth.  _[v0.1.91]_
 - `jtag_protocol_synth` — IEEE 1149.1 JTAG TAP controller deterministic L1-L23 synth.
 - `klayout_pdk_lvs` — net-correct KLayout transistor-level layout extraction for LVS.
-- `kmap_grid_synth` — DETERMINISTIC Karnaugh-map → RTL synthesizer (v1.1.38 clean-room §4.2 absorption).
-- `kmap_sop_synth` — deterministic Karnaugh-map (K-map) -> RTL SOLVER.
+- `kmap_grid_synth` — Emit input-specified complete Karnaugh grid structures, or return None.
+- `kmap_sop_synth` — Emit input-specified complete Karnaugh map structures, or return None.
 - `kmap_truth_table_oracle_check` — prompt-disclosed combinational oracle gate.
 - `known_answer_vector` — the L10 case kind for a DECLARED reference output.
 - `known_answer_vector_tb_gen` — a SELF-CHECKING TB for a declared vector.
@@ -1133,7 +1133,7 @@ _(no programs in this group)_
 - `lec_observable_cone` — Keep observable aliases as match points, with the complete sequential cone.
 - `lec_post_layout_check` — POST-LAYOUT logic-equivalence gate.
 - `lec_run` — Step 13 LEC PRODUCER (RTL ≡ synthesized gate netlist).
-- `lfsr_synth` — deterministic SOLVER for the LINEAR-FEEDBACK-SHIFT-REGISTER family (Galois form), turning a fully-specified LFSR spec into correct RTL bl...
+- `lfsr_synth` — Emit input-specified Galois or Fibonacci shift registers, or return None.
 - `librelane_contract` — Project-local LibreLane step handoff. No Phase-3 step opts in implicitly.
 - `librelane_eqy` — EQY native script generation and partition report reader.
 - `librelane_fill_dfm` — Default Step-34 tool fill and its existing Step-35 DFM consumer.
@@ -1161,9 +1161,9 @@ _(no programs in this group)_
 - `magic_port_extract_emit` — Magic port-labeled GDS-extraction TCL generator.  _[v0.1.114]_
 - `mbist_wrapper_gen` — Memory-BIST (MBIST) March C- wrapper GENERATOR + GATE.
 - `mdio_protocol_synth` — IEEE 802.3 Management Data Input/Output (MDIO) protocol synth helper.
-- `mealy_sequence_synth` — deterministic SOLVER for the MEALY FSM table / sequence-detector family (the Mealy twin of full_moore_fsm_synth).
-- `memory_array_synth` — deterministic SOLVER for the register-array MEMORY family (RAM / ROM / LIFO stack / instruction register), spec prose -> RTL.
-- `memory_synth` — a DETERMINISTIC solver for the CVDP parameterized MEMORY family of "code generation" problems: synchronous FIFO, LIFO / stack, single- an...
+- `mealy_sequence_synth` — Emit input-specified Mealy transition structures, or return None.
+- `memory_array_synth` — Emit input-specified complete combinational ROM structures, or return None.
+- `memory_synth` — Emit input-specified RAM and complete ROM structures, or return None.
 - `metal_fill_config_gen` — derive a per-layer density metal-fill config from a PDK's OWN declared files (streamout layermap + tech LEF + sign-off DRC deck).
 - `metal_fill_density_check` — Verify metal fill was inserted, and judge any PER-LAYER density it carries.
 - `metal_fill_emit` — per-layer density metal fill on the streamed GDS.
@@ -1177,26 +1177,26 @@ _(no programs in this group)_
 - `mixed_signal_power_domain_run` — M2: placed protection-cell evidence from UPF + routed Verilog/DEF.
 - `mixed_signal_top_lvs_run` — Merge mixed-signal layouts with KLayout and compare Magic extraction in netgen.
 - `modbus_protocol_synth` — Modbus-class protocol synth helper.  _[v0.1.84]_
-- `modify_complete_synth` — deterministic SOLVER for two CVDP "complete / enhance a FULLY-and-UNAMBIGUOUSLY-specified atomic function" records whose function is pinn...
+- `modify_complete_synth` — RTL from supplied pipeline stages, literal tables and complete beat contracts.
 - `module_port_audit` — Deterministic port-name mismatch detector for multi-module Verilog/SystemVerilog designs.  _[v0.36]_
 - `moore_arrow_fsm_synth` — DETERMINISTIC Moore-FSM emitter for the ARROW transition-diagram artifact.
 - `moore_fsm_table_emit` — the PROGRAM half of the AI-extracts / program-emits hybrid for behavioral-prose Moore FSMs (Lemmings, PS/2, prose controllers).
 - `mpw_precheck_cleanup` — mpw_precheck cleanup automator (B4 from spm pilot).  _[v0.1.51]_
 - `mpw_precheck_result_gate` — mpw_precheck RESULT parser gate (TAPEOUT-SIGNOFF P0#2, parser half).
-- `mux_compare_synth` — a DETERMINISTIC solver for the CVDP MULTIPLEXER / DEMUX  +  COMPARATOR / MIN-MAX family.
-- `mux_synth` — deterministic SOLVER for the MULTIPLEXER family (spec -> RTL).
+- `mux_compare_synth` — Uncontrolled comparisons and extrema from declared operands and signedness.
+- `mux_synth` — Multiplexers with an explicit complete selector-to-source mapping.
 - `nda_diff_scan_check` — NDA guard for a PR's DIFF CONTENT (added lines + added/renamed file PATHS), across the WHOLE change-set.
-- `nextstate_misc_synth` — deterministic SOLVER for the remaining mechanically- complete VerilogEval shapes the existing FSM / K-map family still SKIPs.
+- `nextstate_misc_synth` — Combinational next-state logic from explicitly bound encodings and tables.
 - `nfc_protocol_synth` — NFC / ISO 14443 contactless-protocol synth helper.  _[v0.1.84]_
 - `nvlink_protocol_synth` — NVIDIA NVLink (high-speed GPU / die-to-die interconnect) protocol synth helper.  _[v0.1.89]_
 - `nvm_program_supply_intent` — does a design that intends to PROGRAM an on-chip non-volatile memory have a physical path to bring the programming supply IN?
 - `nvme_protocol_synth` — NVM Express (NVMe) Base storage-protocol synth helper.  _[v0.1.84]_
 - `ocp_protocol_synth` — Open Core Protocol (OCP) SoC-bus protocol synth helper (protocol #70).
-- `onehot_fsm_synth` — DETERMINISTIC one-hot FSM next-state/output synthesizer (v1.1.38 clean-room §4.2 absorption).
+- `onehot_fsm_synth` — onehot_fsm_synth
 - `onewire_protocol_synth` — 1-Wire-class protocol synth helper.  _[v0.1.84]_
 - `onfi_protocol_synth` — ONFI NAND-Flash protocol synth helper.  _[v0.1.84]_
 - `openroad_hold_repair_tcl_gen` — emit the OpenROAD `repair_timing -hold` block with the SKILL's hard guardrails baked in.
-- `oracle_table_synth` — deterministic SOLVER from a prompt-disclosed oracle.
+- `oracle_table_synth` — Combinational RTL from complete input-disclosed tables.
 - `oracle_tb_gen` — deterministic per-IC oracle testbench generator (ORGANIC-20260606 #439).
 - `otp_image_nonzero_check` — otp_image_nonzero_check.py
 - `p0_tool_frontend_check` — P0 structural front ends: Yosys elaboration and Verilator diagnostic codes.
@@ -1275,7 +1275,7 @@ _(no programs in this group)_
 - `reset_clock_variant_alias` — Reset/clock spelling proposals and explicit public-interface adaptation.
 - `reset_invariant_oracle_tb_gen` — RESET-INVARIANT oracle TBs — the family beside the boot-latency one.
 - `reset_sync_structural_exception` — Exact mapped-netlist proof for asynchronous reset release synchronizers.
-- `residual_combinational_synth` — deterministic spec->RTL for the RESIDUAL "other" cluster of tiny combinational VerilogEval problems: the grab-bag left after the named st...
+- `residual_combinational_synth` — Single-output constants and equality relations stated by the input.
 - `residual_recognizer` — routing recognizers for the genuinely-PROSE and VISION element types (the ones with no clean deterministic extractor). Each detects that ...
 - `reused_ip_erratum` — apply a pinned upstream ERRATUM to the STAGED copy of a reused IP, as a DISCLOSED deviation. Never a hand edit, never on the input.
 - `reused_ip_rtl_consume` — Deterministic reused-IP RTL CONSUME step.
@@ -1308,19 +1308,19 @@ _(no programs in this group)_
 - `sdmmc_protocol_synth` — SD/MMC storage-protocol synth helper.  _[v0.1.84]_
 - `semantic_spec_floor_check` — SEMANTIC dataset-defect floor detection.
 - `sent_protocol_synth` — Single Edge Nibble Transmission (SENT) protocol synth helper.
-- `sequential_waveform_synth` — DETERMINISTIC multi-bit / sequential waveform → RTL.
+- `sequential_waveform_synth` — Complete multi-bit relations and unambiguous storage connections from waveforms.
 - `serdes_decode_synth` — a DETERMINISTIC solver for two ATOMIC CVDP "code generation" families the shipped solvers MISS:
-- `serdes_width_synth` — deterministic SOLVER for the serial<->parallel / data-width-conversion family (parallel-to-serial, serial-to-parallel, N-to-2N width conv...
-- `serial_parallel_mul_synth` — deterministic SOLVER for the SERIAL-PARALLEL integer-multiplier subset of ``digital_arithmetic_primitive`` (spec -> RTL).
-- `serial_protocol_fsm_synth` — deterministic SOLVER for serial / protocol receiver FSMs whose behaviour is a PRECISE, mechanically-buildable protocol stated in PROSE (n...
+- `serdes_width_synth` — Serial receive words from explicit sample validity, timing, reset and bit order.
+- `serial_parallel_mul_synth` — Structured serial-parallel integer multiplier emitter with existing project contracts.
+- `serial_protocol_fsm_synth` — Source-bound word-message and LSB-first serial arithmetic protocols.
 - `sgmii_protocol_synth` — Serial-GMII (SGMII) protocol synth helper.
 - `shape_b_sample_export` — deterministic Shape-B sample-export (ORGANIC #678).
-- `shift_counter_synth` — deterministic SOLVER for the CVDP barrel-shift / rotate and saturating / specialized-counter families.
-- `shift_register_synth` — deterministic SOLVER for the shift-register / rotate / barrel-shift family.
+- `shift_counter_synth` — Shift/rotate datapaths and explicitly stated unit-step saturating counters.
+- `shift_register_synth` — Shift and rotate logic from explicit code maps, clock events and control priority.
 - `shipped_path_portability_check` — shipped-source path-portability guard.
 - `si_mcf_sta` — SI-aware STA via Miller Coupling Factor (MCF) bounding.
 - `si_signoff_timing_aware` — OPEN-SOURCE timing-window-aware SI ADVISORY screen.
-- `signal_gen_synth` — deterministic SOLVER for the waveform/clock GENERATOR and CDC SYNCHRONIZER family (signal_generator triangle wave, square_wave, free-runn...
+- `signal_gen_synth` — Signal generators with explicit initialization and complete counting or clock equations.
 - `signoff_ladder_run` — Chip-level sign-off ladder runner (B1 from spm pilot) — REAL-gate wired.
 - `signoff_waiver_emit` — Chipignite/foundry signoff-waiver scaffold emitter.  _[v0.1.49]_
 - `sim_activity_dump` — a DUT-scoped VCD for vector power, with its scope.
@@ -1336,7 +1336,7 @@ _(no programs in this group)_
 - `spec_analog_iface_extract` — PROGRAM-FIRST structural extractor for the L5 ANALOG/DIGITAL INTERFACE (ADI) facet of a design doc / prompt (chip-AGNOSTIC, §4.05 no-leak).
 - `spec_artifact_catalog` — the MASTER CATALOG of structured ELEMENT TYPES that appear in IC design documents / specs / prompts. The single vocabulary the recognizer...
 - `spec_artifact_dual_pass` — the DUAL-PASS understanding layer.
-- `spec_artifact_registry` — SINGLE SOURCE OF TRUTH for the canonical STRUCTURED ARTIFACT TYPES that appear in IC specs / design documents / benchmark prompts.
+- `spec_artifact_registry` — Canonical artifact parsers and deterministic generators shared by design consumers.
 - `spec_calibration_extract` — PROGRAM-FIRST structural extractor for the L13 LAB CALIBRATION / TRIM facet of a design doc / prompt.
 - `spec_complete_extract` — the GENERAL (benchmark-agnostic) complete-spec extraction + completeness engine.
 - `spec_conformance_check` — Spec↔RTL contract-conformance gate.
@@ -1380,7 +1380,7 @@ _(no programs in this group)_
 - `synth_frontend` — Shared SystemVerilog-frontend selection logic.
 - `synth_handoff_netlist_check` — Step 14 on the tool path: judge the synthesis HANDOFF NETLIST, not its recipe.
 - `synth_netlist_check` — Deterministic synthesis netlist validation checker.
-- `table_lut_synth` — a DETERMINISTIC solver for the CVDP TABLE-DRIVEN COMBINATIONAL family: a combinational function FULLY specified by an enumerated table st...
+- `table_lut_synth` — Literal tables with a complete domain and source-bound port declarations.
 - `tap_row_coverage_check` — does every active cell have a well tie in ITS OWN WELL ISLAND within the distance the PDK's DRC deck requires? Judged on the TOOL's DEF.
 - `tapeout_checklist_gen` — emit Step 36 (v2.3) reports/audit/tapeout_checklist.json.
 - `tapeout_declaration_gen` — Write the initial tapeout contract or measure the final GDS with KLayout.
@@ -1394,7 +1394,7 @@ _(no programs in this group)_
 - `tb_vcs_only_construct_remediate` — ORGANIC #717
 - `testbench_gen` — emit unit testbenches from L10 test_cases.
 - `thermal_screen_check` — power-density / junction-temperature screen.
-- `threshold_ladder_synth` — deterministic SOLVER for the SENSOR THRESHOLD LADDER WITH CHANGE-DIRECTION OUTPUT family (spec -> RTL).
+- `threshold_ladder_synth` — Threshold ladders with source-bound direction, reset state and clock events.
 - `tier_d_interconnect_detect` — Tier-D advanced-interconnect detection predicates (v0.1.90).  _[v0.1.90]_
 - `tilelink_protocol_synth` — TileLink-class protocol synth helper.  _[v0.1.84]_
 - `tpm_protocol_synth` — TPM 2.0 trusted-platform-module protocol synth helper.  _[v0.1.84]_
@@ -1411,7 +1411,7 @@ _(no programs in this group)_
 - `vacuous_testbench_check` — Phase-2 gate against VACUOUS testbenches.
 - `valid_ready_independence_check` — a producer's VALID must not wait on the consumer's READY.
 - `vector_op_rtl_gen` — deterministic vector-operation → RTL generator.  _[v0.1.8]_
-- `vector_ops_synth` — deterministic SOLVER for the VECTOR-MANIPULATION family (spec -> RTL): bit/byte reverse, sign/zero-extend, replicate, split, concat-reorder.
+- `vector_ops_synth` — Emit input-specified vector reverse and extension structures, or return None.
 - `verdict` — the ONE step-verdict vocabulary of the flow, and its ONE cascade rule.
 - `verify_fail_triage` — mechanical CVDP fail-mode classifier (ORGANIC #534).
 - `verilator_coverage_measure` — v0.53 plugin gate  _[v0.53]_
@@ -1423,9 +1423,9 @@ _(no programs in this group)_
 - `vibe_ic_one_shot_runner` — Public all entry for the step-table runner.
 - `vibeic_temp` — One Vibe-IC temporary root, with execution-owned allocation and cleanup.
 - `wafer_space_precheck` — Run the official wafer.space flow with LibreLane's typed initial state.
-- `waveform_ext_synth` — DETERMINISTIC waveform → RTL synthesizer, COMPLEMENT to ``waveform_truth_table_synth.py`` (v1.1.76 completeness wave-2 absorption).
+- `waveform_ext_synth` — Complete waveform relations outside the canonical waveform grammar.
 - `waveform_table_conformance_check` — ENVELOPE A — COMBINATIONAL truth-table: NO clk column AND no register idiom in the table. Pure input→output value match per row; zero tim...
-- `waveform_truth_table_synth` — DETERMINISTIC combinational-waveform → RTL synthesizer (v1.1.38 clean-room §4.2 absorption).
+- `waveform_truth_table_synth` — Boolean and observable-state RTL from complete waveform relations.
 - `wishbone_protocol_synth` — Wishbone B4 protocol synth helper.  _[v0.1.85]_
 - `worked_example_sequence_oracle_check` — deterministic emit gate that turns a spec's PROSE input→output worked example into a self-checking oracle.
 - `xlsx_extract` — Extract tables from .xlsx spec documents into JSON.

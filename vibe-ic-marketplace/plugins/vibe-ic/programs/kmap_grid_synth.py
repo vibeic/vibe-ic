@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""kmap_grid_synth.py — DETERMINISTIC Karnaugh-map → RTL synthesizer
-(v1.1.38 clean-room §4.2 absorption).
-
-USAGE
------
-    python3 kmap_grid_synth.py --prompt <prompt.txt> --top TopModule [--out s.sv]
-
-EXIT CODES
-----------
-    0  synthesized + emitted (exact don't-care-free grid)
-    2  SKIP — outside the envelope (don't-care / unparseable / not a K-map)"""
+"""Emit input-specified complete Karnaugh grid structures, or return None."""
 from __future__ import annotations
 
 import argparse
@@ -87,18 +77,6 @@ def _parse_kmap(prompt: str) -> Optional[Tuple[List[str], List[str], List[str], 
     col_label = lines[col_i].strip() if col_i >= 0 else ""
     col_bits = _label_bits(col_label)
     row_bits = _label_bits(row_label)
-    code_w = len(col_codes[0])
-    # COMPRESSED layout (VE-v2 twin): the code line carries NO row label (just the
-    # column codes), and the line above lists ALL axis bits as ONE combined label
-    # (e.g. `x[1]x[2]x[3]x[4]` over a `00 01 11 10` code line). The standard K-map
-    # reading is column-axis = the FIRST code_w bits, row-axis = the REMAINING bits.
-    # We only take this branch when the separate row label is absent and the combined
-    # label has more bits than the column-code width (so the split is unambiguous);
-    # the row-code-width validation below still cross-checks the split.
-    if (not row_bits) and col_bits and len(col_bits) > code_w \
-            and all(len(c) == code_w for c in col_codes):
-        row_bits = col_bits[code_w:]
-        col_bits = col_bits[:code_w]
     if not col_bits or not row_bits:
         return None
     # validate widths: each col code length == #col_bits; each row label len == #row_bits
@@ -111,6 +89,11 @@ def _parse_kmap(prompt: str) -> Optional[Tuple[List[str], List[str], List[str], 
             return None
         row_codes.append(rcode)
         grid.append(cells)
+    for codes, bits in ((col_codes, col_bits), (row_codes, row_bits)):
+        if sorted(int(code, 2) for code in codes) != list(range(1 << len(bits))):
+            return None
+    if len(set(col_bits + row_bits)) != len(col_bits + row_bits):
+        return None
     return col_bits, row_bits, col_codes, (row_codes, grid)
 
 
@@ -242,7 +225,6 @@ def synth(prompt: str, top: str = "TopModule", *, contract=None) -> Optional[str
     # Every K-map axis bit must be a DECLARED input port (matching the waveform
     # synth's own all-columns-are-ports guard). The axis labels are read purely
     # from the grid LAYOUT, so a case-mismatched (`A`/`B` vs ports `a`/`b`) or a
-    # stray bare-word header makes the emitted SOP reference UNDECLARED signals
     # (the real ports go unused) — a wrong sample the synth must not author. A
     # bracketed bit-select `x[0]` is valid iff its base `x` is a declared port.
     # (Step-2.7 §4.05.) chip-AGNOSTIC: structural name/width checks only.
@@ -281,7 +263,6 @@ def synth(prompt: str, top: str = "TopModule", *, contract=None) -> Optional[str
     # emit module with the prompt's exact (original-case) port list. PRESERVE the
     # declared bit RANGE verbatim (`[hi:lo]`) rather than normalising to `[w-1:0]`:
     # the K-map axis labels (and hence the emitted SOP) use the prompt's own bit
-    # indices — a 1-based `input [4:1] x` (VE-v2 twin) means the SOP references
     # x[1..4], which a normalised `[3:0]` decl would push out of range. The host
     # connects a same-width net LSB-aligned, so any contiguous range works.
     decl = []

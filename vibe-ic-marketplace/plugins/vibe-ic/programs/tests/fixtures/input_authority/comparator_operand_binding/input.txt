@@ -1,0 +1,5 @@
+An unsigned combinational comparator.
+greater is 1 exactly when beta > alpha; less is 1 exactly when beta < alpha;
+equal is 1 exactly when beta == alpha. These three flags are otherwise zero.
+module CompareNeutral(input [4:0] alpha,input [4:0] beta,output greater,output less,output equal);
+endmodule

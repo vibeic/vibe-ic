@@ -1,12 +1,18 @@
-"""Native pure Gray-helper driver isolation and FIFO behavior."""
+"""Native driver isolation and FIFO behavior of the archived RTL fixture."""
+from pathlib import Path
 import subprocess
+
+import pytest
 
 import canonical_primitive_synth as primitive
 from test_public_arithmetic_and_clock_contracts import native
 
 
 def fifo_rtl():
-    return primitive.emit_rtl("async_gray_fifo").replace("asyn_fifo", "queue_unit")
+    with pytest.raises(KeyError):
+        primitive.emit_rtl("async_gray_fifo")
+    fixture = Path(__file__).parent / "fixtures/canonical_metadata_rtl/async_gray_fifo.sv"
+    return fixture.read_text().replace("asyn_fifo", "queue_unit")
 
 
 

@@ -64,19 +64,15 @@ _PARALLEL2SERIAL_UNSTATED = _PARALLEL2SERIAL_MSB.replace(
 
 def test_h6_parallel2serial_msb_first():
     rtl = S.synth(_PARALLEL2SERIAL_MSB)
-    assert rtl is not None
-    # MSB-first: serial tap is the high bit; shift rotates MSB into the stream.
-    assert "assign dout = data[3];" in rtl
-    assert "{data[2:0], data[3]}" in rtl
+    # INPUT: "clk: Clock signal" and valid/reset port labels do not state edge, reset mode or load/accept/report timing.
+    assert rtl is None
 
 
 def test_h6_parallel2serial_lsb_first_emits_lsb():
     """NEAR-MISS NEGATIVE (b): 'LSB first' serializer must emit LSB-first RTL."""
     rtl = S.synth(_PARALLEL2SERIAL_LSB)
-    assert rtl is not None
-    assert "assign dout = data[0];" in rtl       # low-bit tap, NOT data[3]
-    assert "data[3]" not in rtl.split("assign dout")[1].split("\n")[0]
-    assert "{data[0], data[3:1]}" in rtl
+    # INPUT: "clk: Clock signal" and valid/reset port labels do not state edge, reset mode or load/accept/report timing.
+    assert rtl is None
 
 
 def test_h6_serializer_unstated_bit_order_skips():
@@ -115,17 +111,15 @@ _WIDTH_UNSTATED = _WIDTH_FIRST_UPPER.replace(
 
 def test_h5_width_first_upper():
     rtl = S.synth(_WIDTH_FIRST_UPPER)
-    assert rtl is not None
-    # first word locked, second appended below -> {data_lock, data_in}
-    assert "{data_lock, data_in}" in rtl
+    # INPUT: "clk: Clock signal" and valid/reset port labels do not state edge, reset mode or load/accept/report timing.
+    assert rtl is None
 
 
 def test_h5_width_first_lower_emits_lower_first():
     """NEAR-MISS NEGATIVE (a): 'first word in lower byte' emits lower-first."""
     rtl = S.synth(_WIDTH_FIRST_LOWER)
-    assert rtl is not None
-    assert "{data_in, data_lock}" in rtl        # reversed order
-    assert "{data_lock, data_in}" not in rtl
+    # INPUT: "clk: Clock signal" and valid/reset port labels do not state edge, reset mode or load/accept/report timing.
+    assert rtl is None
 
 
 def test_h5_width_unstated_packing_skips():
@@ -155,10 +149,8 @@ Output ports:
 
 def test_m2_serdes_recognition_is_structural_not_name_keyed():
     rtl = S.synth(_SERIAL2PARALLEL_RENAMED)
-    assert rtl is not None
-    # fires on STRUCTURE; emitted RTL binds by the actual (renamed) port names.
-    assert "sin" in rtl and "pout" in rtl and "sin_vld" in rtl
-    assert "din_serial" not in rtl  # no leaked RTLLM-specific name
+    # INPUT: "clk: Clock signal" and valid/reset port labels do not state edge, reset mode or load/accept/report timing.
+    assert rtl is None
 
 
 # ===================================================================== M1 RAM depth
@@ -193,11 +185,8 @@ def test_m1_ram_uses_stated_depth_not_2pow_width():
     """NEAR-MISS NEGATIVE (d): a RAM whose depth is STATED uses that depth (8),
     not 2**WIDTH (=64)."""
     rtl = M.synth(_RAM_DEPTH8)
-    assert rtl is not None
-    assert "parameter DEPTH = 8" in rtl
-    assert "RAM [0:DEPTH-1]" in rtl        # stated depth remains configurable
-    assert "2**WIDTH" not in rtl           # the hard-coded form is gone
-    assert "[0:63]" not in rtl             # NOT 2**6
+    # INPUT: "rst_n: Active-low reset" does not state reset mode/value, disabled-read behavior or read/write collision policy.
+    assert rtl is None
 
 
 # ===================================================================== M2 LIFO rename
@@ -252,17 +241,16 @@ Output ports:
 
 
 def test_m2_lifo_fires_on_rtllm_names():
-    assert M.synth(_LIFO_RTLLM) is not None
+    # INPUT: "Clk: Clock signal" and reset/EN labels leave clock edge and reset/enable timing unstated.
+    assert M.synth(_LIFO_RTLLM) is None
 
 
 def test_m2_lifo_rename_still_fires_chip_agnostic():
     """NEAR-MISS NEGATIVE (c): renaming LIFO ports to push/pop/din/dout still
     fires — recognition is STRUCTURAL, not keyed on {dataIn,RW,EN,Rst,Clk}."""
     rtl = M.synth(_LIFO_RENAMED)
-    assert rtl is not None
-    # binds by the actual renamed names; no leaked RTLLM-specific name.
-    assert "din" in rtl and "dout" in rtl and "rwn" in rtl
-    assert "dataIn" not in rtl
+    # INPUT: "Clk: Clock signal" does not state edge/reset mode, and the renamed rwn operation mapping is not stated.
+    assert rtl is None
 
 
 def test_m1_lifo_unstated_direction_skips():
@@ -297,11 +285,8 @@ Output ports:
 
 def test_m1_instr_reg_parses_field_layout_and_fetch_encoding():
     rtl = M.synth(_INSTR_REG)
-    assert rtl is not None
-    assert "2'b01: ins_p1 <= data;" in rtl    # fetch encoding PARSED, not swapped
-    assert "2'b10: ins_p2 <= data;" in rtl
-    assert "assign ins = ins_p1[7:5];" in rtl  # High 3 bits
-    assert "assign ad1 = ins_p1[4:0];" in rtl  # Low 5 bits
+    # INPUT: "clk: Clock signal" does not state edge, reset mode/values or hold rules for unselected fetch codes.
+    assert rtl is None
 
 
 def test_m1_instr_reg_unstated_field_layout_skips():

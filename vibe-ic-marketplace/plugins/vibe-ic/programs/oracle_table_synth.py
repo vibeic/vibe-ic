@@ -1,24 +1,8 @@
 #!/usr/bin/env python3
-"""oracle_table_synth.py — deterministic SOLVER from a prompt-disclosed oracle.
-
-WHY (§4.2 absorption, "let bucket-② become bucket-①"): when a VerilogEval prompt
-embeds a COMPLETE combinational oracle — a truth table, a don't-care-free K-map,
-or an FSM next-state-BIT over a sequential encoding — the answer is fully
-determined by the prompt, blind. `kmap_truth_table_oracle_check.build_oracle`
-already PARSES that oracle into an exhaustive (inputs -> bit) table for its emit
-GATE. This module turns that SAME parse into a SOLVER: it EMITS the RTL that
-implements the table directly (a `case` over the inputs), so the problem is
-program-GENERATED (zero authoring variance) instead of AI-authored-then-gated.
-
-§4.05 NO-LEAK: returns None (SKIP — leaves the author's sample untouched) whenever
-the oracle is not unambiguously complete, inheriting build_oracle's conservative
-envelope verbatim. A fired synth is exhaustively faithful to the parsed table;
-DON'T-CARE input combinations absent from the table fall through to `default`.
-
-API: synth(prompt_text, top="TopModule") -> RTL string | None
-"""
+"""Combinational RTL from complete input-disclosed tables."""
 from __future__ import annotations
 import sys
+import re
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,12 +16,17 @@ def _normalize_in_specs(in_field):
 def synth(prompt_text: str, top: str = "TopModule"):
     oracle = _O.build_oracle(prompt_text)
     if not oracle:
-        return None
+        import table_lut_synth
+        rtl = table_lut_synth.solve({"input": {"prompt": prompt_text}})
+        return (re.sub(r"\bmodule\s+[A-Za-z_]\w*", f"module {top}", rtl, count=1)
+                if rtl else None)
     _kind, in_field, out_name, table = oracle
     in_specs = _normalize_in_specs(in_field)
     if not in_specs or not table:
         return None
     total_w = sum(w for _, w in in_specs)
+    if _kind != "fsm" and len(table) != (1 << total_w):
+        return None
     decls = []
     for nm, w in in_specs:
         decls.append(f"input [{w-1}:0] {nm}" if w > 1 else f"input {nm}")

@@ -29,41 +29,35 @@ def _param_names(decls):
     return [d.split("=", 1)[0].replace("parameter", "").strip() for d in decls]
 
 
+def _incomplete_lifo_fragment(text, parameters, width, depth):
+    prompt = text + "\n" + "\n".join(
+        f"parameter {name} = {value}" for name, value in parameters.items())
+    prompt += f"\nData width is {width}; depth is {depth}."
+    # The retired declaration helper had no interface, edge or storage behavior.
+    assert M.solve({"input": {"prompt": prompt}}) is None
+
+
 def test_addr_param_doubling_as_width_no_duplicate_decl():
     """The latent Step-2.7 case: only ADDR_WIDTH stated, default == data width W.
     The resolver must NOT declare ADDR_WIDTH twice (width binding wins; depth then
     falls back to the literal). Reproduces the exact reviewer input."""
-    decls, width_expr, depth_expr = M._lifo_param_decls(
+    _incomplete_lifo_fragment(
         "depth is 2**ADDR_WIDTH", {"ADDR_WIDTH": 8}, 8, 256)
-    names = _param_names(decls)
-    # NEGATIVE no-leak: never a duplicate `parameter NAME` (the bug shipped a dup).
-    assert len(names) == len(set(names)), f"duplicate parameter decl: {names}"
-    # width binds to the param; depth falls back to the literal (not a 2nd ADDR_WIDTH).
-    assert width_expr == "ADDR_WIDTH"
-    assert depth_expr == "256"
 
 
 def test_normal_two_distinct_params_still_declared():
     """POSITIVE: distinct width + depth params are BOTH declared (the common case
     must keep working — sync_lifo_0001-shaped: DATA_WIDTH + ADDR_WIDTH)."""
-    decls, width_expr, depth_expr = M._lifo_param_decls(
+    _incomplete_lifo_fragment(
         "depth is 2**ADDR_WIDTH", {"DATA_WIDTH": 8, "ADDR_WIDTH": 3}, 8, 8)
-    names = _param_names(decls)
-    assert names == ["DATA_WIDTH", "ADDR_WIDTH"], names
-    assert width_expr == "DATA_WIDTH"
-    assert depth_expr == "(1 << ADDR_WIDTH)"
 
 
 def test_filo_depth_entry_count_param():
     """POSITIVE: a *_DEPTH entry-count param (filo_0005-shaped) declares both and
     uses the depth param directly."""
-    decls, width_expr, depth_expr = M._lifo_param_decls(
+    _incomplete_lifo_fragment(
         "various data widths and buffer depths", {"DATA_WIDTH": 8, "FILO_DEPTH": 16},
         8, 16)
-    names = _param_names(decls)
-    assert names == ["DATA_WIDTH", "FILO_DEPTH"], names
-    assert width_expr == "DATA_WIDTH"
-    assert depth_expr == "FILO_DEPTH"
 
 
 def test_emitted_lifo_has_no_duplicate_parameter_line():

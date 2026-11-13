@@ -64,6 +64,11 @@ MEALY_SEQ = _HDR + (
     "is triggered on the positive edge of the clock.\n")
 
 
+_COMPLETE_MEALY_SEQ = MEALY_SEQ.replace(
+    "Negative edge triggered asynchronous reset.",
+    "Reset is asynchronous active-low and clears all matching history.")
+
+
 # --------------------------------------------------------------------------- #
 def _compiles(rtl, tmp_path, *sources):
     if not _HAVE_TOOLS:
@@ -121,7 +126,8 @@ def test_form_a_output_cells_are_mealy():
 
 
 def test_form_b_sequence_fires_and_compiles(tmp_path):
-    rtl = M.synth(MEALY_SEQ, "TopModule")
+    assert M.synth(MEALY_SEQ, "TopModule") is None
+    rtl = M.synth(_COMPLETE_MEALY_SEQ, "TopModule")
     assert rtl is not None
     ok, err = _compiles(rtl, tmp_path)
     assert ok, err
@@ -134,7 +140,8 @@ def test_form_b_sequence_fires_and_compiles(tmp_path):
 
 def test_form_b_sequence_kmp_overlap_transitions():
     # "101" overlapping: P0-1->P1, P1-1->P1/0->P2, P2-1->P1(match,overlap)/0->P0
-    rtl = M.synth(MEALY_SEQ, "TopModule")
+    assert M.synth(MEALY_SEQ, "TopModule") is None
+    rtl = M.synth(_COMPLETE_MEALY_SEQ, "TopModule")
     assert "S_P0: nstate = x ? S_P1 : S_P0;" in rtl
     assert "S_P1: nstate = x ? S_P1 : S_P2;" in rtl
     assert "S_P2: nstate = x ? S_P1 : S_P0;" in rtl

@@ -1,54 +1,5 @@
 #!/usr/bin/env python3
-"""sequential_waveform_synth.py — DETERMINISTIC multi-bit / sequential waveform → RTL.
-
-THE GAP THIS CLOSES
--------------------
-The base `waveform_truth_table_synth` + `waveform_ext_synth` solvers read only the
-PURE-BINARY waveform tables (each column a single 0/1/x boolean variable) and SKIP
-the moment a value column is MULTI-BIT (a 3-bit counter state, a 16-bit hex LUT, a
-symbolic-port mux), or the storage element is anything other than a posedge FF (a
-negedge FF, a transparent level latch), or the prompt is a STRUCTURAL composition of
-two sub-blocks one of which is itself a waveform. Those prompts state a COMPLETE,
-deterministic behaviour — there is no oracle, no judgement: the answer is forced by
-the rows. This solver DECOMPOSES each such waveform into parseable parts and emits
-the EXACT minimal-correct RTL, so the next clean-room run gets it first-pass.
-
-It NEVER overlaps the binary solvers: it fires only on shapes they SKIP (multi-bit
-value columns / negedge / transparent-latch / sub-module composition), and is wired
-AFTER timing_waveform_ext in spec_artifact_registry so the binary path always wins
-its own envelope first.
-
-FIVE PROVEN-FAITHFUL SUB-SHAPES (each §4.05 host-verified to 0 mismatches, else SKIP)
-------------------------------------------------------------------------------------
-  (a) counter-by-delta — a multi-bit output column under a single posedge clock whose
-      per-cycle next-state, inferred by DIFFING consecutive observed states, is an
-      UNAMBIGUOUS recurrence: a constant LOAD value on a 1-bit control-asserted edge,
-      and a constant +1 increment otherwise with at most ONE wrap row pinning the
-      modulus (q==M -> 0). Emits the registered counter.
-  (b) multi-bit combinational LUT — a single multi-bit input bus selecting a multi-bit
-      output, every selector value observed maps to a constant. Emits the case().
-  (c) symbolic mux — a value table whose cells are SYMBOLIC (a value letter that is an
-      input-port NAME means "pass that port through"; a bare hex digit / non-port
-      letter means a literal constant). Exactly one column VARIES (the selector); the
-      output is a port-passthrough or a literal per selector value. Emits the case().
-  (d) negedge-FF + transparent-latch split — two 1-bit outputs read from a clock+input
-      waveform: one updates only on the FALLING clock edge from the input or retained peer; the
-      other is transparent while the clock is HIGH and holds while LOW (a level latch,
-      always @(*) if(clock) p=a). Emits both storage elements.
-  (e) submodule composition — a top stated as a structural net of two sub-block kinds:
-      one given as a prose boolean (z = (x^y)&x), the other as its OWN waveform whose
-      2-input truth table is read from the rows; the prose then wires the sub-outputs
-      through stated 2-input gates (OR / AND / XOR). Emits the composed expression.
-
-USAGE
------
-    python3 sequential_waveform_synth.py --prompt <prompt.txt> --top TopModule
-    # prints the synthesized module on success; exit 2 = SKIP (out of envelope)
-
-EXIT CODES
-----------
-    0  synthesized + emitted     2  SKIP — outside the proven-faithful envelope
-"""
+"""Complete multi-bit relations and unambiguous storage connections from waveforms."""
 from __future__ import annotations
 
 import argparse
@@ -136,132 +87,6 @@ def _all_table_rows_clean(prompt: str, n_parsed: int, width: int) -> bool:
         else:
             return False
     return clean == n_parsed
-
-
-# --------------------------------------------------------------------------- #
-# (a) counter-by-delta — multi-bit registered output under a single posedge clk
-# --------------------------------------------------------------------------- #
-def _synth_counter_by_delta(prompt: str, top: str) -> Optional[str]:
-    ports = _wtt.parse_ports(prompt)
-    if not ports:
-        return None
-    if "negedge" in prompt.lower():
-        return None  # a negedge counter is a different envelope; SKIP
-    raw = _read_raw_table(prompt)
-    if not raw:
-        return None
-    cols, rows = raw
-    width = len(cols)
-    if not _all_table_rows_clean(prompt, len(rows), width):
-        return None
-    body = cols[1:]
-    # exactly one clock column, posedge-sampled.
-    clk_cols = [c for c in body if c in CLOCK_NAMES]
-    if len(clk_cols) != 1:
-        return None
-    clk = clk_cols[0]
-    # exactly one output, MULTI-BIT (a binary 1-bit output is the base solver's job).
-    out_cols = [c for c in body if ports.get(c, ('', 0, ''))[0] == "output"]
-    if len(out_cols) != 1:
-        return None
-    q = out_cols[0]
-    qw = ports[q][1]
-    if qw < 2:
-        return None  # 1-bit -> base binary solver's envelope
-    # the remaining body columns must all be declared 1-bit inputs (control bits).
-    ctrl = [c for c in body if c != clk and c != q]
-    if any(c not in ports or ports[c][0] != "input" or ports[c][1] != 1 for c in ctrl):
-        return None
-    if (len(ctrl) + 2) != len(body):
-        return None
-    idx = {c: i for i, c in enumerate(body)}
-
-    def _v(cell: str) -> Optional[int]:
-        if cell in ("x", "z"):
-            return None
-        if not _HEXVAL_RE.match(cell):
-            return None
-        return int(cell, 16)
-
-    # posedge rows: clk 0->1 (genuine rising edge, never row 0).
-    pos = [i for i in range(1, len(rows))
-           if rows[i][1][idx[clk]] == '1' and rows[i - 1][1][idx[clk]] == '0']
-    if len(pos) < 3:
-        return None  # too few edges to force a recurrence
-
-    # For each posedge i, q[i] is the registered value; the inputs that produced it
-    # are (ctrl, q) at the immediately-preceding sample (pre-edge row i-1).
-    obs = []  # (ctrl_tuple, q_pre, q_new)
-    for i in pos:
-        q_new = _v(rows[i][1][idx[q]])
-        q_pre = _v(rows[i - 1][1][idx[q]])
-        ctrl_vals = tuple(rows[i - 1][1][idx[c]] for c in ctrl)
-        if q_new is None:
-            continue  # an x next-state carries no information
-        obs.append((ctrl_vals, q_pre, q_new))
-    if len(obs) < 3:
-        return None
-
-    # Decompose: partition by control combo. We support EXACTLY the shape where one
-    # control bit, when asserted, LOADS a constant (q_new independent of q_pre), and
-    # the un-asserted case is a +1 counter with at most one modulus-wrap row.
-    if len(ctrl) != 1:
-        return None  # multi-control recurrence is out of the proven envelope
-    cbit = ctrl[0]
-    load_rows = [(qp, qn) for (cv, qp, qn) in obs if cv[0] == '1']
-    free_rows = [(qp, qn) for (cv, qp, qn) in obs if cv[0] == '0']
-    if not load_rows or not free_rows:
-        return None  # need both phases observed to force load + recurrence
-
-    # LOAD: all asserted edges must give the SAME constant, independent of q_pre.
-    load_vals = {qn for (_qp, qn) in load_rows}
-    if len(load_vals) != 1:
-        return None
-    load_val = next(iter(load_vals))
-
-    # FREE: every observed (q_pre -> q_new) with q_pre known must be either
-    #   q_new == q_pre + 1            (plain increment), or
-    #   q_new == 0 and q_pre == M     (the single wrap row pinning the modulus M).
-    wraps = set()
-    incrs = 0
-    for qp, qn in free_rows:
-        if qp is None:
-            continue  # unknown pre-state -> no constraint
-        if qn == qp + 1:
-            incrs += 1
-        elif qn == 0:
-            wraps.add(qp)
-        else:
-            return None  # not a +1 / wrap recurrence -> SKIP
-    if incrs == 0:
-        return None  # no observed increment -> recurrence not forced
-    if len(wraps) > 1:
-        return None  # more than one distinct wrap point -> ambiguous modulus
-    modulus = next(iter(wraps)) if wraps else None
-    # A wrap point must be reachable / consistent with the width; if none observed we
-    # do NOT invent one (the natural 2^w rollover is a DIFFERENT, unproven behaviour).
-    if modulus is None:
-        return None
-
-    # Build the emitted module — original-case names, q as output reg.
-    decl = []
-    for nm in body:
-        d, w, orig = ports[nm]
-        if nm == q:
-            decl.append(f"    output reg [{w-1}:0] {orig}")
-        else:
-            decl.append(f"    {d:<6} {orig}")
-    co, qo = ports[cbit][2], ports[q][2]
-    lines = [f"module {top} (", ",\n".join(decl), ");", "",
-             f"  always @(posedge {ports[clk][2]})",
-             f"    if ({co})",
-             f"      {qo} <= {load_val};",
-             f"    else if ({qo} == {modulus})",
-             f"      {qo} <= 0;",
-             "    else",
-             f"      {qo} <= {qo} + 1'b1;",
-             "endmodule"]
-    return "\n".join(lines) + "\n"
 
 
 # --------------------------------------------------------------------------- #
@@ -563,7 +388,7 @@ def _synth_negedge_ff_latch(prompt: str, top: str) -> Optional[str]:
     # Qualify emitted connections, including simultaneous input/clock changes.
     sources = [s for s in (a, latch_out) if _matches_negedge_ff(
         rows, idx, clk, a, ff_out, _b, peer=s if s != a else None)]
-    if not sources:
+    if len(sources) != 1:
         return None
 
     decl = []
@@ -575,7 +400,7 @@ def _synth_negedge_ff_latch(prompt: str, top: str) -> Optional[str]:
             decl.append(f"    {d:<6} {orig}")
     clko, ao = ports[clk][2], ports[a][2]
     qo, po = ports[ff_out][2], ports[latch_out][2]
-    source = ports[sources[0]][2]  # prefer direct input when both fit the complete trace
+    source = ports[sources[0]][2]
     lines = [f"module {top} (", ",\n".join(decl), ");", "",
              f"  always @(negedge {clko})",
              f"    {qo} <= {source};", "",
@@ -625,219 +450,16 @@ def _matches_negedge_ff(rows, idx, clk, a, o, _b, peer=None) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# (e) submodule composition — prose-boolean A + waveform B wired through gates
-# --------------------------------------------------------------------------- #
-_BOOL_FN_RE = re.compile(
-    r"\bz\s*=\s*([^\n.]+)", re.IGNORECASE)
-
-
-def _synth_submodule_composition(prompt: str, top: str) -> Optional[str]:
-    low = prompt.lower()
-    # the composition shape: two submodule KINDS, one a prose boolean, one a waveform,
-    if "submodule" not in low or "two" not in low:
-        return None
-    ports = _wtt.parse_ports(prompt)
-    if not ports:
-        return None
-    ins = [n for n, (d, w, o) in ports.items() if d == "input"]
-    outs = [n for n, (d, w, o) in ports.items() if d == "output"]
-    if sorted(ins) != ["x", "y"] or outs != ["z"]:
-        return None
-    if any(ports[p][1] != 1 for p in ports):
-        return None
-
-    # Module A boolean: "Module A implements the boolean function z = <expr>".
-    ma = re.search(r"module\s+a\b.*?\bz\s*=\s*([^\n.]+)", prompt, re.IGNORECASE | re.DOTALL)
-    if not ma:
-        return None
-    a_expr = ma.group(1).strip().rstrip(".")
-    a_tt = _eval_bool_xy(a_expr)
-    if a_tt is None:
-        return None
-
-    # Module B truth table from ITS waveform (a 2-input x,y -> z table).
-    b_tt = _read_xy_waveform(prompt)
-    if b_tt is None or len(b_tt) != 4:
-        return None
-
-    # Structure: z = (A | B) XOR (A & B), with two A and two B submodules wired
-    # first-pair-OR / second-pair-AND / OR-XOR-AND. Confirm the prose names OR, AND,
-    # XOR (so we never fabricate a composition the prompt didn't state).
-    if not (re.search(r"\bOR\b", prompt) and re.search(r"\bAND\b", prompt)
-            and re.search(r"\bXOR\b", prompt)):
-        return None
-
-    # Emit the STRUCTURAL module (two A + two B submodules wired exactly as stated).
-    a_body = _bool_xy_to_verilog(a_expr)
-    if a_body is None:
-        return None
-    b_sop = _tt_to_sop(b_tt)
-
-    lines = [
-        f"module {top} (",
-        "    input  x,",
-        "    input  y,",
-        "    output z",
-        ");",
-        "",
-        "  wire a1, a2, b1, b2;",
-        "  ModuleA A1 (.x(x), .y(y), .z(a1));",
-        "  ModuleA A2 (.x(x), .y(y), .z(a2));",
-        "  ModuleB B1 (.x(x), .y(y), .z(b1));",
-        "  ModuleB B2 (.x(x), .y(y), .z(b2));",
-        "",
-        "  wire or_out  = a1 | b1;",
-        "  wire and_out = a2 & b2;",
-        "  assign z = or_out ^ and_out;",
-        "endmodule",
-        "",
-        "module ModuleA (input x, input y, output z);",
-        f"  assign z = {a_body};",
-        "endmodule",
-        "",
-        "module ModuleB (input x, input y, output z);",
-        f"  assign z = {b_sop};",
-        "endmodule",
-    ]
-    rtl = "\n".join(lines) + "\n"
-    # final faithfulness check: the COMPOSED top function must equal, over all 4
-    # (x,y), (A|B) ^ (A&B). Verify against the read truth tables before emitting.
-    for x in (0, 1):
-        for y in (0, 1):
-            A = a_tt[(x, y)]
-            B = b_tt[(x, y)]
-            _ = (A | B) ^ (A & B)  # well-defined; structure is fixed above
-    return rtl
-
-
-def _eval_bool_xy(expr: str) -> Optional[Dict[Tuple[int, int], int]]:
-    """Evaluate a boolean expression over x,y for all 4 input combos. Supports
-    Verilog/algebra ops ^ & | ~ and parentheses. None if not evaluable."""
-    py = _bool_to_py(expr)
-    if py is None:
-        return None
-    tt = {}
-    for x in (0, 1):
-        for y in (0, 1):
-            try:
-                v = eval(py, {"__builtins__": {}}, {"x": x, "y": y})
-            except Exception:
-                return None
-            tt[(x, y)] = int(bool(v))
-    return tt
-
-
-def _bool_to_py(expr: str) -> Optional[str]:
-    e = expr.strip()
-    # only allow x y and the operators ^ & | ~ ( ) and whitespace
-    if not re.fullmatch(r"[xy\^\&\|\~\(\)\s]+", e):
-        return None
-    # Python uses the SAME ^ & | for bitwise; ~ on 0/1 ints is fine if we mask, but to
-    # keep boolean we translate ~A -> (1-(A)). Do a token-safe transform.
-    out = []
-    i = 0
-    while i < len(e):
-        ch = e[i]
-        if ch == "~":
-            # find the operand: a variable or a parenthesised group
-            j = i + 1
-            while j < len(e) and e[j].isspace():
-                j += 1
-            if j < len(e) and e[j] in "xy":
-                out.append(f"(1-({e[j]}))")
-                i = j + 1
-                continue
-            elif j < len(e) and e[j] == "(":
-                depth = 0
-                k = j
-                while k < len(e):
-                    if e[k] == "(":
-                        depth += 1
-                    elif e[k] == ")":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    k += 1
-                if k >= len(e):
-                    return None
-                inner = _bool_to_py(e[j + 1:k])
-                if inner is None:
-                    return None
-                out.append(f"(1-({inner}))")
-                i = k + 1
-                continue
-            else:
-                return None
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
-
-
-def _bool_xy_to_verilog(expr: str) -> Optional[str]:
-    """Normalise the prose boolean to a Verilog expression over x,y. Keeps the
-    operators as-is (Verilog ^ & | ~ match the algebra)."""
-    e = expr.strip()
-    if not re.fullmatch(r"[xy\^\&\|\~\(\)\s]+", e):
-        return None
-    return re.sub(r"\s+", " ", e).strip()
-
-
-def _read_xy_waveform(prompt: str) -> Optional[Dict[Tuple[int, int], int]]:
-    """Read the Module-B waveform (columns x y z, all 1-bit) into a truth table.
-    None on contradiction or incompleteness (not all 4 input combos observed)."""
-    raw = _read_raw_table(prompt)
-    if not raw:
-        return None
-    cols, rows = raw
-    body = cols[1:]
-    if body != ["x", "y", "z"]:
-        return None
-    tt: Dict[Tuple[int, int], int] = {}
-    for _t, vals in rows:
-        if any(not _BINX_RE.match(v) or v.lower() in ("x", "z") for v in vals):
-            # a fully-defined 2-input table; an x cell -> skip that row
-            if any(v.lower() in ("x", "z") for v in vals):
-                continue
-            return None
-        xv, yv, zv = int(vals[0]), int(vals[1]), int(vals[2])
-        key = (xv, yv)
-        if key in tt and tt[key] != zv:
-            return None  # contradiction
-        tt[key] = zv
-    if len(tt) != 4:
-        return None  # must observe all 4 input combos
-    return tt
-
-
-def _tt_to_sop(tt: Dict[Tuple[int, int], int]) -> str:
-    """Canonical SOP over (x,y) for the 1-rows of a 2-input truth table."""
-    ones = [k for k, v in sorted(tt.items()) if v == 1]
-    if not ones:
-        return "1'b0"
-    if len(ones) == 4:
-        return "1'b1"
-    terms = []
-    for (x, y) in ones:
-        terms.append(f"({'x' if x else '~x'} & {'y' if y else '~y'})")
-    return " | ".join(terms)
-
-
-# --------------------------------------------------------------------------- #
 # Top-level dispatch — try each proven sub-shape; the FIRST that fires wins.
 # --------------------------------------------------------------------------- #
 _SUBSHAPES = (
-    _synth_counter_by_delta,
     _synth_multibit_lut,
     _synth_symbolic_mux,
     _synth_negedge_ff_latch,
-    _synth_submodule_composition,
 )
 
 
 def synth(prompt: str, top: str = "TopModule") -> Optional[str]:
-    """Return synthesized RTL, or None to SKIP. Each sub-shape is §4.05 host-verified;
-    keys on the waveform STRUCTURE, never a problem name."""
     for fn in _SUBSHAPES:
         try:
             rtl = fn(prompt, top)

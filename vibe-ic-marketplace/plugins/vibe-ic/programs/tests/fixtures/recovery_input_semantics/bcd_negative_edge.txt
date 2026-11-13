@@ -1,0 +1,2 @@
+Implement a 2-digit BCD counter. On the negative edge of clk increment q by one in decimal, wrapping 99 to00. The synchronous active-high reset resets q to zero.
+module unit(input clk, input reset, output [7:0] q);endmodule
