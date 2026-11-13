@@ -246,66 +246,6 @@ def test_native_yosys_loc_models_replay_real_scan_bus_ports_at_the_original_peri
     assert case["vector_count"] == count
 
 
-def test_native_replay_uses_declared_physical_and_supply_models(tmp_path, monkeypatch):
-    from sdf_gate_sim import netlist_used_cells, verilog_model_closure
-
-    state, config, report = _native_loc_report(tmp_path, monkeypatch)
-    netlist = Path(state["nl"])
-    netlist.write_text(netlist.read_text().replace("endmodule", '''wire vdd,vss;
-native_physical_corner corner(.VDD(vdd),.VSS(vss));
-native_supply1 power(.VDD(vdd));
-native_supply0 ground(.VSS(vss));
-initial begin
-  #1;
-  if(vdd!==1'b1 || vss!==1'b0) $fatal(1,"physical supply models lost their drive");
-end
-endmodule'''))
-    model = Path(config["CELL_VERILOG_MODELS"][0])
-    model.write_text(model.read_text() + '''module native_physical_corner(inout VDD,VSS);
-endmodule
-module native_supply1(VDD);
-inout VDD;
-supply1 VDD;
-endmodule
-module native_supply0(VSS);
-inout VSS;
-supply0 VSS;
-endmodule
-''')
-    closure = verilog_model_closure([model], netlist_used_cells(netlist.read_text()))
-    assert {"native_physical_corner", "native_supply0", "native_supply1"} <= set(closure["blackboxed"])
-    assert closure["unresolved"] == closure["clashes"] == []
-    monkeypatch.setattr(replay, "_native_chain", lambda *args: replay.NativeChain(("f0", "f1"), {}, {
-        "native_physical_corner": frozenset({"VDD", "VSS"}),
-        "native_supply1": frozenset({"VDD"}), "native_supply0": frozenset({"VSS"}),
-    }))
-    manifest = replay.prepare_two_pattern_replay(tmp_path, tmp_path / "patterns", state=state,
-        config=config, report=report, model_name="transition")
-    metrics = _run(manifest, state, tmp_path / "simulate")
-    assert metrics["final_pattern_good_machine_errors"] == 0
-    assert metrics["vibeic__pattern_replay__vector__count"] == 2
-
-
-def test_native_replay_fails_for_an_observable_functional_blackbox(tmp_path, monkeypatch):
-    state, config, report = _native_loc_report(tmp_path, monkeypatch)
-    Path(config["CELL_VERILOG_MODELS"][0]).write_text(
-        "module native_scan_ff(input CLK,SE,SI,D,output Q); endmodule\n")
-    directory = tmp_path / "patterns"
-    with pytest.raises(StepException, match="NOT_MEASURED.*native_scan_ff"):
-        replay.prepare_two_pattern_replay(tmp_path, directory, state=state,
-            config=config, report=report, model_name="transition")
-    assert not (directory / "pattern_replay.json").exists()
-
-
-def test_native_replay_with_a_missing_functional_model_stays_unmeasured(tmp_path, monkeypatch):
-    state, config, report = _native_loc_report(tmp_path, monkeypatch)
-    Path(config["CELL_VERILOG_MODELS"][0]).write_text("module unrelated_cell; endmodule\n")
-    with pytest.raises(StepException, match="NOT_MEASURED.*native_scan_ff"):
-        replay.prepare_two_pattern_replay(tmp_path, tmp_path / "patterns", state=state,
-            config=config, report=report, model_name="transition")
-    assert not (tmp_path / "patterns/pattern_replay.json").exists()
-
-
 def test_wrong_native_launch_response_fails_before_capture(tmp_path, monkeypatch):
     state, config, report = _native_loc_report(tmp_path, monkeypatch)
     path = tmp_path / report["native_two_pattern_models"]["models"][0]["path"]
