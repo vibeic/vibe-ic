@@ -92,8 +92,9 @@ def eqy_scan_mode(project):
     if len(chains) != 1 or any(not chains[0].get(role) for role in ("scan_enable", "scan_in", "scan_out")):
         return None, "EQY needs one documented scan interface."
     chain = chains[0]
-    values = (fields.get("test_mode") or {}).get("functional_values") or {}
-    value = values.get(chain["scan_enable"])
+    mode = fields.get("test_mode")
+    values = mode.get("functional_values") if isinstance(mode, dict) else None
+    value = values.get(chain["scan_enable"]) if isinstance(values, dict) else None
     if type(value) is not int or value not in (0, 1):
         return None, "EQY needs the documented functional scan-enable level."
     preparation = Path(project) / "work/flow/chip/preparation.json"
