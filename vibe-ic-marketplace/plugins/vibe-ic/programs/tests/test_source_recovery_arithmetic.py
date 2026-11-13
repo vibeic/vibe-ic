@@ -36,6 +36,8 @@ def test_complete_stream_control_uses_the_supplied_edge(tmp_path, edge, active, 
     import test_accumulate_synth as inputs
     prompt = (inputs._MAC_PROMPT if family=="mac" else inputs._MAX_PROMPT)
     prompt += f"\nAll processing occurs on the {edge} clock edge.\n"
+    if family == "max":
+        prompt += "The input data_in and the stored maximum are unsigned.\n"
     rtl = accumulate.solve(inputs._rec("stream_control",prompt))
     assert rtl
     if family=="mac":

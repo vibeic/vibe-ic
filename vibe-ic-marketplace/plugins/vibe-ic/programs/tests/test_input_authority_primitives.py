@@ -323,3 +323,41 @@ Signed combinational multiplier with mathematical product overflow.
 - overflow (1 bit)
 """}}
     assert variants.solve(record) is None
+
+
+@pytest.mark.parametrize("slug,producer", [
+    ("variant_reverse_subtract", "variants"),
+    ("variant_twos_complement", "variants"),
+    ("bcd_negative_edge", "counters"),
+    ("mac_twos_complement", "acc"),
+    ("max_unsigned_positive", "acc"),
+    ("saturating_disabled_clear", "counters"),
+])
+def test_source_operand_domain_edge_and_inactive_action(tmp_path, slug, producer):
+    fixtures = Path(__file__).parent / "fixtures" / "recovery_input_semantics"
+    text = (fixtures / (slug + ".txt")).read_text()
+    module = {"variants": variants, "acc": acc, "counters": counters}[producer]
+    rtl = module.synth(text, "unit") if producer == "counters" else module.solve({"input": {"prompt": text}})
+    assert rtl
+    source = tmp_path / "design.sv"
+    source.write_text(rtl)
+    binary = tmp_path / "check.vvp"
+    build = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", str(binary), str(source),
+                            str(fixtures / (slug + ".sv"))], capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr
+    result = subprocess.run(["vvp", str(binary)], capture_output=True, text=True)
+    assert result.returncode == 0 and "CHECKED" in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("domain", ["two's-complement", "two’s complement", "sign-magnitude", "integer"])
+def test_division_does_not_invent_an_unsigned_domain(domain):
+    text = f"""Module name: RatioCheck
+Implement a combinational divider using {domain} arithmetic.
+Input ports:
+a: 4-bit dividend.
+b: 4-bit divisor.
+Output ports:
+q: 4-bit quotient.
+r: 4-bit remainder.
+"""
+    assert primitive.detect_shape(text) is None

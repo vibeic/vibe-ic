@@ -241,13 +241,13 @@ def _delta_task(record: dict) -> bool:
 # FAMILY 1 — running accumulator   acc <= acc + data   (on enable; reset -> 0)
 # =========================================================================== #
 def _try_accumulator(prompt: str, ins, outs, top) -> Optional[str]:
-    low = prompt.lower()
+    low = prompt.lower().replace("’", "\'")
     # must be a RUNNING / accumulating SUM of a streamed data input (not a one-shot
     # multi-operand add, not a*b, not min/max, not an average).
     if not re.search(r"accumulat|running\s+sum|running\s+total|keeps?\s+(?:a\s+)?"
                      r"running|adds?\s+(?:each|every|the\s+incoming)", low):
         return None
-    if re.search(r"(?<!un)\bsigned\b|saturat|clamp|average|mean|multiply[-\s]?accumulate|\bmac\b|\bmin(?:imum)?\b|"
+    if re.search(r"(?<!un)\bsigned\b|two'?s[-\s]+complement|sign[-\s]+magnitude|saturat|clamp|average|mean|multiply[-\s]?accumulate|\bmac\b|\bmin(?:imum)?\b|"
                  r"\bmax(?:imum)?\b|product", low):
         return None
     clk = _clk(ins)
@@ -336,13 +336,13 @@ def _try_accumulator(prompt: str, ins, outs, top) -> Optional[str]:
 # single running MAC -> SKIP (covered by the disqualifiers + the structural guards).
 # =========================================================================== #
 def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
-    low = prompt.lower()
+    low = prompt.lower().replace("’", "\'")
     if not re.search(r"multiply[-\s]?accumulate|\bmac\b|"
                      r"accumulat[^.\n]{0,40}product|product[^.\n]{0,40}accumulat", low):
         return None
     # plain INTEGER multiply only — a GF/fixed-point/pipelined/window MAC is disqualified
     # by _DISQUALIFY_RE (checked in solve()). Also SKIP a per-N windowed result.
-    if re.search(r"(?<!un)\bsigned\b|saturat|clamp|after\s+`?n`?\s+(?:valid\s+)?inputs|every\s+`?n`?\s+cycles|"
+    if re.search(r"sign[-\s]+magnitude|saturat|clamp|after\s+`?n`?\s+(?:valid\s+)?inputs|every\s+`?n`?\s+cycles|"
                  r"window|dot\s*product|\bstage\b|two[-\s]stage|2[-\s]stage", low):
         return None
     clk = _clk(ins)
@@ -392,6 +392,11 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
     ports.append(_decl("output", acc_out[0], acc_out[1], reg=True))
 
     acc = acc_out[0]
+    signed = bool(re.search(r"(?<!un)\bsigned\b|two'?s[-\s]+complement", low))
+    if signed and re.search(r"\bunsigned\b", low):
+        return None
+    update = (f"$signed({acc}) + ($signed({a[0]}) * $signed({b[0]}))" if signed
+              else f"{acc} + ({a[0]} * {b[0]})")
     rst_test = f"!{rst_name}" if active_low else rst_name
     sens = f"{clock_edge} {clk[0]}"
     if asynch:
@@ -404,7 +409,7 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
         f"        if ({rst_test})\n"
         f"            {acc} <= 0;\n"
         f"        else {guard}begin\n"
-        f"            {acc} <= {acc} + ({a[0]} * {b[0]});\n"
+        f"            {acc} <= {update};\n"
         f"        end\n"
         f"    end\n"
         f"endmodule\n")
@@ -414,7 +419,7 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
 # FAMILY 3 — running min / max   acc <= (data </> acc) ? data : acc  (on enable)
 # =========================================================================== #
 def _try_minmax(prompt: str, ins, outs, top) -> Optional[str]:
-    low = prompt.lower()
+    low = prompt.lower().replace("’", "\'")
     is_max = bool(re.search(r"running\s+max|maximum\s+(?:value\s+)?(?:seen|so\s+far|"
                             r"of\s+the\s+stream)|keeps?\s+track\s+of\s+the\s+max|"
                             r"peak\s+(?:value|detect)", low))
@@ -453,9 +458,11 @@ def _try_minmax(prompt: str, ins, outs, top) -> Optional[str]:
     # reset value MUST be stated for a min/max accumulator (min resets to a max
     # sentinel / first sample; max resets to 0 / a min sentinel). We require an
     # explicit "resets to 0" (max) or an explicit reset-value statement; else SKIP.
-    signed = bool(re.search(r"signed", low))
+    signed = bool(re.search(r"(?<!un)\bsigned\b|two'?s[-\s]+complement|sign[-\s]+magnitude", low))
     if signed:
         return None  # signed min/max sentinel handling is not pinned here -> SKIP
+    if not re.search(r"\bunsigned\b|\bnon[- ]?negative\b", low):
+        return None
     W = out_p[1]
     rv = None
     if is_max:

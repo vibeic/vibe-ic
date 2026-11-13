@@ -69,6 +69,13 @@ def _try_bcd_counter(prompt, ins, outs, top):
     if q is None:
         return None
     q_name, q_w = q
+    from canonical_primitive_synth import stated_clock_edge
+    clock_edge = stated_clock_edge(prompt, clk)
+    if clock_edge is None:
+        return None
+    if not re.search(r"reset\w*[^.\n]{0,80}?(?:" + re.escape(q_name.lower())
+                     + r"|counter|digits)[^.\n]{0,30}?\bto\s+(?:0|zero)\b", low):
+        return None
     ndig = q_w // 4
     if ndig < 2:
         return None  # single digit is the plain modulo-10 counter (other module)
@@ -137,7 +144,7 @@ def _try_bcd_counter(prompt, ins, outs, top):
     if ena_name is not None:
         body.append(f"  assign {ena_name} = enable[{ndig-1}:1];\n")
     body.append(f"  integer i;\n")
-    body.append(f"  always @(posedge {clk}) begin\n")
+    body.append(f"  always @({clock_edge} {clk}) begin\n")
     body.append(f"    if ({rst}) begin\n")
     body.append(f"      {q_name} <= 0;\n")
     body.append(f"    end else begin\n")
@@ -257,6 +264,14 @@ def _try_saturating(prompt, ins, outs, top):
     if gate == direction:
         return None
 
+    inactive = None
+    if re.search(r"\b" + re.escape(gate.lower()) + r"\s*=\s*0\b", low):
+        clear = re.search(r"\b" + re.escape(gate.lower()) + r"\s*=\s*0[^.\n]{0,80}?\b"
+                          + re.escape(q_name.lower()) + r"\s+(?:clears?|resets?)\s+to\s+(\d+)\b", low)
+        if clear is None or not cmin <= int(clear[1]) <= cmax:
+            return None
+        inactive = f" else {q_name} <= {int(clear[1])};"
+
     # ---- emit ----
     ports = [f"input {clk}"]
     sens = f"{clock_edge} {clk}"
@@ -276,7 +291,7 @@ def _try_saturating(prompt, ins, outs, top):
         f"        {q_name} <= {q_name} + 1;\n"
         f"      else if ({q_name} > {cmin} && !{direction})\n"
         f"        {q_name} <= {q_name} - 1;\n"
-        f"    end\n"
+        f"    end{inactive or ''}\n"
         f"  end\n"
     )
     return _emit(top, ports, body)

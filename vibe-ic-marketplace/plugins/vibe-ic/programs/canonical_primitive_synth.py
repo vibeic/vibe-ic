@@ -29,7 +29,7 @@ def stated_clock_edge(text: str, clock: str) -> Optional[str]:
     events = re.findall(r"\b(posedge|negedge)\s+" + re.escape(clock) + r"\b", text, re.I)
     for pattern in (
         r"\b(rising|falling|positive|negative)[ -]+clock[ -]+edge\b",
-        r"\b(rising|falling|positive|negative)[ -]+edge\s+of\s+(?:the\s+)?clock\b",
+        r"\b(rising|falling|positive|negative)[ -]+edge\s+of\s+(?:the\s+)?(?:clock|" + re.escape(clock) + r")\b",
         r"\b" + re.escape(clock) + r"\s*:\s*(rising|falling|positive|negative)[ -]+edge(?:[ -]+triggered)?\s+clock\b",
     ):
         events.extend(re.findall(pattern, text, re.I))
@@ -1055,9 +1055,19 @@ def _is_barrel_shifter(desc: str, mod: Optional[str], ports: set) -> bool:
 def _combinational_divider_contract(desc: str) -> Optional[Dict]:
     if not re.search(r"\bcombinational\b", desc, re.I) or not re.search(r"\bdivid", desc, re.I):
         return None
-    if re.search(r"(?<!un)\bsigned\b", desc, re.I) or extract_architecture_directives(desc):
+    if re.search(r"(?<!un)\bsigned\b|two[’']?s[-\s]+complement|sign[-\s]+magnitude", desc, re.I) or extract_architecture_directives(desc):
         return None
     records = _source_port_records(desc)
+    statements = _division_propositions(desc, records)
+    unsigned = any(p.owner == "target" and p.frame == "assertion" and not p.structural
+                   and re.search(r"\bunsigned\b", p.text)
+                   and re.search(r"\b(?:divid\w*|operands?)\b", p.text)
+                   and not is_denied(p.text) for p in statements)
+    if not unsigned:
+        operands = [r for r in records if r["direction"] == "in"]
+        if len(operands) != 2 or not all(re.search(r"\bunsigned\b", r["text"], re.I)
+                                         and not is_denied(r["text"]) for r in operands):
+            return None
     roles = {}
     for role, direction in (("dividend", "in"), ("divisor", "in"), ("quotient", "out"), ("remainder", "out")):
         record = _unique_role_record(records, role, {direction})

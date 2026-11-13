@@ -546,6 +546,7 @@ _INLINE_POS = {
 }
 
 _INLINE_MISSING = {
+    "combinational_long_divider": "unsigned/nonnegative operand domain or actual Verilog type/formula facts",
     'odd_clock_divider': 'edge/count phase and reset timing/output value',
     'frac_clock_divider_3p5': 'clock phase and reset timing/value',
     'pulse_detect_0to1to0': 'clock edge and reset timing/level/value',

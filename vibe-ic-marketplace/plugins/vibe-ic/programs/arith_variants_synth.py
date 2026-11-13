@@ -168,7 +168,7 @@ def _signed(name: str, signed: bool) -> str:
 # =========================================================================== #
 def _recognize_and_emit(record: dict, top: str, prompt: str,
                         ins: List[Port], outs: List[Port]) -> Optional[str]:
-    low = prompt.lower()
+    low = prompt.lower().replace("’", "\'")
 
     a = _find(ins, _A_NAMES)
     b = _find(ins, _B_NAMES)
@@ -182,11 +182,16 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
     if seq:
         return None
 
-    signed = bool(re.search(r"\bsigned\b|two'?s\s+complement", low))
+    if re.search(r"sign[-\s]+magnitude", low):
+        return None
+    signed = bool(re.search(r"\bsigned\b|two'?s[-\s]+complement", low))
     if re.search(r"\bunsigned\b", low) and not re.search(
-            r"two'?s\s+complement", low) \
+            r"two'?s[-\s]+complement", low) \
             and not re.search(r"(?<!un)\bsigned\b", low):
         signed = False
+
+    if signed and re.search(r"\bunsigned\b", low):
+        return None
 
     # ---- operation family ---------------------------------------------------#
     is_mul = bool(re.search(r"\bmultipl(?:y|ier|ication)\b", low))
@@ -206,7 +211,7 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
 
     # §4.05: a signed-ness-dependent flag (overflow/negative/borrow) but the
     # signed-ness is NOT stated -> SKIP (signed vs unsigned flag logic differ).
-    signedness_stated = bool(re.search(r"\b(un)?signed\b|two'?s\s+complement",
+    signedness_stated = bool(re.search(r"\b(un)?signed\b|two'?s[-\s]+complement",
                                        low))
     if (ovf or neg or borrow) and not signedness_stated:
         return None
@@ -246,6 +251,27 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
             return None
         return _emit_addsub_mode(top, ins, outs, a, b, res, mode, signed,
                                  zero, seq)
+
+    if is_sub:
+        equations = re.findall(r"\b" + re.escape(rname) + r"\s*(?:=|<=)\s*(\w+)\s*-\s*(\w+)\b", prompt.replace("`", ""))
+        pairs = set(equations)
+        if not pairs:
+            pairs = {(right, left) for left, right in re.findall(r"\bsubtract(?:ing)?\s+(\w+)\s+from\s+(\w+)\b", prompt.replace("`", ""), re.I)}
+        if not pairs:
+            return None
+        if len(pairs) > 1:
+            return None
+        if pairs:
+            left, right = next(iter(pairs))
+            if (left, right) == (b[0], a[0]):
+                a, b = b, a
+            elif (left, right) != (a[0], b[0]):
+                return None
+    if not signedness_stated and rw > aw:
+        exact = re.search(r"\b" + re.escape(rname) + r"\s*(?:=|<=)\s*" + re.escape(a[0])
+                          + r"\s*[+*\-]\s*" + re.escape(b[0]) + r"\b", prompt.replace("`", ""))
+        if exact is None:
+            return None
 
     if is_mul:
         if rw < aw:

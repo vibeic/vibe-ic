@@ -1,0 +1,3 @@
+Implement a saturating counter. On the positive edge of clk, it increments when valid = 1 and up = 1 and decrements when valid = 1 and up = 0. The maximum of 5 and minimum of 0 are clamped. The synchronous active-high reset resets to 2 and has priority. When valid = 0, q clears to 0.
+module unit(input clk, input reset, input valid, input up, output [2:0] q);endmodule
+clk: rising-edge clock.
