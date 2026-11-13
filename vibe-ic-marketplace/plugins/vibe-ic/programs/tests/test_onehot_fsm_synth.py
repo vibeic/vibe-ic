@@ -32,12 +32,15 @@ Implement a module named TopModule.
 Implement the Moore state machine using a one-hot encoding.
 
 state   (output)   --input--> next state
-  A     ()         --d=0--> A
-  A     ()         --d=1--> B
+  A     (go=0)     --d=0--> A
+  A     (go=0)     --d=1--> B
   B     (go=1)     --ack=0--> B
   B     (go=1)     --ack=1--> A
+  C     (go=0)     --always--> C
 
 one-hot encoding: (A, B, C) = (3'b001, 3'b010, 3'b100)
+A_next = (next_state == A)
+B_next = (next_state == B)
 """
 
 
@@ -76,7 +79,7 @@ def test_onehot_skip_on_malformed_transition_drops_edge():
     compiles. A malformed transition makes the table untrustworthy → SKIP. The
     legend header (`--input-->`) is NOT a transition (its first token is not an
     encoded state) and must not trip it."""
-    drop = _FSM.replace("  A     ()         --d=0--> A", "  A --d=0--> A")
+    drop = _FSM.replace("  A     (go=0)     --d=0--> A", "  A --d=0--> A")
     assert O.synth(drop, "TopModule") is None
 
 
