@@ -405,7 +405,10 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
                     "scan_out": ("scan_out", "output")}
     roles = {"scan_enable": "enable", "scan_in": "(?:in|input)", "scan_out": "(?:out|output)"}
     for text, source in statements:
-        if not (_INTENT_OPTION_RE.search(text) or _INTENT_OPTION_RE.search(source.get("section", ""))
+        section = source.get("section", "")
+        if not (_INTENT_OPTION_RE.search(text) or _INTENT_OPTION_RE.search(section)
+                or _INTENT_NEGATIVE_RE.search(section) or _POLARITY_RE.search(section)
+                or re.search(r"\brejected\b", section, re.I)
                 or re.search(r"\b(?:if|unless)\b", text, re.I)):
             assignment = re.search(rf"\bwith\s+`({_IDENTIFIER})`\s+at\s+([01])\s*,", text, re.I)
             if (assignment and re.search(r"\bfunctional\s+(?:behavio[u]?r|operation)\b", text, re.I)
