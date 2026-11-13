@@ -230,8 +230,6 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                     continue
                 signal_pins = {pin: bits for pin, bits in cell["connections"].items()
                                if pin not in pg_pins.get(cell["type"], {})}
-                if not any(cell["port_directions"].get(pin) in {"input", "output"} for pin in signal_pins):
-                    continue
                 for name, port in module["ports"].items():
                     bits = {bit for bit in port["bits"] if type(bit) is int}
                     if any(bits.intersection(terminal) for terminal in signal_pins.values()):
