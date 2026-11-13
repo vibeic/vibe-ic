@@ -46,7 +46,7 @@ _needs_iv = pytest.mark.skipif(not _HAVE_IV, reason="iverilog/vvp not installed"
 # --------------------------------------------------------------------------- #
 def test_bank_is_exactly_the_kept_set():
     names = [s.__name__ for s in G.SOLVERS]
-    assert set(names) == {"_try_comparator", "_try_subtractor", "_try_bcd_adder", "_try_comb_multiplier", "_try_divider"}, (set(names) ^ {"_try_comparator", "_try_subtractor", "_try_bcd_adder", "_try_comb_multiplier", "_try_divider"})
+    assert set(names) == {"_try_comparator", "_try_subtractor", "_try_bcd_adder", "_try_comb_multiplier", "_try_divider", "_try_seq_multiplier", "_try_pulse_detect"}, (set(names) ^ {"_try_comparator", "_try_subtractor", "_try_bcd_adder", "_try_comb_multiplier", "_try_divider", "_try_seq_multiplier", "_try_pulse_detect"})
     # the DROPPED + every REJECTED overfit emitter is absent from the module.
     forbidden = ["_try_mod_counter", "_try_booth_multiplier", "_try_pipe_multiplier",
                  "_try_float_multiplier", "_try_alu", "_try_lfsr", "_try_calendar",

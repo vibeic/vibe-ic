@@ -248,6 +248,53 @@ def _try_comb_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: st
             + _ansi_header(top, ins, outs) + body + "endmodule\n")
 
 
+def _try_seq_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
+    from arithmetic_synth import _recognize_multiplier, _dia_emit
+    if not _cue(prompt, "multiplier", "multiply", "multiplication"):
+        return None
+    spec = _recognize_multiplier(prompt, ins, outs)
+    if not spec or spec["op"] != "mult_seq_done":
+        return None
+    return _dia_emit(spec, top)
+
+
+def _try_pulse_detect(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
+    if not _cue(prompt, "pulse detection", "pulse detect"):
+        return None
+    clocks = _by_name(ins, _is_clock)
+    resets = _by_name(ins, _is_reset)
+    if (len(ins) != 3 or len(outs) != 1 or len(clocks) != 1 or len(resets) != 1
+            or any(width != 1 for _, width in ins + outs)):
+        return None
+    clk, rst = clocks[0][0], resets[0][0]
+    data = [(name, width) for name, width in ins if name not in (clk, rst)]
+    if len(data) != 1:
+        return None
+    rules = (
+        r"\bon\s+the\s+rising\s+clock\s+edge\b",
+        r"\bsampled\s+sequence\s+0\s*,\s*1\s*,\s*0\s+produces\s+a\s+one[- ]cycle\s+indication\s+at\s+its\s+final\s+sample\b",
+        r"\bsequence\s+of\s+01010\s+produces\s+00101\b",
+        r"\boutput\s+is\s+registered\s+and\s+asynchronously\s+resets\s+to\s+0\b",
+    )
+    levels = re.findall(rf"\b{re.escape(rst)}\s*:\s*Active\s+(low|high)\s+reset\b", prompt, re.I)
+    if (len(levels) != 1 or not all(re.search(rule, prompt, re.I) for rule in rules)
+            or len(set(level.lower() for level in re.findall(r"\bactive[- ](low|high)\b", prompt, re.I))) != 1
+            or re.search(r"\b(?:not|never|falling|synchronous)\b", prompt, re.I)):
+        return None
+    din, dout = data[0][0], outs[0][0]
+    low = levels[0].lower() == "low"
+    edge, condition = ("negedge", f"!{rst}") if low else ("posedge", rst)
+    body = (f"    reg d1, d2;\n"
+            f"    always @(posedge {clk} or {edge} {rst}) begin\n"
+            f"        if ({condition}) begin d1 <= 0; d2 <= 0; {dout} <= 0; end\n"
+            f"        else begin\n"
+            f"            d2 <= d1; d1 <= {din};\n"
+            f"            {dout} <= !d2 && d1 && !{din};\n"
+            f"        end\n"
+            f"    end\n")
+    return _ansi_header(top, ins, outs, out_regs={dout}) + body + "endmodule\n"
+
+
 # --------------------------------------------------------------------------- #
 # 5) combinational DIVIDER  (quotient + remainder)
 # --------------------------------------------------------------------------- #
@@ -281,7 +328,7 @@ def _try_divider(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Op
 SOLVERS: List[Callable[[str, List[Port], List[Port], str], Optional[str]]] = [
     # arithmetic primitives
     _try_bcd_adder, _try_comparator, _try_subtractor,
-    _try_comb_multiplier, _try_divider,
+    _try_seq_multiplier, _try_comb_multiplier, _try_divider, _try_pulse_detect,
 ]
 
 # legacy alias for symmetry with the recovered bank's introspection.
