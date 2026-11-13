@@ -70,8 +70,12 @@ def _cue(prompt: str, *words: str) -> bool:
 # 1) combinational MAGNITUDE COMPARATOR  (A>B / A==B / A<B, mutually exclusive)
 # --------------------------------------------------------------------------- #
 def _unsigned_arithmetic(prompt):
+    stated = re.search(r"\b(?:unsigned|non[- ]?negative)\b|\bwithout\s+signed\s+interpretation\b", prompt, re.I)
     text = re.sub(r"\b(?:without|no)\s+signed\s+interpretation\b", "", prompt, flags=re.I)
-    return not re.search(r"\b(?:signed|negative)\b|\bnot\s+unsigned\b", text, re.I)
+    text = re.sub(r"\bnon[- ]negative\b", "nonnegative", text, flags=re.I)
+    return bool(stated) and not re.search(
+        r"\b(?:signed|negative)\b|\bnot\s+unsigned\b|"
+        r"\b(?:two|one|[12])(?:['’]?s)?[-\s]+complement\b|\bsign[-\s]+magnitude\b", text, re.I)
 
 
 def _unparsed_arithmetic_constraint(prompt, ins, outs):

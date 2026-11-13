@@ -65,3 +65,17 @@ def test_comparator_does_not_silently_drop_extra_constraints(extra):
 
 def test_unsigned_emitter_declines_explicit_signed_interpretation():
     assert arithmetic.synth('Signed multiplier: product = left * right.', [('left', 3), ('right', 2)], [('product', 5)]) is None
+
+
+@pytest.mark.parametrize('interpretation', ['', "two's-complement", 'two’s complement', 'sign-magnitude'])
+def test_unsigned_emitter_requires_affirmative_input_signedness(interpretation):
+    text = 'Implement a combinational multiplier. '
+    if interpretation:
+        text += 'Treat both operands as ' + interpretation + ' numbers. '
+    text += 'product is their exact product.'
+    assert arithmetic.synth(text, [('left', 3), ('right', 3)], [('product', 6)], 'unit') is None
+
+
+def test_unsigned_prose_does_not_override_conflicting_encoding():
+    text = "Unsigned multiplier: product = left * right. Treat operands as two's-complement numbers."
+    assert arithmetic.synth(text, [('left', 3), ('right', 3)], [('product', 6)], 'unit') is None
