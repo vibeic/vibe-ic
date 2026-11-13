@@ -81,7 +81,7 @@ def test_unpacked_package_port_stays_unresolved(tmp_path):
     assert pin.get('width') is None, pin
 
 
-@pytest.mark.parametrize('mode', ['direct57', 'direct61', 'nested', 'symlink'])
+@pytest.mark.parametrize('mode', ['direct57', 'direct61', 'nested', 'symlink', 'symlink_parent'])
 def test_outside_input_include_stays_unresolved(tmp_path, mode):
     stage(tmp_path)
     rtl = tmp_path / 'input/vendor_rtl'
@@ -95,6 +95,11 @@ def test_outside_input_include_stays_unresolved(tmp_path, mode):
     if mode == 'symlink':
         (rtl / 'width.svh').symlink_to(outside)
         include = 'width.svh'
+    if mode == 'symlink_parent':
+        (outside.parent / 'nested').mkdir()
+        (rtl / 'alias').symlink_to(outside.parent / 'nested', target_is_directory=True)
+        (rtl / 'width.svh').write_text('`define PAYLOAD_BITS 44\n')
+        include = 'alias/../width.svh'
     (rtl / 'defs.sv').write_text(
         f'`include "{include}"\npackage transport_pkg; '
         'typedef logic [`PAYLOAD_BITS-1:0] payload_t; endpackage\n')

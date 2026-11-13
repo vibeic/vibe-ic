@@ -212,9 +212,12 @@ def _stage_package_inputs(root, packages, include_dirs, destination):
     staged = {}
 
     def stage(path):
+        physical = path.resolve()
         path = Path(os.path.abspath(path))
-        if not path.is_relative_to(root) or not path.resolve().is_relative_to(root):
-            raise ValueError(f"package include leaves design input: {path}")
+        if not path.is_relative_to(root) or not physical.is_relative_to(root):
+            raise ValueError(f"package include leaves design input: {path} -> {physical}")
+        if physical != path:
+            raise ValueError(f"symbolic package include context is unsupported: {path}")
         if path in staged:
             return staged[path]
         target = destination / path.relative_to(root)
@@ -226,7 +229,7 @@ def _stage_package_inputs(root, packages, include_dirs, destination):
             if operand is None or "\\" in operand[1]:
                 raise ValueError(f"package include is not a literal input path: {path}")
             for directory in (path.parent, *include_dirs):
-                included = Path(os.path.abspath(directory / operand[1]))
+                included = directory / operand[1]
                 if (not included.is_relative_to(root)
                         or not included.resolve().is_relative_to(root)):
                     raise ValueError(f"package include leaves design input: {included}")
