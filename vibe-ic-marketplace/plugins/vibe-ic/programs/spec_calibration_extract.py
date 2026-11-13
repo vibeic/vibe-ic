@@ -5,12 +5,8 @@ L13 LAB CALIBRATION / TRIM facet of a design doc / prompt.
 A large family of analog / mixed-signal (and some digital) design prompts state
 a CALIBRATION or TRIM facet EXPLICITLY: a trim CODE / register / field that the
 design exposes, and/or an ordered calibration PROCEDURE (a numbered step
-sequence the part runs to calibrate itself). The hidden scoring testbench (and
-the L13 spec-conformance layer) exercise exactly those calibration fields and
-procedure steps, so a verification FAILURE on a calibratable design is — per the
-spec-coverage doctrine — almost always one of OUR OWN extraction gaps (a stated
-trim field we never read out / a calibration step we never covered), not an
-unfixable floor.
+sequence the part runs to calibrate itself). Preserve the stated fields and procedure steps so implementation and
+verification can check the input contract.
 
 This program does the DETERMINISTIC, chip-AGNOSTIC, PROGRAM-FIRST half of that
 job: given a prompt, it extracts the STRUCTURAL calibration skeleton —

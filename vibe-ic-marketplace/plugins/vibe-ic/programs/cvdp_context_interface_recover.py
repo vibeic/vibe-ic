@@ -129,18 +129,9 @@ def recover_interface(record: dict, target: Optional[str] = None) -> List[dict]:
     return best
 
 
-# ── Prompt-declared "Updated Interfaces" table (ORGANIC 2026-07-13, CVDP oracle-RCA) ──
-# A "modify / enhance existing RTL" prompt frequently RE-DECLARES the top-level
-# interface in an explicit prose section (e.g. "### Updated Input/Output
-# Interfaces" with "- **Inputs**:" / "- **Outputs**:" numbered lists of
-# `name[range]` items). When it does, that section is the AUTHORITATIVE new
-# interface — the starting input.context RTL header is STALE (its whole point is
-# that the interface changed). The largest CVDP EXTRACTION_GAP class was taking
-# the interface from the stale context header instead: e.g. apb_gpio listed one
-# `gpio[GPIO_WIDTH-1:0]` "Bidirectional" port replacing a legacy _in/_out/_enable
-# trio; the hidden TB binds `dut.gpio`, so keeping the trio => "no child object
-# named gpio". §4.05: the prompt is INPUT the blind author reads, never the
-# oracle. chip-AGNOSTIC: pure prose-list parse, no design literal.
+# An explicitly updated interface table supersedes the old context header
+# for the named module. Read that input declaration before preserving old
+# ports; unchanged helper modules retain their own declared interfaces.
 def main(argv=None) -> int:
     import argparse, json
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])

@@ -18,23 +18,11 @@ start low.
 The fix the message names is `prev <= sig` in the reset arm: the history of a
 signal at reset is that signal, not zero.
 
-ADVISORY ONLY, AND THE MEASUREMENT SAYS WHY. Swept over this corpus the
-signature fires on 7 of 57 genuinely-failing blind drafts and on 9 of 302
-officially-PASSING deliveries. I tried to narrow it and my own data refused the
-narrowing: `edge_detector_0001` (passes) and `clock_jitter_detection_module`
-(fails) are structurally IDENTICAL -- history register reset to a constant,
-source is an input port, edge term present. What separates them is whether the
-source can be HIGH at the moment reset releases, and that lives in the stimulus,
-not in the RTL this program is handed.
-
-So every finding is severity WARN and this check never blocks an emit. It tells
-an author where to look; deciding is theirs. A blocker here would refuse correct
-synchronisers and edge detectors, which is worse than the defect it catches.
-
-WHY THIS PROGRAM EXISTS AT ALL. The rule was distilled once from a blind CVDP
-failure, written up with this exact specification, and never shipped. The same
-design failed again in the next clean-room round by the identical mechanism,
-byte for byte. Prose in a record is not enforcement; this file is.
+ADVISORY ONLY: whether a reset constant fabricates an observable edge depends
+on the input's reset and source-signal contract. The same RTL pattern can be
+correct when the source is guaranteed low at reset release. This checker
+cannot decide that from RTL alone; inspect the visible input before changing
+history initialization.
 
 Exit: 0 always for findings (advisory); 2 = CANNOT CHECK (no RTL). Use --strict
 to exit 1 on a finding when a caller genuinely wants a hard stop.

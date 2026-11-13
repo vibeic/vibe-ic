@@ -119,7 +119,7 @@ _CODE_CLAUSE_RE = re.compile(
     r"^\s*case\s*\(|<<|>>)")
 
 # A bare-binary opcode literal in an explicit opcode/code/select context (the
-# secure_ALU `i_opcode = 000 .. 111` shape — no width prefix). Only honored when
+# an opcode selector `i_opcode = 000 .. 111` shape — no width prefix). Only honored when
 # the surrounding line names an opcode/code/select/mode token, so a plain "000"
 # elsewhere is NOT a code. chip-AGNOSTIC: opcode-context grammar.
 _OPCODE_CTX_RE = re.compile(
@@ -382,8 +382,8 @@ def _from_case_labels(text: str) -> List[tuple]:
 
 
 def _from_bullets(text: str) -> List[tuple]:
-    """List-of-bullets / inline `NAME (...): N'b...` map (rounding_0001's 5-mode
-    table) and bare-binary opcode maps in an opcode context (secure_ALU).
+    """List-of-bullets / inline `NAME (...): N'b...` map (rounding's 5-mode
+    table) and bare-binary opcode maps in an opcode context (an opcode selector).
 
     §4.05: a code on the RHS of a DATA/RESET assignment (`grant1 <= 1'b0`,
     `prdata <= 8'b0`, `TEMP_LOW <= 8'd30`) is NOT a selector value being mapped —

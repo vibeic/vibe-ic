@@ -9,9 +9,8 @@ A design that crosses the analog<->digital boundary states that boundary
 EXPLICITLY: a data converter (an N-bit ADC / DAC, an M-channel mux, a sample
 rate), a reference voltage (a Vref value or a named Vref pin), and the analog
 pads / front-end signals that carry the analog quantity in or out of the chip.
-The hidden scoring testbench — and the silicon — exercise exactly those stated
-converter widths, reference levels, and analog pins, so a missed ADI fact is,
-per the spec-coverage doctrine, one of OUR OWN extraction gaps, not a floor.
+Preserve these explicitly stated widths, levels and pins as interface
+requirements so downstream implementation and verification can consume them.
 
 The COARSE prose-heuristic checklists elsewhere answer "is the word `ADC`
 MENTIONED?". They do NOT record the STRUCTURE the author must implement: the

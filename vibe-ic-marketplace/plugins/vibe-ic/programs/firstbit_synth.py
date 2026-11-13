@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
-"""firstbit_synth.py — DETERMINISTIC solver for the CVDP first-bit decoder.
+"""firstbit_synth.py — emit a registered lowest-set-bit decoder.
 
-Returns the index of the LOWEST set bit in a vector (a priority-find), with a
-`found` flag and a valid handshake. The CVDP harness checks only the FUNCTION
-(Out_FirstBit == lowest-set-bit index, Out_Found == any-bit-set) and waits for
-Out_Valid (lenient on latency), so a 1-cycle registered find satisfies it for any
-pipeline-parameterized variant. GENERAL: input width parsed from the In_Data port
-range / InWidth_g default; the lowest-set-bit semantics are the decoder invariant.
-
-§4.05 PARSE-OR-SKIP: emit only for the plain lowest-set-bit decoder with the
-In_Data/In_Valid -> Out_FirstBit/Out_Found/Out_Valid interface. SKIP a
-modify/complete-partial task, a HIGHEST-bit / leading-zero-count / one-hot-priority
-variant, or anything else.
-"""
+The supported function returns the lowest set bit's index, a found flag and
+a valid handshake. Width parsing and the fixed registered latency are this
+implementation's choices; an unstated latency is not authorized by a
+reference result. The legacy width fallback is 32. Modify/complete tasks,
+highest-bit searches and other unsupported variants are declined."""
 from __future__ import annotations
 
 import os
@@ -46,8 +39,8 @@ def _port(prompt: str, *names) -> Optional[str]:
 
 
 def _in_width(prompt: str) -> int:
-    """Resolve the input vector width. Prefer a stated InWidth_g default; else the
-    test-vector hint (the CVDP harness uses 32-bit vectors); default 32."""
+    """Resolve the input width from a stated default or test-vector hint.
+    The legacy fallback is 32; it is not a requirement derived from the input."""
     m = re.search(r"InWidth_g[^.\n]{0,40}?(?:default\s*(?:value)?\s*(?:is|of|=)?\s*)?(\d+)",
                   prompt)
     if m:

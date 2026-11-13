@@ -3,13 +3,9 @@
 
 since v0.1.8.
 
-Phase-2 "program writes the RTL" generator (with fsm_table / truth_table /
-gate_netlist). Driven by the VerilogEval-v2 run: a family of problems are pure
-bit-plumbing — reverse byte/bit order (Prob004 vector2, Prob006 vectorr,
-Prob023 vector100r), split a wide bus into fields (Prob015 vector1), concatenate
-fields (Prob064 vector3), sign-/zero-extend (Prob042 vector4) — for which the
-RTL is a single mechanical `assign`. Given a structured vector-op contract it
-emits that RTL DETERMINISTICALLY.
+Given a structured vector-operation contract, emit mechanical assignments
+for bit/byte reversal, field splitting, concatenation and explicit extension.
+Operation, widths and ordering are read from that contract.
 
 Ops:
   reverse      : out = in with `chunk`-bit groups reversed (chunk=1 → bit reverse,
@@ -20,7 +16,7 @@ Ops:
   sign_extend  : out = {{(W-w){in[w-1]}}, in}            (W > w).
   zero_extend  : out = {{(W-w){1'b0}},  in}.
 
-Input spec (JSON or YAML), e.g. (Prob004 byte-reverse):
+Input spec (JSON or YAML), e.g. a stated byte reversal:
     {"module":"TopModule","op":"reverse","chunk":8,
      "inputs":[{"name":"in","width":32}],"outputs":[{"name":"out","width":32}]}
 

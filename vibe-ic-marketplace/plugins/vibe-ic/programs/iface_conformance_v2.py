@@ -1,72 +1,17 @@
 #!/usr/bin/env python3
-"""iface_conformance_v2.py — prompt→interface conformance gate (ORGANIC #695).
+"""iface_conformance_v2.py — compare visible interface declarations with RTL.
 
-PROBLEM (Oracle-RCA on the CVDP cvdp-open residual): a recurring class of
-blind-author miss is PROMPT-DERIVABLE and PROGRAM-CHECKABLE, yet no gate
-catches it before the completion is emitted. The hidden cocotb harness binds
-to the DUT by EXACT signal names + directions and derives its TOPLEVEL from
-the canonical problem / file name, so any of:
+Check module-name case, missing ports and port directions. Interface facts
+come from prompt headers, signal tables, structured port bullets, wavedrom
+entries and supplied context. Record-key-derived names are a legacy fallback;
+they do not replace an explicit module declaration in the input. Scope each
+port to its owning module, excluding module identifiers from signal checks.
 
-  (1) MODULE-NAME-CASE — the RTL module name differs (often only in CASE)
-      from the canonical id stem the harness uses as TOPLEVEL
-      (RTL `FindFasterClock` vs harness top `findfasterclock`) → the harness
-      `-s findfasterclock` finds no such module → elaboration fail;
-  (2) MISSING-PORT — an interface port NAMED in the prompt (a markdown table
-      row, a backtick signal name with a nearby direction word, a given-code
-      module header, a wavedrom `{"name":…}` entry) is ABSENT from the RTL
-      port list (AXI master omitting `ar*`/`aw*`; `s_ready`; a
-      `register_addr_i` named only in a wavedrom) → the harness drive/read of
-      that net does not bind → elab / functional fail;
-  (3) PORT-DIRECTION — a port whose DIRECTION disagrees with the prompt's
-      signal table (the harness DRIVES `sram_valid` as a DUT input but the
-      RTL declares it `output`) → functional fail.
-
-All three are derivable from the PROMPT ALONE (table rows / backtick signal
-names / a given-code module header / wavedrom name entries / the canonical
-id), so a DETERMINISTIC gate reading ONLY the prompt + the authored RTL can
-flag them at emit time. Run-time stays BLIND: this gate NEVER opens the
-oracle / hidden testbench / reference RTL — only the two files it is handed.
-
-ADVISORY by default (prompt extraction is heuristic — a prompt mentions
-internal signals that are legitimately NOT ports, so a false positive must
-NOT hard-block an otherwise-correct emit). `--strict` exits 1 on any finding.
-
-SCOPING (ORGANIC #726): the gate scopes prompt-named identifiers to their
-OWNING module so it does not false-fire. A prompt token is SATISFIED if it is a
-declared port of ANY module in the completion (top OR sub-module) or of a
-harness-supplied context module; a token equal to a declared MODULE name (a
-markdown `### Module: Foo` heading, a backtick wrapping a sub-module name) is
-EXCLUDED from the signal/direction comparison; and MODULE-NAME-CASE is
-SUPPRESSED when the prompt's RTL skeleton declares the module name verbatim
-(the harness instantiates that exact name).
-
-CLI:
-    python3 iface_conformance_v2.py --id <problem_id> \
-        --prompt <prompt.txt> --rtl <design.sv> \
-        [--context <ctx.sv> ...] [--strict] [--json OUT]
-
-  --id      the canonical problem id; the harness TOPLEVEL stem is derived
-            from it (`cvdp_copilot_findfasterclock_0001` → `findfasterclock`).
-            Optional — when absent only port name/direction checks run.
-  --prompt  the prompt / spec text the author was given (the ONLY interface
-            source other than the id).
-  --rtl     the authored RTL the author is about to emit.
-  --context a harness-supplied context RTL file (`input.context` rtl/*.sv); the
-            ports and module names it declares count as SATISFIED, not
-            author-missing (the #715 family). Repeatable.
-  --strict  exit 1 on any finding (default: advisory, always exit 0).
-
-Exit codes:
-    0  no finding, OR findings in advisory (default) mode
-    1  ≥1 finding AND --strict
-    2  bad input (missing/empty file)
-
-Stdout: one line per finding (`MODULE-NAME-CASE: …`, `MISSING-PORT: …`,
-`PORT-DIRECTION: …`); `interface-conformance ok` when conformant.
-
-chip-AGNOSTIC: pure prompt-prose + RTL structure; no chip / vendor / SKU
-literal, no dataset / oracle access.
-"""
+Extraction can confuse internal signals with ports, so the default is advisory.
+--strict exits 1 for a finding. Inputs: --id <record_key> (optional), --prompt,
+--rtl, repeatable --context, --strict and --json. Exit 0 means no finding or
+advisory mode; exit 1 means a strict finding; exit 2 means invalid input.
+No reference RTL or grading testbench is read by this checker."""
 from __future__ import annotations
 
 # --- sibling-import path (vibe-ic#2104) ------------------------------------
@@ -108,7 +53,7 @@ import _provenance as _prov  # noqa: E402  (ORGANIC #770)
 # direction-asserting section heading (`### New Input:` / `### Inputs`), OR a
 # bullet `- **<name> (input, wire)**: ...` carrying the direction inside the
 # bold label, declares an interface port as authoritatively as a port table
-# row. (CVDP cvdp_copilot_moving_average_0005 declares its sole new port `enable`
+# row. (CVDP moving average declares its sole new port `enable`
 # ONLY in this form — `## New Input` + `- **enable:** 1-bit` — which the prose /
 # table / given-code extractors never see, so an RTL OMITTING `enable` slipped
 # through `interface-conformance ok`.) chip-AGNOSTIC: pure markdown structure.
@@ -986,7 +931,7 @@ def _desc_table_firstcol_names(prompt: str) -> Set[str]:
     return names
 
 
-# ORGANIC-20260618 (square_root_0003) — a TEST-VECTOR RESULTS table names its
+# ORGANIC-20260618 (square root) — a TEST-VECTOR RESULTS table names its
 # data columns in the HEADER row (`| WIDTH | Test ID | `num` | `final_root` |
 # `expected_root` | Latency | Explanation |`) and carries numeric VALUES in the
 # body rows. Those header-cell backtick names are column labels, NOT ports — yet
@@ -1160,7 +1105,7 @@ def _table_ports(prompt: str) -> Dict[str, str]:
     fields are not fabricated as ports. A row that DOES carry a direction word is
     still harvested unconditionally (a genuine port table).
 
-    (ORGANIC FIR_0001) A backtick cell that is a SystemVerilog reserved
+    (ORGANIC FIR filter) A backtick cell that is a SystemVerilog reserved
     TYPE/DIRECTION keyword (`logic`/`wire`/`reg`/`bit`/`signed`/`unsigned`/
     `input`/`output`/`inout`) is NEVER a legal port identifier — it is the
     contents of a TYPE column in a `| `name` | `type` | desc |` port table.
@@ -1244,7 +1189,7 @@ def _table_ports(prompt: str) -> Dict[str, str]:
                 or (word not in ("input", "output", "inout") and any(
                     start <= cell_m.start() < end for start, end in configuration_spans))):
             continue
-        # (FIR_0001) a candidate name equal (whole-token) to a reserved SV
+        # (FIR filter) a candidate name equal (whole-token) to a reserved SV
         # type/direction keyword is a Type-column cell, not a port — skip it.
         # CASE-SENSITIVE (Step-2.7): the phantom is always the literal lowercase
         # keyword (`logic`/`reg`/…); a CAPITALIZED identifier (`Reg`, `Logic`,

@@ -1,62 +1,16 @@
 #!/usr/bin/env python3
-"""clock_divider_phase_form_check.py — deterministic emit gate for the odd /
-double-edge clock-divider PHASE-FORM trap.
+"""clock_divider_phase_form_check.py — inspect a two-edge clock-divider form.
 
-WHY (benchmark close-loop, freq_divbyodd pass@6 = 0/6 — PRIME DIRECTIVE capture):
-A divide-by-odd-N (and half-integer) clock divider built as the canonical
-TWO-intermediate-clock OR structure — `clk_div = clk_div1 | clk_div2`, one
-intermediate registered on each clock edge — has an EXACT phase the hidden TB
-checks from the first cycle. The golden realises each intermediate as a
-LEVEL-DECODE of its counter, reset HIGH:
+The legacy structural detector flags a clock-named output formed by OR-ing
+multiple low-initialized self-toggling registers. It does not read the design
+specification. Period and duty alone do not determine reset-relative phase,
+so the detected form does not establish a violation of an unstated phase
+contract. Check the required waveform against explicit input timing clauses.
 
-    clk_div1 <= 1'b1;                 // on reset
-    else if (cnt1 < NUM_DIV/2) clk_div1 <= 1'b1; else clk_div1 <= 1'b0;
-
-A blind author who instead writes the tempting SELF-TOGGLE form, reset 0:
-
-    clk_div1 <= 1'b0;                 // on reset
-    if (cnt1 == ... ) clk_div1 <= ~clk_div1;   // self-toggle
-
-gets the right 50% duty / average period but a PHASE-INVERTED first cycle, which
-the TB's `expected=1`-at-start check rejects. The ic-expert-agent digest already
-carries this lesson in full — yet 6/6 fresh blind authors wrote the self-toggle
-form and host-FAILed. A lesson the author ignores has NOT converged the case;
-this promotes the discriminator to a DETERMINISTIC structural gate so the wrong
-form cannot silently emit.
-
-WHAT it detects (the specific, narrow anti-pattern — NOT every toggle divider):
-a divided-CLOCK output (name carries a `clk`/`clock` root) that is the OR of >=2
-intermediate clock registers, where >=2 of those OR-operand registers are each
-driven by a SELF-TOGGLE (`X <= ~X` / `X <= !X`) and NONE of them is reset HIGH.
-That is exactly the two-edge-OR phase-form trap (one self-toggle per clock edge,
-reset LOW). The fix is the level-decode form (`Xk <= (cntk < N/2)`), reset HIGH.
-
-§4.05 SAFETY — the load-bearing half is the NEGATIVE no-leak proof: the gate must
-NEVER fire on a correct design. It SKIPs (rc 0) unless ALL structural conditions
-hold, so (each bullet a Step-2.7 §4.05 reproduced false-fire now pinned SKIP):
-  - the LEVEL-DECODE golden (no self-toggle operand) → SKIP/clean;
-  - a plain even divider that toggles a SINGLE output (no OR of two intermediates)
-    → SKIP (the legitimate even-divide idiom);
-  - the DEGENERATE OR form of an even divider — `clk_div = clk_div1 | clk_div2`
-    with only ONE self-toggle operand (the other constant) — is phase-CORRECT
-    (proven waveform-identical to the golden) → SKIP (requires >=2 self-toggles);
-  - a NON-clock signal merely named with a `div` substring (`bank_a_div`,
-    `divmod_done`, `dividend`) → SKIP (the name lacks a `clk`/`clock` root);
-  - a self-toggle OR-form whose intermediates are reset HIGH → SKIP (plausibly
-    phase-correct; the gate errs to false-SKIP, the safe direction);
-  - any module whose divided output is not an OR of >=2 registers → SKIP.
-A BLOCK fires ONLY on a CLOCK-named OR-of->=2-intermediates with >=2 reset-LOW
-self-toggle operands — the form the golden never uses and the lesson proves is
-phase-wrong.
-
-chip-AGNOSTIC, prompt-blind (reads only the authored RTL), deterministic.
-
-CLI:
-    clock_divider_phase_form_check.py <rtl.v> [--strict] [--json OUT]
-    rc 0 = clean / not-applicable (SKIP);  rc 1 = phase-risky self-toggle OR-form.
-    --strict only changes the exit message wording (emit-block vs advisory); the
-    detection + rc are identical (deterministic).
-"""
+A single toggle, a non-clock name, a high-initialized operand or an output
+without the supported OR structure is outside this detector's pattern.
+CLI: <rtl.v> [--strict] [--json OUT]; exit 1 for a detected pattern, otherwise 0.
+The strict option changes wording, not detection."""
 from __future__ import annotations
 
 import argparse
@@ -82,12 +36,9 @@ _SELFTOGGLE_RE = re.compile(r"\b(\w+)\s*<=\s*[~!]\s*\1\b")
 
 
 def _resets_high(src: str, reg: str) -> bool:
-    """True if `reg` is ever assigned a constant 1 (`<= 1'b1` / `1'd1` / `1`).
-
-    The level-decode golden resets each intermediate HIGH; the phase-wrong trap
-    resets LOW. A self-toggle operand that is reset HIGH is plausibly a
-    phase-CORRECT form, so the gate must NOT block it (errs toward false-SKIP,
-    the safe direction for an emit-block gate)."""
+    """Return whether the register is assigned constant one anywhere in the text.
+    This syntactic predicate does not distinguish a reset arm from another write
+    and cannot determine the phase required by the design input."""
     return bool(re.search(
         rf"\b{re.escape(reg)}\s*<=\s*(?:1\s*'\s*[bdh]?\s*1|1)\s*;", src))
 

@@ -3,17 +3,11 @@
 
 since v0.1.7.
 
-Phase-2 "program writes the RTL" generator, companion to fsm_table_rtl_gen.py.
-Driven by the VerilogEval-v2 run: many problems hand the design a FULLY-SPECIFIED
-truth table (e.g. Prob069 truthtable1) or K-map for which the combinational logic
-is mechanically derivable — yet Phase 2 had no deterministic generator and fell
-back to a blind LLM shot. Given a structured truth-table contract it emits a
-correct, synthesizable `case`-based combinational module DETERMINISTICALLY — no
-LLM. For a fully-specified table the result is exactly correct (no don't-care
-ambiguity); for a partial table, unlisted input combinations take an explicit
+Given a structured truth table, emit a case-based combinational module.
+A fully specified table defines every output combination; for a partial table, unlisted input combinations take an explicit
 `default` (canonical don't-care assignment), which is deterministic and valid.
 
-Input spec (JSON or YAML), e.g. (Prob069):
+Input spec (JSON or YAML), e.g.:
     {
       "module": "TopModule",
       "inputs":  [{"name": "x3"}, {"name": "x2"}, {"name": "x1"}],

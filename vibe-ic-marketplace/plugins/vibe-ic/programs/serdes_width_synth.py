@@ -160,7 +160,7 @@ def _parse_bit_order(text: str) -> Optional[str]:
     return None
 
 
-# ============================================================ serial2parallel
+# ===================================================== serial-to-parallel
 def _try_serial2parallel(text: str, top: str, ins, outs) -> Optional[str]:
     # STRUCTURE: a serial-to-parallel / series-parallel converter with a 1-bit
     # serial DATA input + a valid input, and a multi-bit parallel DATA output + a
