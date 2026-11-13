@@ -606,31 +606,53 @@ def _terminal_voltage_expression(positive: str, negative: str) -> str:
     return f"(v({positive})-v({negative}))"
 
 
-def _l9_block_pins(project: Path, block: str, ports: List[str]) -> Dict[str, Dict]:
+def _block_pins(project: Path, block: str, ports: List[str], topology: Optional[Dict] = None) -> Dict[str, Dict]:
     path = project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    declared = (topology or {}).get("interface_pins")
+    def parse(rows, source):
+        if not isinstance(rows, list):
+            raise ValueError(f"A8 {source} pins/directions are invalid")
+        pins = {}
+        for pin in rows:
+            if not isinstance(pin, dict) or not isinstance(pin.get("name"), str):
+                raise ValueError(f"A8 {source} pins/directions are invalid")
+            name = pin["name"].casefold()
+            if name in pins:
+                raise ValueError(f"A8 {source} duplicate pin {name}")
+            pins[name] = {"direction": str(pin.get("direction", "")).casefold(),
+                          "type": str(pin.get("type", "")).casefold()}
+        if set(pins) != {port.casefold() for port in ports} or any(
+                pin["direction"] not in ("input", "output", "inout") for pin in pins.values()):
+            raise ValueError(f"A8 {source} pins/directions do not describe all {block} ports")
+        return pins
+    authored = parse(declared, "topology") if declared is not None else None
     try:
         doc = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
-        raise ValueError(f"A8 unloaded power requires L9 pin directions: {exc}") from exc
-    if not isinstance(doc, dict) or not isinstance(doc.get("instances"), list):
+        if authored is None:
+            raise ValueError(f"A8 unloaded power requires L9 pin directions: {exc}") from exc
+        doc = {}
+    if not isinstance(doc, dict) or ("instances" in doc and not isinstance(doc["instances"], list)):
         raise ValueError("A8 unloaded power requires L9 instance pins")
     candidates = []
-    for instance in doc["instances"]:
+    for instance in doc.get("instances", []):
         if not isinstance(instance, dict) or not any(
                 str(instance.get(key, "")).casefold() == block.casefold()
                 for key in ("block", "master", "block_type")):
             continue
-        pins = {str(pin["name"]).casefold(): {
-                    "direction": str(pin.get("direction", "")).casefold(),
-                    "type": str(pin.get("type", "")).casefold()}
-                for pin in instance.get("ports", []) if isinstance(pin, dict) and "name" in pin}
-        if set(pins) != {port.casefold() for port in ports} or any(
-                pin["direction"] not in ("input", "output", "inout") for pin in pins.values()):
-            raise ValueError(f"A8 L9 pins/directions do not describe all {block} ports")
-        candidates.append(pins)
-    if not candidates or any(pins != candidates[0] for pins in candidates[1:]):
+        candidates.append(parse(instance.get("ports"), "L9"))
+    if candidates and any(pins != candidates[0] for pins in candidates[1:]):
         raise ValueError(f"A8 requires consistent L9 instance pins for {block}")
-    return candidates[0]
+    if candidates and authored:
+        for name, pin in candidates[0].items():
+            if (pin["direction"] == "output") != (authored[name]["direction"] == "output") or (
+                    pin["type"] in ("power", "ground") and pin["type"] != authored[name]["type"]):
+                raise ValueError(f"A8 topology conflicts with L9 pin {name}")
+    if candidates:
+        return candidates[0]
+    if authored:
+        return authored
+    raise ValueError(f"A8 requires consistent L9 instance pins for {block}")
 
 
 def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
@@ -691,7 +713,7 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
     if len(instances) != 1:
         raise ValueError("A8 native OP requires exactly one delivered DUT instance")
     nodes = instances[0][1:len(ports) + 1]
-    pins = _l9_block_pins(project, block, ports)
+    pins = _block_pins(project, block, ports, topology)
     rail_ports = {str(value).casefold() for value in (topology.get("rails") or {}).values()}
     has_supply = any(pin["type"] == "power" and port in rail_ports for port, pin in pins.items())
     if not has_supply:
