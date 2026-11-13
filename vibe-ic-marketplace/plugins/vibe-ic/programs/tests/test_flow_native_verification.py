@@ -686,6 +686,40 @@ def test_eqy_rejects_nonobject_test_mode(tmp_path, mode):
     assert not any(row["status"] == "PASS" for row in result.get("native_steps", [])), result
 
 
+@pytest.mark.parametrize("chains", [
+    pytest.param([None], id="null-chain"),
+    pytest.param(["scan"], id="string-chain"),
+    pytest.param({"scan_enable": "shift"}, id="object-collection"),
+    pytest.param({}, id="empty-object-collection"),
+    pytest.param("scan", id="string-collection"),
+    pytest.param("", id="empty-string-collection"),
+    pytest.param(False, id="boolean-collection"),
+    pytest.param(1, id="numeric-collection"),
+    pytest.param([[]], id="list-chain"),
+    *[pytest.param([{**{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"},
+                    role: value}], id=role + "-" + label)
+      for role in ("scan_enable", "scan_in", "scan_out")
+      for value, label in ((["shift"], "list"), ({"port": "shift"}, "object"),
+                           (False, "boolean"), (1, "numeric"), (None, "null"), (" ", "blank"))],
+])
+def test_actual_eqy_adapter_rejects_malformed_scan_interfaces(tmp_path, chains):
+    from flow_native_adapters import execute
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": chains, "test_mode": {"functional_values": {"shift": 0}}}}))
+    rtl = tmp_path / "unit.v"
+    rtl.write_text("module unit(input a, output y); assign y=a; endmodule\n")
+    result = execute(tmp_path, tmp_path / "work", {"adapter": "eqy"}, {},
+                     state={"nl": str(rtl)}, config={"DESIGN_NAME": "unit",
+                     "VERILOG_FILES": [str(rtl)], "LIB": {}})
+    assert result["ran"] is False, result
+    assert result["exit_code"] is None, result
+    assert result["metrics"] == {}, result
+    assert "EQY_SCAN_INTERFACE_INVALID" in result["detail"], result
+
+
 @pytest.mark.parametrize("change", ["none", "serial", "logic"])
 def test_actual_chip_eqy_conditions_the_core_facing_scan_pad(tmp_path, change):
     if not shutil.which("eqy"):
