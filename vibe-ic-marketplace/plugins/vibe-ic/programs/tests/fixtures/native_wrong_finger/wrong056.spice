@@ -1,0 +1,7 @@
+* NGSPICE file created from probe.ext - technology: ihp-sg13g2
+
+.subckt probe B D0 G D1 S1
+X0 S1 G D0 B sg13_lv_nmos ad=64.6f pd=0.74u as=0.1096p ps=1.34u w=0.28u l=1u
+X1 D1 G S1 B sg13_lv_nmos ad=0.1096p pd=1.34u as=64.6f ps=0.74u w=0.28u l=1u
+.ends
+
