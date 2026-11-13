@@ -82,3 +82,15 @@ leaf.sv
     assert 'child: read_slang --top leaf' in result
     assert 'chparam' not in result
     assert 'leaf' in selected
+
+
+def test_native_auto_top_does_not_guess_a_documented_root():
+    from formal_property_run import bind_sby_parameters
+
+    selected = []
+    body = "[script]\nread_verilog -formal leaf.v\nprep -auto-top\n[files]\nleaf.v\n"
+    def parameters(top):
+        selected.append(top)
+        return {"WIDTH": "4"}
+    assert bind_sby_parameters(body, parameters) == body
+    assert selected == []

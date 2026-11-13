@@ -1157,8 +1157,7 @@ def rebind_sby_project_paths(body: str, project: Path) -> str:
     return body
 
 
-def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str, str]],
-                        *, top: Optional[str] = None) -> str:
+def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str, str]]) -> str:
     """Bind constants at the native command's selected top and task scope."""
     import shlex
     from flow_config import parameter_args
@@ -1187,8 +1186,7 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
         if selected is None and command["command"] == "read_slang":
             choices = {command_top(other) for other in commands
                        if other["command"] != "read_slang" and shares_scope(command, other)} - {None}
-            selected = next(iter(choices)) if len(choices) == 1 else top
-        selected = selected or top
+            selected = next(iter(choices)) if len(choices) == 1 else None
         if selected is None:
             return command[0]
         parameters = parameters_for_top(selected)
