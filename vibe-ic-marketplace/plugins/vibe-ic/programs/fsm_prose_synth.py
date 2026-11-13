@@ -1,48 +1,5 @@
 #!/usr/bin/env python3
-"""fsm_prose_synth.py — deterministic SOLVER for the COMBINATIONAL one-hot
-FSM-DECODE subset of the prose/tabular FSM family that full_moore_fsm_synth.py
-does NOT cover.
-
-  * the module has NO clk/reset and NO state register — the FSM's `state` is a
-    PRIMARY INPUT (the TB drives it directly), and the module is PURE COMBINATIONAL;
-  * the encoding is therefore NOT free — the prompt PINS an explicit one-hot map
-    (A=...0001, B=...0010, ...), and the TB compares `next_state` bit-exactly, so a
-    re-encoded machine would FAIL. We must honour the stated one-hot mapping;
-  * the answer is, by construction, a set of OR-of-AND equations: `next_state[j]` is
-    the OR over every (state_i, input-value) arc whose target is state j, ANDed with
-    that input value; each Moore output is the OR over the states that assert it.
-
-Given a COMPLETE transition table + the explicit one-hot mapping + the combinational
-`state[N] -> next_state[N]` interface, the whole module is a FREE FORMULA — program-
-GENERATED, zero authoring variance. That is the gap this solver closes.
-
-NON-OVERLAP with full_moore_fsm_synth.py (READ it first):
-  * that solver REQUIRES a clk and a reset port and emits a state REGISTER; this one
-    REQUIRES the combinational `state`(input)/`next_state`(output) port pair and emits
-    NO register. The two firing predicates are mutually exclusive — a prompt is either
-    sequential-with-register (its job) or combinational-one-hot-decode (ours), never
-    both. We share port_parser.parse_ports and mirror its §4.05 SKIP discipline.
-
-§4.05 NO-LEAK — returns None (SKIP, author untouched) on ANY ambiguity:
-  * not the combinational decode shape (must have a 1-bit `in*`, a `state` input of
-    width N>=2, and a `next_state` output of the SAME width N);
-  * the table is not complete (every state needs BOTH in=0 and in=1 arcs, all targets
-    known, no conflicting duplicate arc);
-  * fewer states than the one-hot width, or a state with no bit index;
-  * the explicit one-hot mapping is absent, inconsistent, or not a clean power-of-two
-    one-hot covering exactly the N states (we NEVER guess the encoding — that is the
-    load-bearing fact the TB pins);
-  * the Moore output annotations are inconsistent, or the number of annotated outputs
-    does not equal the number of 1-bit module outputs;
-  * the governing input is not a single 1-bit input (a multi-bit / multi-input decode
-    is a different, non-1-bit-arc shape -> SKIP).
-  Free-prose BEHAVIOURAL FSMs (the Lemmings critters, PS/2 framing, serial start/stop,
-  HDLC bit-stuffing, the 1-0-1 / two-of-three counting FSMs) have NO complete table —
-  they require genuine language understanding, so they MUST SKIP. Emitting a guess
-  there would be a leak; honesty about that AI-floor is REQUIRED.
-
-API: synth(prompt_text, top="TopModule") -> RTL string | None
-"""
+"""Emit input-specified explicit state mapping structures, or return None."""
 from __future__ import annotations
 import re
 
@@ -51,7 +8,7 @@ def _parse_ports(prompt):
     import os
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import port_parser   # bullet form OR Verilog module header (the v2/human twins)
+    import port_parser
     return port_parser.parse_ports(prompt)
 
 
@@ -115,15 +72,6 @@ def _parse_decode_table(prompt, n_outputs):
 
 
 def _parse_onehot_map(prompt, states, *, codes=False):
-    """Return {state_name: bit_index} from the EXPLICIT one-hot encoding, else None.
-
-    The encoding is the load-bearing fact the TB pins, so we never guess it. Two
-    explicit forms are recognised:
-
-    Validates that the result is a clean one-hot bijection over EXACTLY the table's
-    states (distinct indices, every state covered, indices in 0..N-1). Anything short
-    of that -> None (SKIP).
-    """
     # codes=True returns (integer codes, declared width), (None, None) when
     # unconstrained, or None on unsupported/ambiguous constraints. Default keeps
     # the combinational decoder's original bit-index/positional API.
@@ -142,6 +90,24 @@ def _parse_onehot_map(prompt, states, *, codes=False):
             return None
         width = w
         idx[s] = len(bits) - 1 - bits.index("1")
+    # A numeric range states the correspondence independently of table row order.
+    ranges = re.findall(
+        r"state\[(\d+)\]\s+(?:through|to)\s+state\[(\d+)\]"
+        r"\s+correspond\w*\s+to\s+(?:the\s+)?states?\s+"
+        r"([A-Za-z_]\w*?)(\d+)\s+(?:through|though|to)\s+([A-Za-z_]\w*?)(\d+)"
+        r"\s*,?\s*respectively", prompt, re.I)
+    for first, last, prefix, lo, end_prefix, hi in ranges:
+        first, last, lo, hi = map(int, (first, last, lo, hi))
+        if prefix != end_prefix or abs(last-first) != n-1 or abs(hi-lo) != n-1:
+            return None
+        bits = range(first, last + (1 if last >= first else -1), 1 if last >= first else -1)
+        numbers = range(lo, hi + (1 if hi >= lo else -1), 1 if hi >= lo else -1)
+        stated = {f"{prefix}{s}": bit for s, bit in zip(numbers, bits)}
+        if set(stated) != set(states) or set(stated.values()) != set(range(n)):
+            return None
+        if idx and idx != stated:
+            return None
+        idx, width = stated, n
     if idx:
         if len(idx) != n or len(set(idx.values())) != n:
             return None
@@ -150,23 +116,6 @@ def _parse_onehot_map(prompt, states, *, codes=False):
         return idx if width == n and set(idx.values()) == set(range(n)) else None
     if codes:
         return None if re.search(r"encod|one[-\s]?hot", prompt, re.I) else (None, None)
-
-    # (b) positional: "state[0] through state[N-1] correspond to the states S0
-    #     through S(N-1), respectively" — bit k is the k-th state in listed order.
-    if re.search(
-            r"state\s*\[\s*0\s*\].{0,80}?correspond\w*\s+to\s+the\s+states?",
-            prompt, re.I | re.S):
-        # Require the listed-state order to match our table order AND span 0..N-1.
-        # The table's discovery order IS the listing order (we appended states as the
-        # arcs/rows were read top-to-bottom), and the prompt asserts state[k] <-> the
-        # k-th state, so the positional index is simply the table position.
-        # Guard: the prompt must actually NAME the first and last state at the right
-        # ends so we are not mis-reading a different correspondence sentence.
-        first, last = states[0], states[-1]
-        if re.search(rf"correspond\w*\s+to\s+the\s+states?\s+{re.escape(first)}\b",
-                     prompt, re.I) and re.search(
-                rf"{re.escape(last)}\b", prompt):
-            return {s: k for k, s in enumerate(states)}
 
     return None
 

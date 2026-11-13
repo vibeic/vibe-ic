@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""kmap_sop_synth.py — deterministic Karnaugh-map (K-map) -> RTL SOLVER.
-
-WHY (spec->RTL extraction completeness, ② -> ①):
-A VerilogEval-class prompt that hands the design a Karnaugh map IS a complete
-combinational specification: every CARE cell discloses the required output for a
-fully-determined input combination, blind. Today the K-map machinery in the plugin
-(`kmap_truth_table_oracle_check.py`) is an *oracle GATE* — it parses the map and
-BLOCKS a mis-authored RTL — but it does not itself EMIT RTL. This program is the
-complementary SOLVER: it reads the prompt, parses the K-map grid, and EMITS correct
-synthesizable RTL deterministically, or returns None (SKIP) on ANY parse ambiguity.
-
-API:
-    synth(prompt_text, top="TopModule") -> str | None
-
-Reuses parse_ports / parse_kmap heritage from kmap_truth_table_oracle_check.
-"""
+"""Emit input-specified complete Karnaugh map structures, or return None."""
 from __future__ import annotations
 
 import argparse
@@ -25,8 +10,6 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Reuse the shared port reader (bullet form OR Verilog module header) and the
-# K-map keyword test from the existing oracle program — do NOT re-implement them.
 from kmap_truth_table_oracle_check import parse_ports, _is_kmap_prompt  # noqa: E402
 
 _DONTCARE = {"d", "x", "X", "-"}

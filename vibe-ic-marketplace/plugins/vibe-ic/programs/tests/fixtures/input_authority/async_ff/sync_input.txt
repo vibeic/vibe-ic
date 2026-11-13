@@ -1,0 +1,10 @@
+A flip-flop samples d on the positive edge of clk.
+The active-high reset is synchronous: when rst=1, q becomes zero at the next rising clock edge.
+The complete clocked transition table is:
+rst | d | q
+0 | 0 | 0
+0 | 1 | 1
+1 | 0 | 0
+1 | 1 | 0
+module temporal_unit(input clk,input rst,input d,output q);
+endmodule
