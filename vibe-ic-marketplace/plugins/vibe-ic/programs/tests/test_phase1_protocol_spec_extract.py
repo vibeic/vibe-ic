@@ -318,13 +318,17 @@ class TestDriver:
             f"v{shipped_plugin_version()}")
 
 
-def test_a_captioned_table_longer_than_the_body_window_is_recorded_not_cut_silently():
-    rows = [f"    0b{n:06b}  ENCODING_{n}" for n in range(40)]
-    text = "Table A3-1 Example encoding\n" + "\n".join(rows) + "\nTable A3-2 Other values\n    0b0  OFF\n"
+def test_captioned_table_reads_every_row_until_the_next_caption():
+    rows = [f"0b{n:06b}  ENCODING_{n}" for n in range(40)]
+    text = "Table A3-1 Example encoding\n" + "\n".join(rows) + "\nTable A3-2 Other values\n0b0  OFF\n"
     out = mod.extract_l15_encoding_tables(text)
     long_table, short_table = out["fields"]["tables"][:2]
-    assert len(long_table["rows"]) == 29
-    assert long_table["body_window"]["cap_lines"] == 29
-    assert long_table["body_window"]["lines_not_read"] == 11
-    assert "may be longer" in long_table["body_window"]["reason"]
-    assert short_table["body_window"]["lines_not_read"] == 0
+    assert long_table["rows"] == rows
+    assert short_table["rows"] == ["0b0  OFF"]
+
+
+def test_captioned_table_reads_to_eof_with_blank_lines():
+    rows = [f"0b{n:06b}  ENCODING_{n}" for n in range(40)]
+    text = "Table A3-1 Example encoding\n" + "\n\n".join(rows)
+    out = mod.extract_l15_encoding_tables(text)
+    assert out["fields"]["tables"][0]["rows"] == rows
