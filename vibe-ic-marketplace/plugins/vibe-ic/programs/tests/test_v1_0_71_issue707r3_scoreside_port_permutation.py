@@ -17,7 +17,7 @@ guess broke `alu`, r2's verbatim default breaks `LFSR`.
 THE FIX (this test pins it) — round-3 HARDENED (Lens-1 leak fix)
 ---------------------------------------------------------------
 The reorder moves SCORE-SIDE — the methodology-sanctioned place to touch the hidden
-corpus (the scorer already touches it via `_power_up_fixed` / `_aliased_golden_srcs`
+corpus (the scorer already touches it via `_aliased_golden_srcs`
 / `_golden_ref_compiles_with_tb_shape_b`). On a Shape-B `reason=='compile_error'`,
 `score_iverilog_tb._score_side_port_permutation_rescue_shape_b` attempts a PURE
 PERMUTATION of the candidate's port-declaration list and adopts a PASS only if the

@@ -106,28 +106,6 @@ def _host_iverilog_version() -> str:
     return match.group(1) if match else "unknown"
 
 
-# Legacy normalization applies the hygiene fix to a temporary candidate copy.
-# It can insert zero initializers before compilation. That changes startup
-# behavior and does not derive a startup requirement from the design input.
-def _power_up_fixed(sample: Path, td: str) -> str:
-    """Return a path to a power-up-determinism-fixed copy of `sample` (or the
-    original path if the hygiene program is unavailable). Never mutates the
-    original sample file."""
-    try:
-        lint = (Path(__file__).resolve().parent.parent
-                / "programs" / "rtl_hygiene_lint.py")
-        if not lint.is_file():
-            return str(sample)
-        import shutil as _sh
-        fixed = os.path.join(td, "fixed_" + sample.name)
-        _sh.copyfile(str(sample), fixed)
-        subprocess.run(["python3", str(lint), "--fix", fixed],
-                       capture_output=True, text=True, timeout=60)
-        return fixed if os.path.isfile(fixed) and os.path.getsize(fixed) else str(sample)
-    except Exception:
-        return str(sample)
-
-
 # ── vibe-ic#1745 (1/2) — the submission must not be able to write the verdict ─
 #
 # PASS is decided by matching `pass_regex` against the SIMULATION's stdout, and
@@ -1375,7 +1353,7 @@ def _unsatisfiable_tb_compile_audit_shape_b(design: str, dataset: Path,
 # can use different declaration orders. A circuit class cannot determine
 # that order without an explicit interface contract. The legacy
 # disambiguator is the hidden corpus — which the SCORER may legitimately touch
-# (it already touches the TB/golden via `_power_up_fixed`, `_aliased_golden_srcs`,
+# (it already touches the TB/golden via `_aliased_golden_srcs`,
 # `_golden_ref_compiles_with_tb_shape_b`, `_unsatisfiable_tb_compile_audit_*`).
 #
 # So the reorder moves SCORE-SIDE: on a Shape-B `reason=='compile_error'`, attempt
@@ -1647,13 +1625,10 @@ def _score_side_port_permutation_rescue_shape_b(
         permuted_v = os.path.join(td, f"{top}.permuted.v")
         with open(permuted_v, "w") as fh:
             fh.write(permuted)
-        # Apply the same canonical power-up determinism fix the main path does, so
-        # a sequential candidate that is only X-at-t0 is not spuriously failed.
-        permuted_fixed = _power_up_fixed(Path(permuted_v), td)
         binp = os.path.join(td, "permuted_bin")
         try:
             c = subprocess.run(
-                ["iverilog", "-g2012", "-o", binp, permuted_fixed, str(tb)],
+                ["iverilog", "-g2012", "-o", binp, permuted_v, str(tb)],
                 capture_output=True, text=True, timeout=120)
         except (subprocess.TimeoutExpired, OSError):
             return None
@@ -1780,10 +1755,9 @@ def _param_passthrough_retry_shape_b(
     inj_v = os.path.join(td, f"{top}.param_injected.v")
     with open(inj_v, "w") as fh:
         fh.write(injected)
-    inj_fixed = _power_up_fixed(Path(inj_v), td)
     binp = os.path.join(td, "param_injected_bin")
     try:
-        c = subprocess.run(["iverilog", "-g2012", "-o", binp, inj_fixed, str(tb)],
+        c = subprocess.run(["iverilog", "-g2012", "-o", binp, inj_v, str(tb)],
                            capture_output=True, text=True, timeout=120)
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -1866,10 +1840,8 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
         stub, design, tb, design_dir, pass_re, "qualify_stub")
     if not stub_built or stub_passes:
         return None
-    with tempfile.TemporaryDirectory() as td2:
-        sample_c = _power_up_fixed(sample, td2)
-        v = _verilator_compile_run(design, sample_c, tb, design_dir,
-                                   pass_re, fail_re)
+    v = _verilator_compile_run(design, str(sample), tb, design_dir,
+                               pass_re, fail_re)
     if not isinstance(v, dict) or v.get("verdict") not in {"PASS", "FAIL"}:
         return None
     note = ("primary simulator could not pass this problem's own reference; "
@@ -1951,7 +1923,7 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
         return {"design": design, "verdict": "FAIL", "reason": "no_testbench"}
     with tempfile.TemporaryDirectory() as td:
         binp = os.path.join(td, "bin")
-        sample_c = _power_up_fixed(sample, td)  # canonical power-up gate
+        sample_c = str(sample)
         # Apply the existing positional-interface compatibility diagnostic
         # using the supplied binding metadata before native compilation.
         try:
@@ -2272,7 +2244,7 @@ def _score_shape_c_impl(prob: str, samples: Path, dataset: Path,
                 "forgery_findings": forged["findings"]}
     with tempfile.TemporaryDirectory() as td:
         binp = os.path.join(td, "bin")
-        sample_c = _power_up_fixed(sample, td)  # canonical power-up gate
+        sample_c = str(sample)
         sources = [sample_c, str(test)]
         if args.get("tb_compile_with_ref") and ref:
             if not ref.is_file():
