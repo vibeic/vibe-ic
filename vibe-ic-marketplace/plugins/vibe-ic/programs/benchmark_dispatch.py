@@ -1331,6 +1331,14 @@ def _program_review_coverage_result(prompt_text: str, candidate: dict,
         if winner:
             covered_by[oid] = winner[0]
             item["coverage_note"] = winner[1].get("coverage_note")
+        elif by_test:
+            # A gap is reported with what the supplied tests measured. The
+            # catalog is read without a test, so its own note says "no
+            # testbench supplied" about a review that supplied one.
+            notes = [rows[oid]["coverage_note"] for _, rows in by_test
+                     if rows.get(oid, {}).get("coverage_note")]
+            if notes:
+                item["coverage_note"] = "; ".join(dict.fromkeys(notes))
         items.append(item)
     report = {
         "items": items, "checklist_items": len(items),
