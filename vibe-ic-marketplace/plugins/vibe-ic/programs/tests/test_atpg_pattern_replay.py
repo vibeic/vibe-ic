@@ -204,9 +204,14 @@ endmodule'''))
         (tmp_path / "miter.v").write_text(tdf.build_loc_miter(top, inputs, outputs, pairs))
         # This site reaches only result[1], never a state D or result[0].
         faults = [("n_hi", "STR", "1'b0", "1'b0"), ("n_hi", "STF", "1'b1", "1'b1")]
-        script = tdf._build_batch_script(cut_relative, "miter.v", top, faults,
+        batch = tdf._build_batch_script(cut_relative, "miter.v", top, faults,
             [name for name, _ in inputs], model_directory="models",
             show_signals=tdf._loc_model_signals(metadata), capture_controls=controls)
+        script = batch.script
+        for relative, contents in batch.selection_files.items():
+            path = tmp_path / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
         entries = [{"net": net, "kind": edge, "path": f"models/{index:06d}.json"}
                    for index, (net, edge, _, _) in enumerate(faults)]
     else:
