@@ -8211,7 +8211,9 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 pid, proj, backup_skills, str(backup_source), backup_detail,
                 bench, Path(dataset).resolve(), run_p,
                 required_top=_required_scorer_top(_entry(bench), fmt),
-                exit_step=result.get("exit"), input_authority=input_contract))
+                exit_step=result.get("exit"),
+                input_authority=str(plan["reentry_state"]["route_receipt"].get(
+                    "input_contract") or "structured")))
             existing_backup_ids.add(pid)
         print(f"  {pid:44s} Program worker retry completed (rc={rc})")
 
