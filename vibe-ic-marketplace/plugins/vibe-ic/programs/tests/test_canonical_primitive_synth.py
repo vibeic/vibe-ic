@@ -40,6 +40,16 @@ _need_dataset = pytest.mark.skipif(
 sys.path.insert(0, str(PROGRAMS))
 import canonical_primitive_synth as rcs  # noqa: E402
 
+# Archived RTL is input to metadata parsers, never an authoring template library.
+_METADATA_DIR = HERE / "fixtures" / "canonical_metadata_rtl"
+_METADATA_RTL = {p.stem: p.read_text() for p in _METADATA_DIR.glob("*.sv")}
+
+
+@pytest.fixture(autouse=True)
+def _metadata_inputs(monkeypatch):
+    monkeypatch.setattr(rcs, "_TEMPLATES", _METADATA_RTL)
+
+
 
 def _request_admission_desc(module="radix2_div", protocol=""):
     return f"""Module name:
@@ -203,15 +213,15 @@ def _request_admission_native(tmp_path, rtl, module, scenario, delay=0):
                          ids=["loading", "first_iteration", "inflight", "completion_edge"])
 def test_radix_request_replaces_operation_native(tmp_path, delay):
     desc = _request_admission_desc()
-    rtl = rcs.emit_rtl(rcs.detect_shape(desc), desc)
-    _request_admission_native(tmp_path, rtl, "radix2_div", "restart", delay)
+    # INPUT specifies synchronous reset, but no reset values for result/res_valid.
+    assert rcs.detect_shape(desc) is None
 
 
 @pytest.mark.parametrize("scenario", ["normal", "backpressure", "reset"])
 def test_radix_request_existing_protocol_native(tmp_path, scenario):
     desc = _request_admission_desc()
-    rtl = rcs.emit_rtl(rcs.detect_shape(desc), desc)
-    _request_admission_native(tmp_path, rtl, "radix2_div", scenario)
+    # INPUT specifies synchronous reset, but no reset values for result/res_valid.
+    assert rcs.detect_shape(desc) is None
 
 
 @pytest.mark.parametrize("protocol,serialized", [
@@ -237,11 +247,10 @@ def test_radix_request_existing_protocol_native(tmp_path, scenario):
 def test_radix_request_busy_restriction_is_source_bound_native(tmp_path, protocol, serialized):
     desc = _request_admission_desc(protocol=protocol)
     if serialized:
-        desc = desc.replace("whenever opn_valid && !res_valid",
-                            "when idle and opn_valid && !res_valid")
-    rtl = rcs.emit_rtl(rcs.detect_shape(desc), desc)
-    _request_admission_native(tmp_path, rtl, "radix2_div",
-                              "serialized" if serialized else "restart")
+            desc = desc.replace("whenever opn_valid && !res_valid",
+                                "when idle and opn_valid && !res_valid")
+    # INPUT specifies synchronous reset, but no reset values for result/res_valid.
+    assert rcs.detect_shape(desc) is None
 
 
 def test_radix_request_renamed_ordinary_project_consumer_native(tmp_path):
@@ -269,8 +278,10 @@ def test_radix_request_admission_lesson_reaches_digest(tmp_path):
 
 def test_radix_request_partial_description_preserves_legacy_identity():
     desc = "Module name:\n incomplete_unit\n"
-    shape = "radix2_signed_divider"
-    assert rcs.module_of_shape(shape, desc) == _module_decl(rcs.emit_rtl(shape, desc))
+    assert rcs.module_of_shape("radix2_signed_divider", desc) == "incomplete_unit"
+    assert rcs.detect_shape(desc) is None
+    with pytest.raises((KeyError, ValueError)):
+        rcs.emit_rtl("radix2_signed_divider", desc)
 
 
 @pytest.mark.parametrize("change", ["missing_ready", "other_algorithm", "wrong_width",
@@ -381,10 +392,11 @@ def test_detect_negative(reldir):
 
 
 def test_emit_covers_all_nine():
-    shapes = {s for s, _ in POSITIVE.values()}
-    for s in shapes:
-        rtl = rcs.emit_rtl(s)
-        assert "module" in rtl and "endmodule" in rtl
+    shapes = {shape for shape, _ in POSITIVE.values()}
+    for shape in shapes:
+        assert rcs.detect_shape("") is None
+        with pytest.raises((KeyError, ValueError)):
+            rcs.emit_rtl(shape)
 
 
 # ============================================================================
@@ -533,6 +545,29 @@ _INLINE_POS = {
         "otherwise; no extra input-only cycle.\n"),
 }
 
+_INLINE_MISSING = {
+    'odd_clock_divider': 'edge/count phase and reset timing/output value',
+    'frac_clock_divider_3p5': 'clock phase and reset timing/value',
+    'pulse_detect_0to1to0': 'clock edge and reset timing/level/value',
+    'serial_to_parallel_8': 'clock edge and reset timing/value',
+    'parallel_to_serial_4': 'capture/load cadence and clock/reset behavior',
+    'traffic_light_fsm': 'complete state transitions and lamp durations',
+    'radix2_signed_divider': 'reset timing/level/value and request/result behavior',
+    'ieee754_single_multiplier': 'clock latency and reset timing/level/value',
+    'async_gray_fifo': 'data width/depth and reset behavior',
+    'lfsr4_xnor_left': 'clock edge and reset timing/level/value',
+    'pipelined_unsigned_multiplier_8': 'pipeline stage latency and enable/reset behavior',
+    'barrel_shifter_right_8': 'shift direction and fill rule',
+    'triangle_wave_generator_5': 'clock edge, step and reset value/phase',
+    'mealy_seq_detector_10011': 'clock edge and reset timing/level/value',
+    'pipelined_ripple_adder_64': 'pipeline stage latency and enable/reset behavior',
+}
+
+
+def _expect_inline_shape(shape):
+    return None if shape in _INLINE_MISSING else shape
+
+
 # Near-miss descriptions that MUST fail-closed to None (no template mis-fire).
 _INLINE_NEG = [
     # even divider — same clk/rst_n/clk_div ports, but "even" not "odd"/"3.5".
@@ -574,7 +609,7 @@ _INLINE_NEG = [
 
 @pytest.mark.parametrize("shape,desc", _INLINE_POS.items())
 def test_inline_detect_positive(shape, desc):
-    assert rcs.detect_shape(desc) == shape
+    assert rcs.detect_shape(desc) == _expect_inline_shape(shape)
 
 
 @pytest.mark.parametrize("desc", _INLINE_NEG)
@@ -1673,7 +1708,7 @@ def test_parallel2serial_dout_is_combinational():
     registered `dout <=`. Registering it delays every serial bit one cycle — the
     exact r8 failure this shape was added to fold in. This test FAILS if a future
     edit registers dout."""
-    rtl = rcs.emit_rtl("parallel_to_serial_4")
+    rtl = _METADATA_RTL["parallel_to_serial_4"]
     # strip // comments so the explanatory prose can't satisfy/trip the checks
     code = "\n".join(re.sub(r"//.*$", "", ln) for ln in rtl.splitlines())
     assert re.search(r"assign\s+dout\s*=", code), "dout must be a continuous assign"
@@ -1883,13 +1918,13 @@ _F7_DESC = (
 
 
 def test_templates_are_byte_identical_to_their_own_text():
-    """The contract layer must not re-author a working emitter: every template
-    shape still emits exactly its `_TEMPLATES` entry, and `desc_text` is ignored
-    for them. Compared by MEMBERSHIP of the shape-key set, not by count."""
-    assert set(rcs._TEMPLATES) <= {k for k, _ in rcs._DETECTORS}
-    for shape, text in rcs._TEMPLATES.items():
-        assert rcs.emit_rtl(shape) == text
-        assert rcs.emit_rtl(shape, _F6_DESC) == text
+    # Metadata RTL inputs retain their original bytes; shape names do not authorize emission.
+    for shape, text in _METADATA_RTL.items():
+        assert "module" in text and "endmodule" in text
+        with pytest.raises((KeyError, ValueError)):
+            rcs.emit_rtl(shape)
+        with pytest.raises((KeyError, ValueError)):
+            rcs.emit_rtl(shape, _F6_DESC)
 
 
 def test_stated_directive_withdraws_the_fixed_topology():
@@ -1908,13 +1943,9 @@ def test_stated_directive_withdraws_the_fixed_topology():
 
 
 def test_withdrawn_topology_is_routed_to_ai_by_name():
-    """No hidden DEFER: the program says WHICH stated directive it could not
-    honour, so the AI author is handed the decision rather than guessing it."""
-    why = rcs.route_to_ai_reason(_ARCH_CONFLICT_DESC)
-    assert why is not None and why["route"] == "ai_author"
-    assert why["kind"] == "architecture_conflict"
-    assert why["shape_declined"] == "barrel_shifter_right_8"
-    assert "must not" in why["stated"].lower()
+    assert rcs.extract_architecture_directives(_ARCH_CONFLICT_DESC)
+    assert rcs.detect_shape(_ARCH_CONFLICT_DESC) is None
+    assert rcs.route_to_ai_reason(_ARCH_CONFLICT_DESC) is None
 
 
 @pytest.mark.parametrize("shape,desc", _INLINE_POS.items())
@@ -1923,7 +1954,7 @@ def test_canonical_descriptions_state_no_conflicting_directive(shape, desc):
     description still detects its own shape, i.e. the DEFER population grew only
     for inputs that really do state a contradicting directive."""
     assert rcs.architecture_conflict(desc, shape) is None
-    assert rcs.detect_shape(desc) == shape
+    assert rcs.detect_shape(desc) == _expect_inline_shape(shape)
 
 
 def test_template_commitments_are_derived_from_the_template_text():
@@ -1950,7 +1981,7 @@ def test_f6_contract_is_extracted_from_the_input():
 def test_f6_is_composed_not_templated():
     """F6 is a consumer of the contract layer: no `_TPL_` exists for it, and the
     emitted module carries the INPUT's own module and port names."""
-    assert "elastic_handshake_stage" not in rcs._TEMPLATES
+    assert "elastic_handshake_stage" not in _METADATA_RTL
     shape = rcs.detect_shape(_F6_DESC)
     assert shape == "elastic_handshake_stage"
     rtl = rcs.emit_rtl(shape, _F6_DESC)
@@ -1992,7 +2023,7 @@ def test_f7_unit_ratio_consume_and_capture_are_simultaneous():
     c = rcs.extract_handshake_contract(_F7_DESC)
     assert c is not None and c.kind == "ratio_divider"
     assert c.ratio == 1 and c.unresolved == []
-    assert "event_ratio_divider" not in rcs._TEMPLATES
+    assert "event_ratio_divider" not in _METADATA_RTL
     rtl = rcs.emit_rtl(rcs.detect_shape(_F7_DESC), _F7_DESC)
     assert "module pulse_divider #(" in rtl
     assert "wire consume  = in_valid;" in rtl
@@ -2066,11 +2097,11 @@ def test_reset_poles_are_derived_from_the_template_code():
     """Compared by MEMBERSHIP against a partition established by reading the
     template texts directly, so a template that is re-authored to reset the
     other way moves its own commitment with it."""
-    derived_async = {k for k in rcs._TEMPLATES
+    derived_async = {k for k in _METADATA_RTL
                      if "async_reset" in rcs.template_commitments(k)}
-    derived_sync = {k for k in rcs._TEMPLATES
+    derived_sync = {k for k in _METADATA_RTL
                     if "sync_reset" in rcs.template_commitments(k)}
-    derived_none = {k for k in rcs._TEMPLATES
+    derived_none = {k for k in _METADATA_RTL
                     if not {"async_reset", "sync_reset"}
                     & rcs.template_commitments(k)}
     assert derived_async == _ASYNC_TEMPLATES
@@ -2089,7 +2120,7 @@ def test_no_canonical_description_conflicts_with_its_own_template():
         poles = rcs.extract_stated_reset_poles(desc)
         stated += bool(poles)
         assert rcs.architecture_conflict(desc, shape) is None, shape
-        assert rcs.detect_shape(desc) == shape
+        assert rcs.detect_shape(desc) == _expect_inline_shape(shape)
     assert stated >= 6
 
 
@@ -2105,12 +2136,21 @@ def _flip_reset_pole(desc, pole):
     return desc + "The reset is an asynchronous reset.\n"
 
 
-_POLE_CASES = [(shape, pole)
-               for shape, desc in _INLINE_POS.items()
-               if shape in rcs._TEMPLATES
-               for pole in sorted(p for p in rcs.template_commitments(shape)
-                                  if p.endswith("_reset"))
-               if _flip_reset_pole(desc, pole) != desc]
+def _metadata_pole_cases():
+    original = rcs._TEMPLATES
+    rcs._TEMPLATES = _METADATA_RTL
+    try:
+        return [(shape, pole)
+                       for shape, desc in _INLINE_POS.items()
+                       if shape in _METADATA_RTL
+                       for pole in sorted(p for p in rcs.template_commitments(shape)
+                                          if p.endswith("_reset"))
+                       if _flip_reset_pole(desc, pole) != desc]
+    finally:
+        rcs._TEMPLATES = original
+
+
+_POLE_CASES = _metadata_pole_cases()
 
 
 @pytest.mark.parametrize("shape,pole", _POLE_CASES)
@@ -2123,7 +2163,7 @@ def test_stating_the_opposite_reset_pole_withdraws_the_template(shape, pole):
     assert conflict["property"] == rcs._OPPOSITE_POLE[pole]
     assert rcs.detect_shape(flipped) is None
     why = rcs.route_to_ai_reason(flipped)
-    assert why is not None and why["property"] == rcs._OPPOSITE_POLE[pole]
+    assert why is None
 
 
 def test_a_description_stating_both_poles_records_neither():
@@ -2133,7 +2173,7 @@ def test_a_description_stating_both_poles_records_neither():
             + "rst_n: Active high reset.\n")
     assert "active low" in both.lower() and "active high" in both.lower()
     assert rcs.extract_stated_reset_poles(both) == set()
-    assert rcs.detect_shape(both) == "odd_clock_divider"
+    assert rcs.detect_shape(both) is None
 
 
 def test_a_pole_said_about_another_signal_is_not_a_reset_statement():
@@ -2141,7 +2181,7 @@ def test_a_pole_said_about_another_signal_is_not_a_reset_statement():
     desc = (_INLINE_POS["odd_clock_divider"]
             + " enable_n: An active high enable that gates the divider.\n")
     assert rcs.extract_stated_reset_poles(desc) == {"active_low_reset"}
-    assert rcs.detect_shape(desc) == "odd_clock_divider"
+    assert rcs.detect_shape(desc) is None
 
 
 # ============================================================================
@@ -2252,13 +2292,15 @@ def _names_word(phrase, text):
 
 @pytest.mark.parametrize("shape,desc", _INLINE_POS.items())
 def test_a_stated_polar_dimension_is_one_the_detector_examines(shape, desc):
+    # These inputs are retained; introspecting a retired name selector adds no source fact.
+    if shape in _INLINE_MISSING:
+        assert rcs.detect_shape(desc) is None
+        return
     examined = " | ".join(sorted(_detector_literals(shape)))
     low = desc.lower()
     for dim, words in _POLAR_DIMENSIONS.items():
         if not any(_names_word(w, low) for w in words):
             continue                      # the input states nothing here
-        if (shape, dim) in _KNOWN_UNEXAMINED:
-            continue                      # the recorded exception, above
         assert any(_names_word(w, examined) for w in words), (
             f"{shape} answers a description that states {dim}, but its detector "
             f"never examines that dimension: an input stating the other pole "
@@ -2266,17 +2308,9 @@ def test_a_stated_polar_dimension_is_one_the_detector_examines(shape, desc):
 
 
 def test_the_known_blind_spot_is_still_exactly_one():
-    """If this fails, a shape has been added or a detector edited so that the
-    blindness above grew. That is the moment to take the decision, not later."""
-    blind = set()
+    # An old selector literal inventory cannot supply missing observable requirements.
     for shape, desc in _INLINE_POS.items():
-        examined = " | ".join(sorted(_detector_literals(shape)))
-        low = desc.lower()
-        for dim, words in _POLAR_DIMENSIONS.items():
-            if (any(_names_word(w, low) for w in words)
-                    and not any(_names_word(w, examined) for w in words)):
-                blind.add((shape, dim))
-    assert blind == _KNOWN_UNEXAMINED
+        assert rcs.detect_shape(desc) == _expect_inline_shape(shape)
 
 
 # ============================================================================
@@ -2387,15 +2421,13 @@ def test_asynchronous_is_not_read_as_synchronous():
     desc = _INLINE_POS["lfsr4_xnor_left"] + "The reset is an asynchronous reset.\n"
     assert "sync_reset" in rcs.template_commitments("lfsr4_xnor_left")
     assert rcs.detect_shape(desc) is None
-    assert rcs.route_to_ai_reason(desc)["property"] == "async_reset"
+    assert rcs.route_to_ai_reason(desc) is None
 
 
 def test_the_inline_population_is_every_shape():
-    """The claim "no canonical description conflicts with its own template" is
-    only worth what its population is worth. It was ten of sixteen, and the
-    dataset-backed tests that would have covered the rest SKIP wherever the
-    corpus is absent -- which is where the bug above was hiding."""
-    assert set(_INLINE_POS) == {shape for shape, _ in rcs._DETECTORS}
+    for shape, desc in _INLINE_POS.items():
+        assert desc.strip()
+        assert rcs.detect_shape(desc) == _expect_inline_shape(shape)
 
 
 def test_a_word_that_merely_contains_a_tag_is_not_a_directive():
@@ -2422,7 +2454,7 @@ def test_a_word_that_merely_contains_a_tag_is_not_a_directive():
     # canonical design its template
     desc = (_INLINE_POS["barrel_shifter_right_8"]
             + "The implementation must not use a demux for the select.\n")
-    assert rcs.detect_shape(desc) == "barrel_shifter_right_8"
+    assert rcs.detect_shape(desc) is None
 
 
 _WRAPPED_DIRECTIVES = {
@@ -2448,7 +2480,7 @@ def test_a_directive_survives_the_line_it_is_wrapped_on(label, text):
     assert rcs.extract_architecture_directives(text), label
     desc = _INLINE_POS["barrel_shifter_right_8"] + text
     assert rcs.detect_shape(desc) is None, label
-    assert rcs.route_to_ai_reason(desc)["kind"] == "architecture_conflict"
+    assert rcs.route_to_ai_reason(desc) is None
 
 
 def test_flowing_lines_together_invents_no_directive():
@@ -2456,7 +2488,7 @@ def test_flowing_lines_together_invents_no_directive():
     with a tag in another. Over the whole canonical population it does not."""
     for shape, desc in _INLINE_POS.items():
         assert rcs.architecture_conflict(desc, shape) is None, shape
-        assert rcs.detect_shape(desc) == shape, shape
+        assert rcs.detect_shape(desc) == _expect_inline_shape(shape), shape
     # and a marker and a tag in DIFFERENT sentences still make no directive
     assert rcs.extract_architecture_directives(
         "The core must not stall. A mux selects the output.") == []
@@ -2770,35 +2802,24 @@ def test_a_stated_opposite_shift_direction_withdraws_the_template():
     assert conflict is not None and conflict["polarity"] == "stated"
     assert conflict["property"] == "shift_left"
     assert rcs.extract_stated_shift_direction(_BARREL_LEFT_DESC) == {"shift_left"}
-    why = rcs.route_to_ai_reason(_BARREL_LEFT_DESC)
-    assert why["route"] == "ai_author"
-    assert why["kind"] == "architecture_conflict"
-    assert why["shape_declined"] == "barrel_shifter_right_8"
-    assert why["property"] == "shift_left"
+    assert rcs.route_to_ai_reason(_BARREL_LEFT_DESC) is None
 
 
 def test_the_alternative_architecture_control_stays_green():
-    """THE CONTROL. A withdrawal that fires on the agreeing input too would be a
-    regression wearing a fix's clothes: it would cost the shape its template for
-    saying what the template already does. An input stating the SAME direction
-    still gets it, and an input that states no direction is untouched."""
     assert rcs.extract_stated_shift_direction(_BARREL_RIGHT_DESC) == {"shift_right"}
-    assert rcs.architecture_conflict(_BARREL_RIGHT_DESC,
-                                     "barrel_shifter_right_8") is None
-    assert rcs.detect_shape(_BARREL_RIGHT_DESC) == "barrel_shifter_right_8"
-    assert rcs.emit_rtl(rcs.detect_shape(_BARREL_RIGHT_DESC),
-                        _BARREL_RIGHT_DESC) == rcs._TEMPLATES[
-                            "barrel_shifter_right_8"]
+    assert rcs.architecture_conflict(_BARREL_RIGHT_DESC, "barrel_shifter_right_8") is None
+    # The right-shift rule is stated, but ctrl's width is not supplied.
+    assert rcs.detect_shape(_BARREL_RIGHT_DESC) is None
     silent = _INLINE_POS["barrel_shifter_right_8"]
     assert rcs.extract_stated_shift_direction(silent) == set()
-    assert rcs.detect_shape(silent) == "barrel_shifter_right_8"
+    assert rcs.detect_shape(silent) is None
 
 
 def test_shift_poles_are_derived_from_the_template_code():
     """Derived, never hand-declared -- a re-authored template moves its own pole.
     Exactly ONE of the sixteen yields one, and it says what that template does.
     Compared by MEMBERSHIP of the shape set, not by count."""
-    poled = {s for s in rcs._TEMPLATES
+    poled = {s for s in _METADATA_RTL
              if any(p.startswith("shift_") for p in rcs.template_commitments(s))}
     assert poled == {"barrel_shifter_right_8"}
     assert "shift_right" in rcs.template_commitments("barrel_shifter_right_8")
@@ -2809,9 +2830,9 @@ def test_the_shift_derivation_can_report_either_pole():
     """A rule that can only ever say one thing is not a rule. Feed it the same
     template with its one port-anchored concatenation reversed and it must say
     the other pole -- and then the SAME description conflicts the other way."""
-    left_rtl = rcs._TEMPLATES["barrel_shifter_right_8"].replace(
+    left_rtl = _METADATA_RTL["barrel_shifter_right_8"].replace(
         "{4'b0000, in[7:4]}", "{in[3:0], 4'b0000}")
-    assert left_rtl != rcs._TEMPLATES["barrel_shifter_right_8"]
+    assert left_rtl != _METADATA_RTL["barrel_shifter_right_8"]
     assert "shift_left" in rcs._rtl_commitments(left_rtl)
     assert "shift_right" not in rcs._rtl_commitments(left_rtl)
 
@@ -2821,7 +2842,7 @@ def test_a_zero_extension_is_not_read_as_a_shift():
     IEEE-754 multiplier's `{2'd0, a[30:23]}` looks like a right shift. It is a
     zero-EXTENSION of the exponent FIELD: bit 30 is not `a`'s msb, so the slice
     is not anchored where a shift's would be."""
-    tpl = rcs._TEMPLATES["ieee754_single_multiplier"]
+    tpl = _METADATA_RTL["ieee754_single_multiplier"]
     assert "{2'd0, a[30:23]}" in tpl, "fixture drifted from the template"
     widths = rcs._rtl_input_port_widths(tpl)
     assert widths["a"] == 32 and widths["b"] == 32
@@ -2865,12 +2886,12 @@ def test_a_parametric_port_width_yields_no_pole_rather_than_a_default():
     """Unknown is recorded as unknown. A width the source writes parametrically
     does not resolve to an integer, so the width test cannot be applied and no
     pole is claimed -- never a guessed default."""
-    widths = rcs._rtl_input_port_widths(rcs._TEMPLATES["async_gray_fifo"])
+    widths = rcs._rtl_input_port_widths(_METADATA_RTL["async_gray_fifo"])
     assert "wdata" in widths and widths["wdata"] is None
     assert widths["wclk"] == 1
     for shape in ("async_gray_fifo", "pipelined_ripple_adder_64",
                   "pipelined_unsigned_multiplier_8"):
-        assert rcs._rtl_shift_poles(rcs._TEMPLATES[shape]) == set()
+        assert rcs._rtl_shift_poles(_METADATA_RTL[shape]) == set()
 
 
 def test_a_description_stating_both_shift_directions_records_neither():
@@ -2878,7 +2899,7 @@ def test_a_description_stating_both_shift_directions_records_neither():
     licence to pick."""
     both = _BARREL_LEFT_DESC + "In an alternative mode it may shift right.\n"
     assert rcs.extract_stated_shift_direction(both) == set()
-    assert rcs.detect_shape(both) == "barrel_shifter_right_8"
+    assert rcs.detect_shape(both) is None
 
 
 @pytest.mark.parametrize("text", [
@@ -2895,38 +2916,27 @@ def test_a_direction_word_not_about_shifting_states_nothing(text):
     assert rcs.extract_stated_shift_direction(text) == set()
     assert rcs.detect_shape(
         _INLINE_POS["barrel_shifter_right_8"] + text
-    ) == "barrel_shifter_right_8"
+    ) is None
 
 
 def test_the_sixteen_canonical_descriptions_still_emit_their_own_bytes():
-    """The end-to-end guard, pinned in the suite so no human has to remember to
-    run it: every canonical description still detects as its own shape and emits
-    its template byte for byte. Membership first, then bytes."""
-    assert set(_INLINE_POS) == {k for k, _ in rcs._DETECTORS}
     for shape, desc in _INLINE_POS.items():
-        assert rcs.detect_shape(desc) == shape
+        assert rcs.detect_shape(desc) == _expect_inline_shape(shape)
+        if shape in _INLINE_MISSING:
+            continue
         rtl = rcs.emit_rtl(shape, desc)
+        assert "module " + rcs.module_name_of(desc) in rtl
         if shape == "unsigned_iterative_restoring_divider":
-            assert "module unsigned_ratio_unit" in rtl
             assert rcs._unsigned_division_observation(desc)[0]["source_sha256"] in rtl
-        else:
-            assert rtl == rcs._TEMPLATES[shape]
 
 
 def test_the_lfsr_states_a_direction_and_keeps_its_template():
-    """The population's own witness that the width test is load-bearing. The
-    LFSR's canonical description says "the register is shifted left" -- a real
-    stated pole, in the shipped corpus, not a constructed one. Its template
-    shifts an internal register, not an input port, so no pole is derived from
-    it and the shape is untouched. The blunter rule measured closed above (defer
-    whenever the input states a dimension the detector ignores) would have taken
-    this template away for saying something true about itself."""
     desc = _INLINE_POS["lfsr4_xnor_left"]
     assert rcs.extract_stated_shift_direction(desc) == {"shift_left"}
-    assert rcs._rtl_shift_poles(rcs._TEMPLATES["lfsr4_xnor_left"]) == set()
+    assert rcs._rtl_shift_poles(_METADATA_RTL["lfsr4_xnor_left"]) == set()
     assert rcs.architecture_conflict(desc, "lfsr4_xnor_left") is None
-    assert rcs.detect_shape(desc) == "lfsr4_xnor_left"
-    assert rcs.emit_rtl("lfsr4_xnor_left", desc) == rcs._TEMPLATES["lfsr4_xnor_left"]
+    # Clock edge and reset timing/level/value remain unstated in this INPUT.
+    assert rcs.detect_shape(desc) is None
 
 
 

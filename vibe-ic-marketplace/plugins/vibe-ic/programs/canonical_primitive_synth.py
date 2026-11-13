@@ -23,6 +23,20 @@ def module_name_of(desc_text: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+
+def stated_clock_edge(text: str, clock: str) -> Optional[str]:
+    """Read the active edge of this clock without borrowing a reset edge."""
+    events = re.findall(r"\b(posedge|negedge)\s+" + re.escape(clock) + r"\b", text, re.I)
+    for pattern in (
+        r"\b(rising|falling|positive|negative)[ -]+clock[ -]+edge\b",
+        r"\b(rising|falling|positive|negative)[ -]+edge\s+of\s+(?:the\s+)?clock\b",
+        r"\b" + re.escape(clock) + r"\s*:\s*(rising|falling|positive|negative)[ -]+edge(?:[ -]+triggered)?\s+clock\b",
+    ):
+        events.extend(re.findall(pattern, text, re.I))
+    edges = {"posedge" if e.lower() in {"posedge", "rising", "positive"} else "negedge" for e in events}
+    return next(iter(edges)) if len(edges) == 1 else None
+
+
 def _module_name_candidates(desc_text: str) -> List[str]:
     """Return every explicit Module name declaration in source order."""
     return re.findall(
@@ -1032,10 +1046,52 @@ def _is_odd_divider(desc: str, mod: Optional[str], ports: set) -> bool:
     return _odd_clock_contract(desc) is not None
 
 
+def _is_barrel_shifter(desc: str, mod: Optional[str], ports: set) -> bool:
+    """Identify the stated circuit class without inferring a direction or width."""
+    return ({"in", "ctrl", "out"}.issubset(ports)
+            and _has_all(desc, "barrel shifter", "ctrl", "shift"))
+
+
+def _combinational_divider_contract(desc: str) -> Optional[Dict]:
+    if not re.search(r"\bcombinational\b", desc, re.I) or not re.search(r"\bdivid", desc, re.I):
+        return None
+    if re.search(r"(?<!un)\bsigned\b", desc, re.I) or extract_architecture_directives(desc):
+        return None
+    records = _source_port_records(desc)
+    roles = {}
+    for role, direction in (("dividend", "in"), ("divisor", "in"), ("quotient", "out"), ("remainder", "out")):
+        record = _unique_role_record(records, role, {direction})
+        if record is None:
+            return None
+        width = _port_width(desc, record["name"])
+        if width is None or width < 1:
+            return None
+        roles[role] = (record["name"], width)
+    if len(records) != 4 or len({name for name, _ in roles.values()}) != 4 or not module_name_of(desc):
+        return None
+    return {"module": module_name_of(desc), "roles": roles}
+
+
+def _is_combinational_divider(desc: str, mod: Optional[str], ports: set) -> bool:
+    return "combinational" in desc.lower() and _combinational_divider_contract(desc) is not None
+
+
+def _emit_combinational_divider(contract: Dict) -> str:
+    roles = contract["roles"]
+    ports = [f"    {direction} [{roles[role][1]-1}:0] {roles[role][0]}"
+             for direction, role in (("input", "dividend"), ("input", "divisor"),
+                                     ("output", "quotient"), ("output", "remainder"))]
+    a, b = roles["dividend"][0], roles["divisor"][0]
+    return (f"module {contract['module']}(\n" + ",\n".join(ports) + "\n);\n"
+            + f"    assign {roles['quotient'][0]} = {a} / {b};\n"
+            + f"    assign {roles['remainder'][0]} = {a} % {b};\nendmodule\n")
+
+
 # Ordered list: (shape_key, detector). Order is stable; each detector is tight
 # enough that at most one fires, but the loop returns the first match.
 _DETECTORS: List[Tuple[str, object]] = [
     ("odd_clock_divider", _is_odd_divider),
+    ("combinational_long_divider", _is_combinational_divider),
     (_UNSIGNED_DIVISION_SHAPE, _is_unsigned_iterative_divider),
 ]
 
@@ -2363,6 +2419,11 @@ def _contract_shape(desc_text: str) -> Optional[str]:
 
 
 def emit_rtl(shape: str, desc_text: str = "") -> str:
+    if shape == "combinational_long_divider":
+        contract = _combinational_divider_contract(desc_text)
+        if contract is None:
+            raise ValueError("combinational divider needs its input widths and quotient/remainder roles")
+        return _emit_combinational_divider(contract)
     if shape == "odd_clock_divider" and desc_text:
         contract = _odd_clock_contract(desc_text)
         if contract is not None:
@@ -2414,6 +2475,9 @@ def emit_rtl(shape: str, desc_text: str = "") -> str:
 
 
 def module_of_shape(shape: str, desc_text: str = "") -> str:
+    stated = module_name_of(desc_text)
+    if stated:
+        return stated
     if shape == "odd_clock_divider" and desc_text:
         contract = _odd_clock_contract(desc_text)
         if contract is not None:

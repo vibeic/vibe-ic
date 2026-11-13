@@ -162,7 +162,15 @@ def _interface(prompt: str) -> Optional[Tuple[List[Port], List[Port]]]:
     params = _param_defaults(prompt)
     ins = _dedup(_section_ports(prompt, ("inputs", "input"), params))
     outs = _dedup(_section_ports(prompt, ("outputs", "output"), params))
-    if ins and outs and not _enable(ins):
+    if ins and outs:
+        enable = _enable(ins)
+        if enable:
+            name = re.escape(enable[0])
+            text = prompt.replace("`", "")
+            if (enable[1] != 1
+                    or re.search(r"\b" + name + r"\b[^.\n]*(?:active[- ]low|(?:is|=)\s*(?:low|0)\b)", text, re.I)
+                    or not re.search(r"\b" + name + r"\s*(?:is|=)\s*(?:high|1)\b|\benabled\b", text, re.I)):
+                return None
         return ins, outs
     return None
 
@@ -246,6 +254,10 @@ def _try_accumulator(prompt: str, ins, outs, top) -> Optional[str]:
     rst = _rst(ins)
     if clk is None or rst is None:
         return None
+    from canonical_primitive_synth import stated_clock_edge
+    clock_edge = stated_clock_edge(prompt, clk[0])
+    if clock_edge is None:
+        return None
     # exactly one wide data input + one accumulator output (plus clk/rst/enable).
     data_in = _find_re(ins, r"(data_?in|\bdin\b|sample|\bin\b|i_data|value|operand)")
     if data_in is None:
@@ -264,7 +276,7 @@ def _try_accumulator(prompt: str, ins, outs, top) -> Optional[str]:
         return None  # more than one wide output -> not a single accumulator -> SKIP
 
     rs = _reset_semantics(prompt, rst[0])
-    if rs is None or not re.search(r"reset[^.\n]*?(?:to\s+)?(?:zero|0\b)", low):
+    if rs is None or not re.search(r"reset[^.]*?(?:to\s+)?(?:zero|0\b)", low):
         return None
     rst_name, active_low, asynch = rs
 
@@ -296,7 +308,7 @@ def _try_accumulator(prompt: str, ins, outs, top) -> Optional[str]:
 
     din, acc, W = data_in[0], acc_out[0], acc_out[1]
     rst_test = f"!{rst_name}" if active_low else rst_name
-    sens = f"posedge {clk[0]}"
+    sens = f"{clock_edge} {clk[0]}"
     if asynch:
         sens += f", {'negedge' if active_low else 'posedge'} {rst_name}"
     if saturate:
@@ -337,6 +349,10 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
     rst = _rst(ins)
     if clk is None or rst is None:
         return None
+    from canonical_primitive_synth import stated_clock_edge
+    clock_edge = stated_clock_edge(prompt, clk[0])
+    if clock_edge is None:
+        return None
     # two distinct wide multiplicand inputs.
     a = _find_re(ins, r"(multiplicand|^a$|in_?a|op_?a|data_?a|x)")
     b = _find_re(ins, r"(multiplier|^b$|in_?b|op_?b|data_?b|y|coeff|weight)")
@@ -356,7 +372,7 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
         return None
 
     rs = _reset_semantics(prompt, rst[0])
-    if rs is None or not re.search(r"reset[^.\n]*?(?:to\s+)?(?:zero|0\b)", low):
+    if rs is None or not re.search(r"reset[^.]*?(?:to\s+)?(?:zero|0\b)", low):
         return None
     rst_name, active_low, asynch = rs
 
@@ -377,7 +393,7 @@ def _try_mac(prompt: str, ins, outs, top) -> Optional[str]:
 
     acc = acc_out[0]
     rst_test = f"!{rst_name}" if active_low else rst_name
-    sens = f"posedge {clk[0]}"
+    sens = f"{clock_edge} {clk[0]}"
     if asynch:
         sens += f", {'negedge' if active_low else 'posedge'} {rst_name}"
     return (
@@ -410,6 +426,10 @@ def _try_minmax(prompt: str, ins, outs, top) -> Optional[str]:
     rst = _rst(ins)
     if clk is None or rst is None:
         return None
+    from canonical_primitive_synth import stated_clock_edge
+    clock_edge = stated_clock_edge(prompt, clk[0])
+    if clock_edge is None:
+        return None
     data_in = _find_re(ins, r"(data_?in|\bdin\b|sample|\bin\b|value|i_data)")
     if data_in is None:
         cands = [(n, w) for n, w in ins if (n, w) not in (clk, rst) and w > 1]
@@ -426,7 +446,7 @@ def _try_minmax(prompt: str, ins, outs, top) -> Optional[str]:
         return None
 
     rs = _reset_semantics(prompt, rst[0])
-    if rs is None or not re.search(r"reset[^.\n]*?(?:to\s+)?(?:zero|0\b)", low):
+    if rs is None or not re.search(r"reset[^.]*?(?:to\s+)?(?:zero|0\b)", low):
         return None
     rst_name, active_low, asynch = rs
 
@@ -465,7 +485,7 @@ def _try_minmax(prompt: str, ins, outs, top) -> Optional[str]:
     din, acc = data_in[0], out_p[0]
     cmp = ">" if is_max else "<"
     rst_test = f"!{rst_name}" if active_low else rst_name
-    sens = f"posedge {clk[0]}"
+    sens = f"{clock_edge} {clk[0]}"
     if asynch:
         sens += f", {'negedge' if active_low else 'posedge'} {rst_name}"
     return (

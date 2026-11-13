@@ -172,6 +172,11 @@ def _try_saturating(prompt, ins, outs, top):
     if clk is None:
         return None
 
+    from canonical_primitive_synth import stated_clock_edge
+    clock_edge = stated_clock_edge(prompt, clk)
+    if clock_edge is None:
+        return None
+
     # reset must be STATED. Support BOTH sync active-high AND async active-high.
     # Detect the reset port (named *reset / *rst / areset).
     rst = next((n for n in in_names
@@ -179,7 +184,10 @@ def _try_saturating(prompt, ins, outs, top):
     if rst is None:
         return None
     from behavioral_fsm_synth import _parse_reset_level
-    if (level := _parse_reset_level(prompt)) is None or not level[1]:
+    level = _parse_reset_level(prompt)
+    if level is None and re.search(r"\bpositive\s+edge\s+triggered\s+asynchronous\s+reset\b", prompt, re.I):
+        level = (True, True)
+    if level is None or not level[1]:
         return None
     is_async = level[0]
 
@@ -251,7 +259,7 @@ def _try_saturating(prompt, ins, outs, top):
 
     # ---- emit ----
     ports = [f"input {clk}"]
-    sens = f"posedge {clk}"
+    sens = f"{clock_edge} {clk}"
     if is_async:
         sens += f", posedge {rst}"
     ports.append(f"input {rst}")
@@ -282,6 +290,69 @@ def _try_saturating(prompt, ins, outs, top):
 # --------------------------------------------------------------------------- #
 # (d) 12-hour BCD clock (hh/mm/ss two BCD digits each + pm + ena + sync reset)
 # --------------------------------------------------------------------------- #
+def _try_timer(prompt, ins, outs, top):
+    low = prompt.lower()
+    if "timer" not in low and not re.search(r"down[- ]?counter", low):
+        return None
+    # STATED structure: counts DOWN, asserts a terminal-count when it hits 0,
+    # and is LOADED with a reload value.
+    if not re.search(r"count\w*\s+down|down[- ]?counter|decrement", low):
+        return None
+    if not re.search(r"terminal\s+count|reach(?:es|ed)?\s+0|becomes?\s+0|"
+                     r"reaches?\s+zero", low):
+        return None
+    if not re.search(r"\bload\s*=\s*1\s*[,,:]?\s*(?:load\w*|cop(?:y|ies))", low):
+        return None
+    if not re.search(r"\b(?:stops?|stays?|remains?)\b[^.\n]{0,30}?\b(?:0|zero)\b", low):
+        return None
+
+    in_names = [n for n, _ in ins]
+    in_low = [n.lower() for n in in_names]
+    clk = _find(in_names, in_low, "clk", "clock")
+    load = _find(in_names, in_low, "load")
+    if clk is None or load is None:
+        return None
+    from canonical_primitive_synth import stated_clock_edge
+    edge = stated_clock_edge(prompt, clk)
+    if edge is None:
+        return None
+    # async reset / extra reset would change the RTL -> SKIP if any reset present.
+    if _find(in_names, in_low, "reset", "rst", "areset"):
+        return None
+
+    # the reload data bus: the one multi-bit input that is neither clk nor load.
+    data = next(((n, w) for (n, w) in ins if n not in (clk, load) and w > 1), None)
+    if data is None:
+        return None
+    data_name, data_w = data
+    # there must be no OTHER unexplained input.
+    extra = [n for (n, w) in ins if n not in (clk, load, data_name)]
+    if extra:
+        return None
+
+    # exactly one 1-bit terminal-count output.
+    if len(outs) != 1:
+        return None
+    tc_name, tc_w = outs[0]
+    if tc_w != 1:
+        return None
+
+    # ---- emit ----
+    ports = [f"input {clk}", f"input {load}", _decl("input", data_name, data_w),
+             f"output {tc_name}"]
+    body = (
+        f"  reg [{data_w-1}:0] count_value;\n"
+        f"  always @({edge} {clk}) begin\n"
+        f"    if ({load})\n"
+        f"      count_value <= {data_name};\n"
+        f"    else if (count_value != 0)\n"
+        f"      count_value <= count_value - 1;\n"
+        f"  end\n"
+        f"  assign {tc_name} = (count_value == 0);\n"
+    )
+    return _emit(top, ports, body)
+
+
 def _try_clock(prompt, ins, outs, top):
     low = prompt.lower()
     if not re.search(r"12-hour|12 hour|am/pm|am / pm", low):
@@ -506,7 +577,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
         ins, outs = [], []
 
     if outs:
-        for fn in (_try_clock, _try_bcd_counter, _try_saturating,
+        for fn in (_try_clock, _try_bcd_counter, _try_saturating, _try_timer,
                    _try_shift_dual):
             try:
                 rtl = fn(prompt_text, ins, outs, top)

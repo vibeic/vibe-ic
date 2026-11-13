@@ -1,0 +1,146 @@
+[
+  {
+    "shape": "odd_clock_divider",
+    "file": "odd_clock_divider.sv",
+    "original_sha256": "0eb14607f4df3685cc37615b539bb252d29038b403e98aeceb843e1f40ae5c2e",
+    "relocated_sha256": "0eb14607f4df3685cc37615b539bb252d29038b403e98aeceb843e1f40ae5c2e",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_ODD"
+  },
+  {
+    "shape": "frac_clock_divider_3p5",
+    "file": "frac_clock_divider_3p5.sv",
+    "original_sha256": "013400587a462312cf2d9798ea5ca99ef2139cb63ff92b5b9410ff74c8c51b83",
+    "relocated_sha256": "013400587a462312cf2d9798ea5ca99ef2139cb63ff92b5b9410ff74c8c51b83",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_FRAC"
+  },
+  {
+    "shape": "pulse_detect_0to1to0",
+    "file": "pulse_detect_0to1to0.sv",
+    "original_sha256": "a70a22eb7c51661365261bff6f833fa03c3c83281639bfd673781f0653b57724",
+    "relocated_sha256": "a70a22eb7c51661365261bff6f833fa03c3c83281639bfd673781f0653b57724",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_PULSE"
+  },
+  {
+    "shape": "serial_to_parallel_8",
+    "file": "serial_to_parallel_8.sv",
+    "original_sha256": "75fe486a8b9e47cb96b6fbdca6b5a3a7da9907437045c57ed387fc63af0da625",
+    "relocated_sha256": "75fe486a8b9e47cb96b6fbdca6b5a3a7da9907437045c57ed387fc63af0da625",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_S2P"
+  },
+  {
+    "shape": "parallel_to_serial_4",
+    "file": "parallel_to_serial_4.sv",
+    "original_sha256": "cee8e8f143414cf9b06e8b028cc892360df25bec6b3d90bcc3f2f8e41d963606",
+    "relocated_sha256": "cee8e8f143414cf9b06e8b028cc892360df25bec6b3d90bcc3f2f8e41d963606",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_P2S"
+  },
+  {
+    "shape": "combinational_long_divider",
+    "file": "combinational_long_divider.sv",
+    "original_sha256": "967e13c4bf2649d99d43b73cd5ef6028097c2a878181d5e3b9e5a3c4d5308c4c",
+    "relocated_sha256": "967e13c4bf2649d99d43b73cd5ef6028097c2a878181d5e3b9e5a3c4d5308c4c",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_DIV16"
+  },
+  {
+    "shape": "traffic_light_fsm",
+    "file": "traffic_light_fsm.sv",
+    "original_sha256": "e93d090ca3e8adb6ca47d2550a02de59de5980c593968efd855a498065453de6",
+    "relocated_sha256": "e93d090ca3e8adb6ca47d2550a02de59de5980c593968efd855a498065453de6",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_TRAFFIC"
+  },
+  {
+    "shape": "radix2_signed_divider",
+    "file": "radix2_signed_divider.sv",
+    "original_sha256": "c590aaa115e1079089a5045ddee762e6d966acf904b6d6e903e882545dd38373",
+    "relocated_sha256": "c590aaa115e1079089a5045ddee762e6d966acf904b6d6e903e882545dd38373",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_RADIX2"
+  },
+  {
+    "shape": "ieee754_single_multiplier",
+    "file": "ieee754_single_multiplier.sv",
+    "original_sha256": "034826382bb8bf3dff5239f3864064d0d97213802e32ceec5b261cf7b96ec71d",
+    "relocated_sha256": "034826382bb8bf3dff5239f3864064d0d97213802e32ceec5b261cf7b96ec71d",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_FLOAT"
+  },
+  {
+    "shape": "async_gray_fifo",
+    "file": "async_gray_fifo.sv",
+    "original_sha256": "e688e5c49c6f69d82df5d03d729a5af9135ff10ddc9600b989aaa6c4e9ecd19c",
+    "relocated_sha256": "e688e5c49c6f69d82df5d03d729a5af9135ff10ddc9600b989aaa6c4e9ecd19c",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_FIFO"
+  },
+  {
+    "shape": "lfsr4_xnor_left",
+    "file": "lfsr4_xnor_left.sv",
+    "original_sha256": "6c6f7e85d3a1641e82c6a22f75786f53e2f35f5c09fda1e01bbae8807022a599",
+    "relocated_sha256": "6c6f7e85d3a1641e82c6a22f75786f53e2f35f5c09fda1e01bbae8807022a599",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_LFSR4"
+  },
+  {
+    "shape": "pipelined_unsigned_multiplier_8",
+    "file": "pipelined_unsigned_multiplier_8.sv",
+    "original_sha256": "6bfb5565ce4960cb564e2dd4de56c3f7295e767fe067fd5a1f47a2369ffe768b",
+    "relocated_sha256": "6bfb5565ce4960cb564e2dd4de56c3f7295e767fe067fd5a1f47a2369ffe768b",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_MULPIPE"
+  },
+  {
+    "shape": "barrel_shifter_right_8",
+    "file": "barrel_shifter_right_8.sv",
+    "original_sha256": "42c0698ec0638e66c1809f8539fd0c712ddd0cc82f33e8a41fe872ac45218a7b",
+    "relocated_sha256": "42c0698ec0638e66c1809f8539fd0c712ddd0cc82f33e8a41fe872ac45218a7b",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_BARREL"
+  },
+  {
+    "shape": "triangle_wave_generator_5",
+    "file": "triangle_wave_generator_5.sv",
+    "original_sha256": "de211e7cc6d8ac055f5e0b2cd794129716264f3966e761c147240cdf64a91c0b",
+    "relocated_sha256": "de211e7cc6d8ac055f5e0b2cd794129716264f3966e761c147240cdf64a91c0b",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_SIGGEN"
+  },
+  {
+    "shape": "mealy_seq_detector_10011",
+    "file": "mealy_seq_detector_10011.sv",
+    "original_sha256": "c43fbde97b95f1c7a6a17349ff606c3fba1e338e16544c91e3e7ceeda086f6fa",
+    "relocated_sha256": "c43fbde97b95f1c7a6a17349ff606c3fba1e338e16544c91e3e7ceeda086f6fa",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_FSM"
+  },
+  {
+    "shape": "pipelined_ripple_adder_64",
+    "file": "pipelined_ripple_adder_64.sv",
+    "original_sha256": "a7e1b1620224c2bec519c53aaa54b70aa1ce565cfa7b2c3f0f33d522319ad00a",
+    "relocated_sha256": "a7e1b1620224c2bec519c53aaa54b70aa1ce565cfa7b2c3f0f33d522319ad00a",
+    "input_bytes_equal": true,
+    "source": "c6a18cd65257d7a9559f2f3bc86bc8307bb64ab6:vibe-ic-marketplace/plugins/vibe-ic/programs/canonical_primitive_synth.py",
+    "source_symbol": "_TPL_ADDPIPE"
+  }
+]

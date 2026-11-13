@@ -179,7 +179,7 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
     clk = _clk_port(ins)
     done = _find(outs, _DONE_NAMES)
     seq = clk is not None
-    if seq or re.search(r"booth|wallace|dadda|kogge|han[- ]?carlson|brent[- ]?kung|carry[- ]?(?:save|select|lookahead)", low):
+    if seq:
         return None
 
     signed = bool(re.search(r"\bsigned\b|two'?s\s+complement", low))
@@ -229,7 +229,11 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
     if aw != bw or aw < 1:
         return None
 
-    if is_sat or (is_mul and (cin or cout or ovf or borrow)):
+    if is_sat:
+        if not signedness_stated or cin or any(port != res for port in outs):
+            return None
+        return _try_saturating(top, prompt, ins, outs, a, b, res, signed, is_sub)
+    if is_mul and (cin or cout or ovf or borrow):
         return None
 
     if is_addsub_mode:
@@ -345,6 +349,59 @@ def _emit_addsub_mode(top, ins, outs, a, b, res, mode, signed, zero, seq) -> Opt
 # --------------------------------------------------------------------------- #
 # entry point
 # --------------------------------------------------------------------------- #
+def _try_saturating(top, prompt, ins, outs, a, b, res, signed, is_sub) -> Optional[str]:
+    low = prompt.lower()
+    rname, rw = res
+    aw = a[1]
+    if re.search(r"(?:maximum|minimum|max|min|bound|limit)\s+(?:value\s+)?(?:of\s+|=\s*)?\d+", low):
+        return None
+    if not re.search(r"maximum\s+representable|saturat\w*\s+(?:to|at)\s+(?:the\s+)?maximum|clamp\w*\s+to\s+the\s+maximum", low):
+        return None
+    if aw < 2 or aw != b[1] or rw != aw:
+        return None
+    op = "-" if is_sub else "+"
+    in_decls = [_decl("input", n, w) for n, w in ins]
+    out_decls = [_decl("output", n, w, reg=(n == rname)) for n, w in outs]
+    if signed:
+        maxv = f"{{1'b0, {{{aw-1}{{1'b1}}}}}}"   # 0_111..1 = 2^(W-1)-1
+        minv = f"{{1'b1, {{{aw-1}{{1'b0}}}}}}"   # 1_000..0 = -2^(W-1)
+        body = [
+            f"    wire signed [{aw}:0] _ext = "
+            f"$signed({a[0]}) {op} $signed({b[0]});",
+            "    always @(*) begin",
+            f"        if (_ext > {(1 << (aw-1))-1})",
+            f"            {rname} = {maxv};",
+            f"        else if (_ext < {- (1 << (aw-1))})",
+            f"            {rname} = {minv};",
+            "        else",
+            f"            {rname} = _ext[{aw-1}:0];",
+            "    end",
+        ]
+    else:
+        body = [
+            f"    wire [{aw}:0] _ext = {a[0]} {op} {b[0]};",
+            "    always @(*) begin",
+        ]
+        if is_sub:
+            body += [
+                f"        if (_ext[{aw}])",          # borrow -> underflow -> 0
+                f"            {rname} = 0;",
+                "        else",
+                f"            {rname} = _ext[{aw-1}:0];",
+            ]
+        else:
+            body += [
+                f"        if (_ext[{aw}])",          # carry -> overflow -> all ones
+                f"            {rname} = {{{aw}{{1'b1}}}};",
+                "        else",
+                f"            {rname} = _ext[{aw-1}:0];",
+            ]
+        body.append("    end")
+    return _module(top, in_decls, out_decls, body,
+                   "// program-SOLVED combinational saturating "
+                   + ("subtract" if is_sub else "add")
+                   + " (stated bound); deterministic.")
+
 def solve(record: dict) -> Optional[str]:
     if not isinstance(record, dict):
         return None
