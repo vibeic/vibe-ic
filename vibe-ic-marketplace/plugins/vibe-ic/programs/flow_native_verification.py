@@ -86,11 +86,14 @@ def eqy_scan_mode(project):
 
     _, document = load_l_doc(Path(project), "L20")
     fields = l_doc_fields(document) if isinstance(document, dict) else {}
-    chains = fields.get("scan_chains") or []
-    if not chains:
+    chains = fields.get("scan_chains")
+    if chains is None or chains == []:
         return None, ""
-    if len(chains) != 1 or any(not chains[0].get(role) for role in ("scan_enable", "scan_in", "scan_out")):
-        return None, "EQY needs one documented scan interface."
+    if (not isinstance(chains, list) or len(chains) != 1 or not isinstance(chains[0], dict)
+            or any(not isinstance(chains[0].get(role), str) or not chains[0][role].strip()
+                   for role in ("scan_enable", "scan_in", "scan_out"))):
+        return None, ("EQY_SCAN_INTERFACE_INVALID: EQY needs one documented scan interface "
+                      "with nonempty string terminals.")
     chain = chains[0]
     mode = fields.get("test_mode")
     values = mode.get("functional_values") if isinstance(mode, dict) else None
