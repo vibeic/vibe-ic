@@ -746,6 +746,26 @@ def test_type_column_with_suffix_direction_keeps_public_interface(tmp_path, widt
         assert {port["name"]: port.get("width") for port in ports} == {"req_i": expected}
 
 
+@pytest.mark.parametrize("width", ["TBD", "not specified"])
+def test_unresolved_gfm_width_text_is_not_published_as_precise_width(tmp_path, width):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    extracted = {"ports.md": "# External interface\n\n"
+                 "Signal | Direction | Width | Description\n"
+                 "---|---|---|---\n"
+                 "data_in | input | " + width + " | payload\n"}
+    l1 = producer.gen_l1_datasheet(tmp_path, extracted)
+    l9 = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    for path, keys in ((l1.path, ("pin_table",)),
+                       (l9.path, ("ports", "top_ports", "top_module_pins"))):
+        doc = json.loads(Path(path).read_text())
+        for key in keys:
+            row = next(port for port in doc[key] if port["name"] == "data_in")
+            assert row.get("width") is None, row
+            assert row.get("msb") is None, row
+            assert row.get("lsb") is None, row
+
+
 @pytest.mark.parametrize("header,row,width,description", [
     ("Signal | Direction | Package pin | Width | Description",
      "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
