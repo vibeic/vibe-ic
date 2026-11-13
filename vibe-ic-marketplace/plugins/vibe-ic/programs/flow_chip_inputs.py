@@ -289,13 +289,12 @@ def _side_ports(project: Path, ports: list[dict]):
         try:
             text = (project / source).read_text(errors="replace")
             for name, value in placement_docs.parse_parameter_defaults(text).items():
-                for defaults in (params, interface_params):
-                    if name in defaults and defaults[name] != value:
-                        raise placement_docs.PadPlacementError(
-                            "L_DOC_PARAMETER_DEFAULT_AMBIGUOUS",
-                            f"parameter {name!r} is given two different defaults "
-                            f"({defaults[name]} and {value}) across the design's own documents")
-                    defaults[name] = value
+                if name in interface_params and interface_params[name] != value:
+                    raise placement_docs.PadPlacementError(
+                        "L_DOC_PARAMETER_DEFAULT_AMBIGUOUS",
+                        f"parameter {name!r} is given two different defaults "
+                        f"({interface_params[name]} and {value}) across the design's own documents")
+                interface_params[name] = value
         except OSError as exc:
             unreadable.append({"file": source, "reason": placement_docs.pathless_os_error(exc)})
         except placement_docs.PadPlacementError as exc:
