@@ -126,7 +126,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
 import _path_layout as _pl
 import _atomic_artefact as _aa
 import phase1_protocol_spec_extract as _l15x
@@ -5123,14 +5123,25 @@ def _v0_3_2_is_sep_row(line: str) -> bool:
     return all(bool(c) and _V0_3_2_RE_SEP_CELL.match(c) for c in cells)
 
 
-def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[Dict[str, int]]:
+class _PinTableRoles(TypedDict, total=False):
+    name: int
+    direction: int
+    width: int
+    description: int
+    type_ref: int
+    group: int
+    package_pins: Tuple[int, ...]
+    package_grouping: bool
+
+
+def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
     """Map a header row's cells to column roles. Returns a dict with at
     least `name` + `direction` indices (the two roles required for a
     port table), plus optional `width` / `description`, or None when
     the row does not look like a port table. Chip-AGNOSTIC."""
     if not cells:
         return None
-    roles: Dict[str, int] = {}
+    roles: _PinTableRoles = {}
     for i, raw in enumerate(cells):
         cell = (raw or "").strip(" *`").strip().lower()
         if not cell:
@@ -5160,9 +5171,15 @@ def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[Dict[str, int]]:
             cells[roles["name"]].strip(" *`").lower().split()):
         roles["group"] = roles["name"]
     for i, raw in enumerate(cells):
-        header = raw.strip(" *`").replace("`", "").lower()
-        if re.fullmatch(r"package pins?(?: at [a-z_][a-z0-9_]*\s*=\s*\d+)?", header):
-            roles.setdefault("package_pin", i)
+        header = " ".join(raw.strip(" *`").replace("`", "").lower().split())
+        tokens = header.split()
+        if tokens and tokens[0] == "package" and {"pin", "pins"}.intersection(tokens):
+            roles["package_pins"] = (*roles.get("package_pins", ()), i)
+            if (not re.fullmatch(
+                    r"package pins?(?: at [a-z_][a-z0-9_]*\s*=\s*\d+| for [a-z_][a-z0-9_ ]*)?",
+                    header)
+                    or {"start", "first", "base", "lsb", "msb", "range", "group", "groups"}.intersection(tokens)):
+                roles["package_grouping"] = True
     return roles
 
 
@@ -5237,7 +5254,19 @@ def _gfm_pin_table_row_indices(text: str) -> Set[int]:
         elif not _v0_3_2_is_pipe_row(line):
             roles = None
         if roles is not None:
-            owned.add(i)
+            cells = _v0_3_2_split_pipe_cells(line)
+            direction_i = roles["direction"]
+            if direction_i < len(cells):
+                direction = cells[direction_i].strip(" *`").lower().replace("/", "")
+                if _DIR_ABBR_TO_FULL.get(direction) in {"input", "output", "inout"}:
+                    width_i = roles.get("width")
+                    if (width_i is not None and width_i < len(cells)
+                            and not roles.get("package_pins")):
+                        raw_width = cells[width_i].strip(" *`")
+                        width, _, _, symbolic = _parse_port_width(raw_width)
+                        if raw_width and width is None and symbolic is None:
+                            continue
+                    owned.add(i)
     return owned
 
 
@@ -5358,7 +5387,7 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
         type_i = roles.get("type_ref")
         width_i = roles.get("width")
         desc_i = roles.get("description")
-        package_i = roles.get("package_pin")
+        package_indices = roles.get("package_pins", ())
         for cells in rows:
             if name_i >= len(cells) or dir_i >= len(cells):
                 continue
@@ -5398,9 +5427,7 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                         w_int = int(wraw) if wraw.isdigit() else None
                     if w_int is not None:
                         width_arg = str(w_int)
-                    elif (_w_sym and (
-                            _parse_port_width(wraw)[3] is not None
-                            or _V1_6_420_RE_WIDTH_PARAMETRIC.fullmatch(wraw))):
+                    elif _parse_port_width(wraw)[3] is not None:
                         width_arg = wraw
             desc_arg = None
             if desc_i is not None and desc_i < len(cells):
@@ -5411,7 +5438,8 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
             # row's direction / width / description apply to each split rail.
             # A single legal name yields one rec unchanged.
             bare_name, name_bracket = _strip_name_bracket(name)
-            individual = ("group" not in roles and re.fullmatch(
+            individual = ("group" not in roles and not roles.get("package_grouping")
+                          and re.fullmatch(
                 r"[A-Za-z_][A-Za-z0-9_$]*", cells[name_i].strip(" *`")) is not None)
             for _split_nm in _v644_split_pair_names(bare_name):
                 rec = {
@@ -5425,10 +5453,16 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                     "_width_declared": width_i is not None,
                     "_package_pin": {
                         "individual": individual,
+                        "declared": bool(package_indices),
                         "single": (individual and width_i is None
                                    and type_i is None and not row_optional
-                                   and package_i is not None and package_i < len(cells)
-                                   and cells[package_i].strip(" *`").isdigit()),
+                                   and bool(package_indices)
+                                   and all(i < len(cells) and (
+                                       cells[i].strip(" *`").isdigit()
+                                       or re.fullmatch(
+                                           r"[A-Za-z_][A-Za-z0-9_$]*\s*[+-]\s*\d+",
+                                           cells[i].strip(" *`")))
+                                           for i in package_indices)),
                     },
                 }
                 if row_optional:
@@ -54570,7 +54604,8 @@ def gen_l9_integration_spec(project: Path,
             name, bracket = _strip_name_bracket(row["name"])
             package_pin = row["_package_pin"]
             if (row["_width_declared"] or row["type_ref"] is not None
-                    or row.get("optional") or bracket or not package_pin["individual"]):
+                    or row.get("optional") or bracket or not package_pin["individual"]
+                    or (package_pin["declared"] and not package_pin["single"])):
                 declared_width_names.add(name)
             if package_pin["single"]:
                 package_pin_names.add(name)
