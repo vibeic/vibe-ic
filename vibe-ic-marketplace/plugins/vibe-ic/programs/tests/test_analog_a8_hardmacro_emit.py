@@ -1318,3 +1318,12 @@ def test_source_input_and_topology_bidirectional_supply_are_compatible(tmp_path,
     topo['interface_pins'][0]['direction'] = 'inout'
     text, _ = E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)
     assert 'VMAIN vp vn 2.3' in text
+
+
+def test_topology_pins_do_not_override_malformed_l9(tmp_path, monkeypatch):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    l9 = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    topo['interface_pins'] = json.loads(l9.read_text())['instances'][0]['ports']
+    l9.write_text('{invalid json')
+    with pytest.raises(ValueError, match='L9'):
+        E._delivered_measurement_deck(project, 'blk', b / 'post_layout_extracted.spice', topo['ports'], 'blk', topo)

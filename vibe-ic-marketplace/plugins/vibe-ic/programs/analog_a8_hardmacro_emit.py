@@ -628,10 +628,12 @@ def _block_pins(project: Path, block: str, ports: List[str], topology: Optional[
     authored = parse(declared, "topology") if declared is not None else None
     try:
         doc = json.loads(path.read_text())
-    except (OSError, ValueError) as exc:
+    except FileNotFoundError as exc:
         if authored is None:
             raise ValueError(f"A8 unloaded power requires L9 pin directions: {exc}") from exc
         doc = {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"A8 unloaded power requires readable L9 pin directions: {exc}") from exc
     if not isinstance(doc, dict) or ("instances" in doc and not isinstance(doc["instances"], list)):
         raise ValueError("A8 unloaded power requires L9 instance pins")
     candidates = []
