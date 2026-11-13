@@ -336,7 +336,7 @@ def test_changed_public_source_during_regeneration_cannot_rebind_the_task(tmp_pa
     assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
 
 
-def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypatch, capsys):
+def _setup_backup_regate(tmp_path, monkeypatch):
     run, old, request_path, request, seen, _ = _setup(tmp_path, monkeypatch)
     project = Path(old['project'])
     backup = bd._make_ai_backup_task('p1', project, ['spec-to-rtl'], 'route_declaration',
@@ -372,6 +372,11 @@ def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypa
                                 if not line.startswith("(p/'phase2/stage1/rtl/dut.v').write_text")) + '\n')
     signed = Path(backup['completion_record_path']).read_bytes()
     assert bd._validate_ai_review(old)['status'] == 'ACCEPTED'
+    return run, old, request_path, seen, backup, signed
+
+
+def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypatch, capsys):
+    run, old, request_path, seen, backup, signed = _setup_backup_regate(tmp_path, monkeypatch)
     assert _resume(run, request_path) == 2
     output = capsys.readouterr()
     current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
@@ -386,3 +391,35 @@ def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypa
     assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
     fx._write_review(current, fx._valid_review(current))
     assert bd._validate_ai_review(current)['status'] == 'ACCEPTED'
+
+
+@pytest.mark.parametrize("producer", ["changed-rtl", "line-endings", "exit1-stale", "exit0-stale", "exit1-fresh"])
+def test_backup_regate_cannot_promote_changed_or_unvalidated_input(tmp_path, monkeypatch, producer):
+    run, old, request, seen, backup, signed = _setup_backup_regate(tmp_path, monkeypatch)
+    project = Path(old["project"])
+    frozen = {str(path.relative_to(project)): path.read_bytes()
+              for path in project.rglob("*") if path.is_file()}
+    prior_result = json.loads((run / "solve_report.json").read_text())["results"][0]
+    runner = run / "new-runner/vibe_ic_one_shot_runner.py"
+    if producer == "changed-rtl":
+        runner.write_text(runner.read_text() +
+                          "\nwith (p/'phase2/stage1/rtl/dut.v').open('a') as f: f.write('\\n// producer mutation\\n')\n")
+    elif producer == "line-endings":
+        runner.write_text(runner.read_text() +
+                          "\nf=p/'phase2/stage1/rtl/dut.v';f.write_bytes(f.read_bytes().replace(b'\\n',b'\\r\\n'))\n")
+    elif producer == "exit1-fresh":
+        runner.write_text(runner.read_text() + "\nraise SystemExit(1)\n")
+    else:
+        runner.write_text("raise SystemExit(%d)\n" % (1 if producer == "exit1-stale" else 0))
+    assert _resume(run, request) == 2
+    assert seen == [True]
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST) == [old]
+    assert not Path(old["response_path"]).exists()
+    assert Path(backup["completion_record_path"]).read_bytes() == signed
+    assert {str(path.relative_to(project)): path.read_bytes()
+            for path in project.rglob("*") if path.is_file()} == frozen
+    result = json.loads((run / "solve_report.json").read_text())["results"][0]
+    assert result == prior_result
+    archive, = (run / "runner_regates/p1").glob("program-regate-*")
+    assert json.loads((archive / "terminal.json").read_text())["status"] == "FAILED"
+    assert (archive / "failed_project").is_dir()
