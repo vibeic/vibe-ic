@@ -109,10 +109,8 @@ def inputs(project, tool):
     top = tool.get("top")
     if files and top:
         return RTLInputs(files, top, design_parameters(project, top=top))
-    produced, declared, parameters = resolve_rtl_inputs(project)
-    if top and top != declared:
-        parameters = design_parameters(project, top=top)
-    return RTLInputs(files or produced, top or declared, parameters)
+    produced, selected, parameters = resolve_rtl_inputs(project, top=top)
+    return RTLInputs(files or produced, selected, parameters)
 
 
 def cdc(project, directory, tool, commands, *, state=None, config=None):
@@ -394,8 +392,11 @@ def simulation(project, directory, tool, commands):
 
     def invoke(argv, cwd):
         nonlocal coverage_run
-        from flow_config import parameterized_command
-        argv = parameterized_command(argv, parameters)
+        from flow_config import design_parameters, parameterized_command
+        flag = {"verilator": "--top-module", "iverilog": "-s"}.get(Path(argv[0]).name)
+        binding = (design_parameters(project, top=str(argv[argv.index(flag) + 1]))
+                   if flag in argv else parameters)
+        argv = parameterized_command(argv, binding)
         if argv[0] == "verilator":
             argv = [argv[0], *["-I" + str(path) for path in include_dirs
                               if "-I" + str(path) not in argv], *argv[1:]]
@@ -437,9 +438,11 @@ def simulation(project, directory, tool, commands):
                 dats.append(data)
         else:
             executable = run / "functional.vvp"
-            from flow_config import parameter_args
-            compiled = commands.run(["iverilog", "-g2012", "-s", coverage._tb_top_module(tb),
-                *parameter_args(parameters, "iverilog", coverage._tb_top_module(tb)),
+            from flow_config import design_parameters, parameter_args
+            bench_top = coverage._tb_top_module(tb)
+            binding = design_parameters(project, top=bench_top)
+            compiled = commands.run(["iverilog", "-g2012", "-s", bench_top,
+                *parameter_args(binding, "iverilog", bench_top),
                 "-o", executable, *["-I" + str(path) for path in include_dirs], *files, tb])
             elaborated = compiled is not None and compiled.returncode == 0
             functional = (commands.run(["vvp", executable], cwd=tb.parent)

@@ -554,18 +554,21 @@ def _select_rtl_inputs(project: Path, sources: dict,
 
 
 def _resolve_rtl_inputs(project: Path, sources: dict,
-                        container: str | None = None) -> RTLInputs:
-    rtl, top = _select_rtl_inputs(project, sources, container)
+                        container: str | None = None, *, top: str | None = None) -> RTLInputs:
+    rtl, root = _select_rtl_inputs(project, sources, container)
+    selected = top or root
     native = native_parameters(_load(project / "work/flow/native_overrides.json"))
-    return RTLInputs(rtl, top, _declared_root_parameters(project, rtl, top, native))
+    parameters = (_declared_root_parameters(project, rtl, root, native)
+                  if selected == root else native)
+    return RTLInputs(rtl, selected, parameters)
 
 
-def resolve_rtl_inputs(project: Path | str, container: str | None = None) -> RTLInputs:
+def resolve_rtl_inputs(project: Path | str, container: str | None = None, *, top: str | None = None) -> RTLInputs:
     """Select produced RTL and resolve the top shared by native tool callers.
 
     `container` is the caller's selected EDA container, when it has one.
     """
-    return _resolve_rtl_inputs(Path(project).resolve(), {}, container)
+    return _resolve_rtl_inputs(Path(project).resolve(), {}, container, top=top)
 
 
 def _pdk_name(value: str) -> str:

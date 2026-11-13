@@ -330,7 +330,7 @@ def build(project: Path, rtl_files: List[Path], top: Optional[str],
     raw_tmp.unlink(missing_ok=True)
     files = _read_order([Path(f).resolve() for f in rtl_files])
     from flow_config import design_parameters, resolve_rtl_inputs
-    parameters = design_parameters(project)
+    parameters = design_parameters(project, top=top)
     if parameters and top is None:
         top = resolve_rtl_inputs(project).top
     script = yosys_script(files, top, raw_tmp, parameters=parameters)
