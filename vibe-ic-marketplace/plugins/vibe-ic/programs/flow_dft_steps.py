@@ -145,12 +145,16 @@ class ScanTool(OpenROADStep):
         from flow_chip_inputs import _tcl_word
 
         chain, _ = scan_intent(self.config["DESIGN_DIR"])
+        kind = self.config.meta.flow
+        if kind not in ("Chip", "Classic"):
+            raise StepException("NOT_MEASURED: native scan needs a Chip or Classic run context")
+        chip = kind == "Chip"
         endpoints = {key: chain[key] for key in ("scan_enable", "scan_in", "scan_out")}
         prepared = Path(self.config["DESIGN_DIR"]) / "work/flow/chip/preparation.json"
-        chip_pads = json.loads(prepared.read_text())["pads"] if prepared.is_file() else None
-        if chip_pads is not None:
+        chip_pads = json.loads(prepared.read_text()).get("pads") if chip and prepared.is_file() else None
+        if chip:
             pins = {pad["port"]: instance + "/" + pad["core_pin"]
-                    for instance, pad in chip_pads.items() if pad.get("port") and pad.get("core_pin")}
+                    for instance, pad in (chip_pads or {}).items() if pad.get("port") and pad.get("core_pin")}
             for role, port in endpoints.items():
                 if port not in pins:
                     raise StepException(f"NOT_MEASURED: {port} has no chip pad core pin")
@@ -161,7 +165,7 @@ class ScanTool(OpenROADStep):
         commands += ["set_dft_config -max_chains 1 -scan_enable_name_pattern " + _tcl_word(endpoints["scan_enable"])
                      + " -scan_in_name_pattern " + _tcl_word(endpoints["scan_in"])
                      + " -scan_out_name_pattern " + _tcl_word(endpoints["scan_out"])]
-        if chip_pads is None:
+        if not chip:
             commands += ["set scan_block [ord::get_db_block]",
                          "set scan_out_name " + _tcl_word(chain["scan_out"]),
                          'if {[$scan_block findBTerm $scan_out_name] eq "NULL"} {',

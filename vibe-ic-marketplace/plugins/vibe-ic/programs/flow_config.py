@@ -142,7 +142,10 @@ def create_native_flow(kind, config, **kwargs):
     class NativeFlow(base):
         config_vars = base.config_vars + PostRouteSizing.config_vars
 
-    return NativeFlow(config, **kwargs)
+    flow = NativeFlow(config, **kwargs)
+    flow.config.meta = flow.config.meta.copy()
+    flow.config.meta.flow = kind
+    return flow
 
 
 def routed_repair_headroom(config):
