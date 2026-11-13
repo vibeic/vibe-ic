@@ -190,4 +190,3 @@ def analyze_result( results, problem, sample, generate_log, compile_log, verilog
         result_record.passfail = 'R'
 
   results.add_result( problem, sample, result_record )
-
