@@ -1019,11 +1019,13 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     log = deck.with_suffix('.log')
     log.write_text(sim.stdout + '\n' + sim.stderr)
     retry = getattr(sim, '_vibeic_sparse_retry', None) or {}
-    script = retry.get('retry_script', str(deck.with_suffix('.run.sp')))
+    optran_retry = getattr(sim, '_vibeic_optran_retry', None) or {}
+    script = (retry or optran_retry).get('retry_script', str(deck.with_suffix('.run.sp')))
     argv = (['ngspice', '-b'] if arm['simulator'] == 'ngspice' else ['Xyce']) + [script]
     result['executions'].append({'tool': arm['simulator'], 'rc': sim.returncode,
                                  'argv': argv, 'script': script, 'log': str(log),
-                                 **({'sparse_retry': retry} if retry else {})})
+                                 **({'sparse_retry': retry} if retry else {}),
+                                 **({'optran_retry': optran_retry} if optran_retry else {})})
     if sim.returncode != 0:
         got = {'status': 'NOT_MEASURED', 'reason': 'native reference simulator exited non-zero'}
     elif _ngspice_transient_aborted(arm['simulator'], sim):
@@ -1236,6 +1238,39 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
         result._vibeic_wave_path = wave
         result._vibeic_transient_complete = _waveform_reached_stop(deck, wave, simulator)
         startup = deck.parent / '.spiceinit'
+        if startup.is_file() and (not wave.exists() or (wave.is_file() and wave.stat().st_size == 0)) and re.search(
+                r'operating point could not be simulated|transient op failed',
+                result.stdout + '\n' + result.stderr, re.I):
+            profile = startup.read_text(errors='replace')
+            hints = set(re.findall(r'(?im)^[ \t]*\*[ \t]*(optran(?:[ \t]+[0-9.eE+-]+[a-z]*){6})[ \t]*(?:;[^\n]*)?$', profile))
+            if len(hints) == 1:
+                import tempfile
+                retry_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-optran-', dir=deck.parent))
+                (retry_dir / '.spiceinit').write_text(profile)
+                retry_wave = retry_dir / 'wave.dat'
+                def local_include(match):
+                    included = deck.parent / match.group(2)
+                    return (match.group(1) + str(included.resolve()) + match.group(3)
+                            if included.is_file() else match.group(0))
+                retry_text = re.sub(r'(?im)^(\.include[ \t]+["\'])([^"\']+)(["\'])',
+                                    local_include, runnable.read_text())
+                retry_text = retry_text.replace(f'wrdata {wave} ', f'wrdata {retry_wave} ', 1)
+                hint = next(iter(hints))
+                retry_text = retry_text.replace('.control\n', '.control\n' + hint + '\n', 1)
+                retry_deck = retry_dir / runnable.name
+                retry_deck.write_text(retry_text)
+                first_log = retry_dir / 'op-failed.log'
+                first_log.write_text(result.stdout + '\n' + result.stderr)
+                retried = _docker(image, project, mounts, ['ngspice', '-b', str(retry_deck)], retry_dir)
+                retried._vibeic_wave_path = retry_wave
+                retried._vibeic_transient_complete = _waveform_reached_stop(deck, retry_wave, simulator)
+                retry_log = retry_dir / 'optran.log'
+                retry_log.write_text(retried.stdout + '\n' + retried.stderr)
+                retried._vibeic_optran_retry = {'first_rc': result.returncode, 'first_log': str(first_log),
+                                               'first_script': str(runnable), 'first_wave': str(wave),
+                                               'retry_script': str(retry_deck), 'retry_log': str(retry_log),
+                                               'optran': hint}
+                return retried
         if _ngspice_transient_aborted(simulator, result) and startup.is_file():
             profile = startup.read_text(errors='replace')
             sparse_profile, count = re.subn(r'(?im)^[ \t]*option[ \t]+klu[ \t]*(?:;[^\r\n]*)?$',
@@ -1562,7 +1597,8 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
         else:
             got = measure(deck, simulator, parsed, header, getattr(sim, '_vibeic_wave_path', None))
         retry = getattr(sim, '_vibeic_sparse_retry', None) or {}
-        script = retry.get('retry_script', str(deck.with_suffix('.run.sp')))
+        optran_retry = getattr(sim, '_vibeic_optran_retry', None) or {}
+        script = (retry or optran_retry).get('retry_script', str(deck.with_suffix('.run.sp')))
         row.update(tran_step_ns=step * 1e9, deck_tran_step_ns=asked * 1e9,
                    simulator_execution={'tool': simulator, 'rc': sim.returncode,
                        'argv': (['ngspice', '-b'] if simulator == 'ngspice' else ['Xyce'])
@@ -1588,6 +1624,8 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
             row['lifecycle'] = sim._vibeic_lifecycle
         if getattr(sim, '_vibeic_sparse_retry', None):
             row['sparse_retry'] = sim._vibeic_sparse_retry
+        if optran_retry:
+            row['optran_retry'] = optran_retry
         if got.get('status') == 'MEASURED':
             err = (got['spice_ns'] - sta_ns) / sta_ns * 100.0 if sta_ns else None
             row.update(error_pct=err, abs_error_ns=abs(got['spice_ns'] - sta_ns),
