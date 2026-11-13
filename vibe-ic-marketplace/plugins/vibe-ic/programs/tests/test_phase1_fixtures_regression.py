@@ -740,8 +740,9 @@ def test_type_column_with_suffix_direction_keeps_public_interface(tmp_path, widt
     generated = tmp_path / "phase1/generated_docs"
     l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
     l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
-    for ports in [l1["pin_table"], *(l9[key] for key in
-                                    ("ports", "top_ports", "top_module_pins"))]:
+    assert {port["name"]: port.get("width") for port in l1["pin_table"]} == {
+        "req_i": expected if width is not None else None}
+    for ports in (l9[key] for key in ("ports", "top_ports", "top_module_pins")):
         assert {port["name"]: port.get("width") for port in ports} == {"req_i": expected}
 
 
