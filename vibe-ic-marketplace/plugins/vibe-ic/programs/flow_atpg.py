@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from types import SimpleNamespace
@@ -13,6 +14,67 @@ from types import SimpleNamespace
 
 def _coverage_number(value):
     return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 100
+
+
+_FAULT_COVERAGE_MODELS = {
+    "final_test_pattern_coverage": r"\bstuck[-_\s]*at\b|\bsa[01]\b",
+    "early_fault_coverage": r"\btransition[-_\s]+faults?\b|\btransition[-_\s]+atpg\b|\btdf\b",
+    "path_fault_coverage": r"\bpath[-_\s]+delay\b|\bpdf\b",
+    "sdd_graded_fault_coverage": r"\bsmall[-_\s]+delay\b|\bsdd\b",
+}
+
+
+def _declared_coverage_checks(project, metric):
+    from l_doc_consumer_contract import l_doc_fields
+
+    path = project / "phase1/generated_docs/L22_VERIFICATION_PLAN.json"
+    data = json.loads(path.read_text()) if path.is_file() else {}
+    checks = []
+    for goal in l_doc_fields(data).get("coverage_goals", []) or []:
+        if not isinstance(goal, dict) or goal.get("signoff_gate") is False:
+            continue
+        text = " ".join(str(goal.get(key) or "") for key in ("name", "evidence"))
+        if not re.search(r"\bcoverage\b|覆蓋率|覆盖率", text, re.I):
+            continue
+        models = {name for name, pattern in _FAULT_COVERAGE_MODELS.items()
+                  if re.search(pattern, text, re.I)}
+        if models and metric not in models:
+            continue
+        if not models and not re.search(r"\bfaults?\b|\batpg\b|故障", text, re.I):
+            functional = re.search(r"\bfsm\b|\bstate(?:[-_\s]+machine)?[-_\s]+transitions?\b|"
+                                   r"\b(?:branch|line|toggle|statement|code|functional)\s+coverage\b", text, re.I)
+            if (metric != "early_fault_coverage" or functional
+                    or not re.search(r"\btransitions?\b", text, re.I)):
+                continue
+        target = goal.get("target_pct")
+        issue = None
+        if len(models) != 1:
+            issue = "Declared fault-coverage target has an unresolved fault model."
+        elif goal.get("signoff_gate") is not True:
+            issue = "Declared fault-coverage target has an unsettled signoff role."
+        elif not _coverage_number(target):
+            issue = "Declared fault-coverage target has no valid numeric percentage."
+        checks.append({"metric": metric, "operator": "within_declared_bounds",
+                       "limit": None if issue else {"min": target},
+                       "source": {"file": goal.get("source", str(path)), "line": goal.get("line")},
+                       **({"missing": issue} if issue else {})})
+    return checks
+
+
+def declared_transition_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "early_fault_coverage")
+
+
+def declared_path_delay_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "path_fault_coverage")
+
+
+def declared_small_delay_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "sdd_graded_fault_coverage")
+
+
+def declared_stuck_at_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "final_test_pattern_coverage")
 
 
 def transition(project, directory, *, state, config):

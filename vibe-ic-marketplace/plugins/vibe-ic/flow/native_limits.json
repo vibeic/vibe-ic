@@ -4447,11 +4447,17 @@
     },
     "early_transition_atpg": {
       "kind": "adapter",
-      "adapter": "transition_atpg"
+      "adapter": "transition_atpg",
+      "check_readers": [
+        "flow_atpg.declared_transition_checks"
+      ]
     },
     "final_test_patterns_and_test_activity": {
       "kind": "adapter",
-      "adapter": "final_atpg"
+      "adapter": "final_atpg",
+      "check_readers": [
+        "flow_atpg.declared_stuck_at_checks"
+      ]
     },
     "power_intent_and_domain_rules": {
       "kind": "adapter",
@@ -4490,11 +4496,17 @@
     },
     "path_delay_atpg": {
       "kind": "adapter",
-      "adapter": "path_delay_atpg"
+      "adapter": "path_delay_atpg",
+      "check_readers": [
+        "flow_atpg.declared_path_delay_checks"
+      ]
     },
     "small_delay_defect_atpg": {
       "kind": "adapter",
-      "adapter": "small_delay_atpg"
+      "adapter": "small_delay_atpg",
+      "check_readers": [
+        "flow_atpg.declared_small_delay_checks"
+      ]
     },
     "final_test_pattern_replay": {
       "kind": "adapter",

@@ -1654,7 +1654,10 @@
       "when": "early_atpg",
       "tool": {
         "kind": "adapter",
-        "adapter": "transition_atpg"
+        "adapter": "transition_atpg",
+        "check_readers": [
+          "flow_atpg.declared_transition_checks"
+        ]
       },
       "checks": [],
       "legacy_id": {
@@ -3370,7 +3373,10 @@
       "when": "requires_path_atpg",
       "tool": {
         "kind": "adapter",
-        "adapter": "path_delay_atpg"
+        "adapter": "path_delay_atpg",
+        "check_readers": [
+          "flow_atpg.declared_path_delay_checks"
+        ]
       },
       "checks": [],
       "legacy_id": {
@@ -3406,7 +3412,10 @@
       "when": "requires_sdd",
       "tool": {
         "kind": "adapter",
-        "adapter": "small_delay_atpg"
+        "adapter": "small_delay_atpg",
+        "check_readers": [
+          "flow_atpg.declared_small_delay_checks"
+        ]
       },
       "checks": [],
       "legacy_id": {
@@ -3442,7 +3451,10 @@
       "when": "requires_dft",
       "tool": {
         "kind": "adapter",
-        "adapter": "final_atpg"
+        "adapter": "final_atpg",
+        "check_readers": [
+          "flow_atpg.declared_stuck_at_checks"
+        ]
       },
       "checks": [
         {
