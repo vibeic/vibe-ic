@@ -134,6 +134,7 @@ def native_wire_rc(config):
 
 def create_native_flow(kind, config, **kwargs):
     """Compile the stock flow with the variables of our routed sizing step."""
+    from librelane.config import Config
     from librelane.flows import Flow
     from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
 
@@ -142,7 +143,11 @@ def create_native_flow(kind, config, **kwargs):
     class NativeFlow(base):
         config_vars = base.config_vars + PostRouteSizing.config_vars
 
-    return NativeFlow(config, **kwargs)
+    flow = NativeFlow(config, **kwargs)
+    meta = flow.config.meta.copy()
+    meta.flow = kind
+    flow.config = Config(flow.config, meta=meta)
+    return flow
 
 
 def routed_repair_headroom(config):
