@@ -995,7 +995,13 @@ def _nominal(project, name, config, options, run, *, step="A07"):
     canonical = []
     for key in sorted(selected):
         candidates = [row for row in methods if row["label"] == key]
-        applicable = [row for row in candidates if _method_matches(requirements.get(key, {}), row)]
+        required_method = dict(requirements.get(key, {}))
+        declared_binding = bindings.get(key)
+        if isinstance(declared_binding, dict):
+            for field in ("analysis", "expression", "statistic", "from_s", "to_s", "at", "frequency_hz"):
+                if field in declared_binding:
+                    required_method[field] = declared_binding[field]
+        applicable = [row for row in candidates if _method_matches(required_method, row)]
         observations = []
         for method in applicable:
             if method["kind"] == "echo":

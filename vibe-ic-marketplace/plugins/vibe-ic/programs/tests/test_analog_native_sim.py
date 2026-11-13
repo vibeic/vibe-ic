@@ -1520,3 +1520,20 @@ def test_canonical_wrong_signal_cannot_claim_source_measurement(project):
             {'name': 'settling', 'analysis': 'tran', 'type': 'avg', 'pass': True, 'value': 0.2}]))
     assert result['status'] == 'NOT_MEASURED', result
     assert 'iq' in result['metrics']['source_measurement_coverage']['missing']
+
+
+def test_topology_unit_cannot_be_borrowed_for_a_different_signal(project):
+    options = _canonical_context_case(project)
+    bdir = project / 'phase3/analog/stage'
+    source = json.loads((bdir / 'spec.json').read_text())
+    source['specs'][1].pop('measurement')
+    (bdir / 'spec.json').write_text(json.dumps(source))
+    (bdir / 'topology.json').write_text(json.dumps({'testbench': {'measurements': {
+        'iq': {'analysis': 'OP', 'expression': '-i(v1)', 'unit': 'A'}}}}))
+    deck = bdir / 'tb_stage.sp'
+    deck.write_text(deck.read_text().replace('let current=-i(v1)', 'let current=v(out)'))
+    result = sim.run_step('A07', project, {'name': 'stage'}, options,
+        _native_context_output('MEAS iq=3e-5\nsettling = 0.2\n', [
+            {'name': 'settling', 'analysis': 'tran', 'type': 'avg', 'pass': True, 'value': 0.2}]))
+    assert result['status'] == 'NOT_MEASURED', result
+    assert 'iq' in result['metrics']['source_measurement_coverage']['missing']
