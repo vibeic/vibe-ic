@@ -37,7 +37,7 @@ import analog_resolution_stimulus as stimulus
 import analog_adc_enob_corner_check as enob_check
 import analog_real_corner_sweep as sweep
 
-DECODER_REVISION = "observed_transfer_reset_active_updates_v3"
+DECODER_REVISION = "observed_transfer_reset_active_updates_v4"
 
 
 def compress_capture(path: Path) -> dict:
@@ -102,7 +102,7 @@ def _transfer_timing(topology: dict, reset_node: str, node_map: dict | None = No
             branches[capacitor["name"]] = {"top_plate": top, "summing_node": summing}
     else:
         branches = sc_branch_polarities(devices)
-    declared_paths = {}
+    declared_paths, path_bases = {}, {}
     if model is not None:
         arrays = ((topology.get("_provenance") or {}).get("layout_maxima") or {}).get("capacitor_arrays") or []
         for stage, output in enumerate(model["state_nets"], 1):
@@ -121,11 +121,19 @@ def _transfer_timing(topology: dict, reset_node: str, node_map: dict | None = No
                 if any(name not in branches for name in members):
                     raise ValueError("declared state path capacitor array is incomplete: " + base)
                 selected.extend((path["kind"], name) for name in members)
+                path_bases.update((name, base) for name in members)
             if not selected:
                 raise ValueError("declared state has no native transfer path: " + output)
             declared_paths[stage] = selected
     if node_map is not None and not isinstance(node_map, dict):
         raise ValueError("transfer_gate_nodes must map actual typed switch names to native nodes")
+    startup = topology.get("incremental_startup") if model is not None else None
+    if startup:
+        delay = model["feedback_delay_clocks"]
+        if (type(startup.get("mode")) is not int or startup["mode"] != delay
+                or startup.get("initial_feedback") != ("zero_pipeline" if delay else "fresh_current_decision")
+                or type(startup.get("active_transfers")) is not int or startup["active_transfers"] < 1):
+            raise ValueError("native transfer startup differs from the declared loop")
     groups, columns, reset_gates, switches_used = [], [], [], set()
     for stage in range(1, order + 1):
         if model is not None:
@@ -167,12 +175,13 @@ def _transfer_timing(topology: dict, reset_node: str, node_map: dict | None = No
             endpoints = {branch["top_plate"], branch["summing_node"]}
             switches = [device for device in devices if len(device.get("nets") or []) == 4
                         and {device["nets"][0], device["nets"][2]} == endpoints]
-            gates = {}
+            gates, source_gates = {}, {}
             for polarity in ("nmos", "pmos"):
                 found = [device for device in switches if device.get("role") == polarity]
                 if len(found) != 1:
                     raise ValueError("native transfer requires one actual nMOS/pMOS switch pair: " + name)
                 switch = found[0]
+                source_gates[polarity] = switch["nets"][1]
                 switches_used.add(switch["name"])
                 node = node_map.get(switch["name"]) if node_map is not None else prefix + "." + switch["nets"][1]
                 if not isinstance(node, str) or not re.fullmatch(r"[A-Za-z0-9_.:#/$-]+", node):
@@ -183,16 +192,30 @@ def _transfer_timing(topology: dict, reset_node: str, node_map: dict | None = No
                     columns.append(gates[polarity])
             if gates["nmos"] == gates["pmos"]:
                 raise ValueError("native transfer switch gates are not complementary: " + name)
-            groups.append({"capacitor": name, "stage": stage, "branch": role,
-                           "n_switch": gates["nmos_switch"], "p_switch": gates["pmos_switch"],
-                           "n_gate": gates["nmos"], "p_gate": gates["pmos"]})
+            group = {"capacitor": name, "stage": stage, "branch": role,
+                     "n_switch": gates["nmos_switch"], "p_switch": gates["pmos_switch"],
+                     "n_gate": gates["nmos"], "p_gate": gates["pmos"]}
+            if startup:
+                paths = [path for path in startup.get("paths", [])
+                         if path.get("capacitor") == path_bases.get(name, name)]
+                kinds = {"dac"} if role == "dac" else {"dac_shared"} if role == "dac_shared" else {"input_or_state", "dac_shared"} if role == "input" else {"input_or_state"}
+                if (len(paths) != 1 or paths[0].get("kind") not in kinds
+                        or set(paths[0].get("transfer_devices", [])) != {group["n_switch"], group["p_switch"]}
+                        or paths[0].get("transfer_net") != source_gates["nmos"]
+                        or paths[0].get("transfer_bar_net") != source_gates["pmos"]):
+                    raise ValueError("native transfer startup path differs from the actual switches: " + name)
+                group["first_update_offset_clocks"] = delay if role == "dac" else 0
+            groups.append(group)
     if len(set(reset_gates)) != 1:
         raise ValueError("typed integrators do not share the observed reset")
     if node_map is None and reset_node.rsplit(".", 1)[-1] != reset_gates[0]:
         raise ValueError("remapped reset requires actual transfer_gate_nodes observations")
     if node_map is not None and set(node_map) != switches_used:
         raise ValueError("transfer_gate_nodes differs from the actual typed transfer switch inventory")
-    return {"kind": "source_derived_sc_transfer_gates_v1", "columns": columns, "groups": groups}
+    timing = {"kind": "source_derived_sc_transfer_gates_v1", "columns": columns, "groups": groups}
+    if startup:
+        timing["initial_feedback"] = startup["initial_feedback"]
+    return timing
 
 
 def _extra_node_voltages(netlist: Path | None, source: str, settings: dict,
@@ -377,6 +400,20 @@ def decode_capture(path: Path, clock: tuple, declaration: dict,
     model = declaration.get("loop_model")
     if model is not None:
         decimator.validate_loop_model(model)
+    offsets = [group.get("first_update_offset_clocks", 0) for group in timing["groups"]]
+    startup = "initial_feedback" in timing or any("first_update_offset_clocks" in group for group in timing["groups"])
+    if startup:
+        delay = (model or {}).get("feedback_delay_clocks")
+        if (type(delay) is not int or delay not in (0, 1)
+                or type(declaration.get("feedback_delay_clocks")) is not int
+                or declaration["feedback_delay_clocks"] != delay
+                or timing.get("initial_feedback") != ("zero_pipeline" if delay else "fresh_current_decision")
+                or type(declaration.get("active_transfers")) is not int or declaration["active_transfers"] < 1
+                or any("first_update_offset_clocks" not in group or type(offset) is not int
+                       or offset != (delay if group.get("branch") == "dac" else 0)
+                       for group, offset in zip(timing["groups"], offsets))):
+            return {"conversions": [], "discarded_intervals": [{"reason": "native_transfer_startup_declaration_invalid"}],
+                    "alignment": DECODER_REVISION}
     capture = sampled_capture(path, first, period, high, settings.get("sample_fraction", 0.9), timing,
                               observables, (model or {}).get("decision_encoding"))
     window = int(declaration["window_clocks"])
@@ -397,6 +434,7 @@ def decode_capture(path: Path, clock: tuple, declaration: dict,
                               "clock_slots": period_stop - start, "assertions": len(assertions)})
             continue
         assertion = assertions[0]
+        active_indices = [index for index in range(start, period_stop) if samples[index]["reset_v"] > high / 2]
         buckets = []
         intervals = []
         invalid = None
@@ -415,27 +453,33 @@ def decode_capture(path: Path, clock: tuple, declaration: dict,
                     break
                 selected.append((index, begin, end))
             indices = [entry[0] for entry in selected]
-            if not indices or indices != list(range(indices[0], indices[-1] + 1)):
+            if indices and indices != list(range(indices[0], indices[-1] + 1)):
                 invalid = invalid or "transfer_updates_not_contiguous"
             buckets.append(indices)
             intervals.append(selected)
-        if not invalid and any(indices != buckets[0] for indices in buckets):
+        if not invalid and any(indices != active_indices[offset:] for indices, offset in zip(buckets, offsets)):
             invalid = "transfer_branches_disagree"
-        active_indices = [index for index in range(start, period_stop) if samples[index]["reset_v"] > high / 2]
-        if not invalid and buckets[0] != active_indices:
-            invalid = "transfer_updates_do_not_cover_active_decisions"
+        if not invalid and startup and len(active_indices) != declaration["active_transfers"]:
+            invalid = "transfer_updates_do_not_cover_declared_active_clocks"
+        transfer_starts = []
         if not invalid:
-            for position, index in enumerate(buckets[0]):
-                begin = max(entries[position][1] for entries in intervals)
-                end = min(entries[position][2] for entries in intervals)
+            by_bucket = [{entry[0]: entry for entry in entries} for entries in intervals]
+            for index in active_indices:
+                concurrent = [entries[index] for entries in by_bucket if index in entries]
+                if not concurrent:
+                    invalid = "transfer_decision_phase_inconsistent"
+                    break
+                begin = max(entry[1] for entry in concurrent)
+                end = min(entry[2] for entry in concurrent)
                 sample = samples[index]
                 if begin >= end or sample["time_s"] < begin or sample["reset_v"] <= high / 2:
                     invalid = "transfer_decision_phase_inconsistent"
                     break
+                transfer_starts.append(begin)
         if invalid:
             discarded.append({"release_s": left, "reason": invalid})
             continue
-        chosen = [samples[index] for index in buckets[0]]
+        chosen = [samples[index] for index in active_indices]
         sample_count = len(chosen)
         if sample_count < 1:
             discarded.append({"release_s": left, "reason": "no_complete_conversion_clock"})
@@ -460,8 +504,8 @@ def decode_capture(path: Path, clock: tuple, declaration: dict,
                         "active_update_clocks": sample_count,
                         "excluded_reset_active_slots": period_stop - start - sample_count,
                         "transfer_groups": len(timing["groups"]),
-                        "first_transfer_s": max(entries[0][1] for entries in intervals),
-                        "last_transfer_s": max(entries[-1][1] for entries in intervals),
+                        "first_transfer_s": transfer_starts[0],
+                        "last_transfer_s": transfer_starts[-1],
                         "first_sample_s": chosen[0]["time_s"], "last_sample_s": chosen[-1]["time_s"],
                         "ignored_zero_weight_decisions": 0,
                         "decoded": output[0], "input_v": sum(held) / sample_count,
