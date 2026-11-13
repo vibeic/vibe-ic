@@ -120,10 +120,19 @@ def _measurement_requirements(spec_path):
     original, mapping = ams_analysis_select.select(source)
     required = {_measurement_key(row["key"]): {"analysis": row["analysis"].lstrip(".").upper()}
                 for row in mapping}
+    explicit, conflicts = {}, set()
     for row in source.get("specs") or []:
         if not isinstance(row, dict) or "measurement" not in row:
             continue
         key, binding = _measurement_key(row.get("name", "")), row["measurement"]
+        if key in explicit and explicit[key] != binding:
+            conflicts.add(key)
+        else:
+            explicit[key] = binding
+    for key, binding in explicit.items():
+        if key in conflicts:
+            required[key] = {"analysis": None}
+            continue
         try:
             commands, kind = measurement_commands(key, binding)
             if key not in _measurement_names("\n".join(commands)):

@@ -1537,3 +1537,17 @@ def test_topology_unit_cannot_be_borrowed_for_a_different_signal(project):
             {'name': 'settling', 'analysis': 'tran', 'type': 'avg', 'pass': True, 'value': 0.2}]))
     assert result['status'] == 'NOT_MEASURED', result
     assert 'iq' in result['metrics']['source_measurement_coverage']['missing']
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_source_aliases_with_conflicting_methods_stay_unmeasured(project, reverse):
+    spec = project / 'phase3/analog/stage/spec.json'
+    rows = [
+        {'name': 'Vout', 'min': 1.1, 'max': 1.3, 'unit': 'V', 'measurement':
+            {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}},
+        {'name': 'output voltage', 'min': 1.1, 'max': 1.3, 'unit': 'V', 'measurement':
+            {'analysis': 'OP', 'expression': 'v(other)', 'unit': 'V'}},
+    ]
+    spec.write_text(json.dumps({'specs': rows[::-1] if reverse else rows}))
+    required, _ = sim._measurement_requirements(spec)
+    assert required['vout']['analysis'] is None
