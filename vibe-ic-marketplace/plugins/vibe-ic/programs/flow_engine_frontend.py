@@ -439,6 +439,7 @@ class OwnerSession:
         private = [source for source, target in destinations.items()
                    if target.name == "result.json" or names[source.name] > 1
                    or target.is_dir() or target.is_symlink()
+                   or (target.exists() and target.stat().st_nlink > 1)
                    or (target.exists() and not target.samefile(source)
                        and any(target.samefile(other) for other in sources))]
         if private:
