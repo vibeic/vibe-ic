@@ -82,7 +82,7 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
         "[match *]", "gold-nomatch /^_[0-9]+_$/",
         "gate-nomatch /^_[0-9]+_$/", "",
         "[strategy sat]", "use sat", "depth 5", *budget, "",
-        "[strategy pdr]", "use sby", "engine abc pdr -rfi", *budget, "",
+        "[strategy pdr]", "use sby", "engine abc pdr -rfi", "option aigsmt bitwuzla", *budget, "",
         "[strategy bitwuzla]", "use sby", "depth 2", "engine smtbmc bitwuzla", *budget, ""])
 
 
