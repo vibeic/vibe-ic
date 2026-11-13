@@ -28,9 +28,7 @@ from typing import Dict, List, Optional, Tuple
 
 # ── measurement constants (deterministic) ───────────────────────────────────
 CLKP = 10          # driven input-clock period, time units (posedge every CLKP)
-RATIO_TOL = 0.30   # a true off-by-one integer divide (ratio N±1) or an integer
-                   # substitute for a half-integer (3 vs 3.5, diff .5) exceeds this;
-                   # a correct design measures 0 error, so this never false-fires.
+TRACE_QUANTUM = 1e-6  # $fdisplay %0f records six decimal places
 MIN_STEADY_PERIODS = 3          # need at least this many measured periods
 MAX_RATIO = 512                 # a larger declared ratio -> SKIP (bounded sim)
 
@@ -262,6 +260,8 @@ def derive_contract(spec: str, ports: Dict[str, Tuple[str, Optional[int]]],
                     params: Dict[str, int], outport: str,
                     has_clk: bool) -> Optional[Contract]:
     low = spec.lower()
+    if re.search(r"toleran|±|\+\s*/\s*-|approximately|roughly", low):
+        return None  # ranged/approximate contracts need an explicit supported bound
     divider_words = bool(re.search(r"frequency\s+divider|divid\w+\s+the\s+.*clock|"
                                    r"clock\s+divider|divides?\s+the\s+input\s+clock",
                                    low))
@@ -494,7 +494,16 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
         return res
 
     import statistics
-    mean_p = statistics.fmean(stats["periods"])
+    periods = stats["periods"]
+    pattern = next((p for p in range(1, len(periods) // 2 + 1)
+                    if all(abs(value - periods[i % p]) <= 2 * TRACE_QUANTUM
+                           for i, value in enumerate(periods))), None)
+    if pattern is None:
+        res.update(verdict="SKIP", reason="no repeated steady period pattern; frequency averaging unresolved")
+        return res
+    # Use complete observed repetitions, not a phase-truncated sample mean.
+    mean_p = statistics.fmean(periods[:pattern])
+    res["observed_pattern_periods"] = pattern
     measured_ratio = (mean_p / CLKP) if clk else mean_p
     mean_duty = statistics.fmean(stats["duties"]) if stats["duties"] else None
     res.update(measured_ratio=round(measured_ratio, 4),
@@ -503,7 +512,11 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
                n_periods=len(stats["periods"]))
 
     # (a) division ratio
-    if abs(measured_ratio - contract.ratio) > RATIO_TOL:
+    ratio_uncertainty = 2 * TRACE_QUANTUM / (CLKP if clk else 1)
+    mismatch = abs(measured_ratio - contract.ratio) > ratio_uncertainty
+    if contract.kind == "generator":
+        mismatch = any(abs(period - contract.ratio) > 2 * TRACE_QUANTUM for period in periods)
+    if mismatch:
         res.update(verdict="BLOCK", failure="ratio_mismatch",
                    reason=(f"measured divide ratio {measured_ratio:.3f} != "
                            f"expected ratio {contract.ratio:.3f} "
@@ -518,7 +531,7 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
         return res
     # The measurement trace uses %0f (six decimal places). Bound rounding at
     # both edges; this is trace precision, not a design duty-cycle allowance.
-    duty_uncertainty = 2e-6 / mean_p
+    duty_uncertainty = 2 * TRACE_QUANTUM / mean_p
     if contract.duty is not None and mean_duty is not None \
             and abs(mean_duty - contract.duty) > duty_uncertainty:
         res.update(verdict="BLOCK", failure="duty_mismatch",

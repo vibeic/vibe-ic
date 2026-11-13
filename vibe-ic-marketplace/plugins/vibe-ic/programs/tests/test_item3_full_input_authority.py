@@ -147,6 +147,45 @@ def test_f003_duty_bound_is_not_an_unstated_percentage_band():
     assert r['measured_duty'] == 0.625
 
 
+def test_f003_ratio_has_only_trace_uncertainty_not_a_fixed_acceptance_band():
+    import clock_divider_ratio_oracle_check as check
+    if not check._iverilog():
+        pytest.skip('native simulator unavailable')
+    rtl = '''module divider(input clk, input rst_n, output reg clk_div);
+    integer count; reg phase;
+    always @(clk or negedge rst_n)
+      if(!rst_n) begin count<=0; phase<=0; clk_div<=0; end
+      else begin
+        clk_div <= (count==0);
+        if(count == (phase ? 7 : 6)) begin count<=0; phase<=~phase; end
+        else count<=count+1;
+      end
+    endmodule'''
+    r = check.analyze(rtl, 'A frequency divider generating a 3.5x division using double-edge clocking.')
+    assert r['verdict'] == 'BLOCK' and r['failure'] == 'ratio_mismatch', r
+    assert r['measured_ratio'] == 3.75 and r['expected_ratio'] == 3.5
+
+
+def test_f003_unsupported_tolerance_stays_unresolved():
+    import clock_divider_ratio_oracle_check as check
+    assert check.derive_contract('A clock divider divides the input clock by 4 with a tolerance of 5%.', {}, {}, 'out', True) is None
+
+
+def test_f003_stated_duty_is_checked_per_observed_cycle():
+    import clock_divider_ratio_oracle_check as check
+    if not check._iverilog():
+        pytest.skip('native simulator unavailable')
+    rtl = '''module divider(input clk, input rst_n, output reg clk_div);
+    reg [1:0] count; reg phase;
+    always @(posedge clk or negedge rst_n)
+      if(!rst_n) begin count<=0; phase<=0; clk_div<=0; end
+      else begin count<=count+1; if(count==3) phase<=~phase;
+        clk_div <= (count < (phase ? 3 : 1)); end
+    endmodule'''
+    r = check.analyze(rtl, 'A clock divider divides the input clock by 4. Duty cycle is 50%.')
+    assert r['verdict'] == 'BLOCK' and r['failure'] == 'duty_mismatch', r
+
+
 @pytest.mark.parametrize('duty,expected', [('', False), (' Duty cycle is 25%.', True)])
 def test_f003_duty_requires_input(duty, expected):
     import clock_divider_ratio_oracle_check as check
