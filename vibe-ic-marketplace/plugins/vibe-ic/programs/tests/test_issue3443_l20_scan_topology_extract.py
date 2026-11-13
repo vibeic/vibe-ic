@@ -110,13 +110,17 @@ def test_real_aes_grouped_length_and_frequency_reach_consumer(tmp_path):
 ])
 def test_malformed_or_nonpositive_grouped_length_is_rejected(tmp_path, bad):
     project = _project(tmp_path, AES_REAL.replace("21,406", bad))
-    assert X.extract_dft_scan_topology(project) is None
+    result = X.extract_dft_scan_topology(project)
+    assert result["scan_chains"] == []
+    assert result["dft_intent_status"] == "UNDETERMINED"
 
 
 @pytest.mark.parametrize("bad", ["0", "-1", "10 MHz", "unknown"])
 def test_invalid_optional_shift_frequency_is_rejected(tmp_path, bad):
     project = _project(tmp_path, AES_REAL.replace("| 10 |", f"| {bad} |"))
-    assert X.extract_dft_scan_topology(project) is None
+    result = X.extract_dft_scan_topology(project)
+    assert result["scan_chains"] == []
+    assert result["dft_intent_status"] == "UNDETERMINED"
 
 
 def test_real_phase1_writer_and_consumer_replay(tmp_path, monkeypatch):
@@ -142,14 +146,16 @@ def test_partial_row_stays_unextracted_and_consumer_fails_closed(tmp_path):
         "| core_scan_0 | 128 | scan_in_0 | scan_out_0 | TBD |")
     project = _project(tmp_path, bad)
     doc = _write_emitted_l20(project)
-    assert doc["extraction_status"] == "NOT_YET_EXTRACTED"
+    assert doc["extraction_status"] == "PARTIALLY_EXTRACTED"
+    assert doc["fields"]["dft_present"] is True
     assert doc["fields"]["scan_chains"] == []
 
 
 def test_unknown_planned_prose_is_not_a_topology(tmp_path):
     project = _project(tmp_path, (
         "# DFT plan\n\nDFT scan topology is unknown and planned for a later producer.\n"))
-    assert X.extract_dft_scan_topology(project) is None
+    result = X.extract_dft_scan_topology(project)
+    assert result["scan_chains"] == [] and result["dft_intent_status"] == "UNDETERMINED"
     assert P.emit_l_doc_skeleton(
         "L20", "unknown", project_dir=project)["extraction_status"] == (
             "NOT_YET_EXTRACTED")
@@ -158,20 +164,25 @@ def test_unknown_planned_prose_is_not_a_topology(tmp_path):
 def test_two_declarations_are_ambiguous_even_when_identical(tmp_path):
     project = _project(tmp_path, GOOD)
     (project / "input" / "docs" / "second.md").write_text(GOOD)
-    assert X.extract_dft_scan_topology(project) is None
+    result = X.extract_dft_scan_topology(project)
+    assert result["scan_chains"] == [] and result["scan_required"] is True
 
 
 def test_duplicate_chain_names_are_rejected(tmp_path):
     duplicate = GOOD.replace("core_scan_1", "core_scan_0")
-    assert X.extract_dft_scan_topology(
-        _project(tmp_path, duplicate)) is None
+    result = X.extract_dft_scan_topology(_project(tmp_path, duplicate))
+    assert result["scan_chains"] == [] and result["scan_required"] is True
 
 
 def test_table_outside_explicit_scan_section_is_ignored(tmp_path):
     outside = GOOD.replace("## DFT scan topology", "## Port summary")
-    assert X.extract_dft_scan_topology(_project(tmp_path, outside)) is None
+    result = X.extract_dft_scan_topology(_project(tmp_path, outside))
+    assert result["scan_chains"] == [] and result["scan_required"] is True
 
 
 def test_fenced_example_is_not_a_design_declaration(tmp_path):
     fenced = GOOD.replace("## DFT scan topology\n\n|", "## DFT scan topology\n\n```\n|") + "```\n"
-    assert X.extract_dft_scan_topology(_project(tmp_path, fenced)) is None
+    result = X.extract_dft_scan_topology(_project(tmp_path, fenced))
+    assert result["scan_chains"] == []
+    # The real prose requirement outside the fenced table remains visible.
+    assert result["scan_required"] is True

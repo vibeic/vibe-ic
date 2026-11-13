@@ -38,10 +38,8 @@ The fix has four parts, and each has its own section below:
       L4 — because a denominator its own producer computes can only ever
       confirm itself.
 
-  (4) THE CAP STOPS DROPPING DECLARATIONS. ``registers[:128]`` was a
-      bare slice that could only ever lose registers without saying so;
-      a register the input DECLARES is now exempt and every cut is
-      written down.
+  (4) EVERY COLLECTED REGISTER IS CARRIED. The former prose cap is
+      removed; a declaration and a parsed prose row both reach L4.
 
 Chip-AGNOSTIC throughout: no vendor, part, type name or register
 spelling participates in any decision. Every fixture below uses
@@ -324,36 +322,6 @@ def test_a_prose_captured_address_is_corroborated_not_duplicated():
     assert prior["declared_type"] == "map_e"
     assert any("map_e" in str(c)
                for c in prior["corroborating_evidence"]), prior
-
-
-def test_the_register_cap_never_drops_a_declared_binding():
-    """`registers[:128]` could only ever lose registers without saying
-    so. A declared one is now exempt, and the cut is written down."""
-    prose = [{"name": f"p{i}", "address_int": i} for i in range(200)]
-    declared = [{"name": f"D{i}", "address_int": 0x1000 + i,
-                 "extraction_strategy": P._V1_7_75_DECLARED_STRATEGY}
-                for i in range(20)]
-    kept, record = P._v1_7_74_cap_registers(prose + declared)
-    kept_names = {r["name"] for r in kept}
-    for d in declared:
-        assert d["name"] in kept_names, (
-            f"{d['name']} was declared by the input and the cap dropped it")
-    assert record["cap"] == P._L4_PROSE_REGISTER_CAP
-    assert record["collected"] == 220
-    assert record["dropped"] == 200 - P._L4_PROSE_REGISTER_CAP
-    assert record["dropped_names"], "a cut with no names is a silent cut"
-    # Order is preserved: the cap decides which entries survive, not
-    # where they sit.
-    assert [r["name"] for r in kept] == sorted(
-        kept_names, key=lambda n: [r["name"] for r in prose + declared
-                                   ].index(n))
-
-
-def test_the_cap_record_is_emitted_even_when_nothing_is_cut():
-    _kept, record = P._v1_7_74_cap_registers(
-        [{"name": f"p{i}"} for i in range(3)])
-    assert record["dropped"] == 0
-    assert record["reason"], "the absence of a cut must be a stated fact"
 
 
 def test_a_deduped_register_table_row_hands_over_what_it_knew():

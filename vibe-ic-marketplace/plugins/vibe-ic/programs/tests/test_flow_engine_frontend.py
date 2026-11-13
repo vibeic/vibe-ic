@@ -152,6 +152,35 @@ def test_author_fallback_is_decided_by_produced_rtl(tmp_path, produced, owner_st
     assert flow_engine.evaluate(result, []) == ("PASS" if produced else "FAIL")
 
 
+def test_pending_author_handoff_keeps_actionable_detail_and_instructions(tmp_path):
+    import flow_engine
+
+    stage = tmp_path / "phase2/stage1"
+    stage.mkdir(parents=True)
+    skill = stage / "fallback_skill.md"
+    skill.write_text("Write the required RTL in phase2/stage1/rtl.\n")
+    guidance = stage / "lessons.md"
+    guidance.write_text("Follow the source clock and reset requirements.\n")
+    detail = f"No deterministic producer completed this design. Invoke `spec-to-rtl`. Read {skill}."
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"steps": [{"name": "rtl_gen", "status": "PASS_WITH_WAIVERS",
+        "detail": detail, "extras": {"fallback_skill": "spec-to-rtl",
+            "fallback_skill_path": str(skill), "knowledge_paths": [str(guidance)]}}]}))
+    session = frontend.OwnerSession(tmp_path, {"delivery_target": "ip_hardmacro"})
+    session.executed = True
+    directory = tmp_path / "steps/rtl_authoring"
+    result = flow_engine.ToolResult(**session.result(directory, "rtl_gen"))
+
+    assert flow_engine.evaluate(result, []) == "FAIL"
+    assert detail in result.detail
+    assert detail in result.native_steps[0]["detail"]
+    for source in (skill, guidance):
+        retained = directory / source.name
+        assert str(retained) in result.reports
+        assert retained.read_text() == source.read_text()
+
+
 def test_public_entry_preserves_router_closure_without_a_stored_receipt(tmp_path, monkeypatch):
     args = SimpleNamespace(project=tmp_path, entry_step="1", exit_step="2",
                            rtl_input="original", delivery_target="rtl", route="ip")

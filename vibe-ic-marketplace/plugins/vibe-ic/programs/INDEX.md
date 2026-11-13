@@ -378,7 +378,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `l19_constraint_token_emit` | any | — | lift the constraints a design states in its OWN PROSE into L19, the layer that carries them. |
 | `l1_pin_bus_width_actionable_check` | any | — | An input-owned declaration with no numeric default can qualify only as a |
 | `l20_dft_intent_emit` | any | — | Project explicit planned/unmeasured DFT intent into L20. |
-| `l20_dft_scan_topology_extract` | any | — | Extract an explicit, typed scan topology from design-owned input docs. |
+| `l20_dft_scan_topology_extract` | any | — | Extract declared scan topology and production-test requirements. |
 | `l21_doc_supply_rail_synth` | any | — | Derive the power-intent rail set from a supply table the design's OWN docs STATE. |
 | `l21_hard_macro_supply_bind` | any | — | Bind each analog/hard-macro supply PIN to the rail the design's own documents say feeds it — the Phase-1 PRODUCER of `L21.fields.hard_mac... |
 | `l21_macro_supply_rail_declared_check` | any | — | L21 SEMANTIC completeness gate. |
@@ -1095,7 +1095,7 @@ _(no programs in this group)_
 - `l19_constraint_token_emit` — lift the constraints a design states in its OWN PROSE into L19, the layer that carries them.
 - `l1_pin_bus_width_actionable_check` — An input-owned declaration with no numeric default can qualify only as a
 - `l20_dft_intent_emit` — Project explicit planned/unmeasured DFT intent into L20.
-- `l20_dft_scan_topology_extract` — Extract an explicit, typed scan topology from design-owned input docs.
+- `l20_dft_scan_topology_extract` — Extract declared scan topology and production-test requirements.
 - `l21_doc_supply_rail_synth` — Derive the power-intent rail set from a supply table the design's OWN docs STATE.
 - `l21_hard_macro_supply_bind` — Bind each analog/hard-macro supply PIN to the rail the design's own documents say feeds it — the Phase-1 PRODUCER of `L21.fields.hard_mac...
 - `l21_macro_supply_rail_declared_check` — L21 SEMANTIC completeness gate.

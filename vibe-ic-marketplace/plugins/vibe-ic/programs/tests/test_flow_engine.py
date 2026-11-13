@@ -50,6 +50,39 @@ def test_failed_step_does_not_block_independent_tool(tmp_path):
     assert [row["status"] for row in report["steps"]] == ["FAIL", "PASS"]
 
 
+@pytest.mark.parametrize("author_status", ["FAIL", "NOT_MEASURED", "PASS"])
+def test_unfinished_rtl_authoring_stops_before_native_preparation(tmp_path, monkeypatch, capsys, author_status):
+    from flow_engine_frontend import OwnerSession
+
+    detail = "Invoke `spec-to-rtl` to write phase2/stage1/rtl before continuing."
+    native = {"name": "rtl_output", "ran": author_status != "NOT_MEASURED",
+              "status": author_status, "exit_code": {"FAIL": 1, "PASS": 0}.get(author_status)}
+    monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: {
+        "ran": True, "exit_code": None, "detail": detail, "native_steps": [native]})
+    preparation = []
+
+    def prepare(self, directory, tool):
+        preparation.extend(tool["steps"])
+        return engine.ToolResult(True, 0)
+
+    monkeypatch.setattr(engine.NativeChain, "execute", prepare)
+    author = {"name": "rtl_authoring", "title": "RTL authoring", "when": "always",
+              "legacy_id": {}, "checks": [],
+              "tool": {"kind": "adapter", "function": "step_rtl_gen"}}
+    downstream = {"name": "native_preflight", "title": "Native preflight", "when": "always",
+                  "legacy_id": {}, "checks": [],
+                  "tool": {"kind": "librelane", "steps": ["Yosys.JsonHeader"]}}
+    route = {"entry_step": "rtl_authoring", "verify_through": "native_preflight",
+             "delivery_target": "ip_hardmacro", "input_contract": "structured"}
+    result = engine.run(tmp_path, table={"steps": [author, downstream]}, route=route)
+
+    assert preparation == (["Yosys.JsonHeader"] if author_status == "PASS" else [])
+    assert [row["status"] for row in result["steps"]] == (
+        ["PASS", "PASS"] if author_status == "PASS" else [author_status])
+    if author_status != "PASS":
+        assert detail in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("errors,status", [(0, "PASS"), (1, "FAIL")])
 def test_manufacturability_runs_its_own_screen_before_aggregation(
         tmp_path, monkeypatch, errors, status, physical_step_table):
