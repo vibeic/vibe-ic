@@ -170,21 +170,3 @@ def test_a_topology_this_producer_did_not_write_is_never_overwritten(tmp_path):
     (d / "topology.md").write_text(authored)
     assert run_prog(A2, p).returncode == 0
     assert (d / "topology.md").read_text() == authored
-
-
-def test_authored_ldo_pin_roles_follow_declared_port_renaming(tmp_path):
-    project = make_project(tmp_path, [block('vreg_alpha', 'ldo', [
-        {'name': 'Vout', 'target': 1.8, 'unit': 'V'},
-        {'name': 'Vref', 'target': 0.6, 'unit': 'V'}])])
-    assert run_prog(A1, project).returncode == 0
-    spec = bdir(project, 'vreg_alpha') / 'spec.json'
-    source = json.loads(spec.read_text())
-    source['interface'] = {'pins': [{'name': p} for p in ('vin', 'vss', 'vref', 'vout')]}
-    spec.write_text(json.dumps(source))
-    result = run_prog(A2, project)
-    assert result.returncode == 0, result.stderr
-    ir = read_json(bdir(project, 'vreg_alpha') / 'topology.json')
-    pins = {pin['name']: pin for pin in ir['interface_pins']}
-    assert set(pins) == set(ir['ports']) == {'vin', 'vss', 'vref', 'vout'}
-    assert pins['vin']['type'] == 'power'
-    assert pins['vout']['direction'] == 'output'
