@@ -69,31 +69,12 @@ therefore NO independent oracle that could accept a repair for this class, and
 the gate's own condition is trivially satisfiable by flipping a reset literal.
 See `why_not_bucket_a` in NOT_REPAIRABLE below.
 
-`edge-history-reset-to-constant` — a history register whose reset arm assigns a
-CONSTANT while an edge term over (sig, prev) exists, so the edge fires on a
-transition that never happened the moment reset releases. Its gate,
-`edge_history_reset_phantom_check`, NAMES a transform (`prev <= sig` in the reset
-arm) and still cannot be Bucket A, for a reason its own sweep measured rather
-than argued: what separates a defect from a correct synchroniser is whether
-`sig` can be HIGH at the instant reset releases, and that lives in the STIMULUS,
-not in the RTL either program is handed. That gate's recorded sweep fires on 7
-of 57 known-failing drafts AND on 9 of 302 known-passing deliveries, and it
-names two designs on OPPOSITE sides of that split that are structurally
-identical — so the split is not decidable from the text, no oracle here can
-accept a candidate, and the class routes to the author.
-
-`counter-decode-lookahead-phase` — a level decoded from a counter LOOKAHEAD
-(`cnt + 1`, or a wire defined as such) registered on the very edge that advances
-that counter, so the level is published one source cycle early relative to the
-counter it names. Its gate, `counter_decode_lookahead_phase_check`, names a
-one-token transform, and the obstacle is again ACCEPTANCE rather than the
-candidate: whether the level is MEANT to lead by one cycle is a spec fact, and
-the two designs the signature was distilled from are exactly the two the
-existing oracles could not separate — `clock_divider_ratio_oracle_check`
-measures period, duty and reset value, all identical on both sides of the
-transform, and a write-then-read FIFO testbench passes both sides because the
-flags round-trip self-consistently. That is why the checker is advisory by its
-own default, and why it routes here instead of to a FAIL.
+`edge-history-reset-to-constant` and `counter-decode-lookahead-phase` require
+input-defined timing before a structural finding can authorize a repair.
+For a history register, read the reset-release and edge-validity requirements.
+For a status flag, read whether it represents current or look-ahead state.
+If the input leaves the relevant relation open, name the ambiguity and route
+to the author rather than choose an initializer or phase from RTL shape.
 
 THIS IS THE ROUTER, NOT THE EMIT GATE, and that is what makes the wiring
 admissible. `ESCALATE`/rc 1 here discards nothing and refuses no delivery — it
@@ -153,23 +134,11 @@ NOT_REPAIRABLE: Dict[str, Dict[str, str]] = {
     "edge-history-reset-to-constant": {
         "gate": "edge_history_reset_phantom_check",
         "why_not_bucket_a":
-            "The gate NAMES the transform — `prev <= sig` in the reset arm — so "
-            "unlike the divider class above the candidate is not the obstacle. "
-            "The ACCEPTANCE is. The property the gate stands for is 'an edge "
-            "fires at reset release on a transition that never happened', and "
-            "whether it does depends on the value of `sig` at that instant, "
-            "which is a fact about the STIMULUS and not about the RTL. No "
-            "spec-derived oracle can supply it: a self-testbench that drives "
-            "`sig` low out of reset PASSES the defect and one that drives it "
-            "high FAILS the correct synchroniser, so the oracle would be "
-            "measuring its own arbitrary choice. The gate's own sweep is the "
-            "evidence, not an argument: 7 of 57 known-failing drafts and 9 of "
-            "302 known-passing deliveries fire, and the author tried to narrow "
-            "it structurally and the data refused — that sweep names two "
-            "designs on opposite sides of the split that are structurally "
-            "identical. Applying the transform on that basis would rewrite nine "
-            "correct designs to make a pattern stop matching, which is the "
-            "exact failure mode this module's invariant exists to refuse.",
+            "A history register's initialization must follow the input's reset, "
+            "edge-validity and rearming requirements. Constant initialization and "
+            "sampling the source during reset serve different contracts. Without a "
+            "declared reset-release behavior, this structural pattern cannot authorize "
+            "a repair.",
         "escalate_to":
             "the RTL author (and agents/lessons/ic_expert_L9, RTL authoring "
             "craft) — decide from the STIMULUS whether `sig` can be high when "
@@ -180,23 +149,10 @@ NOT_REPAIRABLE: Dict[str, Dict[str, str]] = {
     "counter-decode-lookahead-phase": {
         "gate": "counter_decode_lookahead_phase_check",
         "why_not_bucket_a":
-            "Unlike the divider class the CANDIDATE is trivial — the gate names "
-            "the lookahead term, and dropping it (`cnt + 1` -> `cnt`, "
-            "`bin2gray(b + wen)` -> `bin2gray(b)`) is a one-token transform. "
-            "The ACCEPTANCE is what does not exist. The property at stake is "
-            "whether the level is MEANT to lead the counter it names by one "
-            "cycle, and that lives in the spec prose: a pre-emptive "
-            "almost_full and a one-cycle-early enable are both correct in this "
-            "exact shape. No oracle in this tree can decide it, and that is a "
-            "measurement rather than a worry — the two designs this signature "
-            "was distilled from, in one clean-room run, are precisely the "
-            "two the existing oracles could not separate: "
-            "clock_divider_ratio_oracle_check measures period, duty and reset "
-            "value, all three of which are IDENTICAL on both sides of the "
-            "transform, and a write-then-read FIFO testbench passes both "
-            "because the flags round-trip self-consistently. An oracle that is "
-            "blind to the property by construction cannot accept a repair of "
-            "it; a green from one would mean only that it was never looking.",
+            "The input must determine whether a status flag represents current or "
+            "look-ahead state and on which declared event it changes. Counter/decode "
+            "syntax alone cannot choose that relation. Without the required timing "
+            "contract, decline an automatic repair.",
         "escalate_to":
             "the RTL author (and agents/lessons/ic_expert_L9, RTL authoring "
             "craft) — read the SPEC for whether this level is required to lead "
