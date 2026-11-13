@@ -93,7 +93,7 @@ def _module_port_audit():
     return _mpa
 
 
-def scan_staged_modules(vendor_dir) -> Dict[str, Any]:
+def scan_staged_modules(vendor_dir, *, input_root: Path) -> Dict[str, Any]:
     """``{module_name: ModuleDef}`` over a staged RTL tree, or ``{}``.
 
     Uses ``module_port_audit.scan_rtl_directory`` — the tree's one real
@@ -112,7 +112,7 @@ def scan_staged_modules(vendor_dir) -> Dict[str, Any]:
     if not path.is_dir():
         return {}
     try:
-        return mpa.scan_rtl_directory(path)
+        return mpa.scan_rtl_directory(path, source_root=input_root)
     except Exception:                     # noqa: BLE001 — a parse blow-up
         return {}                         # enriches nothing, breaks nothing
 
@@ -196,7 +196,7 @@ def staged_top_ports(project, vendor_dir,
                      doc_port_names: Iterable[str]) -> List[Dict[str, Any]]:
     """`declared_ports()` for the staged top module the documents describe, or
     `[]` — the whole reconciliation in one call."""
-    modules = scan_staged_modules(vendor_dir)
+    modules = scan_staged_modules(vendor_dir, input_root=Path(project) / "input")
     top = resolve_top_module(modules, doc_port_names)
     if top is None:
         return []
@@ -261,12 +261,13 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
     import vibeic_temp
     from testbench_gen import package_first_order, _hdl_code_only
     from _physical_current import run_native
+    from module_port_audit import source_file_within_root
 
     input_root = (project / "input").resolve()
     vendor = input_root / "vendor_rtl"
-    sources = sorted(p for p in vendor.rglob("*") if p.suffix in {".sv", ".v"})
-    if any(not p.resolve().is_relative_to(input_root) for p in sources):
-        return
+    sources = sorted(p for p in vendor.rglob("*")
+                     if p.suffix.lower() in {".sv", ".v"}
+                     and source_file_within_root(p, input_root))
     declared = staged_top_ports(project, vendor, (p.get("name") for p in pins))
     by_name = {p["name"]: p for p in declared}
     selected = []

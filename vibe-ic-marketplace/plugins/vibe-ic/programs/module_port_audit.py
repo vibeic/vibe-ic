@@ -1200,9 +1200,18 @@ def _infer_connection_width(wire_expr: str, parent_def: ModuleDef) -> int:
 # ---------------------------------------------------------------------------
 # File scanning
 # ---------------------------------------------------------------------------
-def scan_rtl_directory(rtl_dir: Path) -> Dict[str, ModuleDef]:
+def source_file_within_root(path: Path, source_root: Path) -> bool:
+    """Admit a source by its real path before reading any declarations."""
+    try:
+        return path.resolve(strict=True).is_relative_to(source_root.resolve(strict=True))
+    except (OSError, RuntimeError):
+        return False
+
+
+def scan_rtl_directory(rtl_dir: Path, *,
+                       source_root: Optional[Path] = None) -> Dict[str, ModuleDef]:
     """
-    Scan all .v and .sv files in a directory (recursively) and parse
+    Scan Verilog sources and headers in a directory (recursively) and parse
     all module definitions.
     """
     module_defs: Dict[str, ModuleDef] = {}
@@ -1210,6 +1219,8 @@ def scan_rtl_directory(rtl_dir: Path) -> Dict[str, ModuleDef]:
 
     for fpath in sorted(rtl_dir.rglob('*')):
         if fpath.suffix.lower() not in extensions:
+            continue
+        if source_root is not None and not source_file_within_root(fpath, source_root):
             continue
         try:
             src = fpath.read_text(errors='replace')

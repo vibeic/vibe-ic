@@ -123,3 +123,61 @@ def test_transitive_include_inside_input_remains_measured(tmp_path):
         tmp_path, {'interface.md': DOC}).path.read_text())
     pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
     assert pin.get('width') == 57, pin
+
+
+@pytest.mark.parametrize('suffix', ['.svh', '.vh'])
+@pytest.mark.parametrize('first_package', ['transport_pkg', 'other_pkg'])
+def test_outside_declaration_header_cannot_select_package_type(tmp_path, suffix, first_package):
+    stage(tmp_path)
+    rtl = tmp_path / 'input/vendor_rtl'
+    top = (rtl / 'top.sv').read_text()
+    (rtl / 'top.sv').unlink()
+    (rtl / 'other.sv').write_text(
+        'package other_pkg; typedef logic [60:0] payload_t; endpackage\n')
+    outside = tmp_path / ('reference/ports' + suffix)
+    outside.parent.mkdir()
+    (rtl / ('ports' + suffix)).symlink_to('../../reference/' + outside.name)
+    second_package = 'other_pkg' if first_package == 'transport_pkg' else 'transport_pkg'
+    for pkg in [first_package, second_package, None]:
+        if pkg is None:
+            outside.unlink()
+        else:
+            outside.write_text(top.replace('transport_pkg', pkg))
+        l1 = json.loads(producer.gen_l1_datasheet(
+            tmp_path, {'interface.md': DOC}).path.read_text())
+        pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+        assert pin.get('width') is None, (pkg, pin)
+
+
+@pytest.mark.parametrize('suffix', ['.svh', '.vh'])
+def test_inside_declaration_header_still_selects_package_type(tmp_path, suffix):
+    stage(tmp_path)
+    rtl = tmp_path / 'input/vendor_rtl'
+    (rtl / 'top.sv').rename(rtl / ('ports' + suffix))
+    l1 = json.loads(producer.gen_l1_datasheet(
+        tmp_path, {'interface.md': DOC}).path.read_text())
+    pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+    assert pin.get('width') == 33, pin
+
+
+@pytest.mark.parametrize('suffix', ['.sv', '.v', '.svh', '.vh'])
+def test_declaration_scan_ignores_outside_symlink_before_reading(tmp_path, suffix, monkeypatch):
+    from module_port_audit import scan_rtl_directory
+
+    stage(tmp_path)
+    root = tmp_path / 'input'
+    rtl = root / 'vendor_rtl'
+    outside = tmp_path / ('reference/ports' + suffix)
+    outside.parent.mkdir()
+    outside.write_text('module external_top(input logic a, input logic b); endmodule\n')
+    link = rtl / ('outside' + suffix)
+    link.symlink_to(outside)
+    original_read = Path.read_text
+
+    def read_inside_only(path, *args, **kwargs):
+        assert path.resolve().is_relative_to(root.resolve()), path
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', read_inside_only)
+    modules = scan_rtl_directory(rtl, source_root=root)
+    assert set(modules) == {'packet_unit'}
