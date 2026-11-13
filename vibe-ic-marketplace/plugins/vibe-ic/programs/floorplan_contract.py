@@ -382,7 +382,8 @@ def documented_block_bounds(project: Path) -> dict:
             raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT', 'invalid constraint evidence')
         record_namespace = _bound_namespace(record.get('heading'), root=True)
         headings = []
-        for line in record['evidence'].splitlines():
+        lines = record['evidence'].splitlines()
+        for position, line in enumerate(lines):
             heading = re.match(r'^\s*(#{1,6})\s+(.+)', line)
             if heading:
                 level = len(heading[1])
@@ -391,8 +392,13 @@ def documented_block_bounds(project: Path) -> dict:
                 inherited = headings[-1][1] if headings else record_namespace
                 headings.append((level, _bound_namespace(heading[2], inherited)))
             namespace = headings[-1][1] if headings else record_namespace
+            scope_line = line
+            if ('|' not in line and position + 1 < len(lines) and
+                    re.match(r'^\s*(?:this|the)\s+(?:(?:chip|ic|global)\s+)?(?:core|die)\b',
+                             lines[position + 1], re.I)):
+                scope_line += ' ' + lines[position + 1]
             for match in _BOUND_WXH_RE.finditer(line):
-                role = _bound_role(line, match.start(), match.end(), namespace)
+                role = _bound_role(scope_line, match.start(), match.end(), namespace)
                 if role is None or match['unit'] is None:
                     continue
                 source = {'path': 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json',

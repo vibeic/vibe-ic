@@ -871,3 +871,15 @@ def test_same_geometry_constraint_withdrawal_keeps_its_owner(tmp_path, text, exp
     _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
     core = FPC.documented_block_bounds(tmp_path)['core']
     assert (core['size_um'] if core else None) == expected
+
+
+@pytest.mark.parametrize('tail,expected', [
+    ('This core constraint is obsolete.', None),
+    ('The core constraint is not applicable.', None),
+    ('The clock constraint is obsolete.', [100, 80]),
+])
+def test_wrapped_following_statement_keeps_its_geometry_owner(tmp_path, tail, expected):
+    _block_bounds_docs(tmp_path, ['Core dimensions must be 100 x 80 um.\n' + tail],
+                       fields={'die_area_budget_um': [2000, 2000]})
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core else None) == expected
