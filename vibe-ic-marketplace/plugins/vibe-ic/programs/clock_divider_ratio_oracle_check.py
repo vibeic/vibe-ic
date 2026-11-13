@@ -316,8 +316,10 @@ def _build_tb(module: str, ports: Dict[str, Tuple[str, Optional[int]]],
         assert_v = "1'b0" if rst_pol == "low" else "1'b1"
         deassert_v = "1'b1" if rst_pol == "low" else "1'b0"
         resetseq = (f"    rstw = {assert_v};\n"
-                    f"    #{CLKP*2 + 3} rstw = {deassert_v};\n"
-                    f"    #2 $fdisplay(vf, \"RSTVAL %b\", outw);\n")
+                    f"    #{CLKP*2 + 3};\n"
+                    f"    $fdisplay(vf, \"RSTVAL %b\", outw);\n"
+                    f"    rstw = {deassert_v};\n    #2;\n")
+
     clkreg = "  reg clkw = 0;\n" if clk else ""
     rstreg = "  reg rstw;\n" if rst else ""
     # Instantiate the candidate unchanged; the expected value comes from input.
@@ -445,6 +447,16 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
         return res
     clk = _find_clk(ports)
     rst, rst_pol = _find_reset(ports)
+    if rst:
+        stated_polarities = set(re.findall(r"active[- ](low|high)\s+reset\b", spec, re.I))
+        stated_polarities.update(re.findall(
+            r"\breset\s*(?:(?:is|polarity)\s*)?[:=]?\s*active[- ](low|high)", spec, re.I))
+        stated_polarities = {value.lower() for value in stated_polarities}
+        if len(stated_polarities) > 1:
+            res["reason"] = "conflicting input reset polarity"
+            return res
+        if stated_polarities:
+            rst_pol = next(iter(stated_polarities))
     params = _param_defaults(rtl, module)
     contract = derive_contract(spec, ports, params, outport, clk is not None)
     if contract is None:
