@@ -611,6 +611,17 @@ or formal tools, and remeasure mapped area at the same synthesis settings. Movin
 final addition can change timing, so synthesis area alone does not establish routed
 timing, power or physical acceptance.
 
+### Skill: Store the index used by critical selection logic
+
+When a native worst path starts at an iteration counter and traverses an index
+adjustment before a ROM, mux or operand array, store active counts in that
+consumer's index domain. Reserve other encodings for idle and completion instead
+of putting increment/decrement and range decoding before a high-fanout selector.
+Reuse existing state bits when possible. Preserve command acceptance, reset
+aborts, completion edges and the entire externally visible latency. Compare those
+external behaviors and remeasure the original signoff corners; a new state
+encoding alone does not prove timing closure.
+
 ## The sign-off corner is the SLOW corner, and a chain of adds is what misses it (#2081)
 
 ### Route an architectural timing failure
