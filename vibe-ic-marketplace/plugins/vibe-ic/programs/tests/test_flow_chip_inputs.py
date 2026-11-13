@@ -553,6 +553,54 @@ def test_scan_document_sources_do_not_turn_outputs_or_oracles_into_input(inputs,
     assert "unknown" not in [name for names in sides.values() for name in names]
 
 
+@pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
+def test_supplemental_pad_sources_check_resolved_names(tmp_path, target):
+    document = tmp_path / "input/docs" / target
+    _write(document, "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    (tmp_path / "input/docs/production_test.md").symlink_to(target)
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides["S"] == []
+    assert sides["N"] == ["clk"]
+
+
+def test_supplemental_pad_parameters_resolve_declared_bus_extent(tmp_path):
+    _write(tmp_path / "input/docs/production_test.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 4 | Bus width |\n\n"
+           "# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides["S"] == ["data[3]", "data[2]", "data[1]", "data[0]"]
+
+
+def test_supplemental_pad_parameters_preserve_conflicting_default_refusal(tmp_path):
+    parameters = ("# Parameters\n| Parameter | Default | Description |\n|---|---|---|\n"
+                  "| `WIDTH` | {width} | Bus width |\n")
+    _write(tmp_path / "input/docs/interface.md", parameters.format(width=8))
+    _write(tmp_path / "input/docs/production_test.md", parameters.format(width=4)
+           + "\n# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    with pytest.raises(ValueError, match="parameter 'WIDTH'.*two different defaults"):
+        chip._side_ports(tmp_path, ports)
+
+
 @pytest.mark.parametrize("constant", [False, True])
 def test_native_pad_sdc_models_dc_bonds_and_preserves_dynamic_outputs(inputs, constant):
     import shutil
