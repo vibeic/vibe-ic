@@ -2547,6 +2547,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     if top is None and interface_text:
         top = json.loads(interface_text).get("top_module")
     top = top or "chip_top"
+    rejected: list = []
     if not supplied:
         kind, rtl, rejected = chain.try_emit_ex(text, interface_text, top)
         if not rtl and not rejected:
@@ -2577,10 +2578,22 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     skill = "catalog-glue-author" if supplied else (_lookup_class(ic_class) or {}).get("fallback_skill") or "spec-to-rtl"
     skill_hint, skill_extras = _stage_fallback_skill(project, skill)
     knowledge_hint, knowledge_extras = _stage_author_knowledge_digests(project)
+    # What the producer chain itself reported: a declared obligation no producer
+    # supports, an emit it would not stand behind, a producer that raised. A
+    # hand-over after one of those is a different event from a prompt no
+    # producer recognised. The step says which, in the fields
+    # `flow_phase_attribution.phase2_solving` reads.
+    reported = "".join(f" The producer chain reported {name}: "
+                       + "; ".join(map(str, reasons)).rstrip(". ") + "."
+                       for name, reasons in rejected)
+    refused = ({"rejected_emitters": [str(name) for name, _ in rejected],
+                "rejected_rules": sorted({str(reason) for _, reasons in rejected
+                                          for reason in reasons})} if rejected else {})
     return StepResult("rtl_gen", "PASS_WITH_WAIVERS", time.monotonic() - started,
-                      f"No deterministic producer completed this design. Invoke `{skill}`." + skill_hint + knowledge_hint,
+                      f"No deterministic producer completed this design.{reported} Invoke `{skill}`."
+                      + skill_hint + knowledge_hint,
                       extras={"fallback_skill": skill, "program_first": True,
-                              **skill_extras, **knowledge_extras})
+                              **refused, **skill_extras, **knowledge_extras})
 
 
 def _analog_track_deferral(project, config, ic_class, t0):
