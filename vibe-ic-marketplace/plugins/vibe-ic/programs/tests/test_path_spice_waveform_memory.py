@@ -41,6 +41,27 @@ def test_public_reader_still_converts_overwritten_duplicate_column(tmp_path):
 @pytest.mark.parametrize('simulator,separator,index', [
     ('ngspice', ' ', False), ('xyce', ',', True), ('xyce', ' ', True),
 ])
+@pytest.mark.parametrize('only_side', [False, True])
+def test_measure_still_rejects_invalid_unselected_values(tmp_path, simulator, separator, index, only_side):
+    deck, _, sta = fixture(tmp_path)
+    path = deck.with_suffix('.wave')
+    header = ['time', 'v(side)'] if only_side else ['time', 'v(u/launch/q)', 'v(u/capture/d)', 'v(side)']
+    rows = [['0', 'invalid']] if only_side else [
+        [*line.split(), 'invalid'] for line in path.read_text().splitlines()[1:]]
+    if index:
+        header.insert(0, 'Index')
+        rows = [[str(i), *row] for i, row in enumerate(rows)]
+    path.write_text(separator.join(header) + '\n'
+                    + '\n'.join(separator.join(row) for row in rows) + '\n')
+    if simulator == 'xyce':
+        deck.write_text(deck.read_text() + f'.print tran format=csv file={path}\n')
+    with pytest.raises(ValueError):
+        PST.measure(deck, simulator, sta, {})
+
+
+@pytest.mark.parametrize('simulator,separator,index', [
+    ('ngspice', ' ', False), ('xyce', ',', True), ('xyce', ' ', True),
+])
 def test_measure_keeps_native_delay_across_table_formats(tmp_path, simulator, separator, index):
     deck, _, sta = fixture(tmp_path)
     path = deck.with_suffix('.wave')
