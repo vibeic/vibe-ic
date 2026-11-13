@@ -375,8 +375,15 @@ def _setup_backup_regate(tmp_path, monkeypatch):
     return run, old, request_path, seen, backup, signed
 
 
-def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("program_parent", [True, False])
+def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypatch, capsys, program_parent):
     run, old, request_path, seen, backup, signed = _setup_backup_regate(tmp_path, monkeypatch)
+    if not program_parent:
+        old["program_candidate_snapshot"] = None
+        bd._write_jsonl(run / bd._REVIEW_WORKLIST, [old])
+        request = json.loads(request_path.read_text())
+        request["task_sha256"] = bd._review_task_digest(old)
+        request_path.write_text(json.dumps(request))
     assert _resume(run, request_path) == 2
     output = capsys.readouterr()
     current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
@@ -384,6 +391,7 @@ def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypa
     assert current['candidate_origin'] == 'AI_BACKUP'
     assert current['rtl_sha256'] == old['rtl_sha256']
     assert current['backup_provenance'] == old['backup_provenance']
+    assert current['program_candidate_snapshot'] == old['program_candidate_snapshot']
     assert Path(backup['completion_record_path']).read_bytes() == signed
     assert seen == [True]
     assert not Path(current['review_path']).exists()
@@ -393,7 +401,7 @@ def test_explicit_native_regate_retains_backup_author_and_rtl(tmp_path, monkeypa
     assert bd._validate_ai_review(current)['status'] == 'ACCEPTED'
 
 
-@pytest.mark.parametrize("producer", ["changed-rtl", "line-endings", "exit1-stale", "exit0-stale", "exit1-fresh"])
+@pytest.mark.parametrize("producer", ["changed-rtl", "line-endings", "include-file", "exit1-stale", "exit0-stale", "exit1-fresh"])
 def test_backup_regate_cannot_promote_changed_or_unvalidated_input(tmp_path, monkeypatch, producer):
     run, old, request, seen, backup, signed = _setup_backup_regate(tmp_path, monkeypatch)
     project = Path(old["project"])
@@ -407,6 +415,9 @@ def test_backup_regate_cannot_promote_changed_or_unvalidated_input(tmp_path, mon
     elif producer == "line-endings":
         runner.write_text(runner.read_text() +
                           "\nf=p/'phase2/stage1/rtl/dut.v';f.write_bytes(f.read_bytes().replace(b'\\n',b'\\r\\n'))\n")
+    elif producer == "include-file":
+        runner.write_text(runner.read_text() +
+                          "\n(p/'phase2/stage1/rtl/settings.svh').write_text('// producer addition\\n')\n")
     elif producer == "exit1-fresh":
         runner.write_text(runner.read_text() + "\nraise SystemExit(1)\n")
     else:
@@ -423,3 +434,64 @@ def test_backup_regate_cannot_promote_changed_or_unvalidated_input(tmp_path, mon
     archive, = (run / "runner_regates/p1").glob("program-regate-*")
     assert json.loads((archive / "terminal.json").read_text())["status"] == "FAILED"
     assert (archive / "failed_project").is_dir()
+
+
+def test_backup_regate_refuses_a_previously_swapped_author_candidate_pair(tmp_path, monkeypatch):
+    run, old, request_path, seen, _, _ = _setup_backup_regate(tmp_path, monkeypatch)
+    project = Path(old["project"])
+    working = project / "phase2/stage1/rtl/dut.v"
+    working.write_text(working.read_text() + "\n// prior producer edit\n")
+    got = bio.collect("rtllm", "p1", project)
+    swapped = bd._make_ai_review_task(
+        "p1", project, got, fx.ROUTING, 0, run, "AI_BACKUP",
+        program_candidate=old["program_candidate_snapshot"],
+        runner_invocation=old["program_verification"]["runner_invocation"],
+        expected_public_input=old["public_original_input"])
+    swapped["backup_provenance"] = {**old["backup_provenance"],
+                                   "gated_rtl_sha256": swapped["rtl_sha256"]}
+    fx._write_review(swapped, fx._valid_review(swapped))
+    assert bd._validate_ai_review(swapped)["status"] == "ACCEPTED"
+    bd._write_jsonl(run / bd._REVIEW_WORKLIST, [swapped])
+    request = json.loads(request_path.read_text())
+    review = json.loads(Path(swapped["review_path"]).read_text())
+    request.update(task_sha256=bd._review_task_digest(swapped),
+                   stale_output_sha256=swapped["rtl_sha256"],
+                   review_sha256=bd._sha256_text(Path(swapped["review_path"]).read_text()),
+                   challenge_sha256=review["verification_test"]["sha256"])
+    request_path.write_text(json.dumps(request))
+    assert _resume(run, request_path) == 2
+    assert seen == []
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST) == [swapped]
+
+
+@pytest.mark.parametrize("first_outcome", ["gate-fail", "rtl-change", "worker-error"])
+def test_failed_backup_gate_cannot_be_repeated_by_changing_request_words(tmp_path, monkeypatch, first_outcome):
+    run, old, path, seen, _, _ = _setup_backup_regate(tmp_path, monkeypatch)
+    runner = run / "new-runner/vibe_ic_one_shot_runner.py"
+    source = runner.read_text()
+    counter = '''\nattempt_path=p.parent.parent/'producer-count.txt'
+attempt=int(attempt_path.read_text())+1 if attempt_path.exists() else 1
+attempt_path.write_text(str(attempt))
+'''
+    if first_outcome == "worker-error":
+        counter += "if attempt==1: raise SystemExit(1)\n"
+    source = source.replace("_write_phase2_report(p/", counter + "_write_phase2_report(p/")
+    if first_outcome == "gate-fail":
+        source = source.replace("'verdict':'PASS'", "'verdict':'FAIL' if attempt==1 else 'PASS'")
+        source = source.replace("'status':'PASS'", "'status':'FAIL' if n=='rtl_validate' and attempt==1 else 'PASS'")
+    elif first_outcome == "rtl-change":
+        source += "\nif attempt==1:\n with (p/'phase2/stage1/rtl/dut.v').open('a') as f:f.write('// producer change\\n')\n"
+    runner.write_text(source)
+    assert _resume(run, path) == 2
+    assert seen == [True]
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST) == [old]
+    request = json.loads(path.read_text())
+    request["rationale"] += " The request wording changed, while the producer identity and supplied candidate did not."
+    retry = run / "different-request.json"
+    retry.write_text(json.dumps(request))
+    assert _resume(run, retry) == 2
+    expected_entries = 2 if first_outcome == "worker-error" else 1
+    assert len(seen) == expected_entries
+    assert int((run / "producer-count.txt").read_text()) == expected_entries
+    current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert (current["review_path"] == old["review_path"]) == (first_outcome != "worker-error")

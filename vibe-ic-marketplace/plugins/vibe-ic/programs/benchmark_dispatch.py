@@ -7980,8 +7980,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         frozen_rtl = None
         if frozen_backup:
             prior = Path(program_reentry[2]["archive_path"]) / "prior_project"
-            frozen_rtl = {str(path.relative_to(prior)): path.read_bytes()
-                          for path in _rtl_files(prior)}
+            frozen_rtl = _backup_output_manifest(prior)
         collect_kwargs = extra.pop() if extra and isinstance(extra[-1], dict) else {}
         expected_repaired_output_sha256 = collect_kwargs.pop(
             "expected_repaired_output_sha256", None)
@@ -8055,8 +8054,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         diagnostic = _runner_diagnostics(process, argv, proj)
         diagnostics_json = json.dumps(diagnostic) if diagnostic else None
         if frozen_backup and (process.rc != 0 or
-                {str(path.relative_to(proj)): path.read_bytes()
-                 for path in _rtl_files(proj)} != frozen_rtl):
+                (diagnostic or {}).get("native_verdict") == "FAIL" or
+                _backup_output_manifest(proj) != frozen_rtl):
             return _ResumeRunnerOutcome(
                 problem_id=pid, rc=process.rc, collected_json=None,
                 error="Frozen AI backup validation failed or changed the supplied RTL",
@@ -8196,8 +8195,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 runner_invocation=outcome.invocation,
                 expected_public_input=(task_by_id.get(pid) or result).get("public_original_input"))
             if plan["candidate_origin"] == "AI_BACKUP":
-                task["backup_provenance"] = {
-                    **plan["backup_provenance"], "gated_rtl_sha256": task["rtl_sha256"]}
+                task["backup_provenance"] = dict(plan["backup_provenance"])
+                task["program_candidate_snapshot"] = task_by_id[pid].get("program_candidate_snapshot")
             task_by_id[pid] = task
             if program_reentry and pid == program_reentry[0]:
                 task["program_regate"] = program_reentry[2]
@@ -9839,6 +9838,9 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
 
     for field in (("candidate_snapshot", "program_candidate_snapshot") if native else
                   ("candidate_snapshot", "program_candidate_snapshot", "repair_parent_candidate_snapshot")):
+        if (task["candidate_origin"] == "AI_BACKUP"
+                and field == "program_candidate_snapshot" and task.get(field) is None):
+            continue
         snapshot(task.get(field))
     working = [bound(p) for p in _rtl_files(project)]
     if ([str(p) for p in working] != task.get("working_rtl_paths")
@@ -9847,6 +9849,27 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
             or task.get("rtl_paths") != task["candidate_snapshot"]["rtl_paths"]):
         refuse("working or frozen RTL drift")
     if native:
+        if task["candidate_origin"] == "AI_BACKUP":
+            record = (task.get("backup_provenance") or {}).get("author_record") or {}
+            if (record.get("rtl_sha256") != task["rtl_sha256"]
+                    or record.get("output_manifest") != _backup_output_manifest(project)):
+                refuse("frozen AI backup differs from its retained author's deliverable")
+            history = run_p / "runner_regates" / _safe_problem_id(pid)
+            for previous in history.glob("program-regate-*"):
+                if not (previous / "terminal.json").is_file():
+                    continue
+                attempted = obj(previous / "request.json")
+                terminal = obj(previous / "terminal.json")
+                if (attempted.get("program_identity") != identity
+                        or _regate_request_field(attempted, "stale_output_sha256", "rtl_sha256") != task["rtl_sha256"]
+                        or terminal.get("status") != "FAILED"):
+                    continue
+                diagnostic = (terminal.get("result") or {}).get("runner_diagnostics") or {}
+                mutated = ((previous / "failed_project").is_dir() and
+                           _backup_output_manifest(previous / "failed_project") !=
+                           _backup_output_manifest(previous / "prior_project"))
+                if diagnostic.get("native_verdict") == "FAIL" or mutated:
+                    refuse("Program identity has not changed since the prior failing native re-entry")
         verdict = _validate_ai_review(task)
         challenge = verdict.get("verified_challenge")
         if verdict.get("status") != "ACCEPTED" or not challenge:
