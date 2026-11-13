@@ -548,3 +548,22 @@ reached within depth 40; no output-data write under the alert was exhibited.
 The joint task's separate ABC BMC arm timed out at 300 s, and wrapper cover
 results remained NOT_MEASURED. None of those outcomes is a whole-deck PASS,
 nor does the safety proof establish that the fault-response write occurs.
+
+## Captured rule — declared security targets and named qualitative checks
+
+Security-target applicability comes from the design's structured declarations,
+not from guessing what its prose means. An authored
+`input/verification/security_requirements.json` records `documents_reviewed`
+with files and sections, `quantitative_targets`, and `qualitative_properties`.
+An explicit empty target list, with the reviewed source locations and the
+qualitative property list, makes only the quantitative comparison not applicable.
+An existing structured target still uses its original bounds.
+
+Keep every qualitative property's ID, claim, source and exact native check
+references in the row. Credit an assertion only when its exact native model cell
+is present in a passing unbounded prove task. A bounded task is not that proof.
+Credit a cover only from its exact native COVER result and reached trace.
+Missing checks, partial scope and incomplete native results leave the property
+NOT_MEASURED by name. Duplicate IDs cannot overwrite an unchecked claim with a
+different passing claim. No numerical target or security result is invented,
+and quantitative inapplicability never removes qualitative obligations.
