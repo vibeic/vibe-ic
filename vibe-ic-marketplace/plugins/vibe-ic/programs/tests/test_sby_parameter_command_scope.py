@@ -1,0 +1,87 @@
+import json
+from pathlib import Path
+
+from test_named_root_parameter_binding import project_with_parameters
+
+
+def test_absent_l8_preserves_native_binding_without_root_probe(tmp_path, monkeypatch):
+    import flow_config
+
+    project = project_with_parameters(tmp_path, [])
+    (project / 'phase1/generated_docs/L8_RTL_CONSTANTS.json').unlink()
+    (project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json').unlink()
+    def unexpected(*args, **kwargs):
+        raise AssertionError('parameter lookup must not execute root hierarchy without an L8 document')
+    monkeypatch.setattr(flow_config, '_authored_rtl_top', unexpected)
+    assert flow_config.design_parameters(project, {'SYNTH_PARAMETERS': ['WIDTH=6']}) == {'WIDTH': '6'}
+
+
+def test_one_native_deck_keeps_each_task_top_binding(tmp_path):
+    from flow_native_adapters import Commands, formal
+
+    project = project_with_parameters(tmp_path, [{'name': 'WIDTH', 'value': '4', 'override': True}])
+    source = project / 'phase2/stage1/rtl/word_buffer.sv'
+    source.write_text('''module word_buffer #(parameter WIDTH=8)(input clk);
+reg q=0, valid=0;
+always @(posedge clk) begin
+ q <= !q; valid <= 1;
+ if (valid) Good: assert(WIDTH == 4 && q != $past(q));
+end
+endmodule
+module leaf(input clk);
+reg q=0, valid=0;
+always @(posedge clk) begin
+ q <= !q; valid <= 1;
+ if (valid) Good: assert(q != $past(q));
+end
+endmodule
+''')
+    deck = project / 'scopes.sby'
+    deck.write_text(f'''[tasks]
+root
+child
+[options]
+mode prove
+depth 8
+timeout 60
+multiclock on
+[engines]
+abc pdr
+[script]
+read_verilog -formal -sv word_buffer.sv
+root: prep -top word_buffer
+child: hierarchy -check -top leaf
+child: prep -top leaf
+[files]
+{source}
+''')
+    directory = project / 'native'
+    directory.mkdir()
+    result = formal(project, directory, {'properties': [str(deck)]}, Commands(directory))
+    assert result['exit_code'] == 0, result
+    assert result['metrics']['unproved_required_properties'] == 0, result
+    assert (directory / 'proof_1_1/status').read_text().startswith('PASS')
+    assert (directory / 'proof_1_2/status').read_text().startswith('PASS')
+
+
+def test_slang_binding_uses_its_own_explicit_top():
+    from formal_property_run import bind_sby_parameters
+
+    selected = []
+    def parameters(top):
+        selected.append(top)
+        return {'WIDTH': '4'} if top == 'word_buffer' else {}
+    body = '''[script]
+root: read_slang --top word_buffer root.sv
+child: read_slang --top leaf leaf.sv
+root: prep -top word_buffer
+child: prep -top leaf
+[files]
+root.sv
+leaf.sv
+'''
+    result = bind_sby_parameters(body, parameters)
+    assert 'root: read_slang -GWIDTH=4 --top word_buffer' in result
+    assert 'child: read_slang --top leaf' in result
+    assert 'chparam' not in result
+    assert 'leaf' in selected
