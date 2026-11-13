@@ -687,3 +687,13 @@ unbound. A delayed native clock can otherwise accept an undelayed request
 before the external bench expects the handshake, so the bench can miss a
 response that the netlist produced. Trace external and core valid/ready
 signals before attributing such a timeout to reset or peripheral readiness.
+
+## Captured rule
+
+Select the library's functional model view for compiled functional GLS.
+Removing its unit-delay macro does not select that view. A library timing
+model can feed sequential primitives from delayed clock, data and reset nets
+that only timing checks drive. A simulator that ignores those checks cannot
+use that model to establish functional behavior. The compiled functional arm
+defines `FUNCTIONAL`; the Icarus SDF arm keeps the timing view and its existing
+annotation checks. Keep the authored functional checks and source stimulus.
