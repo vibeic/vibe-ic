@@ -333,6 +333,25 @@ def _bound_role(line, start, end, namespace):
     return 'die' if die_dimensions_are_outer(value_scope, len(prefix), len(value_scope)) else None
 
 
+def _bound_evidence_lines(evidence):
+    """Join wrapped prose within a record, keeping tables and headings separate."""
+    pending = []
+    for line in evidence.splitlines():
+        stripped = line.strip()
+        separate = not stripped or '|' in line or re.match(r'^#{1,6}\s', stripped)
+        bullet = re.match(r'^(?:[-*+]\s+|\d+[.)]\s+)', stripped)
+        if (separate or bullet) and pending:
+            yield ' '.join(pending)
+            pending = []
+        if separate:
+            if stripped:
+                yield line
+        else:
+            pending.append(stripped)
+    if pending:
+        yield ' '.join(pending)
+
+
 def documented_block_bounds(project: Path) -> dict:
     bounds = {'core': None, 'die': None}
 
@@ -382,8 +401,8 @@ def documented_block_bounds(project: Path) -> dict:
             raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT', 'invalid constraint evidence')
         record_namespace = _bound_namespace(record.get('heading'), root=True)
         headings = []
-        lines = record['evidence'].splitlines()
-        for position, line in enumerate(lines):
+        lines = _bound_evidence_lines(record['evidence'])
+        for line in lines:
             heading = re.match(r'^\s*(#{1,6})\s+(.+)', line)
             if heading:
                 level = len(heading[1])
@@ -392,13 +411,8 @@ def documented_block_bounds(project: Path) -> dict:
                 inherited = headings[-1][1] if headings else record_namespace
                 headings.append((level, _bound_namespace(heading[2], inherited)))
             namespace = headings[-1][1] if headings else record_namespace
-            scope_line = line
-            if ('|' not in line and position + 1 < len(lines) and
-                    re.match(r'^\s*(?:this|the)\s+(?:(?:chip|ic|global)\s+)?(?:core|die)\b',
-                             lines[position + 1], re.I)):
-                scope_line += ' ' + lines[position + 1]
             for match in _BOUND_WXH_RE.finditer(line):
-                role = _bound_role(scope_line, match.start(), match.end(), namespace)
+                role = _bound_role(line, match.start(), match.end(), namespace)
                 if role is None or match['unit'] is None:
                     continue
                 source = {'path': 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json',

@@ -883,3 +883,16 @@ def test_wrapped_following_statement_keeps_its_geometry_owner(tmp_path, tail, ex
                        fields={'die_area_budget_um': [2000, 2000]})
     core = FPC.documented_block_bounds(tmp_path)['core']
     assert (core['size_um'] if core else None) == expected
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('Core dimensions are 128 x 128 um (memory\nmacro only).', None),
+    ('Core dimensions are 128 x 128 um.\nThis core constraint is\nobsolete.', None),
+    ('Core dimensions are 128 x 128 um.\nThe clock constraint is\nobsolete.', [128, 128]),
+    ('Core dimensions are 128 x 128 um.\n\nThis core constraint is obsolete.', [128, 128]),
+    ('| Core size | 128 x 128 um | entire chip |\n| Clock | obsolete |', [128, 128]),
+])
+def test_wrapped_bound_scope_stays_within_its_prose_or_table_record(tmp_path, text, expected):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core else None) == expected

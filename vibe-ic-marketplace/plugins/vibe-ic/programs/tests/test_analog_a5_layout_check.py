@@ -831,6 +831,8 @@ def test_existing_a5_consumer_cannot_accept_a_layout_larger_than_source_die(tmp_
 @pytest.mark.parametrize('evidence', [
     '| Constraint | Value | Applies to |\n| Core size | 128 x 128 um | Memory macro only |',
     'Core dimensions are 128 x 128 um (memory macro only).',
+    'Core dimensions are 128 x 128 um (memory\nmacro only).',
+    'Core dimensions must be 128 x 128 um.\nThis core constraint is\nobsolete.',
 ])
 def test_local_macro_bound_does_not_reject_unrelated_actual_block(tmp_path, evidence):
     import analog_a5_layout_check as gate
