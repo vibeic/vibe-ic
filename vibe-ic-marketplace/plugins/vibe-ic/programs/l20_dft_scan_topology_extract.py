@@ -76,7 +76,8 @@ _NON_CURRENT_RE = re.compile(r"\b(?:if|may|might|could|optional|future|example|t
 _POLARITY_RE = re.compile(r"\b(?:not|no|never|neither|nor|without)\b|\bnon[-\s]|-free\b|不|无|無|毋|未|没|沒|非|排除|禁止", re.I)
 _INTERFACE_MODE_RE = re.compile(
     r"\b(?:pin|port|signal)\s+(?:selects?|controls?|enables?)\s+(?:the\s+)?"
-    r"(?:scan(?:\s+(?:shift|capture|test))?|dft|atpg)\s+mode[.!]?\s*$", re.I)
+    r"(?:scan(?:\s+(?:shift|capture|test))?|dft|atpg)\s+mode"
+    r"(?:\s+(?:in|during)\s+(?:test|scan)\s+operation)?[.!]?\s*$", re.I)
 _TEST_HEADS = {
     "chain", "chains", "insertion", "logic", "circuit", "circuits", "circuitry",
     "implementation", "netlist", "architecture", "topology", "access", "mode", "capability",
