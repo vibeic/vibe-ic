@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -539,6 +540,7 @@ def formal(project, directory, tool, commands):
             paths = [path]
     if not paths or any(not path.is_file() for path in paths):
         return commands.result(detail="The owner program has not emitted a native formal .sby input.")
+    deck_names = Counter(path.name for path in paths)
     statuses, covers, reports, required, observed, native_steps, scope, proof_scopes = [], [], [], [], [], [], [], []
     frontend_failures = set()
     unmodeled_inputs = set()
@@ -620,13 +622,15 @@ def formal(project, directory, tool, commands):
         native_steps.append({"name": key + ".Cover", "ran": result is not None,
             "exit_code": result.returncode if result is not None else None,
             "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
-            "deck": source.name, "task": task, "mode": "cover",
+            "deck": deck_name, "deck_path": deck_path, "task": task, "mode": "cover",
             "model": str(cells), "status_file": str(status_file),
             "property_xml": str(destination / "cover.xml")})
         reports.extend([cells, selected, deck, *sorted(destination.rglob("status"))])
         return assertions
 
     for index, source in enumerate(paths):
+        deck_path = source.relative_to(project).as_posix() if source.is_relative_to(project) else str(source)
+        deck_name = deck_path if deck_names[source.name] > 1 else source.name
         native_source = source
         rebound = rebind_sby_project_paths(source.read_text(), project)
         if rebound != source.read_text():
@@ -654,7 +658,7 @@ def formal(project, directory, tool, commands):
                 "exit_code": listing.returncode, "status": "NOT_MEASURED"}]
             return result
         for task_index, task in enumerate(listing.stdout.split() or [""]):
-            key = f"{source.name}:{task}"
+            key = f"{deck_name}:{task}"
             required.append(key)
             output = directory / f"proof_{index + 1}_{task_index + 1}"
             first_read = len(commands.records)
@@ -742,10 +746,10 @@ def formal(project, directory, tool, commands):
                 body = config.read_text()
                 mode_match = re.search(r"^mode\s+(\S+)\s*$", body, re.M)
                 mode = mode_match[1] if mode_match else ""
-            row = {"name": f"SymbiYosys.{task}", "ran": True,
+            row = {"name": f"SymbiYosys.{key if deck_names[source.name] > 1 else task}", "ran": True,
                    "exit_code": completed.returncode,
                    "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
-                   "deck": source.name, "task": task, "mode": mode,
+                   "deck": deck_name, "deck_path": deck_path, "task": task, "mode": mode,
                    "model": str(output / "model/cover_inputs.json"),
                    "status_file": str(output / "status"),
                    "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}

@@ -158,13 +158,9 @@ def requirements(project, directory, tool):
     paths = [Path(path) if Path(path).is_absolute() else project / path
              for path in tool.get("properties", [])]
     if not paths:
-        # Verification collateral shipped with the design documents is design input.
         paths = sorted((project / shipped).glob("*.sby")) + sorted((project / root).glob("*.sby"))
     if not paths:
         return commands.result(detail=f"No security property .sby decks in {shipped} or {root}; a generic reset proof does not measure security.")
-    names = [path.name for path in paths]
-    if len(set(names)) != len(names):
-        return commands.result(detail=f"Security decks in {shipped} and {root} share a file name; their task results cannot be told apart.")
     result = formal(project, directory, {**tool, "properties": paths}, commands)
     failures = result.get("metrics", {}).get("unproved_required_properties")
     if failures is not None:

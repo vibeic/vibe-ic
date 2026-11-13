@@ -602,6 +602,11 @@ with any deck in the project's own formal folder. A shipped deck names its sourc
 relative to its own folder (SymbiYosys is started there), so it carries no path of
 the machine it was written on.
 
+Decks in different input or project folders may share a filename. Run each actual
+path through the native adapter and retain its separate task and proof directory.
+When basenames collide, use the project-relative deck path in task labels and
+property references. A wrapper naming collision must not prevent measurement.
+
 When one task over every assertion does not reach a final status, partition instead
 of waiting on it:
 
