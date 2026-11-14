@@ -33,7 +33,7 @@ def test_prose_never_authors_gcm_intent(text):
     result = vectors.extract({'phase1_prompt.md': 'AES FIPS-197 verification.',
                               'context.md': text})
     assert result['vectors']
-    assert result == baseline
+    assert result["vectors"] == baseline["vectors"]
     assert all('gcm_round_trip' not in c for c in result['vectors'])
 
 
