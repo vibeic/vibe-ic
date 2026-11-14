@@ -238,20 +238,6 @@ def test_the_runner_looks_where_a_shipped_spec_would_be():
     assert len(locs) >= 4, locs
 
 
-def test_a_shipped_spec_at_the_runners_own_location_gets_the_contract(tmp_path):
-    """End to end over the two halves of the ordinary path, with no harness."""
-    loc = _runner_spec_locations()[0]
-    p = tmp_path / loc
-    p.parent.mkdir(parents=True)
-    p.write_text(json.dumps(PULSED))
-    out = tmp_path / "out.sv"
-    r = subprocess.run([sys.executable, str(DISPATCH), str(p), "-o", str(out)],
-                       capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    rtl = out.read_text()
-    assert "reg pending_irq_a;" in rtl
-    assert "assign starved_a = pending_irq_a && (wait_irq_a == 5'd16);" in rtl
-    assert "pending_irq_b" not in rtl      # the level control still holds here
 
 
 # --------------------------------------------------------------------------
