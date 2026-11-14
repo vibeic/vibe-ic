@@ -82,18 +82,6 @@ PROGRAM = "pad_bterm_coincidence_check"
 SCHEMA = "vibe-ic/pad_bterm_coincidence/1"
 REPORT_REL = "reports/phase3/pad_bterm_coincidence.json"
 
-#: DEF PIN entry: name, its net, and the PORT geometry it was placed with.
-_PIN_RE = re.compile(
-    r"^-\s+(?P<name>\S+)\s+\+\s+NET\s+(?P<net>\S+)(?P<tail>.*)$", re.S)
-_LAYER_RE = re.compile(
-    r"\+\s*LAYER\s+(?P<layer>\S+)\s*\(\s*(?P<x1>-?\d+)\s+(?P<y1>-?\d+)\s*\)"
-    r"\s*\(\s*(?P<x2>-?\d+)\s+(?P<y2>-?\d+)\s*\)")
-_PLACE_RE = re.compile(
-    r"\+\s*(?:PLACED|FIXED|COVER)\s*\(\s*(?P<x>-?\d+)\s+(?P<y>-?\d+)\s*\)"
-    r"\s*(?P<orient>\w+)")
-#: DEF NETS entry: the net name and every ( instance pin ) pair on it.
-_NET_RE = re.compile(r"^-\s+(?P<name>\S+)(?P<tail>.*)$", re.S)
-_CONN_RE = re.compile(r"\(\s*(?P<inst>[^\s()]+)\s+(?P<pin>[^\s()]+)\s*\)")
 #: Tech LEF: a routing layer's own minimum width.
 _TECH_LAYER_RE = re.compile(r"^\s*LAYER\s+(\S+)", re.M)
 _TECH_WIDTH_RE = re.compile(r"^\s*WIDTH\s+([0-9.]+)\s*;", re.M)
@@ -108,71 +96,6 @@ def layer_min_widths(text: str, units: int) -> Dict[str, int]:
         w = _TECH_WIDTH_RE.search(text, m.end(), end)
         if w:
             out[m.group(1)] = int(round(float(w.group(1)) * units))
-    return out
-
-
-def def_pins(text: str) -> Dict[str, Dict[str, Any]]:
-    """`{pin: {net, use, layer, rect}}` in absolute DEF units."""
-    out: Dict[str, Dict[str, Any]] = {}
-    for entry in PR._section(text, "PINS").split(";"):
-        entry = entry.strip()
-        m = _PIN_RE.match(entry)
-        if not m:
-            continue
-        use = re.search(r"\+\s+USE\s+(\w+)\b", m.group("tail"))
-        rec: Dict[str, Any] = {"net": m.group("net"),
-                               "use": use.group(1).upper() if use else None, "layer": None,
-                               "rect": None, "placement": None}
-        lay = _LAYER_RE.search(m.group("tail"))
-        pl = _PLACE_RE.search(m.group("tail"))
-        if lay and pl:
-            ox, oy = int(pl.group("x")), int(pl.group("y"))
-            rec["layer"] = lay.group("layer")
-            rec["placement"] = [ox, oy, pl.group("orient")]
-            rec["rect"] = [ox + int(lay.group("x1")), oy + int(lay.group("y1")),
-                           ox + int(lay.group("x2")), oy + int(lay.group("y2"))]
-        out[m.group("name")] = rec
-    return out
-
-
-def def_net_terminals(text: str) -> Dict[str, List[Tuple[str, str]]]:
-    """`{net: [(instance, pin), ...]}` for every instance terminal on it.
-
-    Both NETS and SPECIALNETS: OpenROAD's `place_io_terminals` (LibreLane
-    OpenROAD.PadRing) writes each port net it lands on a pad as a SPECIAL net,
-    `- clk ( PIN clk ) ( u_pad_clk PAD ) + USE SIGNAL ;`. MEASURED on the spm
-    PadRing DEF: all 36 port nets were there and none in NETS, so reading NETS
-    alone found 0 ports on a pad. A wildcard `( * pin )` connects that pin
-    on every component whose master carries it; run() expands it after reading
-    the library pin ports. SUBNET connections also belong to the parent net;
-    routing-attribute coordinates are geometry, not terminal connections.
-    """
-    out: Dict[str, List[Tuple[str, str]]] = {}
-    for section in ("NETS", "SPECIALNETS"):
-        for entry in PR._section(text, section).split(";"):
-            entry = entry.strip()
-            m = _NET_RE.match(entry)
-            if not m:
-                continue
-            attributes = re.split(r"\s+\+", m.group("tail"))
-            connections = " ".join([attributes[0]] + [part for part in attributes[1:]
-                                    if re.match(r"\s*SUBNET\b", part)])
-            conns = [(c.group("inst"), c.group("pin"))
-                     for c in _CONN_RE.finditer(connections)
-                     if c.group("inst") != "PIN"]
-            out[m.group("name")] = out.get(m.group("name"), []) + conns
-    return out
-
-
-def def_net_uses(text: str) -> Dict[str, str]:
-    out = {}
-    for section in ('NETS', 'SPECIALNETS'):
-        for entry in PR._section(text, section).split(';'):
-            m = _NET_RE.match(entry.strip())
-            if m:
-                use = re.search(r'\+\s+USE\s+(\w+)\b', m.group('tail'))
-                if use:
-                    out[m.group('name')] = use.group(1).upper()
     return out
 
 
@@ -215,25 +138,14 @@ def decide(pin_rec: Dict[str, Any], term_layer: str, term_rect: List[int],
             f"at or above that layer's minimum width {min_width}", ov)
 
 
-def run(def_text: str, tech_text: str, io_lefs: List[Path]
+def run(def_path: Path, tech_lef: Path, io_lefs: List[Path], *,
+        odb_path: Optional[Path] = None, cell_lefs: List[Path] = ()
         ) -> Tuple[int, Dict[str, Any]]:
-    dfn = PR.parse_def(def_text)
-    pins = def_pins(def_text)
-    nets = def_net_terminals(def_text)
-    widths = layer_min_widths(tech_text, dfn.units)
-    uses = def_net_uses(def_text)
-
-    # Grouped, not folded in arrival order. `dict.update` over the discovered
-    # LEFs is a last-wins merge: a library that names a macro but lists no
-    # pin ports for it would erase the library that listed them, and which
-    # one wins would be whatever order the discovery walk returned. An
-    # unreadable LEF is silence too, which is why it is passed through as
-    # `None` rather than special-cased.
     def _parsed(fn):
         out = []
         for lef in io_lefs:
             try:
-                out.append(fn(lef.read_text(errors="replace")))
+                out.append(fn(Path(lef).read_text(errors="replace")))
             except OSError:
                 out.append(None)
         return out
@@ -248,121 +160,128 @@ def run(def_text: str, tech_text: str, io_lefs: List[Path]
         _parsed(PR.parse_lef_pin_roles), on_conflict="richer")
     conflicting_classes = {conflict["key"] for conflict in _cl_conf}
 
-    def terminal_row(pin_name, rec, inst, tpin, comp):
-        rects = pin_ports[comp.master][tpin]
-        size = sizes.get(comp.master)
-        if size is None or comp.x is None or comp.orient is None:
-            return {"pin": pin_name, "net": rec["net"], "instance": inst,
-                    "terminal": tpin, "verdict": "UNDECIDED",
-                    "reason": "the DEF does not place this pad, or its "
-                              "master has no LEF SIZE, so the terminal's "
-                              "absolute position is unknown"}
-        best: Tuple[str, str, Optional[List[int]], Optional[List[int]]] = (
-            "NOT_CONNECTED", "no rectangle of the terminal matched", None, None)
-        for layer, r in rects:
-            try:
-                x1, y1, x2, y2 = PR.orient_rect(r, comp.orient, size)
-            except KeyError:
-                best = ("UNDECIDED",
-                        f"the pad is placed {comp.orient!r}, an orientation "
-                        f"this program cannot map", None, None)
-                break
-            abs_rect = [comp.x + int(round(x1 * dfn.units)),
-                        comp.y + int(round(y1 * dfn.units)),
-                        comp.x + int(round(x2 * dfn.units)),
-                        comp.y + int(round(y2 * dfn.units))]
-            verdict, reason, ov = decide(rec, layer, abs_rect,
-                                         widths.get(layer))
-            if best[0] == "CONNECTED":
-                continue
-            if verdict == "CONNECTED" or best[0] != "UNDECIDED":
-                best = (verdict, reason, ov, abs_rect)
-        return {
-            "pin": pin_name, "net": rec["net"], "instance": inst,
-            "terminal": tpin, "master": comp.master, "orient": comp.orient,
-            "pin_layer": rec["layer"], "pin_rect": rec["rect"],
-            "terminal_rect": best[3], "overlap": best[2],
-            "verdict": best[0], "reason": best[1]}
+    with PR.def_block(def_path, odb_path=odb_path, tech_lefs=[tech_lef],
+                      lefs=[*io_lefs, *cell_lefs]) as block:
+        units = block.getDbUnitsPerMicron()
+        widths = layer_min_widths(Path(tech_lef).read_text(), units)
 
-    # DEF wildcard connectivity is instance-pin connectivity, independent of
-    # declaration intent. Index only pins actually present in the read LEFs.
-    component_pins: Dict[str, List[Tuple[str, str]]] = {}
-    for inst, comp in dfn.components.items():
-        for pin in pin_ports.get(comp.master, {}):
-            component_pins.setdefault(pin, []).append((inst, pin))
+        def terminal_row(pin_name, rec, terminal):
+            component = terminal.getInst()
+            instance = component.getName()
+            master = component.getMaster().getName()
+            tpin = terminal.getMTerm().getName()
+            rects = pin_ports[master][tpin]
+            size = sizes.get(master)
+            orient = PR.normalise_orient(component.getOrient())
+            if size is None or not component.isPlaced():
+                return {"pin": pin_name, "net": rec["net"], "instance": instance,
+                        "terminal": tpin, "verdict": "UNDECIDED",
+                        "reason": "the DEF does not place this pad, or its "
+                                  "master has no LEF SIZE, so the terminal's "
+                                  "absolute position is unknown"}
+            x, y = component.getLocation()
+            best: Tuple[str, str, Optional[List[int]], Optional[List[int]]] = (
+                "NOT_CONNECTED", "no rectangle of the terminal matched", None, None)
+            for layer, rect in rects:
+                try:
+                    x1, y1, x2, y2 = PR.orient_rect(rect, orient, size)
+                except KeyError:
+                    best = ("UNDECIDED",
+                            f"the pad is placed {orient!r}, an orientation "
+                            f"this program cannot map", None, None)
+                    break
+                absolute = [x + int(round(x1 * units)), y + int(round(y1 * units)),
+                            x + int(round(x2 * units)), y + int(round(y2 * units))]
+                verdict, reason, overlap = decide(rec, layer, absolute, widths.get(layer))
+                if best[0] == "CONNECTED":
+                    continue
+                if verdict == "CONNECTED" or best[0] != "UNDECIDED":
+                    best = (verdict, reason, overlap, absolute)
+            return {"pin": pin_name, "net": rec["net"], "instance": instance,
+                    "terminal": tpin, "master": master, "orient": orient,
+                    "pin_layer": rec["layer"], "pin_rect": rec["rect"],
+                    "terminal_rect": best[3], "overlap": best[2],
+                    "verdict": best[0], "reason": best[1]}
 
-    rows: List[Dict[str, Any]] = []
-    routed_supply_pins = []
-    rank = {"NOT_CONNECTED": 0, "UNDECIDED": 1, "CONNECTED": 2}
-    for pin_name, rec in sorted(pins.items()):
-        use = rec["use"] or uses.get(rec["net"])
-        candidates = []
-        for inst, pin in nets.get(rec["net"], []):
-            candidates.extend(component_pins.get(pin, []) if inst == "*"
-                              else [(inst, pin)])
-        if use in ("POWER", "GROUND"):
-            supply_pad_terminals = []
-            for inst, pin in dict.fromkeys(candidates):
-                comp = dfn.components.get(inst)
-                if (comp is not None and comp.master not in conflicting_classes
-                        and classes.get(comp.master) in ("PAD POWER", "PAD GROUND")
-                        and pin_roles.get(comp.master, {}).get(pin, ("", ""))[1] == use):
-                    supply_pad_terminals.append({"instance": inst, "terminal": pin,
-                                                 "master": comp.master})
-            routed_supply_pins.append({
-                "pin": pin_name, "net": rec["net"], "use": use,
-                "source": "DEF PINS USE" if rec["use"] else "DEF net USE",
-                "supply_pad_terminals": supply_pad_terminals})
-            if not supply_pad_terminals:
-                rows.append({"pin": pin_name, "net": rec["net"],
-                             "verdict": "NOT_CONNECTED",
-                             "reason": "DEF connects no declared supply-pad terminal to this net"})
-            continue
-        chosen = None
-        for inst, pin in dict.fromkeys(candidates):
-            comp = dfn.components.get(inst)
-            if comp is None or pin not in pin_ports.get(comp.master, {}):
+        rows: List[Dict[str, Any]] = []
+        routed_supply_pins = []
+        rank = {"NOT_CONNECTED": 0, "UNDECIDED": 1, "CONNECTED": 2}
+        for pin in sorted(block.getBTerms(), key=lambda term: term.getName()):
+            net = pin.getNet()
+            if net is None:
                 continue
-            if (comp.master in conflicting_classes
-                    or classes.get(comp.master, "").partition(" ")[0] != "PAD"):
+            pin_name, net_name = pin.getName(), net.getName()
+            pin_use, net_use = pin.getSigType(), net.getSigType()
+            use = pin_use if pin_use in ("POWER", "GROUND") else net_use
+            candidates = list(net.getITerms())
+            if use in ("POWER", "GROUND"):
+                supply_pad_terminals = []
+                for terminal in candidates:
+                    component = terminal.getInst()
+                    master = component.getMaster().getName()
+                    tpin = terminal.getMTerm().getName()
+                    if (master not in conflicting_classes
+                            and classes.get(master) in ("PAD POWER", "PAD GROUND")
+                            and pin_roles.get(master, {}).get(tpin, ("", ""))[1] == use):
+                        supply_pad_terminals.append({"instance": component.getName(),
+                                                     "terminal": tpin, "master": master})
+                routed_supply_pins.append({
+                    "pin": pin_name, "net": net_name, "use": use,
+                    "source": "DEF PINS USE" if pin_use in ("POWER", "GROUND") else "DEF net USE",
+                    "supply_pad_terminals": supply_pad_terminals})
+                if not supply_pad_terminals:
+                    rows.append({"pin": pin_name, "net": net_name,
+                                 "verdict": "NOT_CONNECTED",
+                                 "reason": "DEF connects no declared supply-pad terminal to this net"})
                 continue
-            row = terminal_row(pin_name, rec, inst, pin, comp)
-            if chosen is None or rank[row["verdict"]] > rank[chosen["verdict"]]:
-                chosen = row
-            # Connectivity only supplies candidates. Coincidence decides which
-            # pad actually carries this signal BTerm.
-            if row["verdict"] == "CONNECTED":
-                break
-        if chosen is not None:
-            rows.append(chosen)
+            records = [
+                {"net": net_name, "layer": box.getTechLayer().getName(),
+                 "rect": [box.xMin(), box.yMin(), box.xMax(), box.yMax()]}
+                for port in pin.getBPins() for box in port.getBoxes()
+                if port.getPlacementStatus() in {"PLACED", "FIRM", "LOCKED", "COVER"}
+                and box.getTechLayer() is not None]
+            if not records:
+                records = [{"net": net_name, "layer": None, "rect": None}]
+            chosen = None
+            for terminal in candidates:
+                master = terminal.getInst().getMaster().getName()
+                tpin = terminal.getMTerm().getName()
+                if (tpin not in pin_ports.get(master, {}) or master in conflicting_classes
+                        or classes.get(master, "").partition(" ")[0] != "PAD"):
+                    continue
+                for rec in records:
+                    row = terminal_row(pin_name, rec, terminal)
+                    if chosen is None or rank[row["verdict"]] > rank[chosen["verdict"]]:
+                        chosen = row
+                if chosen is not None and chosen["verdict"] == "CONNECTED":
+                    break
+            if chosen is not None:
+                rows.append(chosen)
 
-    connected = [r["net"] for r in rows if r["verdict"] == "CONNECTED"]
-    undecided = [r for r in rows if r["verdict"] == "UNDECIDED"]
-    report = {
-        "schema": SCHEMA, "program": PROGRAM,
-        "design": dfn.design, "units": dfn.units,
-        "layer_min_widths": widths,
-        "n_ports_on_a_pad": len(rows),
-        "connected_nets": sorted(connected),
-        "not_connected_nets": sorted(r["net"] for r in rows
-                                     if r["verdict"] == "NOT_CONNECTED"),
-        "undecided_nets": sorted(r["net"] for r in undecided),
-        "nets": rows,
-        "routed_supply_pins": routed_supply_pins,
-        "consumer_contract": (
-            "This check measures signal bond-terminal coincidence. Declared "
-            "POWER/GROUND pins list their DEF-connected, LEF-declared supply "
-            "pad terminals in routed_supply_pins without a geometry verdict. "
-            "Physical grid connectivity is outside this check. "
-            "A consumer may exclude a net from signal routing ONLY if it "
-            "appears in `connected_nets`. `not_connected_nets` and "
-            "`undecided_nets` must stay in the router, and a consumer that "
-            "excludes a class of nets rather than these names is switching "
-            "the check off."),
-    }
-    if not rows:
-        return 2, report
-    return (1 if undecided else 0), report
+        connected = [row["net"] for row in rows if row["verdict"] == "CONNECTED"]
+        undecided = [row for row in rows if row["verdict"] == "UNDECIDED"]
+        report = {
+            "schema": SCHEMA, "program": PROGRAM,
+            "design": block.getName(), "units": units,
+            "layer_min_widths": widths, "n_ports_on_a_pad": len(rows),
+            "connected_nets": sorted(connected),
+            "not_connected_nets": sorted(row["net"] for row in rows if row["verdict"] == "NOT_CONNECTED"),
+            "undecided_nets": sorted(row["net"] for row in undecided),
+            "nets": rows, "routed_supply_pins": routed_supply_pins,
+            "consumer_contract": (
+                "This check measures signal bond-terminal coincidence. Declared "
+                "POWER/GROUND pins list their DEF-connected, LEF-declared supply "
+                "pad terminals in routed_supply_pins without a geometry verdict. "
+                "Physical grid connectivity is outside this check. "
+                "A consumer may exclude a net from signal routing ONLY if it "
+                "appears in `connected_nets`. `not_connected_nets` and "
+                "`undecided_nets` must stay in the router, and a consumer that "
+                "excludes a class of nets rather than these names is switching "
+                "the check off."),
+        }
+        if not rows:
+            return 2, report
+        return (1 if undecided else 0), report
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -374,6 +293,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="the tech LEF whose layer WIDTH records decide "
                          "'wide enough to conduct'")
     ap.add_argument("--io-lef", action="append", default=None)
+    ap.add_argument("--cell-lef", action="append", default=[])
+    ap.add_argument("--odb", default=None)
     ap.add_argument("--pdk-root", default=None)
     ap.add_argument("--pdk", default=None)
     ap.add_argument("--json", default=None)
@@ -389,8 +310,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not def_path.is_file():
         print(f"[{PROGRAM}] no DEF at {def_path}", file=sys.stderr)
         return 2
-    rc, report = run(def_path.read_text(errors="replace"),
-                     Path(args.tech_lef).read_text(errors="replace"), io_lefs)
+    try:
+        rc, report = run(def_path, Path(args.tech_lef), io_lefs,
+                         odb_path=Path(args.odb) if args.odb else None,
+                         cell_lefs=list(map(Path, args.cell_lef)))
+    except OSError as exc:
+        if (exc.filename not in {str(path) for path in io_lefs}
+                or exc.filename == str(Path(args.tech_lef))):
+            raise
+        rc, report = 2, {
+            "schema": SCHEMA, "program": PROGRAM,
+            "design": None, "units": None, "layer_min_widths": {},
+            "n_ports_on_a_pad": 0, "connected_nets": [],
+            "not_connected_nets": [], "undecided_nets": [],
+            "nets": [], "routed_supply_pins": [], "error": str(exc),
+            "consumer_contract": "No signal-routing exclusions were measured.",
+        }
     report["def"] = str(def_path)
     dest = Path(args.json) if args.json else (project / REPORT_REL)
     if not dest.is_absolute():

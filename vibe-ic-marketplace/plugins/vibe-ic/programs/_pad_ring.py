@@ -192,6 +192,7 @@ import fnmatch
 import glob
 import os
 import re
+from contextlib import contextmanager
 from math import floor, gcd, isfinite
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -388,114 +389,32 @@ def footprint(size_um: Tuple[float, float], orient: str,
 
 
 # ── DEF ─────────────────────────────────────────────────────────────────────
-_UNITS_RE = re.compile(r"^\s*UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;", re.M)
-_DIEAREA_RE = re.compile(r"^\s*DIEAREA\s+(.*?);", re.M | re.S)
-_POINT_RE = re.compile(r"\(\s*(-?\d+)\s+(-?\d+)\s*\)")
-_COMPONENT_RE = re.compile(r"^-\s+(?P<inst>\S+)\s+(?P<master>\S+)\b(?P<tail>.*)$",
-                           re.S)
-_PLACEMENT_RE = re.compile(
-    r"\+\s*(?P<status>PLACED|FIXED|COVER|UNPLACED)"
-    r"(?:\s*\(\s*(?P<x>-?\d+)\s+(?P<y>-?\d+)\s*\)\s*(?P<orient>\w+))?")
+@contextmanager
+def def_block(def_path: Path, *, odb_path=None, tech_lefs=(), lefs=()):
+    """Read the supplied physical view and keep its native database alive."""
+    import odb
+
+    database = odb.dbDatabase.create()
+    try:
+        if odb_path is not None:
+            with Path(odb_path).open("rb"):
+                pass
+            odb.read_db(database, str(odb_path))
+        else:
+            if not tech_lefs:
+                raise ValueError("Reading DEF requires its technology LEF")
+            for path in dict.fromkeys([*tech_lefs, *lefs]):
+                with Path(path).open("rb"):
+                    pass
+                odb.read_lef(database, str(path))
+            with Path(def_path).open("rb"):
+                pass
+            odb.read_def(database.getTech(), str(def_path))
+        yield database.getChip().getBlock()
+    finally:
+        odb.dbDatabase.destroy(database)
 
 
-class DefError(ValueError):
-    """The DEF could not be read as a DEF. Never swallowed into a verdict."""
-
-
-class Component:
-    __slots__ = ("instance", "master", "status", "x", "y", "orient")
-
-    def __init__(self, instance, master, status, x, y, orient):
-        self.instance, self.master, self.status = instance, master, status
-        self.x, self.y, self.orient = x, y, orient
-
-    @property
-    def placed(self) -> bool:
-        return (self.status in ("PLACED", "FIXED", "COVER")
-                and self.x is not None and self.y is not None)
-
-    def as_dict(self) -> Dict[str, object]:
-        return {"instance": self.instance, "master": self.master,
-                "status": self.status, "x": self.x, "y": self.y,
-                "orient": self.orient}
-
-
-class Def:
-    """The four DEF facts this step needs, and nothing else."""
-
-    def __init__(self, units, diearea, components, pins, design):
-        self.units = units
-        self.diearea = diearea
-        self.components = components
-        self.pins = pins
-        self.design = design
-
-    @property
-    def box(self) -> Tuple[int, int, int, int]:
-        xs = [p[0] for p in self.diearea]
-        ys = [p[1] for p in self.diearea]
-        return min(xs), min(ys), max(xs), max(ys)
-
-    @property
-    def n_die_corners(self) -> int:
-        """Corner cells a ring on THIS die needs.
-
-        A DEF states a rectangular die as two points and a rectilinear one as
-        its vertices. Derived from the die the run declares, never a constant.
-        """
-        return 4 if len(self.diearea) == 2 else len(self.diearea)
-
-
-def _section(text: str, name: str) -> str:
-    start = re.search(rf"^\s*{name}\s+\d+\s*;", text, re.M)
-    if not start:
-        return ""
-    end = re.search(rf"^\s*END\s+{name}\b", text[start.end():], re.M)
-    return (text[start.end():start.end() + end.start()] if end
-            else text[start.end():])
-
-
-def parse_def(text: str) -> Def:
-    """Parse the DEF facts this step uses. Raises `DefError` on a non-DEF."""
-    m_units = _UNITS_RE.search(text)
-    if not m_units:
-        raise DefError("no `UNITS DISTANCE MICRONS` record")
-    m_die = _DIEAREA_RE.search(text)
-    if not m_die:
-        raise DefError("no `DIEAREA` record")
-    pts = [(int(a), int(b)) for a, b in _POINT_RE.findall(m_die.group(1))]
-    if len(pts) < 2:
-        raise DefError(f"`DIEAREA` declares {len(pts)} point(s), needs >= 2")
-
-    components: Dict[str, Component] = {}
-    for entry in _section(text, "COMPONENTS").split(";"):
-        entry = entry.strip()
-        if not entry.startswith("-"):
-            continue
-        m = _COMPONENT_RE.match(entry)
-        if not m:
-            continue
-        pl = _PLACEMENT_RE.search(m.group("tail"))
-        components[m.group("inst")] = Component(
-            m.group("inst"), m.group("master"),
-            pl.group("status") if pl else "UNPLACED",
-            int(pl.group("x")) if pl and pl.group("x") else None,
-            int(pl.group("y")) if pl and pl.group("y") else None,
-            pl.group("orient") if pl else None)
-
-    pins: List[str] = []
-    for entry in _section(text, "PINS").split(";"):
-        entry = entry.strip()
-        if entry.startswith("-") and entry[1:].split():
-            pins.append(entry[1:].split()[0])
-
-    m_design = re.search(r"^\s*DESIGN\s+(\S+)\s*;", text, re.M)
-    return Def(int(m_units.group(1)), pts, components, pins,
-               m_design.group(1) if m_design else None)
-
-
-def read_def(path: Path) -> Def:
-    return parse_def(path.read_text(errors="replace"))
 
 
 def nearest_side(cx: float, cy: float,

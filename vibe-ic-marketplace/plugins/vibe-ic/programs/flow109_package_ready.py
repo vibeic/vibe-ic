@@ -95,7 +95,8 @@ def _aggregate(checks):
             if not statuses or any(s not in ("PASS", "NOT_APPLICABLE") for s in statuses) else "PASS")
 
 
-def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None):
+def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None,
+            odb_path=None, cell_lefs=()):
     """Measure pad-side and signal bond-terminal geometry from native views."""
     project = Path(project).resolve()
     checks = []
@@ -105,11 +106,13 @@ def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None
         side = pad_side_constraint_check.check(project, Path(def_path))
         checks.append(_check("pad_side_constraint_check", side.get("verdict", "NOT_MEASURED"), side))
         rc, pads = pad_bterm_coincidence_check.run(
-            Path(def_path).read_text(), Path(tech_lef).read_text(), list(map(Path, io_lefs)))
+            Path(def_path), Path(tech_lef) if tech_lef else None,
+            list(map(Path, io_lefs or [])), odb_path=odb_path,
+            cell_lefs=list(map(Path, cell_lefs)))
         pad_status = ("FAIL" if pads.get("not_connected_nets") else "NOT_MEASURED"
                       if rc or pads.get("undecided_nets") or not pads.get("connected_nets") else "PASS")
         checks.append(_check("pad_bterm_coincidence_check", pad_status, pads))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         checks.append(_check("missing_input", "NOT_MEASURED", str(exc)))
     status = _aggregate(checks)
     result = {"schema": SCHEMA, "step_id": STEP, "program": "flow109_package_ready",
