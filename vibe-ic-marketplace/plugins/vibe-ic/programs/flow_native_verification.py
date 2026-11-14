@@ -865,10 +865,10 @@ GLS_ARMS = {
 }
 
 
-def _observe_gls_clocks(trace, clocks_s, diagnostics="", results_xml=None):
+def _observe_gls_clocks(trace, clocks_s, diagnostics="", results_xml=None,
+                        *, scope="flow_sdf_tb/dut"):
     from ate_pattern_gen import vcd_header, vcd_changes
 
-    scope = "flow_sdf_tb/dut"
     limit = ("Period observation at native VCD resolution; same-slot glitches suppressed "
              "by the VCD writer are unobservable. End coverage relies on the native Icarus "
              "writer's final simulation timestamp and does not establish coverage of externally truncated traces.")
@@ -1179,6 +1179,7 @@ def gls(project, directory, tool, commands, *, state, config):
             row["detail"] = f"Native SDF delay selection is unknown for corner {corner!r}."
             return lambda: (row, reports, commands)
         clock_unmeasured = False
+        clock_trace = None
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
         flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus())), "-DFUNCTIONAL"]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
@@ -1474,7 +1475,13 @@ def gls(project, directory, tool, commands, *, state, config):
                     if str(bench) == tool.get("pad_path_testbench"):
                         row["clock"] = {**clocks, "drive": "directed pad-path values, one SDC period per observation"}
                     else:
-                        tb_text, row["clock"] = native.bind_bench_clock(tb_text, instance, clocks)
+                        try:
+                            tb_text, row["clock"] = native.bind_bench_clock(tb_text, instance, clocks)
+                        except ValueError as exc:
+                            if not str(exc).startswith("BENCH_CLOCK_NOT_BOUND:"):
+                                raise
+                            row["clock"] = {**clocks, "drive": "native DUT-port period observation"}
+                            clock_trace = work / "flow_clocks.vcd"
                         input_delays = native.bench_input_delays(tb_text, clocks, Path(sdc).read_text())
                         row["input_arrivals"] = input_delays
                         from cpu_datapath_program import bind_gls_reset_launch
@@ -1496,6 +1503,9 @@ def gls(project, directory, tool, commands, *, state, config):
                         tb_text, top, instance, driver_inputs, signal_text, input_delays)
                     tb_text, row["unobserved_output_connections"] = native.connect_unobserved_outputs(
                         tb_text, top, instance, signal_text)
+                    if clock_trace and not set(clocks["clocks_s"]) <= {
+                            port.name for port in ports if port.width == 1}:
+                        raise ValueError("BENCH_CLOCK_NOT_BOUND: native SDC clock ports are not scalar DUT ports.")
             except (OSError, ValueError, KeyError) as exc:
                 row["detail"] = str(exc)
                 return lambda: (row, reports, commands)
@@ -1503,6 +1513,12 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["detail"] = "The testbench does not instantiate the native netlist top."
                 return lambda: (row, reports, commands)
             injected = work / "annotated_tb.v"
+            if clock_trace:
+                targets = ", ".join(f"{instance}.\\{port} " for port in clocks["clocks_s"])
+                probe = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
+                         f'  $dumpvars(0, {targets});\nend\n')
+                header = r"(?m)^(\s*module\s+" + re.escape(module[1]) + r"\b[^;]*;)"
+                tb_text = re.sub(header, lambda match: match[0] + probe, tb_text, count=1)
             injected.write_text(tb_text if not arm.owns_timing else native.inject_sdf_annotation(
                 tb_text, module[1], instance, str(sdf), runtime=True))
             def simulate():
@@ -1550,7 +1566,20 @@ def gls(project, directory, tool, commands, *, state, config):
                 verdict = native.parse_l10_case_stdout(transcript)
                 passed, total = verdict["passed"], verdict["total"]
                 failures = total - passed if verdict["verdict"] else None
-                return completed, False, failures, passed, total
+                unmeasured = False
+                if clock_trace:
+                    row["clock_observation"] = _observe_gls_clocks(
+                        clock_trace, clocks["clocks_s"], transcript, scope=f"{module[1]}/{instance}")
+                    unmeasured = not row["clock_observation"]["qualified"]
+                    if clock_trace.is_file():
+                        import gzip
+                        compressed = clock_trace.with_suffix(".vcd.gz")
+                        with clock_trace.open("rb") as source, gzip.open(compressed, "wb") as destination:
+                            shutil.copyfileobj(source, destination)
+                        clock_trace.unlink()
+                        reports.append(compressed)
+                        row["clock_observation"]["trace"] = str(compressed)
+                return completed, unmeasured, failures, passed, total
         def execute_case():
             completed, clock_unmeasured, failures, passed, total = simulate()
             if completed is None:
@@ -1566,7 +1595,9 @@ def gls(project, directory, tool, commands, *, state, config):
                       "PASS" if (applied or not arm.owns_timing) and failures == 0 and not clock_unmeasured else "NOT_MEASURED")
             detail = ("Icarus reported no applied SDF delay records. " if not applied and arm.owns_timing else "")
             if clock_unmeasured:
-                detail += "The Python suite has no supported setting for every native SDC clock. "
+                detail += ("The Python suite has no supported setting for every native SDC clock. "
+                           if bench.suffix == ".py" else
+                           "The HDL suite has no measured binding for every native SDC clock. ")
             if "clock_observation" in row:
                 detail += row["clock_observation"]["detail"] + " "
             if failures is None:
