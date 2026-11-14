@@ -1919,8 +1919,8 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
     for p in env:
         if p["req_port"] not in [n for n, _w, _r, _c in extra_in]:
             conn.append(f".{p['req_port']}(tb_env_{p['req_port']})")
-    binding = " #(" + ", ".join(f".{name}({value})" for name, value in parameters.items()) + ")" if parameters else ""
-    L.append(f"  {dut_module}{binding} dut (" + ", ".join(conn) + ");")
+    parameter_clause = " #(" + ", ".join(f".{name}({value})" for name, value in parameters.items()) + ")" if parameters else ""
+    L.append(f"  {dut_module}{parameter_clause} dut (" + ", ".join(conn) + ");")
     L.append("")
     L.append(f"  task automatic bus_write(input [{_AW-1}:0] addr,")
     L.append(f"                           input [{_DW-1}:0] data);")

@@ -268,7 +268,8 @@ def emit_case_oracle_from_ports(case: dict, dut_module: str,
     for _f, (port, _v, _b) in list(binding["drive"].items()) + \
             list(binding["check"].items()):
         conns.append(f".{port}({port})")
-    L.append(f"  {dut_module} dut (" + ", ".join(conns) + ");")
+    parameter_clause = " #(" + ", ".join(f".{name}({value})" for name, value in parameters.items()) + ")" if parameters else ""
+    L.append(f"  {dut_module}{parameter_clause} dut (" + ", ".join(conns) + ");")
     L.append("  initial begin")
     if rst:
         L.append(f"    #20 {rst} = 1'b{'1' if rst_low else '0'};")
