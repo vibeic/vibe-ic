@@ -159,7 +159,7 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
     power_ports = "\n".join(f"add -{direction} \\{pin} 1 ={master}"
         for master, pins in sorted(pg_pins.items()) if master not in pads["types"]
         for pin, direction in sorted(pins.items()))
-    views, reports, outputs, disconnected_ports = {}, [], {}, {}
+    views, reports, outputs, native_outputs, disconnected_ports = {}, [], {}, {}, {}
     if pins := pads.get("pins", {master: pins for master, pins in pg_pins.items() if master in pads["types"]}):
         model, reports = pad_interfaces(directory, reads, pins, commands)
         if model is None:
@@ -215,10 +215,19 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                            if port["direction"] == "output" and port["bits"]
                            and all(type(bit) is int and bit in pad_terminals
                                    and bit not in core_connections and bit not in package_inputs for bit in port["bits"])]
+        directional = {bit for cell in module["cells"].values() if cell["type"] in pads["types"]
+                       for pin, bits in cell["connections"].items()
+                       if cell["port_directions"].get(pin) == "output" for bit in bits}
+        bidirectional = {bit for cell in module["cells"].values() if cell["type"] in pads["types"]
+                         for pin, bits in cell["connections"].items()
+                         if cell["port_directions"].get(pin) == "inout" for bit in bits}
+        native_outputs[side] = {f"{top}/{name}" for name, port in module["ports"].items()
+            if f"{top}/{name}" in package_outputs and set(port["bits"]) <= directional - bidirectional - power_bits}
         outputs[side], disconnected_ports[side] = set(package_outputs), disconnected
         reports.extend([directory / f"{side}.before-normalization.json", core / f"{side}.json"])
 
-    package_outputs = sorted(outputs["gold"] & outputs["gate"])
+    native_package_outputs = native_outputs["gold"] & native_outputs["gate"]
+    package_outputs = sorted((outputs["gold"] & outputs["gate"]) - native_package_outputs)
     scan_commands, scan_ignored = {side: [] for side in views}, {side: set() for side in views}
     if scan := pads.get("scan_mode"):
         original_ports = {side: json.loads((core / f"{side}.json").read_text())["modules"][top]["ports"]
@@ -340,9 +349,12 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
               for pin, bits in cell["connections"].items()
               if cell["port_directions"].get(pin) == "output" for bit in bits}
     fixed = {bit for port in gold["ports"].values() for bit in port["bits"]}
-    fixed.update(bit for cell in gold["cells"].values() if cell["type"] in pads["types"]
-                 for pin, bits in cell["connections"].items()
-                 if cell["port_directions"].get(pin) != "input" for bit in bits)
+    pad_driven = {bit for cell in gold["cells"].values() if cell["type"] in pads["types"]
+                  for pin, bits in cell["connections"].items()
+                  if cell["port_directions"].get(pin) != "input" for bit in bits}
+    fixed.update(pad_driven)
+    primary_inputs = {bit for port in gold["ports"].values() if port["direction"] == "input"
+                      for bit in port["bits"]} - pad_driven
     core_ports = {side: json.loads((core / f"{side}.json").read_text())["modules"][top]["ports"]
                   for side in views}
     interfaces = [{name: (port["direction"], len(port["bits"])) for name, port in ports.items()}
@@ -355,7 +367,8 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
         and all(ports.get(f"{name}.{pin}", {}).get("direction") == "output"
                 for ports in core_ports.values())
         for index, bit in enumerate(bits) if type(bit) is int
-        and (bit in driven and bit not in fixed or scan and bit not in package_bits)}
+        and (bit in driven and bit not in fixed or scan and bit not in package_bits
+             or bit in primary_inputs and pin not in pg_pins.get(cell["type"], {}))}
 
     def wrapper(module, ignored):
         instances = {name: cell for name, cell in module["cells"].items()
@@ -375,7 +388,8 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
         for name, port in module["ports"].items():
             for index, bit in enumerate(port["bits"]):
                 label = f"port:{name}:{index}"
-                if label not in ignored:
+                if label not in ignored and (interfaces[0] != interfaces[1]
+                                             or f"{top}/{name}" not in native_package_outputs):
                     nets.setdefault(bit, []).append(label)
         for name, cell in instances.items():
             for pin, bits in cell["connections"].items():
@@ -399,8 +413,8 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
     report = directory / "wrapper.json"
     report.write_text(json.dumps({"views": signatures, "differences": differences, "isolated_inout_ports": isolated,
         "core_proved_inputs": sorted(proved_inputs),
-        "scope": "Pad instances, types and terminal connectivity, excluding isolated inout networks absent from gold. "
-                 "Core-driven pad inputs remain outputs of pad-free EQY, which proves their values and aliases."},
+        "scope": "Pad interface, package outputs and pad-output/inout/PG topology, excluding isolated undeclared inouts. "
+                 "Native EQY proves core-driven pad inputs and directional package inputs/outputs at the everted boundary."},
         indent=2) + "\n")
     reports.append(report)
     if boundary:
