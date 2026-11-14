@@ -1173,7 +1173,7 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
     commands = list(pattern.finditer(script))
 
     def command_top(command):
-        selected = re.search(r"(?<!\S)--?top[ \t]+(\S+)", command["args"])
+        selected = re.search(r"(?<!\S)--?top[ \t]+(\S+)", command["args"].split("#", 1)[0])
         return selected[1] if selected else None
 
     def shares_scope(left, right):
