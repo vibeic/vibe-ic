@@ -1975,7 +1975,8 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
                              f"{sorted(outers)} bit-inconsistently")
         port_map[port] = outers.pop()
     for name, pad in unconnected_prepared_pads:
-        port = _net_bit(str(pad.get("port", "")))
+        pad_port = pad.get("port")
+        port = _net_bit(pad_port) if isinstance(pad_port, str) else None
         if port is None or port[0] in port_map.values():
             raise ValueError(f"PAD_NOT_TRACEABLE: `{name}` in {vpath} does not "
                              f"wire {pad.get('core_pin')} and {pad.get('terminal')}")

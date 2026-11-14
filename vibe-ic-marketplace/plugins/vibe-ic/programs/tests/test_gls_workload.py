@@ -230,6 +230,27 @@ def added_test_port_fixture(project, *, wrong=False):
     return state, config
 
 
+def test_null_added_pad_identity_is_a_controlled_gls_refusal(tmp_path):
+    from gls_workload import run as split_gls
+
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = added_test_port_fixture(project)
+    preparation = project / 'work/flow/chip/preparation.json'
+    prepared = json.loads(preparation.read_text())
+    prepared['pads']['pt']['port'] = None
+    preparation.write_text(json.dumps(prepared))
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+
+    result = split_gls(project, directory,
+        {'functional_simulator': 'verilator', 'testbenches': [str(bench)]},
+        Commands(directory), state=state, config=config)
+
+    assert result['ran'] is False, result
+    assert result['metrics'] == {}, result
+    assert 'PAD_NOT_TRACEABLE: `pt`' in result['detail'], result
+
+
 @pytest.mark.parametrize('missing_required', [False, True])
 def test_native_preparation_keeps_authored_core_trace_with_added_test_port(tmp_path, missing_required):
     import sdf_gate_sim as native
