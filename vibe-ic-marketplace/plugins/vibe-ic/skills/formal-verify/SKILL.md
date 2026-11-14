@@ -642,3 +642,18 @@ of waiting on it:
   without fault injection: report it with that reason, never drop it.
 - Keep each explicit cover in one task and remove it from the others, or every task
   repeats the same cover run.
+
+## Captured rule — prove software read redaction at the actual interface
+
+When the input declares storage unreadable by software, bind its read-data
+property to the actual software-visible response. A register-leaf miter does not
+establish the containing interface or behavior outside its host assumptions.
+Use native constant-data or noninterference proofs with the documented address,
+error and reset scope. Reach accepted-request and response conditions for the
+protected regions.
+Report unmeasured interfaces and internal-state secrecy separately.
+
+A native cover model can prune data that its cover predicates do not use.
+Cite the unbounded proof for redaction and the covers for transaction feasibility;
+never infer a concrete payload from unknown waveform bits. Keep assumptions and
+configuration explicit, and do not transfer results between different RTL profiles.
