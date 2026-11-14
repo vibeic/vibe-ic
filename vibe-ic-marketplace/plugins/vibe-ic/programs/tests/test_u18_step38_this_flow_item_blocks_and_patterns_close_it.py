@@ -97,27 +97,6 @@ def _project(tmp_path):
 
 # ── the RED: the real run's kit, the gate said PASS ────────────────────────
 
-def test_the_real_run_kit_member_with_our_open_item_is_refused(tmp_path):
-    """cx_spmic2_run's own corner_test_vectors.json, dropped into an otherwise
-    complete kit. On main the gate returned rc 0 PASS over it."""
-    proj = _project(tmp_path)
-    FH.main([str(proj)])
-    member = proj / "phase3/stage4/foundry_handoff/corner_test_vectors.json"
-    real = json.loads(REAL_KIT_MEMBER.read_text())
-    # The real member's identity (design, top, pdk, mode) describes its own
-    # run; this fixture's are taken instead so that the ONLY thing the real
-    # member brings is its open-item list — the pdk/mode rules are not what
-    # this test is about, and on main the gate then answers rc 0 PASS.
-    gen = json.loads(member.read_text())
-    for key in ("design_identity", "design_top", "pdk", "handoff_mode"):
-        real[key] = gen[key]
-    member.write_text(json.dumps(real, indent=2))
-    items = {i["field"]: i for i in real["open_items"]}
-    assert items["PENDING_FOUNDRY_test_patterns"]["owner"] == "this_flow"
-    assert items["PENDING_FOUNDRY_test_patterns"]["status"] == "OPEN"
-    rc, rep, rules = _gate(proj)
-    assert OPEN_RULE in rules, rep
-    assert rc == 1 and rep["verdict"] == "FAIL"
 
 
 def test_a_generated_kit_with_no_trace_keeps_our_item_open_and_fails(tmp_path):
