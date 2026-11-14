@@ -1,6 +1,7 @@
 """Provider continuation source contracts; no native geometry or PV claims."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -751,6 +752,9 @@ def test_ordinary_opening_authority_remains_unmeasured(bond_geometry, monkeypatc
 
 def test_bond_measurement_runs_natively_when_host_lacks_opendb(bond_geometry, monkeypatch):
     import builtins
+    import shutil
+    if not shutil.which('docker'):
+        pytest.skip('requires a native container provider')
     from provider_bond_pad_edge import measure
     original_import = builtins.__import__
     def without_opendb(name, *args, **kwargs):
@@ -760,5 +764,22 @@ def test_bond_measurement_runs_natively_when_host_lacks_opendb(bond_geometry, mo
     monkeypatch.setattr(builtins, '__import__', without_opendb)
     project, _, gds = bond_geometry
     result = measure(project, gds, top='neutral_top')
-    assert result['verdict'] == 'MANUAL_REVIEW', result
+    assert result['verdict'] == 'MANUAL_REVIEW', result.get('reason')
+    assert result['distances_um'] == {'left': 20, 'bottom': 30, 'right': 100, 'top': 200}
+
+
+def test_bond_measurement_uses_selected_container_pdk(bond_geometry, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    lef = os.environ.get('VIBEIC_TEST_CONTAINER_LEF')
+    if not container or not lef:
+        pytest.skip('requires a selected container with an image-only LEF')
+    assert not Path(lef).exists()
+    project, path, gds = bond_geometry
+    value = json.loads(path.read_text())
+    value['bond_pad_edge_distance']['io_lefs'] = [lef]
+    path.write_text(json.dumps(value))
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    from provider_bond_pad_edge import measure
+    result = measure(project, gds, top='neutral_top')
+    assert result['verdict'] == 'MANUAL_REVIEW', result.get('reason')
     assert result['distances_um'] == {'left': 20, 'bottom': 30, 'right': 100, 'top': 200}
