@@ -99,3 +99,37 @@ def test_pin_roles_use_lef_defaults(tmp_path):
  END bond
 END pad''')
     assert _library(inputs)['roles']['pad']['bond'] == ('INPUT', 'SIGNAL')
+
+
+def test_library_multiple_sources_preserves_supplied_geometry(tmp_path):
+    from flow_chip_inputs import _library
+
+    inputs = _library_inputs(tmp_path, '''MACRO pad
+ CLASS PAD POWER ;
+ SIZE 20 BY 30 ;
+ PIN rail
+  DIRECTION INOUT ;
+  USE POWER ;
+  PORT
+   LAYER metal ;
+   RECT 1 1 2 2 ;
+  END
+ END rail
+END pad''')
+    supplied = Path(inputs['PAD_LEFS'][0])
+    shapeless = tmp_path / 'shapeless.lef'
+    shapeless.write_text('''VERSION 5.8 ;
+MACRO pad
+ CLASS PAD POWER ;
+ SIZE 20 BY 30 ;
+ PIN rail
+  DIRECTION INOUT ;
+  USE POWER ;
+ END rail
+END pad
+END LIBRARY
+''')
+    for order in ([supplied, shapeless], [shapeless, supplied]):
+        inputs['PAD_LEFS'] = list(map(str, order))
+        assert _library(inputs)['pin_ports']['pad']['rail'] == [
+            ('metal', (1.0, 1.0, 2.0, 2.0))], order
