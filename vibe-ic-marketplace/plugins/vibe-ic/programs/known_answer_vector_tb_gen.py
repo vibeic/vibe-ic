@@ -234,6 +234,8 @@ def emit_case_oracle_from_ports(case: dict, dut_module: str,
                                 parameters: Optional[Dict[str, str]] = None
                                 ) -> Tuple[Optional[str], str]:
     """`(verilog, reason)` for ONE vector, or `(None, why)` — fail-closed."""
+    if case.get("gcm_round_trip"):
+        return None, "GCM procedure needs the input-declared register bus"
     if case.get("round_trip"):
         return None, "round-trip needs an input-declared operation selector; use the register-bus driver"
     binding, why = bind_vector(case, ports)
@@ -442,6 +444,20 @@ def emit_case_register_bus(project, case: dict, dut_module: str,
         # the blocking symbol NAMED in the reason string.
         _widths, _wwhy = _rbd.resolve_bus_widths(
             _staged_bus_packages(root) + _srcs, rtl_text, dut_module, bus)
+        if case.get("gcm_round_trip"):
+            effective = dict((_widths or {}).get("params") or {})
+            for name, value in (parameters or {}).items():
+                numeric = _rbd._int_expr(str(value), effective)
+                if numeric is not None:
+                    effective[name] = numeric
+            if effective.get("AESGCMEnable") == 0:
+                plan["gcm_inactive"] = "input configuration AESGCMEnable=0"
+            else:
+                gcm, reason = _rbd.resolve_gcm_plan(
+                    case, _load("L4_REGMAP.json"), _load("L15_ENCODING_TABLES.json"), plan)
+                if gcm is None:
+                    return None, reason
+                plan["gcm"] = gcm
         try:
             text_out = _rbd.emit_sequence_tb(
                 case, plan, bus, dut_module, h2d_port, d2h_port, clk, rst,
