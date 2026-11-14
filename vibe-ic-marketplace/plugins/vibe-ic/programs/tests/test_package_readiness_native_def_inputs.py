@@ -17,9 +17,11 @@ def test_readiness_dispatch_retains_matching_odb_and_core_libraries(tmp_path, mo
     state = {"def": str(tmp_path / "physical.def"), "odb": str(tmp_path / "physical.odb")}
     config = {"DEFAULT_CORNER": "nom_tt", "TECH_LEFS": {"nom_*": "tech.lef"},
               "PAD_LEFS": ["pads.lef"], "CELL_LEFS": ["cells.lef"],
-              "EXTRA_LEFS": ["macro.lef"]}
+              "EXTRA_LEFS": ["macro.lef"],
+              "MACROS": {"hard": {"lef": ["hard.lef"]}}}
     adapters.execute(tmp_path, tmp_path / "result", {"adapter": "package_readiness"},
                      {}, state=state, config=config)
     assert received["def_path"] == state["def"]
     assert received["odb_path"] == state["odb"]
-    assert list(map(Path, received["cell_lefs"])) == [Path("cells.lef"), Path("macro.lef")]
+    assert list(map(Path, received["cell_lefs"])) == [
+        Path("cells.lef"), Path("macro.lef"), Path("hard.lef")]
