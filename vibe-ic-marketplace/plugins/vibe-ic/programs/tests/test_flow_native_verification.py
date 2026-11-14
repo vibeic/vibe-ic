@@ -1792,14 +1792,15 @@ def test_chip_eqy_keeps_gold_constraints_on_internal_cut_inputs(tmp_path, differ
 
 
 @pytest.mark.parametrize("direct_output", [False, True])
-def test_pad_boundary_removes_logical_package_outputs_and_keeps_core_outputs(tmp_path, direct_output):
+@pytest.mark.parametrize("pad_direction", ["output", "inout"])
+def test_pad_boundary_removes_logical_package_outputs_and_keeps_core_outputs(tmp_path, direct_output, pad_direction):
     if not shutil.which("yosys"):
         pytest.skip("Native Yosys is required")
     from flow_native_verification import eqy_pad_views
 
     models, source = tmp_path / "pads.v", tmp_path / "unit.v"
     models.write_text("(* blackbox *) module INPAD(input PAD,output Y); endmodule\n"
-                      "(* blackbox *) module OUTPAD(input A,output PAD); endmodule\n")
+                      f"(* blackbox *) module OUTPAD(input A,{pad_direction} PAD); endmodule\n")
     ports = "input [6:0] a,output [6:0] y,inout vdd,vss"
     if direct_output:
         ports += ",output monitor"
@@ -1815,7 +1816,11 @@ def test_pad_boundary_removes_logical_package_outputs_and_keeps_core_outputs(tmp
     assert result is not None and count == 0
     for side in ("gold", "gate"):
         module = json.loads((tmp_path / "core" / (side + ".json")).read_text())["modules"]["unit"]
-        assert "y" not in module["ports"] or module["ports"]["y"]["direction"] != "output"
+        if pad_direction == "output":
+            assert module["ports"]["y"]["direction"] == "output"
+            assert len(module["ports"]["y"]["bits"]) == 7
+        else:
+            assert "y" not in module["ports"] or module["ports"]["y"]["direction"] != "output"
         assert (module["ports"].get("monitor", {}).get("direction") == "output") == direct_output
         assert not any(cell["type"] in {"INPAD", "OUTPAD"} for cell in module["cells"].values())
 
