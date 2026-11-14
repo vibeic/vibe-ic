@@ -8,12 +8,12 @@ import known_answer_vector_tb_gen as generator
 import test_v1_17_39_plain_design_front_door_widths as fixture
 
 
-@pytest.mark.parametrize('request', [
+@pytest.mark.parametrize('input_text', [
     'AES FIPS-197 verification must drive a complete encrypt/decrypt round-trip.',
     'AES FIPS-197：經自建 TB 由 register interface 驅動完整 encrypt/decrypt round-trip。',
 ])
-def test_explicit_roundtrip_reaches_the_consumed_case(request):
-    result = vectors.extract({'phase1_prompt.md': request})
+def test_explicit_roundtrip_reaches_the_consumed_case(input_text):
+    result = vectors.extract({'phase1_prompt.md': input_text})
     assert result['vectors']
     assert all(case.get('round_trip') is True for case in result['vectors']), 'The explicit input round-trip was lost before L10 consumption'
     assert all('plaintext' in case['inputs'] and 'ciphertext' in case['expected_outputs'] for case in result['vectors'])
