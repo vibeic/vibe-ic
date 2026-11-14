@@ -195,15 +195,13 @@ def _reset_values(text: str, k, h, choices=None):
                 return None
             if int(m.group(1)) != h:
                 return None
-    # A failed value parse does not establish silence. Unknown startup wording
-    # for either storage object stays with the author, in either word order.
-    for value, subject in ((pht_val, r"pht|pattern\s+history\s+table|counters?|entr(?:y|ies)|table"),
-                           (hist_val, r"history(?:_r)?")):
-        if value is None and any(
-                re.search(rf"\b(?:{subject})\b", clause, re.I)
-                and re.search(r"\b(?:reset\w*|clear\w*|initial\w*|start\w*|power[ -]?(?:on|up))\b", clause, re.I)
-                for clause in re.split(r"[.\n]", text)):
-            return None
+    # Defaults require silence across the whole input, not a named storage.
+    # Mode-only descriptions are not value expressions; unknown values defer.
+    if (pht_val is None or hist_val is None) and any(
+            re.search(r"\b(?:reset\w*|clear\w*|initial\w*|power[ -]?(?:on|up)|start[ -]?up)\b", clause, re.I)
+            and re.search(r"\d|'\w+|\b(?:zero|clear\w*|set\w*)\b|\b(?:to|is)\s+(?!(?:a?synchronous|active[ -](?:high|low))\b)\S+", clause, re.I)
+            for clause in re.split(r"[.\n]", text)):
+        return None
     if pht_val is None:
         rule = json.loads((Path(__file__).resolve().parent.parent /
                            "flow/rtl_conventions.json").read_text())["register_initial_value"]["class_conventions"]["two_bit_branch_direction_counter"]
@@ -363,9 +361,6 @@ def synth(prompt_text: str, top: str = "TopModule", *, reset_choices=None):
     choices = []
     rv = _reset_values(prompt_text, k, h, choices)
     if rv is None:
-        return None
-    # A separate startup request is outside this reset-value reader's envelope.
-    if choices and re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?(?:on|up)|\bt\s*=\s*0", prompt_text, re.I):
         return None
     pht_reset, hist_reset = rv
 

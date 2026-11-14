@@ -205,6 +205,8 @@ def test_unhandled_stated_startup_keeps_the_author_path(tmp_path):
     "Reset clears every PHT entry. The global history register resets to 0.",
     "PHT counters reset to 2'b11. On reset, the history register is 3'b101.",
     "At power-on the PHT counters are 2'b11. The global history register resets to 0.",
+    "On reset, all stored state is zero.",
+    "Reset clears all state.",
 ])
 def test_unparsed_register_startup_cue_keeps_main_author_path(tmp_path, stated):
     import gshare_predictor_synth as predictor
