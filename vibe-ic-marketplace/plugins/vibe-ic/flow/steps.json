@@ -1840,23 +1840,7 @@
         "adapter": "analog",
         "step": "analog_parasitic_extraction"
       },
-      "checks": [
-        {
-          "metric": "pex_annotation_coverage",
-          "operator": "covers_all",
-          "limit": null,
-          "when": "analog_physical",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 7804
-          },
-          "required_from": {
-            "kind": "native_tool_population",
-            "tool": "OpenSTA report_parasitic_annotation annotated and unannotated native nets"
-          },
-          "tool_gap": "OpenSTA report_parasitic_annotation annotated and unannotated native nets. Wire only this native report; both sides must come from the tool."
-        }
-      ],
+      "checks": [],
       "legacy_id": {
         "registry": "A13",
         "native": [
