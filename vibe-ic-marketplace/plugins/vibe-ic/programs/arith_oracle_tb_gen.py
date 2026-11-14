@@ -2018,7 +2018,10 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     latency = framing['settled_latency']; pairs = plan['pairs']
     random_vectors = plan['scenario'] == 'random_transactions'
     observation = plan['observation']
-    deadline = Decimal(str(observation['sample_offset_ns'])) >= Decimal(str(observation['clock_period_ns'])) / 2
+    arrivals = observation.get('input_delays_ns') or {}
+    launch_delay = min(arrivals.values()) if arrivals else 0
+    zero_launch = bool(arrivals) and launch_delay == 0
+    deadline = bool(arrivals) or Decimal(str(observation['sample_offset_ns'])) >= Decimal(str(observation['clock_period_ns'])) / 2
     half = _time_literal_ns(Decimal(str(observation['clock_period_ns'])) / 2)
     sample = _time_literal_ns(observation['sample_offset_ns'])
     on, off = (0, 1) if spec['reset_active_low'] else (1, 0)
@@ -2033,11 +2036,10 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
                else [ARITHMETIC_SCENARIO_HEADER + encoded_plan])
     lines = ['`timescale 1ns/1ps', *headers,
              f'module {module_name};', f'localparam integer N={n}, NV={len(pairs)}, L={latency};']
-    arrivals = observation.get('input_delays_ns') or {}
-    launch_delay = min(arrivals.values()) if arrivals else 0
     pad_nets = {p['name']: '_pad_' + p['name'] for p in spec['ports']
                 if p['dir'] == 'input' and (p['name'] in (inout_ports or set())
-                    or arrivals.get(p['name'], launch_delay) > launch_delay)}
+                    or arrivals.get(p['name'], launch_delay) > launch_delay
+                    or (zero_launch and p['name'] != clk))}
     for p in spec['ports']:
         width = n if p['name'] == par else int(p.get('numeric_width') or 1)
         lines.append(f"{'reg' if p['dir'] == 'input' else 'wire'} "
@@ -2045,8 +2047,15 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
         if p['name'] in pad_nets:
             delta = Decimal(str(arrivals.get(p['name'], launch_delay))) - Decimal(str(launch_delay))
             delay = f'#({_time_literal_ns(delta)}) ' if delta else ''
-            lines.append(f"wire {'['+str(width-1)+':0] ' if width > 1 else ''}{pad_nets[p['name']]}; "
-                         f"assign {delay}{pad_nets[p['name']]} = {p['name']};")
+            dimensions = '['+str(width-1)+':0] ' if width > 1 else ''
+            if zero_launch and not delta and p['name'] != clk:
+                # A regular NBA process keeps zero-arrival pins out of the
+                # active capture region in both Icarus and Verilator.
+                lines.append(f"reg {dimensions}{pad_nets[p['name']]}; "
+                             f"always @({p['name']}) {pad_nets[p['name']]} <= {p['name']};")
+            else:
+                lines.append(f"wire {dimensions}{pad_nets[p['name']]}; "
+                             f"assign {delay}{pad_nets[p['name']]} = {p['name']};")
     # A gate-level adapter may retain the logical module as a temporary
     # placeholder for its declared pad-port binder. The observation/header
     # still identifies the physical surface whose schedule was validated.
@@ -2220,20 +2229,35 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
         lines[slot:slot] = summaries
     arrivals = observation.get('input_delays_ns') or {}
     if arrivals:
-        if not 0 < launch_delay <= max(arrivals.values()) < observation['clock_period_ns']:
-            raise ValueError('generated serial bench needs positive SDC input arrivals within the clock cycle')
-        delay = _time_literal_ns(launch_delay)
+        if not 0 <= launch_delay <= max(arrivals.values()) < observation['clock_period_ns']:
+            raise ValueError('generated serial bench needs nonnegative SDC input arrivals within the clock cycle')
+        delay = f'#{_time_literal_ns(launch_delay)};' if launch_delay else ''
         # The next vector launches at the current active edge plus input delay,
         # then the existing posedge wait captures it on the following edge.
-        lines = [line.replace(f'@(negedge {clk});', f'#{delay};') for line in lines]
+        lines = [line.replace(f'@(negedge {clk});', delay) for line in lines]
         for index, line in enumerate(lines):
-            if line == f' #{delay}; clear_state({reset_cycles});':
-                lines[index] = f' @(posedge {clk}); #{delay}; clear_state({reset_cycles});'
+            if line == f' {delay} clear_state({reset_cycles});':
+                lines[index] = f' @(posedge {clk}); {delay} clear_state({reset_cycles});'
         slot = lines.index('task clear_state(input integer holds); begin') + 1
-        lines.insert(slot, f' wait(pending_observers==0); @(posedge {clk}); #{delay};')
+        lines.insert(slot, f' wait(pending_observers==0); @(posedge {clk}); {delay}')
     elif deadline:
         slot = lines.index('task clear_state(input integer holds); begin') + 1
         lines.insert(slot, f' wait(pending_observers==0); @(negedge {clk});')
+    if zero_launch:
+        # A zero-time driver must let each fork capture its automatic args
+        # before advancing the loop. This handshake changes no simulation time.
+        slot = next(i for i, line in enumerate(lines) if line.startswith('task '))
+        lines.insert(slot, 'integer observers_started=0, observers_launched=0;')
+        synchronized = []
+        for line in lines:
+            line = line.replace('pending_observers=pending_observers+1;',
+                'pending_observers=pending_observers+1; observers_launched=observers_launched+1;')
+            if line.lstrip().startswith('fork '):
+                line = line.replace('join_none', 'join_none\n wait(observers_started==observers_launched);')
+            synchronized.append(line)
+            if re.match(r'task automatic (?:begin_transaction|observe_hold|observe_product|phase_begin|phase_end)\b', line):
+                synchronized.append(' observers_started=observers_started+1;')
+        lines = synchronized
     return '\n'.join(lines) + '\n'
 
 

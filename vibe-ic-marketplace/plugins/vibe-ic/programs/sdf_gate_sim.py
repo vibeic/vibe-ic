@@ -1915,6 +1915,7 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
         raise ValueError(f"ROUTED_TOP_IS_NOT_THE_DECLARED_CHIP_TOP: the routed "
                          f"netlist's top is {routed[0] if routed else None!r}, "
                          f"the record declares `{chip}`")
+    declared_map = prepared.get("port_map") if native_prepared else rec.get("port_map")
     port_map = rec.get("port_map")
     if not isinstance(port_map, dict) or not port_map:
         # Both shipped producers preserve authored port names. A historical
@@ -1928,17 +1929,11 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
             raise ValueError(f"NO_DECLARED_CHIP_TOP: {wrapper} ({exc})") from exc
         if len(instances) != 1:
             raise ValueError(f"NO_DECLARED_PORT_MAP: {rec_path} does not declare core-to-chip ports")
-        port_map = {}
-        for port, expression in instances[0].items():
-            direct = _net_bit(expression)
-            if direct and direct[1] is None and direct[0] in routed[1]:
-                port_map[port] = direct[0]
-            elif port in routed[1]:
-                port_map[port] = port
-            else:
-                raise ValueError(f"NO_DECLARED_PORT_MAP: {rec_path} does not declare core-to-chip ports")
+        port_map = {port: port for port in instances[0]}
     absent = sorted(set(port_map.values()) - set(routed[1]))
     if absent:
+        if not declared_map:
+            raise ValueError("state predates port_map; re-run chip preparation")
         raise ValueError(f"CHIP_PORT_NOT_ROUTED: {absent} are not ports of the "
                          f"routed `{chip}`")
     binding = {"dut_module": chip, "rebound": True, "from": top,
@@ -2151,19 +2146,48 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
     if not clock:
         return tb_text, {}
     edits, observations, deadlines = [], {}, {}
-    # Expand bit selectors to their base port for the scalar bench connection.
-    constraints = re.sub(r'([A-Za-z_][\w$]*)\[\d+\]', r'\1', sdc_text)
     for port, signal in connections.items():
         if not re.fullmatch(r"[A-Za-z_][\w$]*", signal):
             continue
         schedule = sdc_constraints.bench_output_deadline(
-            constraints, port, clock_port, period / 1e-9)
-        deadline = schedule['sample_offset_ns'] * 1e-9 / unit
-        value = f"{deadline:.9f}".rstrip('0').rstrip('.')
-        deadlines[signal] = value
+            sdc_text, port, clock_port, period / 1e-9)
+        bit_offsets = schedule.get('bit_sample_offsets_ns')
         pattern = re.compile(r"(@\(\s*posedge\s+" + re.escape(clock) +
             r"\s*\)\s*;\s*#)([0-9.]+)(\s+[A-Za-z_][\w$]*\s*=\s*" +
             re.escape(signal) + r"\s*;)")
+        if bit_offsets:
+            if len(set(bit_offsets.values())) == 1:
+                deadlines[signal] = f'{next(iter(bit_offsets.values())) * 1e-9 / unit:.9g}'
+            for match in pattern.finditer(tb_text):
+                target = re.match(r'\s*([A-Za-z_][\w$]*)\s*=', match[3])[1]
+                sampled, index = 'flow_captured_output', 0
+                while any(re.search(r'\b' + sampled + suffix + r'\b', tb_text) for suffix in ('', '_bit')):
+                    index += 1
+                    sampled = f'flow_captured_output_{index}'
+                iterator = sampled + '_bit'
+                branches = [f'begin #{offset * 1e-9 / unit:.9g} {sampled}[{bit}] = {signal}[{bit}]; end'
+                            for bit, offset in bit_offsets.items()]
+                # Native bounds include unconstrained bits without a second HDL
+                # width parser. Each such bit keeps the SDC fallback deadline.
+                fallback = schedule['fallback_sample_offset_ns'] * 1e-9 / unit
+                unmatched = ' && '.join(f'{iterator} != {bit}' for bit in bit_offsets)
+                branches.append(f'begin if ($bits({signal}) > {len(bit_offsets)}) begin #{fallback:.9g} '
+                    f'for (integer {iterator} = $low({signal}); '
+                    f'{iterator} <= $high({signal}); {iterator} = {iterator} + 1) '
+                    f'if ({unmatched}) {sampled}[{iterator}] = {signal}[{iterator}]; end end')
+                # Commit the original whole-word assignment once: native
+                # truncation, signedness and packed-range ordering stay intact.
+                # OR with source-typed zero preserves signedness without
+                # parsing its declaration or changing captured four-state bits.
+                replacement = (match[1][:-1] + f'begin reg signed [$left({signal}):$right({signal})] {sampled}; '
+                    + 'fork ' + ' '.join(branches) + f' join {target} = {sampled} | ({signal} & 0); end')
+                edits.append((match.start(), match.end(), replacement))
+                observations[port] = {'bit_sample_offsets_ns': bit_offsets, 'bench_default': match[2],
+                                      'basis': schedule['basis']}
+            continue
+        deadline = schedule['sample_offset_ns'] * 1e-9 / unit
+        value = f"{deadline:.9f}".rstrip('0').rstrip('.')
+        deadlines[signal] = value
         for match in pattern.finditer(tb_text):
             edits.append((match.start(2), match.end(2), value))
             observations[port] = {'sample_offset': value, 'bench_default': match[2],

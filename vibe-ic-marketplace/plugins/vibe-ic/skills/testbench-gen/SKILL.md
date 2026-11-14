@@ -108,7 +108,9 @@ implemented netlist or SDF annotation.
 **What to do:** preserve the clock frequency, transaction sequence and expected
 cycle behavior. For RTL and gate-level benches, drive inputs at the SDC
 `set_input_delay` instants. Sample each output at its capturing clock edge minus
-that port's SDC `set_output_delay -max`; if no output delay is declared, sample
+that port's SDC `set_output_delay -max`, using each bit's own delay for indexed
+constraints. A zero input delay drives immediately after the active edge in the
+same time step through a non-blocking assignment. If no output delay is declared, sample
 just before the next active edge. Never use a fixed offset after the launching
 edge or choose a sample time from the DUT's measured propagation delay.
 

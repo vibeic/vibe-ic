@@ -6,8 +6,8 @@ import flow_native_verification as verify
 from flow_native_adapters import Commands
 
 
-@pytest.mark.parametrize("unobserved_output", [False, True])
-def test_native_generated_icarus_replays_explicit_chip_port_aliases(tmp_path, unobserved_output):
+@pytest.mark.parametrize("unobserved_output,producer_map", [(False, True), (True, True), (False, False)])
+def test_native_generated_icarus_replays_explicit_chip_port_aliases(tmp_path, unobserved_output, producer_map):
     project, run = tmp_path/'project', tmp_path/'run'
     project.mkdir(); run.mkdir()
     mapping={'clk':'chip_clock','rst':'chip_reset','operand':'chip_word',
@@ -50,10 +50,20 @@ module pad_in(inout PAD,output Y);
 endmodule
 module pad_out(input A,inout PAD);assign PAD=A;endmodule
 ''')
-    wrapper=project/'wrapper.v';wrapper.write_text('module chip;endmodule\n')
+    wrapper=project/'wrapper.v'
+    wrapper.write_text(netlist.read_text().split(' always @(posedge clk')[0]
+        .replace('reg p=0;', 'wire p;') +
+        ' unit u_core(.clk(clk),.rst(rst),.operand(chip_word),.b(b),.p(p));\nendmodule\n')
     record=project/'reports/phase3/io_pad_chip_top.json';record.parent.mkdir(parents=True)
-    record.write_text(json.dumps({'verdict':'WROTE','core_module':'unit',
-        'chip_top_module':'chip','chip_top_verilog':'wrapper.v','port_map':mapping}))
+    declared={'verdict':'WROTE','core_module':'unit',
+        'chip_top_module':'chip','chip_top_verilog':'wrapper.v', 'pad_instances':{
+        'clock_pad':{'port':'chip_clock','terminal':'PAD','core_pin':'Y'},
+        'reset_pad':{'port':'chip_reset','terminal':'PAD','core_pin':'Y'},
+        'serial_pad':{'port':'chip_serial','terminal':'PAD','core_pin':'Y'},
+        'output_pad':{'port':'chip_result','terminal':'PAD','core_pin':'A'}}}
+    if producer_map:
+        declared['port_map']=mapping
+    record.write_text(json.dumps(declared))
     sdc=project/'chip.sdc'
     sdc.write_text('set_units -time ns\ncreate_clock -name core -period 24 [get_ports chip_clock]\n'
                   'set_output_delay -max 4.8 -clock core [get_ports chip_result]\n')
@@ -68,11 +78,17 @@ module pad_out(input A,inout PAD);assign PAD=A;endmodule
             '(INTERCONNECT chip_clock clock_pad/PAD (0:0:0))',
             '(INTERCONNECT chip_clock clock_pad/PAD (0:0:0))\n'
             '(INTERCONNECT scan_pad/PAD scan_out (0:0:0))'))
-    result=verify.gls(project,run,{'simulator':'icarus','testbenches':[str(bench)]},Commands(run),
+    commands=Commands(run)
+    result=verify.gls(project,run,{'simulator':'icarus','testbenches':[str(bench)]},commands,
         state={'nl':str(netlist),'sdf':{'nom_tt':str(sdf)},'sdc':str(sdc)},
         config={'DESIGN_NAME':'chip','PAD_VERILOG_MODELS':[str(pads)]})
     rows=result['native_steps']
     assert len(rows)==1
+    if not producer_map:
+        assert rows[0]['status']=='NOT_MEASURED' and not rows[0]['ran'], rows[0]
+        assert rows[0]['detail']=='state predates port_map; re-run chip preparation', rows[0]
+        assert not commands.records and not result['metrics'], result
+        return
     assert rows[0]['ran'], rows[0].get('detail')
     assert rows[0]['compile_exit_code']==0, rows[0]
     assert rows[0]['exit_code']==0 and rows[0]['failures']==0, rows[0]

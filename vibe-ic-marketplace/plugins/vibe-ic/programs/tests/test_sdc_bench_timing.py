@@ -86,7 +86,7 @@ endmodule
     assert (run.returncode == 0) == passes, run.stdout + run.stderr
 
 
-def test_vector_output_uses_earliest_bit_deadline_and_its_own_clock():
+def test_vector_output_uses_each_bit_deadline_and_its_own_clock():
     import sdc_constraints
     text = """set_units -time ns
 create_clock -name fast -period 24 [get_ports clk]
@@ -96,7 +96,9 @@ set_output_delay 6 -max -clock fast [get_ports {result[1]}]
 set_output_delay -min 1 -clock fast [get_ports {result[0] result[1]}]
 set_output_delay -max 18 -clock slow [get_ports unrelated]
 """
-    assert sdc_constraints.bench_output_deadline(text, 'result', 'clk', 24)['sample_offset_ns'] == 18
+    timing = sdc_constraints.bench_output_deadline(text, 'result', 'clk', 24)
+    assert timing['bit_sample_offsets_ns'] == {'0': 20, '1': 18}
+    assert timing['sample_offset_ns'] == min(timing['bit_sample_offsets_ns'].values())
 
 
 @pytest.mark.parametrize('line,expected', [

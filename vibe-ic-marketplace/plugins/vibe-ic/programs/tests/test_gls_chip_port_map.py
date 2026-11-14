@@ -55,11 +55,11 @@ def test_retained_alias_without_producer_map_refuses_without_guessing(tmp_path):
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({'verdict':'WROTE', 'chip_top_module':'chip',
         'core_module':'core', 'chip_top_verilog':'wrapper.v'}))
-    with pytest.raises(ValueError, match='NO_DECLARED_PORT_MAP'):
+    with pytest.raises(ValueError, match='^state predates port_map; re-run chip preparation$'):
         sim.declared_dut_binding(tmp_path, 'core', 'module chip(a,y);input a;output y;endmodule\n')
 
 
-def test_legacy_direct_core_to_chip_alias_needs_no_pad_trace(tmp_path):
+def test_owner_requires_repreparation_for_legacy_alias_without_map(tmp_path):
     (tmp_path / 'wrapper.v').write_text(
         'module chip(a,y); input a; output y;\n'
         ' core u_core(.a_i(a),.y_o(y));\nendmodule\n')
@@ -67,9 +67,10 @@ def test_legacy_direct_core_to_chip_alias_needs_no_pad_trace(tmp_path):
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({'verdict':'WROTE', 'chip_top_module':'chip',
         'core_module':'core', 'chip_top_verilog':'wrapper.v'}))
-    binding = sim.declared_dut_binding(tmp_path, 'core',
-        'module chip(a,y);input a;output y;endmodule\n')
-    assert binding['port_map'] == {'a_i':'a', 'y_o':'y'}
+    import pytest
+    with pytest.raises(ValueError, match='^state predates port_map; re-run chip preparation$'):
+        sim.declared_dut_binding(tmp_path, 'core',
+            'module chip(a,y);input a;output y;endmodule\n')
 
 
 def test_unmapped_chip_inputs_never_alias_existing_bench_signals(tmp_path):
