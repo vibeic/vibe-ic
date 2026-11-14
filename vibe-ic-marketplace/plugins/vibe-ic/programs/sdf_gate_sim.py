@@ -1941,12 +1941,16 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
         raise ValueError(f"CORE_INSTANCE_NOT_UNIQUE: `{chip}` in {vpath} "
                          f"instantiates `{top}` {len(cores)} time(s)")
     through: Dict[Tuple[str, Optional[int]], Tuple[str, Optional[int]]] = {}
+    unconnected_prepared_pads = []
     for name, pad in (rec.get("pad_instances") or {}).items():
         if not isinstance(pad, dict) or not pad.get("core_pin"):
             continue                      # a supply pad carries no core signal
         conns = insts.get(name, ("", {}))[1]
         inner = _net_bit(conns.get(str(pad["core_pin"]), ""))
         outer = _net_bit(conns.get(str(pad.get("terminal")), ""))
+        if native_prepared and inner is None and outer is not None:
+            unconnected_prepared_pads.append((name, pad))
+            continue
         if inner is None or outer is None:
             raise ValueError(f"PAD_NOT_TRACEABLE: `{name}` in {vpath} does not "
                              f"wire {pad.get('core_pin')} and {pad.get('terminal')}")
@@ -1970,6 +1974,15 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
             raise ValueError(f"CORE_PORT_SPLIT: core port {port} reaches "
                              f"{sorted(outers)} bit-inconsistently")
         port_map[port] = outers.pop()
+    for name, pad in unconnected_prepared_pads:
+        pad_port = pad.get("port")
+        port = _net_bit(pad_port) if isinstance(pad_port, str) else None
+        if port is None or port[0] in port_map.values():
+            raise ValueError(f"PAD_NOT_TRACEABLE: `{name}` in {vpath} does not "
+                             f"wire {pad.get('core_pin')} and {pad.get('terminal')}")
+    if native_prepared:
+        for port in prepared.get("ports", []):
+            port_map.setdefault(port["name"], port["name"])
     absent = sorted(set(port_map.values()) - set(routed[1]))
     if absent:
         raise ValueError(f"CHIP_PORT_NOT_ROUTED: {absent} are not ports of the "

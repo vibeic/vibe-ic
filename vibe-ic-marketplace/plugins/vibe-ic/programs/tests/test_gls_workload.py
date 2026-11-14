@@ -208,6 +208,198 @@ def test_routed_core_uses_native_pad_connections(tmp_path, wrong):
         assert netlist.is_file() and report.is_file()
 
 
+def added_test_port_fixture(project, *, wrong=False):
+    state, config = chip_fixture(project)
+    chip = project / 'work/flow/chip'
+    wrapper = chip / 'wrapper.v'
+    header = 'module chip(a,y,test_mode);input a,test_mode;'
+    wrapper.write_text(wrapper.read_text().replace('module chip(a,y);input a;', header)
+        .replace('endmodule', 'input_pad pt(.PAD(test_mode),.IN());\nendmodule'))
+    routed = Path(state['nl'])
+    terminal = 'y' if wrong else 'test_mode'
+    routed.write_text(routed.read_text().replace('module chip(a,y);input a;', header)
+        .replace('wire core_a,core_y;', 'wire core_a,core_y,test_inner,test_unused;')
+        .replace('endmodule', f'input_pad pt(.PAD({terminal}),.IN(test_inner));\n'
+                 'delay_cell added_gate(.a(test_inner),.y(test_unused));\nendmodule'))
+    preparation = chip / 'preparation.json'
+    prepared = json.loads(preparation.read_text())
+    prepared['ports'].append({'name': 'test_mode', 'direction': 'input', 'width': 1})
+    prepared['pads']['pt'] = {'port': 'test_mode', 'master': 'input_pad',
+        'direction': 'input', 'terminal': 'PAD', 'core_pin': 'IN'}
+    preparation.write_text(json.dumps(prepared))
+    return state, config
+
+
+def test_null_added_pad_identity_is_a_controlled_gls_refusal(tmp_path):
+    from gls_workload import run as split_gls
+
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = added_test_port_fixture(project)
+    preparation = project / 'work/flow/chip/preparation.json'
+    prepared = json.loads(preparation.read_text())
+    prepared['pads']['pt']['port'] = None
+    preparation.write_text(json.dumps(prepared))
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+
+    result = split_gls(project, directory,
+        {'functional_simulator': 'verilator', 'testbenches': [str(bench)]},
+        Commands(directory), state=state, config=config)
+
+    assert result['ran'] is False, result
+    assert result['metrics'] == {}, result
+    assert 'PAD_NOT_TRACEABLE: `pt`' in result['detail'], result
+
+
+@pytest.mark.parametrize('missing_required', [False, True])
+def test_native_preparation_keeps_authored_core_trace_with_added_test_port(tmp_path, missing_required):
+    import sdf_gate_sim as native
+
+    project = tmp_path / 'project'
+    state, _ = added_test_port_fixture(project)
+    if missing_required:
+        wrapper = project / 'work/flow/chip/wrapper.v'
+        wrapper.write_text(wrapper.read_text().replace('.IN(core_a)', '.IN()'))
+        with pytest.raises(ValueError):
+            native.declared_dut_binding(project, 'unit', Path(state['nl']).read_text())
+    else:
+        binding = native.declared_dut_binding(project, 'unit', Path(state['nl']).read_text())
+        assert binding['port_map'] == {'a': 'a', 'y': 'y', 'test_mode': 'test_mode'}
+        assert binding['input_ports'] == {'a': 1, 'test_mode': 1}
+
+
+@pytest.mark.parametrize('wrong', [False, True])
+def test_routed_core_binds_added_test_port_from_native_pad(tmp_path, wrong):
+    if not shutil.which('yosys'):
+        pytest.skip('Native Yosys is required')
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = added_test_port_fixture(project, wrong=wrong)
+    if wrong:
+        with pytest.raises(ValueError):
+            routed_core(project, directory, state, config, Commands(directory))
+    else:
+        netlist, top, paths, report = routed_core(project, directory, state, config, Commands(directory))
+        graph = json.loads((directory / 'routed_core.json').read_text())['modules'][top]
+        assert graph['ports']['test_mode']['bits'] == graph['cells']['added_gate']['connections']['a']
+        assert top == 'unit' and len(paths) == 3
+        assert netlist.is_file() and report.is_file()
+
+
+def test_every_authored_vector_bit_still_requires_a_wrapper_pad_trace(tmp_path):
+    import sdf_gate_sim as native
+
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    rtl = project / 'phase2/stage1/rtl'
+    rtl.mkdir()
+    (rtl / 'unit.v').write_text(
+        'module unit(input [1:0] a,output y);assign y=^a;endmodule\n')
+    chip = project / 'work/flow/chip'
+    chip.mkdir(parents=True)
+    (chip / 'config.json').write_text(json.dumps({'DESIGN_NAME': 'chip',
+        'VERILOG_FILES': [str(rtl / 'unit.v')]}))
+    preparation = {'ports': [{'name': 'a', 'direction': 'input', 'width': 2},
+                             {'name': 'y', 'direction': 'output', 'width': 1}],
+        'pads': {'pa0': {'port': 'a[0]', 'master': 'input_pad', 'direction': 'input',
+                         'terminal': 'PAD', 'core_pin': 'IN'},
+                 'pa1': {'port': 'a[1]', 'master': 'input_pad', 'direction': 'input',
+                         'terminal': 'PAD', 'core_pin': 'IN'},
+                 'py': {'port': 'y', 'master': 'output_pad', 'direction': 'output',
+                        'terminal': 'PAD', 'core_pin': 'OUT'}}}
+    (chip / 'preparation.json').write_text(json.dumps(preparation))
+    prefix = ('module chip(a,y);input [1:0] a;output y;'
+              'wire [1:0] core_a;wire core_y;\n')
+    wrapper = (prefix + 'input_pad pa0(.PAD(a[0]),.IN(core_a[0]));\n'
+               'input_pad pa1(.PAD(a[1]),.IN(core_a[1]));\n'
+               'output_pad py(.PAD(y),.OUT(core_y));\n'
+               'unit u_core(.a(core_a),.y(core_y));\nendmodule\n')
+    (chip / 'wrapper.v').write_text(wrapper.replace('.IN(core_a[0])', '.IN()'))
+    Path(state['nl']).write_text(
+        prefix + 'input_pad pa0(.PAD(a[0]),.IN(core_a[0]));\n'
+        'input_pad pa1(.PAD(a[1]),.IN(core_a[1]));\n'
+        'output_pad py(.PAD(y),.OUT(core_y));\n'
+        'xor u_core(core_y,core_a[0],core_a[1]);\nendmodule\n')
+    lef, models = project / 'pads.lef', project / 'pads.v'
+    lef.write_text('MACRO input_pad\n CLASS PAD INPUT ;\nEND input_pad\n'
+                   'MACRO output_pad\n CLASS PAD OUTPUT ;\nEND output_pad\n')
+    models.write_text('module input_pad(inout PAD,output IN);assign IN=PAD;endmodule\n'
+                      'module output_pad(input OUT,inout PAD);assign PAD=OUT;endmodule\n')
+    config.update(DESIGN_NAME='chip', PAD_LEFS=[str(lef)], PAD_VERILOG_MODELS=[str(models)])
+
+    with pytest.raises(ValueError, match='PAD_NOT_TRACEABLE: `pa0`'):
+        native.declared_dut_binding(project, None, Path(state['nl']).read_text())
+    with pytest.raises(ValueError, match='PAD_NOT_TRACEABLE: `pa0`'):
+        routed_core(project, directory, state, config, Commands(directory))
+
+
+def test_renaming_chip_port_preserves_every_authored_vector_trace(tmp_path):
+    import sdf_gate_sim as native
+
+    def build(project, missing):
+        state, config = gls_fixture(project)
+        rtl = project / 'phase2/stage1/rtl'
+        rtl.mkdir()
+        (rtl / 'unit.v').write_text(
+            'module unit(input [1:0] a_i,output y);assign y=^a_i;endmodule\n')
+        chip = project / 'work/flow/chip'
+        chip.mkdir(parents=True)
+        (chip / 'config.json').write_text(json.dumps({'DESIGN_NAME': 'chip',
+            'VERILOG_FILES': [str(rtl / 'unit.v')]}))
+        preparation = {'ports': [{'name': 'a_i', 'direction': 'input', 'width': 2},
+                                 {'name': 'y', 'direction': 'output', 'width': 1}],
+            'pads': {'pa0': {'port': 'a[0]', 'master': 'input_pad', 'direction': 'input',
+                             'terminal': 'PAD', 'core_pin': 'IN'},
+                     'pa1': {'port': 'a[1]', 'master': 'input_pad', 'direction': 'input',
+                             'terminal': 'PAD', 'core_pin': 'IN'},
+                     'py': {'port': 'y', 'master': 'output_pad', 'direction': 'output',
+                            'terminal': 'PAD', 'core_pin': 'OUT'}}}
+        (chip / 'preparation.json').write_text(json.dumps(preparation))
+        prefix = ('module chip(a,y);input [1:0] a;output y;'
+                  'wire [1:0] core_a;wire core_y;\n')
+        wrapper = (prefix + 'input_pad pa0(.PAD(a[0]),.IN(core_a[0]));\n'
+                   'input_pad pa1(.PAD(a[1]),.IN(core_a[1]));\n'
+                   'output_pad py(.PAD(y),.OUT(core_y));\n'
+                   'unit u_core(.a_i(core_a),.y(core_y));\nendmodule\n')
+        if missing:
+            wrapper = wrapper.replace('.IN(core_a[0])', '.IN()')
+        (chip / 'wrapper.v').write_text(wrapper)
+        Path(state['nl']).write_text(
+            prefix + 'input_pad pa0(.PAD(a[0]),.IN(core_a[0]));\n'
+            'input_pad pa1(.PAD(a[1]),.IN(core_a[1]));\n'
+            'output_pad py(.PAD(y),.OUT(core_y));\n'
+            'xor u_core(core_y,core_a[0],core_a[1]);\nendmodule\n')
+        lef, models = project / 'pads.lef', project / 'pads.v'
+        lef.write_text('MACRO input_pad\n CLASS PAD INPUT ;\nEND input_pad\n'
+                       'MACRO output_pad\n CLASS PAD OUTPUT ;\nEND output_pad\n')
+        models.write_text('module input_pad(inout PAD,output IN);assign IN=PAD;endmodule\n'
+                          'module output_pad(input OUT,inout PAD);assign PAD=OUT;endmodule\n')
+        config.update(DESIGN_NAME='chip', PAD_LEFS=[str(lef)],
+                      PAD_VERILOG_MODELS=[str(models)])
+        return state, config
+
+    connected, connected_config = build(tmp_path / 'connected', False)
+    binding = native.declared_dut_binding(
+        tmp_path / 'connected', None, Path(connected['nl']).read_text())
+    assert binding['port_map'] == {'a_i': 'a', 'y': 'y'}
+    run = tmp_path / 'connected-run'
+    run.mkdir()
+    netlist, top, paths, report = routed_core(
+        tmp_path / 'connected', run, connected, connected_config, Commands(run))
+    assert top == 'unit' and len(paths) == 3
+    assert netlist.is_file() and report.is_file()
+
+    missing, missing_config = build(tmp_path / 'missing', True)
+    with pytest.raises(ValueError, match='PAD_NOT_TRACEABLE: `pa0`'):
+        native.declared_dut_binding(
+            tmp_path / 'missing', None, Path(missing['nl']).read_text())
+    run = tmp_path / 'missing-run'
+    run.mkdir()
+    with pytest.raises(ValueError, match='PAD_NOT_TRACEABLE: `pa0`'):
+        routed_core(tmp_path / 'missing', run, missing, missing_config, Commands(run))
+
+
 @pytest.mark.parametrize('broken', ['none', 'pad', 'connection'])
 def test_native_pad_path_probe_drives_inputs_and_observes_outputs(tmp_path, broken):
     if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
