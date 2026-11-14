@@ -776,6 +776,9 @@ END VIA12
     assert len(rings) == 3
     assert all(rail_name not in line for line in rings[1:])
     assert (rail_name in rings[0]) == expose_output
+    if expose_output:
+        assert "external_supply" not in rings[0], "this rail already has its own pad-band ring"
+        assert "external_return" not in rings[0], "this rail already has its own pad-band ring"
     assert all(rail in "\n".join(rings) for rail in ("external_supply", "external_return"))
     import shutil
     import subprocess
