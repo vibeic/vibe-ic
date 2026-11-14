@@ -1,6 +1,7 @@
 import json,subprocess
 import pytest
-from sdf_gate_sim import bind_bench_output_samples
+from sdf_gate_sim import bind_bench_output_samples as _bind
+from gls_native_range_test_support import bind_with_ranges, yosys_ranges
 
 @pytest.mark.parametrize('second_delay',[4,6])
 @pytest.mark.parametrize('late_bit',[None,0,1])
@@ -42,7 +43,7 @@ endmodule
         model=model.replace('#19', '#21')
     elif late_bit == 1:
         model=model.replace('#17', '#'+str(25-second_delay))
-    bound,observation=bind_bench_output_samples(tb,'dut',{'clocks_s':{'clk':24e-9},'unit_s':1e-9},sdc)
+    bound,observation=bind_with_ranges(_bind, tb,'dut',{'clocks_s':{'clk':24e-9},'unit_s':1e-9},sdc,port_ranges=lambda: yosys_ranges(tmp_path, model, 'chip'))
     file=tmp_path/'design.v';file.write_text(bound+'\n'+model)
     compile=subprocess.run(['iverilog','-g2012','-s','bench','-o',str(tmp_path/'sim'),str(file)],capture_output=True,text=True)
     (tmp_path/'compile.log').write_text(compile.stdout+compile.stderr)
@@ -73,7 +74,7 @@ endmodule
     model=f'`timescale 1ns/1ps\nmodule chip(input clk,output reg [{width-1}:0] result=0);\n'
     model+='always @(posedge clk) begin '+''.join(
         f"result[{bit}]<=#{19 if bit in constrained else 24.5 if late else 22} 1'b1;" for bit in range(width))+'end\nendmodule\n'
-    bound,info=bind_bench_output_samples(tb,'dut',{'clocks_s':{'clk':24e-9},'unit_s':1e-9},sdc)
+    bound,info=bind_with_ranges(_bind, tb,'dut',{'clocks_s':{'clk':24e-9},'unit_s':1e-9},sdc,port_ranges=lambda: yosys_ranges(tmp_path, model, 'chip'))
     source=tmp_path/'design.v';source.write_text(bound+model)
     compiled=subprocess.run(['iverilog','-g2012','-s','bench','-o',str(tmp_path/'sim'),str(source)],capture_output=True,text=True)
     assert compiled.returncode==0,compiled.stderr

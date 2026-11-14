@@ -2123,7 +2123,8 @@ def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, s
 
 
 def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
-                              sdc_text: str, *, producer_text: str = "") -> Tuple[str, dict]:
+                              sdc_text: str, *, producer_text: str = "",
+                              port_ranges=None) -> Tuple[str, dict]:
     """Observe existing clocked output captures at their SDC output deadline.
 
     An RTL bench's `@(posedge clk); #1 word = output;` can sample a physical
@@ -2165,22 +2166,31 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
                     index += 1
                     sampled = f'flow_captured_output_{index}'
                 iterator = sampled + '_bit'
-                branches = [f'begin #{offset * 1e-9 / unit:.9g} {sampled}[{bit}] = {signal}[{bit}]; end'
+                ranges = port_ranges() if callable(port_ranges) else port_ranges
+                info = ranges.get(port) if isinstance(ranges, dict) else None
+                if not isinstance(info, dict) or not isinstance(info.get('bits'), list) or not info['bits']:
+                    raise ValueError(f'Native Yosys port range is unavailable for {port}.')
+                low, width, ascending = int(info.get('offset', 0)), len(info['bits']), bool(info.get('upto', 0))
+                right = low + width - 1 if ascending else low
+                descending = 0 if ascending else 1
+                def mapped(bit):
+                    return (f'($right({signal}) + ({bit} - {right}) * '
+                            f'(($left({signal}) >= $right({signal})) == {descending} ? 1 : -1))')
+                branches = [f'begin #{offset * 1e-9 / unit:.9g} {sampled}[{mapped(bit)}] = {signal}[{mapped(bit)}]; end'
                             for bit, offset in bit_offsets.items()]
                 # Native bounds include unconstrained bits without a second HDL
                 # width parser. Each such bit keeps the SDC fallback deadline.
                 fallback = schedule['fallback_sample_offset_ns'] * 1e-9 / unit
-                unmatched = ' && '.join(f'{iterator} != {bit}' for bit in bit_offsets)
+                unmatched = ' && '.join(f'{iterator} != {mapped(bit)}' for bit in bit_offsets)
                 branches.append(f'begin if ($bits({signal}) > {len(bit_offsets)}) begin #{fallback:.9g} '
                     f'for (integer {iterator} = $low({signal}); '
                     f'{iterator} <= $high({signal}); {iterator} = {iterator} + 1) '
                     f'if ({unmatched}) {sampled}[{iterator}] = {signal}[{iterator}]; end end')
                 # Commit the original whole-word assignment once: native
                 # truncation, signedness and packed-range ordering stay intact.
-                # OR with source-typed zero preserves signedness without
-                # parsing its declaration or changing captured four-state bits.
+                # The conditional preserves source signedness and four-state values.
                 replacement = (match[1][:-1] + f'begin reg signed [$left({signal}):$right({signal})] {sampled}; '
-                    + 'fork ' + ' '.join(branches) + f' join {target} = {sampled} | ({signal} & 0); end')
+                    + 'fork ' + ' '.join(branches) + f" join {target} = (1'b1 ? {sampled} : {signal}); end")
                 edits.append((match.start(), match.end(), replacement))
                 observations[port] = {'bit_sample_offsets_ns': bit_offsets, 'bench_default': match[2],
                                       'basis': schedule['basis']}

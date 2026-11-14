@@ -2247,16 +2247,20 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
         # A zero-time driver must let each fork capture its automatic args
         # before advancing the loop. This handshake changes no simulation time.
         slot = next(i for i, line in enumerate(lines) if line.startswith('task '))
-        lines.insert(slot, 'integer observers_started=0, observers_launched=0;')
+        prefix = '_pad_flow_observers'
+        identifiers = {p['name'] for p in spec['ports']} | set(pad_nets.values())
+        while prefix + '_started' in identifiers or prefix + '_launched' in identifiers:
+            prefix += '_'
+        lines.insert(slot, f'integer {prefix}_started=0, {prefix}_launched=0;')
         synchronized = []
         for line in lines:
             line = line.replace('pending_observers=pending_observers+1;',
-                'pending_observers=pending_observers+1; observers_launched=observers_launched+1;')
+                f'pending_observers=pending_observers+1; {prefix}_launched={prefix}_launched+1;')
             if line.lstrip().startswith('fork '):
-                line = line.replace('join_none', 'join_none\n wait(observers_started==observers_launched);')
+                line = line.replace('join_none', f'join_none\n wait({prefix}_started=={prefix}_launched);')
             synchronized.append(line)
             if re.match(r'task automatic (?:begin_transaction|observe_hold|observe_product|phase_begin|phase_end)\b', line):
-                synchronized.append(' observers_started=observers_started+1;')
+                synchronized.append(f' {prefix}_started={prefix}_started+1;')
         lines = synchronized
     return '\n'.join(lines) + '\n'
 

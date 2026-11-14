@@ -1,4 +1,8 @@
-from sdf_gate_sim import bind_bench_output_samples
+from sdf_gate_sim import bind_bench_output_samples as _bind
+from gls_native_range_test_support import bind_with_ranges
+
+def bind_bench_output_samples(*args, **kwargs):
+    return bind_with_ranges(_bind, *args, port_ranges={"read_data": {"bits": [0, 1]}}, **kwargs)
 
 TB = '''`timescale 1ns/1ps
 module bench;

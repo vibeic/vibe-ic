@@ -1112,6 +1112,32 @@ def gls(project, directory, tool, commands, *, state, config):
     from threading import Lock
 
     parent_commands, compiled, compile_lock = commands, {}, Lock()
+    port_ranges, port_ranges_error = None, None
+
+    def load_port_ranges():
+        nonlocal port_ranges, port_ranges_error
+        if port_ranges_error is not None:
+            raise ValueError(port_ranges_error)
+        if port_ranges is None:
+            from flow_native_adapters import _word
+            script, output = directory / "native-port-ranges.ys", directory / "native-port-ranges.json"
+            try:
+                script.write_text(f"read_verilog -sv -lib -icells {_word(netlist)}\n"
+                                  f"write_json {_word(output)}\n")
+                reports.append(script)
+                parsed = parent_commands.run(["yosys", "-s", script])
+                if parsed is None or parsed.returncode or not output.is_file():
+                    reason = ((parsed.stderr or parsed.stdout).strip() if parsed is not None
+                              else "Yosys executable is unavailable.")
+                    raise ValueError("Native Yosys output-port ranges are unavailable: " + reason)
+                reports.append(output)
+                port_ranges = json.loads(output.read_text())["modules"][top]["ports"]
+                if not isinstance(port_ranges, dict):
+                    raise ValueError("Native Yosys output-port ranges are not a port mapping.")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                port_ranges_error = str(exc)
+                raise ValueError(port_ranges_error) from exc
+        return port_ranges
 
     def compile_once(key, build):
         with compile_lock:
@@ -1444,7 +1470,7 @@ def gls(project, directory, tool, commands, *, state, config):
                             tb_text, bench.read_text(), row["clock"], input_delays)
                         tb_text, row["output_samples"] = native.bind_bench_output_samples(
                             tb_text, instance, clocks, Path(sdc).read_text(),
-                            producer_text=bench.read_text())
+                            producer_text=bench.read_text(), port_ranges=load_port_ranges)
                 if instance and not (plan or generated) and arm.owns_timing:
                     from _specrtl_common import parse_rtl_ports
                     _, ports = parse_rtl_ports(signal_text, top)
