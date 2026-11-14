@@ -26,10 +26,52 @@ def native_parameters(config: dict) -> dict[str, str]:
     return dict(value.split("=", 1) for value in config.get("SYNTH_PARAMETERS") or [])
 
 
-def design_parameters(project: Path | str, config=None) -> dict[str, str]:
-    """The selected design binding shared by every RTL elaboration consumer."""
-    return native_parameters({**(config or {}),
-        **_load(Path(project) / "work/flow/native_overrides.json")})
+def design_parameters(project: Path | str, config=None, *, top: str | None = None) -> dict[str, str]:
+    """Native bindings, with documented overrides scoped to the project root."""
+    project = Path(project)
+    top = top if top is not None else (config or {}).get("DESIGN_NAME")
+    native = native_parameters({**(config or {}),
+        **_load(project / "work/flow/native_overrides.json")})
+    if not (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file():
+        return native
+    if not (project / "phase2/stage1/rtl").is_dir():
+        return native
+    try:
+        files, root = _select_rtl_inputs(project, {})
+    except FileNotFoundError:
+        if top is not None:
+            return native
+        raise
+    if top is not None and top != root:
+        return native
+    return _declared_root_parameters(project, files, root, native)
+
+
+def _declared_root_parameters(project, files, top, native):
+    from design_one_shot_runner import (
+        _apply_l8_param_overrides, _chip_top_extract_param_and_ports,
+        _chip_top_mask_comments, _chip_top_resolve_excluded_variant_params,
+        _resolve_param_defaults_in_block,
+    )
+
+    for path in files:
+        scan = _chip_top_mask_comments(path.read_text(errors="replace"))
+        match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b", scan)
+        if not match:
+            continue
+        block, _ = _chip_top_extract_param_and_ports(scan, match.end())
+        if not block:
+            return native
+        block, stated, _ = _apply_l8_param_overrides(project, block)
+        block = _resolve_param_defaults_in_block(
+            block, {name: {"value": value} for name, value in native.items()})
+        _, resolved, refusals = _chip_top_resolve_excluded_variant_params(
+            project, project / "phase2/stage1/rtl", block, {**stated, **native})
+        if refusals:
+            raise ValueError("; ".join(item["message"] for item in refusals))
+        return {**stated, **{name: info["value"] for name, info in resolved.items()},
+                **native}
+    return native
 
 
 def parameter_args(parameters, tool, top=None):
@@ -471,8 +513,8 @@ def declared_power_checks(project: Path, *, config: dict | None = None, metrics:
     return checks
 
 
-def _resolve_rtl_inputs(project: Path, sources: dict,
-                        container: str | None = None) -> RTLInputs:
+def _select_rtl_inputs(project: Path, sources: dict,
+                       container: str | None = None) -> tuple[list[Path], str]:
     from _rtl_include_hub import silicon_rtl_selection
     from _design_module_set import module_names_in_text
 
@@ -504,22 +546,31 @@ def _resolve_rtl_inputs(project: Path, sources: dict,
         l9_top = None
     top = (_load(project / "plugin_output/declaration.json").get("top_module")
            or l9_top or tapeout_metadata.get("top_cell"))
-    parameters = design_parameters(project)
     if not top:
         top = _authored_rtl_top(rtl, container)
         _record_authored_top(l9_path, l9, top)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
     if not top or top not in modules:
         raise FileNotFoundError(f"Declared top module {top} is absent from produced RTL")
-    return RTLInputs(rtl, top, parameters)
+    return rtl, top
 
 
-def resolve_rtl_inputs(project: Path | str, container: str | None = None) -> RTLInputs:
+def _resolve_rtl_inputs(project: Path, sources: dict,
+                        container: str | None = None, *, top: str | None = None) -> RTLInputs:
+    rtl, root = _select_rtl_inputs(project, sources, container)
+    selected = top or root
+    native = native_parameters(_load(project / "work/flow/native_overrides.json"))
+    parameters = (_declared_root_parameters(project, rtl, root, native)
+                  if selected == root else native)
+    return RTLInputs(rtl, selected, parameters)
+
+
+def resolve_rtl_inputs(project: Path | str, container: str | None = None, *, top: str | None = None) -> RTLInputs:
     """Select produced RTL and resolve the top shared by native tool callers.
 
     `container` is the caller's selected EDA container, when it has one.
     """
-    return _resolve_rtl_inputs(Path(project).resolve(), {}, container)
+    return _resolve_rtl_inputs(Path(project).resolve(), {}, container, top=top)
 
 
 def _pdk_name(value: str) -> str:

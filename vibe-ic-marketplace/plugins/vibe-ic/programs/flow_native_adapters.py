@@ -108,9 +108,9 @@ def inputs(project, tool):
     files = [Path(p) if Path(p).is_absolute() else project / p for p in tool.get("rtl", [])]
     top = tool.get("top")
     if files and top:
-        return RTLInputs(files, top, design_parameters(project))
-    produced, declared, parameters = resolve_rtl_inputs(project)
-    return RTLInputs(files or produced, top or declared, parameters)
+        return RTLInputs(files, top, design_parameters(project, top=top))
+    produced, selected, parameters = resolve_rtl_inputs(project, top=top)
+    return RTLInputs(files or produced, selected, parameters)
 
 
 def cdc(project, directory, tool, commands, *, state=None, config=None):
@@ -406,8 +406,11 @@ def simulation(project, directory, tool, commands):
 
     def invoke(argv, cwd):
         nonlocal coverage_run
-        from flow_config import parameterized_command
-        argv = parameterized_command(argv, parameters)
+        from flow_config import design_parameters, parameterized_command
+        flag = {"verilator": "--top-module", "iverilog": "-s"}.get(Path(argv[0]).name)
+        binding = (design_parameters(project, top=str(argv[argv.index(flag) + 1]))
+                   if flag in argv else parameters)
+        argv = parameterized_command(argv, binding)
         if argv[0] == "verilator":
             if failures is None:
                 argv[1:1] = ["--dump-tree-json", "--dumpi-tree-json", "3"]
@@ -454,9 +457,11 @@ def simulation(project, directory, tool, commands):
                 dats.append(data)
         else:
             executable = run / "functional.vvp"
-            from flow_config import parameter_args
-            compiled = commands.run(["iverilog", "-g2012", "-s", coverage._tb_top_module(tb),
-                *parameter_args(parameters, "iverilog", coverage._tb_top_module(tb)),
+            from flow_config import design_parameters, parameter_args
+            bench_top = coverage._tb_top_module(tb)
+            binding = design_parameters(project, top=bench_top)
+            compiled = commands.run(["iverilog", "-g2012", "-s", bench_top,
+                *parameter_args(binding, "iverilog", bench_top),
                 "-o", executable, *["-I" + str(path) for path in include_dirs], *files, tb])
             elaborated = compiled is not None and compiled.returncode == 0
             functional = (commands.run(["vvp", executable], cwd=tb.parent)
@@ -547,10 +552,11 @@ def formal(project, directory, tool, commands):
     from formal_harness_gen import _resolve_top
 
     authored = {}
-    from flow_config import design_parameters
+    from flow_config import design_parameters, native_parameters
     from formal_property_run import bind_sby_parameters, rebind_sby_project_paths
-    parameters = design_parameters(project)
     declared_top = _resolve_top([], tool.get("top"), project)
+    runtime_file = project / "work/flow/native_overrides.json"
+    runtime_parameters = native_parameters(json.loads(runtime_file.read_text()) if runtime_file.is_file() else {})
     configured = tool.get("properties", [])
     paths = [Path(p) if Path(p).is_absolute() else project / p for p in configured]
     if not paths:
@@ -672,7 +678,10 @@ def formal(project, directory, tool, commands):
         model_text = _model_texts(native_source, source.parent, None)
         _ensure_expert_observers_bound(native_source, source.parent,
                                       harness_text=model_text)
-        body = bind_sby_parameters(native_source.read_text(), parameters)
+        body = native_source.read_text()
+        if runtime_parameters or (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file():
+            body = bind_sby_parameters(body,
+                lambda top: design_parameters(project, top=top), native=runtime_parameters)
         body = expand_sby(body)
         if "$global_clock" in model_text and not re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+", body):
             body = body.replace("[options]\n", "[options]\nmulticlock on\n", 1)
