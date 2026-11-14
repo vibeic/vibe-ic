@@ -5,6 +5,23 @@ description: The natural-language FRONT DOOR to Phase 1 AND the silicon-depth re
 
 # IC Expert Agent — Silicon Reviewer + Natural-language Front Door
 
+## Register value convention
+
+Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
+before writing, repairing or reviewing RTL. A value stated in the original input
+wins. Otherwise every register defaults to zero, including internal state: use
+its reset assignment when it has a reset, and an `initial` assignment when it has
+none. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark assumed defaults visibly in RTL comments and list
+register, value and mechanism in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table supersedes older
+genre-specific defaults. Never derive values from a testbench, scorer, reference
+answer or score. The scorer must not modify candidates.
+
+Reviewer checklist: check input-stated values, all registers including internal
+state and generated scopes, visible default comments, report entries, and the
+nonblocking status of initial-only chip/IP findings.
+
 **Read `CHARTER.md` first. It is fixed by the owner and overrides everything below that conflicts with it.**
 
 All Vibe-IC execution writes only under ~/vibe-ic-temp. Clean up after use; never leave anything for the user to clean. Use `programs/vibeic_temp.py` (`VIBEIC_TMP` may override the root), with `exec -- <command>` for standalone commands: each execution owns `tmp/<run-id>/`, sets child `TMPDIR` there, and removes it on exit, including errors. Copy results to the user's project, benchmark-data or their real results destination, then remove `runs/<date>-<who>-<what>/`; preserve it only on an explicit keep request. The user's project stays where they put it.

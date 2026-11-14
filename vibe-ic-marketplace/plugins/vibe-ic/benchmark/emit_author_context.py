@@ -63,6 +63,7 @@ def main() -> int:
 
     from blind_author_tools import stage
     stage(out / "author_tools")
+    print(f"Read flow/rtl_conventions.json#register_initial_value at {out / 'author_tools/flow/rtl_conventions.json'}")
 
     n = _ld.render_ic_expert_db_digest(out, prompt.read_text(errors="replace"), k=a.k)
     if n:
