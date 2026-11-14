@@ -640,6 +640,13 @@ of waiting on it:
   across two clocks, a reseed before a first advance) gets the depth it needs, stated
   beside the result. A cover that only a fault can reach stays unreached in a model
   without fault injection: report it with that reason, never drop it.
+  Put fault-only checks and their dependent enable covers in a separate task
+  permitting the specified fault. Free only the fault inputs or native cut points
+  that model it; retain the other input construction, clocks, resets and DUT logic.
+  Check the native task lists: their union must retain every original assertion
+  and explicit cover. Keep fault-free tasks free of assumptions. If removing an
+  environment assumption proves the original checks, use that freer model rather
+  than adding replacement host state. Report remaining construction limits.
 - Keep each explicit cover in one task and remove it from the others, or every task
   repeats the same cover run.
 
