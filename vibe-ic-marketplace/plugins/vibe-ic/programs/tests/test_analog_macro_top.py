@@ -679,6 +679,16 @@ def test_native_macro_escape_still_refuses_pin_below_minwidth(tmp_path,block_via
 @pytest.mark.parametrize("rail_name", ["regulated", "unnamed_supply"])
 @pytest.mark.parametrize("missing_side", [None, "west"])
 def test_internal_regulator_rail_needs_straps_not_external_pad_bands(tmp_path, rail_name, missing_side):
+    regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output=False)
+
+
+@pytest.mark.parametrize("rail_name", ["regulated", "unnamed_supply"])
+@pytest.mark.parametrize("missing_side", [None, "west"])
+def test_regulator_output_signal_pad_does_not_require_pg_band(tmp_path, rail_name, missing_side):
+    regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output=True)
+
+
+def regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output):
     """Reviewer counterexample: an internal regulator output feeds a macro PG pin."""
     import analog_macro_top_pdn as pdn
     from librelane_contract import Refusal
@@ -700,6 +710,7 @@ END VIA12
         ("pad_cell", "PAD", {"VP": "POWER", "VG": "GROUND"}),
         ("regulator_cell", "BLOCK", {"IN": "POWER", "OUT": "POWER", "VG": "GROUND"}),
         ("load_cell", "BLOCK", {"VP": "POWER", "VG": "GROUND"}),
+        ("output_pad", "PAD", {"OBSERVE": "SIGNAL"}),
     ]:
         lef += f'MACRO {master}\n CLASS {kind} ; ORIGIN 0 0 ; SIZE 10 BY 10 ;\n'
         for i, (pin, use) in enumerate(pins.items()):
@@ -740,6 +751,9 @@ END VIA12
                       {"IN": "external_supply", "OUT": rail_name, "VG": "external_return"})
     load = place("load", "load_cell", 500, 500, {"VP": rail_name, "VG": "external_return"})
     assert regulator.findITerm("OUT").getNet() == load.findITerm("VP").getNet()
+    if expose_output:
+        place("output_pad", "output_pad", 750, 40, {"OBSERVE": rail_name})
+        pads.append({"name": "output_pad", "side": "south", "port": rail_name, "terminal": "OBSERVE"})
     source = tmp_path / "input.odb"
     odb.write_db(db, str(source))
     config = {"PDN_VERTICAL_LAYER": "M2", "PDN_HORIZONTAL_LAYER": "M1"}
@@ -759,7 +773,9 @@ END VIA12
     stripes = [line for line in lines if line.startswith("add_pdn_stripe")]
     rings = [line for line in lines if line.startswith("add_pdn_ring")]
     assert len(stripes) == 2 and all(rail_name in line for line in stripes)
-    assert len(rings) == 3 and all(rail_name not in line for line in rings)
+    assert len(rings) == 3
+    assert all(rail_name not in line for line in rings[1:])
+    assert (rail_name in rings[0]) == expose_output
     assert all(rail in "\n".join(rings) for rail in ("external_supply", "external_return"))
     import shutil
     import subprocess
