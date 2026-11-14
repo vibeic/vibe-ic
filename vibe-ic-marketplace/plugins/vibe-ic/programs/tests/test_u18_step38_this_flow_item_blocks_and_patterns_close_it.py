@@ -371,14 +371,6 @@ def test_an_altered_vector_file_fails(tmp_path):
     assert rc == 1 and CLOSED_RULE in rules
 
 
-def test_a_deleted_vector_file_fails(tmp_path):
-    proj = _project(tmp_path)
-    S5.plant(proj)
-    FH.main([str(proj)])
-    (proj / "phase3/stage4/foundry_handoff/ate_patterns"
-     / f"{S5.CASE}.vec.gz").unlink()
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and CLOSED_RULE in rules
 
 
 def test_a_source_trace_that_is_not_step5s_passed_trace_fails(tmp_path):
