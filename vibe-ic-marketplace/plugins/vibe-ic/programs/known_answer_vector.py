@@ -142,6 +142,8 @@ def validate(case: Dict[str, Any]) -> List[str]:
     if case.get("source") not in ("input_document", "named_public_standard"):
         errs.append(f"source {case.get('source')!r} is not one of "
                     f"input_document / named_public_standard")
+    if "round_trip" in case and not isinstance(case["round_trip"], bool):
+        errs.append("round_trip must be a boolean")
     ok, why = vector_source_is_permitted(case.get("evidence"))
     if not ok:
         errs.append(why)
