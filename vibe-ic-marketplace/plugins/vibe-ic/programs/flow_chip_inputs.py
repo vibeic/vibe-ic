@@ -442,7 +442,7 @@ def _library(native: dict):
     for path in lefs:
         with pads.lef_database([path], tech_lefs) as database:
             for library in database.getLibs():
-                units = library.getDbUnitsPerMicron()
+                units = database.getTech().getDbUnitsPerMicron()
                 for master in library.getMasters():
                     name = master.getName()
                     sizes[name] = (master.getWidth() / units, master.getHeight() / units)

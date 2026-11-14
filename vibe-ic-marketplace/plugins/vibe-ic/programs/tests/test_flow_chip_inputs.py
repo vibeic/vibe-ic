@@ -336,7 +336,7 @@ def inputs(tmp_path, monkeypatch):
         ("fixture_io__output", "PAD INOUT", 10, 20, ["PAD", "A", "OE", *roles]),
         ("fixture_io__power", "PAD POWER", 10, 20, ["DVDD", "DVSS", "VSS"]),
         ("fixture_io__ground", "PAD POWER", 10, 20, ["DVSS", "DVDD", "VDD"]),
-        ("fixture_io__corner", "ENDCAP", 20, 20, []),
+        ("fixture_io__corner", "ENDCAP BOTTOMLEFT", 20, 20, []),
         ("fixture_io__fill", "PAD SPACER", 1, 20, []),
     ):
         macro = [f"MACRO {master}", f" CLASS {cls} ;", f" SIZE {width} BY {height} ;"]
@@ -345,11 +345,12 @@ def inputs(tmp_path, monkeypatch):
                       f"  USE {roles.get(pin, 'SIGNAL')} ;", f" END {pin}"]
         macro.append(f"END {master}")
         macros.append("\n".join(macro))
-    lef = _write(tmp_path / "pads.lef", "\n".join(macros) + """
+    lef = _write(tmp_path / "pads.lef", "VERSION 5.8 ;\n" + "\n".join(macros) + """
 SITE IO_SITE
  CLASS PAD ;
  SIZE 1 BY 20 ;
 END IO_SITE
+END LIBRARY
 """)
     lib = _write(tmp_path / "pads.lib", """library (fixture) {
  time_unit : "1ns";
@@ -989,7 +990,8 @@ def test_generated_pad_access_profile_applies_native_current_sizing_at_floorplan
         PDN_VSPACING=1.7, PDN_HSPACING=1.7, PDN_VPITCH=20, PDN_HPITCH=20)
     tech = Path(native["TECH_LEFS"]["*"])
     text = "VERSION 5.8 ;\n" + tech.read_text()
-    for layer, direction in (("upper_vertical", "VERTICAL"), ("upper_horizontal", "HORIZONTAL")):
+    for layer, direction in (("upper_vertical", "VERTICAL"), ("upper_horizontal", "HORIZONTAL"),
+                             ("pad_access", "HORIZONTAL")):
         text += f"LAYER {layer}\n TYPE ROUTING ;\n DIRECTION {direction} ;\n PITCH 1 ;\n" \
             " WIDTH 0.28 ;\n SPACING 0.28 ;\n THICKNESS 0.54 ;\n" \
             f" DCCURRENTDENSITY AVERAGE 0.67 ;\nEND {layer}\n"
@@ -1027,7 +1029,7 @@ def test_current_scan_netlist_fits_despite_undercounted_yosys_area(inputs, nativ
     project, config, native, _, _ = inputs
     generated = chip.prepare(project, config)
     pad_lef = Path(native["PAD_LEFS"][0])
-    pad_lef.write_text(pad_lef.read_text().replace("CLASS ENDCAP ;", "CLASS ENDCAP TOPLEFT ;"))
+    pad_lef.write_text(pad_lef.read_text().replace("CLASS ENDCAP BOTTOMLEFT ;", "CLASS ENDCAP TOPLEFT ;"))
     netlist = project / "scan.v"
     netlist.write_text("module unit(input clk, si, se, output so); wire [128:0] chain;\n"
         "assign chain[0]=si; sky130_fd_sc_hd__inv_1 output_inv(.A(chain[128]),.Y(so));\n" + "\n".join(
@@ -1414,6 +1416,15 @@ def test_prepare_connects_core_supply_pad_access_layers(inputs, access, vertical
     if ring:
         native["PDN_CORE_VERTICAL_LAYER"] = ring
     target = ring or vertical
+    tech = Path(native["TECH_LEFS"]["*"])
+    layers = {access: "HORIZONTAL", vertical: "VERTICAL", horizontal: "HORIZONTAL",
+              "signal_access": "HORIZONTAL"}
+    if ring:
+        layers[ring] = "VERTICAL"
+    tech.write_text("VERSION 5.8 ;\n" + tech.read_text() + "".join(
+        f"LAYER {layer}\n TYPE ROUTING ;\n DIRECTION {direction} ;\n"
+        f" PITCH 1 ;\n WIDTH 0.28 ;\nEND {layer}\n"
+        for layer, direction in layers.items()) + "END LIBRARY\n")
     lef = Path(native["PAD_LEFS"][0])
     text = lef.read_text()
     for pin, use, layer in (("VSS", "GROUND", access), ("VDD", "POWER", vertical),

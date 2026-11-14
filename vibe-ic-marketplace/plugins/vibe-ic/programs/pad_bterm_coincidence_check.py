@@ -132,7 +132,7 @@ def run(def_path: Path, tech_lef: Path, io_lefs: List[Path], *,
         try:
             with PR.lef_database([lef], [tech_lef]) as database:
                 for library in database.getLibs():
-                    units = library.getDbUnitsPerMicron()
+                    units = database.getTech().getDbUnitsPerMicron()
                     for master in library.getMasters():
                         name = master.getName()
                         sizes[name] = (master.getWidth() / units, master.getHeight() / units)

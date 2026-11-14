@@ -1770,7 +1770,7 @@ class IoLibrary:
             try:
                 with lef_database([lef], tech_lefs) as database:
                     for library in database.getLibs():
-                        units = library.getDbUnitsPerMicron()
+                        units = database.getTech().getDbUnitsPerMicron()
                         self.masters.update({master.getName(): (
                             master.getWidth() / units, master.getHeight() / units)
                             for master in library.getMasters()})

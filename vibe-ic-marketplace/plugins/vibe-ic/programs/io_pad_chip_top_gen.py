@@ -2271,7 +2271,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         classes, sizes = {}, {}
         with PR.lef_database([lef], tech_lefs) as database:
             for library in database.getLibs():
-                units = library.getDbUnitsPerMicron()
+                units = database.getTech().getDbUnitsPerMicron()
                 for master in library.getMasters():
                     name = master.getName()
                     macro_sources.setdefault(name, []).append(lef)
