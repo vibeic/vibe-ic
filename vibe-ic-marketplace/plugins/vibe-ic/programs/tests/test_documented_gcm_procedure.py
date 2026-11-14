@@ -41,8 +41,9 @@ def test_a_reference_or_capability_alone_is_not_a_procedure(text):
 
 
 def _project(tmp_path, *, enabled=1, missing_phase=False):
-    project = fixture._project(tmp_path, dut_text=fixture.DUT.replace(
-        'parameter int ADDR_W', f'parameter bit AESGCMEnable={enabled}, parameter int ADDR_W', 1))
+    declaration = fixture.DUT if enabled is None else fixture.DUT.replace(
+        'parameter int ADDR_W', f'parameter bit AESGCMEnable={enabled}, parameter int ADDR_W', 1)
+    project = fixture._project(tmp_path, dut_text=declaration)
     (project/'phase1/input_doc/programmers_guide.md').write_text(GUIDE)
     l4 = fixture._l4()
     l4['registers'].append(fixture._reg('CTRL_GCM_SHADOWED', '0xe0', [('PHASE', 4), ('NUM_VALID_BYTES', 10)]))
@@ -82,8 +83,9 @@ def test_missing_tag_encoding_does_not_invent_a_phase(tmp_path):
     assert 'GCM_TAG' in why
 
 
-def test_input_disabled_gcm_keeps_the_existing_kat(tmp_path):
-    project,case=_project(tmp_path,enabled=0)
+@pytest.mark.parametrize("enabled", [0, None])
+def test_input_disabled_or_unresolved_gcm_keeps_the_existing_kat(tmp_path, enabled):
+    project,case=_project(tmp_path,enabled=enabled)
     text,why=generator.emit_case_register_bus(project,case,'block_cipher_core',fixture.PORTS)
     assert text is not None,why
     assert 'gcm_ciphertext' not in text

@@ -450,8 +450,9 @@ def emit_case_register_bus(project, case: dict, dut_module: str,
                 numeric = _rbd._int_expr(str(value), effective)
                 if numeric is not None:
                     effective[name] = numeric
-            if effective.get("AESGCMEnable") == 0:
-                plan["gcm_inactive"] = "input configuration AESGCMEnable=0"
+            if effective.get("AESGCMEnable") != 1:
+                plan["gcm_inactive"] = ("input configuration AESGCMEnable=0" if effective.get("AESGCMEnable") == 0
+                                        else "NOT_MEASURED: input GCM enable is unresolved; existing KAT retained")
             else:
                 gcm, reason = _rbd.resolve_gcm_plan(
                     case, _load("L4_REGMAP.json"), _load("L15_ENCODING_TABLES.json"), plan)
