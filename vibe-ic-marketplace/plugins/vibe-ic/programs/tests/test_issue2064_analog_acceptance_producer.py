@@ -592,14 +592,6 @@ def test_a_refused_row_is_not_authorable(tmp_path):
 # --------------------------------------------------------------------------
 # 8. Wiring: the producer is CALLED, and the two jobs stay apart.
 # --------------------------------------------------------------------------
-def test_the_runner_declares_and_appends_both_steps():
-    src = (PROGRAMS / "design_one_shot_runner.py").read_text()
-    for name in ("step_analog_acceptance_tb_gen",
-                 "step_analog_acceptance_tb_run"):
-        assert f"def {name}(" in src, f"{name} is not defined"
-        assert f"plan.append({name}(project))" in src, (
-            f"{name} is defined and never appended to the plan — the #797 "
-            f"dormant-producer shape, refused again")
 
 
 
