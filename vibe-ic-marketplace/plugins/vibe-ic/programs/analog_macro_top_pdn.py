@@ -114,8 +114,23 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
                      + "-core_offsets {" + " ".join(map(str, offsets)) + "} -nets {" + net + "}")
     # A pad/macro PG pin can be on a lower routing layer than the mesh.
+    pad_access = []
+    mesh_level = min(v_layer.getRoutingLevel(), h_layer.getRoutingLevel())
+    for inst in block.getInsts():
+        if not inst.getMaster().isPad() or inst.getName() in intent["core_instances"]:
+            continue
+        if any(layer.getRoutingLevel() < mesh_level
+               and max(rect.xMin(), core[0]) < min(rect.xMax(), core[2])
+               and max(rect.yMin(), core[1]) < min(rect.yMax(), core[3])
+               for term in inst.getITerms() if term.getMTerm().getSigType() in ("POWER", "GROUND")
+               for layer, rect in geometries(term)):
+            pad_access.append(inst.getName())
     pin_layers = {l.getName() for inst in block.getInsts() for t in inst.getITerms()
                   if t.getNet() and t.getNet().getName() in intent["rails"] for l, _ in geometries(t)}
+    pin_layers.update(layer.getName() for name in pad_access
+                      for term in block.findInst(name).getITerms()
+                      if term.getMTerm().getSigType() in ("POWER", "GROUND")
+                      for layer, _ in geometries(term))
     pairs = {tuple(sorted((a, b), key=lambda n: db.getTech().findLayer(n).getRoutingLevel()))
              for a in pin_layers | {vertical, horizontal, ring_vertical}
              for b in {vertical, horizontal, ring_vertical} if a != b}
@@ -159,6 +174,10 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
         lines.append("define_pdn_grid -macro -name a18_macros -instances {"
                      + " ".join(normal) + "} -grid_over_boundary -halo {0}")
         grids.append("a18_macros")
+    if pad_access:
+        lines.append("define_pdn_grid -macro -name a18_pad_access -instances {"
+                     + " ".join(pad_access) + "} -grid_over_pg_pins -halo {0}")
+        grids.append("a18_pad_access")
     for grid in grids:
         for a, b in sorted(pairs):
             lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
