@@ -469,7 +469,7 @@ def resolve_gcm_plan(case: dict, l4: dict, l15: dict, plan: dict):
     """Resolve the supplied INIT/AAD/TEXT/TAG procedure; never invent encodings."""
     regs = [r for r in (l4.get("registers") or []) if isinstance(r, dict)]
     ctrl = next((r for r in regs if _CTRL_RE.match(str(r.get("name") or ""))), None)
-    phase_reg = next((r for r in regs if _norm(r.get("name")) == "ctrlgcmshadowed"), None)
+    phase_reg = next((r for r in regs if _norm(r.get("name")) == _norm("CTRL_GCM_SHADOWED")), None)
     if ctrl is None or phase_reg is None:
         return None, "GCM procedure needs a declared control/CTRL_GCM_SHADOWED register"
     fields = {role: _field_bit(ctrl, (_norm(role),)) for role in ("MODE", "KEY_LEN", "OPERATION")}
