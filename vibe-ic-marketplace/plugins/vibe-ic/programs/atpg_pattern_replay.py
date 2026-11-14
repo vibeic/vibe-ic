@@ -57,6 +57,7 @@ class ReplayContext:
     reset: dict
     period: float
     models: tuple[str, ...]
+    pg_candidates: frozenset[str] = frozenset()
 
 
 def _missing(reason):
@@ -306,7 +307,7 @@ def _bench(context, frames, state_offset, width, count, pattern, case_id):
     return "\n".join(lines), module, dut
 
 
-def _pg_models_without_outputs(files, candidates, directory):
+def _pg_models_without_outputs(files, candidates, directory, compile_flags):
     if not candidates:
         return set()
     from flow_native_adapters import Commands
@@ -314,8 +315,8 @@ def _pg_models_without_outputs(files, candidates, directory):
     directory.mkdir(parents=True, exist_ok=True)
     commands = Commands(directory)
     active, ast = directory / "active.v", directory / "ast.json"
-    preprocessed = commands.run(["iverilog", "-g2012", "-DFUNCTIONAL", "-E", "-o", active,
-                                 *[Path(path).resolve() for path in files]])
+    preprocessed = commands.run(["iverilog", *compile_flags, "-E", "-o", active, *files],
+                                cwd=Path.cwd())
     if preprocessed is None or preprocessed.returncode:
         return set()
     ast.unlink(missing_ok=True)
@@ -369,12 +370,10 @@ def _context(project, state, config):
                 for path in config.get(key) or []]
     closure = verilog_model_closure(declared, netlist_used_cells(text))
     pg_candidates = set(closure["blackboxed"]) & getattr(chain, "pg_only_masters", frozenset())
-    exempt = _pg_models_without_outputs(closure["files"], pg_candidates,
-                                       project / "reports/phase2/dft/pg_only_models")
-    if closure["unresolved"] or set(closure["blackboxed"]) - exempt or closure["clashes"]:
+    if closure["unresolved"] or set(closure["blackboxed"]) - pg_candidates or closure["clashes"]:
         _missing("has no complete native simulation models: " + str(closure))
     return ReplayContext(config["DESIGN_NAME"], ports, chain, controls, reset, period,
-                         tuple(map(str, closure["files"])))
+                         tuple(map(str, closure["files"])), frozenset(pg_candidates))
 
 
 def _write_replay(context, directory, rows, frames, state_offset, width, case_id):
@@ -392,6 +391,21 @@ def _write_replay(context, directory, rows, frames, state_offset, width, case_id
     return manifest
 
 
+def _check_pg_models(context, manifest, state, project):
+    if not context.pg_candidates:
+        return manifest
+    document = json.loads(manifest.read_text())
+    for case in document["cases"]:
+        files = [str(case["testbench"]), str(state["nl"]), *map(str, document.get("models") or [])]
+        flags = [*(document.get("compile_flags") or "-g2012").split(), "-s", str(case["module"])]
+        exempt = _pg_models_without_outputs(files, context.pg_candidates,
+            project / "reports/phase2/dft/pg_only_models", flags)
+        if context.pg_candidates - exempt:
+            manifest.unlink()
+            _missing("has no complete native simulation models: " + str(sorted(context.pg_candidates - exempt)))
+    return manifest
+
+
 def prepare_stuck_at_replay(project, directory, *, state, config) -> Path:
     from transition_fault_atpg_run import parse_cut_ports
 
@@ -406,7 +420,8 @@ def prepare_stuck_at_replay(project, directory, *, state, config) -> Path:
     bypassing = json.loads(coverage.read_text()).get("bypassed_inputs", []) if coverage.is_file() else []
     rows, drive, observe, state_offset, width = _vectors(document, context.ports, context.chain,
                                                       context.controls, pairs, bypassing)
-    return _write_replay(context, directory, rows, (Frame(drive, observe),), state_offset, width, "stuck_at")
+    manifest = _write_replay(context, directory, rows, (Frame(drive, observe),), state_offset, width, "stuck_at")
+    return _check_pg_models(context, manifest, state, project)
 
 
 def _model_ports(items, direction, key="name"):
@@ -569,4 +584,5 @@ def prepare_two_pattern_replay(project, directory, *, state, config, report, mod
     context = _context(project, state, config)
     metadata = report.get("native_two_pattern_models") if isinstance(report, dict) else None
     rows, frames, state_offset, width = _two_pattern_vectors(project, context, metadata)
-    return _write_replay(context, directory, rows, frames, state_offset, width, model_name)
+    manifest = _write_replay(context, directory, rows, frames, state_offset, width, model_name)
+    return _check_pg_models(context, manifest, state, project)
