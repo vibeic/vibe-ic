@@ -1241,7 +1241,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True))
             simulator = "verilator" if compiled_simulator else "icarus"
             if compiled_simulator:
-                compile_flags += " --no-timing"
+                compile_flags += " --no-timing -DUNIT_DELAY="
             makefile.write_text(f"SIM = {simulator}\nTOPLEVEL_LANG = verilog\n"
                 f"VERILOG_SOURCES = {sources}\nCOCOTB_TOPLEVEL = flow_sdf_tb\n"
                 f"COCOTB_TEST_MODULES = {module}\n"

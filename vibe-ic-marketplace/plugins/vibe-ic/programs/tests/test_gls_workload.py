@@ -481,3 +481,19 @@ def test_classic_native_top_ignores_retained_other_chip_inputs(tmp_path):
     assert result['metrics']['gls_failures'] == 0, result
     assert {row['name'] for row in result['native_steps']} == {'Icarus.GLS', 'Verilator.GLS'}
     assert all(row['status'] == 'PASS' for row in result['native_steps']), result
+
+
+@pytest.mark.parametrize("different", [False, True])
+def test_python_functional_gls_accepts_zero_delay_library_models(tmp_path, different):
+    if not all(shutil.which(name) for name in ("verilator", "cocotb-config", "make")):
+        pytest.skip("Native Verilator and cocotb are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, different=different, cocotb=True)
+    model = Path(config["CELL_VERILOG_MODELS"][0])
+    model.write_text(model.read_text().replace("assign y=", "assign `UNIT_DELAY y="))
+    result = gls(project, directory, {"simulator": "verilator"}, Commands(directory),
+                 state=state, config=config)
+    row = result["native_steps"][0]
+    assert row["status"] == ("FAIL" if different else "PASS"), result
+    assert row["tests"] == 1 and row["failures"] == int(different), result
