@@ -1,6 +1,8 @@
 """A18 behavioral controls through the existing native dispatch (also on main)."""
 import json
 from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
@@ -71,6 +73,70 @@ def declaration(root):
         "schema": "vibe-ic/tapeout_declaration/1", "answers": answers,
         "answer_provenance": {k: {"answered_by": "owner", "citation": "synthetic owner declaration"} for k in answers}})
     return l9
+
+
+@pytest.mark.parametrize("chain", [False, True])
+def test_explicit_output_alias_reaches_native_verilog_and_spice(tmp_path, chain):
+    import analog_macro_top_gen as producer
+    l9 = declaration(tmp_path)
+    l9["ties"] = {"serial": "result"}
+    if chain:
+        l9["ports"].append({"name": "mirror", "direction": "output"})
+        l9["pad_instances"].append({"name": "bond_mirror", "master": "bond_cell",
+                                    "terminal": "BOND",
+                                    "connections": {"BOND": "mirror", "CORE": "mirror"}})
+        l9["ties"]["mirror"] = "serial"
+        path = tmp_path / "input/submission_template/tapeout_declaration.json"
+        doc = json.loads(path.read_text())
+        doc["answers"]["pad_signal_map"]["bond_mirror"] = "mirror"
+        doc["answers"]["pad_order_by_side"]["south"].append("bond_mirror")
+        put(tmp_path, path.relative_to(tmp_path), doc)
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    result = producer.generate(tmp_path)
+    flat = Path(result["netlist"]).read_text()
+    spice = Path(result["spice"]).read_text()
+    for name in (["serial", "mirror"] if chain else ["serial"]):
+        assert f"bond_{name} (.BOND({name}), .CORE(core__result))" in flat
+        assert f"Xbond_{name} core__result {name} bond_cell" in spice
+    compiler, runtime = shutil.which("iverilog"), shutil.which("vvp")
+    assert compiler and runtime, "native Verilog tools required for alias behavior"
+    mirror = ", .mirror(mirror)" if chain else ""
+    checks = " || mirror !== result" if chain else ""
+    bench = put(tmp_path, "alias_tb.v", """
+module stage_alpha(input A, output Y, inout VP, VG); assign Y=A; endmodule
+module stage_beta(input A, output Y, inout VP, VG); assign Y=A; endmodule
+module ref_decap(inout TOP, VSS); endmodule
+module tb;
+reg sample; wire result, serial, mirror;
+neutral_core dut(.sample(sample),.result(result),.serial(serial)""" + mirror + """);
+initial begin
+sample=0; #1; if(result !== 0 || serial !== result""" + checks + """) $fatal;
+sample=1; #1; if(result !== 1 || serial !== result""" + checks + """) $fatal;
+$display("NATIVE_ALIAS_PASS"); $finish;
+end
+endmodule
+""")
+    binary = tmp_path / "alias.vvp"
+    subprocess.run([compiler, "-g2012", "-s", "tb", "-o", str(binary),
+                    str(tmp_path / "phase3/analog_top/chip_top.v"), str(bench)],
+                   check=True, capture_output=True, text=True)
+    simulated = subprocess.run([runtime, str(binary)], check=True, capture_output=True, text=True)
+    assert "NATIVE_ALIAS_PASS" in simulated.stdout
+
+
+@pytest.mark.parametrize("ties", [
+    {"serial": "serial"}, {"serial": "result", "result": "serial"},
+    {"serial": "absent"}, {"sample": "result"}, {"serial": None},
+    {"serial": []}, {"serial": True},
+])
+def test_invalid_output_alias_refuses_before_netlist(tmp_path, ties):
+    import analog_macro_top_gen as producer
+    l9 = declaration(tmp_path)
+    l9["ties"] = ties
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(producer.Refusal, match="A18_TIE_INVALID"):
+        producer.generate(tmp_path)
+    assert not (tmp_path / "phase3/analog_top/chip_top.v").exists()
 
 
 def dispatch(root, *, status="PASS", tamper=False):
