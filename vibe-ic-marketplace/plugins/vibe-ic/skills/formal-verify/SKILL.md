@@ -644,9 +644,10 @@ of waiting on it:
   permitting the specified fault. Free only the fault inputs or native cut points
   that model it; retain the other input construction, clocks, resets and DUT logic.
   Check the native task lists: their union must retain every original assertion
-  and explicit cover. Keep fault-free tasks free of assumptions. If removing an
-  environment assumption proves the original checks, use that freer model rather
-  than adding replacement host state. Report remaining construction limits.
+  and explicit cover. Keep assumptions required by the specified interface
+  contract. Remove an assumption the contract does not require when the original
+  checks still prove, without adding replacement host state. Report assumptions
+  and remaining construction limits.
 - Keep each explicit cover in one task and remove it from the others, or every task
   repeats the same cover run.
 
