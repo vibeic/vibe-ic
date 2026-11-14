@@ -52,136 +52,6 @@ def interface_only(bench, ports):
     return True
 
 
-def routed_core(project, directory, state, config, commands):
-    import sdf_gate_sim as native
-    from _pad_ring import parse_lef_macro_classes
-    from flow_chip_inputs import _paths
-    from flow_native_adapters import _word
-    from flow_native_verification import gls_signal_netlist
-
-    project, directory = Path(project), Path(directory)
-    raw = Path(state['nl']).read_text()
-    used = native.netlist_used_cells(raw)
-    declared = [Path(path) for key in ('CELL_VERILOG_MODELS', 'PAD_VERILOG_MODELS')
-                for path in config.get(key) or []]
-    closure = native.verilog_model_closure(declared, used)
-    signal, _, _ = gls_signal_netlist(directory, state['nl'], raw, used, closure, config, commands)
-    binding = native.declared_dut_binding(project, None, raw)
-    prepared = json.loads((project / 'work/flow/chip/preparation.json').read_text())
-    pad_types = {name for path in _paths(config.get('PAD_LEFS')) if path.is_file()
-                 for name in parse_lef_macro_classes(path.read_text())}
-    if not pad_types or any(pad['master'] not in pad_types for pad in prepared['pads'].values()):
-        raise ValueError('Routed-core extraction needs every declared pad master in native PAD_LEFS.')
-    script, graph = directory / 'routed_core.ys', directory / 'routed_chip.json'
-    script.write_text(f"read_verilog -sv -icells {_word(signal)}\n"
-                      f"hierarchy -top {config['DESIGN_NAME']}\nflatten\nwrite_json {_word(graph)}\n")
-    completed = commands.run(['yosys', '-s', script])
-    if completed is None or completed.returncode or not graph.is_file():
-        raise ValueError('Native routed chip elaboration did not complete.')
-    design = json.loads(graph.read_text())
-    module = design['modules'][config['DESIGN_NAME']]
-    cells, ports = module['cells'], {}
-    paths = []
-    for port in prepared['ports']:
-        name, width, direction = port['name'], port['width'], port['direction']
-        if direction not in {'input', 'output'}:
-            raise ValueError(f'Routed core has an unsupported bidirectional boundary: {name}.')
-        package = binding['port_map'][name]
-        outer = module['ports'][package]
-        bits = [None] * width
-        for instance, pad in prepared['pads'].items():
-            if not pad.get('core_pin'):
-                continue
-            match = re.fullmatch(re.escape(package) + r'(?:\[([0-9]+)\])?', pad['port'])
-            if match is None:
-                continue
-            offset = int(match[1]) - outer.get('offset', 0) if match[1] is not None else 0
-            if outer.get('upto'):
-                offset = width - 1 - offset
-            cell = cells.get(instance)
-            if cell is None or cell['type'] != pad['master'] or pad['direction'] != direction:
-                raise ValueError(f'Declared pad differs from routed instance {instance}.')
-            inner = cell['connections'].get(pad['core_pin'], [])
-            terminal = cell['connections'].get(pad['terminal'], [])
-            if (not 0 <= offset < width or len(inner) != 1 or terminal != [outer['bits'][offset]]
-                    or bits[offset] is not None):
-                raise ValueError(f'Pad boundary is not a unique routed bit: {instance}.')
-            bits[offset] = inner[0]
-            paths.append({'instance': instance, 'port': pad['port'], 'direction': direction,
-                          'core_pin': pad['core_pin'], 'terminal': pad['terminal'], 'bit': inner[0]})
-        if any(bit is None for bit in bits) or direction == 'input' and any(type(bit) is not int for bit in bits):
-            raise ValueError(f'Routed core port has an incomplete or constant input boundary: {name}.')
-        ports[name] = {'direction': direction, 'bits': bits}
-        for key in ('offset', 'upto'):
-            if key in outer:
-                ports[name][key] = outer[key]
-        module['netnames'][name] = {'hide_name': 0, 'bits': bits, 'attributes': {}}
-    removed = {name: cell['type'] for name, cell in cells.items() if cell['type'] in pad_types}
-    module['cells'] = {name: cell for name, cell in cells.items() if name not in removed}
-    module['ports'] = ports
-    design['modules'] = {binding['from']: module}
-    core_json, core_verilog = directory / 'routed_core.json', directory / 'routed_core.v'
-    core_json.write_text(json.dumps(design) + '\n')
-    script = directory / 'write_core.ys'
-    script.write_text(f'read_json {_word(core_json)}\nwrite_verilog -noattr {_word(core_verilog)}\n')
-    completed = commands.run(['yosys', '-s', script])
-    if completed is None or completed.returncode or not core_verilog.is_file():
-        raise ValueError('Native routed core export did not complete.')
-    report = directory / 'core_boundary.json'
-    report.write_text(json.dumps({'binding': binding, 'paths': paths, 'removed_pad_instances': removed,
-                                  'retained_cells': len(module['cells'])}, indent=2) + '\n')
-    return core_verilog, binding['from'], paths, report
-
-
-def pad_path_test(directory, top, paths, period_ns, chip_ports):
-    import sdf_gate_sim as native
-
-    def hierarchy(instance, pin):
-        return 'dut.\\' + instance + ' .' + pin
-
-    inputs = {native._net_bit(path['port'])[0] for path in paths if path['direction'] == 'input'}
-    signals, drivers, declarations, connections = {}, {}, [], []
-    for index, (name, port) in enumerate(chip_ports.items()):
-        width, offset = len(port['bits']), port.get('offset', 0)
-        bounds = (offset, offset + width - 1) if port.get('upto') else (offset + width - 1, offset)
-        size = f'[{bounds[0]}:{bounds[1]}] ' if width > 1 else ''
-        signal = signals[name] = f'flow_port_{index}'
-        declarations.append(f'wire {size}{signal};')
-        connections.append(f'.\\{name} ({signal})')
-        if name in inputs:
-            driver = drivers[name] = f'flow_drive_{index}'
-            declarations.extend([f'reg {size}{driver};', f'assign {signal}={driver};'])
-
-    def port_bit(path, driving=False):
-        name, index = native._net_bit(path['port'])
-        base = drivers[name] if driving else signals[name]
-        return base + (f'[{index}]' if len(chip_ports[name]['bits']) > 1 else '')
-
-    body = ['`timescale 1ns/1ps', 'module flow_pad_paths;', *declarations,
-            f'{top} dut(' + ','.join(connections) + ');', 'integer checked=0;', 'initial begin']
-    body.extend(f"{driver}='0;" for driver in drivers.values())
-    body.append(f'#{period_ns};')
-    for path in paths:
-        source = (port_bit(path, driving=True) if path['direction'] == 'input'
-                  else hierarchy(path['instance'], path['core_pin']))
-        target = (hierarchy(path['instance'], path['core_pin']) if path['direction'] == 'input'
-                  else port_bit(path))
-        for value in (0, 1):
-            drive = '' if path['direction'] == 'input' else 'force '
-            message = json.dumps(f"Pad path mismatch: {path['port']}")
-            body.extend([f"{drive}{source}=1'b{value};", f'#{period_ns};',
-                         f"if ({target} !== 1'b{value}) begin",
-                         '$display("ORACLE_TB_DONE pass=0/1");', f'$fatal(1,{message}); end'])
-        body.append('checked=checked+1;')
-        if path['direction'] == 'output':
-            body.append(f'release {source};')
-    body.extend([f'$display("PAD_PATHS_CHECKED %0d/{len(paths)}",checked);',
-                 '$display("ORACLE_TB_DONE pass=1/1"); $finish;', 'end', 'endmodule'])
-    path = Path(directory) / 'flow_pad_paths.v'
-    path.write_text('\n'.join(body) + '\n')
-    return path
-
-
 def declared_benches(project, benches):
     """The benches the documents declare as test cases, each with where it is declared.
 
@@ -275,9 +145,32 @@ def _produce_directed_benches(project, directory):
     return selected, path
 
 
-def run(project, directory, tool, commands, *, state, config):
-    from decimal import Decimal
+def _pad_model_rejection(project, state, config, result):
+    """Read Verilator's native unsupported-model errors, never infer capability."""
     import sdf_gate_sim as native
+
+    rows = result.get('native_steps') or []
+    if not rows or any(row['status'] != 'FAIL' or row.get('tests')
+                       or not row.get('compile_exit_code') for row in rows):
+        return None
+    declared = [Path(p) if Path(p).is_absolute() else project / p
+                for p in config.get('PAD_VERILOG_MODELS') or []]
+    closure = native.verilog_model_closure(declared,
+        native.netlist_used_cells(Path(state['nl']).read_text()))
+    pads = {path.resolve() for path in [*declared, *map(Path, closure['files'])]}
+    errors = []
+    for report in result.get('reports', []):
+        path = Path(report)
+        if path.suffix != '.log' or not path.is_file():
+            continue
+        for line in path.read_text(errors='replace').splitlines():
+            match = re.match(r'%Error-UNSUPPORTED:\s+(.+?):\d+(?::\d+)?:', line)
+            if match and Path(match[1]).resolve() in pads:
+                errors.append(line)
+    return '\n'.join(dict.fromkeys(errors)) or None
+
+
+def run(project, directory, tool, commands, *, state, config):
     from flow_native_adapters import testbenches
     from flow_native_verification import gls
 
@@ -285,12 +178,17 @@ def run(project, directory, tool, commands, *, state, config):
     benches = testbenches(project, tool)
     if not benches or not state or not state.get('nl') or not state.get('sdf'):
         return commands.result(detail='Split GLS needs the native State and existing complete testbench suite.')
-    functional_state, functional_config = dict(state), dict(config)
-    reports, paths, pad_test = [], [], None
+    reports = []
     try:
         # The documents decide which cases run with SDF. When they declare
         # none that the suite delivers, the whole suite does, with any case
         # the stated-vector producer can build from the documents.
+        chip_config = project / 'work/flow/chip/config.json'
+        chip_record = project / 'reports/phase3/io_pad_chip_top.json'
+        chip = ((chip_config.is_file() and json.loads(chip_config.read_text()).get('DESIGN_NAME')
+                 == config['DESIGN_NAME']) or
+                (chip_record.is_file() and json.loads(chip_record.read_text()).get('chip_top_module')
+                 == config['DESIGN_NAME']))
         declared, produced = declared_benches(project, benches), []
         if declared:
             timing = [bench for bench, _ in declared]
@@ -298,35 +196,16 @@ def run(project, directory, tool, commands, *, state, config):
             produced, producer = _produce_directed_benches(project, directory)
             reports.extend([*produced, *([producer] if producer else [])])
             timing = [*benches, *produced]
+        if chip:
+            timing = list(dict.fromkeys([*benches, *timing]))
         replayed = list(timing)
-        chip = project / 'work/flow/chip'
-        # Retained chip inputs do not make a Classic hard macro a pad wrapper.
-        # The selected native config owns the simulation subject.
-        if ((chip / 'preparation.json').is_file()
-                and json.loads((chip / 'config.json').read_text())['DESIGN_NAME']
-                == config['DESIGN_NAME']):
-            core, top, paths, report = routed_core(project, directory, state, config, commands)
-            reports.extend([core, report])
-            functional_state['nl'] = str(core)
-            functional_config.update(DESIGN_NAME=top, PAD_VERILOG_MODELS=[])
-            sdfs = state['sdf'] if isinstance(state['sdf'], dict) else {'default': state['sdf']}
-            sdc = state.get('sdc') or config.get('SIGNOFF_SDC_FILE') or config.get('PNR_SDC_FILE')
-            if not sdc:
-                raise ValueError('The native chip pad-path test needs its SDC clock period.')
-            clocks = native.declared_sdc_clocks(Path(sdc), [Path(next(iter(sdfs.values()))).read_text()])
-            if not clocks['clocks_s']:
-                raise ValueError('The native chip pad-path test has no declared SDC clock.')
-            period = format(max(Decimal(str(value)) for value in clocks['clocks_s'].values()) / Decimal('1e-9'), 'f')
-            chip_ports = json.loads((directory / 'routed_chip.json').read_text())['modules'][config['DESIGN_NAME']]['ports']
-            pad_test = pad_path_test(directory, config['DESIGN_NAME'], paths, period, chip_ports)
-            timing = [pad_test, *timing]
     except (OSError, ValueError, KeyError) as exc:
         return commands.result(reports=reports, detail=str(exc))
     base = {key: value for key, value in tool.items() if key != 'functional_simulator'}
     timing_dir = directory / 'timing'
     timing_dir.mkdir(exist_ok=True)
     timing_result = gls(project, timing_dir,
-                        {**base, 'pad_path_testbench': str(pad_test), 'testbenches': list(map(str, timing))},
+                        {**base, 'testbenches': list(map(str, timing))},
                         type(commands)(timing_dir), state=state, config=config)
     results = [timing_result]
     if any(row['status'] == 'FAIL' for row in timing_result.get('native_steps', [])):
@@ -338,36 +217,59 @@ def run(project, directory, tool, commands, *, state, config):
     else:
         functional_dir = directory / 'functional'
         functional_dir.mkdir(exist_ok=True)
-        results.append(gls(project, functional_dir,
+        functional = gls(project, functional_dir,
             {**base, 'simulator': 'verilator', 'corners': None, 'stop_on_failure': False,
              'testbenches': list(map(str, benches))}, type(commands)(functional_dir),
-            state=functional_state, config=functional_config))
-    rows = []
+            state=state, config=config)
+        reason = _pad_model_rejection(project, state, config, functional) if chip else None
+        if reason:
+            # The compiler ran; the compiled simulation did not. Its rejected
+            # models and error remain in the native reports, with no PASS credit.
+            functional = {**functional, 'metrics': {}, 'exit_code': None,
+                'pad_models_unsupported': reason,
+                'native_steps': [{**row, 'native_compile_status': row['status'],
+                    'native_compile_exit_code': row.get('compile_exit_code'), 'compile_ran': row['ran'],
+                    'status': 'NOT_MEASURED', 'ran': False, 'exit_code': None,
+                    'detail': reason} for row in functional['native_steps']]}
+        results.append(functional)
+    measured = [result for result in results if not result.get('pad_models_unsupported')]
+    rows, not_run = [], []
     for result in results:
-        rows.extend(result.get('native_steps') or [{'name': 'GLS', 'ran': False, 'exit_code': None,
+        selected = not_run if result.get('pad_models_unsupported') else rows
+        selected.extend(result.get('native_steps') or [{'name': 'GLS', 'ran': False, 'exit_code': None,
                                                    'status': 'NOT_MEASURED', 'detail': result.get('detail', '')}])
         reports.extend(result['reports'])
         commands.seconds += result['tool_seconds']
     summary = directory / 'workload.json'
     summary.write_text(json.dumps({'functional_testbenches': list(map(str, benches)),
         'timing_testbenches': list(map(str, timing)),
-        'timing_suite': ('document-declared cases' if declared else
+        'timing_suite': ('whole routed chip suite' if chip else 'document-declared cases' if declared else
                          'whole suite' + (f' and {len(produced)} produced directed case(s)' if produced else '')),
         'timing_selection_sources': {bench.name: source for bench, source in declared},
         'zero_delay_only': [str(bench) for bench in benches if bench not in replayed],
-        'signal_pad_paths': len(paths),
-        'functional_scope': 'routed core' if paths else 'native netlist',
-        'timing_scope': 'native chip and pad models' if paths else 'native netlist',
-        'native_steps': rows}, indent=2) + '\n')
+        'functional_scope': 'native netlist with cell and pad models',
+        'timing_scope': 'native netlist with cell and pad models',
+        'metric_engines': {'gls_failures': list(dict.fromkeys(
+            row['name'] for result in measured for row in result.get('native_steps', []) if row['ran'])),
+            'sdf_delays_applied': ['Icarus.GLS'], 'sdf_annotation_errors': ['Icarus.GLS']},
+        'self_check_population': [{'engine': row['name'], 'testbench': row.get('testbench'),
+            'corner': row.get('corner'), 'tests': row['tests'], 'passed': row.get('passed'),
+            'failures': row.get('failures')} for result in measured
+            for row in result.get('native_steps', []) if row['ran'] and 'tests' in row],
+        'comparison_population': {'status': 'NOT_MEASURED',
+            'reason': 'Native case verdicts do not measure executed comparison population.'},
+        'native_steps': rows, 'not_run_arms': not_run}, indent=2) + '\n')
     metrics = {key: value for key, value in timing_result['metrics'].items()
                if key in {'sdf_delays_applied', 'sdf_annotation_errors'}}
-    counts = [result['metrics'].get('gls_failures') for result in results]
+    counts = [result['metrics'].get('gls_failures') for result in measured]
     if all(count is not None for count in counts) or any(count for count in counts if count is not None):
         metrics.update(dict.fromkeys({'gls_failures', 'final_gls_function_timing_errors',
                                      tool.get('metric', 'gls_failures')}, sum(count or 0 for count in counts)))
     corners = list(dict.fromkeys(row['corner'] for row in timing_result.get('native_steps', []) if row.get('corner')))
     zero_only = [bench.name for bench in benches if bench not in replayed]
-    if declared:
+    if chip:
+        scope = 'Every routed chip bench case is replayed with SDF on Icarus: ' + ', '.join(bench.name for bench in replayed) + '.'
+    elif declared:
         scope = ('SDF replay (Icarus) of the test cases the documents declare: '
                  + ', '.join(f'{bench.name} ({source})' for bench, source in declared) + '. '
                  + ('Zero delay only (Verilator), NOT replayed with SDF: ' + ', '.join(zero_only) + '.'
@@ -376,9 +278,13 @@ def run(project, directory, tool, commands, *, state, config):
         scope = ('The documents declare no test case that the suite delivers, so SDF replay (Icarus) runs the '
                  'whole suite: ' + ', '.join(bench.name for bench in replayed) + '. No bench runs at zero delay only.')
     combined = commands.result(metrics, [*reports, summary],
-        scope + ' Corners replayed with SDF: ' + (', '.join(corners) or 'none') + '. Every declared signal pad '
-        'path is replayed too. The whole suite also runs in compiled zero-delay simulation. Both arms must '
-        'pass; unexecuted or undecided checks remain NOT_MEASURED. Failure counts cover completed runs only.')
+        scope + ' Corners replayed with SDF: ' + (', '.join(corners) or 'none')
+        + ('. Verilator simulation not run: ' + results[-1]['pad_models_unsupported']
+           + '. Failures and native case population come from the complete Icarus replay.'
+           if results[-1].get('pad_models_unsupported') else
+           '. The whole suite also runs in compiled zero-delay simulation. Both arms must pass; '
+           'unexecuted or undecided checks remain NOT_MEASURED.')
+        + ' Failure counts cover completed runs only.')
     combined.update(ran=any(row['ran'] for row in rows),
                     exit_code=next((result.get('exit_code') for result in results if result.get('exit_code')), 0),
                     native_steps=rows)

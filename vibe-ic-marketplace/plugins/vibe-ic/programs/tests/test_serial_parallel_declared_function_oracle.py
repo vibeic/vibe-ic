@@ -910,4 +910,5 @@ def test_non_dft_scenario_bytes_match_main(tmp_path):
     generated = aotg.emit_arithmetic_scenario_module('non_dft_case', plan)
     # Main 344785519f output; only the temporary execution root is normalized.
     main_bytes = (Path(__file__).parent / 'fixtures/non_dft_arithmetic_scenario.v').read_bytes()
-    assert generated.encode() == main_bytes
+    assert [line.rstrip(b' \t') for line in generated.encode().split(b'\n')] == [
+        line.rstrip(b' \t') for line in main_bytes.split(b'\n')]

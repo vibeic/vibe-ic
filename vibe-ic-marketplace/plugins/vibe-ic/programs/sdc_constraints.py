@@ -316,3 +316,68 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def bench_output_deadline(text: str, output: str, clock_port: str,
+                          period_ns: float) -> dict:
+    """External receiver's capture deadline, at the bench's 1 ps precision.
+
+    SDC output delay is subtracted from its capturing edge. Clock uncertainty
+    remains STA's margin; it does not move the external receiver's capture.
+    """
+    text = _substitute_vars(text, _collect_tcl_vars(text))
+    units = re.findall(r"set_units[^\n]*?-time\s+(?:([\d.]+)\s*)?(ns|ps|us|ms|s)\b", text)
+    scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': .001}
+    factor = float(units[-1][0] or 1) * scale[units[-1][1]] if units else 1
+    clocks = create_clocks_in_text(text)
+    selected = [c for c in clocks if c['port_name'] == clock_port]
+    clock_names = {clock_port}
+    if len(selected) == 1:
+        clock_names.add(selected[0]['name'] or clock_port)
+        if selected[0]['period_ns'] is not None:
+            period_ns = selected[0]['period_ns'] * factor
+    values, base_values, bits = [], [], set()
+    base = re.sub(r'\[\d+\]$', '', output)
+    for line in text.splitlines():
+        if not re.match(r"\s*set_output_delay\b", line) or re.search(r"(?:^|\s)-min(?:\s|$)", line):
+            continue
+        ports = re.search(r"\[get_ports\s+(?:\{([^}]+)\}|([A-Za-z_][\w$]*(?:\[\d+\])?))\]", line)
+        if ports is None:
+            raise ValueError('output delay has no supported explicit port collection')
+        named_ports = (ports[1] or ports[2]).split()
+        matching = [p for p in named_ports if p == output or p == base
+                    or '[' not in output and re.sub(r'\[\d+\]$', '', p) == output]
+        if not matching:
+            continue
+        clock = re.search(r"-clock\s+(?:\[get_clocks\s+)?\{?([\w$]+)", line)
+        if clock and selected and clock[1] not in clock_names:
+            raise ValueError('output delay uses a different capturing clock')
+        if '-clock_fall' in line:
+            raise ValueError('falling-edge output capture is not supported by this active-edge bench')
+        numeric = re.sub(r'-clock\s+(?:\[get_clocks\s+\{?[^}\]]+\}?\]|\{?[^}\s]+\}?)', '', line)
+        numeric = re.sub(r'-(?:max|add_delay|rise|fall)\b', '', numeric)
+        number = re.search(r'set_output_delay\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)', numeric)
+        if not number:
+            raise ValueError('output delay has no supported numeric maximum')
+        values.append(float(number[1]) * factor)
+        if base in matching:
+            base_values.append(float(number[1]) * factor)
+        bits.update(int(p[len(base)+1:-1]) for p in matching if p.startswith(base+'['))
+    from decimal import Decimal, ROUND_FLOOR
+    period = Decimal(str(period_ns)).quantize(Decimal('.000000001'))
+    if '[' not in output and bits:
+        offsets = {str(bit): bench_output_deadline(text, f'{output}[{bit}]', clock_port,
+                                                  period_ns)['sample_offset_ns'] for bit in sorted(bits)}
+        fallback = period - (Decimal(str(max(base_values))) if base_values else Decimal('.001'))
+        return {'sample_offset_ns': float(min(offsets.values())), 'bit_sample_offsets_ns': offsets,
+                'fallback_sample_offset_ns': float(fallback.quantize(Decimal('.001'), rounding=ROUND_FLOOR)),
+                'clock_period_ns': period_ns, 'clock': clock_port, 'output': output,
+                'basis': 'SDC capturing edge - each bit set_output_delay -max'}
+    sample = period - (Decimal(str(max(values))) if values else Decimal('.001'))
+    if not 0 < sample < period:
+        raise ValueError('SDC output deadline is not inside the capture cycle')
+    sample = sample.quantize(Decimal('.001'), rounding=ROUND_FLOOR)
+    return {'sample_offset_ns': float(sample), 'clock_period_ns': period_ns,
+            'clock': clock_port, 'output': output,
+            'basis': 'SDC capturing edge - set_output_delay -max' if values
+                     else 'one precision tick before capturing edge'}

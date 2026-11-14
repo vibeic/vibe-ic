@@ -27,7 +27,7 @@ def test_owned_reset_observation_uses_sdc_deadline_and_preserves_checks():
     original = bench()
     text, evidence = bind(original)
     assert text != original
-    assert '#10.95;' in text
+    assert '#11.2;' in text
     assert "if ((cyc) === 1'b1) begin" in text
     assert "if (^(cyc) === 1'bx) begin" in text
     assert 'for (_i = 0; _i < 8; _i = _i + 1)' in text
@@ -38,8 +38,10 @@ def test_owned_reset_observation_uses_sdc_deadline_and_preserves_checks():
 
 def test_unsupported_output_constraints_and_unowned_benches_are_unchanged():
     original = bench()
-    assert bind(original, '') == (original, {})
-    assert bind(original, SDC + 'set_output_delay 3 -clock core [get_ports {cyc}]\n') == (original, {})
+    fallback, evidence = bind(original, '')
+    assert '#13.999;' in fallback and evidence['cyc']['sample_offset'] == '13.999'
+    text, evidence = bind(original, SDC + 'set_output_delay 3 -clock core [get_ports {cyc}]\n')
+    assert '#11;' in text and evidence['cyc']['sample_offset'] == '11'
     assert bind(original, producer='// Authored reset check') == (original, {})
 
 
@@ -110,12 +112,12 @@ def test_retention_binding_keeps_all_byte_checks_and_observation_slots():
     text, evidence = bind(original, RETENTION_SDC)
     assert 'active_cycles < 64 && !pending_found' in text
     assert 'edge_number < 6' in text
-    assert '@(negedge clk); #3.95;' in text
-    assert '@(posedge clk); #10.95;' in text
+    assert '@(negedge clk); #4.2;' in text
+    assert '@(posedge clk); #11.2;' in text
     assert 'retention_mem[_i] !== retention_before[_i]' in text
     assert 'always @(posedge clk) if (we' in text
     assert "we !== 1'b0" in text
-    assert evidence['we']['pending_offset_after_negedge'] == '3.95'
+    assert evidence['we']['pending_offset_after_negedge'] == '4.2'
     assert bind(text, RETENTION_SDC, producer=original) == (text, {})
 
 
@@ -177,7 +179,7 @@ endmodule''', 1)
         assert 'NOT_MEASURED: no actual non-idempotent pending write within 64 cycles' in before.stdout
     assert after.returncode == (1 if mode in {'broken', 'prior_error_no_pending'} else 0), after.stdout
     assert 'OBSERVATION  154.00 ns' in before.stdout
-    assert 'OBSERVATION  157.95 ns' in after.stdout
+    assert 'OBSERVATION  158.20 ns' in after.stdout
     assert 'RESET_EVENT  147.00 ns 0' in before.stdout
     assert 'RESET_EVENT  147.00 ns 0' in after.stdout
     if mode == 'broken':

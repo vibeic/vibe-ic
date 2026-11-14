@@ -3115,7 +3115,8 @@ def timed_arithmetic_fixture(project, *, physical=False, different=False, scenar
             .replace("integer idx=0;", "integer idx=0; reg core_p;\ntiming_cell gate(.a(core_p),.y(p));")
             .replace("p<=", "core_p<="))
         interconnect = '(INTERCONNECT gate/y p (0.1:0.1:0.1))'
-    sdc.write_text("create_clock -name clock -period 24 [get_ports clk]\n")
+    sdc.write_text("create_clock -name clock -period 24 [get_ports clk]\n"
+                   "set_output_delay 5 -clock clock [get_ports p]\n")
     sdf.write_text(f'(DELAYFILE (SDFVERSION "3.0") (DESIGN "{top}") (DIVIDER /) (TIMESCALE 1ns)\n'
         f'(CELL (CELLTYPE "{top}") (INSTANCE) (DELAY (ABSOLUTE\n{interconnect})))\n'
         f'(CELL (CELLTYPE "{cell}") (INSTANCE {instance}) '

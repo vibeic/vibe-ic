@@ -1044,7 +1044,8 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
             result["PDN_CFG"] = str(pdn)
     result.update({"PAD_" + full: ordered[side] for side, full in SIDES.items()})
     tool_seconds = sum(run["tool_seconds"] for run in runs)
-    report = {"ports": ports, "pads": chosen, "pad_sides": ordered,
+    report = {"ports": ports, "port_map": {port["name"]: port["name"] for port in ports},
+              "pads": chosen, "pad_sides": ordered,
               "operator_slot": slot.get("slot") if slot else None,
               "geometry": geometry, "die_area_um": die, "core_area_um": core,
               "seal_footprint": seal_footprint,
