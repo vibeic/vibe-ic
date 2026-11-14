@@ -119,7 +119,7 @@ def failed_partition_merges(scratch: Path) -> str:
             for bit in bits:
                 producers.setdefault((modules[name], wire, bit), set()).add(name)
     rules = {}
-    exact = lambda name: "/^" + re.escape(name).replace("/", r"\/") + "$/"
+    exact = lambda name: "/^" + re.escape(name).replace("/", r"\x2f") + "$/"
     for name in sorted(failed & partitions.keys()):
         part = partitions[name]
         module = modules[name]
