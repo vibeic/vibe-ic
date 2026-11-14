@@ -320,9 +320,11 @@ def stuck_at(project, directory, *, state, config):
     state, config = state or {}, config or {}
     clock = config.get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
-    models = [Path(str(path)) for path in config.get("CELL_VERILOG_MODELS") or []]
-    primitives = [path.parent / "primitives.v" for path in models if (path.parent / "primitives.v").is_file()]
-    models = list(dict.fromkeys([*primitives, *models]))
+    from sdf_gate_sim import netlist_used_cells, verilog_model_closure
+    declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
+                for path in config.get(key) or []]
+    models = verilog_model_closure(declared, netlist_used_cells(
+        Path(state["nl"]).read_text()))["files"] if state.get("nl") else []
     if (not state.get("nl") or len(clocks) != 1 or not models
             or any(not path.is_file() for path in models)):
         return {"ran": False, "exit_code": None,
