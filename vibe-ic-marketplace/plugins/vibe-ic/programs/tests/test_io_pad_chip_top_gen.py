@@ -1053,9 +1053,9 @@ def test_selected_container_resolves_relative_technology_lef(tmp_path, monkeypat
     assert _record(project)['verdict'] == 'WROTE'
 
 
-@pytest.mark.parametrize('include_config', [False, True])
+@pytest.mark.parametrize('config_mode', ['none', 'absolute', 'relative'])
 @pytest.mark.parametrize('relative_tech', [False, True])
-def test_selected_container_reads_inputs_from_unmounted_cwd(tmp_path, monkeypatch, include_config, relative_tech):
+def test_selected_container_reads_inputs_from_unmounted_cwd(tmp_path, monkeypatch, config_mode, relative_tech):
     container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
     working = os.environ.get('VIBEIC_TEST_UNMOUNTED_CWD')
     if not container or not working:
@@ -1066,9 +1066,10 @@ def test_selected_container_reads_inputs_from_unmounted_cwd(tmp_path, monkeypatc
     tech = tmp_path / 'technology.lef'
     tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
     config_args = []
-    if include_config:
+    if config_mode != 'none':
         config = tmp_path / 'config.json'
-        config.write_text('{}')
+        config.write_text(json.dumps({'PAD_LEFS': [os.path.relpath(tech, working)]})
+                          if config_mode == 'relative' else '{}')
         config_args = ['--native-config', str(config)]
     result = subprocess.run([
         sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
