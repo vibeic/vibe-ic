@@ -3051,6 +3051,36 @@ def test_gls_omits_only_passive_supply_connectors(tmp_path, kind, different, exp
         assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
 
 
+def test_gls_passive_connector_uses_the_actual_bench_include_context(tmp_path):
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    bench_directory = project / "phase2/stage1/sim"
+    (bench_directory / "rail_context.vh").write_text("`define BENCH_RAIL_ALIAS\n")
+    model = project / "connector.v"
+    model.write_text('`include "rail_context.vh"\n'
+        'module connector(inout p0,p1,g0,g1);\n'
+        '`ifdef BENCH_RAIL_ALIAS\nassign p1=p0; assign g1=g0;\n'
+        '`else\nassign p1=~p0; assign g1=g0;\n`endif\nendmodule\n')
+    config["PAD_VERILOG_MODELS"] = [str(model)]
+    lef = project / "physical.lef"
+    lef.write_text("MACRO connector\n" + "".join(
+        f" PIN {pin}\n  DIRECTION INOUT ;\n  USE {use} ;\n END {pin}\n"
+        for pin, use in [("p0", "POWER"), ("p1", "POWER"),
+                         ("g0", "GROUND"), ("g1", "GROUND")]) + "END connector\n")
+    config["PAD_LEFS"] = [str(lef)]
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("endmodule", "wire v0,v1,g0,g1,aux;\n"
+        "connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux(aux));\nendmodule"))
+    originals = {path: path.read_bytes() for path in (model, netlist, Path(state["sdf"]["nom_tt"]))}
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == ["connector"]
+    assert result["metrics"]["sdf_delays_applied"] > 0
+    assert result["metrics"]["sdf_annotation_errors"] == 0
+    assert {path: path.read_bytes() for path in originals} == originals
+
+
 def test_gls_uses_the_native_sdc_clock(tmp_path):
     if not shutil.which("iverilog") or not shutil.which("vvp"):
         pytest.skip("Native Icarus is required")
