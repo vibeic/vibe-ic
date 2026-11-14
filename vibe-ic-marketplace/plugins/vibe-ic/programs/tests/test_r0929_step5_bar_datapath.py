@@ -826,6 +826,20 @@ def _native_datapath(tmp_path, latency=0, with_ren=False, rtl=CPU_V,
     return proj, dp, got, log
 
 
+def test_native_datapath_reader_rejects_a_changed_run_transcript(tmp_path):
+    import bit_level_full_stack_tb_check as gate
+    fsf = _fsf()
+    proj, dp, top = _run_native_datapath(tmp_path)
+    problems = []
+    result = gate._verify_datapath(proj, {fsf.DATAPATH_KEY: dp}, top, problems)
+    assert not problems and result["state"] == "passed", problems
+    log = proj / dp["run_log"]
+    log.write_text(log.read_text() + "\nchanged after simulation\n")
+    problems = []
+    gate._verify_datapath(proj, {fsf.DATAPATH_KEY: dp}, top, problems)
+    assert any("transcript bytes differ from the record" in item for item in problems), problems
+
+
 @pytest.mark.parametrize("latency", [0, 1, 2])
 @pytest.mark.parametrize("with_ren", [False, True])
 def test_declared_memory_timing_runs_through_native_datapath_and_reader(
