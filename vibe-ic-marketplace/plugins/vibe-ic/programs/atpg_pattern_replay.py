@@ -33,6 +33,7 @@ class Port:
 class NativeChain:
     cells: tuple[str, ...]
     supplies: dict[str, int]
+    pg_only_masters: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,13 @@ def _native_chain(database_path, config, controls):
                 for name in config.get(key) or []}
     supplies.update({port.getName(): int(port.getSigType() == "POWER")
                      for port in ports.values() if port.getSigType() in ("POWER", "GROUND")})
-    return NativeChain(names, supplies)
+    pg_masters = {}
+    for instance in block.getInsts():
+        master = instance.getMaster()
+        terms = list(master.getMTerms())
+        pg_masters[master.getName()] = (pg_masters.get(master.getName(), True) and bool(terms)
+                                       and all(term.getSigType() in ("POWER", "GROUND") for term in terms))
+    return NativeChain(names, supplies, frozenset(name for name, pg in pg_masters.items() if pg))
 
 
 def _tv_port(raw, direction):
@@ -299,6 +306,38 @@ def _bench(context, frames, state_offset, width, count, pattern, case_id):
     return "\n".join(lines), module, dut
 
 
+def _pg_models_without_outputs(files, candidates, directory):
+    if not candidates:
+        return set()
+    from flow_native_adapters import Commands
+
+    directory.mkdir(parents=True, exist_ok=True)
+    commands = Commands(directory)
+    active, ast = directory / "active.v", directory / "ast.json"
+    preprocessed = commands.run(["iverilog", "-g2012", "-DFUNCTIONAL", "-E", "-o", active,
+                                 *[Path(path).resolve() for path in files]])
+    if preprocessed is None or preprocessed.returncode:
+        return set()
+    ast.unlink(missing_ok=True)
+    tops = [argument for name in sorted(candidates) for argument in ("--top", name)]
+    ignored = [argument for name in ("suppress_faults", "nosuppress_faults",
+                                    "enable_portfaults", "disable_portfaults")
+               for argument in ("--ignore-directive", name)]
+    result = commands.run(["slang", *tops, "--ast-json", ast, *ignored, active])
+    if result is None or result.returncode:
+        return set()
+    try:
+        instances = json.loads(ast.read_text())["design"]["members"]
+        return {node["name"] for node in instances
+                if node.get("kind") == "Instance" and node.get("name") in candidates
+                and node.get("body", {}).get("kind") == "InstanceBody"
+                and isinstance(node["body"].get("members"), list)
+                and not any(port.get("kind") == "Port" and port.get("direction") == "Out"
+                            for port in node["body"]["members"])}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return set()
+
+
 def _context(project, state, config):
     from flow_dft_steps import scan_intent
     from sdf_gate_sim import netlist_used_cells, verilog_model_closure
@@ -329,7 +368,10 @@ def _context(project, state, config):
     declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
                 for path in config.get(key) or []]
     closure = verilog_model_closure(declared, netlist_used_cells(text))
-    if closure["unresolved"] or closure["blackboxed"] or closure["clashes"]:
+    pg_candidates = set(closure["blackboxed"]) & getattr(chain, "pg_only_masters", frozenset())
+    exempt = _pg_models_without_outputs(closure["files"], pg_candidates,
+                                       project / "reports/phase2/dft/pg_only_models")
+    if closure["unresolved"] or set(closure["blackboxed"]) - exempt or closure["clashes"]:
         _missing("has no complete native simulation models: " + str(closure))
     return ReplayContext(config["DESIGN_NAME"], ports, chain, controls, reset, period,
                          tuple(map(str, closure["files"])))
