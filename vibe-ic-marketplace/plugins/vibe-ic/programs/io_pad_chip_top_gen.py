@@ -2951,44 +2951,62 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "pad-connect-layers": args.pad_connect_layers,
             "timing-scenes": args.timing_scenes, "json": args.out_json,
         }
+        selected = bool(container and not cex.no_container_route())
+        path_options = {"pdk-root", "supply-plan", "floorplan-odb", "native-config",
+                        "tie-liberty", "json"}
+        def selected_path(value):
+            path = Path(value)
+            return path if path.is_absolute() else path.resolve()
+
         forwarded = [str(Path(__file__).resolve()), str(project)]
         for key, value in options.items():
             if value is not None:
+                if selected and key in path_options:
+                    value = selected_path(value)
                 forwarded.extend(["--" + key, str(value)])
         for lef in args.tech_lef:
-            forwarded.extend(["--tech-lef", str(lef)])
+            forwarded.extend(["--tech-lef", str(selected_path(lef) if selected else lef)])
         code = "import odb,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
-        if container and not cex.no_container_route():
+        if selected:
+            import shutil
             import subprocess
-            input_paths = [pdk_root, args.supply_plan, args.floorplan_odb,
-                           args.native_config, args.tie_liberty, args.out_json,
-                           *args.tech_lef]
-            def relative_path(value):
+            def resolve_paths(value):
                 if isinstance(value, dict):
-                    return any(relative_path(item) for item in value.values())
+                    return {key: resolve_paths(item) for key, item in value.items()}
                 if isinstance(value, list):
-                    return any(relative_path(item) for item in value)
-                return isinstance(value, str) and not Path(value).is_absolute()
+                    return [resolve_paths(item) for item in value]
+                return str(selected_path(value)) if isinstance(value, str) else value
 
-            needs_cwd = any(path is not None and not Path(path).is_absolute()
-                            for path in input_paths)
+            rewritten_config = None
+            opts = ()
             try:
                 if args.native_config:
                     config = json.loads(args.native_config.read_text())
-                    needs_cwd |= any(relative_path(config.get(key)) for key in (
-                        "PAD_VERILOG_MODELS", "VERILOG_INCLUDE_DIRS", "PAD_LEFS",
-                        "CELL_LEFS", "EXTRA_LEFS", "MACRO_LEFS", "TECH_LEFS"))
-                    needs_cwd |= any(relative_path(macro.get("lef"))
-                                     for macro in (config.get("MACROS") or {}).values()
-                                     if isinstance(macro, dict))
+                    for key in ("PAD_VERILOG_MODELS", "VERILOG_INCLUDE_DIRS", "PAD_LEFS",
+                                "CELL_LEFS", "EXTRA_LEFS", "MACRO_LEFS", "TECH_LEFS"):
+                        if key in config:
+                            config[key] = resolve_paths(config[key])
+                    for macro in (config.get("MACROS") or {}).values():
+                        if isinstance(macro, dict) and "lef" in macro:
+                            macro["lef"] = resolve_paths(macro["lef"])
+                    rewritten_config = config
                 if args.timing_scenes:
-                    needs_cwd |= relative_path(json.loads(args.timing_scenes))
+                    scenes = resolve_paths(json.loads(args.timing_scenes))
+                    forwarded[forwarded.index("--timing-scenes") + 1] = json.dumps(scenes)
             except (OSError, ValueError, AttributeError, TypeError):
-                needs_cwd = True
-            opts = ("-w", str(Path.cwd())) if needs_cwd else ()
-            result = subprocess.run(cex.docker_exec_argv(
-                container, "python3", "-c", code, *forwarded, opts=opts),
-                capture_output=True, text=True)
+                rewritten_config = None
+                opts = ("-w", str(Path.cwd()))
+            with vibeic_temp.TemporaryDirectory(prefix="io_pad_native_") as folder:
+                staged = Path(folder) / "vibe-ic"
+                shutil.copytree(plugin, staged, symlinks=True)
+                forwarded[0] = str(staged / "programs" / Path(__file__).name)
+                if rewritten_config is not None:
+                    config_path = Path(folder) / "native-config.json"
+                    config_path.write_text(json.dumps(rewritten_config))
+                    forwarded[forwarded.index("--native-config") + 1] = str(config_path)
+                result = subprocess.run(cex.docker_exec_argv(
+                    container, "python3", "-c", code, *forwarded, opts=opts),
+                    capture_output=True, text=True)
             sys.stdout.write(result.stdout or "")
             sys.stderr.write(result.stderr or "")
             return result.returncode
