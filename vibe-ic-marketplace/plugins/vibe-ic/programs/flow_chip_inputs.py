@@ -777,42 +777,79 @@ def _pad_sdc(chosen: dict, library: dict) -> str:
     return "\n".join(lines) + "\n" if lines else ""
 
 
-def _electrical_sdc(config: dict) -> list[str]:
+def _electrical_sdc(config: dict, declared: set[str]) -> list[str]:
     lines = []
     for key, command in (("MAX_FANOUT_CONSTRAINT", "set_max_fanout"),
-                         ("MAX_TRANSITION_CONSTRAINT", "set_max_transition")):
-        if config.get(key) is not None:
-            value = f"{float(config[key]):g}"
-            if key == "MAX_TRANSITION_CONSTRAINT":
-                value = f"[sta::time_sta_ui [expr {{{value} * 1e-9}}]]"
-            lines.append(f"{command} {value} [current_design]")
-    if config.get("MAX_CAPACITANCE_CONSTRAINT") is not None:
-        lines.extend((
-            "set _chip_bond_nets [dict create]",
-            "foreach _chip_port [get_ports *] {",
-            "  set _chip_net [[[sta::get_port_pin $_chip_port] term] net]",
-            '  if {$_chip_net ne "NULL" && $_chip_net ne ""} {',
-            "    set _chip_net [$_chip_net highest_connected_net]",
-            "    dict set _chip_bond_nets [get_full_name $_chip_net] 1",
-            "  }",
-            "}",
-            "set _chip_core_pins [list]",
-            "foreach _chip_pin [get_pins -hierarchical *] {",
-            "  foreach _chip_net [get_nets -of_objects $_chip_pin] {",
-            '    if {$_chip_net eq "NULL" || $_chip_net eq ""} {continue}',
-            "    set _chip_net [$_chip_net highest_connected_net]",
-            "    if {![dict exists $_chip_bond_nets [get_full_name $_chip_net]]} {",
-            "      lappend _chip_core_pins $_chip_pin",
-            "    }",
-            "  }",
-            "}",
-            "if {[llength $_chip_core_pins]} {",
-            f"  set_max_capacitance [sta::capacitance_sta_ui [expr {{{float(config['MAX_CAPACITANCE_CONSTRAINT']):g} * 1e-12}}]] $_chip_core_pins",
-            "}"))
+                         ("MAX_TRANSITION_CONSTRAINT", "set_max_transition"),
+                         ("MAX_CAPACITANCE_CONSTRAINT", "set_max_capacitance")):
+        if config.get(key) is None:
+            continue
+        if key not in declared:
+            continue
+        value = f"{float(config[key]):g}"
+        if key == "MAX_TRANSITION_CONSTRAINT":
+            value = f"[sta::time_sta_ui [expr {{{value} * 1e-9}}]]"
+        elif key == "MAX_CAPACITANCE_CONSTRAINT":
+            value = f"[sta::capacitance_sta_ui [expr {{{value} * 1e-12}}]]"
+        lines.append(f"{command} {value} [current_design]")
+    scoped = {key for key in ("MAX_TRANSITION_CONSTRAINT", "MAX_CAPACITANCE_CONSTRAINT", "MAX_FANOUT_CONSTRAINT")
+              if config.get(key) is not None and key not in declared}
+    if not scoped:
+        return lines
+    libraries = " ".join(_tcl_word(str(path)) for path in _paths(_required(config, "LIB")))
+    lines.extend((
+        "set _chip_core_files [dict create]",
+        f"foreach _chip_file [list {libraries}] {{",
+        "  dict set _chip_core_files [file normalize $_chip_file] 1",
+        "}",
+        "set _chip_core_libraries [dict create]",
+        "foreach _chip_library [get_libs *] {",
+        "  if {[dict exists $_chip_core_files [file normalize [get_property $_chip_library filename]]]} {",
+        "    dict set _chip_core_libraries $_chip_library 1",
+        "  }",
+        "}",
+        "if {![dict size $_chip_core_libraries]} {error {Selected core timing libraries are not loaded}}",
+        "set _chip_core_cells [list]",
+        "foreach _chip_lib_cell [get_lib_cells *] {",
+        "  if {[dict exists $_chip_core_libraries [get_property $_chip_lib_cell library]]} {",
+        "    lappend _chip_core_cells [$_chip_lib_cell cell]",
+        "  }",
+        "}",
+        "set _chip_core_nets [dict create]",
+        "foreach _chip_pin [get_pins -hierarchical *] {",
+        "  set _chip_lib_pin [$_chip_pin liberty_port]",
+        '  if {$_chip_lib_pin eq "NULL"} {continue}',
+        "  set _chip_library [get_property [get_property $_chip_lib_pin lib_cell] library]",
+        "  if {![dict exists $_chip_core_libraries $_chip_library]} {continue}",
+        "  foreach _chip_net [get_nets -of_objects $_chip_pin] {",
+        '    if {$_chip_net eq "NULL" || $_chip_net eq ""} {continue}',
+        "    set _chip_net [$_chip_net highest_connected_net]",
+        "    dict set _chip_core_nets [get_full_name $_chip_net] 1",
+        "  }",
+        "}",
+        "set _chip_core_pins [list]",
+        "foreach _chip_pin [get_pins -hierarchical *] {",
+        "  foreach _chip_net [get_nets -of_objects $_chip_pin] {",
+        '    if {$_chip_net eq "NULL" || $_chip_net eq ""} {continue}',
+        "    set _chip_net [$_chip_net highest_connected_net]",
+        "    if {[dict exists $_chip_core_nets [get_full_name $_chip_net]]} {",
+        "      lappend _chip_core_pins $_chip_pin",
+        "    }",
+        "  }",
+        "}",
+        "set _chip_core_objects [concat $_chip_core_cells $_chip_core_pins]",
+        "if {[llength $_chip_core_objects]} {"))
+    if "MAX_FANOUT_CONSTRAINT" in scoped:
+        lines.append(f"  set_max_fanout {float(config['MAX_FANOUT_CONSTRAINT']):g} $_chip_core_objects")
+    if "MAX_TRANSITION_CONSTRAINT" in scoped:
+        lines.append(f"  set_max_transition [sta::time_sta_ui [expr {{{float(config['MAX_TRANSITION_CONSTRAINT']):g} * 1e-9}}]] $_chip_core_objects")
+    if "MAX_CAPACITANCE_CONSTRAINT" in scoped:
+        lines.append(f"  set_max_capacitance [sta::capacitance_sta_ui [expr {{{float(config['MAX_CAPACITANCE_CONSTRAINT']):g} * 1e-12}}]] $_chip_core_objects")
+    lines.append("}")
     return lines
 
 
-def _sdc(project: Path, config: dict, ports: list[dict]) -> str:
+def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] | None = None) -> str:
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
     def collection(names):
         ports = ["[[[sta::top_instance] cell] find_port " + _tcl_word(name) + "]" for name in names]
@@ -858,7 +895,7 @@ def _sdc(project: Path, config: dict, ports: list[dict]) -> str:
             if names:
                 additive = " -add_delay" if index else ""
                 lines.append(f"{command} [sta::time_sta_ui [expr {{{budget:g} * 1e-9}}]] -clock core_clock_{index}{additive} {collection(names)}")
-    lines.extend(_electrical_sdc(config))
+    lines.extend(_electrical_sdc(config, set(config) if declared is None else declared))
     if config.get("TIME_DERATING_CONSTRAINT") is not None:
         fraction = float(config["TIME_DERATING_CONSTRAINT"]) / 100
         lines.extend((f"set_timing_derate -early {1 - fraction:.17g}",
@@ -938,7 +975,7 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     wrapper.write_text(_wrapper(core_config["DESIGN_NAME"], top, core_ports, chosen, ordered,
                                 supplies, native, library, test_ports=test_ports))
     sdc = destination / "constraints.sdc"
-    sdc.write_text(_sdc(project, {**native, **core_config}, ports)
+    sdc.write_text(_sdc(project, {**native, **core_config}, ports, declared=set(core_config))
                    + _pad_sdc(chosen, library))
     result = dict(core_config)
     pad_spice = list(dict.fromkeys([*(native.get("PAD_SPICE_MODELS") or []),
