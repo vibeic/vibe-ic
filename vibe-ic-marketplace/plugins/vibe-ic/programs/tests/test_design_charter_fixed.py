@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_charter_bytes_are_the_owners():
     digest = hashlib.sha256((ROOT / "CHARTER.md").read_bytes()).hexdigest()
-    assert digest == "baf9c584109a74c039eb88e26a74a9e4fad0fc0c2751aede628132cc6c21fd99"
+    assert digest == "804f3a5c54a6871753030a1e16b2e6d60c66423e45b7b11900115f7f40612fcd"
 
 
 def test_every_agent_is_told_at_session_and_prompt():

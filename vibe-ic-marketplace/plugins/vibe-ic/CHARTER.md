@@ -86,13 +86,16 @@ are the extra value Vibe-IC adds on top of the tools.
 **C10. Fix the original problem with the smallest change.** Added by the owner on
 2026-11-14: "fixing PR/issue 不要越搞越複雜，用最小的方式、最小的改動去修正原來的問題." State the
 original problem in one sentence before writing a fix, and keep main's existing path;
-change only what that problem needs. A review asks two questions only: is the original
-problem fixed, and is anything worse than main? A defect a reviewer finds in behaviour
+change only what that problem needs. A review asks three questions only: is the original
+problem fixed, is anything worse than main, and is the fix general and no-cheating? A defect a reviewer finds in behaviour
 that main already has is a separate known gap, written down, not folded into the same
 PR. When a PR or issue has been sent back about twice, or keeps growing new mechanism
 (parsers, analyses, inventories, readers) to answer counterexamples, stop and restart
 it from main as the smallest fix of the original problem. This binds authors,
-reviewers, the repo gatekeeper and the fork gatekeeper alike.
+reviewers, the repo gatekeeper and the fork gatekeeper alike. A smallest fix still enters the plugin or a skill only when it is general and
+no-cheating (owner, same day: "最小修正 also 必須要是 General no-cheating 才可以進入 plugin or skills"):
+it must hold for any design that meets the same condition, name no benchmark, problem,
+design or testbench, and take nothing from a testbench, reference answer, scorer or score.
 
 ## Before any change
 
