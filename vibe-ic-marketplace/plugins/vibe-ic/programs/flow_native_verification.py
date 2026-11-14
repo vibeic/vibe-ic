@@ -440,7 +440,7 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                 cut_bits.update(bit for pin, values in connections.items()
                                 if pin in {"Q", "QN", "CLK", "C"} for bit in values)
             if (kind in {"$and", "$or", "$xor", "$xnor", "$not", "$eq", "$ne", "$mux"}
-                    or kind.startswith(("$logic_", "$reduce_"))) and len(connections.get("Y", [])) == 1:
+                    or kind.startswith(("$logic_", "$reduce_"))):
                 context_bits.update(connections["Y"])
         for name, wire in module["netnames"].items():
             if wire.get("hide_name"):
@@ -457,7 +457,7 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                 if side == "gold" and bit in context_bits:
                     context.add(point)
         aliases.append(list(bits.values()))
-    # Restore Boolean qualifier relationships without importing state or datapaths.
+    # Restore Boolean relationships per bit while retaining state, clock and input cuts.
     rules = ["noamend /^(?:" + "|".join(map(re.escape, sorted(cuts))) + ")$/"] if cuts else []
     if context - cuts:
         rules.append("amend /^(?:" + "|".join(map(re.escape, sorted(context - cuts))) + ")$/")
