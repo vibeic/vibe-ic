@@ -1011,3 +1011,22 @@ def test_native_cli_uses_selected_container_for_its_tech_lef(tmp_path, monkeypat
         '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
     assert result.returncode == 0, result.stdout + result.stderr
     assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_selected_container_wins_when_host_has_open_db(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    tech = os.environ.get('VIBEIC_TEST_CONTAINER_TECH_LEF')
+    if not container or not tech:
+        pytest.skip('requires selected EDA container and its image-only tech LEF')
+    fake_host = tmp_path / 'host-python'
+    fake_host.mkdir()
+    (fake_host / 'odb.py').write_text('raise RuntimeError("host odb was used")\n')
+    monkeypatch.setenv('PYTHONPATH', str(fake_host))
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
