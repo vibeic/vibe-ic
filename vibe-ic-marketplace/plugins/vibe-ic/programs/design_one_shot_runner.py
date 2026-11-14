@@ -2488,9 +2488,21 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
             rtl_dir.mkdir(parents=True, exist_ok=True)
             path = rtl_dir / (top + ".sv")
             path.write_text(rtl)
-            return StepResult("rtl_gen", "PASS", time.monotonic() - started,
-                              f"Deterministic RTL via {kind}.", [str(path)],
-                              extras={"deterministic_generator": kind, "program_first": True, **extras})
+            from rtl_hygiene_lint import autofix_uninit_registered_output
+            _, defaults = autofix_uninit_registered_output(path)
+            # Apply only an unstated convention. A startup request that this
+            # producer did not implement belongs to the existing author path;
+            # do not replace it by zero or grow another value parser here.
+            if defaults and re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?up|\bt\s*=\s*0", text, re.I):
+                path.unlink()
+                rejected.append((str(kind), ["Input startup semantics require the author; zero default not applied."]))
+            else:
+                return StepResult("rtl_gen", "PASS", time.monotonic() - started,
+                                  f"Deterministic RTL via {kind}.", [str(path)],
+                                  extras={"deterministic_generator": kind, "program_first": True,
+                                          "startup_defaults": [{"register": name, "value": 0,
+                                                                "mechanism": "initial", "source": "zero"} for name in defaults],
+                                          **extras})
         generator = config.get("rtl_gen")
         if generator:
             command = [sys.executable, str(PROGRAMS_DIR / generator), str(project),

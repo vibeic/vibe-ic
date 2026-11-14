@@ -9,13 +9,13 @@ description: Automatically fix lint violations, synthesis errors, and simulation
 
 Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
 before writing, repairing or reviewing RTL. A value stated in the original input
-wins. Otherwise every register defaults to zero, including internal state: use
-its reset assignment when it has a reset, and an `initial` assignment when it has
-none. A reset is the startup mechanism unless the input explicitly requires a
-separate initial value. Mark assumed defaults visibly in RTL comments and list
-register, value and mechanism in the report. On chip and IP routes, initial-only
-storage is a reported, nonblocking finding. This table supersedes older
-genre-specific defaults. Never derive values from a testbench, scorer, reference
+wins. If the input is silent, use a recognized circuit-class convention from
+the table when one applies; otherwise use zero, including internal state. Use a
+reset assignment when the register has a reset, otherwise an `initial` assignment. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark defaults and conventions visibly in RTL comments and list
+register, value, mechanism and convention/source in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table defines the input/convention/zero
+precedence. Never derive values from a testbench, scorer, reference
 answer or score. The scorer must not modify candidates.
 
 Close the Generate-Compile-Feedback-Repair loop for RTL. Takes a broken module plus a log (lint, synthesis, or simulation) and produces a corrected module, with a diff and a reasoning trace.
