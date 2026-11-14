@@ -110,8 +110,11 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                   if t.getNet() and t.getNet().getName() in intent["rails"] for l, _ in geometries(t)}
     pairs = {tuple(sorted((a, b), key=lambda n: db.getTech().findLayer(n).getRoutingLevel()))
              for a in pin_layers | {vertical, horizontal} for b in (vertical, horizontal) if a != b}
-    for a, b in sorted(pairs):
-        lines.append(f"add_pdn_connect -grid a18_grid -layers {{{a} {b}}}")
+    lines.append("define_pdn_grid -macro -name a18_macros -instances {"
+                 + " ".join(intent["core_instances"]) + "} -grid_over_boundary -halo {0}")
+    for grid in ("a18_grid", "a18_macros"):
+        for a, b in sorted(pairs):
+            lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
     Path(destination).write_text("\n".join(lines)+"\n")
 
 
@@ -307,7 +310,6 @@ def finish(odb_path, intent, config, directory):
             bp = odb.dbBPin.create(bt); bp.setPlacementStatus("FIRM")
             odb.dbBox.create(bp,layer,*box(rect))
             odb.dbSBox.create(sw,layer,*box(rect),"STRIPE")
-    connect_macro_edges(db, intent, config)
     connect_pad_ties(db,intent,config)
     odb.write_db(db,str(odb_path))
     odb.write_def(block,str(Path(odb_path).with_suffix(".def")))
