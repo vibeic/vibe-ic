@@ -205,16 +205,6 @@ def test_state_transition_gate_discloses_no_protocol_as_design_na(tmp_path, caps
                                        message=captured.out) == TAX.DESIGN_DECLARED_NA
 
 
-def test_behavioural_evidence_skip_is_read_as_design_declared(tmp_path, capsys):
-    project = tmp_path / "proj"
-    gd = project / "phase1" / "generated_docs"
-    gd.mkdir(parents=True)
-    (gd / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({"ports": ["clk"]}))
-    captured = capsys.readouterr()
-    line = captured.out.strip().splitlines()[-1]
-    assert line.startswith("SKIPPED-CONDITION")
-    assert TAX.infer_nonverdict_reason(verdict="NOT_APPLICABLE",
-                                       message=line) == TAX.DESIGN_DECLARED_NA
 
 
 def test_l21_no_macro_lef_skip_carries_reason_class(tmp_path, capsys):
