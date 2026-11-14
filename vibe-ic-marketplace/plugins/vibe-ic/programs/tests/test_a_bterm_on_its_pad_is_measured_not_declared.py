@@ -84,13 +84,6 @@ def test_a_pin_with_no_rectangle_is_undecided():
     assert v == "UNDECIDED"
 
 
-def test_the_minimum_widths_come_from_the_tech_lef():
-    tech = ("LAYER Metal4\n  TYPE ROUTING ;\n  WIDTH 0.28 ;\nEND Metal4\n"
-            "LAYER Metal5\n  TYPE ROUTING ;\n  WIDTH 0.44 ;\nEND Metal5\n")
-    got = C.layer_min_widths(tech, UNITS)
-    assert got["Metal5"] == 880 and got["Metal4"] == 560
-
-
 # ── the deck consumer ──────────────────────────────────────────────────────
 
 

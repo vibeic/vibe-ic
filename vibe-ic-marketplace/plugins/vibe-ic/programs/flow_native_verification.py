@@ -524,7 +524,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     from sdf_gate_sim import netlist_used_cells, verilog_model_closure
     from lec_post_layout_check import _LIB_CELL_RE
     from flow_chip_inputs import _paths
-    from _pad_ring import parse_lef_macro_classes, parse_lef_pin_roles
+    from _pad_ring import lef_database
 
     project, directory = Path(project), Path(directory)
     top, netlist = config.get("DESIGN_NAME"), state.get("nl") if state is not None else None
@@ -541,19 +541,24 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
             path = path if path.is_absolute() else project / path
             if path.is_file():
                 text = path.read_text()
-                classes.update(parse_lef_macro_classes(text))
                 delimiters = re.search(r'BUSBITCHARS\s+"(.)(.)"\s*;', text)
                 left, right = delimiters.groups() if delimiters else ("[", "]")
-                bus_pin = re.compile(r"(.+)" + re.escape(left) + r"([0-9]+)" + re.escape(right) + r"$")
-                for master, pins in parse_lef_pin_roles(text).items():
-                    normalized = {f"{match[1]}[{match[2]}]" if (match := bus_pin.fullmatch(pin)) else pin:
-                                  direction.lower()
-                        for pin, (direction, _use) in pins.items()
-                        if direction in {"INPUT", "OUTPUT", "INOUT"}}
-                    pad_pins.setdefault(master, {}).update(normalized)
-                    pg_pins.setdefault(master, {}).update({pin: direction.lower()
-                        for pin, (direction, use) in pins.items()
-                        if use in {"POWER", "GROUND"} and direction in {"INPUT", "OUTPUT", "INOUT"}})
+                with lef_database([path]) as database:
+                    for library in database.getLibs():
+                        bus_pin = re.compile(r"(.+)" + re.escape(left) + r"([0-9]+)" + re.escape(right) + r"$")
+                        for cell in library.getMasters():
+                            master = cell.getName()
+                            classes[master] = str(cell.getType()).replace("_", " ")
+                            pins = {pin.getName(): (str(pin.getIoType()), str(pin.getSigType()))
+                                    for pin in cell.getMTerms()}
+                            normalized = {f"{match[1]}[{match[2]}]" if (match := bus_pin.fullmatch(pin)) else pin:
+                                          direction.lower()
+                                for pin, (direction, _use) in pins.items()
+                                if direction in {"INPUT", "OUTPUT", "INOUT"}}
+                            pad_pins.setdefault(master, {}).update(normalized)
+                            pg_pins.setdefault(master, {}).update({pin: direction.lower()
+                                for pin, (direction, use) in pins.items()
+                                if use in {"POWER", "GROUND"} and direction in {"INPUT", "OUTPUT", "INOUT"}})
     physical = {name for name, kind in classes.items() if name in used
                 and (kind in {"PAD SPACER", "CORE SPACER", "CORE WELLTAP"} or kind.startswith("ENDCAP "))}
     corner = config.get("DEFAULT_CORNER", "")
@@ -789,7 +794,7 @@ def layout_step(directory, tool, commands, state, config, step_class, metric, ov
 
 def gls_signal_netlist(directory, netlist, text, used, closure, config, commands):
     import sdf_gate_sim as native
-    from _pad_ring import parse_lef_macro_classes, parse_lef_pin_roles, parse_verilog_rail_bridges
+    from _pad_ring import lef_database, parse_verilog_rail_bridges
     from _specrtl_common import parse_rtl_ports
     from flow_chip_inputs import _paths
     from flow_native_adapters import _word
@@ -798,9 +803,14 @@ def gls_signal_netlist(directory, netlist, text, used, closure, config, commands
     for key in ("PAD_LEFS", "CELL_LEFS", "EXTRA_LEFS"):
         for path in _paths(config.get(key)):
             if path.is_file():
-                source = path.read_text()
-                roles.update(parse_lef_pin_roles(source))
-                classes.update(parse_lef_macro_classes(source))
+                with lef_database([path]) as database:
+                    for library in database.getLibs():
+                        for cell in library.getMasters():
+                            master = cell.getName()
+                            classes[master] = str(cell.getType()).replace("_", " ")
+                            roles[master] = {
+                                pin.getName(): (str(pin.getIoType()), str(pin.getSigType()))
+                                for pin in cell.getMTerms()}
     physical_candidates = set()
     for name in used:
         pins = roles.get(name)

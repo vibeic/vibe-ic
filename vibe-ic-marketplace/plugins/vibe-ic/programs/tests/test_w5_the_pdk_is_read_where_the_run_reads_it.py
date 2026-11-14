@@ -33,7 +33,6 @@ import _pad_ring as PR                                  # noqa: E402
 
 _ROOT = "/pdks-that-exist-only-in-the-image"
 _TREE = "gf180mcuD"                                     # an OPEN PDK
-_LIB = f"{_ROOT}/{_TREE}/libs.ref/gf180mcu_fd_io"
 
 
 class _ImageReader:
@@ -64,16 +63,14 @@ class _ImageReader:
                       if str(Path(n).parent) == str(root)
                       and fnmatch.fnmatch(Path(n).name, pattern))
 
-    def read_text(self, path):
-        self.asked.append(("read", str(path)))
-        return self.files.get(str(path))
-
-
-def _image():
-    # a MACRO carrying a SIZE, which is what `parse_lef_macros` reads
-    return _ImageReader({f"{_LIB}/lef/io.lef":
-                         "MACRO PADX\n  CLASS PAD ;\n  SIZE 75.0 BY 260.0 ;\n"
-                         "END PADX\n"})
+def _native_lefs(tmp_path):
+    directory = tmp_path / _TREE / "libs.ref" / "gf180mcu_fd_io" / "lef"
+    directory.mkdir(parents=True)
+    lef = directory / "io.lef"
+    lef.write_text("VERSION 5.8 ;\nUNITS\n DATABASE MICRONS 1000 ;\n"
+                   "END UNITS\nMACRO PADX\n CLASS PAD ;\n"
+                   " SIZE 75.0 BY 260.0 ;\nEND PADX\n")
+    return PR.discover_io_lefs(str(tmp_path), _TREE)
 
 
 # -- DIRECTION 1: the host does not have it, and says so honestly -------------
@@ -100,41 +97,32 @@ def test_a_host_that_does_have_the_pdk_still_reads_it(monkeypatch, tmp_path):
 
 
 # -- DIRECTION 2: the container has it, and the audit finds it there ----------
-def test_the_container_pdk_is_found_through_the_reader():
-    """THE RED. These exact paths are absent from this host -- the previous test
-    proves it -- and the library resolves anyway, because the question is asked
-    where the run's tools would ask it."""
-    reader = _image()
-    assert [str(p) for p in PR._pdk_trees(_ROOT, _TREE, reader=reader)] == [
-        f"{_ROOT}/{_TREE}"]
-    lefs = PR.discover_io_lefs(_ROOT, _TREE, reader=reader)
-    assert [str(p) for p in lefs] == [f"{_LIB}/lef/io.lef"]
-    assert PR.IoLibrary(lefs, reader=reader).resolved is True, (
-        "the central claim of step 15.5ic is corroborable once the library is "
-        "read where it lives")
+def test_the_container_pdk_is_found_through_the_reader(tmp_path):
+    """Discovery and OpenDB consume the same real file in the EDA execution."""
+    expected = _native_lefs(tmp_path)
+    reader = _ImageReader({str(expected[0]): expected[0].read_text()})
+    assert PR._pdk_trees(str(tmp_path), _TREE, reader=reader) == [tmp_path / _TREE]
+    lefs = PR.discover_io_lefs(str(tmp_path), _TREE, reader=reader)
+    assert lefs == expected
+    assert PR.IoLibrary(lefs).resolved is True
     assert any(op == "glob" for op, _ in reader.asked), reader.asked
 
 
-def test_the_masters_come_back_from_the_container_copy():
-    """Not merely resolved -- the master table is the container's own bytes."""
-    reader = _image()
-    lefs = PR.discover_io_lefs(_ROOT, _TREE, reader=reader)
-    lib = PR.IoLibrary(lefs, reader=reader)
+def test_the_masters_come_back_from_the_container_copy(tmp_path):
+    """The test runs in EDA; OpenDB reads the actual mounted LEF bytes."""
+    lib = PR.IoLibrary(_native_lefs(tmp_path))
     assert "PADX" in lib.masters, sorted(lib.masters)
     assert lib.unread_lefs == [], lib.unread_lefs
 
 
-def test_a_found_but_unreadable_lef_is_recorded_not_swallowed():
+def test_a_found_but_unreadable_lef_is_recorded_not_swallowed(tmp_path):
     """The other half of the same defect: `except OSError: continue` made a LEF
     that was FOUND and not READ indistinguishable from a PDK that ships none.
     The path is kept, so `resolved` False can be told from `resolved` False."""
-    class _Unreadable(_ImageReader):
-        def read_text(self, path):
-            raise OSError("the container went away mid-audit")
-    reader = _Unreadable(_image().files)
-    lefs = PR.discover_io_lefs(_ROOT, _TREE, reader=reader)
+    lefs = _native_lefs(tmp_path)
     assert lefs, "the LEF must still be FOUND"
-    lib = PR.IoLibrary(lefs, reader=reader)
+    lefs[0].unlink()
+    lib = PR.IoLibrary(lefs)
     assert lib.resolved is False
     assert [str(q) for q in lib.unread_lefs] == [str(lefs[0])], (
         "a found-but-unread LEF must be named, not counted as absent")

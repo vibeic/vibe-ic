@@ -154,8 +154,9 @@ def measure(project, gds, *, top='', profile_path=None):
         masters, sources = set(), []
         for lef in lefs:
             sources.append(_release_file(lef))
-            masters.update(name for name, cls in pads.parse_lef_macro_classes(
-                Path(lef).read_text()).items() if cls.split()[0] == 'PAD')
+            with pads.lef_database([lef]) as database:
+                masters.update(master.getName() for library in database.getLibs()
+                               for master in library.getMasters() if master.isPad())
         if not masters:
             raise ValueError('no PDK CLASS PAD masters resolved')
         report['master_sources'] = sources

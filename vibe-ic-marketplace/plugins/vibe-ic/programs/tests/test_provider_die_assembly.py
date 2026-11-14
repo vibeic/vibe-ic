@@ -665,8 +665,10 @@ def ordinary_bond_geometry(monkeypatch, request):
     pair = tuple(purpose['gds'])
     assert pair in pairs
     lefs = pads.discover_io_lefs(str(volume.parent), volume.name)
-    masters = {name for lef in lefs for name, cls in pads.parse_lef_macro_classes(
-        lef.read_text()).items() if cls == 'PAD INOUT'}
+    with pads.lef_database(lefs) as database:
+        masters = {master.getName() for library in database.getLibs()
+                   for master in library.getMasters()
+                   if master.getType() == 'PAD_INOUT'}
     layout = k.Layout(); layout.read(str(gds))
     layout.cell('neutral_pad').name = sorted(masters)[0]
     layout.set_info(layout.find_layer(73, 4), k.LayerInfo(*pair))

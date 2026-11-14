@@ -82,21 +82,6 @@ PROGRAM = "pad_bterm_coincidence_check"
 SCHEMA = "vibe-ic/pad_bterm_coincidence/1"
 REPORT_REL = "reports/phase3/pad_bterm_coincidence.json"
 
-#: Tech LEF: a routing layer's own minimum width.
-_TECH_LAYER_RE = re.compile(r"^\s*LAYER\s+(\S+)", re.M)
-_TECH_WIDTH_RE = re.compile(r"^\s*WIDTH\s+([0-9.]+)\s*;", re.M)
-
-
-def layer_min_widths(text: str, units: int) -> Dict[str, int]:
-    """`{layer: minimum width in DEF units}` from a tech LEF."""
-    out: Dict[str, int] = {}
-    hits = list(_TECH_LAYER_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        w = _TECH_WIDTH_RE.search(text, m.end(), end)
-        if w:
-            out[m.group(1)] = int(round(float(w.group(1)) * units))
-    return out
 
 
 def _overlap(a: List[int], b: List[int]) -> Optional[List[int]]:
@@ -141,29 +126,49 @@ def decide(pin_rec: Dict[str, Any], term_layer: str, term_rect: List[int],
 def run(def_path: Path, tech_lef: Path, io_lefs: List[Path], *,
         odb_path: Optional[Path] = None, cell_lefs: List[Path] = ()
         ) -> Tuple[int, Dict[str, Any]]:
-    def _parsed(fn):
-        out = []
-        for lef in io_lefs:
-            try:
-                out.append(fn(Path(lef).read_text(errors="replace")))
-            except OSError:
-                out.append(None)
-        return out
-
-    pin_ports, _pp_conf = _srm.merge_source_records(
-        _parsed(PR.parse_lef_pin_ports), on_conflict="richer")
-    sizes, _sz_conf = _srm.merge_source_records(
-        _parsed(PR.parse_lef_macros), on_conflict="richer")
-    classes, _cl_conf = _srm.merge_source_records(
-        _parsed(PR.parse_lef_macro_classes), on_conflict="richer")
-    pin_roles, _pr_conf = _srm.merge_source_records(
-        _parsed(PR.parse_lef_pin_roles), on_conflict="richer")
+    port_sources, size_sources, class_sources, role_sources = [], [], [], []
+    for lef in io_lefs:
+        ports, sizes, classes, roles = {}, {}, {}, {}
+        try:
+            with PR.lef_database([lef], [tech_lef]) as database:
+                for library in database.getLibs():
+                    units = library.getDbUnitsPerMicron()
+                    for master in library.getMasters():
+                        name = master.getName()
+                        sizes[name] = (master.getWidth() / units, master.getHeight() / units)
+                        classes[name] = master.getType().replace("_", " ", 1)
+                        roles[name] = {terminal.getName(): (
+                            terminal.getIoType(), terminal.getSigType())
+                            for terminal in master.getMTerms()}
+                        master_ports = {terminal.getName(): [
+                            (shape.getTechLayer().getName(), (
+                                shape.xMin() / units, shape.yMin() / units,
+                                shape.xMax() / units, shape.yMax() / units))
+                            for pin in terminal.getMPins() for shape in pin.getGeometry()
+                            if shape.getTechLayer() is not None]
+                            for terminal in master.getMTerms()}
+                        master_ports = {name: shapes for name, shapes in master_ports.items() if shapes}
+                        if master_ports:
+                            ports[name] = master_ports
+        except OSError:
+            ports = sizes = classes = roles = None
+        port_sources.append(ports)
+        size_sources.append(sizes)
+        class_sources.append(classes)
+        role_sources.append(roles)
+    pin_ports, _pp_conf = _srm.merge_source_records(port_sources, on_conflict="richer")
+    sizes, _sz_conf = _srm.merge_source_records(size_sources, on_conflict="richer")
+    classes, _cl_conf = _srm.merge_source_records(class_sources, on_conflict="richer")
+    pin_roles, _pr_conf = _srm.merge_source_records(role_sources, on_conflict="richer")
     conflicting_classes = {conflict["key"] for conflict in _cl_conf}
 
     with PR.def_block(def_path, odb_path=odb_path, tech_lefs=[tech_lef],
                       lefs=[*io_lefs, *cell_lefs]) as block:
         units = block.getDbUnitsPerMicron()
-        widths = layer_min_widths(Path(tech_lef).read_text(), units)
+        with PR.lef_database([], [tech_lef]) as database:
+            tech = database.getTech()
+            widths = {layer.getName(): round(layer.getWidth() * units / tech.getDbUnitsPerMicron())
+                      for layer in tech.getLayers() if layer.getWidth() > 0}
 
         def terminal_row(pin_name, rec, terminal):
             component = terminal.getInst()

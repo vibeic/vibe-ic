@@ -2121,6 +2121,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         timing_scenes: Optional[Dict[str, str]] = None,
         *, floorplan_odb: Optional[Path] = None,
         native_config: Optional[Dict[str, object]] = None,
+        tech_lefs: Sequence[Path] = (),
         ) -> Tuple[int, Dict[str, object]]:
     # Name the run and its files independently of the container's bind mount.
     rec: Dict[str, object] = {"program": PROGRAM, "verdict": "REFUSE",
@@ -2260,34 +2261,45 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         raise Unavailable("NO_IO_LIBRARY",
                           "the selected PDK tree ships no IO cell LEF, so no "
                           "pad master exists to instantiate")
-    # ONE MACRO, SEVERAL LEFS, AND NO ARRIVAL ORDER. `dict.update` in
-    # discovery order is a last-wins merge: a LEF that mentions a macro
-    # without a CLASS or a SIZE overwrites one that gave it, and which one
-    # wins is decided by whatever order `discover_io_lefs` happened to
-    # return. Folding through `merge_source_records` groups by macro first
-    # and reduces second, so a source that says nothing cannot erase one
-    # that spoke, and the answer does not depend on the walk.
-    per_lef = [lef.read_text(errors="replace") for lef in lefs]
     macro_sources: Dict[str, List[Path]] = {}
     pin_roles: Dict[str, Dict[str, Tuple[str, str]]] = {}
     pin_role_conflicts: Dict[str, List[str]] = {}
-    for lef, text in zip(lefs, per_lef):
-        mentioned = (set(PR.parse_lef_macro_classes(text))
-                     | set(PR.parse_lef_macros(text)))
-        for master in mentioned:
-            macro_sources.setdefault(master, []).append(lef)
-        for master, roles in PR.parse_lef_pin_roles(text).items():
-            if master in pin_roles and pin_roles[master] != roles:
-                pin_role_conflicts.setdefault(master, []).extend(
-                    str(x) for x in (macro_sources.get(master) or [lef]))
-                continue
-            pin_roles[master] = roles
-    classes, class_conflicts = _srm.merge_source_records(
-        (PR.parse_lef_macro_classes(text) for text in per_lef),
-        on_conflict="richer")
-    sizes, size_conflicts = _srm.merge_source_records(
-        (PR.parse_lef_macros(text) for text in per_lef),
-        on_conflict="richer")
+    pin_ports: Dict[str, Dict[str, List[Tuple[str, Tuple[
+        float, float, float, float]]]]] = {}
+    source_classes, source_sizes = [], []
+    for lef in lefs:
+        classes, sizes = {}, {}
+        with PR.lef_database([lef], tech_lefs) as database:
+            for library in database.getLibs():
+                units = library.getDbUnitsPerMicron()
+                for master in library.getMasters():
+                    name = master.getName()
+                    macro_sources.setdefault(name, []).append(lef)
+                    classes[name] = master.getType().replace("_", " ", 1)
+                    sizes[name] = (master.getWidth() / units, master.getHeight() / units)
+                    roles = {terminal.getName(): (
+                        terminal.getIoType(), terminal.getSigType())
+                        for terminal in master.getMTerms()}
+                    if name in pin_roles and pin_roles[name] != roles:
+                        pin_role_conflicts.setdefault(name, []).extend(
+                            str(x) for x in macro_sources[name])
+                    else:
+                        pin_roles[name] = roles
+                    if tech_lefs:
+                        master_ports = {terminal.getName(): [
+                            (shape.getTechLayer().getName(), (
+                                shape.xMin() / units, shape.yMin() / units,
+                                shape.xMax() / units, shape.yMax() / units))
+                            for pin in terminal.getMPins() for shape in pin.getGeometry()
+                            if shape.getTechLayer() is not None]
+                            for terminal in master.getMTerms()}
+                        master_ports = {pin: shapes for pin, shapes in master_ports.items() if shapes}
+                        if master_ports:
+                            pin_ports.setdefault(name, master_ports)
+        source_classes.append(classes)
+        source_sizes.append(sizes)
+    classes, class_conflicts = _srm.merge_source_records(source_classes, on_conflict="richer")
+    sizes, size_conflicts = _srm.merge_source_records(source_sizes, on_conflict="richer")
     if class_conflicts or size_conflicts:
         rec["io_library_lef_conflicts"] = {
             "macro_class": class_conflicts, "macro_size": size_conflicts,
@@ -2402,15 +2414,6 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                        + list(plan.get("ring_connectors") or []))
         connect_bonded_ring_rails(supply_group, plan, pin_roles,
                                   power_net, ground_net, signal_pads=list(chosen.values()))
-        # How far the PDN ring must stay from the pad edge for pdngen to strap
-        # this pair to it (see `_supply_pad_strap_reach`); the runner reserves
-        # it in the core inset. The first LEF to give a master its pins is
-        # kept, as `pin_roles` keeps it.
-        pin_ports: Dict[str, Dict[str, List[Tuple[str, Tuple[
-            float, float, float, float]]]]] = {}
-        for text in per_lef:
-            for master, master_pins in PR.parse_lef_pin_ports(text).items():
-                pin_ports.setdefault(master, master_pins)
         rotations, rotation_basis = _rotations(cfgs)
         strap_reach = _supply_pad_strap_reach(pair, pin_ports, sizes,
                                               pad_connect_layers, rotations)
@@ -2479,7 +2482,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                               f"requested_pairs={pair_count}, plan_die_um={die:g}, "
                               f"prior_floorplan_die_um={[(prior_box[2] - prior_box[0]) / units, (prior_box[3] - prior_box[1]) / units]}")
             library = PR.IoLibrary(
-                lefs, PR.discover_io_site_declarations(pdk_root, pdk))
+                lefs, PR.discover_io_site_declarations(pdk_root, pdk), tech_lefs=tech_lefs)
             site = library.resolve_site(str(decls.values.get("PAD_SITE_NAME") or ""))
             if not site or not site.get("size") or site.get("class") != "PAD":
                 raise Refusal("SUPPLY_ENTRY_SITE_UNRESOLVED",
@@ -2902,6 +2905,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("project", nargs="?", default=".")
     ap.add_argument("--pdk-root", default=None)
     ap.add_argument("--pdk", default=None)
+    ap.add_argument("--tech-lef", action="append", default=[], type=Path,
+                    help="selected technology LEF for native supply-pin geometry")
     ap.add_argument("--power-net", default=None)
     ap.add_argument("--ground-net", default=None)
     ap.add_argument("--supply-plan", default=None)
@@ -2938,7 +2943,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.pad_connect_layers else None,
             json.loads(args.timing_scenes) if args.timing_scenes else None,
             floorplan_odb=args.floorplan_odb,
-            native_config=json.loads(args.native_config.read_text()) if args.native_config else None)
+            native_config=json.loads(args.native_config.read_text()) if args.native_config else None,
+            tech_lefs=args.tech_lef)
     except Unavailable as exc:
         rc, rec = 2, {"program": PROGRAM, "verdict": "NOT_AVAILABLE",
                       "rule": exc.rule, "findings": [exc.message]}

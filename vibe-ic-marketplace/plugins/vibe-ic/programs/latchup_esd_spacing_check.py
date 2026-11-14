@@ -204,7 +204,7 @@ def _is_tap_tokened(master: str) -> bool:
 _unreadable_recorded_lefs: List[str] = []
 
 
-def _recorded_noncore_masters(def_file: Path, reader=None, *,
+def _recorded_noncore_masters(def_file: Path, *,
                               roles_out: Optional[Dict[str, str]] = None) -> set[str]:
     """Reopen recorded native LEFs where this run's tools read them.
 
@@ -212,11 +212,7 @@ def _recorded_noncore_masters(def_file: Path, reader=None, *,
     Optionally publish all unambiguous roles to the spacing consumer. Missing,
     unreadable or conflicting classes grant no role and must remain undecided.
     """
-    from _pad_ring import parse_lef_macro_classes
-    # `_pdk_layer_authority._query` IS this tree's environment seam; `_pad_ring`
-    # wraps it for its own readers. Importing it directly keeps this gate's
-    # branch independent of that one.
-    from _pdk_layer_authority import _query as _pdk_read
+    from _pad_ring import lef_database
     del _unreadable_recorded_lefs[:]
 
     dp = def_file.absolute()
@@ -237,20 +233,15 @@ def _recorded_noncore_masters(def_file: Path, reader=None, *,
             lef = Path(path)
             if not lef.is_absolute():
                 lef = project / lef
-            # Parse declarations separately: a later duplicate must not silently
-            # overwrite an earlier CORE class with PAD/ENDCAP.
             try:
-                text = _pdk_read(lef, "read", reader=reader)
-            except OSError:
-                # A recorded LEF that cannot be read grants no exclusions AND is
-                # named, so the caller can disclose it. Returning silently here
-                # is what made an unreachable PDK indistinguishable from a PDK
-                # whose IO library declares nothing.
+                with lef_database([lef]) as database:
+                    for library in database.getLibs():
+                        for master in library.getMasters():
+                            classes.setdefault(master.getName(), set()).add(
+                                str(master.getType()).replace("_", " "))
+            except (OSError, RuntimeError):
                 _unreadable_recorded_lefs.append(str(lef))
                 return set()
-            for body in re.split(r"(?m)(?=^\s*MACRO\s+\S+)", text):
-                for master, cls in parse_lef_macro_classes(body).items():
-                    classes.setdefault(master, set()).add(cls)
         resolved = {master: next(iter(values)) for master, values in classes.items()
                     if len(values) == 1}
         if roles_out is not None:
@@ -262,10 +253,14 @@ def _recorded_noncore_masters(def_file: Path, reader=None, *,
 
 
 def _lef_roles(lefs):
-    from _pad_ring import parse_lef_macro_classes
+    from _pad_ring import lef_database
     from _source_record_merge import merge_source_records
-    roles, conflicts = merge_source_records(
-        [parse_lef_macro_classes(Path(path).read_text()) for path in lefs])
+    sources = []
+    for path in lefs:
+        with lef_database([path]) as database:
+            sources.append({master.getName(): str(master.getType()).replace("_", " ")
+                            for library in database.getLibs() for master in library.getMasters()})
+    roles, conflicts = merge_source_records(sources)
     for conflict in conflicts:
         roles.pop(conflict['key'], None)
     return roles
