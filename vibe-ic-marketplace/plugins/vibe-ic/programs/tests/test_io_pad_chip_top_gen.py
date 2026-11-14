@@ -1051,3 +1051,22 @@ def test_selected_container_resolves_relative_technology_lef(tmp_path, monkeypat
         cwd=working, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_selected_container_accepts_absolute_paths_from_unmounted_cwd(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    working = os.environ.get('VIBEIC_TEST_UNMOUNTED_CWD')
+    if not container or not working:
+        pytest.skip('requires selected container without the host working directory')
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology.lef'
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    result = subprocess.run([
+        sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
+        '--pdk', 'testpdk', '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', str(tech)],
+        cwd=working, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
