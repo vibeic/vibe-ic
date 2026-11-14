@@ -98,7 +98,6 @@ def test_a_host_that_does_have_the_pdk_still_reads_it(monkeypatch, tmp_path):
 
 # -- DIRECTION 2: the container has it, and the audit finds it there ----------
 def test_the_container_pdk_is_found_through_the_reader(tmp_path):
-    """Discovery and OpenDB consume the same real file in the EDA execution."""
     expected = _native_lefs(tmp_path)
     reader = _ImageReader({str(expected[0]): expected[0].read_text()})
     assert PR._pdk_trees(str(tmp_path), _TREE, reader=reader) == [tmp_path / _TREE]
@@ -109,7 +108,6 @@ def test_the_container_pdk_is_found_through_the_reader(tmp_path):
 
 
 def test_the_masters_come_back_from_the_container_copy(tmp_path):
-    """The test runs in EDA; OpenDB reads the actual mounted LEF bytes."""
     lib = PR.IoLibrary(_native_lefs(tmp_path))
     assert "PADX" in lib.masters, sorted(lib.masters)
     assert lib.unread_lefs == [], lib.unread_lefs
@@ -149,6 +147,12 @@ def test_selected_container_pdk_is_read_by_native_lef_reader(monkeypatch):
     monkeypatch.setenv("EDA_CONTAINER", container)
     lefs = PR.discover_io_lefs(root, _TREE)
     assert lefs
-    lib = PR.IoLibrary(lefs)
-    assert lib.resolved
-    assert lib.unread_lefs == []
+    import _container_exec as cex
+    import subprocess
+    code = ("import sys; sys.path.insert(0,sys.argv[1]); import _pad_ring as p; "
+            "lib=p.IoLibrary([__import__('pathlib').Path(x) for x in sys.argv[2:]]); "
+            "assert lib.resolved and not lib.unread_lefs")
+    result = subprocess.run(cex.docker_exec_argv(
+        container, "python3", "-c", code, str(PROGRAMS), *map(str, lefs)),
+        capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -2933,6 +2933,86 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pdk_root = args.pdk_root or os.environ.get("PDK_ROOT")
     pdk = args.pdk or os.environ.get("PDK")
 
+    import importlib.util
+    import _container_exec as cex
+    container = os.environ.get("EDA_CONTAINER") or os.environ.get("VIBEIC_EDA_CONTAINER")
+    if importlib.util.find_spec("odb") is None or (container and not cex.no_container_route()):
+        import librelane_contract as native
+        import vibeic_temp
+
+        plugin = Path(__file__).resolve().parent.parent
+        options = {
+            "pdk-root": pdk_root, "pdk": pdk,
+            "power-net": args.power_net, "ground-net": args.ground_net,
+            "supply-plan": args.supply_plan, "floorplan-odb": args.floorplan_odb,
+            "native-config": args.native_config, "tie-high-cell": args.tie_high_cell,
+            "tie-high-pin": args.tie_high_pin, "tie-low-cell": args.tie_low_cell,
+            "tie-low-pin": args.tie_low_pin, "tie-liberty": args.tie_liberty,
+            "pad-connect-layers": args.pad_connect_layers,
+            "timing-scenes": args.timing_scenes, "json": args.out_json,
+        }
+        forwarded = [str(Path(__file__).resolve()), str(project)]
+        for key, value in options.items():
+            if value is not None:
+                forwarded.extend(["--" + key, str(value)])
+        for lef in args.tech_lef:
+            forwarded.extend(["--tech-lef", str(lef)])
+        code = "import odb,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        if container and not cex.no_container_route():
+            import subprocess
+            result = subprocess.run(cex.docker_exec_argv(
+                container, "python3", "-c", code, *forwarded),
+                capture_output=True, text=True)
+            sys.stdout.write(result.stdout or "")
+            sys.stderr.write(result.stderr or "")
+            return result.returncode
+        image = native.resolve_image(project)
+        mounts = {str(plugin): "ro", str(project): "rw"}
+        for lef in args.tech_lef:
+            if lef.exists():
+                mounts.setdefault(str(lef.absolute()), "ro")
+        if pdk_root and Path(pdk_root).exists():
+            mounts.setdefault(str(Path(pdk_root).absolute()), "ro")
+        for value in (args.supply_plan, args.floorplan_odb, args.native_config,
+                      args.tie_liberty):
+            if value and Path(value).exists():
+                mounts.setdefault(str(Path(value).absolute()), "ro")
+        if args.native_config:
+            config = json.loads(Path(args.native_config).read_text())
+            pending = [config.get(key) for key in (
+                "PAD_VERILOG_MODELS", "VERILOG_INCLUDE_DIRS", "PAD_LEFS",
+                "CELL_LEFS", "EXTRA_LEFS", "MACRO_LEFS", "TECH_LEFS")]
+            pending.extend(macro.get("lef") for macro in (config.get("MACROS") or {}).values()
+                           if isinstance(macro, dict))
+            while pending:
+                value = pending.pop()
+                if isinstance(value, dict):
+                    pending.extend(value.values())
+                elif isinstance(value, list):
+                    pending.extend(value)
+                elif isinstance(value, str) and Path(value).exists():
+                    mounts.setdefault(str(Path(value).absolute()), "ro")
+        if args.timing_scenes:
+            for value in json.loads(args.timing_scenes).values():
+                if value and Path(value).exists():
+                    mounts.setdefault(str(Path(value).absolute()), "ro")
+        if args.out_json:
+            parent = Path(args.out_json).absolute().parent
+            while not parent.exists() and parent != parent.parent:
+                parent = parent.parent
+            mounts[str(parent)] = "rw"
+        network, command = native.native_tool_command(image, ["python3", "-c", code, *forwarded])
+        argv = ["docker", "run", *vibeic_temp.docker_mounts(), "--rm",
+                "--network", network, "--workdir", str(Path.cwd()),
+                "-e", "PYTHONDONTWRITEBYTECODE=1"]
+        for path, mode in mounts.items():
+            argv.extend(["-v", f"{path}:{path}:{mode}"])
+        result = native.run_container([*argv, "--entrypoint", command[0], image,
+                                       *command[1:]], supervised=True)
+        sys.stdout.write(result.stdout or "")
+        sys.stderr.write(result.stderr or "")
+        return result.returncode
+
     try:
         plan = json.loads(Path(args.supply_plan).read_text()) if args.supply_plan else None
         rc, rec = run(
