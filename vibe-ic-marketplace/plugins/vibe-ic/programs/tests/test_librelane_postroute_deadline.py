@@ -23,6 +23,7 @@ def test_deadline_bench_reuses_the_executed_population(tmp_path, monkeypatch):
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({'chip_top_verilog': 'wrapper.v'}))
     (tmp_path / 'wrapper.v').write_text('module physical_chip; endmodule')
+    (tmp_path / 'native.sdc').write_text('set_units -time ns\n')
     case = {'path': str(tb), 'text': tb.read_text(), 'module': 'scenario'}
     text, observation = sgs._bound_arithmetic_case(tmp_path, case, 'logical_core',
         {'rebound': True, 'dut_module': 'physical_chip'}, [], netlist=tmp_path / 'native.v',
