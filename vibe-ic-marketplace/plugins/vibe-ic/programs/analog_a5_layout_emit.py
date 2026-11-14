@@ -4467,6 +4467,10 @@ def pin_spec_for(ports: Sequence[str], rails: Optional[dict],
                        else "signal"),
                "width_lam": geo.wire.get(level, 1), "cuts": 1,
                "em": {"result": "NOT_MEASURED", "reason": i_src}}
+        if is_rail:
+            rec["width_lam"] = max(rec["width_lam"],
+                                  2 * geo.enc_half.get(level - 1, 0),
+                                  2 * geo.enc_half.get(level, 0))
         if i_ma is not None:
             # THE EM RULE: the tech LEF's own `DCCURRENTDENSITY AVERAGE` —
             # mA per um of width for a routing layer, mA per cut for a cut
