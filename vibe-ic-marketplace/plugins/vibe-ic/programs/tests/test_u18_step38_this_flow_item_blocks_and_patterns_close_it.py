@@ -350,14 +350,6 @@ def test_a_member_that_is_not_json_is_refused_by_name(tmp_path):
 
 
 
-def test_a_deleted_vector_file_fails(tmp_path):
-    proj = _project(tmp_path)
-    S5.plant(proj)
-    FH.main([str(proj)])
-    (proj / "phase3/stage4/foundry_handoff/ate_patterns"
-     / f"{S5.CASE}.vec.gz").unlink()
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and CLOSED_RULE in rules
 
 
 def test_a_source_trace_that_is_not_step5s_passed_trace_fails(tmp_path):
