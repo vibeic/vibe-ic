@@ -147,3 +147,34 @@ def test_register_bus_variant_keeps_the_package_symbol(declaration, tmp_path):
     result = subprocess.run(['verilator', '--lint-only', '--timing', '-Wno-fatal', '--top-module', fixture.CASE['name'],
         str(rtl / 'fabric_pkg.sv'), str(pkg), str(rtl / 'block_cipher_core.sv'), str(tb)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_native_port_consumer_keeps_its_frozen_implementation(tmp_path):
+    rtl = tmp_path / 'phase2/stage1/rtl'
+    rtl.mkdir(parents=True)
+    (rtl / 'reflect_unit.sv').write_text("module reflect_unit #(parameter MODE=1, W=8)(input clk,rst_n,input [W-1:0] message,output [W-1:0] digest); assign digest=MODE ? ~message : message; endmodule\n")
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L9_INTEGRATION_SPEC.json').write_text(json.dumps({'top_module':'reflect_unit'}))
+    (docs / 'L10_TEST_CASES.json').write_text(json.dumps({'test_cases': [{
+        'name':'frozen_echo','kind':'known_answer_vector','algorithm':'echo',
+        'inputs':{'message':'ab'},'expected_outputs':{'digest':'ab'},
+        'parameters':{},'source':'input_document','evidence':'input/docs/contract.md',
+        'citation':'MODE=0 echo example','transport':{'kind':'port_mapped'}}]}))
+    contract = tmp_path / 'input/docs/contract.md'
+    contract.parent.mkdir(parents=True)
+    contract.write_text('MODE=0, W=8: message ab produces digest ab. The implemented top is already elaborated with these settings.\n')
+    config = tmp_path / 'work/flow/native_overrides.json'
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({'SYNTH_PARAMETERS':['MODE=0','W=8']}))
+    implemented = tmp_path / 'implemented.sv'
+    implemented.write_text('module reflect_unit(input clk,rst_n,input [7:0] message,output [7:0] digest); assign digest=message; endmodule\n')
+    ports = [('input','','clk'),('input','','rst_n'),('input','[7:0]','message'),('output','[7:0]','digest')]
+    report = {}
+    assert producer.emit_unit_tbs(tmp_path, top='reflect_unit', dut_ports=ports, report=report, scaffold=False) == 1, report
+    tb = tmp_path / 'phase2/stage1/sim/tb/frozen_echo.v'
+    build_dir = tmp_path / 'build'
+    build = subprocess.run(['verilator','--binary','--timing','-j','2','-Wno-fatal','--top-module','frozen_echo','--Mdir',str(build_dir),str(implemented),str(tb)],capture_output=True,text=True)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([str(build_dir / 'Vfrozen_echo')],capture_output=True,text=True)
+    assert run.returncode == 0 and 'PASS' in run.stdout, run.stdout + run.stderr

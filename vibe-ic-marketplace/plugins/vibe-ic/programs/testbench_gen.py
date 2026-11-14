@@ -2059,7 +2059,7 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
     ic_class = _detect_ic_class(project)
     scope = scaffold_kind_scope(kind)
     emitted = 0
-    known_answer_binding = []
+    known_answer_binding = [({}, ports, None)] if dut_ports is not None else []
     for c in cases:
         # ORGANIC #761 — the REAL oracle emitters run for EVERY case. Both are
         # content-keyed and fail-closed (a closed-form declared function for the
