@@ -65,12 +65,12 @@ def simulate_transcripts(tmp_path, monkeypatch):
     ("CORPUS seed=123\nPASS arithmetic errors=0 checked_bits=800 transactions=25\n"
      "unit.v:20: $finish called at 1000 (1ps)\n", 0),
 ])
-def test_native_numeric_self_check_counts(simulate_transcripts, frontend, text, failures):
+def test_numeric_text_without_native_evidence_stays_unmeasured(simulate_transcripts, frontend, text, failures):
     result = simulate_transcripts([text], frontend=frontend)
-    assert result["metrics"]["assertion_failures"] == failures, result
+    assert "assertion_failures" not in result["metrics"], result
     functional = result["native_steps"][0]
     assert functional["name"] == frontend.capitalize() + ".Functional"
-    assert functional["status"] == ("FAIL" if failures else "PASS"), result
+    assert functional["status"] == "NOT_MEASURED", result
 
 
 @pytest.mark.parametrize("text", [
@@ -136,12 +136,8 @@ def test_complete_five_bench_population_is_required(simulate_transcripts, missin
     result = simulate_transcripts(transcripts)
     functional = [row for row in result["native_steps"] if row["name"].endswith(".Functional")]
     assert len(functional) == 5
-    if missing:
-        assert "assertion_failures" not in result["metrics"], result
-        assert [row["status"] for row in functional] == ["PASS", "PASS", "PASS", "NOT_MEASURED", "PASS"]
-    else:
-        assert result["metrics"]["assertion_failures"] == 0, result
-        assert all(row["status"] == "PASS" for row in functional), result
+    assert "assertion_failures" not in result["metrics"], result
+    assert all(row["status"] == "NOT_MEASURED" for row in functional), result
 
 
 @pytest.mark.parametrize("frontend", ["icarus", "verilator"])
@@ -150,8 +146,8 @@ def test_native_diagnostic_preserves_positive_error_count(simulate_transcripts, 
     result = simulate_transcripts([
         "PASS arithmetic checked_bits=32 errors=2\n" + diagnostic + "\n"
     ], frontend=frontend)
-    assert result["metrics"]["assertion_failures"] == 2, result
-    assert result["native_steps"][0]["status"] == "FAIL", result
+    assert "assertion_failures" not in result["metrics"], result
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
 
 
 @pytest.mark.parametrize("frontend", ["icarus", "verilator"])

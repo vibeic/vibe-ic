@@ -32,10 +32,20 @@ cases["wrong_dut_unchecked"] = cases["no_checks_printed_count"]
 cases["malformed_checked_count"] = ('initial begin ' + drive +
     '$display("PASS check_inverter checked_bits=2x errors=0"); $finish; end')
 
+cases["input_only_check"] = ('integer errors=0; initial begin ' + drive +
+    'if(a!==0) errors=errors+1; $display("PASS check_inverter checked_bits=2 errors=%0d",errors); $finish; end')
+cases["output_without_failure_action"] = ('initial begin ' + drive +
+    'if(z!==0) $display("observed"); $display("PASS check_inverter checked_bits=2 errors=0"); $finish; end')
+cases["native_errors_printed_zero"] = cases["positive_errors"].replace(
+    '$display("FAIL check_inverter checked_bits=%0d errors=%0d",checked_bits,errors);',
+    '$display("ERROR_COUNT errors=%0d",errors); $display("PASS check_inverter checked_bits=2 errors=0");')
 
 @pytest.mark.parametrize("name,expected,failures", [
     ("positive_checks", "PASS", 0),
     ("positive_errors", "FAIL", 2),
+    ("native_errors_printed_zero", "FAIL", 2),
+    ("input_only_check", "NOT_MEASURED", None),
+    ("output_without_failure_action", "NOT_MEASURED", None),
     ("only_errors_no_checks", "NOT_MEASURED", None),
     ("missing_checked_count", "NOT_MEASURED", None),
     ("zero_checked_bits", "NOT_MEASURED", None),
