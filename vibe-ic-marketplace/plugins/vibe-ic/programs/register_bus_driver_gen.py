@@ -465,6 +465,104 @@ def resolve_register_plan(case: dict, l4: dict, l15: dict,
     }, ""
 
 
+def resolve_gcm_plan(case: dict, l4: dict, l15: dict, plan: dict):
+    """Resolve the supplied INIT/AAD/TEXT/TAG procedure; never invent encodings."""
+    regs = [r for r in (l4.get("registers") or []) if isinstance(r, dict)]
+    ctrl = next((r for r in regs if _CTRL_RE.match(str(r.get("name") or ""))), None)
+    phase_reg = next((r for r in regs if _norm(r.get("name")) == _norm("CTRL_GCM_SHADOWED")), None)
+    if ctrl is None or phase_reg is None:
+        return None, "GCM procedure needs a declared control/CTRL_GCM_SHADOWED register"
+    fields = {role: _field_bit(ctrl, (_norm(role),)) for role in ("MODE", "KEY_LEN", "OPERATION")}
+    phase = _field_bit(phase_reg, (_norm("PHASE"),))
+    valid = _field_bit(phase_reg, (_norm("NUM_VALID_BYTES"),))
+    if any(v is None for v in fields.values()) or phase is None or valid is None:
+        return None, "GCM procedure control fields are unresolved in L4"
+    if plan.get("idle_bit") is None or plan.get("input_ready_bit") is None:
+        return None, "GCM procedure requires documented IDLE and INPUT_READY status fields"
+    controls = {}
+    for op in ("AES_ENC", "AES_DEC"):
+        value = 0
+        for role, mnemonic in (("MODE", "AES_GCM"), ("KEY_LEN", f"AES_{case['parameters']['key_len']}"), ("OPERATION", op)):
+            encoded = _encoding_value(l15, role, mnemonic)
+            if encoded is None:
+                return None, f"GCM procedure has no input encoding for {role}={mnemonic}"
+            value |= encoded << fields[role][1]
+        controls[op] = value
+    phases = {}
+    for name in ("GCM_INIT", "GCM_AAD", "GCM_TEXT", "GCM_TAG"):
+        encoded = _encoding_value(l15, "PHASE", name)
+        if encoded is None:
+            return None, f"GCM procedure has no input PHASE encoding for {name}"
+        phases[name] = (encoded << phase[1]) | (16 << valid[1])
+    field = next(f for f in phase_reg['fields'] if _norm(f.get('field_name') or f.get('name')) == _norm('PHASE'))
+    if 'msb' not in field:
+        return None, "GCM PHASE field width is not stated in L4"
+    mask = ((1 << (int(field['msb']) - phase[1] + 1)) - 1) << phase[1]
+    if not all(i in plan[role] for role in ("iv", "data_in", "data_out") for i in range(4)):
+        return None, "GCM procedure needs the declared 128-bit IV/input/output register groups"
+    if len(_kav.normalise_hex(case['inputs']['plaintext']) or '') != 32:
+        return None, "GCM supplementary procedure currently supports one complete 128-bit input block"
+    return {'controls':controls,'phases':phases,'phase_mask':mask,
+            'phase_addr':int(str(phase_reg['address']),16),
+            'phase_shadowed':'shadow' in _norm(phase_reg.get('name'))}, ''
+
+
+def emit_gcm_procedure(case, plan, key_words, plaintext_words, address, word, wait):
+    """A relational check after the unchanged KAT, not a new GCM KAT."""
+    g = plan['gcm'];out = [
+        '    // GCM self-consistent encrypt/decrypt and tag check.',
+        '    // Input procedure; not an independent GCM known-answer vector.',
+        '    // Nonce is a chosen all-zero 96-bit test stimulus; AAD reuses input plaintext.',
+    ]
+    def phase(name):
+        out.extend(wait(plan['idle_bit'], 'GCM phase change: idle'))
+        for _ in range(2 if g['phase_shadowed'] else 1):
+            out.append(f"    bus_write({address(g['phase_addr'])}, {word(g['phases'][name])});")
+        out.append(f"    bus_read({address(g['phase_addr'])}, rdata);")
+        out.append(f"    if ((rdata & {word(g['phase_mask'])}) !== {word(g['phases'][name] & g['phase_mask'])}) $fatal(1, \"GCM phase write not accepted\");")
+    def write_block(values):
+        out.extend(wait(plan['input_ready_bit'], 'GCM input ready'))
+        for i,v in enumerate(values):out.append(f"    bus_write({address(plan['data_in'][i])}, {v});")
+    def read_block(target=None, expected=None):
+        out.extend(wait(plan['done_bit'], 'GCM output valid'))
+        for i in range(4):
+            out.append(f"    bus_read({address(plan['data_out'][i])}, rdata);")
+            if target:out.append(f"    {target}[{i}] = rdata;")
+            if expected:
+                out.append(f"    if (rdata !== {expected[i]}) begin")
+                out.append('      errors = errors + 1;')
+                out.append(f'      $display("[TB {case["name"]}] FAIL: GCM recovered plaintext word {i}");')
+                out.append('    end')
+    # NIST SP800-38D7.1: [len(A)]64 || [len(C)]64, bit lengths, most-significant byte first.
+    lengths = (128).to_bytes(8,'big') + (128).to_bytes(8,'big')
+    length_words = [word(v) for v in _words(lengths.hex(),plan['endianness'])]
+    pt = [word(v) for v in plaintext_words]
+    for op in ('AES_ENC','AES_DEC'):
+        out.append(f'    // GCM {"encryption" if op=="AES_ENC" else "decryption"}: same key/nonce/AAD.')
+        out.extend(wait(plan['idle_bit'], 'GCM configuration: idle'))
+        for _ in range(2 if plan['ctrl_shadowed'] else 1):
+            out.append(f"    bus_write({address(plan['ctrl_addr'])}, {word(g['controls'][op])});")
+        phase('GCM_INIT')
+        out.extend(wait(plan['idle_bit'], 'GCM key initialization: idle'))
+        for i,addr in sorted(plan['key'].items()):out.append(f"    bus_write({address(addr)}, {word(key_words[i] if i<len(key_words) else 0)});")
+        for addr in plan.get('key_share1',{}).values():out.append(f"    bus_write({address(addr)}, {word(0)});")
+        out.extend(wait(plan['idle_bit'], 'GCM IV initialization: idle'))
+        for i in range(4):out.append(f"    bus_write({address(plan['iv'][i])}, {word(0)});")
+        phase('GCM_AAD');write_block(pt)
+        phase('GCM_TEXT')
+        write_block(pt if op=='AES_ENC' else [f'gcm_ciphertext[{i}]' for i in range(4)])
+        read_block(target='gcm_ciphertext' if op=='AES_ENC' else None,expected=pt if op=='AES_DEC' else None)
+        phase('GCM_TAG');write_block(length_words)
+        read_block(target='gcm_tag_enc' if op=='AES_ENC' else 'gcm_tag_dec')
+    for i in range(4):
+        out.append(f'    if (gcm_tag_dec[{i}] !== gcm_tag_enc[{i}]) begin')
+        out.append('      errors = errors + 1;')
+        out.append(f'      $display("[TB {case["name"]}] FAIL: GCM tag word {i} differs");')
+        out.append('    end')
+    out.append('    $display("GCM self-consistent checks completed; no independent GCM expected tag was used.");')
+    return out
+
+
 def _words(hexval: str, order: str) -> List[int]:
     """A hex value as 32-bit register words, in the order the design states."""
     b = bytes.fromhex(hexval)
@@ -1856,6 +1954,13 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
     L.append(f"// done bit    : {plan['done_field']} @ bit {plan['done_bit']} "
              f"of the status register (0x{plan['status_addr']:x})")
     L.append(f"module {name};")
+    if plan.get("gcm"):
+        if _DW != 32:
+            raise ValueError("GCM supplementary procedure requires declared 32-bit register words")
+        for role in ("gcm_ciphertext", "gcm_tag_enc", "gcm_tag_dec"):
+            L.append(f"  reg [31:0] {role} [0:3];")
+    if plan.get("gcm_inactive"):
+        L.append("  // GCM supplement inactive: " + plan["gcm_inactive"])
     L.append("  integer errors = 0;")
     L.append("  integer wait_cycles = 0;")
     L.append("  integer stall = 0;")
@@ -2134,6 +2239,10 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
     if case.get("round_trip"):
         L.append("    // Input-requested round-trip: decrypt the checked ciphertext on the same DUT.")
         _sequence(plan["reverse_ctrl_value"], ct_w, pt_w, False)
+    if plan.get("gcm"):
+        def gcm_wait(bit, reason):
+            return [f'    wait_bit({_al(st)}, {bit}, "{reason}");']
+        L.extend(emit_gcm_procedure(case, plan, key_w, pt_w, _al, _dl, gcm_wait))
     L.append("    if (errors != 0) begin")
     L.append(f'      $display("[TB {name}] FAIL: %0d mismatch(es) against '
              f'{case.get("citation")}", errors);')

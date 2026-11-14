@@ -208,6 +208,7 @@ re-rendering is a re-run of that track, not a separate skill invocation.
 
 When the input affirmatively requires paired or round-trip verification, author `round_trip: true` in L10 with the cited input sentence as `round_trip_source`.
 A prohibition, an optional mention, or background text is not a requirement; the Program only consumes the typed field and never infers it from wording.
+When the input requires the GCM procedure, author `gcm_round_trip: true` with `gcm_procedure_evidence` citing the supplied procedure; do not promote capability documentation into required verification.
 
 The skills that DO ship for this stage are this `phase1` skill and the two
 verification-tier reviewers `phase1-output-verify` and
