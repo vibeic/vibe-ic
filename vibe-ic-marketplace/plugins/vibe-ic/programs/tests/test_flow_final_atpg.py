@@ -78,3 +78,91 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
     if coverage is not None and measured and atpg_exit == 0 and coverage == coverage:
         assert native.metrics["final_test_pattern_coverage"] == coverage
         assert native.metrics["test_coverage_pct"] == 100
+
+
+@pytest.mark.parametrize("shape", ["pdk_blackbox_only", "empty_pad"])
+def test_final_atpg_refuses_blackboxed_pad_models(tmp_path, monkeypatch, shape):
+    import shutil
+    import flow_atpg
+
+    model_dir = tmp_path / "isolated_pad"
+    model_dir.mkdir()
+    pad = model_dir / "pad.v"
+    if shape == "pdk_blackbox_only":
+        candidates = list(Path("/nix/store").glob(
+            "*-vibeic-pdks-*/gf180mcuD/libs.ref/gf180mcu_fd_io/verilog/gf180mcu_fd_io__blackbox_pp.v"))
+        assert candidates, "native stock GF180 PDK required"
+        shutil.copyfile(candidates[0], pad)
+    else:
+        pad.write_text("module gf180mcu_fd_io__in_c(input PU,PD,PAD,output Y,inout DVDD,DVSS,VDD,VSS); endmodule\n")
+    netlist = tmp_path / "core.v"
+    netlist.write_text("module core(input d,output y);\ngf180mcu_fd_io__in_c u(.PAD(d),.Y(y));\nendmodule\n")
+    std = tmp_path / "std.v"
+    std.write_text("module INV(input A,output Y); assign Y=~A; endmodule\n")
+
+    original_run = adapters.Commands.run
+
+    def unexpected_run(self, argv, **kwargs):
+        if "fault_atpg_run.py" in str(argv[1] if len(argv) > 1 else ""):
+            pytest.fail("blackboxed pad must not publish measured Fault coverage")
+        return original_run(self, argv, **kwargs)
+
+    monkeypatch.setattr(adapters.Commands, "run", unexpected_run)
+    result = flow_atpg.stuck_at(tmp_path, tmp_path / "native", state={"nl": str(netlist)},
+        config={"CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(std)],
+                "PAD_VERILOG_MODELS": [str(pad)]})
+    assert result["ran"] is False
+    assert result["exit_code"] is None
+    assert "gf180mcu_fd_io__in_c" in result["detail"]
+    assert "final_test_pattern_coverage" not in result.get("metrics", {})
+    assert not (tmp_path / "native/fault_atpg_run.json").exists()
+
+
+@pytest.mark.parametrize("pg_role,expected_call", [(True, True), (False, False)])
+@pytest.mark.parametrize("std_timing", [False, True], ids=["logic", "unrelated_timing"])
+def test_final_atpg_empty_fill_uses_existing_native_pg_exemption(tmp_path, monkeypatch,
+                                                               pg_role, expected_call, std_timing):
+    import atpg_pattern_replay as replay
+    import flow_atpg
+    from types import SimpleNamespace
+
+    std = tmp_path / "std.v"
+    std.write_text("module INV(input A,output Y); assign Y=~A; endmodule\n")
+    if std_timing:
+        with std.open("a") as output:
+            output.write("module TIMING(input A,output Y); assign Y=A;\n"
+                         "specify ifnone (posedge A => (Y:A))=(1,1); endspecify\n"
+                         "endmodule\n")
+    pads = tmp_path / "pads"
+    pads.mkdir()
+    pad = pads / "fill.v"
+    pad.write_text("module FILL(inout VDD,VSS); endmodule\n")
+    netlist = tmp_path / "core.v"
+    netlist.write_text("module core(input d,output y,inout VDD,VSS);\nFILL fill0(.VDD(VDD),.VSS(VSS));\nINV inv0(.A(d),.Y(y));\nendmodule\n")
+    monkeypatch.setattr(flow_dft_steps, "scan_intent", lambda project: (
+        {"clock": "clk", "scan_in": "sin", "scan_out": "sout", "scan_enable": "shift",
+         "metadata": {"order": ["stage0"]}},
+        {"signal": "rst", "shift_value": 0}))
+    # This adapter test supplies the existing native reader's result; the retained
+    # SPM run independently exercises the real OpenDB MTerm roles.
+    def native_chain(database, config, controls):
+        assert set(controls) == {"clock", "scan_in", "scan_out", "scan_enable", "reset"}
+        assert all(isinstance(value, str) for value in controls.values())
+        return SimpleNamespace(pg_only_masters=frozenset({"FILL"}) if pg_role else frozenset())
+
+    monkeypatch.setattr(replay, "_native_chain", native_chain)
+    monkeypatch.setattr(flow_atpg, "declared_stuck_at_checks", lambda project: [])
+    original_run = adapters.Commands.run
+    calls = []
+
+    def run(self, argv, **kwargs):
+        if "fault_atpg_run.py" not in str(argv[1] if len(argv) > 1 else ""):
+            return original_run(self, argv, **kwargs)
+        calls.append(argv)
+        return None
+
+    monkeypatch.setattr(adapters.Commands, "run", run)
+    flow_atpg.stuck_at(tmp_path, tmp_path / "native", state={"nl": str(netlist)},
+        config={"CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(std)],
+                "PAD_VERILOG_MODELS": [str(pad)]})
+    assert bool(calls) == expected_call

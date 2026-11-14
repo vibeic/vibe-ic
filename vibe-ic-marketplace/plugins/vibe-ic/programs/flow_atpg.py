@@ -320,9 +320,35 @@ def stuck_at(project, directory, *, state, config):
     state, config = state or {}, config or {}
     clock = config.get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
+    from sdf_gate_sim import netlist_used_cells, verilog_model_closure
     models = [Path(str(path)) for path in config.get("CELL_VERILOG_MODELS") or []]
     primitives = [path.parent / "primitives.v" for path in models if (path.parent / "primitives.v").is_file()]
     models = list(dict.fromkeys([*primitives, *models]))
+    pads = [Path(str(path)) for path in config.get("PAD_VERILOG_MODELS") or []]
+    if state.get("nl"):
+        used = netlist_used_cells(Path(state["nl"]).read_text())
+        closure = verilog_model_closure([*models, *pads], used)
+        blackboxed = set(closure["blackboxed"]) & set(
+            verilog_model_closure(pads, used)["blackboxed"]) if pads else set()
+        if blackboxed:
+            from atpg_pattern_replay import _native_chain, _pg_models_without_outputs
+            pad_models = verilog_model_closure(pads, blackboxed)["files"]
+            exempt = _pg_models_without_outputs(pad_models,
+                blackboxed, directory / "pg_only_models", ["-Ttyp"])
+            if exempt:
+                try:
+                    controls, reset = scan_intent(project)
+                    controls = {key: controls[key] for key in ("scan_in", "scan_out", "scan_enable", "clock")}
+                    native = _native_chain(state.get("odb"), config,
+                                           {**controls, "reset": reset["signal"]})
+                    exempt &= native.pg_only_masters
+                except StepException:
+                    exempt = set()
+            blackboxed -= exempt
+            if blackboxed:
+                return {"ran": False, "exit_code": None,
+                        "detail": "Final ATPG pad models are blackboxed: " + ", ".join(sorted(blackboxed))}
+        models = list(map(Path, closure["files"])) or models
     if (not state.get("nl") or len(clocks) != 1 or not models
             or any(not path.is_file() for path in models)):
         return {"ran": False, "exit_code": None,
