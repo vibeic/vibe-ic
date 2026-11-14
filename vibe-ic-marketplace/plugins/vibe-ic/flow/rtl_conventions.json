@@ -1,0 +1,26 @@
+{
+  "register_initial_value": {
+    "authority": "Owner ruling 2026-11-13. Original design input has priority.",
+    "rows": [
+      {
+        "when": "value stated in the input",
+        "value": "stated value",
+        "mechanism": "input-specified reset or initialization"
+      },
+      {
+        "when": "no value stated; register has a reset",
+        "value": 0,
+        "mechanism": "reset assignment"
+      },
+      {
+        "when": "no value stated; register has no reset",
+        "value": 0,
+        "mechanism": "initial assignment"
+      }
+    ],
+    "startup_mechanism": "A register with a reset uses its reset assignment as the startup mechanism. Do not add a separate initial assignment unless the input explicitly requires one.",
+    "disclosure": "Write each assumed default visibly in RTL with a comment, and list the register, value and mechanism in the report.",
+    "physical_delivery": "On chip and IP routes, report an initial-only register as a nonblocking finding. Review technology support; do not invent a reset or block solely on this finding.",
+    "authority_boundary": "No testbench, scorer, reference answer or observed score supplies a design requirement. Scorers compile the submitted candidate without modifying it."
+  }
+}

@@ -1,5 +1,16 @@
 # Blind AI worklists — Shape B through the general flow
 
+Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
+before writing, repairing or reviewing RTL. A value stated in the original input
+wins. Otherwise every register defaults to zero, including internal state: use
+its reset assignment when it has a reset, and an `initial` assignment when it has
+none. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark assumed defaults visibly in RTL comments and list
+register, value and mechanism in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table supersedes older
+genre-specific defaults. Never derive values from a testbench, scorer, reference
+answer or score. The scorer must not modify candidates.
+
 Shape B changes the scorer-facing layout; it does not have a separate authoring
 path. Start every full run with:
 
