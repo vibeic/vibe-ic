@@ -1594,7 +1594,8 @@ def test_eqy_keeps_independent_outputs_separate_through_packed_inversion(tmp_pat
 
 
 @pytest.mark.parametrize("different", [False, True])
-def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, different):
+@pytest.mark.parametrize("slash_names", [False, True])
+def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, different, slash_names):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
     gold, gate, cells, pads = [tmp_path/n for n in ("gold.v", "gate.v", "cells.lib", "pads.v")]
@@ -1612,6 +1613,10 @@ def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, diff
         "assign \\_bus[1] =sel & din[1];\n"
         "OUTPAD po0(.A(\\_bus[0] ),.PAD(result[0]));\n"
         "OUTPAD po1(.A(\\_bus[1] ),.PAD(result[1]));endmodule\n")
+    if slash_names:
+        for source in (gold, gate):
+            source.write_text(source.read_text().replace("ps(", "\\ps/0 (")
+                              .replace("po0(", "\\po/0 ("))
     cells.write_text("library(neutral) {}\n")
     pads.write_text("(* blackbox *) module INPAD(inout PAD,output Y);endmodule\n"
                    "(* blackbox *) module OUTPAD(input A,inout PAD);endmodule\n")
@@ -1624,7 +1629,7 @@ def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, diff
     for side in ("gold", "gate"):
         module = json.loads((tmp_path/"core"/(side+".json")).read_text())["modules"]["unit"]
         bus = module["netnames"].get("_bus[0]") or module["netnames"]["_bus"]
-        assert bus["bits"][0] == module["ports"]["po0.A"]["bits"][0]
+        assert bus["bits"][0] == module["ports"]["po/0.A" if slash_names else "po0.A"]["bits"][0]
 
 
 @pytest.mark.parametrize("encoding", ["binary", "one-hot"])
