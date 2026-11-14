@@ -60,6 +60,13 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
         p["port"] == n and block.findInst(p["name"]).findITerm(p["terminal"]).getMTerm().getSigType()
         in ("POWER", "GROUND") for p in intent["pads"])]
     secondary = [n for n in intent["rails"] if n not in (powers[0], grounds[0])]
+    tech = db.getTech()
+    v_layer, h_layer = tech.findLayer(vertical), tech.findLayer(horizontal)
+    lower_layers = [layer for layer in tech.getLayers()
+                    if 0 < layer.getRoutingLevel() < v_layer.getRoutingLevel()
+                    and layer.getDirection() == v_layer.getDirection()]
+    lower = max(lower_layers, key=lambda layer: layer.getRoutingLevel(), default=None)
+    ring_vertical = lower.getName() if unbanded and lower is not None else vertical
     lines = [prefix, f"set_voltage_domain -name Core -power {{{powers[0]}}} -ground {{{grounds[0]}}} "
              + "-secondary_power {" + " ".join(secondary) + "}",
              f"define_pdn_grid -name a18_grid -starts_with POWER -pins {{{vertical} {horizontal}}}"]
@@ -69,7 +76,7 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                      + "-nets {" + " ".join(intent["rails"]) + "} -extend_to_core_ring")
     width_v, width_h = float(config["PDN_CORE_RING_VWIDTH"]), float(config["PDN_CORE_RING_HWIDTH"])
     if external:
-        lines.append(f"add_pdn_ring -grid a18_grid -layers {{{vertical} {horizontal}}} "
+        lines.append(f"add_pdn_ring -grid a18_grid -layers {{{ring_vertical} {horizontal}}} "
                      f"-widths {{{width_v} {width_h}}} "
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
                      f"-{'pad_offsets' if unbanded else 'core_offsets'} "
@@ -110,13 +117,8 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
     pin_layers = {l.getName() for inst in block.getInsts() for t in inst.getITerms()
                   if t.getNet() and t.getNet().getName() in intent["rails"] for l, _ in geometries(t)}
     pairs = {tuple(sorted((a, b), key=lambda n: db.getTech().findLayer(n).getRoutingLevel()))
-             for a in pin_layers | {vertical, horizontal} for b in (vertical, horizontal) if a != b}
-    tech = db.getTech()
-    v_layer, h_layer = tech.findLayer(vertical), tech.findLayer(horizontal)
-    lower_layers = [layer for layer in tech.getLayers()
-                    if 0 < layer.getRoutingLevel() < v_layer.getRoutingLevel()
-                    and layer.getDirection() == v_layer.getDirection()]
-    lower = max(lower_layers, key=lambda layer: layer.getRoutingLevel(), default=None)
+             for a in pin_layers | {vertical, horizontal, ring_vertical}
+             for b in {vertical, horizontal, ring_vertical} if a != b}
     normal, access = [], []
     for name in intent["core_instances"]:
         inst = block.findInst(name)
