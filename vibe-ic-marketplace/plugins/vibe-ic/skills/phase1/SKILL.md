@@ -206,6 +206,9 @@ re-rendering is a re-run of that track, not a separate skill invocation.
 | L13 | `L13_LAB_CALIBRATION.json` |
 | cross-layer | AI review each admitted fact at its real consumer field against the provided source; read native results in `reports/flow_engine.json` against original requirements and disclose `NOT_MEASURED` where evidence is absent |
 
+When the input affirmatively requires paired or round-trip verification, author `round_trip: true` in L10 with the cited input sentence as `round_trip_source`.
+A prohibition, an optional mention, or background text is not a requirement; the Program only consumes the typed field and never infers it from wording.
+
 The skills that DO ship for this stage are this `phase1` skill and the two
 verification-tier reviewers `phase1-output-verify` and
 `phase1-completeness-deep-review`. Step D1 of the canonical flow declares

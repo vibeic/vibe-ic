@@ -8,29 +8,40 @@ import known_answer_vector_tb_gen as generator
 import test_v1_17_39_plain_design_front_door_widths as fixture
 
 
-@pytest.mark.parametrize('input_text', [
-    'AES FIPS-197 verification must drive a complete encrypt/decrypt round-trip.',
-    'AES FIPS-197 verification must drive a complete encrypt/decrypt round-trip. Do not reset between encrypt and decrypt.',
-    'AES FIPS-197：經自建 TB 由 register interface 驅動完整 encrypt/decrypt round-trip。',
-])
-def test_explicit_roundtrip_reaches_the_consumed_case(input_text):
-    result = vectors.extract({'phase1_prompt.md': input_text})
-    assert result['vectors']
-    assert all(case.get('round_trip') is True for case in result['vectors']), 'The explicit input round-trip was lost before L10 consumption'
-    assert all('plaintext' in case['inputs'] and 'ciphertext' in case['expected_outputs'] for case in result['vectors'])
+NON_REQUIREMENTS = [
+    'Do not verify an encrypt/decrypt round-trip.',
+    'You must not test an encrypt/decrypt round-trip.',
+    'Encrypt/decrypt round-trip tests are optional.',
+    'Never run encrypt/decrypt round-trip verification.',
+    'The encrypt/decrypt round-trip test shall be skipped.',
+    'No requirement exists for an encrypt/decrypt round-trip test.',
+    'The device can perform an encrypt/decrypt round-trip; this describes capability, not a verification requirement.',
+    'Historical example: "Verify an encrypt/decrypt round-trip." This quoted example is not this request.',
+]
 
 
-@pytest.mark.parametrize('prompt', [
-    'AES FIPS-197 verification uses the named vectors.',
-    'AES FIPS-197: encryption only. Do not test decryption.',
-    'AES FIPS-197: do not require an encrypt/decrypt round-trip.',
-    'AES FIPS-197: does not require a complete encrypt/decrypt round-trip.',
+@pytest.mark.parametrize('sentence', NON_REQUIREMENTS + [
+    'Verification must drive a complete encrypt/decrypt round-trip.',
+    'Verification must drive a complete encrypt/decrypt round-trip. Do not reset between encrypt and decrypt.',
+    '經自建 TB 由 register interface 驅動完整 encrypt/decrypt round-trip。',
+    'Verification uses the named vectors.',
+    'Encryption only. Do not test decryption.',
+    'Do not require an encrypt/decrypt round-trip.',
+    'Does not require a complete encrypt/decrypt round-trip.',
 ])
-def test_unstated_or_excluded_pair_is_not_invented(prompt):
-    result = vectors.extract({'phase1_prompt.md': prompt,
-        'vendor_theory.md': 'Verification must drive a complete encrypt/decrypt round-trip.'})
-    assert result['vectors']
-    assert all(not case.get('round_trip') for case in result['vectors'])
+def test_prose_never_authors_a_roundtrip_flag_or_changes_the_plain_bench(sentence, tmp_path):
+    prefix = 'AES FIPS-197 verification. '
+    baseline = vectors.extract({'phase1_prompt.md': prefix})
+    extracted = vectors.extract({'phase1_prompt.md': prefix + sentence})
+    assert extracted == baseline, 'Only the Phase-1 author writes verification intent'
+    assert all('round_trip' not in case for case in extracted['vectors'])
+    project = fixture._project(tmp_path)
+    first = extracted['vectors'][0]
+    text, why = generator.emit_case_register_bus(project, first, 'block_cipher_core', fixture.PORTS)
+    expected, reason = generator.emit_case_register_bus(project, baseline['vectors'][0], 'block_cipher_core', fixture.PORTS)
+    assert text is not None, why
+    assert expected is not None, reason
+    assert text == expected
 
 
 def _project(tmp_path, reverse_encoding=True):
@@ -43,6 +54,11 @@ def _project(tmp_path, reverse_encoding=True):
         (project / 'phase1/generated_docs/L15_ENCODING_TABLES.json').write_text(json.dumps(table))
     case = copy.deepcopy(fixture.CASE)
     case['round_trip'] = True
+    sentence = 'Verify the complete encrypt/decrypt round-trip over the register bus.'
+    source = project/'input/docs/verification.md'
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(sentence)
+    case['round_trip_source'] = {'path':'input/docs/verification.md','sentence':sentence}
     return project, case
 
 
