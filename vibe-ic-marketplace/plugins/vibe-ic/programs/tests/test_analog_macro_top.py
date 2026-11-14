@@ -770,6 +770,10 @@ END VIA12
         return
     pdn.prepare_recipe(source, config, intent, "", recipe)
     lines = recipe.read_text().splitlines()
+    macro_grids = [line for line in lines if line.startswith("define_pdn_grid -macro")]
+    assert len(macro_grids) == 1
+    assert "regulator load" in macro_grids[0]
+    assert any(line.startswith("add_pdn_connect -grid a18_macros ") for line in lines)
     stripes = [line for line in lines if line.startswith("add_pdn_stripe")]
     rings = [line for line in lines if line.startswith("add_pdn_ring")]
     assert len(stripes) == 2 and all(rail_name in line for line in stripes)
