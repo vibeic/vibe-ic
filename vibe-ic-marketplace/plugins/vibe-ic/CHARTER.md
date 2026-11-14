@@ -83,6 +83,17 @@ reviewer writes down why the problem does not affect the chip. Review never move
 limit. It is a reading and a fix, not a new gate, receipt or lane (C4). These fixes
 are the extra value Vibe-IC adds on top of the tools.
 
+**C10. Fix the original problem with the smallest change.** Added by the owner on
+2026-11-14: "fixing PR/issue 不要越搞越複雜，用最小的方式、最小的改動去修正原來的問題." State the
+original problem in one sentence before writing a fix, and keep main's existing path;
+change only what that problem needs. A review asks two questions only: is the original
+problem fixed, and is anything worse than main? A defect a reviewer finds in behaviour
+that main already has is a separate known gap, written down, not folded into the same
+PR. When a PR or issue has been sent back about twice, or keeps growing new mechanism
+(parsers, analyses, inventories, readers) to answer counterexamples, stop and restart
+it from main as the smallest fix of the original problem. This binds authors,
+reviewers, the repo gatekeeper and the fork gatekeeper alike.
+
 ## Before any change
 
 1. Does a tool already do this? Then use the tool.

@@ -75,3 +75,12 @@ The owner's known landing workflow is `~/claude-leader/land_one.sh`; retain
 `gen_program_inventory.py`, `nda_diff_scan_check.py`, and
 `tools/release/assign_version.py` and use their actual instructions. This skill
 does not add another release policy or authorize a landing on its own.
+
+## Smallest fix of the original problem (Charter C10, owner 2026-11-14)
+
+Owner: "fixing PR/issue 不要越搞越複雜，用最小的方式、最小的改動去修正原來的問題." Before a fix, state the
+original problem in one sentence; keep main's existing path and change only what that problem needs. Review asks
+only: is the original problem fixed, and is anything worse than main? A defect found in behaviour main already has
+is a separate known gap, written down, never folded into the same PR. After about two SEND BACKs, or when a PR keeps
+adding new mechanism (parsers, analyses, inventories, readers) to answer counterexamples, stop and restart from main
+as the smallest fix of the original problem.
