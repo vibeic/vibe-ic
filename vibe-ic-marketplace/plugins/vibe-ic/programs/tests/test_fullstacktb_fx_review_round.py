@@ -111,19 +111,37 @@ def test_a_record_cannot_hide_a_run_case_as_no_oracle(tmp_path, arith_class,
 # ===========================================================================
 def test_gate_rederives_a_short_population_the_record_relabelled(
         tmp_path, arith_class, capsys):
-    proj = base._mk_project(tmp_path, die=True)
+    cases = [dict(case) for case in base.CASES]
+    cases[0].update(name="declared_population",
+                    stimulus="測試 ≥ 100 組 (x, y),全部對 golden model 一致")
+    proj = base._mk_project(tmp_path, die=True, cases=cases)
     sim = base._FakeSim(lambda case, nv: (min(nv, 50), min(nv, 50))
-                        if case == "random_equivalence" else (nv, nv))
+                        if case == "declared_population" else (nv, nv))
     rec = _fsf().generate(proj, "ctr", dispatch=sim,
                           model_resolver=base._resolver)
-    c = next(c for c in rec["cases"] if c["name"] == "random_equivalence")
+    c = next(c for c in rec["cases"] if c["name"] == "declared_population")
     assert c["state"] == "short_population"
     c["state"] = "passed"                  # ONLY the label; hashes untouched
     _fsf().record_path(proj).write_text(json.dumps(rec))
     rc, res, _ = base._run_gate(proj, tmp_path, capsys)
     assert rc == 2 and res["verdict"] == "NOT_MEASURED", res
-    assert res["rule"] == "functional_population_short"
+    assert res["rule"] == "functional_population_short", res
     assert res["counts"]["short"] == 1 and res["counts"]["executed"] == 2
+
+
+def test_relabelled_short_random_without_scenario_receipt_is_refused(tmp_path, arith_class, capsys):
+    proj = base._mk_project(tmp_path, die=True)
+    sim = base._FakeSim(lambda case, nv: (min(nv, 50), min(nv, 50))
+                        if case == "random_equivalence" else (nv, nv))
+    rec = _fsf().generate(proj, "ctr", dispatch=sim, model_resolver=base._resolver)
+    c = next(c for c in rec["cases"] if c["name"] == "random_equivalence")
+    assert c["state"] == "short_population"
+    c["state"] = "passed"
+    _fsf().record_path(proj).write_text(json.dumps(rec))
+    rc, res, _ = base._run_gate(proj, tmp_path, capsys)
+    assert rc == 2 and res["verdict"] == "NOT_MEASURED", res
+    assert res["rule"] == "functional_record_inconsistent", res
+    assert "scenario receipt differs" in res["rationale"]
 
 
 PROP_CORE = "dut_bus"
