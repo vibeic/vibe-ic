@@ -542,3 +542,32 @@ def test_a_special_net_off_its_pad_still_goes_back_to_the_router(tmp_path):
     moved = _ring_def("SPECIALNETS").replace("( 75000 640000 )", "( 1500000 1500000 )")
     rc, report = _run(tmp_path, moved, _TECH, [lef])
     assert report["connected_nets"] == [] and report["not_connected_nets"] == ["clk"]
+
+
+def _package_pad_status(project, lef):
+    import flow109_package_ready as readiness
+    result = readiness.execute(project, def_path=project / 'native.def',
+                               tech_lef=project / 'native-tech.lef', io_lefs=[lef])
+    return next(row['status'] for row in result['checks']
+                if row['check'] == 'pad_bterm_coincidence_check')
+
+
+def test_bus_pin_obstruction_is_not_terminal_metal(tmp_path):
+    lef = tmp_path / 'io.lef'
+    text = _io_macro('tl__bi', 60, 100, [('bus[0]', [('Metal5', (1, 1, 3, 3))])])
+    lef.write_text(text.replace('  END bus[0]\nEND tl__bi',
+        '  END bus[0]\n  OBS\n    LAYER Metal5 ;\n    RECT 20 20 25 25 ;\n  END\nEND tl__bi'))
+    physical = _def('N', (40000, 40000, 50000, 50000)).replace(
+        '( u_pad PAD )', '( u_pad bus[0] )')
+    rc, report = _run(tmp_path, physical, _M5_TECH, [lef])
+    assert rc == 0 and report['not_connected_nets'] == ['sig']
+    assert _package_pad_status(tmp_path, lef) == 'FAIL'
+
+
+def test_repeated_pin_retains_each_declared_shape(tmp_path):
+    lef = tmp_path / 'io.lef'
+    lef.write_text(_io_macro('tl__bi', 60, 100,
+        [('PAD', [('Metal5', (1, 1, 3, 3))]), ('PAD', [('Metal5', (20, 20, 25, 25))])]))
+    rc, report = _run(tmp_path, _def('N', (2000, 2000, 6000, 6000)), _M5_TECH, [lef])
+    assert rc == 0 and report['connected_nets'] == ['sig']
+    assert _package_pad_status(tmp_path, lef) == 'PASS'
