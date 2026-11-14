@@ -2961,8 +2961,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if container and not cex.no_container_route():
             import subprocess
             result = subprocess.run(cex.docker_exec_argv(
-                container, "python3", "-c", code, *forwarded),
-                capture_output=True, text=True)
+                container, "python3", "-c", code, *forwarded,
+                opts=("-w", str(Path.cwd()))), capture_output=True, text=True)
             sys.stdout.write(result.stdout or "")
             sys.stderr.write(result.stderr or "")
             return result.returncode
