@@ -410,10 +410,14 @@ def _resolve_implemented_ring(*, quiet_resistor=True, edit=None):
     if edit:
         choices, model = edit(choices, model)
     classes, sizes, roles = _inputs(lef)
-    return G.resolve_supply_pad_pair(
-        classes, sizes, roles, "lib__", "VPWR", "VGND", {}, SKY_TERMINALS,
-        liberty_texts=[lib], netlist_texts=[spice], core_liberty_text=SKY_CORE,
-        ring_implementation=choices, verilog_texts=[model])
+    import vibeic_temp
+    with vibeic_temp.TemporaryDirectory(prefix="pad_connector_") as folder:
+        path = Path(folder) / "connector.v"
+        path.write_text(model)
+        return G.resolve_supply_pad_pair(
+            classes, sizes, roles, "lib__", "VPWR", "VGND", {}, SKY_TERMINALS,
+            liberty_texts=[lib], netlist_texts=[spice], core_liberty_text=SKY_CORE,
+            ring_implementation=choices, verilog_models=[path])
 
 
 def test_implementation_masters_do_not_replace_the_pdk_core_pair():
