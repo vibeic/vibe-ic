@@ -18,11 +18,11 @@ directive "get that correct + verified before adding patterns"):
       combinational core, where the prose fully and unambiguously specifies:
         * the atomic core's function (a reduction/arith the registry can emit:
           a sum/`+`-reduction of N flattened elements, today),
-        * the wrapper plumbing: a FIXED total latency of K clock cycles (input
+        * the wrapper plumbing: a FIXED total latency of two clock cycles (input
           register + combinational core + output register), a reset (async/sync, the
-          polarity stated), and a valid pipeline (i_valid delayed K cycles -> o_valid).
+          polarity stated), and a valid pipeline (i_valid delayed two cycles -> o_valid).
       The emitted top is: input-latch reg -> the atomic core (combinational) ->
-      output-latch reg, with a K-deep valid shift. Every emitted fact is grounded in
+      output-latch reg, with a two-deep valid shift. Every emitted fact is grounded in
       the prose; nothing is guessed.
 
   Patterns (b) PIPELINE / (c) CONTROLLER+DATAPATH / (d) PARALLEL-COMPOSE are recognized
@@ -366,17 +366,13 @@ def _emit_thin_wrapper_sum(top: str, header_ports: List[PortDecl], params: Dict[
                            reset: Tuple[bool, bool], prompt: str,
                            wname: Optional[str] = None,
                            nname: Optional[str] = None) -> Optional[str]:
-    """Emit a registered wrapper around an N-element `+`-reduction with a `latency`-deep
-    valid pipeline and the prose-stated reset.
+    """Emit the supported two-cycle sum wrapper with the input-stated reset.
 
-    Structure (general for latency L >= 2, derived from the supplied
-    measurement convention — drive at edge A, sample at edge B, count edges to o_valid):
-      * input latch:  dq <= data    (when valid)
-      * valid pipe:   v[1] <= valid;  v[k] <= v[k-1]  for k = 2..L;  o_valid <= v[L]
-      * output latch: o_data <= sum(dq)  (when v[L-1]) and then HELD
-    This implements the stated registered wrapper latency. L < 2 cannot be
-    realized by a register-in + combinational-core + register-out wrapper -> SKIP."""
-    if latency < 2:
+    One register captures the input; a second captures its combinational sum
+    and delayed valid. Other stated latencies require authoring a different
+    pipeline, so decline them rather than emit a noncompliant circuit.
+    """
+    if latency != 2:
         return None
     is_async, active_low = reset
     # locate clk / reset / valid_in / valid_out port names from the parsed interface
