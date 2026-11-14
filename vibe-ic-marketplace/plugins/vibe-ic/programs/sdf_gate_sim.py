@@ -1941,16 +1941,15 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
         raise ValueError(f"CORE_INSTANCE_NOT_UNIQUE: `{chip}` in {vpath} "
                          f"instantiates `{top}` {len(cores)} time(s)")
     through: Dict[Tuple[str, Optional[int]], Tuple[str, Optional[int]]] = {}
-    core_ports = set(insts[cores[0]][1])
+    unconnected_prepared_pads = []
     for name, pad in (rec.get("pad_instances") or {}).items():
         if not isinstance(pad, dict) or not pad.get("core_pin"):
             continue                      # a supply pad carries no core signal
         conns = insts.get(name, ("", {}))[1]
         inner = _net_bit(conns.get(str(pad["core_pin"]), ""))
         outer = _net_bit(conns.get(str(pad.get("terminal")), ""))
-        port = _net_bit(str(pad.get("port", "")))
-        if (native_prepared and inner is None and outer is not None and port
-                and port[0] not in core_ports):
+        if native_prepared and inner is None and outer is not None:
+            unconnected_prepared_pads.append((name, pad))
             continue
         if inner is None or outer is None:
             raise ValueError(f"PAD_NOT_TRACEABLE: `{name}` in {vpath} does not "
@@ -1975,6 +1974,11 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
             raise ValueError(f"CORE_PORT_SPLIT: core port {port} reaches "
                              f"{sorted(outers)} bit-inconsistently")
         port_map[port] = outers.pop()
+    for name, pad in unconnected_prepared_pads:
+        port = _net_bit(str(pad.get("port", "")))
+        if port is None or port[0] in port_map.values():
+            raise ValueError(f"PAD_NOT_TRACEABLE: `{name}` in {vpath} does not "
+                             f"wire {pad.get('core_pin')} and {pad.get('terminal')}")
     if native_prepared:
         for port in prepared.get("ports", []):
             port_map.setdefault(port["name"], port["name"])
