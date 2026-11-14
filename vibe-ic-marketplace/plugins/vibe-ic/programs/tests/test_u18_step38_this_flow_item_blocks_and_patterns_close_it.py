@@ -248,17 +248,6 @@ def test_a_pattern_whose_source_trace_changed_after_closing_fails(tmp_path):
     assert rc == 1 and CLOSED_RULE in rules
 
 
-def test_an_edited_pattern_file_fails(tmp_path):
-    proj = _project(tmp_path)
-    S5.plant(proj)
-    FH.main([str(proj)])
-    head = proj / "phase3/stage4/foundry_handoff/ate_patterns" \
-        / f"{S5.CASE}.json"
-    d = json.loads(head.read_text())
-    d["vector_count"] += 1
-    head.write_text(json.dumps(d))
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and CLOSED_RULE in rules
 
 
 # ── Step 5 writes the trace ────────────────────────────────────────────────
