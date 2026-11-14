@@ -458,9 +458,9 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                     context.add(point)
         aliases.append(list(bits.values()))
     # Restore Boolean relationships per bit while retaining state, clock and input cuts.
-    rules = ["noamend /^(?:" + "|".join(map(re.escape, sorted(cuts))) + ")$/"] if cuts else []
+    rules = ["noamend /^(?:" + "|".join(map(re.escape, sorted(cuts))).replace("/", r"\x2f") + ")$/"] if cuts else []
     if context - cuts:
-        rules.append("amend /^(?:" + "|".join(map(re.escape, sorted(context - cuts))) + ")$/")
+        rules.append("amend /^(?:" + "|".join(map(re.escape, sorted(context - cuts))).replace("/", r"\x2f") + ")$/")
     if rules:
         prepared += "\n[partition *]\n" + "\n".join(rules) + "\n"
     shared = set.union(*aliases[0]) & set.union(*aliases[1]) if all(aliases) else set()
@@ -470,7 +470,7 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
         # EQY inserts directional buffers between aliases. Keep each native
         # wire together so a differently ordered alias cannot become a free cut.
         prepared += "\n[collect *]\n" + "\n".join(
-            "group /^(?:" + "|".join(map(re.escape, group)) + ")$/" for group in sorted(groups)) + "\n"
+            "group /^(?:" + "|".join(map(re.escape, group)).replace("/", r"\x2f") + ")$/" for group in sorted(groups)) + "\n"
     detail = "Pads are black boxes on both sides." if pads["types"] else ""
     return reset_script(prepared, boundary), len(differences) if pads["types"] else None, reports, detail
 
