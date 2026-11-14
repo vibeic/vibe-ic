@@ -49,6 +49,10 @@ cases["mixed_opaque_action"] = ('integer errors=0; task report_mismatch; begin '
     'if(z!==0) errors=errors+1; if(z!==1) report_mismatch; '
     '$display("PASS check_inverter checked_bits=2 errors=%0d",errors); $finish; end')
 
+cases["fatal_check_with_unsupported_alias"] = ('integer errors=0; reg snapshot; initial begin ' + drive +
+    'if(z!==0) $fatal(1,"direct check"); snapshot=z; if(snapshot!==1) errors=errors+1; '
+    '$display("FAIL check_inverter checked_bits=2 errors=%0d",errors); $finish; end')
+
 @pytest.mark.parametrize("name,expected,failures", [
     ("positive_checks", "PASS", 0),
     ("positive_errors", "FAIL", 2),
@@ -56,6 +60,7 @@ cases["mixed_opaque_action"] = ('integer errors=0; task report_mismatch; begin '
     ("input_only_check", "NOT_MEASURED", None),
     ("mixed_unsupported_increment", "NOT_MEASURED", None),
     ("mixed_opaque_action", "NOT_MEASURED", None),
+    ("fatal_check_with_unsupported_alias", "NOT_MEASURED", None),
     ("output_without_failure_action", "NOT_MEASURED", None),
     ("only_errors_no_checks", "NOT_MEASURED", None),
     ("missing_checked_count", "NOT_MEASURED", None),
