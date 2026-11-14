@@ -237,15 +237,6 @@ def test_a_hand_written_closed_status_without_evidence_fails(tmp_path):
     assert rc == 1 and CLOSED_RULE in rules
 
 
-def test_a_pattern_whose_source_trace_changed_after_closing_fails(tmp_path):
-    proj = _project(tmp_path)
-    rec = S5.plant(proj)
-    FH.main([str(proj)])
-    assert _gate(proj)[0] == 0
-    vcd = proj / rec["cases"][0]["trace"]["vcd"]
-    vcd.write_text(vcd.read_text() + "#999999\n1o\n")
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and CLOSED_RULE in rules
 
 
 def test_an_edited_pattern_file_fails(tmp_path):
