@@ -133,3 +133,23 @@ END LIBRARY
         inputs['PAD_LEFS'] = list(map(str, order))
         assert _library(inputs)['pin_ports']['pad']['rail'] == [
             ('metal', (1.0, 1.0, 2.0, 2.0))], order
+
+
+def test_io_library_uses_native_database_units_when_lef_omits_units(tmp_path):
+    lef = tmp_path / 'unscaled.lef'
+    lef.write_text('''VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+MACRO pad
+ CLASS PAD INPUT ;
+ SIZE 20 BY 30 ;
+END pad
+SITE pad_site
+ CLASS PAD ;
+ SIZE 1 BY 10 ;
+END pad_site
+END LIBRARY
+''')
+    library = IoLibrary([lef])
+    assert library.masters == {'pad': (20.0, 30.0)}
+    assert library.resolve_site('pad_site')['size'] == (1.0, 10.0)
