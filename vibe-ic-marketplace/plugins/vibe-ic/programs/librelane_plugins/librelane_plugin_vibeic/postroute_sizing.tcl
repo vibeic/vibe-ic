@@ -26,10 +26,8 @@ append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_AREA -limit_sizing
 append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_LEAKAGE -limit_sizing_leakage
 if {[llength $sizing_args]} {log_cmd set_opt_config {*}$sizing_args}
 
-# A closing pass after the last routing repairs design rules only: timing was
-# repaired on the previous extraction and a timing edit would reopen the route.
-# The repair headroom covers a full reroute; this pass reroutes only its own
-# edits, so it repairs what the final route measures over the limit.
+# Clock edits in a closing design-rule pass can leave a routed hold violation.
+# Repair that violation with the same scoped reroute as its other edits.
 set rules_only [expr {[info exists ::env(VIBEIC_PRR_DESIGN_RULES_ONLY)]
     && $::env(VIBEIC_PRR_DESIGN_RULES_ONLY)}]
 if {$rules_only} {
@@ -93,7 +91,9 @@ if {!$rules_only} {
     append_if_exists_argument setup_args VIBEIC_PRR_SETUP_REPAIR_TNS_PCT -repair_tns
     append_if_exists_argument setup_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
     log_cmd repair_timing {*}$setup_args
+}
 
+if {!$rules_only || [worst_slack -min] < 0} {
     set hold_args [list -hold -verbose \
         -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
         -hold_margin $::env(VIBEIC_PRR_HOLD_MARGIN) \
