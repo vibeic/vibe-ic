@@ -840,7 +840,7 @@ def _native_recorded_lef_screen(args):
     import librelane_contract as native
     import vibeic_temp
 
-    routed = Path(os.path.abspath(args.def_file))
+    routed = Path(args.def_file).absolute()
     if len(routed.parents) < 4 or routed.parents[2].name != 'phase3':
         return None
     project = routed.parents[3]
@@ -865,7 +865,7 @@ def _native_recorded_lef_screen(args):
         staged = folder / 'vibe-ic'
         shutil.copytree(plugin, staged, symlinks=True)
         output = folder / 'result.json'
-        netlist = os.path.abspath(args.netlist) if args.netlist else ''
+        netlist = str(Path(args.netlist).absolute()) if args.netlist else ''
         code = ("import json,sys; from pathlib import Path; "
                 "sys.path.insert(0,sys.argv[1]); from latchup_esd_spacing_check import run_geometry_layer; "
                 "result=run_geometry_layer(sys.argv[2],sys.argv[3] or None,screen_um=float(sys.argv[4])); "
