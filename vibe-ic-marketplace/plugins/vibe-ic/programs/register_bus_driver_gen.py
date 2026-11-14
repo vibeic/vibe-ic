@@ -426,7 +426,18 @@ def resolve_register_plan(case: dict, l4: dict, l15: dict,
                           f"{field_role}={mnemonic}")
         ctrl_val |= val << fb[1]
         ctrl_parts.append(f"{field_role}={mnemonic}(0x{val:x})<<{fb[1]}")
+    reverse_ctrl = None
+    if case.get("round_trip"):
+        if str(params.get("operation", "")).lower() != "encrypt":
+            return None, "round-trip currently requires an encrypt plaintext/ciphertext pair"
+        operation = _field_bit(ctrl, (_norm("OPERATION"),))
+        dec = _encoding_value(l15, "OPERATION", "AES_DEC")
+        enc = _encoding_value(l15, "OPERATION", "AES_ENC")
+        if dec is None:
+            return None, "the design's encoding tables give no value for OPERATION=AES_DEC"
+        reverse_ctrl = (ctrl_val & ~(enc << operation[1])) | (dec << operation[1])
     return {
+        "reverse_ctrl_value": reverse_ctrl,
         "endianness": order, "endianness_evidence": endian_why,
         "key": by_role["key"], "iv": by_role["iv"],
         "data_in": by_role["data_in"], "data_out": by_role["data_out"],
@@ -2031,93 +2042,98 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
             return
         L.append(f'    wait_bit({_al(st)}, {bit}, "{nm}");   // {note}')
 
-    # THE SEQUENCE, in the order the design's own programmer's guide states.
-    # Every wait below is there because that document says a write is IGNORED
-    # or a read is invalid without it — not because a value looked unsettled.
-    _wait(idle_bit, idle_name,
-          "config writes are ignored while the unit is not idle")
-    L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
-             f"{_dl(plan['ctrl_value'])});   // configuration FIRST")
-    if plan.get("ctrl_shadowed"):
-        L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
-                 f"{_dl(plan['ctrl_value'])});"
-                 f"   // second write: the register's own name says shadowed")
-    # RESET UNDER ACTIVE CONTROLS (#2035 family 3). The configuration is live
-    # at this point, which is the only moment the question can be asked: does a
-    # reset asserted while the controls are ACTIVE actually return the design to
-    # the reset condition its own register map documents? A reset exercised only
-    # from an idle machine never tests that. Emitted ONLY when the design's own
-    # input resolved both the bus widths and an idle/status field to check
-    # against -- otherwise the gap is REPORTED, never papered over with a guess.
-    if widths is not None:
-        if idle_bit is None:
-            L.append("    // reset-under-active-controls NOT CHECKED: the status "
-                     "register declares no idle field to observe the reset "
-                     "condition on -- unresolved, routed to review, not guessed")
-        else:
-            _on = f"1'b{'0' if rst_active_low else '1'}"
-            _off = f"1'b{'1' if rst_active_low else '0'}"
-            L.append("    // --- reset asserted WHILE the controls are active ---")
-            L.append(f"    {rst} = {_on};")
-            for _n, _w, _is_rst, _is_clk in extra_in:
-                if _is_rst:
-                    L.append(f"    {_n} = {_on};")
-            L.append(f"    repeat (4) @(posedge {clk});")
-            L.append(f"    {rst} = {_off};")
-            for _n, _w, _is_rst, _is_clk in extra_in:
-                if _is_rst:
-                    L.append(f"    {_n} = {_off};")
-            L.append(f"    repeat (4) @(posedge {clk});")
-            L.append(f'    wait_bit({_al(st)}, {idle_bit}, "{idle_name} after '
-                     f'reset under active controls");')
-            L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
-                     f"{_dl(plan['ctrl_value'])});"
-                     f"   // reprogram: the reset was real, so the control is gone")
-            L.append("    // --- end reset-under-active-controls ---")
-    _wait(idle_bit, idle_name,
-          "writing the configuration may start a reseed; the key must wait")
-    for i2, w in enumerate(key_w):
-        if i2 in plan["key"]:
-            L.append(f"    bus_write({_al(plan['key'][i2])}, "
-                     f"{_dl(w)});   // key word {i2}")
-    for i2 in sorted(plan["key"]):
-        if i2 >= len(key_w):
-            L.append(f"    bus_write({_al(plan['key'][i2])}, {_dz()});"
-                     f"   // unused key word {i2}: every register of the share "
-                     f"is written at least once")
-    for i2 in sorted(plan.get("key_share1") or {}):
-        L.append(f"    bus_write({_al(plan['key_share1'][i2])}, {_dz()});"
-                 f"   // second share word {i2}: the key in effect is the XOR "
-                 f"of the shares, so this share is zero")
-    if iv_w:
+    def _sequence(control, input_words, output_words, reset_active):
+        # THE SEQUENCE, in the order the design's own programmer's guide states.
+        # Every wait below is there because that document says a write is IGNORED
+        # or a read is invalid without it — not because a value looked unsettled.
         _wait(idle_bit, idle_name,
-              "the unit must be idle before the IV registers are written")
-        for i2, w in enumerate(iv_w):
-            if i2 in plan["iv"]:
-                L.append(f"    bus_write({_al(plan['iv'][i2])}, "
-                         f"{_dl(w)});   // iv word {i2}")
-    _wait(inrdy_bit, inrdy_name,
-          "the unit must be ready to accept an input block")
-    for i2, w in enumerate(pt_w):
-        if i2 in plan["data_in"]:
-            L.append(f"    bus_write({_al(plan['data_in'][i2])}, "
-                     f"{_dl(w)});   // input word {i2}")
-    L.append("    // AUTOMATIC mode: the guide says the unit starts on its own")
-    L.append("    // when a full input block has been written, and that the")
-    L.append("    // explicit START trigger belongs to MANUAL operation. The")
-    L.append(f"    // control word written above leaves manual operation clear,")
-    L.append(f"    // so no write to the trigger register (0x{plan['trigger_addr']:x}) is made.")
-    _wait(plan["done_bit"], plan["done_field"],
-          "wait for the unit to finish the block")
-    for i2, w in enumerate(ct_w):
-        if i2 not in plan["data_out"]:
-            continue
-        L.append(f"    bus_read({_al(plan['data_out'][i2])}, rdata);")
-        L.append(f"    if (rdata !== {_dl(w)}) begin")
-        L.append("      errors = errors + 1;")
-        L.append(f'      $display("[TB {name}] FAIL: output word {i2} = %h, '
-                 f'expected %h", rdata, {_dl(w)});')
-        L.append("    end")
+              "config writes are ignored while the unit is not idle")
+        L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
+                 f"{_dl(control)});   // configuration FIRST")
+        if plan.get("ctrl_shadowed"):
+            L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
+                     f"{_dl(control)});"
+                     f"   // second write: the register's own name says shadowed")
+        # RESET UNDER ACTIVE CONTROLS (#2035 family 3). The configuration is live
+        # at this point, which is the only moment the question can be asked: does a
+        # reset asserted while the controls are ACTIVE actually return the design to
+        # the reset condition its own register map documents? A reset exercised only
+        # from an idle machine never tests that. Emitted ONLY when the design's own
+        # input resolved both the bus widths and an idle/status field to check
+        # against -- otherwise the gap is REPORTED, never papered over with a guess.
+        if reset_active and widths is not None:
+            if idle_bit is None:
+                L.append("    // reset-under-active-controls NOT CHECKED: the status "
+                         "register declares no idle field to observe the reset "
+                         "condition on -- unresolved, routed to review, not guessed")
+            else:
+                _on = f"1'b{'0' if rst_active_low else '1'}"
+                _off = f"1'b{'1' if rst_active_low else '0'}"
+                L.append("    // --- reset asserted WHILE the controls are active ---")
+                L.append(f"    {rst} = {_on};")
+                for _n, _w, _is_rst, _is_clk in extra_in:
+                    if _is_rst:
+                        L.append(f"    {_n} = {_on};")
+                L.append(f"    repeat (4) @(posedge {clk});")
+                L.append(f"    {rst} = {_off};")
+                for _n, _w, _is_rst, _is_clk in extra_in:
+                    if _is_rst:
+                        L.append(f"    {_n} = {_off};")
+                L.append(f"    repeat (4) @(posedge {clk});")
+                L.append(f'    wait_bit({_al(st)}, {idle_bit}, "{idle_name} after '
+                         f'reset under active controls");')
+                L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
+                         f"{_dl(control)});"
+                         f"   // reprogram: the reset was real, so the control is gone")
+                L.append("    // --- end reset-under-active-controls ---")
+        _wait(idle_bit, idle_name,
+              "writing the configuration may start a reseed; the key must wait")
+        for i2, w in enumerate(key_w):
+            if i2 in plan["key"]:
+                L.append(f"    bus_write({_al(plan['key'][i2])}, "
+                         f"{_dl(w)});   // key word {i2}")
+        for i2 in sorted(plan["key"]):
+            if i2 >= len(key_w):
+                L.append(f"    bus_write({_al(plan['key'][i2])}, {_dz()});"
+                         f"   // unused key word {i2}: every register of the share "
+                         f"is written at least once")
+        for i2 in sorted(plan.get("key_share1") or {}):
+            L.append(f"    bus_write({_al(plan['key_share1'][i2])}, {_dz()});"
+                     f"   // second share word {i2}: the key in effect is the XOR "
+                     f"of the shares, so this share is zero")
+        if iv_w:
+            _wait(idle_bit, idle_name,
+                  "the unit must be idle before the IV registers are written")
+            for i2, w in enumerate(iv_w):
+                if i2 in plan["iv"]:
+                    L.append(f"    bus_write({_al(plan['iv'][i2])}, "
+                             f"{_dl(w)});   // iv word {i2}")
+        _wait(inrdy_bit, inrdy_name,
+              "the unit must be ready to accept an input block")
+        for i2, w in enumerate(input_words):
+            if i2 in plan["data_in"]:
+                L.append(f"    bus_write({_al(plan['data_in'][i2])}, "
+                         f"{_dl(w)});   // input word {i2}")
+        L.append("    // AUTOMATIC mode: the guide says the unit starts on its own")
+        L.append("    // when a full input block has been written, and that the")
+        L.append("    // explicit START trigger belongs to MANUAL operation. The")
+        L.append(f"    // control word written above leaves manual operation clear,")
+        L.append(f"    // so no write to the trigger register (0x{plan['trigger_addr']:x}) is made.")
+        _wait(plan["done_bit"], plan["done_field"],
+              "wait for the unit to finish the block")
+        for i2, w in enumerate(output_words):
+            if i2 not in plan["data_out"]:
+                continue
+            L.append(f"    bus_read({_al(plan['data_out'][i2])}, rdata);")
+            L.append(f"    if (rdata !== {_dl(w)}) begin")
+            L.append("      errors = errors + 1;")
+            L.append(f'      $display("[TB {name}] FAIL: output word {i2} = %h, '
+                     f'expected %h", rdata, {_dl(w)});')
+            L.append("    end")
+    _sequence(plan["ctrl_value"], pt_w, ct_w, True)
+    if case.get("round_trip"):
+        L.append("    // Input-requested round-trip: decrypt the checked ciphertext on the same DUT.")
+        _sequence(plan["reverse_ctrl_value"], ct_w, pt_w, False)
     L.append("    if (errors != 0) begin")
     L.append(f'      $display("[TB {name}] FAIL: %0d mismatch(es) against '
              f'{case.get("citation")}", errors);')

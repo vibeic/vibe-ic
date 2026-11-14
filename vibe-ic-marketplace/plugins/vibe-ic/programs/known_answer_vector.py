@@ -142,6 +142,8 @@ def validate(case: Dict[str, Any]) -> List[str]:
     if case.get("source") not in ("input_document", "named_public_standard"):
         errs.append(f"source {case.get('source')!r} is not one of "
                     f"input_document / named_public_standard")
+    if "round_trip" in case and not isinstance(case["round_trip"], bool):
+        errs.append("round_trip must be a boolean")
     ok, why = vector_source_is_permitted(case.get("evidence"))
     if not ok:
         errs.append(why)
@@ -569,6 +571,29 @@ def resolve_transport(l9: Optional[dict], l3: Optional[dict]) -> dict:
             "evidence": "neither L9.interface_type nor L3.opcodes is stated"}
 
 
+def _round_trip_requested(extracted: Dict[str, str]) -> bool:
+    """Retain an explicit paired-operation request from the user's brief.
+
+    Vendor background cannot override an existing brief's verification scope.
+    A statement of algorithm capability alone is not a test-sequence request.
+    """
+    briefs = [str(text) for name, text in extracted.items()
+              if Path(str(name)).name.lower() in
+              ("phase1_prompt.md", "phase1_prompt.txt")]
+    texts = briefs or [str(text) for text in extracted.values()]
+    requested = False
+    for text in texts:
+        for line in re.split(r"[\n。.!;；]", text):
+            if re.search(r"encrypt(?:ion)?\s+only|do\s+not|don't|not\s+required|不需|無需|僅.*加密", line, re.I):
+                if re.search(r"encrypt|decrypt|round.?trip|加密|解密", line, re.I):
+                    return False
+            if (re.search(r"round[ -]?trip|往返", line, re.I)
+                    and re.search(r"encrypt.*decrypt|加密.*解密", line, re.I)
+                    and re.search(r"must|shall|required?|test|verif|drive|完整|驅動|驗證|測試", line, re.I)):
+                requested = True
+    return requested
+
+
 def extract(extracted: Dict[str, str], l9: Optional[dict] = None,
             l3: Optional[dict] = None,
             table_dir: Optional[Path] = None) -> Dict[str, Any]:
@@ -585,13 +610,18 @@ def extract(extracted: Dict[str, str], l9: Optional[dict] = None,
         refusals.extend(r)
     std_vectors, named = vectors_from_named_standards(corpus, table_dir)
     transport = resolve_transport(l9, l3)
+    round_trip = _round_trip_requested(extracted or {})
     seen: set = set()
     vectors: List[dict] = []
     for c in doc_vectors + std_vectors:
         if c["name"] in seen:
             continue
         seen.add(c["name"])
+        c = dict(c)
         c["transport"] = transport
+        if (round_trip and str(c.get("algorithm", "")).lower() == "aes"
+                and (c.get("parameters") or {}).get("operation") == "encrypt"):
+            c["round_trip"] = True
         vectors.append(c)
     return {
         "vectors": vectors,

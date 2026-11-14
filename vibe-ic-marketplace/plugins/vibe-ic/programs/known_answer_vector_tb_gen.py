@@ -234,6 +234,8 @@ def emit_case_oracle_from_ports(case: dict, dut_module: str,
                                 parameters: Optional[Dict[str, str]] = None
                                 ) -> Tuple[Optional[str], str]:
     """`(verilog, reason)` for ONE vector, or `(None, why)` — fail-closed."""
+    if case.get("round_trip"):
+        return None, "round-trip needs an input-declared operation selector; use the register-bus driver"
     binding, why = bind_vector(case, ports)
     if binding is None:
         return None, why
