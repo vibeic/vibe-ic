@@ -1054,7 +1054,8 @@ def test_selected_container_resolves_relative_technology_lef(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('include_config', [False, True])
-def test_selected_container_accepts_absolute_paths_from_unmounted_cwd(tmp_path, monkeypatch, include_config):
+@pytest.mark.parametrize('relative_tech', [False, True])
+def test_selected_container_reads_inputs_from_unmounted_cwd(tmp_path, monkeypatch, include_config, relative_tech):
     container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
     working = os.environ.get('VIBEIC_TEST_UNMOUNTED_CWD')
     if not container or not working:
@@ -1072,7 +1073,8 @@ def test_selected_container_accepts_absolute_paths_from_unmounted_cwd(tmp_path, 
     result = subprocess.run([
         sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
         '--pdk', 'testpdk', '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
-        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', str(tech),
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef',
+        os.path.relpath(tech, working) if relative_tech else str(tech),
         *config_args], cwd=working, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _record(project)['verdict'] == 'WROTE'
