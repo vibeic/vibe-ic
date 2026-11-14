@@ -260,7 +260,9 @@ def connect_pad_ties(db, intent, config):
             pg = [(l,r) for t in inst.getITerms() if t != term and t.getNet() == net
                   and t.getMTerm().getSigType() in ("POWER","GROUND")
                   for l,r in geometries(t) if l == target_layer]
-            if not pg or source_layer.getRoutingLevel()>target_layer.getRoutingLevel():
+            if not pg:
+                continue
+            if source_layer.getRoutingLevel()>target_layer.getRoutingLevel():
                 raise Refusal("A18_PAD_TIE_ACCESS_ABSENT", f"{pad['name']}/{term.getMTerm().getName()}")
             x, y = (rect.xMin()+rect.xMax())//2, (rect.yMin()+rect.yMax())//2
             _, target = min(pg, key=lambda t:abs((t[1].xMin()+t[1].xMax())//2-x)+abs((t[1].yMin()+t[1].yMax())//2-y))
