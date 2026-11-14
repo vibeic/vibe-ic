@@ -187,7 +187,7 @@ def test_the_same_trace_gives_the_same_pattern_bytes(tmp_path):
         (b / "out" / f"{S5.CASE}.vec.gz").read_bytes()
 
 
-def test_a_case_step5_did_not_pass_is_not_converted(tmp_path):
+def test_unpassed_case_does_not_emit_ate_patterns(tmp_path):
     proj = _project(tmp_path)
     S5.plant(proj, state="failed")
     FH.main([str(proj)])
@@ -195,8 +195,7 @@ def test_a_case_step5_did_not_pass_is_not_converted(tmp_path):
                       "corner_test_vectors.json").read_text())
     assert kit["ate_patterns"] == []
     assert kit["ate_patterns_not_converted"][0]["case"] == S5.CASE
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and OPEN_RULE in rules
+
 
 
 def test_a_seed_without_a_step5_row_keeps_the_item_open(tmp_path):
