@@ -566,7 +566,7 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
     minimum_gap = placement.min_pad_distance_um if placement else None
     minimum_gap = float(minimum_gap or 0)
     if native["PDK"] == "sky130A" and library["prefix"] == "sky130_ef_io__":
-        minimum_gap = max(minimum_gap, 10.0)
+        minimum_gap = max(minimum_gap, 12.0)
     minimum = {side: spans[side] + max(len(ordered[side]) - 1, 0) * minimum_gap
                + 2 * (corner + edge) for side in SIDES}
     required_width, required_height = math.sqrt(area / util / aspect), math.sqrt(area / util * aspect)
