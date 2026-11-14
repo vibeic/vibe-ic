@@ -40,11 +40,22 @@ cases["native_errors_printed_zero"] = cases["positive_errors"].replace(
     '$display("FAIL check_inverter checked_bits=%0d errors=%0d",checked_bits,errors);',
     '$display("ERROR_COUNT errors=%0d",errors); $display("PASS check_inverter checked_bits=2 errors=0");')
 
+cases["mixed_unsupported_increment"] = ('integer errors=0; integer other=0; initial begin ' + drive +
+    'if(z!==0) errors=errors+1; if(z!==1) other=other+2; '
+    '$display("secondary errors=%0d",other); '
+    '$display("PASS check_inverter checked_bits=2 errors=%0d",errors); $finish; end')
+cases["mixed_opaque_action"] = ('integer errors=0; task report_mismatch; begin '
+    '$display("mismatch observed"); end endtask initial begin ' + drive +
+    'if(z!==0) errors=errors+1; if(z!==1) report_mismatch; '
+    '$display("PASS check_inverter checked_bits=2 errors=%0d",errors); $finish; end')
+
 @pytest.mark.parametrize("name,expected,failures", [
     ("positive_checks", "PASS", 0),
     ("positive_errors", "FAIL", 2),
     ("native_errors_printed_zero", "FAIL", 2),
     ("input_only_check", "NOT_MEASURED", None),
+    ("mixed_unsupported_increment", "NOT_MEASURED", None),
+    ("mixed_opaque_action", "NOT_MEASURED", None),
     ("output_without_failure_action", "NOT_MEASURED", None),
     ("only_errors_no_checks", "NOT_MEASURED", None),
     ("missing_checked_count", "NOT_MEASURED", None),
