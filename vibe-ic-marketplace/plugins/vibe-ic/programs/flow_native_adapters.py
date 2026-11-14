@@ -487,11 +487,12 @@ def simulation(project, directory, tool, commands):
             functional_failures = failures
         if failures is not None:
             assertions.append(failures)
+        execution_only = measured_verilator and simulator == "Icarus"
         native_steps.extend([
-            {"name": simulator + ".Functional", "ran": functional is not None,
+            {"name": simulator + (".Execution" if execution_only else ".Functional"), "ran": functional is not None,
              "exit_code": functional.returncode if functional is not None else None,
              "status": ("FAIL" if functional.returncode or functional_failures
-                        else "PASS" if functional_failures == 0 else "NOT_MEASURED") if functional is not None else "NOT_MEASURED"},
+                        else "PASS" if execution_only or functional_failures == 0 else "NOT_MEASURED") if functional is not None else "NOT_MEASURED"},
             {"name": "Verilator.Coverage", "ran": completed is not None,
              "exit_code": (getattr(completed, "returncode", 0) if completed is not None else None),
              "status": "PASS" if completed is not None and not getattr(completed, "returncode", 0)
