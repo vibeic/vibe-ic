@@ -747,3 +747,18 @@ def test_ordinary_opening_authority_remains_unmeasured(bond_geometry, monkeypatc
     assert result['verdict'] == 'NOT_MEASURED'
     assert result['distances_um'] is None
     assert result['reason']
+
+
+def test_bond_measurement_runs_natively_when_host_lacks_opendb(bond_geometry, monkeypatch):
+    import builtins
+    from provider_bond_pad_edge import measure
+    original_import = builtins.__import__
+    def without_opendb(name, *args, **kwargs):
+        if name == 'odb':
+            raise ModuleNotFoundError('host has no odb', name='odb')
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, '__import__', without_opendb)
+    project, _, gds = bond_geometry
+    result = measure(project, gds, top='neutral_top')
+    assert result['verdict'] == 'MANUAL_REVIEW', result
+    assert result['distances_um'] == {'left': 20, 'bottom': 30, 'right': 100, 'top': 200}
