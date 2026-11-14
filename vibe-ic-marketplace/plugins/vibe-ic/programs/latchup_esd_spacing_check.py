@@ -892,6 +892,10 @@ def _native_recorded_lef_screen(args):
                 argv += ['-v', f'{path}:{path}:ro']
             result = native.run_container([*argv, '--entrypoint', command[0], image, *command[1:]],
                                           supervised=True)
+        if result.stdout:
+            sys.stderr.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
         if result.returncode or not output.is_file():
             raise OSError(f'native latchup measurement failed: {result.stderr or result.stdout}')
         report = json.loads(output.read_text())

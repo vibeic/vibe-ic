@@ -87,6 +87,7 @@ def _ordinary_opening_layer(project, profile, report):
 def _native_measure(project, gds, top, profile_path):
     import shutil
     import subprocess
+    import sys
     import _container_exec as cex
     import librelane_contract as native
     import vibeic_temp
@@ -140,6 +141,10 @@ def _native_measure(project, gds, top, profile_path):
                 argv += ['-v', f'{path}:{path}:ro']
             result = native.run_container([*argv, '--entrypoint', command[0], image, *command[1:]],
                                           supervised=True)
+        if result.stdout:
+            sys.stderr.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
         if result.returncode or not output.is_file():
             raise OSError(f'native bond measurement failed: {result.stderr or result.stdout}')
         return json.loads(output.read_text())
