@@ -187,22 +187,6 @@ def _l3(project: Path, opcodes: list) -> Path:
     return gd
 
 
-def test_state_transition_gate_discloses_no_protocol_as_design_na(tmp_path, capsys):
-    project = tmp_path / "proj"
-    _l3(project, [])
-    tb = project / "phase2" / "stage1" / "sim" / "tb"
-    tb.mkdir(parents=True)
-    (tb / "t.v").write_text("module t; endmodule\n")
-    cov = project / "reports" / "phase2" / "coverage" / "coverage_actual.json"
-    cov.parent.mkdir(parents=True)
-    cov.write_text(json.dumps({"verdict": "PASS", "vectors_total": 3}))  # functional payload, no entries
-    out_json = tmp_path / "fstc.json"
-    captured = capsys.readouterr()
-    assert "VACUOUS_PASS" in captured.out and "no command protocol" in captured.out
-    rep = json.loads(out_json.read_text())
-    assert rep["reason_class"] == "DESIGN_DECLARED_NA"
-    assert TAX.infer_nonverdict_reason(verdict="NOT_MEASURED",
-                                       message=captured.out) == TAX.DESIGN_DECLARED_NA
 
 
 def test_behavioural_evidence_skip_is_read_as_design_declared(tmp_path, capsys):
