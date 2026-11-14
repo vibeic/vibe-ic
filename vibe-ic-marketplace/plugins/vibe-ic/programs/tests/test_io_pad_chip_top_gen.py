@@ -1030,3 +1030,24 @@ def test_selected_container_wins_when_host_has_open_db(tmp_path, monkeypatch):
         '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
     assert result.returncode == 0, result.stdout + result.stderr
     assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_selected_container_resolves_relative_technology_lef(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    if not container:
+        pytest.skip('requires selected EDA container with the project mounted')
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology.lef'
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    working = tmp_path / 'working'
+    working.mkdir()
+    relative_tech = os.path.relpath(tech, working)
+    result = subprocess.run([
+        sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
+        '--pdk', 'testpdk', '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', relative_tech],
+        cwd=working, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
