@@ -115,7 +115,7 @@ def _measure(tree, meta, records, bench, top, exit_code):
                     and actual_type.get("range") in (None, "0:0")):
                 outputs.add(actual["varp"])
     errors = _error_variables(bench_nodes)
-    increments, used_errors, observations = set(), set(), []
+    increments, observations, counted_errors = set(), [], set()
     used_points = set()
 
     def hits(statement, side):
@@ -165,10 +165,16 @@ def _measure(tree, meta, records, bench, top, exit_code):
         actions = [(side, action) for side in ("thensp", "elsesp")
                    if (action := _action(statement.get(side, []), errors))]
         if not actions:
+            if any(node.get("type") not in {"ASSIGN", "COVERINC", "DISPLAY"}
+                   for side in ("thensp", "elsesp") for node in _statements(statement.get(side, []))):
+                return None
             continue
         if len(actions) != 1:
             return None
         side, (kind, variable, address) = actions[0]
+        other = "elsesp" if side == "thensp" else "thensp"
+        if any(node.get("type") != "COVERINC" for node in _statements(statement.get(other, []))):
+            return None
         bad, bad_present = hits(statement, side)
         good, good_present = hits(statement, "elsesp" if side == "thensp" else "thensp")
         if good is None or not good_present:
@@ -180,10 +186,21 @@ def _measure(tree, meta, records, bench, top, exit_code):
         elif bad is None or not bad_present or bad + good <= 0:
             return None
         if variable:
-            used_errors.add(variable)
+            counted_errors.add(variable)
             increments.add(address)
+        if kind == "fatal":
+            increments.update(node.get("addr") for node in _statements(statement.get(side, []))
+                              if _increment(node) in errors)
         observations.append(bad)
-    for variable in used_errors:
+    if exit_code == 0:
+        for node in bench_nodes:
+            if node.get("type") == "IF":
+                for side in ("thensp", "elsesp"):
+                    action = _action(node.get(side, []), errors)
+                    if action and action[0] == "fatal":
+                        increments.update(n.get("addr") for n in _statements(node.get(side, []))
+                                          if _increment(n) in errors)
+    for variable in errors:
         initializers = []
         for node in bench_nodes:
             if node.get("type") == "INITIALSTATIC":
@@ -191,8 +208,12 @@ def _measure(tree, meta, records, bench, top, exit_code):
                                  if n.get("type") == "ASSIGN"
                                  and _variable(_one(n.get("lhsp"))) == variable
                                  and _constant(_one(n.get("rhsp")), 0)]
-        if len(initializers) != 1:
+        if variable in counted_errors and len(initializers) != 1:
             return None
+        if variable not in counted_errors:
+            initializers = [n.get("addr") for n in bench_nodes if n.get("type") == "ASSIGN"
+                            and _variable(_one(n.get("lhsp"))) == variable
+                            and _constant(_one(n.get("rhsp")), 0)]
         permitted = increments | set(initializers)
         for node in bench_nodes:
             if node.get("type") == "VARREF" and node.get("varp") == variable and node.get("access") != "RD":
