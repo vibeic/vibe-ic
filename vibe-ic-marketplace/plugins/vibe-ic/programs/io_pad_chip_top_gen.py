@@ -1308,7 +1308,7 @@ def _derive_multi_rail_supply_pair(
 
 def _complete_ring_supply_paths(pair, plan, classes, pin_roles, prefix,
                                 macro_sources, lib_views, subckts,
-                                connector_masters, verilog_texts):
+                                connector_masters, verilog_models, verilog_defines, verilog_include_dirs):
     """Resolve proved passive paths for scheduled supply pads and connectors.
 
     Engineering choices name existing PDK masters, never rail aliases. The
@@ -1342,8 +1342,13 @@ def _complete_ring_supply_paths(pair, plan, classes, pin_roles, prefix,
                            "basis": "same-polarity, same-voltage resistor path in the PDK supply-pad netlist"}
 
     bridges = {}
-    for text in verilog_texts:
-        for master, pairs in PR.parse_verilog_rail_bridges(text).items():
+    for master in connector_masters:
+        for model in verilog_models:
+            pairs = PR.rail_model_connections([model], master, defines=verilog_defines,
+                                              include_dirs=verilog_include_dirs,
+                                              options=("--no-synthesis-define",))
+            if not pairs:
+                continue
             if master in bridges and bridges[master] != pairs:
                 raise Refusal("RING_CONNECTOR_UNPROVED", f"PDK connector models disagree for {master}")
             bridges[master] = pairs
@@ -1405,7 +1410,7 @@ def resolve_supply_pad_pair(
         core_liberty_text,
         core_liberty: str = "",
         ring_implementation: Optional[Dict[str, object]] = None,
-        verilog_texts=(),
+        verilog_models=(), verilog_defines=(), verilog_include_dirs=(),
         ) -> Tuple[List[Dict[str, object]], Dict[str, object],
                    Optional[Dict[str, object]]]:
     """`(pair, plan, core_voltage_record)` for the chip's supply pads.
@@ -1457,7 +1462,8 @@ def resolve_supply_pad_pair(
             _complete_ring_supply_paths(
                 pair, plan, classes, pin_roles, prefix, macro_sources, views,
                 subckts, choices.get("connector_masters", []),
-                _value(verilog_texts) if choices.get("connector_masters") else ())
+                _value(verilog_models) if choices.get("connector_masters") else (),
+                verilog_defines, verilog_include_dirs)
         except Refusal as multi_rail:
             raise Refusal(
                 "SUPPLY_PAD_PAIR_UNRESOLVED",
@@ -1647,22 +1653,86 @@ def _named_connections(inst: str, master: str,
     return out
 
 
-def io_bus_ports(verilog_texts: Sequence[str]
+def io_model_context(config, *, pdk_root=None, pdk=None):
+    """Use the configured pad model files and LibreLane JsonHeader defines."""
+    if config is None:
+        root = pdk_root or os.environ.get("PDK_ROOT")
+        name = pdk or os.environ.get("PDK")
+        technology = Path(root) / name / "libs.tech" if root and name else None
+        if technology and any((technology / flow / "config.tcl").is_file()
+                              for flow in ("librelane", "openlane")):
+            from librelane.config import Config
+            from librelane.config.flow import pad_variables
+            from librelane.steps.yosys import JsonHeader
+            names = {"VERILOG_DEFINES", "VERILOG_POWER_DEFINE", "VERILOG_INCLUDE_DIRS"}
+            variables = list(pad_variables) + [v for v in JsonHeader.config_vars
+                                               if v.name in names and v not in pad_variables]
+            resolved, _, scl, _ = Config._Config__get_pdk_config(
+                name, None, None, str(root), flow_pdk_vars=variables)
+            config = dict(resolved)
+            config["STD_CELL_LIBRARY"] = scl
+        else:
+            return PR.discover_io_verilog(pdk_root, pdk), [], []
+    models = [Path(path) for path in config.get("PAD_VERILOG_MODELS") or []]
+    includes = [Path(path) for path in config.get("VERILOG_INCLUDE_DIRS") or []]
+    if not models:
+        return models, [], includes
+    defines = list(config.get("VERILOG_DEFINES") or []) + [
+        f"PDK_{config['PDK'].replace('-', '_')}",
+        f"SCL_{config['STD_CELL_LIBRARY']}", "__librelane__", "__pnr__",
+    ]
+    if config.get("VERILOG_POWER_DEFINE") is not None:
+        defines.append(config["VERILOG_POWER_DEFINE"])
+    return models, defines, includes
+
+
+def io_bus_ports(verilog_models: Sequence[Path], *, defines=(), include_dirs=()
                  ) -> Dict[str, Dict[str, Tuple[int, int]]]:
-    """Merge every IO Verilog file's bus declarations; two files that
-    declare one port with different ranges are REFUSED, never resolved by
-    file order."""
+    """Connection ranges from native ports; conflicting library views refuse."""
+    import subprocess
+    import sys
+    import vibeic_temp as temporary
+
     merged: Dict[str, Dict[str, Tuple[int, int]]] = {}
-    for text in verilog_texts:
-        for module, buses in PR.parse_verilog_bus_ports(text).items():
-            for port, rng in buses.items():
-                have = merged.setdefault(module, {}).get(port)
-                if have is not None and have != rng:
-                    raise Refusal(
-                        "PAD_BUS_DECLARATION_CONFLICT",
-                        f"the IO library's Verilog declares {module}.{port} "
-                        f"as both [{have[0]}:{have[1]}] and [{rng[0]}:{rng[1]}]")
-                merged[module][port] = rng
+    code = """import json, sys
+from pathlib import Path
+from pyosys import libyosys as ys
+from librelane.scripts.pyosys import ys_common
+sources, includes, defines, folder = sys.argv[1:]
+design = ys.Design()
+for index, source in enumerate(json.loads(sources)):
+    design.add_blackbox_models([source], includes=json.loads(includes), defines=json.loads(defines))
+    ys.Pass.call(design, ["write_json", str(Path(folder) / (str(index) + ".json"))])
+"""
+    if not verilog_models:
+        return merged
+    for path in verilog_models:
+        with Path(path).open("rb"):
+            pass
+    with temporary.TemporaryDirectory(prefix="pad_header_") as folder:
+        subprocess.run([sys.executable, "-c", code,
+                        json.dumps([str(p) for p in verilog_models]),
+                        json.dumps([str(p) for p in include_dirs]),
+                        json.dumps(list(defines)), folder], check=True)
+        for index in range(len(verilog_models)):
+            design = json.loads((Path(folder) / (str(index) + ".json")).read_text())
+            for name, module in design["modules"].items():
+                for port, wire in module.get("ports", {}).items():
+                    width = len(wire["bits"])
+                    offset = wire.get("offset", 0)
+                    attrs = module.get("netnames", {}).get(port, {}).get("attributes", {})
+                    vector = attrs.get("single_bit_vector", "0")
+                    if width == 1 and offset == 0 and not int(vector, 2):
+                        continue
+                    rng = ((offset, offset + width - 1) if wire.get("upto")
+                           else (offset + width - 1, offset))
+                    have = merged.setdefault(name, {}).get(port)
+                    if have is not None and have != rng:
+                        raise Refusal(
+                            "PAD_BUS_DECLARATION_CONFLICT",
+                            f"the IO library's Verilog declares {name}.{port} "
+                            f"as both [{have[0]}:{have[1]}] and [{rng[0]}:{rng[1]}]")
+                    merged[name][port] = rng
     return merged
 
 
@@ -2140,6 +2210,9 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                           "no design document states a pad placement, so "
                           "there is no partition to instantiate")
     rec["pad_placement"] = placement.as_dict()
+    def model_inputs():
+        return io_model_context(native_config, pdk_root=pdk_root, pdk=pdk)
+
     if not placement.delegates_io_library_to_pdk:
         raise Refusal("IO_LIBRARY_NOT_DELEGATED",
                       "the design's pad-placement section does not delegate "
@@ -2381,6 +2454,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
             except (OSError, ValueError) as exc:
                 raise Refusal("RING_IMPLEMENTATION_INVALID", f"cannot read {ring_file}: {exc}") from exc
             rec["ring_implementation_source"] = {"path": str(ring_file), "sha256": _sha256(ring_file)}
+        model_context = (model_inputs() if (ring_implementation or {}).get("connector_masters")
+                         else ([], [], []))
         pair, plan, _core_v = resolve_supply_pad_pair(
             classes, sizes, pin_roles, prefix, power_net, ground_net,
             macro_sources, terminals,
@@ -2393,8 +2468,9 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                 if tie_liberty and Path(str(tie_liberty)).is_file() else None),
             core_liberty=str(tie_liberty or ""),
             ring_implementation=ring_implementation,
-            verilog_texts=lambda: [x.read_text(errors="replace") for x in
-                                    PR.discover_io_verilog(pdk_root, pdk)])
+            verilog_models=model_context[0],
+            verilog_defines=model_context[1],
+            verilog_include_dirs=model_context[2])
         if _core_v is not None:
             rec["supply_core_voltage"] = _core_v
         require_bonded_ring_rails(plan)
@@ -2723,9 +2799,10 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
              for p in (list((r.get("ties") or {}).keys())
                        + list((r.get("supply_connections") or {}).keys())
                        + [r.get("terminal") or "", r.get("core_pin") or ""])]
-    bus_ports = (io_bus_ports([x.read_text(errors="replace") for x in
-                               PR.discover_io_verilog(pdk_root, pdk)])
-                 if any(_BIT_PIN_RE.match(p) for p in _pins) else None)
+    bus_ports = None
+    if any(_BIT_PIN_RE.match(p) for p in _pins):
+        model_paths, model_defines, model_includes = model_inputs()
+        bus_ports = io_bus_ports(model_paths, defines=model_defines, include_dirs=model_includes)
     if bus_ports is not None:
         rec["io_bus_ports"] = {m: {p: list(r) for p, r in b.items()}
                                for m, b in sorted(bus_ports.items())
@@ -2927,6 +3004,71 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     project = Path(args.project).resolve()
     pdk_root = args.pdk_root or os.environ.get("PDK_ROOT")
     pdk = args.pdk or os.environ.get("PDK")
+
+    import importlib.util
+    if importlib.util.find_spec("pyosys") is None:
+        import librelane_contract as native
+        import vibeic_temp
+
+        image = native.resolve_image(project)
+        plugin = Path(__file__).resolve().parent.parent
+        options = {
+            "pdk-root": pdk_root, "pdk": pdk,
+            "power-net": args.power_net, "ground-net": args.ground_net,
+            "supply-plan": args.supply_plan, "floorplan-odb": args.floorplan_odb,
+            "native-config": args.native_config, "tie-high-cell": args.tie_high_cell,
+            "tie-high-pin": args.tie_high_pin, "tie-low-cell": args.tie_low_cell,
+            "tie-low-pin": args.tie_low_pin, "tie-liberty": args.tie_liberty,
+            "pad-connect-layers": args.pad_connect_layers,
+            "timing-scenes": args.timing_scenes, "json": args.out_json,
+        }
+        forwarded = [str(Path(__file__).resolve()), str(project)]
+        for key, value in options.items():
+            if value is not None:
+                forwarded.extend(["--" + key, str(value)])
+        mounts = {str(plugin): "ro", str(project): "rw"}
+        if pdk_root and Path(pdk_root).exists():
+            mounts.setdefault(str(Path(pdk_root).absolute()), "ro")
+        for value in (args.supply_plan, args.floorplan_odb, args.native_config,
+                      args.tie_liberty):
+            if value and Path(value).exists():
+                mounts.setdefault(str(Path(value).absolute()), "ro")
+        if args.native_config:
+            config = json.loads(Path(args.native_config).read_text())
+            pending = [config.get(key) for key in (
+                "PAD_VERILOG_MODELS", "VERILOG_INCLUDE_DIRS", "PAD_LEFS",
+                "CELL_LEFS", "EXTRA_LEFS", "MACRO_LEFS", "TECH_LEFS")]
+            pending.extend(macro.get("lef") for macro in (config.get("MACROS") or {}).values()
+                           if isinstance(macro, dict))
+            while pending:
+                value = pending.pop()
+                if isinstance(value, dict):
+                    pending.extend(value.values())
+                elif isinstance(value, list):
+                    pending.extend(value)
+                elif isinstance(value, str) and Path(value).exists():
+                    mounts.setdefault(str(Path(value).absolute()), "ro")
+        if args.timing_scenes:
+            for value in json.loads(args.timing_scenes).values():
+                if value and Path(value).exists():
+                    mounts.setdefault(str(Path(value).absolute()), "ro")
+        if args.out_json:
+            parent = Path(args.out_json).absolute().parent
+            while not parent.exists() and parent != parent.parent:
+                parent = parent.parent
+            mounts[str(parent)] = "rw"
+        code = "import pyosys,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        network, command = native.native_tool_command(image, ["python3", "-c", code, *forwarded])
+        argv = ["docker", "run", *vibeic_temp.docker_mounts(), "--rm",
+                "--network", network, "--workdir", str(Path.cwd()),
+                "-e", "PYTHONDONTWRITEBYTECODE=1"]
+        for path, mode in mounts.items():
+            argv.extend(["-v", f"{path}:{path}:{mode}"])
+        result = native.run_container([*argv, "--entrypoint", command[0], image,
+                                       *command[1:]], supervised=True)
+        sys.stdout.write(result.stdout or "")
+        sys.stderr.write(result.stderr or "")
+        return result.returncode
 
     try:
         plan = json.loads(Path(args.supply_plan).read_text()) if args.supply_plan else None

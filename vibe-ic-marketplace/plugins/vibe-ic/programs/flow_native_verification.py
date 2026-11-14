@@ -787,70 +787,6 @@ def layout_step(directory, tool, commands, state, config, step_class, metric, ov
     return result
 
 
-def gls_signal_netlist(directory, netlist, text, used, closure, config, commands):
-    import sdf_gate_sim as native
-    from _pad_ring import parse_lef_macro_classes, parse_lef_pin_roles, parse_verilog_rail_bridges
-    from _specrtl_common import parse_rtl_ports
-    from flow_chip_inputs import _paths
-    from flow_native_adapters import _word
-
-    roles, classes, connections, removed = {}, {}, {}, set()
-    for key in ("PAD_LEFS", "CELL_LEFS", "EXTRA_LEFS"):
-        for path in _paths(config.get(key)):
-            if path.is_file():
-                source = path.read_text()
-                roles.update(parse_lef_pin_roles(source))
-                classes.update(parse_lef_macro_classes(source))
-    physical_candidates = set()
-    for name in used:
-        pins = roles.get(name)
-        if (classes.get(name) in {"CORE SPACER", "CORE WELLTAP"} and pins
-                and all(direction in {"", "INOUT"} and use in {"POWER", "GROUND"}
-                        for direction, use in pins.values())):
-            physical_candidates.add(name)
-    for instance in native._INSTANCE_STMT_RE.finditer(text):
-        connections.setdefault(instance[1], set()).update(
-            pin for pin, _ in native._CONN_RE.findall(instance[3]))
-    for path in closure["files"]:
-        code = native.strip_comments(Path(path).read_text())
-        bridges = parse_verilog_rail_bridges(code)
-        for module in native._MODULE_BODY_RE.finditer(code):
-            name = module[2]
-            if name in physical_candidates:
-                prototype = re.sub(
-                    r"(?m)^\s*`(?:(?:ifdef|ifndef|elsif)\s+\w+|else|endif)\s*$", "", module[3])
-                allowed = set(roles[name]) | {"input", "output", "inout", "wire", "tri"}
-                if set(re.findall(r"[A-Za-z_$][\w$]*", prototype)) - allowed:
-                    continue
-                header, separator, body = prototype.partition(";")
-                if (separator and re.fullmatch(r"\s*(?:\([\w\s,$]*\))?\s*", header)
-                        and re.fullmatch(
-                            r"(?:\s*(?:input|output|inout|wire|tri)\s+[\w\s,$]+;)*\s*", body)):
-                    removed.add(name)
-                    continue
-            if name not in bridges or name not in used or name not in roles:
-                continue
-            if "`" in code[:module.end()]:
-                continue
-            _, ports = parse_rtl_ports(module[0], name)
-            names = {port.name for port in ports}
-            if (ports and connections.get(name, set()) - names
-                    and all(port.direction == "inout" and roles[name].get(port.name, ("", ""))[1]
-                            in {"POWER", "GROUND"} for port in ports)):
-                removed.add(name)
-    if not removed:
-        return Path(netlist), [], []
-    signal, projection = directory / "signal_netlist.v", directory / "signal_netlist.ys"
-    projection.write_text(f"read_verilog -sv -icells {_word(netlist)}\n"
-        + "\n".join("delete t:" + name for name in sorted(removed))
-        + f"\nwrite_verilog -noattr {_word(signal)}\n")
-    projected = commands.run(["yosys", "-s", projection])
-    reports = [projection, signal]
-    if projected is None or projected.returncode or not signal.is_file():
-        return Path(netlist), [], reports
-    return signal, sorted(removed), reports
-
-
 @dataclass(frozen=True)
 class GLSArm:
     # Timing ownership means SDF/STA views on the native chip; otherwise the
@@ -1096,9 +1032,7 @@ def gls(project, directory, tool, commands, *, state, config):
         return commands.result(detail="GLS needs the configured PDK's functional and timing cell models.")
     used = native.netlist_used_cells(text)
     closure = native.verilog_model_closure(declared, used)
-    signal_netlist, physical, projection_reports = gls_signal_netlist(
-        directory, netlist, text, used, closure, config, commands)
-    signal_text = signal_netlist.read_text()
+    signal_netlist, signal_text, physical = Path(netlist), text, []
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
     if arm.owns_timing:
@@ -1121,7 +1055,7 @@ def gls(project, directory, tool, commands, *, state, config):
             f"clashes={closure['clashes']}.")
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
-    rows, reports = [], [stub_file, *projection_reports]
+    rows, reports = [], [stub_file]
     from concurrent.futures import ThreadPoolExecutor, Future
     from threading import Lock
 
@@ -1628,7 +1562,7 @@ def gls(project, directory, tool, commands, *, state, config):
                                      tool.get("metric", "gls_failures")}, failures))
     result = commands.result(metrics, [*reports, summary],
         f"Selected GLS corners: {selected}; other native SDF corners unmeasured: {unmeasured}. "
-        f"Signal simulation omits physical-only cell types: {physical}. "
+        "Signal simulation retains the original netlist cell instances. "
         + ("Observed failure counts cover completed runs only; remaining suite coverage is NOT_MEASURED. "
          if incomplete else "The full existing suite is replayed. ")
         + "No timing annotation means NOT_MEASURED.")

@@ -448,7 +448,7 @@ def _library(native: dict):
     prefix = corners[0].split("__", 1)[0] + "__" if "__" in corners[0] else None
     terminals = pads.io_terminals(configs, prefix)
     cells, conflicts = electrical.merge_liberty_pad_cells(libs)
-    verilog = [path.read_text() for path in pads.discover_io_verilog(root, pdk)]
+    verilog, _, _ = electrical.io_model_context(native)
     supply_views = [pads.parse_liberty_supply_view(path.read_text()) for path in libs]
     pg_pins = {master: set(cell["pg_pins"]) for view in supply_views
                for master, cell in view["cells"].items()}
@@ -483,15 +483,24 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 library["root"], library["pdk"])],
             core_liberty_text=lambda: core_libs[0].read_text(),
             ring_implementation={"connector_masters": list(connectors)},
-            verilog_texts=library["verilog"])
+            verilog_models=library["verilog"], verilog_defines=defines,
+            verilog_include_dirs=include_dirs)
 
+    _, defines, include_dirs = electrical.io_model_context(native)
     pair, plan, _ = resolve()
     unbound = set(plan.get("ring_rails_without_bond", []))
-    connectors = {master for text in library["verilog"]
-                  for master, bridges in pads.parse_verilog_rail_bridges(text).items()
-                  if library["classes"].get(master, "").upper() in ("PAD AREAIO", "PAD SPACER")
-                  and (not library["prefix"] or master.startswith(library["prefix"]))
-                  and any(a in unbound or b in unbound for a, b in bridges)}
+    connectors = set()
+    if unbound:
+        for master, macro_class in library["classes"].items():
+            if (macro_class.upper() not in ("PAD AREAIO", "PAD SPACER")
+                    or (library["prefix"] and not master.startswith(library["prefix"]))):
+                continue
+            for path in library["verilog"]:
+                bridges = pads.rail_model_connections(
+                    [path], master, defines=defines, include_dirs=include_dirs,
+                    options=("--no-synthesis-define",))
+                if bridges and any(a in unbound or b in unbound for a, b in bridges):
+                    connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
     supply = pair + list(plan.get("supplemental_supply_pads") or []) + list(plan.get("ring_connectors") or [])
@@ -708,7 +717,8 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
     for tie in used.values():
         if tie.get("source") != "pad":
             lines.append(f"    {tie['master']} {_identifier(tie['instance'])} (.{tie['pin']}({tie['net']}));")
-    buses = electrical.io_bus_ports(library["verilog"])
+    _, defines, include_dirs = electrical.io_model_context(native)
+    buses = electrical.io_bus_ports(library["verilog"], defines=defines, include_dirs=include_dirs)
     for instances in ordered.values():
         for instance in instances:
             entry = chosen[instance]
