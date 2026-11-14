@@ -783,3 +783,16 @@ def test_bond_measurement_uses_selected_container_pdk(bond_geometry, monkeypatch
     result = measure(project, gds, top='neutral_top')
     assert result['verdict'] == 'MANUAL_REVIEW', result.get('reason')
     assert result['distances_um'] == {'left': 20, 'bottom': 30, 'right': 100, 'top': 200}
+
+
+def test_bond_measurement_keeps_json_stdout_readable(bond_geometry):
+    import subprocess
+    project, _, gds = bond_geometry
+    code = ("import json,sys; sys.path.insert(0,sys.argv[3]); "
+            "from provider_bond_pad_edge import measure; "
+            "print(json.dumps(measure(sys.argv[1],sys.argv[2],top='neutral_top'))) ")
+    result = subprocess.run([sys.executable, '-c', code, str(project), str(gds),
+                             str(Path(finishing.__file__).parent)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['verdict'] == 'MANUAL_REVIEW'
