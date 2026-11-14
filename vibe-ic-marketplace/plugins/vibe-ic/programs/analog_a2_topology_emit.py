@@ -6248,8 +6248,12 @@ def read_sizing_inputs(project: Path, block: str) -> Dict[str, Any]:
 
 
 def _positive_sizing_number(value: Any, label: str) -> float:
-    if (not isinstance(value, (int, float)) or isinstance(value, bool)
-            or not math.isfinite(value) or value <= 0):
+    try:
+        valid = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                 and value > 0 and math.isfinite(value))
+    except OverflowError:
+        valid = False
+    if not valid:
         raise SizingInputsInvalid(f"{label} must be a finite positive number")
     return float(value)
 

@@ -118,17 +118,31 @@ def test_sizing_choice_segments_without_changing_electrical_requirements(tmp_pat
     assert (directory / "spec.json").read_bytes() == spec_before
 
 
-@pytest.mark.parametrize("choice", [0, -1, True, "50", None, float("inf"), float("nan")])
+@pytest.mark.parametrize("choice", [0, -1, True, "50", None, float("inf"), float("nan"),
+                                    10**400, -(10**400)])
 def test_invalid_segment_sizing_choice_is_refused(tmp_path, choice):
     project, directory, result = _case(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: choice}))
     emitted = run_prog(A2, project)
-    assert emitted.returncode != 0
+    assert emitted.returncode == 2, emitted.stdout + emitted.stderr
     gap = read_json(directory / "topology_gap.json")
     assert gap["status"] == "INVALID_SIZING_INPUT"
     assert "finite positive number" in json.dumps(gap)
     assert not (directory / "topology.json").exists()
+
+
+def test_finite_nonbinding_sizing_choice_keeps_the_device_graph(tmp_path):
+    project, directory, result = _case(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    before = read_json(directory / "topology.json")
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: 1e308}))
+    emitted = run_prog(A2, project)
+    assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+    after = read_json(directory / "topology.json")
+    for key in ("devices", "device_param_exprs", "constants", "knobs", "pdk_measured_params"):
+        assert after[key] == before[key]
+    assert segments.RECORD_KEY not in after
 
 
 @pytest.mark.parametrize("choice", [80.0, 100.0, 120.0])
