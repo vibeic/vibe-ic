@@ -971,3 +971,43 @@ def test_unresolved_declared_pad_master_is_refused(tmp_path, rows):
     res = _run(GEN, proj, _pdk(tmp_path / "pdk"))
     assert res.returncode == 1
     assert _record(proj)["rule"] == "DECLARED_PAD_MASTER_UNRESOLVED"
+
+
+def test_native_cli_keeps_project_writable_when_it_is_the_pdk_root(tmp_path):
+    project = _project(tmp_path)
+    _digital_gpio_pdk(project)
+    result = _run(GEN, project, project, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y'))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_native_cli_reads_technology_lef_outside_the_project(tmp_path):
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology' / 'test.lef'
+    tech.parent.mkdir()
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y',
+        '--tech-lef', str(tech)))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_native_cli_uses_selected_container_for_its_tech_lef(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    tech = os.environ.get('VIBEIC_TEST_CONTAINER_TECH_LEF')
+    if not container or not tech:
+        pytest.skip('requires selected EDA container and its image-only tech LEF')
+    assert not Path(tech).exists()
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
