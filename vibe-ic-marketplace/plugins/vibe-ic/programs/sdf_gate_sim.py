@@ -1841,7 +1841,7 @@ CHIP_TOP_RECORD_REL = "reports/phase3/io_pad_chip_top.json"
 _INSTANCE_STMT_RE = re.compile(
     r"^\s*([A-Za-z_][\w$]*)\s+(\\\S+|[A-Za-z_][\w$]*)\s*\((.*?)\)\s*;",
     re.MULTILINE | re.DOTALL)
-_CONN_RE = re.compile(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([^()]*?)\s*\)")
+_CONN_RE = re.compile(r"\.\s*(\\\S+|[A-Za-z_][\w$]*)\s*\(\s*([^()]*?)\s*\)")
 _NET_BIT_RE = re.compile(r"^\\?([A-Za-z_][\w$]*)\s*(?:\[\s*(\d+)\s*\])?$")
 
 
@@ -1851,7 +1851,7 @@ def _instances(text: str) -> Dict[str, Tuple[str, Dict[str, str]]]:
     for m in _INSTANCE_STMT_RE.finditer(text or ""):
         if m.group(1) in _VERILOG_NON_CELL_WORDS:
             continue
-        out[m.group(2).lstrip("\\")] = (m.group(1), dict(_CONN_RE.findall(m.group(3))))
+        out[m.group(2).lstrip("\\")] = (m.group(1), {p.lstrip("\\"): e for p, e in _CONN_RE.findall(m.group(3))})
     return out
 
 
@@ -2138,7 +2138,7 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
     if ts is None or inst is None:
         return tb_text, {}
     unit = float(ts[1]) * _UNIT_S[ts[2]]
-    connections = dict(_CONN_RE.findall(inst[3]))
+    connections = {p.lstrip("\\"): e for p, e in _CONN_RE.findall(inst[3])}
     import sdc_constraints
     if len(clocks['clocks_s']) != 1:
         return tb_text, {}
@@ -2411,7 +2411,7 @@ def bind_bench_clock(tb_text: str, dut_instance: str, declared: Dict[str, object
                      + r"\s*\(", tb_text)
     if inst is None:
         raise ValueError(f"no DUT instance `{dut_instance}` in the bench")
-    conns = {p: e.strip() for p, e in _CONN_RE.findall(
+    conns = {p.lstrip("\\"): e.strip() for p, e in _CONN_RE.findall(
         tb_text[inst.end():tb_text.find(";", inst.end())])}
     # Scan real statements, preserving offsets for the original-text edits.
     # A legal always may follow another statement on the same source line.
