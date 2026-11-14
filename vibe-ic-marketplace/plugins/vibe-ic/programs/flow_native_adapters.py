@@ -345,10 +345,20 @@ def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *, 
                          *(["WAVES=1", "FST=-vcd"] if waves and simulator == "icarus" else [])], cwd=directory)
 
 
+def _simulation_failures(text):
+    from sdf_gate_sim import parse_l10_case_stdout, parse_sim_stdout
+
+    parsed = parse_l10_case_stdout(text)
+    if parsed["verdict"] is None:
+        parsed = parse_sim_stdout(text)
+    if parsed["verdict"] is not None and parsed["total"] > 0:
+        return parsed["total"] - parsed["passed"]
+    return None
+
+
 def simulation(project, directory, tool, commands):
     import verilator_coverage_measure as coverage
     from _sim_results_bridge import parse_junit
-    from sdf_gate_sim import parse_l10_case_stdout, parse_sim_stdout
     files, top, parameters = inputs(project, tool)
     if files:
         from testbench_gen import emit_unit_tbs
@@ -399,6 +409,8 @@ def simulation(project, directory, tool, commands):
         from flow_config import parameterized_command
         argv = parameterized_command(argv, parameters)
         if argv[0] == "verilator":
+            if failures is None:
+                argv[1:1] = ["--dump-tree-json", "--dumpi-tree-json", "3"]
             argv = [argv[0], *["-I" + str(path) for path in include_dirs
                               if "-I" + str(path) not in argv], *argv[1:]]
         completed = commands.run(argv, cwd)
@@ -411,8 +423,11 @@ def simulation(project, directory, tool, commands):
         run = directory / f"testbench_{index + 1}"
         run.mkdir()
         failures = None
+        data = None
         coverage_run = None
         simulator = "Icarus"
+        measured_verilator = False
+        functional_failures = None
         frontend_record = len(commands.records)
         if tb.suffix == ".py":
             if not top or not shutil.which("cocotb-config"):
@@ -447,11 +462,8 @@ def simulation(project, directory, tool, commands):
             functional = (commands.run(["vvp", executable], cwd=tb.parent)
                           if compiled is not None and compiled.returncode == 0 else compiled)
             if functional is not None and compiled is not None and compiled.returncode == 0:
-                parsed = parse_l10_case_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is None:
-                    parsed = parse_sim_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is not None and parsed["total"] > 0:
-                    failures = parsed["total"] - parsed["passed"]
+                failures = _simulation_failures(functional.stdout + functional.stderr)
+            functional_failures = failures
             try:
                 data = coverage.verilate_tb_and_run(list(map(str, files)), str(tb),
                     str(run / "build"), str(run), exec_fn=invoke, build_jobs=min(8, container_cpus()))
@@ -462,22 +474,38 @@ def simulation(project, directory, tool, commands):
             if not elaborated and coverage_run is not None:
                 simulator, functional = "Verilator", coverage_run
                 frontend_failures.add(frontend_record)
-                parsed = parse_l10_case_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is None:
-                    parsed = parse_sim_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is not None and parsed["total"] > 0:
-                    failures = parsed["total"] - parsed["passed"]
+                failures = _simulation_failures(functional.stdout + functional.stderr)
+                functional_failures = failures
+            if failures is None and coverage_run is not None and data is not None and Path(data).is_file():
+                from _native_check_counts import measure
+                failures = measure(run / "build", data, tb.resolve(), top, coverage_run.returncode)
+                if failures == 0 and re.search(r"(?im)^\s*(?:\*\*\s*)?(?:FATAL|ERROR)\b",
+                                             coverage_run.stdout + coverage_run.stderr):
+                    failures = None
+                measured_verilator = True
+                reports.extend(sorted((run / "build").glob("*_coverage.tree.json")))
+                reports.extend(sorted((run / "build").glob("*.tree.meta.json")))
+                if simulator == "Verilator":
+                    functional_failures = failures
+        if tb.suffix == ".py":
+            functional_failures = failures
         if failures is not None:
             assertions.append(failures)
+        execution_only = measured_verilator and simulator == "Icarus"
         native_steps.extend([
-            {"name": simulator + ".Functional", "ran": functional is not None,
+            {"name": simulator + (".Execution" if execution_only else ".Functional"), "ran": functional is not None,
              "exit_code": functional.returncode if functional is not None else None,
-             "status": ("FAIL" if functional.returncode or failures
-                        else "PASS" if failures == 0 else "NOT_MEASURED") if functional is not None else "NOT_MEASURED"},
+             "status": ("FAIL" if functional.returncode or functional_failures
+                        else "PASS" if execution_only or functional_failures == 0 else "NOT_MEASURED") if functional is not None else "NOT_MEASURED"},
             {"name": "Verilator.Coverage", "ran": completed is not None,
              "exit_code": (getattr(completed, "returncode", 0) if completed is not None else None),
              "status": "PASS" if completed is not None and not getattr(completed, "returncode", 0)
                        else "NOT_MEASURED"}])
+        if measured_verilator and simulator != "Verilator":
+            native_steps.append({"name": "Verilator.Functional", "ran": True,
+                "exit_code": coverage_run.returncode,
+                "status": "FAIL" if coverage_run.returncode or failures else
+                          "PASS" if failures == 0 else "NOT_MEASURED"})
         reports.extend(dats[-1:])
     metrics = {}
     if commands.records and not any(r["exit_code"] for i, r in enumerate(commands.records)
