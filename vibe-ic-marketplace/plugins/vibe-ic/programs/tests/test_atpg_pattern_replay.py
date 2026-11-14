@@ -370,3 +370,48 @@ functional_logic physical_helper(.RAIL(physical_power),.RETURN(physical_ground)"
             assert metrics["final_pattern_good_machine_errors"] == 0
     finally:
         assert all(path.read_bytes() == contents for path, contents in before.items())
+
+
+def test_empty_pg_model_exemption_uses_replay_netlist_macro(tmp_path, monkeypatch):
+    state, config, vectors = _fixture(tmp_path, monkeypatch)
+    netlist = Path(state["nl"])
+    source = netlist.read_text().replace("wire q0,q1;", "wire q0,q1;\nwire missing_value;")
+    source = source.replace("assign result=", "assign result=(data==2'b00)?{missing_value,missing_value}:")
+    source = source.replace("endmodule", """wire physical_power,physical_ground;
+functional_logic physical_helper(.RAIL(physical_power),.RETURN(physical_ground),.Y(missing_value));
+endmodule""")
+    netlist.write_text("`define FROM_REPLAY_NETLIST\n" + source)
+    model = Path(config["CELL_VERILOG_MODELS"][0])
+    model.write_text(model.read_text() + """`ifdef FROM_REPLAY_NETLIST
+(* blackbox *) module functional_logic(inout RAIL,RETURN,output Y); endmodule
+`else
+module functional_logic(inout RAIL,RETURN); endmodule
+`endif
+""")
+    monkeypatch.setattr(replay, "_native_chain", lambda *args: SimpleNamespace(
+        cells=("f0", "f1"), supplies={}, pg_only_masters=frozenset({"functional_logic"})))
+    paths = [netlist, model, vectors, vectors.parent / "cut_netlist.v",
+             tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"]
+    before = {path: path.read_bytes() for path in paths}
+    try:
+        compiled = subprocess.run(["iverilog", "-g2012", "-DFUNCTIONAL", "-t", "null",
+            "-s", config["DESIGN_NAME"], str(netlist), str(model)],
+            cwd=tmp_path, capture_output=True, text=True)
+        assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        try:
+            manifest = replay.prepare_stuck_at_replay(
+                tmp_path, tmp_path / "patterns", state=state, config=config)
+        except StepException as error:
+            assert "NOT_MEASURED" in str(error)
+        else:
+            metrics = _run(manifest, state, tmp_path / "simulate")
+            assert metrics["vibeic__pattern_replay__vector__count"] == 3
+            assert metrics["final_pattern_good_machine_errors"] == 0
+            result = json.loads((tmp_path / "simulate/pattern_replay_results.json").read_text())
+            run = result["runs"][0]
+            assert run["compile_rc"] == run["sim_rc"] == 0
+            assert "ATPG_REPLAY vectors=3 checked_bits=15 errors=0" in Path(run["stdout"]).read_text()
+            pytest.fail("PG exemption inspected a different active model from native replay")
+        assert not (tmp_path / "patterns/pattern_replay.json").exists()
+    finally:
+        assert all(path.read_bytes() == contents for path, contents in before.items())
