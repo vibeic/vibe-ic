@@ -215,10 +215,28 @@ def test_testbench_gen_routes_a_bus_transport_case_to_the_register_bus_emitter()
         "testbench_gen no longer reaches the register-bus emitter"
 
 
-def test_the_runner_runs_the_testbench_gen_producer():
-    src = (PROGRAMS / "design_one_shot_runner.py").read_text()
-    assert "import testbench_gen" in src, \
-        "the one-shot runner no longer runs the testbench_gen producer"
+def test_the_runner_runs_the_testbench_gen_producer(tmp_path, monkeypatch):
+    import _container_exec
+    import flow_native_adapters as native
+    import testbench_gen
+
+    project = _project(tmp_path)
+    tool = next(row["tool"] for row in json.loads(
+        (PLUGIN / "flow/steps.json").read_text())["steps"]
+        if row["name"] == "functional_simulation_and_coverage")
+    calls = []
+    monkeypatch.setattr(_container_exec, "no_container_route", lambda: True)
+    monkeypatch.setattr(native, "inputs", lambda project, tool: ([project / "unit.sv"], "unit", {}))
+    def emit(project, **kwargs):
+        calls.append((project, kwargs))
+        return -2
+    monkeypatch.setattr(testbench_gen, "emit_unit_tbs", emit)
+    result = native.execute(project, project / "reports/run", tool, {})
+    assert len(calls) == 1
+    assert calls[0][0] == project.resolve()
+    assert calls[0][1]["top"] == "unit"
+    assert calls[0][1]["case_stated"] is True
+    assert "scenario producer needs author input" in result["detail"]
 
 
 def test_the_register_bus_emitter_binds_the_width_contract():
