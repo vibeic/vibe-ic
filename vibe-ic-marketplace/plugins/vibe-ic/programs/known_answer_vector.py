@@ -584,7 +584,10 @@ def _round_trip_requested(extracted: Dict[str, str]) -> bool:
     requested = False
     for text in texts:
         for line in re.split(r"[\n。.!;；]", text):
-            if re.search(r"encrypt(?:ion)?\s+only|do\s+not|don't|not\s+required|不需|無需|僅.*加密", line, re.I):
+            if re.search(r"encrypt(?:ion)?\s+only|(?:do(?:es)?\s+not|don't)\s+"
+                         r"(?:require|perform|run|test|drive)\s+"
+                         r"(?:(?:a|an|the|any|complete|full)\s+)*"
+                         r"(?:encrypt|decrypt|round[ -]?trip)|not\s+required|不需|無需|僅.*加密", line, re.I):
                 if re.search(r"encrypt|decrypt|round.?trip|加密|解密", line, re.I):
                     return False
             if (re.search(r"round[ -]?trip|往返", line, re.I)

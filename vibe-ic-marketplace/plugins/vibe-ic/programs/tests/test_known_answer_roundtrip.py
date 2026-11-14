@@ -10,6 +10,7 @@ import test_v1_17_39_plain_design_front_door_widths as fixture
 
 @pytest.mark.parametrize('input_text', [
     'AES FIPS-197 verification must drive a complete encrypt/decrypt round-trip.',
+    'AES FIPS-197 verification must drive a complete encrypt/decrypt round-trip. Do not reset between encrypt and decrypt.',
     'AES FIPS-197：經自建 TB 由 register interface 驅動完整 encrypt/decrypt round-trip。',
 ])
 def test_explicit_roundtrip_reaches_the_consumed_case(input_text):
@@ -23,6 +24,7 @@ def test_explicit_roundtrip_reaches_the_consumed_case(input_text):
     'AES FIPS-197 verification uses the named vectors.',
     'AES FIPS-197: encryption only. Do not test decryption.',
     'AES FIPS-197: do not require an encrypt/decrypt round-trip.',
+    'AES FIPS-197: does not require a complete encrypt/decrypt round-trip.',
 ])
 def test_unstated_or_excluded_pair_is_not_invented(prompt):
     result = vectors.extract({'phase1_prompt.md': prompt,
