@@ -119,3 +119,28 @@ def test_dut_import_cannot_capture_a_bench_helper(tmp_path, constant, import_kin
     assert result.returncode == 0, result.stdout + result.stderr
     run = subprocess.run(run_cmd, capture_output=True, text=True)
     assert run.returncode == 0 and 'PASS' in run.stdout, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize('declaration', ['import cfg_pkg::*;', 'import cfg_pkg::Direct, other_pkg::Unused;'])
+def test_register_bus_variant_keeps_the_package_symbol(declaration, tmp_path):
+    import test_v1_17_39_plain_design_front_door_widths as fixture
+    import known_answer_vector_tb_gen as generator
+    project = fixture._project(tmp_path)
+    rtl = project / 'phase2/stage1/rtl'
+    (rtl / 'fabric_pkg.sv').write_text(fixture.PKG.replace('ADDR_W', '12').replace('DATA_W', '32'))
+    pkg = rtl / 'cfg_pkg.sv'
+    pkg.write_text('package cfg_pkg; typedef enum logic {Direct=0, Other=1} choice_t; endpackage\npackage other_pkg; localparam Direct=1; localparam Unused=0; endpackage\n')
+    dut = fixture.DUT.replace('module block_cipher_core #(',
+        f'module block_cipher_core {declaration} #(parameter cfg_pkg::choice_t VARIANT=cfg_pkg::Other,')
+    dut = dut.replace('endmodule', 'generate if(VARIANT==cfg_pkg::Other) begin unavailable_variant unsupported(); end endgenerate\nendmodule')
+    (rtl / 'block_cipher_core.sv').write_text(dut)
+    config = project / 'work/flow/native_overrides.json'
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({'SYNTH_PARAMETERS': ['VARIANT=Direct']}))
+    text, why = generator.emit_case_register_bus(project, fixture.CASE, 'block_cipher_core', fixture.PORTS)
+    assert text is not None, why
+    tb = project / 'configured_bus.sv'
+    tb.write_text(text)
+    result = subprocess.run(['verilator', '--lint-only', '--timing', '-Wno-fatal', '--top-module', fixture.CASE['name'],
+        str(rtl / 'fabric_pkg.sv'), str(pkg), str(rtl / 'block_cipher_core.sv'), str(tb)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
