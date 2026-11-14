@@ -98,3 +98,23 @@ def test_port_only_path_cannot_claim_the_register_procedure():
         ('input','[127:0]','key'),('input','[127:0]','plaintext'),('output','[127:0]','ciphertext')])
     assert text is None
     assert 'GCM' in why
+
+
+def test_other_instances_do_not_disable_the_selected_root(tmp_path):
+    project,case=_project(tmp_path)
+    rtl=project/'phase2/stage1/rtl'
+    (rtl/'unused_container.sv').write_text('module unused_container; block_cipher_core #(.AESGCMEnable(0)) ignored(); endmodule\n')
+    text,why=generator.emit_case_register_bus(project,case,'block_cipher_core',fixture.PORTS)
+    assert text is not None,why
+    assert 'gcm_ciphertext' in text, 'Capability belongs to the selected root, not an unrelated instance'
+
+
+def test_frozen_bus_uses_input_feature_scope_without_rebinding_parameters(tmp_path):
+    project,case=_project(tmp_path)
+    gd=project/'phase1/generated_docs'
+    (gd/'L9_INTEGRATION_SPEC.json').write_text(json.dumps({'top_module':'block_cipher_core'}))
+    (gd/'L8_RTL_CONSTANTS.json').write_text(json.dumps({'parameters':[{'name':'AESGCMEnable','value':'0','override':True}]}))
+    text,why=generator.emit_case_register_bus(project,case,'block_cipher_core',fixture.PORTS,parameters={})
+    assert text is not None,why
+    assert 'gcm_ciphertext' not in text
+    assert 'block_cipher_core #(' not in text, 'Frozen consumer still receives no RTL parameter clause'

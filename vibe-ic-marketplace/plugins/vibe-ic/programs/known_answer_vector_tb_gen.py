@@ -445,8 +445,11 @@ def emit_case_register_bus(project, case: dict, dut_module: str,
         _widths, _wwhy = _rbd.resolve_bus_widths(
             _staged_bus_packages(root) + _srcs, rtl_text, dut_module, bus)
         if case.get("gcm_round_trip"):
-            effective = dict((_widths or {}).get("params") or {})
-            for name, value in (parameters or {}).items():
+            from flow_config import design_parameters
+            effective = _rbd.dut_parameter_defaults(rtl_text, dut_module)
+            intended = design_parameters(root, {"DESIGN_NAME": dut_module})
+            intended.update(parameters or {})
+            for name, value in intended.items():
                 numeric = _rbd._int_expr(str(value), effective)
                 if numeric is not None:
                     effective[name] = numeric
