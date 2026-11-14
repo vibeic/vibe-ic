@@ -75,6 +75,11 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
     # distance from the core. Corners are opaque; their internal PG connection
     # remains part of the verified pad cells.
     for net in external:
+        supply_pads = [p for p in intent["pads"] if p["port"] == net
+                       and block.findInst(p["name"]).findITerm(p["terminal"]).getMTerm().getSigType()
+                       in ("POWER", "GROUND")]
+        if not supply_pads:
+            continue
         centers = {}
         for pad in intent["pads"]:
             inst = block.findInst(pad["name"])
