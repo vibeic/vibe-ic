@@ -110,9 +110,53 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                   if t.getNet() and t.getNet().getName() in intent["rails"] for l, _ in geometries(t)}
     pairs = {tuple(sorted((a, b), key=lambda n: db.getTech().findLayer(n).getRoutingLevel()))
              for a in pin_layers | {vertical, horizontal} for b in (vertical, horizontal) if a != b}
-    lines.append("define_pdn_grid -macro -name a18_macros -instances {"
-                 + " ".join(intent["core_instances"]) + "} -grid_over_boundary -halo {0}")
-    for grid in ("a18_grid", "a18_macros"):
+    tech = db.getTech()
+    v_layer, h_layer = tech.findLayer(vertical), tech.findLayer(horizontal)
+    lower_layers = [layer for layer in tech.getLayers()
+                    if 0 < layer.getRoutingLevel() < v_layer.getRoutingLevel()
+                    and layer.getDirection() == v_layer.getDirection()]
+    lower = max(lower_layers, key=lambda layer: layer.getRoutingLevel(), default=None)
+    normal, access = [], []
+    for name in intent["core_instances"]:
+        inst = block.findInst(name)
+        parallel = any(layer.getName() == vertical and rect.dx() > rect.dy()
+                       for term in inst.getITerms()
+                       if term.getNet() and term.getNet().getName() in intent["rails"]
+                       for layer, rect in geometries(term))
+        (access if lower is not None and parallel else normal).append(name)
+    grids = ["a18_grid"]
+    if access:
+        widths = [float(config["PDN_VWIDTH"]), h_layer.getWidth()/units]
+        length = max(block.getCoreArea().dx(), block.getCoreArea().dy())
+        spacings = []
+        for layer, width in zip((lower, h_layer), widths):
+            w = round(width*units)
+            spacing = max([layer.getSpacing(w, length), layer.findTwSpacing(w, w, length)]
+                          + [rule.getSpacing(w, length) for rule in layer.getTechLayerSpacingTablePrlRules()
+                             if not rule.isWrongDirection()])
+            spacings.append(spacing/units)
+        access_pairs = pairs | {tuple(sorted((lower.getName(), name),
+                                key=lambda n: tech.findLayer(n).getRoutingLevel()))
+                                for name in pin_layers | {vertical, horizontal} if name != lower.getName()}
+        for index, name in enumerate(access):
+            grid = f"a18_access_{index}"
+            inst = block.findInst(name)
+            nets = {term.getNet().getName() for term in inst.getITerms() if term.getNet()}
+            ordered = [net for kind in ("POWER", "GROUND") for net, role in intent["rails"].items()
+                       if role == kind and net in nets]
+            lines.append(f"define_pdn_grid -macro -name {grid} -instances {{{name}}} -grid_over_boundary -halo {{0}} -starts_with POWER")
+            lines.append(f"add_pdn_ring -grid {grid} -layers {{{lower.getName()} {horizontal}}} "
+                         + "-widths {" + " ".join(map(str, widths)) + "} -spacings {"
+                         + " ".join(map(str, spacings)) + "} -core_offsets {"
+                         + str(config["PDN_CORE_RING_VSPACING"]) + " " + str(config["PDN_CORE_RING_VSPACING"])
+                         + "} -nets {" + " ".join(ordered) + "}")
+            for a, b in sorted(access_pairs):
+                lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
+    if normal:
+        lines.append("define_pdn_grid -macro -name a18_macros -instances {"
+                     + " ".join(normal) + "} -grid_over_boundary -halo {0}")
+        grids.append("a18_macros")
+    for grid in grids:
         for a, b in sorted(pairs):
             lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
     Path(destination).write_text("\n".join(lines)+"\n")
