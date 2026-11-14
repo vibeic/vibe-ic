@@ -184,8 +184,11 @@ def dut_parameters(project, dut_module):
         return {}  # Other expression scopes keep main's path; no new evaluator.
     if not leaves:
         return parameters
-    sources = [(str(path), path.read_text(errors="replace"))
-               for path in resolve_rtl_inputs(project).files]
+    try:
+        sources = [(str(path), path.read_text(errors="replace"))
+                   for path in resolve_rtl_inputs(project).files]
+    except FileNotFoundError:
+        return {}
     definitions = [text for path, text in sources
                    if _module_declaring_file([(path, text)], dut_module)]
     if len(definitions) != 1:

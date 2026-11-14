@@ -941,7 +941,8 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
                                    ports: "List[Tuple[str, str, str]]",
                                    out_dir: Path,
                                    report: "dict | None",
-                                   timescale: "str | None" = None) -> "Path | None":
+                                   timescale: "str | None" = None,
+                                   binding_cache=None) -> "Path | None":
     """G19 — emit a REAL self-checking TB for an L10 `known_answer_vector`.
 
     This is the emitter the capture exists for: the case carries a TYPED
@@ -963,19 +964,27 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
     kept = authored_oracle_preserved(out_dir, case.get("name", ""), report)
     if kept is not None:
         return kept
-    parameters = _ktb.dut_parameters(project, dut_module)
-    if parameters:
-        from flow_config import resolve_rtl_inputs
-        from professional_tb_gen import _native_top_ports
-        selected, native_ports, reason = _native_top_ports(
-            project, rtl=resolve_rtl_inputs(project).files, top=dut_module)
-        if selected != dut_module or not native_ports:
-            if report is not None:
-                report.setdefault("known_answer_vector_unbound", []).append(
-                    {"case": case.get("name"), "reason": reason})
-            return None
-        ports = [(port["dir"], f"[{port['numeric_width'] - 1}:0]" if port["numeric_width"] > 1 else "", port["name"])
-                 for port in native_ports]
+    binding_cache = [] if binding_cache is None else binding_cache
+    if not binding_cache:
+        parameters = _ktb.dut_parameters(project, dut_module)
+        resolved, reason = ports, None
+        if parameters:
+            from flow_config import resolve_rtl_inputs
+            from professional_tb_gen import _native_top_ports
+            try:
+                selected, native_ports, reason = _native_top_ports(
+                    project, rtl=resolve_rtl_inputs(project).files, top=dut_module)
+                resolved = ([(port["dir"], f"[{port['numeric_width'] - 1}:0]" if port["numeric_width"] > 1 else "", port["name"])
+                             for port in native_ports] if selected == dut_module and native_ports else None)
+            except FileNotFoundError:
+                parameters = {}  # Preserve main's pre-existing top-resolution fallback.
+        binding_cache.append((parameters, resolved, reason))
+    parameters, ports, reason = binding_cache[0]
+    if ports is None:
+        if report is not None:
+            report.setdefault("known_answer_vector_unbound", []).append(
+                {"case": case.get("name"), "reason": reason})
+        return None
     binding = {"parameters": parameters} if parameters else {}
     text, why = _ktb.emit_case_oracle_from_ports(case, dut_module, ports, timescale=timescale, **binding)
     if not text:
@@ -2050,6 +2059,7 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
     ic_class = _detect_ic_class(project)
     scope = scaffold_kind_scope(kind)
     emitted = 0
+    known_answer_binding = []
     for c in cases:
         # ORGANIC #761 — the REAL oracle emitters run for EVERY case. Both are
         # content-keyed and fail-closed (a closed-form declared function for the
@@ -2066,7 +2076,8 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
         wrote = _emit_case_delivered_oracle(project, c, out_dir, report)
         if wrote is None:
             wrote = _emit_case_known_answer_vector(project, c, dut_module,
-                ports, out_dir, report, timescale="1ns/1ps" if dut_ports is not None else None)
+                ports, out_dir, report, timescale="1ns/1ps" if dut_ports is not None else None,
+                binding_cache=known_answer_binding)
         if wrote is None:
             # R-0915-113(2) — the design may state its transport as a plain
             # memory-mapped register bus and state BOTH halves of the vector
