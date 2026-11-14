@@ -1,5 +1,4 @@
 """Native SDF records stay complete when cocotb shares simulator stdout."""
-from pathlib import Path
 import shutil
 
 import pytest
