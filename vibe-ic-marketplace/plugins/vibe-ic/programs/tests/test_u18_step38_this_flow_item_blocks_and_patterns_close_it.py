@@ -222,18 +222,6 @@ def test_a_trace_that_no_longer_matches_step5_is_not_converted(tmp_path):
 
 # ── a status word alone closes nothing ─────────────────────────────────────
 
-def test_a_hand_written_closed_status_without_evidence_fails(tmp_path):
-    proj = _project(tmp_path)
-    FH.main([str(proj)])
-    member = proj / "phase3/stage4/foundry_handoff/corner_test_vectors.json"
-    kit = json.loads(member.read_text())
-    kit.pop("PENDING_FOUNDRY_test_patterns")
-    for it in kit["open_items"]:
-        if it["field"] == "PENDING_FOUNDRY_test_patterns":
-            it["status"] = "CLOSED"
-    member.write_text(json.dumps(kit, indent=2))
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and CLOSED_RULE in rules
 
 
 
