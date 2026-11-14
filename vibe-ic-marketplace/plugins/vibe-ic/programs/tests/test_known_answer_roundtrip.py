@@ -15,8 +15,8 @@ NON_REQUIREMENTS = [
     'Never run encrypt/decrypt round-trip verification.',
     'The encrypt/decrypt round-trip test shall be skipped.',
     'No requirement exists for an encrypt/decrypt round-trip test.',
-    'The device can perform an encrypt/decrypt round-trip; this describes capability, not a verification requirement.',
-    'Historical example: "Verify an encrypt/decrypt round-trip." This quoted example is not this request.',
+    'The device supports encrypt/decrypt round-trip testing; this is a capability description.',
+    'Historical example, not this request: "Verification must drive a complete encrypt/decrypt round-trip".',
 ]
 
 
