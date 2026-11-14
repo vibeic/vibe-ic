@@ -985,7 +985,7 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
             report.setdefault("known_answer_vector_unbound", []).append(
                 {"case": case.get("name"), "reason": reason})
         return None
-    binding = {"parameters": parameters} if parameters else {}
+    binding = {"parameters": parameters}
     text, why = _ktb.emit_case_oracle_from_ports(case, dut_module, ports, timescale=timescale, **binding)
     if not text:
         # The design may state its transport — opentitan_aes does: "經自建 TB

@@ -178,3 +178,41 @@ def test_native_port_consumer_keeps_its_frozen_implementation(tmp_path):
     assert build.returncode == 0, build.stdout + build.stderr
     run = subprocess.run([str(build_dir / 'Vfrozen_echo')],capture_output=True,text=True)
     assert run.returncode == 0 and 'PASS' in run.stdout, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize('transport',['l8','native_overrides'])
+def test_supplied_native_bus_ports_keep_the_elaborated_parameterless_dut(tmp_path,transport):
+    import re
+    import test_v1_17_39_plain_design_front_door_widths as fixture
+    from flow_config import design_parameters
+    project=fixture._project(tmp_path/'project')
+    docs=project/'phase1/generated_docs'
+    (docs/'L9_INTEGRATION_SPEC.json').write_text(json.dumps({'top_module':'block_cipher_core'}))
+    (docs/'L10_TEST_CASES.json').write_text(json.dumps({'test_cases':[fixture.CASE]}))
+    (docs/'L8_RTL_CONSTANTS.json').write_text(json.dumps({'parameters':[{'name':'VARIANT','value':'0','override':True}]}))
+    contract=project/'input/docs/contract.md';contract.parent.mkdir(parents=True)
+    contract.write_text('Select VARIANT=0 for block_cipher_core. The supplied native implementation is already elaborated with that variant and keeps the declared register-bus interface.\n')
+    rtl=project/'phase2/stage1/rtl'
+    (rtl/'fabric_pkg.sv').write_text(fixture.PKG.replace('ADDR_W','12').replace('DATA_W','32'))
+    source=fixture.DUT.replace('parameter int ADDR_W','parameter int VARIANT=1, parameter int ADDR_W',1)
+    source=source.replace('endmodule','generate if(VARIANT) begin unavailable_variant unsupported(); end endgenerate\nendmodule')
+    (rtl/'block_cipher_core.sv').write_text(source)
+    if transport=='native_overrides':
+        path=project/'work/flow/native_overrides.json';path.parent.mkdir(parents=True);path.write_text(json.dumps({'SYNTH_PARAMETERS':['VARIANT=0']}))
+    implemented=tmp_path/'implemented.sv'
+    text=re.sub(r'#\(.*?\)\s*\(', '(',fixture.DUT,count=1,flags=re.S)
+    implemented.write_text(text.replace('endmodule',"assign bus_o='0;\nendmodule"))
+    report={}
+    produced=producer.emit_unit_tbs(project,top='block_cipher_core',dut_ports=fixture.PORTS,report=report,scaffold=False)
+    tb=project/'phase2/stage1/sim/tb'/f"{fixture.CASE['name']}.v"
+    result={'transport':transport,'parameters':design_parameters(project,{'DESIGN_NAME':'block_cipher_core'}),'produced':produced,'report':report}
+    if tb.exists():
+        result['instance']=[line.strip() for line in tb.read_text().splitlines() if 'block_cipher_core' in line and 'dut' in line]
+        cmd=['verilator','--lint-only','--timing','-Wno-fatal','--top-module',fixture.CASE['name'],str(rtl/'fabric_pkg.sv'),str(implemented),str(tb)]
+        run=subprocess.run(cmd,capture_output=True,text=True)
+        result.update(compile_returncode=run.returncode,command=cmd)
+        (tmp_path/'verilator.log').write_text(run.stdout+run.stderr)
+    (tmp_path/'observation.json').write_text(json.dumps(result,indent=2)+'\n')
+    assert produced==1,result
+    assert tb.is_file(),result
+    assert result['compile_returncode']==0,(result,(tmp_path/'verilator.log').read_text())
