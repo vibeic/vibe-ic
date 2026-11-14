@@ -31,6 +31,7 @@ def test_latchup_cli_reads_recorded_lefs_in_native_context(tmp_path, image_only)
     result = subprocess.run([sys.executable, str(program), str(routed)],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert 'ODB-' in result.stderr
     report = json.loads(result.stdout)
     assert report['spacing']['lef_noncore_masters'] == ['pad']
     assert report['spacing']['status'] == 'INCOMPLETE'
