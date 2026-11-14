@@ -325,6 +325,7 @@ def stuck_at(project, directory, *, state, config):
                 for path in config.get(key) or []]
     models = verilog_model_closure(declared, netlist_used_cells(
         Path(state["nl"]).read_text()))["files"] if state.get("nl") else []
+    models = list(map(Path, models))
     if (not state.get("nl") or len(clocks) != 1 or not models
             or any(not path.is_file() for path in models)):
         return {"ran": False, "exit_code": None,
