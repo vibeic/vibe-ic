@@ -195,11 +195,16 @@ def _reset_values(text: str, k, h, choices=None):
                 return None
             if int(m.group(1)) != h:
                 return None
-    if hist_val is None and re.search(r"history\s+register[^.\n]{0,80}?reset", text, re.I):
-        return None  # a declared value outside the existing reader's envelope
-    if pht_val is None:
-        if re.search(r"(?:pht|counter[s]?|table)[^.\n]{0,80}?reset[^.\n]{0,40}?\bto\b|reset[^.\n]{0,40}?(?:pht|counter[s]?|table)[^.\n]{0,40}?\bto\b", text, re.I):
+    # A failed value parse does not establish silence. Unknown startup wording
+    # for either storage object stays with the author, in either word order.
+    for value, subject in ((pht_val, r"pht|pattern\s+history\s+table|counters?|entr(?:y|ies)|table"),
+                           (hist_val, r"history(?:_r)?")):
+        if value is None and any(
+                re.search(rf"\b(?:{subject})\b", clause, re.I)
+                and re.search(r"\b(?:reset\w*|clear\w*|initial\w*|start\w*|power[ -]?(?:on|up))\b", clause, re.I)
+                for clause in re.split(r"[.\n]", text)):
             return None
+    if pht_val is None:
         rule = json.loads((Path(__file__).resolve().parent.parent /
                            "flow/rtl_conventions.json").read_text())["register_initial_value"]["class_conventions"]["two_bit_branch_direction_counter"]
         matched = k == rule["counter_bits"]
@@ -360,7 +365,7 @@ def synth(prompt_text: str, top: str = "TopModule", *, reset_choices=None):
     if rv is None:
         return None
     # A separate startup request is outside this reset-value reader's envelope.
-    if choices and re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?up|\bt\s*=\s*0", prompt_text, re.I):
+    if choices and re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?(?:on|up)|\bt\s*=\s*0", prompt_text, re.I):
         return None
     pht_reset, hist_reset = rv
 

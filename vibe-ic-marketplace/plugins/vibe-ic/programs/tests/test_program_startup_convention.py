@@ -198,3 +198,22 @@ def test_unhandled_stated_startup_keeps_the_author_path(tmp_path):
     assert result.status == "PASS_WITH_WAIVERS", result
     assert result.extras["fallback_skill"] == "spec-to-rtl"
     assert not list(pl.rtl_dir(root).glob("*.sv"))
+
+
+@pytest.mark.parametrize("stated", [
+    "On reset, every PHT entry is 2'b11. The global history register resets to 0.",
+    "Reset clears every PHT entry. The global history register resets to 0.",
+    "PHT counters reset to 2'b11. On reset, the history register is 3'b101.",
+    "At power-on the PHT counters are 2'b11. The global history register resets to 0.",
+])
+def test_unparsed_register_startup_cue_keeps_main_author_path(tmp_path, stated):
+    import gshare_predictor_synth as predictor
+    prompt = predictor_input(stated=stated)
+    assert predictor.synth(prompt, "direction_unit") is None
+    root = tmp_path / "predictor"
+    bio.stage("cvdp", {"id": "neutral", "record": {"input": {"prompt": prompt}}}, root)
+    pl.select_rtl_input(root, "original", "1", "1")
+    result = runner.step_rtl_gen(root, "unknown")
+    assert result.status == "PASS_WITH_WAIVERS", result
+    assert result.extras["fallback_skill"] == "spec-to-rtl"
+    assert not list(pl.rtl_dir(root).glob("*.sv"))
