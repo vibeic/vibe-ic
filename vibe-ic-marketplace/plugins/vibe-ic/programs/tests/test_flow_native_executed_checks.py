@@ -105,7 +105,13 @@ def test_native_check_execution_controls(tmp_path, name, expected, failures):
     (tmp_path / "native-result.json").write_text(json.dumps({
         "case": name, "tool": result, "checks": checks, "verdict": verdict}, indent=2) + "\n")
     functional = result["native_steps"][0]
-    assert functional["name"] == "Icarus.Functional" and functional["ran"], result
+    backend = [step for step in result["native_steps"] if step["name"] == "Verilator.Functional"]
+    if backend:
+        assert functional["name"] == "Icarus.Execution" and functional["ran"], result
+        assert functional["status"] == ("FAIL" if functional["exit_code"] else "PASS"), result
+        assert backend[0]["status"] == expected, result
+    else:
+        assert functional["name"] == "Icarus.Functional" and functional["ran"], result
     assert functional["exit_code"] == (1 if name == "nonzero_exit" else 0), result
     limits = {check["metric"]: check["limit"] for check in row["checks"]}
     assert limits == {"assertion_failures": 0, "coverage_line_pct": 70.0,
