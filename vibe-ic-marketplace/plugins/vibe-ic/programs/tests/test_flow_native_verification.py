@@ -983,7 +983,9 @@ def test_actual_scan_eqy_retains_independent_wrapper_failures(tmp_path, entry, c
     assert "Yosys.EQY.Core" in rows, result
     if change == "parameter":
         assert rows["Yosys.EQY.Core"] == "PASS", result
-    assert rows["Yosys.Wrapper"] == "FAIL", result
+    assert rows["Yosys.Wrapper"] == ("PASS" if change.endswith("connection") else "FAIL"), result
+    if change.endswith("connection"):
+        assert rows["Yosys.EQY.Core"] == "FAIL", result
     assert result["metrics"]["unproved_equivalence"] > 0, result
 
 
@@ -1360,9 +1362,13 @@ def test_chip_eqy_separates_pad_wrapper_from_resettable_core(tmp_path, change, p
         config["PAD_LEFS"] = [str(lef)]
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
     rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
-    wrapper_failures = {"terminal", "instance", "type", "direct_bad_output", "unclassified_physical",
+    wrapper_failures = {"terminal", "instance", "type", "unclassified_physical",
                         "functional_filler_name", "physical_with_rewire", "welltap_with_rewire"}
+    if logical_pad_ports:
+        wrapper_failures -= {"terminal", "direct_bad_output", "physical_with_rewire", "welltap_with_rewire"}
     assert rows.get("Yosys.Wrapper") == ("FAIL" if change in wrapper_failures else "PASS"), result
+    if logical_pad_ports and change in {"terminal", "physical_with_rewire", "welltap_with_rewire"}:
+        assert rows.get("Yosys.EQY.Core") == "FAIL", result
     if change in {"none", "unused_models", "renamed_core_ports", "open_pad_pins", "core", "core_pin", "direct_output",
                   "direct_bad_output", "physical_welltap", "welltap_with_core"}:
         assert rows.get("Yosys.EQY.Core") == ("FAIL" if change in {"core", "core_pin", "direct_bad_output", "welltap_with_core"} else "PASS"), result
@@ -1436,7 +1442,7 @@ def test_chip_eqy_uses_native_power_view_and_keeps_supply_checks(tmp_path, chang
               "PAD_VERILOG_MODELS": [str(models)], "PAD_LEFS": [str(lef)], "USE_SLANG": slang}
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state=state, config=config)
     rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
-    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "rail_state", "paired_rail_state"} else "FAIL"), result
+    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "core", "signal", "rail_state", "paired_rail_state"} else "FAIL"), result
     if change in {"none", "core", "no_power_view"}:
         assert rows.get("Yosys.EQY.Core") == ("FAIL" if change == "core" else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change in {"none", "paired_rail_state"}), result
@@ -1917,7 +1923,7 @@ def test_chip_eqy_proves_optimized_core_outputs_at_every_pad_terminal(tmp_path, 
               "LIB": {"typical": [str(cells)]}, "PAD_VERILOG_MODELS": [str(pads)], "USE_SLANG": True}
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
     rows = {row["name"]: row["status"] for row in result["native_steps"]}
-    assert rows["Yosys.Wrapper"] == ("FAIL" if change in {"package", "control"} else "PASS"), result
+    assert rows["Yosys.Wrapper"] == ("FAIL" if change == "package" else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
     if change != "package":
         assert rows["Yosys.EQY.Core"] == ("FAIL" if change in {"core", "control"} else "PASS"), result
@@ -3387,7 +3393,7 @@ def test_manual_cocotb_driver_uses_its_declared_sdc_clock(tmp_path, style, perio
 
 
 @pytest.mark.parametrize("change", ["none", "swap", "disconnect", "pg", "master"])
-def test_native_blackbox_boundary_proves_pad_connections(tmp_path, change):
+def test_native_eqy_blackbox_boundary_proves_pad_connections(tmp_path, change):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
     gold, gate, cells, models, lef = [tmp_path/n for n in
