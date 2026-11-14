@@ -166,7 +166,7 @@ def bind_vector(case: dict,
 
 def dut_parameters(project, dut_module):
     """Transport literal/package bindings without changing main's port path."""
-    from flow_config import design_parameters
+    from flow_config import design_parameters, resolve_rtl_inputs
     parameters = design_parameters(project, {"DESIGN_NAME": dut_module})
     if not parameters:
         return {}
@@ -184,9 +184,8 @@ def dut_parameters(project, dut_module):
         return {}  # Other expression scopes keep main's path; no new evaluator.
     if not leaves:
         return parameters
-    root = Path(project) / "phase2/stage1/rtl"
-    sources = [(path, text) for path, text in _staged_rtl_sources(project)
-               if Path(path).is_relative_to(root)]
+    sources = [(str(path), path.read_text(errors="replace"))
+               for path in resolve_rtl_inputs(project).files]
     definitions = [text for path, text in sources
                    if _module_declaring_file([(path, text)], dut_module)]
     if len(definitions) != 1:

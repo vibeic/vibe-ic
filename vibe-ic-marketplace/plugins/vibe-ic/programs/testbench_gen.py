@@ -964,6 +964,18 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
     if kept is not None:
         return kept
     parameters = _ktb.dut_parameters(project, dut_module)
+    if parameters:
+        from flow_config import resolve_rtl_inputs
+        from professional_tb_gen import _native_top_ports
+        selected, native_ports, reason = _native_top_ports(
+            project, rtl=resolve_rtl_inputs(project).files, top=dut_module)
+        if selected != dut_module or not native_ports:
+            if report is not None:
+                report.setdefault("known_answer_vector_unbound", []).append(
+                    {"case": case.get("name"), "reason": reason})
+            return None
+        ports = [(port["dir"], f"[{port['numeric_width'] - 1}:0]" if port["numeric_width"] > 1 else "", port["name"])
+                 for port in native_ports]
     binding = {"parameters": parameters} if parameters else {}
     text, why = _ktb.emit_case_oracle_from_ports(case, dut_module, ports, timescale=timescale, **binding)
     if not text:

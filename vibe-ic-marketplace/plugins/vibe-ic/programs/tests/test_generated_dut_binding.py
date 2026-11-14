@@ -7,8 +7,8 @@ import pytest
 import testbench_gen as producer
 
 
-def test_configured_known_answer_dut_runs_its_selected_variant(tmp_path):
-    width = 8
+@pytest.mark.parametrize("width", [8, 16])
+def test_configured_known_answer_dut_runs_its_selected_variant(tmp_path, width):
     assert all(shutil.which(tool) for tool in ['iverilog', 'vvp', 'yosys'])
     rtl = tmp_path / 'phase2/stage1/rtl'
     rtl.mkdir(parents=True)
@@ -19,6 +19,7 @@ def test_configured_known_answer_dut_runs_its_selected_variant(tmp_path):
     endmodule\n''')
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
+    (docs / 'L9_INTEGRATION_SPEC.json').write_text(json.dumps({'top_module':'reflect_unit'}))
     value = 'ab'.zfill(width // 4)
     contract = tmp_path / 'input/docs/contract.md'
     contract.parent.mkdir(parents=True)
@@ -51,6 +52,7 @@ def test_register_bus_tb_elaborates_the_configured_variant(tmp_path):
     import known_answer_vector_tb_gen as generator
     assert shutil.which('verilator') and shutil.which('yosys')
     project = fixture._project(tmp_path)
+    (project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json').write_text(json.dumps({'top_module':'block_cipher_core'}))
     rtl = project / 'phase2/stage1/rtl'
     # This independent fixture uses a fixed package interface and supplies only
     # variant zero. Elaborating the default variant is a native missing-module
@@ -126,6 +128,7 @@ def test_register_bus_variant_keeps_the_package_symbol(declaration, tmp_path):
     import test_v1_17_39_plain_design_front_door_widths as fixture
     import known_answer_vector_tb_gen as generator
     project = fixture._project(tmp_path)
+    (project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json').write_text(json.dumps({'top_module':'block_cipher_core'}))
     rtl = project / 'phase2/stage1/rtl'
     (rtl / 'fabric_pkg.sv').write_text(fixture.PKG.replace('ADDR_W', '12').replace('DATA_W', '32'))
     pkg = rtl / 'cfg_pkg.sv'
