@@ -138,3 +138,17 @@ def test_an_unreachable_selected_container_raises_rather_than_reporting_absence(
     with pytest.raises(OSError) as exc:
         PR._pdk_trees(_ROOT, _TREE)
     assert "no-such-container-w5-15-5ic" in str(exc.value)
+
+
+def test_selected_container_pdk_is_read_by_native_lef_reader(monkeypatch):
+    container = os.environ.get("VIBEIC_TEST_EDA_CONTAINER")
+    root = os.environ.get("VIBEIC_TEST_PDK_ROOT")
+    if not container or not root:
+        pytest.skip("requires a selected EDA container with an image-only PDK")
+    assert not Path(root).exists()
+    monkeypatch.setenv("EDA_CONTAINER", container)
+    lefs = PR.discover_io_lefs(root, _TREE)
+    assert lefs
+    lib = PR.IoLibrary(lefs)
+    assert lib.resolved
+    assert lib.unread_lefs == []
