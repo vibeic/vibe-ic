@@ -963,7 +963,9 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
     kept = authored_oracle_preserved(out_dir, case.get("name", ""), report)
     if kept is not None:
         return kept
-    text, why = _ktb.emit_case_oracle_from_ports(case, dut_module, ports, timescale=timescale)
+    parameters = _ktb.dut_parameters(project, dut_module)
+    binding = {"parameters": parameters} if parameters else {}
+    text, why = _ktb.emit_case_oracle_from_ports(case, dut_module, ports, timescale=timescale, **binding)
     if not text:
         # The design may state its transport — opentitan_aes does: "經自建 TB
         # 由 TL-UL register interface 驅動". A peripheral whose interface is a
@@ -971,7 +973,7 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
         # the normal case, not the end of it. Second route, same fail-closed
         # contract, and it drives what the design says it is driven over.
         text, why2 = _ktb.emit_case_register_bus(project, case, dut_module,
-                                                 ports)
+                                                 ports, **binding)
         if not text:
             why = f"{why}; register-bus route: {why2}"
     if not text:

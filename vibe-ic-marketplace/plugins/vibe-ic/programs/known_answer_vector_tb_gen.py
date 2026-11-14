@@ -164,10 +164,67 @@ def bind_vector(case: dict,
     return {"drive": drive, "check": check, "clk": clk, "rst": rst}, ""
 
 
+def dut_parameters(project, dut_module):
+    """Transport literal/package bindings without changing main's port path."""
+    from flow_config import design_parameters
+    from register_bus_driver_gen import (
+        _module_declaring_file, _dut_header_text, _dut_body_text,
+        _IMPORT_PKG_RE, _MODULE_IMPORT_LIST_RE, _PACKAGE_RE, _decl_hits, _PARAM_DECL_RE, _LOCALPARAM_DECL_RE, _int_expr,
+    )
+    from _rtl_fsm_extract import TYPEDEF_ENUM_RE
+    from module_port_audit import split_top_level
+    parameters = design_parameters(project, {"DESIGN_NAME": dut_module})
+    leaves = {str(value).strip() for value in parameters.values()
+              if re.fullmatch(r"[A-Za-z_]\w*", str(value).strip())}
+    if any(_int_expr(str(value), {}) is None
+           and not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)?", str(value).strip())
+           for value in parameters.values()):
+        return {}  # Other expression scopes keep main's path; no new evaluator.
+    if not leaves:
+        return parameters
+    root = Path(project) / "phase2/stage1/rtl"
+    sources = [(path, text) for path, text in _staged_rtl_sources(project)
+               if Path(path).is_relative_to(root)]
+    owner = _module_declaring_file(sources, dut_module)
+    text = next((text for path, text in sources if path == owner), "")
+    module = re.search(r"\bmodule\s+" + re.escape(dut_module) + _MODULE_IMPORT_LIST_RE,
+                       _hdl_code_text.strip_hdl_comments_and_strings(text))
+    header = module.group(1) if module else ""
+    imports = [(match.group(1), match.group().split("::", 1)[1].strip())
+               for match in _IMPORT_PKG_RE.finditer(header)]
+    local = {name for _, name, _ in _decl_hits(
+        _dut_header_text(text, dut_module) + _dut_body_text(text, dut_module),
+        _PARAM_DECL_RE, _LOCALPARAM_DECL_RE)}
+    exports = {}
+    for _, source in sources:
+        for package in _PACKAGE_RE.finditer(_hdl_code_text.strip_hdl_comments_and_strings(source)):
+            body = package.group(2)
+            if re.search(r"\bclass\b|`", body):
+                continue
+            body = re.sub(r"\b(function|task)\b.*?\b(endfunction|endtask)\b", "", body, flags=re.S)
+            names = {name for _, name, _ in _decl_hits(body, _PARAM_DECL_RE, _LOCALPARAM_DECL_RE)}
+            names.update(part.split("=", 1)[0].strip() for enum in TYPEDEF_ENUM_RE.finditer(body)
+                         for part in split_top_level(enum.group("body")))
+            exports.setdefault(package.group(1), set()).update(names)
+    resolved = dict(parameters)
+    for name, value in parameters.items():
+        if str(value).strip() not in leaves:
+            continue
+        symbol = str(value).strip()
+        explicit = {package for package, item in imports if item == symbol}
+        candidates = explicit or {package for package, item in imports
+                                  if item == "*" and symbol in exports.get(package, set())}
+        if symbol in local or len(candidates) != 1:
+            return {}  # Unsupported relative scope retains main's existing path.
+        resolved[name] = next(iter(candidates)) + "::" + symbol
+    return resolved
+
+
 def emit_case_oracle_from_ports(case: dict, dut_module: str,
                                 ports: Sequence[Tuple[str, str, str]],
                                 settle_cycles: int = 64,
-                                timescale: Optional[str] = None
+                                timescale: Optional[str] = None,
+                                parameters: Optional[Dict[str, str]] = None
                                 ) -> Tuple[Optional[str], str]:
     """`(verilog, reason)` for ONE vector, or `(None, why)` — fail-closed."""
     binding, why = bind_vector(case, ports)
@@ -261,7 +318,8 @@ def _staged_bus_packages(project) -> "List[Tuple[str, str]]":
 
 
 def emit_case_register_bus(project, case: dict, dut_module: str,
-                           ports: "Sequence[Tuple[str, str, str]]"
+                           ports: "Sequence[Tuple[str, str, str]]",
+                           parameters: Optional[Dict[str, str]] = None
                            ) -> Tuple[Optional[str], str]:
     """`(verilog, reason)` for a vector driven over the design's register bus.
 
@@ -277,6 +335,7 @@ def emit_case_register_bus(project, case: dict, dut_module: str,
     except Exception as e:
         return None, f"register-bus driver unavailable: {e}"
     root = _P(project)
+    parameters = dut_parameters(root, dut_module) if parameters is None else parameters
     gd = root / "phase1" / "generated_docs"
 
     def _load(n):
@@ -378,7 +437,7 @@ def emit_case_register_bus(project, case: dict, dut_module: str,
                 case, plan, bus, dut_module, h2d_port, d2h_port, clk, rst,
                 rst_active_low=_norm(rst).endswith(("n", "ni")),
                 ports=ports, intg_gen=gen, env_pairs=env_pairs,
-                tieoffs=tieoffs, widths=_widths)
+                tieoffs=tieoffs, widths=_widths, parameters=parameters)
         except ValueError as e:
             # The design's register map contradicts the bus width it declares.
             # Fail CLOSED with the conflict named, exactly like every other
