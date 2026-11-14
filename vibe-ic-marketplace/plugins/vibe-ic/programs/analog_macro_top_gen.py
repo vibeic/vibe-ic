@@ -124,10 +124,20 @@ def generate(project):
     missing_returns = {n for n, kind in rails.items() if kind == "GROUND"} - set(port_dirs)
     require(not missing_returns, "A18_GROUND_PAD_ABSENT", repr(sorted(missing_returns)))
     ties = l9.get("ties", {})
-    require(isinstance(ties, dict), "A18_TIE_INVALID", "L9.ties must map output ports to declared rails")
-    for net, rail in ties.items():
-        require(port_dirs.get(net) == "output" and rails.get(rail) in ("POWER", "GROUND"),
-                "A18_TIE_INVALID", f"{net}: {rail}")
+    require(isinstance(ties, dict), "A18_TIE_INVALID", "L9.ties must map output ports to declared rails or ports")
+    for net, target in ties.items():
+        require(port_dirs.get(net) == "output" and isinstance(target, str)
+                and (target in rails or target in port_dirs),
+                "A18_TIE_INVALID", f"{net}: {target}")
+    resolved_ties = {}
+    for net, target in ties.items():
+        visited = {net}
+        while target in ties:
+            require(target not in visited, "A18_TIE_INVALID", f"cyclic output alias: {net}")
+            visited.add(target)
+            target = ties[target]
+        resolved_ties[net] = target
+    ties = resolved_ties
 
     macro_declarations = l9.get("macros", {})
     require(isinstance(macro_declarations, dict), "A18_MACRO_VIEW_ABSENT", "L9.macros must be an object")
