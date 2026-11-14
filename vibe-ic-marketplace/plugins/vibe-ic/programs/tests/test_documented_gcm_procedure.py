@@ -118,3 +118,12 @@ def test_frozen_bus_uses_input_feature_scope_without_rebinding_parameters(tmp_pa
     assert text is not None,why
     assert 'gcm_ciphertext' not in text
     assert 'block_cipher_core #(' not in text, 'Frozen consumer still receives no RTL parameter clause'
+
+
+def test_unresolved_feature_override_never_reuses_the_opposite_default(tmp_path):
+    project,case=_project(tmp_path)
+    (project/'phase2/stage1/rtl/feature_pkg.sv').write_text('package feature_pkg; localparam bit Off=0; endpackage\n')
+    text,why=generator.emit_case_register_bus(project,case,'block_cipher_core',fixture.PORTS,parameters={'AESGCMEnable':'feature_pkg::Off'})
+    assert text is not None,why
+    assert 'gcm_ciphertext' not in text, 'An unsupported scoped override cannot inherit enabled default1'
+    assert '.AESGCMEnable(feature_pkg::Off)' in text, 'Actual DUT binding is preserved'
