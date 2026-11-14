@@ -27,8 +27,8 @@ def _producer(tmp_path, monkeypatch, signal="hold_control", inactive=1,
     netlist = synth / "netlist.v"
     netlist.write_text(f"module core(input clk,input {signal},input d,input se,input si,output y);\n"
         f"MYDFF f0(.CLK(clk),.RN({signal}),.D(d),.Q(y));\nendmodule\n")
-    reset_port = signal + ","
-    reset_decl = f"input {signal};\n"
+    reset_port = "" if mode == "absent" else signal + ","
+    reset_decl = "" if mode == "absent" else f"input {signal};\n"
     expression = f"f0 ^ (d & {signal})" if mode == "normal" else "f0 ^ d"
     cut_source = (f"module core(clk,{reset_port}d,f0,se,si,y,\\f0.d );\n"
         + "input clk;\n" + reset_decl
@@ -74,7 +74,7 @@ def _producer(tmp_path, monkeypatch, signal="hold_control", inactive=1,
 
     monkeypatch.setattr(fault, "_run_docker", execute)
     monkeypatch.setattr(fault, "_atpg_reset_bypass_name",
-        lambda path, reset, clock: (fault._ATPG_NO_RESET_BYPASS if mode == "normal" else signal,
+        lambda path, reset, clock: (fault._ATPG_NO_RESET_BYPASS if mode in ("normal", "absent") else signal,
                                    "unit fixture classification"))
     if recovery:
         monkeypatch.setattr(activation, "recover", not_recovered)
@@ -306,3 +306,17 @@ def test_recovery_refuses_controls_that_cannot_preserve_the_normal_input_schema(
             execute=lambda argv: calls.append(argv), mounted_root=str(project))
     assert calls == []
 
+
+
+@pytest.mark.parametrize("signal,inactive", RESET_CASES)
+@pytest.mark.parametrize("capture", [False, True])
+def test_absent_reset_stays_unfixed_when_existing_classifier_returns_sentinel(
+        tmp_path, monkeypatch, signal, inactive, capture):
+    fixture = _producer(tmp_path, monkeypatch, signal, inactive, "absent")
+    options = {"capture_reset_level": inactive} if capture else {}
+    code, report = fixture.run(**options)
+    assert code != 0 and report["coverage_measured"] is False
+    argv = fixture.commands[0]
+    assert _values(argv, "--reset") == [fault._ATPG_NO_RESET_BYPASS]
+    assert "--fixed-input" not in argv
+    assert sorted(_values(argv, "--bypassing")) == ["se=0", "si=0"]
