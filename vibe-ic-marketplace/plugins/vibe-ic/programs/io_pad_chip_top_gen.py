@@ -2960,9 +2960,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         code = "import odb,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
         if container and not cex.no_container_route():
             import subprocess
+            input_paths = [pdk_root, args.supply_plan, args.floorplan_odb,
+                           args.native_config, args.tie_liberty, args.out_json,
+                           *args.tech_lef]
+            def relative_path(value):
+                if isinstance(value, dict):
+                    return any(relative_path(item) for item in value.values())
+                if isinstance(value, list):
+                    return any(relative_path(item) for item in value)
+                return isinstance(value, str) and not Path(value).is_absolute()
+
+            needs_cwd = any(path is not None and not Path(path).is_absolute()
+                            for path in input_paths)
+            try:
+                if args.native_config:
+                    config = json.loads(args.native_config.read_text())
+                    needs_cwd |= any(relative_path(config.get(key)) for key in (
+                        "PAD_VERILOG_MODELS", "VERILOG_INCLUDE_DIRS", "PAD_LEFS",
+                        "CELL_LEFS", "EXTRA_LEFS", "MACRO_LEFS", "TECH_LEFS"))
+                    needs_cwd |= any(relative_path(macro.get("lef"))
+                                     for macro in (config.get("MACROS") or {}).values()
+                                     if isinstance(macro, dict))
+                if args.timing_scenes:
+                    needs_cwd |= relative_path(json.loads(args.timing_scenes))
+            except (OSError, ValueError, AttributeError, TypeError):
+                needs_cwd = True
+            opts = ("-w", str(Path.cwd())) if needs_cwd else ()
             result = subprocess.run(cex.docker_exec_argv(
-                container, "python3", "-c", code, *forwarded,
-                opts=("-w", str(Path.cwd()))), capture_output=True, text=True)
+                container, "python3", "-c", code, *forwarded, opts=opts),
+                capture_output=True, text=True)
             sys.stdout.write(result.stdout or "")
             sys.stderr.write(result.stderr or "")
             return result.returncode
