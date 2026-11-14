@@ -989,7 +989,7 @@ def extract_serial_arith_spec(
         "declared_bit_order": conv.get("bit_order"),
         "declared_latency": conv.get("latency"),
         "parallel_is_lhs": parallel_is_lhs, "other_inputs": other_inputs,
-        "functional_inputs": functional_inputs, "scan_source": str(scan_source) if scan_source else None,
+        **({"functional_inputs": functional_inputs, "scan_source": str(scan_source)} if scan else {}),
         "ports": ports,
     }, "serial-parallel declared-function arithmetic oracle")
 

@@ -900,3 +900,14 @@ def test_scan_functional_scenarios_still_defer_unknown_controls_or_missing_level
         'scan_chains': [{'scan_enable':'unmodeled_control','scan_in':'test_di','scan_out':'test_do'}]}))
     request = {}
     assert aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[0], request=request) is None
+
+
+def test_non_dft_scenario_bytes_match_main(tmp_path):
+    root = tmp_path / 'plain_datapath'
+    cases = _declared_scenario_project(root)
+    plan = aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[0])
+    plan = json.loads(json.dumps(plan).replace(str(root), '<project>'))
+    generated = aotg.emit_arithmetic_scenario_module('non_dft_case', plan)
+    # Main 344785519f output; only the temporary execution root is normalized.
+    main_bytes = (Path(__file__).parent / 'fixtures/non_dft_arithmetic_scenario.v').read_bytes()
+    assert generated.encode() == main_bytes
