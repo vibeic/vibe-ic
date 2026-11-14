@@ -7494,7 +7494,7 @@ def autofix_uninit_registered_output(path: Path) -> Tuple[int, List[str]]:
     idx = src_stripped.rstrip().rfind('endmodule')
     if idx < 0:
         return 0, []
-    block = "\n  // power-up determinism (rtl_hygiene_lint --fix): reset-less registered\n"
+    block = "\n  // flow/rtl_conventions.json: reset-less registered\n"
     block += "  // outputs default to 0 so they are not X at t=0.\n  initial begin\n"
     block += "".join(f"    {n} = 0;\n" for n in names)
     block += "  end\n\n"

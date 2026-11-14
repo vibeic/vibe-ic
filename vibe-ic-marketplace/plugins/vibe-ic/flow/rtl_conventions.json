@@ -21,6 +21,7 @@
     "startup_mechanism": "A register with a reset uses its reset assignment as the startup mechanism. Do not add a separate initial assignment unless the input explicitly requires one.",
     "disclosure": "Write each assumed default visibly in RTL with a comment, and list the register, value and mechanism in the report.",
     "physical_delivery": "On chip and IP routes, report an initial-only register as a nonblocking finding. Review technology support; do not invent a reset or block solely on this finding.",
-    "authority_boundary": "No testbench, scorer, reference answer or observed score supplies a design requirement. Scorers compile the submitted candidate without modifying it."
+    "authority_boundary": "No testbench, scorer, reference answer or observed score supplies a design requirement. Scorers compile the submitted candidate without modifying it.",
+    "review": "A missing required startup default is blocking. Demonstrate it with an input/convention-derived executable check and require repair before acceptance. The nonblocking chip/IP finding concerns technology support for an existing initial-only register, never a missing assignment."
   }
 }
