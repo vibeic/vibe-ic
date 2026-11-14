@@ -208,6 +208,63 @@ def test_routed_core_uses_native_pad_connections(tmp_path, wrong):
         assert netlist.is_file() and report.is_file()
 
 
+def added_test_port_fixture(project, *, wrong=False):
+    state, config = chip_fixture(project)
+    chip = project / 'work/flow/chip'
+    wrapper = chip / 'wrapper.v'
+    header = 'module chip(a,y,test_mode);input a,test_mode;'
+    wrapper.write_text(wrapper.read_text().replace('module chip(a,y);input a;', header)
+        .replace('endmodule', 'input_pad pt(.PAD(test_mode),.IN());\nendmodule'))
+    routed = Path(state['nl'])
+    terminal = 'y' if wrong else 'test_mode'
+    routed.write_text(routed.read_text().replace('module chip(a,y);input a;', header)
+        .replace('wire core_a,core_y;', 'wire core_a,core_y,test_inner,test_unused;')
+        .replace('endmodule', f'input_pad pt(.PAD({terminal}),.IN(test_inner));\n'
+                 'delay_cell added_gate(.a(test_inner),.y(test_unused));\nendmodule'))
+    preparation = chip / 'preparation.json'
+    prepared = json.loads(preparation.read_text())
+    prepared['ports'].append({'name': 'test_mode', 'direction': 'input', 'width': 1})
+    prepared['pads']['pt'] = {'port': 'test_mode', 'master': 'input_pad',
+        'direction': 'input', 'terminal': 'PAD', 'core_pin': 'IN'}
+    preparation.write_text(json.dumps(prepared))
+    return state, config
+
+
+@pytest.mark.parametrize('missing_required', [False, True])
+def test_native_preparation_keeps_authored_core_trace_with_added_test_port(tmp_path, missing_required):
+    import sdf_gate_sim as native
+
+    project = tmp_path / 'project'
+    state, _ = added_test_port_fixture(project)
+    if missing_required:
+        wrapper = project / 'work/flow/chip/wrapper.v'
+        wrapper.write_text(wrapper.read_text().replace('.IN(core_a)', '.IN()'))
+        with pytest.raises(ValueError):
+            native.declared_dut_binding(project, 'unit', Path(state['nl']).read_text())
+    else:
+        binding = native.declared_dut_binding(project, 'unit', Path(state['nl']).read_text())
+        assert binding['port_map'] == {'a': 'a', 'y': 'y', 'test_mode': 'test_mode'}
+        assert binding['input_ports'] == {'a': 1, 'test_mode': 1}
+
+
+@pytest.mark.parametrize('wrong', [False, True])
+def test_routed_core_binds_added_test_port_from_native_pad(tmp_path, wrong):
+    if not shutil.which('yosys'):
+        pytest.skip('Native Yosys is required')
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = added_test_port_fixture(project, wrong=wrong)
+    if wrong:
+        with pytest.raises(ValueError):
+            routed_core(project, directory, state, config, Commands(directory))
+    else:
+        netlist, top, paths, report = routed_core(project, directory, state, config, Commands(directory))
+        graph = json.loads((directory / 'routed_core.json').read_text())['modules'][top]
+        assert graph['ports']['test_mode']['bits'] == graph['cells']['added_gate']['connections']['a']
+        assert top == 'unit' and len(paths) == 3
+        assert netlist.is_file() and report.is_file()
+
+
 @pytest.mark.parametrize('broken', ['none', 'pad', 'connection'])
 def test_native_pad_path_probe_drives_inputs_and_observes_outputs(tmp_path, broken):
     if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
