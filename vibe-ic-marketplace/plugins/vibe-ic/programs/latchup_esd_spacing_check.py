@@ -832,6 +832,73 @@ def run_geometry_layer(def_file: str,
     return report
 
 
+def _native_recorded_lef_screen(args):
+    import os
+    import shutil
+    import subprocess
+    import _container_exec as cex
+    import librelane_contract as native
+    import vibeic_temp
+
+    routed = Path(os.path.abspath(args.def_file))
+    if len(routed.parents) < 4 or routed.parents[2].name != 'phase3':
+        return None
+    project = routed.parents[3]
+    try:
+        record = json.loads((project / 'reports/phase3/io_pad_chip_top.json').read_text())
+        lefs = record.get('io_library_lefs') if record.get('verdict') == 'WROTE' else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(lefs, list) or not lefs:
+        return None
+    selected = os.environ.get('EDA_CONTAINER') or os.environ.get('VIBEIC_EDA_CONTAINER')
+    if not selected or cex.no_container_route():
+        try:
+            import odb  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            return None
+    with vibeic_temp.TemporaryDirectory(prefix='latchup_native_') as folder:
+        folder = Path(folder)
+        plugin = Path(__file__).resolve().parent.parent
+        staged = folder / 'vibe-ic'
+        shutil.copytree(plugin, staged, symlinks=True)
+        output = folder / 'result.json'
+        netlist = os.path.abspath(args.netlist) if args.netlist else ''
+        code = ("import json,sys; from pathlib import Path; "
+                "sys.path.insert(0,sys.argv[1]); from latchup_esd_spacing_check import run_geometry_layer; "
+                "result=run_geometry_layer(sys.argv[2],sys.argv[3] or None,screen_um=float(sys.argv[4])); "
+                "Path(sys.argv[5]).write_text(json.dumps(result))")
+        command = ['python3', '-c', code, str(staged / 'programs'), str(routed),
+                   netlist, str(args.max_um), str(output)]
+        if selected and not cex.no_container_route():
+            result = subprocess.run(cex.docker_exec_argv(selected, *command),
+                                    capture_output=True, text=True)
+        else:
+            image = native.resolve_image(project, record=False)
+            network, command = native.native_tool_command(image, command)
+            mounts = {project, routed}
+            if netlist and Path(netlist).exists():
+                mounts.add(Path(netlist))
+            for value in lefs:
+                if isinstance(value, str) and value:
+                    path = Path(value)
+                    path = path if path.is_absolute() else project / path
+                    if path.exists():
+                        mounts.add(path.absolute())
+            argv = ['docker', 'run', *vibeic_temp.docker_mounts(), '--rm', '--network', network]
+            for path in sorted(mounts):
+                argv += ['-v', f'{path}:{path}:ro']
+            result = native.run_container([*argv, '--entrypoint', command[0], image, *command[1:]],
+                                          supervised=True)
+        if result.returncode or not output.is_file():
+            raise OSError(f'native latchup measurement failed: {result.stderr or result.stdout}')
+        report = json.loads(output.read_text())
+        report['def'] = args.def_file
+        return report
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -845,7 +912,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps({"status": "INCOMPLETE", "reason": "DEF_NOT_FOUND",
                           "def": args.def_file}, indent=2))
         return 2
-    report = run_geometry_layer(args.def_file, args.netlist, screen_um=args.max_um)
+    report = _native_recorded_lef_screen(args)
+    if report is None:
+        report = run_geometry_layer(args.def_file, args.netlist, screen_um=args.max_um)
     print(json.dumps(report, indent=2))
     # exit non-zero ONLY on a conclusive structural gap (CI-friendly)
     return 1 if report["any_conclusive_gap"] else 0
