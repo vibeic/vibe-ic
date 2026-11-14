@@ -2201,3 +2201,25 @@ exit
     assert any(row[0] == "pad_in/Y" and float(row[1]) == 1 for row in rows), text
     for limit in (0.75, 0.2, 1):
         assert any(row[0] == "inserted/Z" and float(row[1]) == limit for row in rows), text
+
+
+def test_ring_discovers_connector_across_selected_model_files(tmp_path, monkeypatch):
+    definitions = _write(tmp_path / 'definitions.v', '`define BRIDGE_PORTS VCCHIB,VCCD,VSWITCH,VDDIO\n')
+    connector = _write(tmp_path / 'connector.v',
+        'module lib__bridge(`BRIDGE_PORTS);\n'
+        'inout VCCHIB,VCCD,VSWITCH,VDDIO;\n'
+        'assign VCCHIB=VCCD; assign VSWITCH=VDDIO; endmodule\n')
+    calls = []
+    monkeypatch.setattr(chip, '_side_ports', lambda *_: ({s: [] for s in chip.SIDES}, {}, []))
+    def resolve(*args, ring_implementation, **kwargs):
+        calls.append(ring_implementation['connector_masters'])
+        return [], {'ring_rails_without_bond': ['VCCHIB']}, None
+    monkeypatch.setattr(chip.electrical, 'resolve_supply_pad_pair', resolve)
+    monkeypatch.setattr(chip.electrical, 'connect_bonded_ring_rails', lambda *a, **k: None)
+    library = {'classes': {'lib__bridge': 'PAD AREAIO'}, 'sizes': {},
+               'roles': {}, 'prefix': 'lib__', 'sources': {}, 'terminals': {},
+               'libs': [], 'root': str(tmp_path), 'pdk': 'test',
+               'verilog': [definitions, connector], 'conflicts': {}, 'cells': {}}
+    native = {'VDD_PIN': 'VPWR', 'GND_PIN': 'VGND', 'LIB': ['core.lib']}
+    chip._ring(tmp_path, native, [], library)
+    assert calls == [[], ['lib__bridge']]

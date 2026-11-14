@@ -559,3 +559,20 @@ def test_resistive_bond_and_core_rail_keep_distinct_electrical_nets():
             fed = entry['derivation']['fed_rail']
             assert f'.{bond}({entry["port"]})' in wrapper
             assert f'.{fed}({entry["grid_net"]})' in wrapper
+
+
+@pytest.mark.parametrize('shared_header', [False, True])
+def test_selected_connector_models_share_preprocessor_context(tmp_path, shared_header):
+    lef, liberty, spice, model, choices = _implemented_ring()
+    definitions = tmp_path / 'definitions.v'
+    connector = tmp_path / 'connector.v'
+    definitions.write_text('`define BRIDGE_PORTS VCCHIB,VCCD,VSWITCH,VDDIO\n')
+    connector.write_text(model.replace('VCCHIB,VCCD,VSWITCH,VDDIO)', '`BRIDGE_PORTS)')
+                         if shared_header else model)
+    classes, sizes, roles = _inputs(lef)
+    _, plan, _ = G.resolve_supply_pad_pair(
+        classes, sizes, roles, 'lib__', 'VPWR', 'VGND', {}, SKY_TERMINALS,
+        liberty_texts=[liberty], netlist_texts=[spice], core_liberty_text=SKY_CORE,
+        ring_implementation=choices, verilog_models=[definitions, connector])
+    assert plan['ring_rail_bond_paths']['VCCHIB']['connector_master'] == 'lib__bridge'
+    assert plan['ring_rail_bond_paths']['VSWITCH']['connector_master'] == 'lib__bridge'

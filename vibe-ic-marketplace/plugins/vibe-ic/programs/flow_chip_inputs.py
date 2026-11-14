@@ -495,12 +495,11 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
             if (macro_class.upper() not in ("PAD AREAIO", "PAD SPACER")
                     or (library["prefix"] and not master.startswith(library["prefix"]))):
                 continue
-            for path in library["verilog"]:
-                bridges = pads.rail_model_connections(
-                    [path], master, defines=defines, include_dirs=include_dirs,
-                    options=("--no-synthesis-define",))
-                if bridges and any(a in unbound or b in unbound for a, b in bridges):
-                    connectors.add(master)
+            bridges = pads.rail_model_connections(
+                library["verilog"], master, defines=defines, include_dirs=include_dirs,
+                options=("--no-synthesis-define", "--single-unit"))
+            if bridges and any(a in unbound or b in unbound for a, b in bridges):
+                connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
     supply = pair + list(plan.get("supplemental_supply_pads") or []) + list(plan.get("ring_connectors") or [])

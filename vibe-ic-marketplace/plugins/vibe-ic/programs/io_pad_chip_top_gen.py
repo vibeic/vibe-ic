@@ -1343,14 +1343,10 @@ def _complete_ring_supply_paths(pair, plan, classes, pin_roles, prefix,
 
     bridges = {}
     for master in connector_masters:
-        for model in verilog_models:
-            pairs = PR.rail_model_connections([model], master, defines=verilog_defines,
-                                              include_dirs=verilog_include_dirs,
-                                              options=("--no-synthesis-define",))
-            if not pairs:
-                continue
-            if master in bridges and bridges[master] != pairs:
-                raise Refusal("RING_CONNECTOR_UNPROVED", f"PDK connector models disagree for {master}")
+        pairs = PR.rail_model_connections(verilog_models, master, defines=verilog_defines,
+                                          include_dirs=verilog_include_dirs,
+                                          options=("--no-synthesis-define", "--single-unit"))
+        if pairs:
             bridges[master] = pairs
     connectors = []
     for master in connector_masters:
