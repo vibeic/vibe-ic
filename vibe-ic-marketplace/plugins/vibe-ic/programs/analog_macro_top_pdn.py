@@ -56,6 +56,9 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
     grounds = [n for n, kind in intent["rails"].items() if kind == "GROUND"]
     # Only supply ports in the declared pad order have external pad bands.
     external = [n for n in intent["rails"] if any(p["port"] == n for p in intent["pads"])]
+    unbanded = [n for n in external if not any(
+        p["port"] == n and block.findInst(p["name"]).findITerm(p["terminal"]).getMTerm().getSigType()
+        in ("POWER", "GROUND") for p in intent["pads"])]
     secondary = [n for n in intent["rails"] if n not in (powers[0], grounds[0])]
     lines = [prefix, f"set_voltage_domain -name Core -power {{{powers[0]}}} -ground {{{grounds[0]}}} "
              + "-secondary_power {" + " ".join(secondary) + "}",
@@ -70,7 +73,7 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                      f"-widths {{{width_v} {width_h}}} "
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
                      f"-core_offsets {{{config['PDN_CORE_RING_VOFFSET']} {config['PDN_CORE_RING_HOFFSET']}}} "
-                     + "-nets {" + " ".join(external) + "} -connect_to_pads")
+                     + "-nets {" + " ".join(unbanded or external) + "} -connect_to_pads")
     # Ring positions follow actual placed pad PG bands, rather than a uniform
     # distance from the core. Corners are opaque; their internal PG connection
     # remains part of the verified pad cells.
