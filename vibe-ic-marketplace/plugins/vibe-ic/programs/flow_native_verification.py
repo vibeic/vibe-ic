@@ -1260,6 +1260,7 @@ def gls(project, directory, tool, commands, *, state, config):
                 f"VERILOG_SOURCES = {sources}\nCOCOTB_TOPLEVEL = flow_sdf_tb\n"
                 f"COCOTB_TEST_MODULES = {module}\n"
                 f"COMPILE_ARGS += {compile_flags}\n"
+                + ("" if compiled_simulator else "SIM_ARGS += -i\n")
                 + ("" if not arm.owns_timing else "COCOTB_PLUSARGS += -sdf-info "
                    + shlex.quote(f"+FLOW_SDF={sdf}").replace("$", "$$")
                    + f" +FLOW_SDF_MTM={mtm_spec}\n")
