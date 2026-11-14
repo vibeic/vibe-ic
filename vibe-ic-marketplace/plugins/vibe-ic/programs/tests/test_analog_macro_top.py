@@ -612,8 +612,17 @@ def test_native_macro_escape_still_refuses_pin_below_minwidth(tmp_path,block_via
 
 @pytest.mark.parametrize("rail_name", ["regulated", "unnamed_supply"])
 @pytest.mark.parametrize("missing_side", [None, "west"])
-@pytest.mark.parametrize("expose_output", [False, True])
-def test_internal_regulator_rail_needs_straps_not_external_pad_bands(tmp_path, rail_name, missing_side, expose_output):
+def test_internal_regulator_rail_needs_straps_not_external_pad_bands(tmp_path, rail_name, missing_side):
+    regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output=False)
+
+
+@pytest.mark.parametrize("rail_name", ["regulated", "unnamed_supply"])
+@pytest.mark.parametrize("missing_side", [None, "west"])
+def test_regulator_output_signal_pad_does_not_require_pg_band(tmp_path, rail_name, missing_side):
+    regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output=True)
+
+
+def regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output):
     """Reviewer counterexample: an internal regulator output feeds a macro PG pin."""
     import analog_macro_top_pdn as pdn
     from librelane_contract import Refusal
