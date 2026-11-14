@@ -332,7 +332,7 @@ def _pg_models_without_outputs(files, candidates, directory):
                 if node.get("kind") == "Instance" and node.get("name") in candidates
                 and node.get("body", {}).get("kind") == "InstanceBody"
                 and isinstance(node["body"].get("members"), list)
-                and not any(port.get("kind") == "Port" and port.get("direction") == "Out"
+                and not any(port.get("direction") == "Out"
                             for port in node["body"]["members"])}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return set()
