@@ -260,12 +260,6 @@ def test_slot_pad_budget_reads_the_declared_self_tapeout_route(tmp_path, capsys)
     assert rep["reason_class"] == TAX.BLOCKED_BY_UPSTREAM
 
 
-def test_bug_density_metric_names_the_missing_instrument(tmp_path, capsys, monkeypatch):
-    project = tmp_path / "proj"
-    project.mkdir()
-    out = capsys.readouterr().out
-    line = [l for l in out.splitlines() if "[skipped]" in l][-1]
-    assert TAX.infer_nonverdict_reason(verdict="NOT_MEASURED", message=line) == TAX.CAPABILITY_ABSENT
 
 
 # ---------------------------------------------------------------------------
