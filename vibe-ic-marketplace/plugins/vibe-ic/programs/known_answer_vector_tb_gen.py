@@ -187,8 +187,11 @@ def dut_parameters(project, dut_module):
     root = Path(project) / "phase2/stage1/rtl"
     sources = [(path, text) for path, text in _staged_rtl_sources(project)
                if Path(path).is_relative_to(root)]
-    owner = _module_declaring_file(sources, dut_module)
-    text = next((text for path, text in sources if path == owner), "")
+    definitions = [text for path, text in sources
+                   if _module_declaring_file([(path, text)], dut_module)]
+    if len(definitions) != 1:
+        return {}
+    text = definitions[0]
     module = re.search(r"\bmodule\s+" + re.escape(dut_module) + _MODULE_IMPORT_LIST_RE,
                        _hdl_code_text.strip_hdl_comments_and_strings(text))
     header = module.group(1) if module else ""
@@ -207,7 +210,7 @@ def dut_parameters(project, dut_module):
             names = {name for _, name, _ in _decl_hits(body, _PARAM_DECL_RE, _LOCALPARAM_DECL_RE)}
             names.update(part.split("=", 1)[0].strip() for enum in TYPEDEF_ENUM_RE.finditer(body)
                          for part in split_top_level(enum.group("body")))
-            exports.setdefault(package.group(1), set()).update(names)
+            exports[package.group(1)] = set() if package.group(1) in exports else names
     resolved = dict(parameters)
     for name, value in parameters.items():
         if str(value).strip() not in leaves:
