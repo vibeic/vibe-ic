@@ -145,7 +145,10 @@ def yosys_script(files: List[Path], top: Optional[str], out: Path,
         if top is None:
             passes[0] = "hierarchy -check -nokeep_prints -nokeep_asserts"
             reads.append("hierarchy -auto-top")
-        passes[0] += " " + " ".join(parameter_args(parameters, "yosys"))
+            reads.append("chparam " + " ".join(
+                f"-set {name} {value}" for name, value in parameters.items()) + " A:top")
+        else:
+            passes[0] += " " + " ".join(parameter_args(parameters, "yosys"))
     return "; ".join(reads + passes + [f"json -o {out}"])
 
 
