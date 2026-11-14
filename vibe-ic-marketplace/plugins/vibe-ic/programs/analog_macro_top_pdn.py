@@ -72,7 +72,8 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
         lines.append(f"add_pdn_ring -grid a18_grid -layers {{{vertical} {horizontal}}} "
                      f"-widths {{{width_v} {width_h}}} "
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
-                     f"-core_offsets {{{config['PDN_CORE_RING_VOFFSET']} {config['PDN_CORE_RING_HOFFSET']}}} "
+                     f"-{'pad_offsets' if unbanded else 'core_offsets'} "
+                     f"{{{config['PDN_CORE_RING_VOFFSET']} {config['PDN_CORE_RING_HOFFSET']}}} "
                      + "-nets {" + " ".join(unbanded or external) + "} -connect_to_pads")
     # Ring positions follow actual placed pad PG bands, rather than a uniform
     # distance from the core. Corners are opaque; their internal PG connection
