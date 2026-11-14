@@ -137,7 +137,7 @@ def replay(step, state, metric):
 
 
 class ScanTool(OpenROADStep):
-    outputs = [DesignFormat.ODB, DesignFormat.NETLIST]
+    outputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.POWERED_NETLIST]
     metric = "scan_test_protocol_integrity"
     physical = False
 
@@ -215,9 +215,24 @@ class PhysicalScan(ScanTool):
     id = "VibeIC.PhysicalScan"
     name = "Native physical scan stitching and replay"
     inputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.SDC]
-    outputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.DEF]
+    outputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.DEF, DesignFormat.POWERED_NETLIST]
     physical = True
     metric = "scan_flush_errors"
+
+
+class _ScanViews(OpenROADStep):
+    id = "VibeIC.ScanPoweredViews"
+    inputs = [DesignFormat.NETLIST, DesignFormat.ODB, DesignFormat.SDC]
+    outputs = [DesignFormat.ODB, DesignFormat.POWERED_NETLIST]
+    from_netlist = False
+
+    def get_script_path(self):
+        commands = ['source $::env(SCRIPTS_DIR)/openroad/common/io.tcl']
+        commands += (["read_pnr_libs", "read_lefs", "read_current_netlist"]
+                     if self.from_netlist else ["read_current_odb"])
+        path = Path(self.step_dir) / "powered.tcl"
+        path.write_text("\n".join([*commands, "write_views"]) + "\n")
+        return str(path)
 
 
 @Step.factory.register()
@@ -225,7 +240,17 @@ class ScanPreservation(Step):
     id = "VibeIC.ScanPreservation"
     name = "Native post-resynthesis serial scan replay"
     inputs = [DesignFormat.NETLIST, DesignFormat.ODB]
-    outputs = []
+    outputs = [DesignFormat.POWERED_NETLIST]
 
     def run(self, state_in, **kwargs):
-        return {}, replay(self, state_in, "scan_preservation_errors")
+        metrics = replay(self, state_in, "scan_preservation_errors")
+        folder = Path(self.step_dir)
+        current = _ScanViews(self.config, state_in)
+        current.from_netlist = True
+        state = current.start(toolbox=self.toolbox, step_dir=str(folder / "current_netlist"))
+        if state.get(DesignFormat.JSON_HEADER):
+            power = Step.factory.get("Odb.SetPowerConnections")(self.config, state)
+            state = power.start(toolbox=self.toolbox, step_dir=str(folder / "power_connections"))
+        powered = _ScanViews(self.config, state).start(
+            toolbox=self.toolbox, step_dir=str(folder / "powered_view"))
+        return {DesignFormat.POWERED_NETLIST: powered[DesignFormat.POWERED_NETLIST]}, metrics
