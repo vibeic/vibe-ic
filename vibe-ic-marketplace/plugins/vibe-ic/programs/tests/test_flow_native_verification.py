@@ -263,9 +263,13 @@ def test_native_sby_uses_the_selected_yosys(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tools))
     commands = Commands(tmp_path)
     result = commands.run(["sby", "--dumptasks", "proof.sby"])
-    assert result.stdout.splitlines() == ["--yosys", str(tools / "yosys"), "--dumptasks", "proof.sby"]
+    from flow_native_adapters import container_cpus
+    jobs = ["-j", str(container_cpus())]
+    assert result.stdout.splitlines() == jobs + ["--yosys", str(tools / "yosys"), "--dumptasks", "proof.sby"]
     result = commands.run(["sby", "--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"])
-    assert result.stdout.splitlines() == ["--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"]
+    assert result.stdout.splitlines() == jobs + ["--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"]
+    result = commands.run(["sby", "-j", "1", "--dumptasks", "proof.sby"])
+    assert result.stdout.splitlines() == ["--yosys", str(tools / "yosys"), "-j", "1", "--dumptasks", "proof.sby"]
 
 
 def test_slang_retry_drops_only_the_yosys_define():
