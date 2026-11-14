@@ -1260,6 +1260,7 @@ def gls(project, directory, tool, commands, *, state, config):
                     return built, work / binary, shim
                 built, binary, compiled_shim = compile_once(
                     ("python", shim.read_text(), tuple(flags), tuple(models)), build_python)
+                row["compile_exit_code"] = built.returncode if built is not None else None
                 makefile.write_text(makefile.read_text().replace(str(shim), str(compiled_shim)).replace(
                     "SIM_BUILD = build", "SIM_BUILD = " + str(binary.parent)))
                 completed = (commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}"], cwd=work)
@@ -1351,14 +1352,15 @@ def gls(project, directory, tool, commands, *, state, config):
                         if spec is None:
                             raise ValueError(why)
                     logical_top = spec["top"]
-                    binding = ({"dut_module": top, "rebound": top != logical_top, "port_map": {}}
-                               if not (project / native.CHIP_TOP_RECORD_REL).is_file()
-                               else native.declared_dut_binding(project, logical_top, text))
+                    chip_binding = ((project / native.CHIP_TOP_RECORD_REL).is_file()
+                                    or (project / "work/flow/chip/preparation.json").is_file())
+                    binding = (native.declared_dut_binding(project, logical_top, text) if chip_binding
+                               else {"dut_module": top, "rebound": top != logical_top, "port_map": {}})
                     clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
                     clock = binding["port_map"].get(spec["clk"], spec["clk"]) if binding.get("port_map") else spec["clk"]
                     period = clocks["clocks_s"][clock] / 1e-9
                     folder = Path(sdf).parent.parent
-                    if plan and (project / native.CHIP_TOP_RECORD_REL).is_file() and binding["rebound"]:
+                    if plan and chip_binding and binding["rebound"]:
                         _, observation = native._bound_arithmetic_case(project,
                             {"path": bench, "text": tb_text, "module": module[1]}, logical_top,
                             binding, closure["files"], netlist=Path(netlist), sdc=Path(sdc),
@@ -1369,7 +1371,9 @@ def gls(project, directory, tool, commands, *, state, config):
                         deadline = native._postlayout_output_deadline(project, timed_plan, binding,
                             Path(netlist), Path(sdc), native_sdfs, sta_step_dir=folder)
                         observation = {**timed_plan["observation"], "top": top,
-                            "sample_offset_ns": deadline["sample_offset_ns"], "postlayout_deadline": deadline}
+                            "sample_offset_ns": deadline["sample_offset_ns"], "postlayout_deadline": deadline,
+                            "input_delays_ns": {name: float(value) for name, value in
+                                native.bench_input_delays('`timescale 1ns/1ps', clocks, Path(sdc).read_text()).items()}}
                         if plan:
                             plan["observation"] = observation
                             if plan.get("reset_observation") and top != logical_top:
@@ -1385,25 +1389,45 @@ def gls(project, directory, tool, commands, *, state, config):
                                     plan, text, cores[0])
                     port_map = binding.get("port_map") or {}
                     spec = json.loads(json.dumps(spec))
-                    for key in ("parallel", "serial_in", "serial_out", "clk", "rst"):
-                        spec[key] = port_map.get(spec[key], spec[key])
-                    for port in spec["ports"]:
-                        port["name"] = port_map.get(port["name"], port["name"])
+                    if plan and chip_binding:
+                        inout_ports = {logical for logical, physical in port_map.items()
+                                       if physical in inout_ports}
+                    else:
+                        for key in ("parallel", "serial_in", "serial_out", "clk", "rst"):
+                            spec[key] = port_map.get(spec[key], spec[key])
+                        for port in spec["ports"]:
+                            port["name"] = port_map.get(port["name"], port["name"])
                     if plan:
                         plan["spec"] = spec
                         tb_text = arithmetic.emit_arithmetic_scenario_module(module[1], plan,
-                            dut_module=top, inout_ports=inout_ports)
+                            dut_module=logical_top if chip_binding else top, inout_ports=inout_ports)
                     else:
                         tb_text = arithmetic.emit_serial_oracle_module(module[1], spec,
                             arithmetic.select_operand_pairs(spec, "mixed"), dut_module=top,
                             clock_period_ns=period, sample_offset_ns=observation["sample_offset_ns"],
                             inout_ports=inout_ports)
+                    if plan and chip_binding:
+                        tb_text, row["dut_binding"] = native.bind_dut_module(
+                            tb_text, logical_top, 'dut', text, binding)
                     row["observation"] = observation
+                if (module and plan and not arm.owns_timing
+                        and ((project / native.CHIP_TOP_RECORD_REL).is_file()
+                             or (project / "work/flow/chip/preparation.json").is_file())):
+                    logical_top = plan["spec"]["top"]
+                    if logical_top != top:
+                        binding = native.declared_dut_binding(project, logical_top, text)
+                        tb_text = arithmetic.emit_arithmetic_scenario_module(
+                            module[1], plan, dut_module=logical_top)
+                        tb_text, row["dut_binding"] = native.bind_dut_module(
+                            tb_text, logical_top, 'dut', text, binding)
                 tb_text, memory_files = native.bind_memory_files(
                     tb_text, Path(row.get("generated_testbench", bench)))
                 if memory_files:
                     row["memory_files"] = memory_files
                 instance = native._tb_dut_instance(tb_text, top)
+                if instance and (plan or generated):
+                    tb_text, row["unobserved_output_connections"] = native.connect_unobserved_outputs(
+                        tb_text, top, instance, signal_text)
                 if sdc and instance and not (plan or generated) and arm.owns_timing:
                     clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
                     if str(bench) == tool.get("pad_path_testbench"):
@@ -1475,6 +1499,7 @@ def gls(project, directory, tool, commands, *, state, config):
                     return built, binary
                 built, binary = compile_once(
                     ("hdl", injected.read_text(), tuple(flags), tuple(models)), build_hdl)
+                row["compile_exit_code"] = built.returncode if built is not None else None
                 reports.append(injected)
                 invocation = ([binary] if compiled_simulator else ["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}",
                                                            f"+FLOW_SDF_MTM={mtm_spec}"])

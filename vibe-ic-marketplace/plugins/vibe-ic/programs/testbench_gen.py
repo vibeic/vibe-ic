@@ -763,7 +763,7 @@ def stamp_generated(text: str, emitter: str) -> str:
 
 
 def _emit_case_arithmetic_scenario(project: Path, ic_class, case: dict,
-                                   out_dir: Path, report) -> "Path | None":
+                                   out_dir: Path, report, *, sdc: "Path | None" = None) -> "Path | None":
     """An actual declared scenario; unsupported scope keeps the expert handoff."""
     name = str(case.get("name") or case.get("id") or "")
     if not _LEGAL_ID_RE.match(name):
@@ -773,7 +773,7 @@ def _emit_case_arithmetic_scenario(project: Path, ic_class, case: dict,
         return kept
     import arith_oracle_tb_gen as arith
     request: dict = {}
-    plan = arith.arithmetic_scenario_plan(project, ic_class, case, request=request)
+    plan = arith.arithmetic_scenario_plan(project, ic_class, case, request=request, observation_sdc=sdc)
     if plan is None:
         if request and report is not None:
             target = out_dir / f"{name}.v"
@@ -1822,7 +1822,7 @@ def _emit_case_delivered_oracle(project: Path, case: dict, out_dir: Path,
     return dst
 
 
-def oracle_provenance(project: Path) -> dict:
+def oracle_provenance(project: Path, *, sdc: "Path | None" = None) -> dict:
     """Per-case: was this testbench AUTHORED, GENERATED, or a SUBSTANCE FLOOR?
 
     R-0915-89(ii). `authored_oracle_preserved` already recognises a delivered
@@ -1921,7 +1921,7 @@ def oracle_provenance(project: Path) -> dict:
         if str(case.get('name') or case.get('id') or '') in authored:
             continue
         request: dict = {}
-        arith.arithmetic_scenario_plan(project, _detect_ic_class(project), case, request=request)
+        arith.arithmetic_scenario_plan(project, _detect_ic_class(project), case, request=request, observation_sdc=sdc)
         if request:
             requests.append(request)
     if requests:
@@ -1962,7 +1962,8 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
                   scaffold: bool = True,
                   case_stated: bool = False,
                   case_ids: "list[str] | None" = None,
-                  dut_ports: "List[Tuple[str, str, str]] | None" = None) -> int:
+                  dut_ports: "List[Tuple[str, str, str]] | None" = None,
+                  sdc: "Path | None" = None) -> int:
     """ORGANIC #797 — importable producer entry point. Emit one unit TB per L10
     test case under `<project>/sim/tb/`, optionally KIND-SCOPED.
 
@@ -2086,7 +2087,7 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
             wrote = _emit_case_stated_vector_bus(project, c, dut_module,
                                                  ports, out_dir, report)
         if wrote is None:
-            wrote = _emit_case_arithmetic_scenario(project, ic_class, c, out_dir, report)
+            wrote = _emit_case_arithmetic_scenario(project, ic_class, c, out_dir, report, sdc=sdc)
         if wrote is None and any(r['case'] == (c.get('name') or c.get('id'))
                                  for r in report.get('arithmetic_scenario_requests', [])):
             # A generic arithmetic PASS cannot fulfill a declared scenario.
@@ -2697,6 +2698,7 @@ def main() -> int:
                    help='emit/run only this declared case; repeat for an explicit selection')
     p.add_argument('--output-dir', type=Path,
                    help='fresh isolated project-local output for --case --run')
+    p.add_argument('--sdc', type=Path, help='selected native SDC for generated interface drive and capture timing')
     args = p.parse_args()
     if not args.run and (args.case_ids is not None or args.output_dir is not None):
         p.error('isolated --case/--output-dir selection requires --run')
@@ -2719,7 +2721,7 @@ def main() -> int:
                            for p in protected)):
                 p.error('--output-dir must be a fresh non-symlink project-local directory')
             emitted = emit_unit_tbs(args.project, args.top, args.kind, report,
-                out_dir=args.output_dir / 'tb', scaffold=False, case_ids=args.case_ids)
+                out_dir=args.output_dir / 'tb', scaffold=False, case_ids=args.case_ids, sdc=args.sdc)
             if emitted != len(args.case_ids):
                 print('[NOT_EXECUTED] selected case emission incomplete', file=sys.stderr)
                 return 2
@@ -2748,7 +2750,7 @@ def main() -> int:
             print(f"    {c['state']:8s} {c['name']} {c['message']}")
         return 0 if (rep["failed"] == 0 and rep["errored"] == 0) else 1
     try:
-        emitted = emit_unit_tbs(args.project, args.top, args.kind, report)
+        emitted = emit_unit_tbs(args.project, args.top, args.kind, report, sdc=args.sdc)
     except Exception as e:
         print(f"[FAIL] testbench_gen: L10 parse failed: {e}")
         return 1

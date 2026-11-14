@@ -2720,6 +2720,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                                    str(tie_liberty or ""), bus_ports))
 
     rec["verdict"] = "WROTE"
+    rec["port_map"] = {port["name"]: port["name"] for port in ports}
     rec["chip_top_module"] = top
     rec["core_module"] = core
     rec["chip_top_verilog"] = str(out_v.relative_to(project))
