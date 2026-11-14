@@ -1362,12 +1362,12 @@ def test_chip_eqy_separates_pad_wrapper_from_resettable_core(tmp_path, change, p
         config["PAD_LEFS"] = [str(lef)]
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
     rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
-    wrapper_failures = {"terminal", "instance", "type", "unclassified_physical",
+    wrapper_failures = {"terminal", "instance", "type", "direct_bad_output", "unclassified_physical",
                         "functional_filler_name", "physical_with_rewire", "welltap_with_rewire"}
-    if logical_pad_ports:
-        wrapper_failures -= {"terminal", "direct_bad_output", "physical_with_rewire", "welltap_with_rewire"}
+    if logical_pad_ports and package_output:
+        wrapper_failures -= {"terminal", "physical_with_rewire", "welltap_with_rewire"}
     assert rows.get("Yosys.Wrapper") == ("FAIL" if change in wrapper_failures else "PASS"), result
-    if logical_pad_ports and change in {"terminal", "physical_with_rewire", "welltap_with_rewire"}:
+    if logical_pad_ports and package_output and change in {"terminal", "physical_with_rewire", "welltap_with_rewire"}:
         assert rows.get("Yosys.EQY.Core") == "FAIL", result
     if change in {"none", "unused_models", "renamed_core_ports", "open_pad_pins", "core", "core_pin", "direct_output",
                   "direct_bad_output", "physical_welltap", "welltap_with_core"}:
@@ -1442,7 +1442,7 @@ def test_chip_eqy_uses_native_power_view_and_keeps_supply_checks(tmp_path, chang
               "PAD_VERILOG_MODELS": [str(models)], "PAD_LEFS": [str(lef)], "USE_SLANG": slang}
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state=state, config=config)
     rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
-    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "core", "signal", "rail_state", "paired_rail_state"} else "FAIL"), result
+    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "signal", "rail_state", "paired_rail_state"} else "FAIL"), result
     if change in {"none", "core", "no_power_view"}:
         assert rows.get("Yosys.EQY.Core") == ("FAIL" if change == "core" else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change in {"none", "paired_rail_state"}), result
@@ -1923,7 +1923,7 @@ def test_chip_eqy_proves_optimized_core_outputs_at_every_pad_terminal(tmp_path, 
               "LIB": {"typical": [str(cells)]}, "PAD_VERILOG_MODELS": [str(pads)], "USE_SLANG": True}
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
     rows = {row["name"]: row["status"] for row in result["native_steps"]}
-    assert rows["Yosys.Wrapper"] == ("FAIL" if change == "package" else "PASS"), result
+    assert rows["Yosys.Wrapper"] == ("FAIL" if change in {"package", "control"} else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
     if change != "package":
         assert rows["Yosys.EQY.Core"] == ("FAIL" if change in {"core", "control"} else "PASS"), result
@@ -3392,7 +3392,7 @@ def test_manual_cocotb_driver_uses_its_declared_sdc_clock(tmp_path, style, perio
         assert "COCOTB_CLOCK_UNBOUND:" in logs
 
 
-@pytest.mark.parametrize("change", ["none", "swap", "disconnect", "pg", "master"])
+@pytest.mark.parametrize("change", ["none", "swap", "disconnect", "pg", "master", "package_swap", "directional_outputs_join", "undefined_control"])
 def test_native_eqy_blackbox_boundary_proves_pad_connections(tmp_path, change):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
@@ -3406,25 +3406,41 @@ def test_native_eqy_blackbox_boundary_proves_pad_connections(tmp_path, change):
         " PIN VP\n  DIRECTION INOUT ;\n  USE POWER ;\n END VP\n"
         " PIN VN\n  DIRECTION INOUT ;\n  USE GROUND ;\n END VN\n"
         f"END {master}\n" for master in ("INPUT_PAD", "OUTPUT_PAD", "OTHER_PAD")))
-    source = ("module unit(input a,b,output y,inout high,low);wire ai,bi;\n"
+    source = ("module unit(input a,b,output y,z,inout high,low);wire ai,bi,unused_a,unused_b;\n"
         "INPUT_PAD first(.PAD(a),.Y(ai),.VP(high),.VN(low));\n"
         "INPUT_PAD second(.PAD(b),.Y(bi),.VP(high),.VN(low));\n"
-        "OUTPUT_PAD result(.A(ai^bi),.PAD(y),.VP(high),.VN(low));endmodule\n")
+        "INPUT_PAD dormant_a(.PAD(a),.Y(unused_a),.VP(high),.VN(low));\n"
+        "INPUT_PAD dormant_b(.PAD(b),.Y(unused_b),.VP(high),.VN(low));\n"
+        "OUTPUT_PAD result(.A(ai^bi),.PAD(y),.VP(high),.VN(low));\n"
+        "OUTPUT_PAD result2(.A(ai&bi),.PAD(z),.VP(high),.VN(low));endmodule\n")
+    if change == "undefined_control":
+        models.write_text(models.read_text().replace("input PAD,output Y", "input PAD,CTRL,output Y"))
+        source = source.replace("first(.PAD(a)", "first(.CTRL(1'bx),.PAD(a)")
     gold.write_text(source)
     if change == "swap":
-        source = source.replace(".PAD(a)", ".PAD(b)").replace("second(.PAD(b)", "second(.PAD(a)")
+        source = source.replace("first(.PAD(a)", "first(.PAD(b)").replace("second(.PAD(b)", "second(.PAD(a)")
     elif change == "disconnect":
         source = source.replace(".Y(ai)", ".Y()")
     elif change == "pg":
         source = source.replace("first(.PAD(a),.Y(ai),.VP(high)", "first(.PAD(a),.Y(ai),.VP()")
     elif change == "master":
         source = source.replace("INPUT_PAD first", "OTHER_PAD first")
+    elif change == "package_swap":
+        source = source.replace("result(.A(ai^bi),.PAD(y)", "result(.A(ai^bi),.PAD(z)")
+        source = source.replace("result2(.A(ai&bi),.PAD(z)", "result2(.A(ai&bi),.PAD(y)")
+    elif change == "directional_outputs_join":
+        source = source.replace("dormant_b(.PAD(b),.Y(unused_b)", "dormant_b(.PAD(b),.Y(unused_a)")
+    elif change == "undefined_control":
+        source = source.replace(".CTRL(1'bx)", ".CTRL(1'b0)")
     gate.write_text(source)
     config = {"DESIGN_NAME":"unit", "VERILOG_FILES":[str(gold)], "DEFAULT_CORNER":"typical",
               "LIB":{"typical":[str(cells)]}, "PAD_VERILOG_MODELS":[str(models)], "PAD_LEFS":[str(lef)]}
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl":str(gate), "pnl":str(gate)}, config=config)
     core = next(step for step in result["native_steps"] if step["name"] == "Yosys.EQY.Core")
-    assert core["status"] == ("FAIL" if change in {"swap", "disconnect"} else "PASS"), result
+    assert core["status"] == ("FAIL" if change in {"swap", "disconnect", "package_swap"} else "PASS"), result
+    if change in {"package_swap", "directional_outputs_join", "undefined_control"}:
+        assert result["metrics"]["unproved_equivalence"] > 0, result
+        assert result["metrics"]["final_lec_unproved"] > 0, result
     remainder = next(step for step in result["native_steps"] if step["name"] == "Yosys.Wrapper")
-    assert remainder["status"] == ("FAIL" if change in {"pg", "master"} else "PASS"), result
+    assert remainder["status"] == ("FAIL" if change in {"disconnect", "pg", "master", "directional_outputs_join", "undefined_control"} else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
