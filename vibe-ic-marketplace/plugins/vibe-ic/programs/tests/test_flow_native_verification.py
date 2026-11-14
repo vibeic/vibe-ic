@@ -3384,3 +3384,41 @@ def test_manual_cocotb_driver_uses_its_declared_sdc_clock(tmp_path, style, perio
         assert "COCOTB_CLOCK_UNBOUND:" not in logs
     else:
         assert "COCOTB_CLOCK_UNBOUND:" in logs
+
+
+@pytest.mark.parametrize("change", ["none", "swap", "disconnect", "pg", "master"])
+def test_native_blackbox_boundary_proves_pad_connections(tmp_path, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    gold, gate, cells, models, lef = [tmp_path/n for n in
+        ("gold.v", "gate.v", "cells.lib", "pads.v", "pads.lef")]
+    models.write_text("(* blackbox *) module INPUT_PAD #(parameter VARIANT=0)(input PAD,output Y,inout VP,VN);endmodule\n"
+                      "(* blackbox *) module OTHER_PAD(input PAD,output Y,inout VP,VN);endmodule\n"
+                      "(* blackbox *) module OUTPUT_PAD(input A,output PAD,inout VP,VN);endmodule\n")
+    cells.write_text("library(neutral) {}\n")
+    lef.write_text("\n".join(f"MACRO {master}\n CLASS PAD ;\n"
+        " PIN VP\n  DIRECTION INOUT ;\n  USE POWER ;\n END VP\n"
+        " PIN VN\n  DIRECTION INOUT ;\n  USE GROUND ;\n END VN\n"
+        f"END {master}\n" for master in ("INPUT_PAD", "OUTPUT_PAD", "OTHER_PAD")))
+    source = ("module unit(input a,b,output y,inout high,low);wire ai,bi;\n"
+        "INPUT_PAD first(.PAD(a),.Y(ai),.VP(high),.VN(low));\n"
+        "INPUT_PAD second(.PAD(b),.Y(bi),.VP(high),.VN(low));\n"
+        "OUTPUT_PAD result(.A(ai^bi),.PAD(y),.VP(high),.VN(low));endmodule\n")
+    gold.write_text(source)
+    if change == "swap":
+        source = source.replace(".PAD(a)", ".PAD(b)").replace("second(.PAD(b)", "second(.PAD(a)")
+    elif change == "disconnect":
+        source = source.replace(".Y(ai)", ".Y()")
+    elif change == "pg":
+        source = source.replace("first(.PAD(a),.Y(ai),.VP(high)", "first(.PAD(a),.Y(ai),.VP()")
+    elif change == "master":
+        source = source.replace("INPUT_PAD first", "OTHER_PAD first")
+    gate.write_text(source)
+    config = {"DESIGN_NAME":"unit", "VERILOG_FILES":[str(gold)], "DEFAULT_CORNER":"typical",
+              "LIB":{"typical":[str(cells)]}, "PAD_VERILOG_MODELS":[str(models)], "PAD_LEFS":[str(lef)]}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl":str(gate), "pnl":str(gate)}, config=config)
+    core = next(step for step in result["native_steps"] if step["name"] == "Yosys.EQY.Core")
+    assert core["status"] == ("FAIL" if change in {"swap", "disconnect"} else "PASS"), result
+    remainder = next(step for step in result["native_steps"] if step["name"] == "Yosys.Wrapper")
+    assert remainder["status"] == ("FAIL" if change in {"pg", "master"} else "PASS"), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
