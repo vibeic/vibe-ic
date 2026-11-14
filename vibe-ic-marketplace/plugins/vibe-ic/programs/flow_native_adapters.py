@@ -1060,14 +1060,21 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return release(project, work, tool, route, state=state, config=config)
     if tool.get("adapter") == "package_readiness":
         from fnmatch import fnmatch
+        from flow_chip_inputs import _paths
         import flow109_package_ready
         config = config or {}
         tech = [path for pattern, path in config.get("TECH_LEFS", {}).items()
                 if fnmatch(config.get("DEFAULT_CORNER", ""), pattern)]
+        lefs = [*_paths(config.get("CELL_LEFS")), *_paths(config.get("EXTRA_LEFS")),
+                *_paths(config.get("MACRO_LEFS"))]
+        for macro in (config.get("MACROS") or {}).values():
+            lefs.extend(_paths(macro.get("lef") if isinstance(macro, dict) else macro.lef))
         started = time.perf_counter()
         result = flow109_package_ready.execute(project,
             def_path=state.get("def") if state is not None else None,
-            tech_lef=tech[0] if len(tech) == 1 else None, io_lefs=config.get("PAD_LEFS"))
+            odb_path=state.get("odb") if state is not None else None,
+            tech_lef=tech[0] if len(tech) == 1 else None, io_lefs=config.get("PAD_LEFS"),
+            cell_lefs=lefs)
         report = work / "pad_readiness.json"
         report.write_text(json.dumps(result, indent=2) + "\n")
         pads = next((row["detail"] for row in result["checks"]

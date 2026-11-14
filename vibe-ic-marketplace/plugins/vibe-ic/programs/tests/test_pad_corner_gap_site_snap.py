@@ -95,15 +95,19 @@ END LIBRARY
         declarations.append(f"set ::env({key}) {{{raw}}}")
     config_path = root / "native-config.tcl"
     config_path.write_text("\n".join(declarations) + "\n")
-    die = pads.read_def(root / pads.FLOORPLAN_DEF_REL)
-    area = " ".join(f"{v / die.units:g}" for v in die.box)
     wrapper = root / "native-run.tcl"
     wrapper.write_text(f"""read_lef {{{tech}}}
 read_lef {{{lef}}}
 read_def {{{root / pads.FLOORPLAN_DEF_REL}}}
 set ::env(SCRIPTS_DIR) {{{script.parents[2]}}}
 set ::env(PDN_CONNECT_MACROS_TO_GRID) 0
-set ::env(DIE_AREA) {{{area}}}
+set native_block [ord::get_db_block]
+set native_die [$native_block getDieArea]
+set native_units [$native_block getDbUnitsPerMicron]
+set ::env(DIE_AREA) [list [expr {{[$native_die xMin] / double($native_units)}}] \
+    [expr {{[$native_die yMin] / double($native_units)}}] \
+    [expr {{[$native_die xMax] / double($native_units)}}] \
+    [expr {{[$native_die yMax] / double($native_units)}}]]
 source {{{config_path}}}
 source {{{script}}}
 write_def {{{root / 'native.def'}}}

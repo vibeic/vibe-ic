@@ -129,6 +129,7 @@ file. Every one is read from the project or the PDK tree the run selected.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import math
@@ -2118,6 +2119,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         supply_plan: Optional[Dict[str, object]] = None,
         pad_connect_layers: Optional[Sequence[str]] = None,
         timing_scenes: Optional[Dict[str, str]] = None,
+        *, floorplan_odb: Optional[Path] = None,
+        native_config: Optional[Dict[str, object]] = None,
         ) -> Tuple[int, Dict[str, object]]:
     # Name the run and its files independently of the container's bind mount.
     rec: Dict[str, object] = {"program": PROGRAM, "verdict": "REFUSE",
@@ -2449,13 +2452,26 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                               f"requested_pairs={pair_count}, die_side_um={die:g}; "
                               "the preceding PnR pass wrote no floorplan DEF at "
                               f"{PR.FLOORPLAN_DEF_REL} in this run")
+            current = native_config or {}
+            corner = current.get("DEFAULT_CORNER", "")
+            technology = [Path(path) for pattern, path in (current.get("TECH_LEFS") or {}).items()
+                          if fnmatch.fnmatchcase(corner, pattern)]
+            libraries = [Path(path) for key in ("CELL_LEFS", "PAD_LEFS", "EXTRA_LEFS", "MACRO_LEFS")
+                         for path in current.get(key) or []]
+            for macro in (current.get("MACROS") or {}).values():
+                libraries.extend(Path(path) for path in (
+                    macro.get("lef") if isinstance(macro, dict) else macro.lef) or [])
             try:
-                prior_die = PR.read_def(floorplan)
-            except (PR.DefError, OSError) as exc:
+                with PR.def_block(floorplan, odb_path=floorplan_odb,
+                                  tech_lefs=technology, lefs=libraries) as block:
+                    units = block.getDefUnits()
+                    scale = units / block.getDbUnitsPerMicron()
+                    box = block.getDieArea()
+                    prior_box = tuple(round(coordinate * scale) for coordinate in (
+                        box.xMin(), box.yMin(), box.xMax(), box.yMax()))
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
                 raise Refusal("SUPPLY_ENTRY_FLOORPLAN_UNREADABLE",
                               f"{PR.FLOORPLAN_DEF_REL}: {exc}") from exc
-            units = prior_die.units
-            prior_box = prior_die.box
             if any(abs(span - round(die * units)) > 1 for span in
                    (prior_box[2] - prior_box[0],
                     prior_box[3] - prior_box[1])):
@@ -2888,6 +2904,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--power-net", default=None)
     ap.add_argument("--ground-net", default=None)
     ap.add_argument("--supply-plan", default=None)
+    ap.add_argument("--floorplan-odb", type=Path, default=None,
+                    help="the preceding floorplan State's native ODB")
+    ap.add_argument("--native-config", type=Path, default=None,
+                    help="resolved native configuration for full DEF ingestion")
     ap.add_argument("--tie-high-cell", default=None)
     ap.add_argument("--tie-high-pin", default=None)
     ap.add_argument("--tie-low-cell", default=None)
@@ -2915,7 +2935,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.tie_low_cell, args.tie_low_pin, args.tie_liberty, plan,
             json.loads(args.pad_connect_layers)
             if args.pad_connect_layers else None,
-            json.loads(args.timing_scenes) if args.timing_scenes else None)
+            json.loads(args.timing_scenes) if args.timing_scenes else None,
+            floorplan_odb=args.floorplan_odb,
+            native_config=json.loads(args.native_config.read_text()) if args.native_config else None)
     except Unavailable as exc:
         rc, rec = 2, {"program": PROGRAM, "verdict": "NOT_AVAILABLE",
                       "rule": exc.rule, "findings": [exc.message]}
