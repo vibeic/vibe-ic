@@ -2,16 +2,16 @@
 """firstbit_synth.py — emit a registered lowest-set-bit decoder.
 
 The supported function returns the lowest set bit's index, a found flag and
-a valid handshake. Width parsing and the fixed registered latency are this
-implementation's choices; an unstated latency is not authorized by a
-reference result. The legacy width fallback is 32. Modify/complete tasks,
+a valid handshake. Only an input-declared interface and matching explicit registered timing
+contract are supported for literal zero-based vector declarations; missing facts
+and unsupported interface shapes are declined. Modify/complete tasks,
 highest-bit searches and other unsupported variants are declined."""
 from __future__ import annotations
 
 import os
 import re
 import sys
-from typing import Optional, Tuple
+from typing import Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -36,19 +36,6 @@ def _port(prompt: str, *names) -> Optional[str]:
         if re.search(rf"`?{n}`?\b", prompt):
             return n
     return None
-
-
-def _in_width(prompt: str) -> int:
-    """Resolve the input width from a stated default or test-vector hint.
-    The legacy fallback is 32; it is not a requirement derived from the input."""
-    m = re.search(r"InWidth_g[^.\n]{0,40}?(?:default\s*(?:value)?\s*(?:is|of|=)?\s*)?(\d+)",
-                  prompt)
-    if m:
-        return int(m.group(1))
-    m = re.search(r"\b(\d+)\s*-?\s*bit\b", prompt, re.I)
-    if m:
-        return int(m.group(1))
-    return 32
 
 
 def solve(record: dict) -> Optional[str]:
@@ -80,52 +67,86 @@ def solve(record: dict) -> Optional[str]:
                  r"most[-\s]?significant\s+set", low):
         return None
 
-    top = _toplevel(record) or "decode_firstbit"
-    clk = _port(prompt, "Clk", "clk", "clock") or "Clk"
-    rst = _port(prompt, "Rst", "rst", "reset") or "Rst"
-    din = _port(prompt, "In_Data", "in_data", "data_in") or "In_Data"
-    invld = _port(prompt, "In_Valid", "in_valid", "valid_in") or "In_Valid"
-    ofirst = _port(prompt, "Out_FirstBit", "out_firstbit", "first_bit", "index") or "Out_FirstBit"
-    ofound = _port(prompt, "Out_Found", "out_found", "found") or "Out_Found"
-    ovld = _port(prompt, "Out_Valid", "out_valid", "valid_out") or "Out_Valid"
-    W = _in_width(prompt)
-    OW = max(1, (W - 1).bit_length())  # bits to index 0..W-1
-    active_low = rst.lower().endswith("_n") or "active-low" in low or "active low" in low
+    top = _toplevel(record)
+    if not top:
+        return None
+    # This renderer implements one explicit synchronous contract. Other forms
+    # remain for the general author instead of receiving invented defaults.
+    import port_parser
+    ins, outs = port_parser.parse_ports(prompt)
+    if re.search(r"\bmodule\s+" + re.escape(top) + r"\b", prompt):
+        header = re.search(r"\bmodule\s+" + re.escape(top) + r"\s*\((.*?)\)\s*;", prompt, re.S)
+        if not header:
+            return None
+        for field in header.group(1).split(","):
+            declaration = re.fullmatch(
+                r"\s*(input|output)\s+(?:(?:wire|reg|logic)\s+)?"
+                r"(?:\[\s*(\d+)\s*:\s*0\s*\]\s*)?([A-Za-z_]\w*)\s*", field)
+            if not declaration:
+                return None  # signed, indexed or array shapes need another renderer
+    if re.search(r"\bparameters?\b", prompt, re.I):
+        return None  # public configurable parameters must not become fixed literals
+    inputs, outputs = dict(ins), dict(outs)
+    clk = _port(prompt, "Clk", "clk", "clock")
+    rst = _port(prompt, "Rst", "rst", "reset")
+    din = _port(prompt, "In_Data", "in_data", "data_in")
+    invld = _port(prompt, "In_Valid", "in_valid", "valid_in")
+    ofirst = _port(prompt, "Out_FirstBit", "out_firstbit", "first_bit", "index")
+    ofound = _port(prompt, "Out_Found", "out_found", "found")
+    ovld = _port(prompt, "Out_Valid", "out_valid", "valid_out")
+    if (None in (clk, rst, din, invld, ofirst, ofound, ovld)
+            or set(inputs) != {clk, rst, din, invld}
+            or set(outputs) != {ofirst, ofound, ovld}):
+        return None
+    W, OW = inputs[din], outputs[ofirst]
+    if (not isinstance(W, int) or W < 1 or not isinstance(OW, int)
+            or OW < max(1, (W - 1).bit_length())
+            or any(inputs[n] != 1 for n in (clk, rst, invld))
+            or any(outputs[n] != 1 for n in (ofound, ovld))):
+        return None
+    if not (re.search(r"(?:one|1)[- ]cycle (?:registered |output )?latency", low)
+            and re.search(r"(?:posedge|rising edge).*" + re.escape(clk.lower()), low)
+            and re.search(r"synchronous (?:active[- ](?:low|high) )?reset", low)
+            and re.search(r"reset[^.]*all outputs[^.]*(?:zero|0)", low)
+            and re.search(re.escape(ovld.lower()) + r"[^.]*(?:follows|equals)\s+" + re.escape(invld.lower()), low)
+            and re.search(re.escape(ofound.lower()) + r"[^.]*high[^.]*any bit[^.]*set", low)
+            and re.search(r"(?:no bits? (?:is |are )?set|zero input)[^.]*(?:index|firstbit)[^.]*(?:zero|0)", low)):
+        return None
+    if not re.search(r"active[- ](?:low|high)", low):
+        return None
+    active_low = bool(re.search(r"active[- ]low", low))
     rst_test = f"!{rst}" if active_low else rst
 
     return f"""// program-SOLVED first-bit decoder: index of the LOWEST set bit in {din}.
 // 1-cycle registered output; {ofound} high if any bit set; {ovld} follows {invld}.
-module {top} #(
-    parameter InWidth_g = {W},
-    parameter OutWidth_g = {OW}
-) (
+module {top} (
     input {clk},
     input {rst},
-    input [InWidth_g-1:0] {din},
+    input [{W}-1:0] {din},
     input {invld},
-    output reg [OutWidth_g-1:0] {ofirst},
+    output reg [{OW}-1:0] {ofirst},
     output reg {ofound},
     output reg {ovld}
 );
     integer i;
-    reg found;
-    reg [OutWidth_g-1:0] idx;
+    reg found_tmp;
+    reg [{OW}-1:0] idx_tmp;
     always @(posedge {clk}) begin
         if ({rst_test}) begin
-            {ofirst} <= {{OutWidth_g{{1'b0}}}};
+            {ofirst} <= {{{OW}{{1'b0}}}};
             {ofound} <= 1'b0;
             {ovld} <= 1'b0;
         end else begin
-            found = 1'b0;
-            idx = {{OutWidth_g{{1'b0}}}};
-            for (i = InWidth_g-1; i >= 0; i = i - 1) begin
+            found_tmp = 1'b0;
+            idx_tmp = {{{OW}{{1'b0}}}};
+            for (i = {W}-1; i >= 0; i = i - 1) begin
                 if ({din}[i]) begin
-                    found = 1'b1;
-                    idx = i[OutWidth_g-1:0];
+                    found_tmp = 1'b1;
+                    idx_tmp = i[{OW}-1:0];
                 end
             end
-            {ofirst} <= idx;
-            {ofound} <= found;
+            {ofirst} <= idx_tmp;
+            {ofound} <= found_tmp;
             {ovld} <= {invld};
         end
     end

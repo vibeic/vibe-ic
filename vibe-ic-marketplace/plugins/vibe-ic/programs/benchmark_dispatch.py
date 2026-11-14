@@ -6990,6 +6990,8 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
         "write_rtl_to": str(project / "phase2" / "stage1" / "rtl"),
         "read_docs_from": str(project / "phase1" / "generated_docs"),
         "read_prompt_from": str(prompt),
+        "plugin_root": str(run_p / "author_tools"),
+        "author_mounts": [str(run_p / "author_tools"), str(project)],
         "runner_said": str(detail or "")[:600],
         "regate_entry_step": "2",
         "review_required_after_regating": True,
@@ -7185,6 +7187,8 @@ def _prepare_general_solve_run(bench: str, dataset: Path, run_p: Path,
         "reused_samples_from": None,
     })
     _render_lesson_digest(run_p)
+    from blind_author_tools import stage
+    stage(run_p / "author_tools")
     guard = Path(__file__).resolve().parent / "benchmark_clean_room_check.py"
     if guard.is_file() and limit == 0:
         rc = subprocess.call([sys.executable, str(guard), str(run_p)])

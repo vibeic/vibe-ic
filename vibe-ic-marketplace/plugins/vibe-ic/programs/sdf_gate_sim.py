@@ -690,6 +690,8 @@ def find_reusable_testbench(project: Path, top: str) -> Optional[Dict[str, objec
         return (0 if "oracle" in name else 1 if "reference" in name else 2,
                 name)
     for path in sorted(set(candidates), key=_rank):
+        if not path.resolve().is_relative_to(project.resolve()):
+            continue
         try:
             text = strip_comments(path.read_text(errors="replace"))
         except OSError:

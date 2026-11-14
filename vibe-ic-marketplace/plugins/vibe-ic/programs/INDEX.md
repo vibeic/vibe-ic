@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 691
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 691)
+- **Total programs (excluding helpers / shims):** 692
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 692)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 690 |
+| `any` | 691 |
 
 ## Alphabetical listing
 
@@ -145,6 +145,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `bit_mapping_synth` | any | — | Emit a complete input-described bit mapping. |
 | `bitmanip_synth` | any | — | deterministic SOLVER for the CVDP BIT-MANIPULATION family: combinational pure-functions of a stated-width vector that the registry's plai... |
 | `ble_protocol_synth` | any | v0.1.84 | Bluetooth Low Energy 5.2-class protocol synth helper. |
+| `blind_author_tools` | any | — | Stage the plugin runtime for an author without private host/test assets. |
 | `blindness_audit` | any | — | deterministic prompt-only blindness audit. |
 | `calendar_counter_synth` | any | — | Emit a fully described cascade of modulo counters. |
 | `can_protocol_synth` | any | v0.1.81 | CAN-class protocol synth helper. |
@@ -743,7 +744,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (690 programs)
+### `any` (691 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -864,6 +865,7 @@ _(no programs in this group)_
 - `bit_mapping_synth` — Emit a complete input-described bit mapping.
 - `bitmanip_synth` — deterministic SOLVER for the CVDP BIT-MANIPULATION family: combinational pure-functions of a stated-width vector that the registry's plai...
 - `ble_protocol_synth` — Bluetooth Low Energy 5.2-class protocol synth helper.  _[v0.1.84]_
+- `blind_author_tools` — Stage the plugin runtime for an author without private host/test assets.
 - `blindness_audit` — deterministic prompt-only blindness audit.
 - `calendar_counter_synth` — Emit a fully described cascade of modulo counters.
 - `can_protocol_synth` — CAN-class protocol synth helper.  _[v0.1.81]_

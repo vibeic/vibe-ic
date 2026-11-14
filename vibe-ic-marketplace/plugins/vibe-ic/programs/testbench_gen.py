@@ -1365,8 +1365,9 @@ def _in_flow_testbench(project: Path, name: str) -> "Path | None":
     for ext in (".v", ".sv"):
         f = tb_dir / f"{name}{ext}"
         try:
-            if f.is_file() and ORACLE_NONE_MARKER not in f.read_text(
-                    errors="replace"):
+            if (f.resolve().is_relative_to(Path(project).resolve()) and f.is_file()
+                    and ORACLE_NONE_MARKER not in f.read_text(
+                    errors="replace")):
                 return f
         except OSError:
             return f        # unreadable: not evidence of absence
@@ -1381,7 +1382,8 @@ def _input_file_leaves(project: Path) -> "set":
         return leaves
     for f in root.rglob("*"):
         try:
-            if f.is_file() and _input_safe(f.relative_to(Path(project)).parts):
+            if (f.resolve().is_relative_to(root.resolve()) and f.is_file()
+                    and _input_safe(f.relative_to(Path(project)).parts)):
                 leaves.add(f.name.lower())
         except (OSError, ValueError):
             continue

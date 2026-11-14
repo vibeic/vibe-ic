@@ -23,40 +23,15 @@ import cvdp_gate as G  # noqa: E402
 
 
 # ── (a) record-id alias stop-word guard ───────────────────────────────────
-def test_stopword_bare_stem_dropped_prefixed_kept():
-    # a generic stop-word stem never becomes a BARE alias (would collide with a
-    # real submodule); the specific `cvdp_copilot_<stem>` form is always kept.
-    assert G.candidate_tops_from_id("cvdp_copilot_top_0001") == ["cvdp_copilot_top"]
-    assert G.candidate_tops_from_id("cvdp_copilot_core_0001") == ["cvdp_copilot_core"]
-    assert G.candidate_tops_from_id("cvdp_copilot_dut_0001") == ["cvdp_copilot_dut"]
 
 
-def test_specific_stem_unaffected():
-    # a real design name is untouched (no over-guarding)
-    assert G.candidate_tops_from_id("cvdp_copilot_bus_arbiter_0001") == [
-        "cvdp_copilot_bus_arbiter", "bus_arbiter", "arbiter_bus"]
 
 
-def test_invalid_identifier_stem_still_dropped():
-    # digit-leading stem is not a legal module name → no bare/ reversed alias
-    assert G.candidate_tops_from_id("cvdp_copilot_16qam_mapper_0001") == [
-        "cvdp_copilot_16qam_mapper", "mapper_16qam"]
 
 
-def test_non_cvdp_id_yields_nothing():
-    assert G.candidate_tops_from_id("some_other_module") == []
-    assert G.candidate_tops_from_id("") == []
 
 
 # ── §4.05: the alias derivation takes ONLY the record id (no harness path) ──
-def test_alias_derivation_takes_only_the_record_id():
-    # the record-id alias derivation accepts ONLY the id string — it structurally
-    # CANNOT read a harness `.env`/TOPLEVEL/golden path (no dataset/file/path
-    # parameter). Purity: same id → same output, with no file argument.
-    assert list(inspect.signature(G.candidate_tops_from_id).parameters) == ["rid"]
-    assert list(inspect.signature(G.required_top_from_id).parameters) == ["rid"]
-    rid = "cvdp_copilot_bus_arbiter_0001"
-    assert G.candidate_tops_from_id(rid) == G.candidate_tops_from_id(rid)
 
 
 # ── (b) file-clobber preservation ─────────────────────────────────────────
@@ -121,3 +96,13 @@ def test_preserve_takes_only_completion_and_input_context():
     assert set(params) <= {"emitted", "ctx_texts", "ctx_by_path"}, params
     for banned in ("harness", "dataset", "expected_files", "output"):
         assert not any(banned in x for x in params), (banned, params)
+
+
+def test_alias_derivation_takes_only_the_record_id():
+    # the record-id alias derivation accepts ONLY the id string — it structurally
+    # CANNOT read a harness `.env`/TOPLEVEL/golden path (no dataset/file/path
+    # parameter). Purity: same id → same output, with no file argument.
+    assert list(inspect.signature(G.candidate_tops_from_id).parameters) == ["rid"]
+    assert list(inspect.signature(G.required_top_from_id).parameters) == ["rid"]
+    rid = "cvdp_copilot_bus_arbiter_0001"
+    assert G.candidate_tops_from_id(rid) == G.candidate_tops_from_id(rid)

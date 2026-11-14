@@ -237,14 +237,18 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
 
 def testbenches(project, tool):
     if tool.get("testbenches"):
-        return [Path(p) if Path(p).is_absolute() else project / p for p in tool["testbenches"]]
+        paths = [Path(p) if Path(p).is_absolute() else project / p for p in tool["testbenches"]]
+        # Explicit producer/consumer paths include generated directed benches in
+        # the current run directory. Only automatic discovery is project-bounded.
+        return paths
     from testbench_gen import is_unit_tb
     paths = []
     for name in ("sim", "sim_unit", "sim_full_stack", "sim_professional"):
         root = project / "phase2/stage1" / name
         for pattern in ("*.v", "*.sv", "tb*.py"):
             paths.extend(p for p in sorted(root.rglob(pattern))
-                         if not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
+                         if p.resolve().is_relative_to(project.resolve())
+                         and not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
                          and (p.name.startswith("tb") or is_unit_tb(p)))
     return list(dict.fromkeys(paths))
 

@@ -403,38 +403,7 @@ def _resolve_width(prompt: str, table: Dict[str, int], name: str,
     return None, ""
 
 
-# --------------------------------------------------------------------------- #
-# harness-derived width (§3.9 — the spec is the WHOLE input chain, incl. the
-# harness interface). A cocotb test that drives a port with values PROVABLY in
-# {0,1} pins it to 1 bit. We credit ONLY this unambiguous 1-bit pin: a bare
-# `randint(0, MAX)` upper bound is a LOWER bound on a (possibly wider) bus, so it
-# is NOT a width (crediting it would fabricate a too-narrow width — §4.05).
-# --------------------------------------------------------------------------- #
-def _harness_one_bit(tb: str, name: str) -> bool:
-    """True iff every value the cocotb test drives onto `dut.<name>` is provably a
-    single bit. Recognized §4.05-safe forms:
-      * `dut.name.value = random.randint(0, 1)`            (direct 0/1)
-      * `v = random.randint(0, 1); ...; dut.name.value = v` (via a 0/1 variable)
-      * `dut.name.value = (<expr> & 0x.. ) >> k`           (one masked bit shifted
-                                                            down to bit 0)
-    A `randint(0, MAX>1)` or an unmasked assignment does NOT qualify.
-    """
-    esc = re.escape(name)
-    # direct randint(0,1)
-    if re.search(rf"dut\.{esc}\.value\s*=\s*random\.randint\(\s*0\s*,\s*1\s*\)", tb):
-        return True
-    # a single masked-and-shifted bit: ... & 0xMASK ) >> k  (collapses to {0,1})
-    for m in re.finditer(rf"dut\.{esc}\.value\s*=\s*([^\n]+)", tb):
-        rhs = m.group(1)
-        if re.search(r"&\s*0x[0-9A-Fa-f]+\s*\)\s*>>\s*\d+", rhs) or \
-           re.search(r"&\s*1\b", rhs):
-            return True
-    # var = randint(0,1) ; dut.name.value = var
-    for vm in re.finditer(r"(\b\w+)\s*=\s*random\.randint\(\s*0\s*,\s*1\s*\)", tb):
-        var = vm.group(1)
-        if re.search(rf"dut\.{esc}\.value\s*=\s*{re.escape(var)}\b", tb):
-            return True
-    return False
+
 
 
 # --------------------------------------------------------------------------- #

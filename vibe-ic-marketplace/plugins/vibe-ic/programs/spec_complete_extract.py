@@ -2,26 +2,9 @@
 """spec_complete_extract.py — the GENERAL (benchmark-agnostic) complete-spec
 extraction + completeness engine.
 
-WHY (owner directive 2026-06-26): the per-record completeness machinery that drove
-CVDP from 210→229 COMPLETE is GENERAL — it parses Verilog/SystemVerilog SPEC PROSE
-(widths, register maps, FSMs, enum sets, numeric packing, worked examples, reset
-semantics, timing) and rolls every port into a COMPLETE / EXTRACTION_GAP /
-SPEC_ABSENT verdict. None of that is CVDP-specific. The only CVDP-specific part is
-RECOVERING THE INTERFACE from a CVDP record (its cocotb `dut.<sig>` harness + .env
-TOPLEVEL + skeleton header). So the benchmark-convergence work BENEFITS GENERAL
-PHASE-1 INPUT once the engine is callable with a plainly-supplied interface.
-
-This module is that general engine. `cvdp_complete_extract` (and any future
-VerilogEval / RTLLM / Phase-1 caller) becomes a THIN ADAPTER: recover the interface
-in whatever way that source provides it, then call `assess_spec(...)`.
-
-DESIGN — the interface signal set is an INPUT, not read from a harness:
-  * CVDP adapter:    inputs/outputs = the cocotb `dut.<sig>` driven/read sets.
-  * Phase-1 / doc:   inputs/outputs = the port list the L-docs / prose state.
-  * VerilogEval:     inputs/outputs = the prose `### Inputs/Outputs` port list.
-The cocotb harness TEXT (`tb`) is an OPTIONAL interface oracle (it pins a port to
-1-bit when it drives {0,1}); when absent (`tb=""`) the engine relies on the prose
-width forms + the universal clk/rst/1-bit naming convention + the param table.
+The interface is supplied from the design input's prose, tables or module
+headers. Widths and parameter defaults come from that same input. The legacy
+``tb`` argument is ignored; driving binary values does not declare a bus width.
 
 §4.05 NO-LEAK / NO-CHEAT (inherited from the proven helpers): every emitted field
 is anchored to a real structural source in the prose / supplied interface; a width
@@ -70,7 +53,7 @@ def _place_interface(prompt: str, inputs: List[str], outputs: List[str],
     """The GENERAL port-placement + gap-classification core (extracted verbatim
     from the proven `_complete_interface` body): for each interface signal, resolve
     its width from prose / param-expression / context header / clk-rst-1bit
-    convention / harness 1-bit pin, else record an honest width gap. Returns
+    convention, else record an honest width gap. Returns
     (interface, gaps). Pure over the SUPPLIED interface — no record access."""
     import re
     signed = bool(re.search(
@@ -107,16 +90,6 @@ def _place_interface(prompt: str, inputs: List[str], outputs: List[str],
         if _impl._is_clk(name) or _impl._is_rst(name):
             iface.append({"name": name, "dir": direction, "width": 1,
                           "signed": False, "source": "clk_rst_convention"})
-            return
-        # §3.9 HARNESS-as-source: the cocotb test drives this port with values
-        # provably in {0,1} -> it is a 1-bit port pinned by the harness interface,
-        # not a spec-absent fact. Check BEFORE the generic 1-bit naming convention
-        # so the source tag reflects the STRONGER harness evidence (e.g. `serial_in`
-        # driven by `random.randint(0,1)` is credited to the harness, not just the
-        # name containing `serial`).
-        if _impl._harness_one_bit(tb, name):
-            iface.append({"name": name, "dir": direction, "width": 1,
-                          "signed": False, "source": "harness_one_bit"})
             return
         if _impl._ONE_BIT_RE.match(name):
             iface.append({"name": name, "dir": direction, "width": 1,
@@ -206,7 +179,7 @@ def _verdict(iface: List[dict], inputs: List[str], outputs: List[str],
              gaps: List[dict], have_oracle: bool) -> Tuple[str, str]:
     """Roll per-signal gaps into ONE completeness verdict (general; extracted from
     the proven `_completeness`). `have_oracle` is True when SOME interface source
-    was present (a harness or a supplied port list) — distinguishes 'no interface
+    was present (a supplied header, table or port list) — distinguishes 'no interface
     to bind' (SPEC_ABSENT) from 'interface present but a width missed' (GAP)."""
     has_ext = any(g["kind"] == "INCOMPLETE_EXTRACTION_GAP" for g in gaps)
     has_abs = any(g["kind"] == "INCOMPLETE_SPEC_ABSENT" for g in gaps)
@@ -639,19 +612,19 @@ def assess_spec(prompt: str, inputs: List[str], outputs: List[str], *,
 
     prompt          — the design-doc / spec prose (any benchmark or Phase-1 doc).
     inputs/outputs  — the interface signal NAMES (however the caller obtained them:
-                      cocotb dut.<sig>, an L-doc port list, prose ### Inputs/Outputs).
+                      an L-doc port list or prose ### Inputs/Outputs).
     skeleton_iface  — OPTIONAL fully-described port list [{name,dir,width,...}] (a
                       module header); when given it is the interface verbatim and
                       port placement is skipped (nothing to resolve).
     param_defaults  — OPTIONAL NAME->int param table; default: parsed from `prompt`.
     table           — OPTIONAL test-case hex-column width table; default: {}.
-    tb              — OPTIONAL cocotb harness text (the 1-bit {0,1}-drive oracle).
-    params          — OPTIONAL recognised config-parameter set (harness-driven).
+    tb              — ignored legacy argument; no testbench-derived facts.
+    params          — OPTIONAL config-parameter names declared by the supplied input.
     ctx_widths      — OPTIONAL name->width from a provided context module header.
 
     Returns the spec dict (same shape as the historical cvdp extract())."""
     if param_defaults is None:
-        param_defaults = _W.param_defaults(prompt, tb)
+        param_defaults = _W.param_defaults(prompt, "")
     if table is None:
         table = {}
     if params is None:
@@ -675,7 +648,7 @@ def assess_spec(prompt: str, inputs: List[str], outputs: List[str], *,
     # carries no unread structure.
     gaps = list(gaps) + _structural_gaps(prompt)
 
-    have_oracle = bool(inputs or outputs or skeleton_iface or tb)
+    have_oracle = bool(inputs or outputs or skeleton_iface)
     completeness, reason = _verdict(iface, inputs, outputs, gaps, have_oracle)
 
     return {
