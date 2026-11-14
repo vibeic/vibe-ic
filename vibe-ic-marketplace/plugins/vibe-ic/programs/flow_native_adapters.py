@@ -646,8 +646,10 @@ def formal(project, directory, tool, commands):
         model_text = _model_texts(native_source, source.parent, None)
         _ensure_expert_observers_bound(native_source, source.parent,
                                       harness_text=model_text)
-        body = bind_sby_parameters(native_source.read_text(),
-            lambda top: design_parameters(project, top=top), native=runtime_parameters)
+        body = native_source.read_text()
+        if runtime_parameters or (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file():
+            body = bind_sby_parameters(body,
+                lambda top: design_parameters(project, top=top), native=runtime_parameters)
         body = expand_sby(body)
         if "$global_clock" in model_text and not re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+", body):
             body = body.replace("[options]\n", "[options]\nmulticlock on\n", 1)

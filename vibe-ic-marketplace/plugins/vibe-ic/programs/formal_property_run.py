@@ -1160,7 +1160,6 @@ def rebind_sby_project_paths(body: str, project: Path) -> str:
 def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str, str]],
                         *, native: Optional[dict[str, str]] = None) -> str:
     """Bind constants at the native command's selected top and task scope."""
-    import shlex
     from flow_config import parameter_args
 
     before, marker, rest = body.partition("[script]")
@@ -1174,11 +1173,8 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
     commands = list(pattern.finditer(script))
 
     def command_top(command):
-        args = shlex.split(command["args"], comments=True)
-        for index, value in enumerate(args[:-1]):
-            if value in {"-top", "--top"}:
-                return args[index + 1]
-        return None
+        selected = re.search(r"(?<!\S)--?top[ \t]+(\S+)", command["args"])
+        return selected[1] if selected else None
 
     def shares_scope(left, right):
         a, b = left["tag"].strip(), right["tag"].strip()
