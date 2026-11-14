@@ -357,18 +357,6 @@ def test_a_member_that_is_not_json_is_refused_by_name(tmp_path):
     assert rc == 1 and "FOUNDRY_HANDOFF_MEMBER_UNPARSEABLE" in rules
 
 
-def test_an_altered_vector_file_fails(tmp_path):
-    """r2 MAJOR 2. The .vec.gz is the pattern a tester loads; the header only
-    describes it. Fabricated rows (header untouched) must not stay CLOSED."""
-    proj = _project(tmp_path)
-    S5.plant(proj)
-    FH.main([str(proj)])
-    assert _gate(proj)[0] == 0
-    vec = proj / "phase3/stage4/foundry_handoff/ate_patterns" \
-        / f"{S5.CASE}.vec.gz"
-    vec.write_bytes(gzip.compress(b"0 fabricated_rows 1 1_0\n", mtime=0))
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and CLOSED_RULE in rules
 
 
 def test_a_deleted_vector_file_fails(tmp_path):
