@@ -329,10 +329,8 @@ def model_sections(tech_dir: Path, simulator: str, *,
 
 
 def _copy_ngspice_startup(profile: Path, startup: Path, parallelism: int = 1):
-    data = profile.read_bytes() if profile.is_file() else None
+    data = profile.read_bytes() if profile.is_file() else b"set num_threads = 1\n"
     startup.unlink(missing_ok=True)
-    if data is None:
-        return
     from flow_native_adapters import container_cpus
     threads = max(1, container_cpus() // parallelism)
     data = re.sub(rb'(?im)^([ \t]*set[ \t]+num_threads[ \t]*=[ \t]*)[0-9]+(?=[ \t\r\n]|$)',
