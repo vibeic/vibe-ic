@@ -19,25 +19,22 @@ Software compares the final authentication tag against the expected tag.
 '''
 
 
-def test_full_procedure_is_retained_as_self_consistent_supplement():
-    result = vectors.extract({'phase1_prompt.md': 'AES FIPS-197 verification.',
-                              'programmers_guide.md': GUIDE})
-    assert result['vectors']
-    assert all(c.get('gcm_round_trip') is True for c in result['vectors'])
-    assert all(c.get('gcm_procedure_evidence') == 'programmers_guide.md' for c in result['vectors'])
-    assert all(c['parameters']['mode'] == 'ECB' for c in result['vectors']), 'Do not relabel ECB KATs as GCM vectors'
-
-
 @pytest.mark.parametrize('text', [
+    GUIDE,
+    'Do not test this procedure.\n' + GUIDE,
+    'Tests for this procedure are optional.\n' + GUIDE,
+    'Historical example only, not a requirement.\n' + GUIDE,
     'AES cites SP 800-38D for the inc32 counter definition.',
     'AES supports GCM with a 96-bit IV and 128-bit tag.',
     GUIDE.split('### GCM Decryption')[0],
 ])
-def test_a_reference_or_capability_alone_is_not_a_procedure(text):
+def test_prose_never_authors_gcm_intent(text):
+    baseline = vectors.extract({'phase1_prompt.md': 'AES FIPS-197 verification.'})
     result = vectors.extract({'phase1_prompt.md': 'AES FIPS-197 verification.',
                               'context.md': text})
     assert result['vectors']
-    assert all(not c.get('gcm_round_trip') for c in result['vectors'])
+    assert result == baseline
+    assert all('gcm_round_trip' not in c for c in result['vectors'])
 
 
 def _project(tmp_path, *, enabled=1, missing_phase=False):
@@ -61,7 +58,10 @@ def _project(tmp_path, *, enabled=1, missing_phase=False):
         '0x08 | GCM_TEXT | Text.', *([] if missing_phase else ['0x20 | GCM_TAG | Tag.'])]})
     (project/'phase1/generated_docs/L4_REGMAP.json').write_text(json.dumps(l4))
     (project/'phase1/generated_docs/L15_ENCODING_TABLES.json').write_text(json.dumps(l15))
-    case=copy.deepcopy(fixture.CASE);case.update(gcm_round_trip=True,gcm_procedure_evidence='programmers_guide.md')
+    case=copy.deepcopy(fixture.CASE)
+    case.update(gcm_round_trip=True, gcm_procedure_evidence={
+        'path':'phase1/input_doc/programmers_guide.md',
+        'sentence':'Software compares the final authentication tag against the expected tag.'})
     return project,case
 
 
