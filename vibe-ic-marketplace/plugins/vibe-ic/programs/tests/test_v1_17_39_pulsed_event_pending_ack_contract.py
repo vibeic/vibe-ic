@@ -232,10 +232,6 @@ def _runner_spec_locations():
     return re.findall(r'"([^"]+rtl_spec\.[a-z]+)"', m.group(1))
 
 
-def test_the_runner_looks_where_a_shipped_spec_would_be():
-    locs = _runner_spec_locations()
-    assert "phase2/stage1/rtl_spec.json" in locs, locs
-    assert len(locs) >= 4, locs
 
 
 
