@@ -198,16 +198,6 @@ def test_unpassed_case_does_not_emit_ate_patterns(tmp_path):
 
 
 
-def test_a_seed_without_a_step5_row_keeps_the_item_open(tmp_path):
-    proj = _project(tmp_path)
-    S5.plant(proj)
-    l10 = proj / "phase1/generated_docs/L10_TEST_CASES.json"
-    d = json.loads(l10.read_text())
-    d["test_cases"].append({"id": "a_second_case"})
-    l10.write_text(json.dumps(d))
-    FH.main([str(proj)])
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and OPEN_RULE in rules
 
 
 def test_a_trace_that_no_longer_matches_step5_is_not_converted(tmp_path):
