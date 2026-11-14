@@ -9,13 +9,13 @@ description: The natural-language FRONT DOOR to Phase 1 AND the silicon-depth re
 
 Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
 before writing, repairing or reviewing RTL. A value stated in the original input
-wins. Otherwise every register defaults to zero, including internal state: use
-its reset assignment when it has a reset, and an `initial` assignment when it has
-none. A reset is the startup mechanism unless the input explicitly requires a
-separate initial value. Mark assumed defaults visibly in RTL comments and list
-register, value and mechanism in the report. On chip and IP routes, initial-only
-storage is a reported, nonblocking finding. This table supersedes older
-genre-specific defaults. Never derive values from a testbench, scorer, reference
+wins. If the input is silent, use a recognized circuit-class convention from
+the table when one applies; otherwise use zero, including internal state. Use a
+reset assignment when the register has a reset, otherwise an `initial` assignment. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark defaults and conventions visibly in RTL comments and list
+register, value, mechanism and convention/source in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table defines the input/convention/zero
+precedence. Never derive values from a testbench, scorer, reference
 answer or score. The scorer must not modify candidates.
 
 Reviewer checklist: check input-stated values, all registers including internal
@@ -355,8 +355,10 @@ per-element default from `agents/defaults/industry_std.yaml::reset_defaults` as
    explicit, GENERAL, documented house default** in `reset_defaults` (a genre
    convention, open-benchmark §4 Category-G — not an overfit to a golden). Apply it,
    FLAG it with a provenance trace, and let host-verification confirm. The standing
-   owner defaults (2026-06-23): a **saturating branch-predictor counter → weakly-not-
-   taken** (`2'b01` for 2-bit, `2^(K-1)-1` for K), a **history/index register → 0**.
+   defaults and their precedence are now in `flow/rtl_conventions.json`: the
+   registered unsigned two-bit branch-direction counter convention is
+   weakly-not-taken (`2'b01`); do not extend it to other widths or encodings.
+   A history/index register without a stated value defaults to 0.
 ## Spec-completeness → downstream extractability (benchmark-converge learning, 2026-06-23)
 
 Your L-docs are the station that makes a spec **COMPLETE**. A spec is "complete"

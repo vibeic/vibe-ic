@@ -1,6 +1,6 @@
 {
   "register_initial_value": {
-    "authority": "Owner ruling 2026-11-13. Original design input has priority.",
+    "authority": "Owner ruling 2026-11-14 B. Original design input has priority.",
     "rows": [
       {
         "when": "value stated in the input",
@@ -8,20 +8,40 @@
         "mechanism": "input-specified reset or initialization"
       },
       {
-        "when": "no value stated; register has a reset",
+        "when": "no value stated; a recognized circuit-class convention below applies",
+        "value": "the applicable class convention",
+        "mechanism": "reset assignment if a reset exists, otherwise initial assignment"
+      },
+      {
+        "when": "no value stated; no recognized class convention applies; register has a reset",
         "value": 0,
         "mechanism": "reset assignment"
       },
       {
-        "when": "no value stated; register has no reset",
+        "when": "no value stated; no recognized class convention applies; register has no reset",
         "value": 0,
         "mechanism": "initial assignment"
       }
     ],
     "startup_mechanism": "A register with a reset uses its reset assignment as the startup mechanism. Do not add a separate initial assignment unless the input explicitly requires one.",
-    "disclosure": "Write each assumed default visibly in RTL with a comment, and list the register, value and mechanism in the report.",
+    "disclosure": "Comment every assumed default or class convention visibly in RTL, and list register, value, mechanism and convention/source in the step report.",
     "physical_delivery": "On chip and IP routes, report an initial-only register as a nonblocking finding. Review technology support; do not invent a reset or block solely on this finding.",
     "authority_boundary": "No testbench, scorer, reference answer or observed score supplies a design requirement. Scorers compile the submitted candidate without modifying it.",
-    "review": "A missing required startup default is blocking. Demonstrate it with an input/convention-derived executable check and require repair before acceptance. The nonblocking chip/IP finding concerns technology support for an existing initial-only register, never a missing assignment."
+    "review": "A missing required startup default is blocking. Demonstrate it with an input/convention-derived executable check and require repair before acceptance. The nonblocking chip/IP finding concerns technology support for an existing initial-only register, never a missing assignment.",
+    "precedence": [
+      "input_stated_value",
+      "recognized_class_convention",
+      "zero"
+    ],
+    "class_conventions": {
+      "two_bit_branch_direction_counter": {
+        "condition": "Branch-direction prediction table of unsigned two-bit saturating counters, incrementing on taken and decrementing on not-taken; MSB predicts taken.",
+        "counter_bits": 2,
+        "value": 1,
+        "state": "weakly not-taken",
+        "source": "https://doi.org/10.3390/jlpea15040064, section 2.2.2, Bimodal Branch Predictor",
+        "note": "Published initialization practice selected as a default, not a universal reset requirement. Explicit input always wins; do not apply to other counters or other encodings."
+      }
+    }
   }
 }
