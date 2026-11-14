@@ -356,19 +356,29 @@ def test_wildcard_coincidence_reads_a_checked_in_io_outline(tmp_path, use):
     from programs.tests._hostpaths import require_repo
     root = require_repo("vibe-ic-marketplace", "plugins", "vibe-ic", "programs",
                         "tests", "fixtures", "u22_perc_sweep_lef_class")
-    source = next(p for p in sorted(root.rglob("*.lef"))
-                  if any(c.split()[0] == "PAD" for c in
-                         C.PR.parse_lef_macro_classes(p.read_text()).values()))
+    outline = None
+    for source in sorted(root.rglob("*.lef")):
+        with C.PR.lef_database([source]) as database:
+            for library in database.getLibs():
+                for candidate in library.getMasters():
+                    if candidate.getType().startswith("PAD"):
+                        outline = (source, candidate.getName(),
+                                   candidate.getWidth() / database.getTech().getDbUnitsPerMicron())
+                        break
+                if outline:
+                    break
+        if outline:
+            break
+    assert outline is not None
+    source, master, width = outline
     text = source.read_text()
-    sizes = C.PR.parse_lef_macros(text)
-    master = next(iter(sizes))
     terminal, layer, rectangle = "TERMINAL", "Metal5", (1, 1, 3, 3)
     lef = tmp_path / "outlined-pad.lef"
     pin = (f"  PIN {terminal}\n    PORT\n      LAYER {layer} ;\n"
            f"      RECT 1 1 3 3 ;\n    END\n  END {terminal}\n")
     lef.write_text(text.replace(f"END {master}", pin + f"END {master}"))
     rect = [round(v * UNITS) for v in rectangle]
-    step = round((sizes[master][0] + 100) * UNITS)
+    step = round((width + 100) * UNITS)
     point = 20000 + step
     tech = (f"VERSION 5.8 ;\nUNITS DATABASE MICRONS {UNITS} ; END UNITS\n"
             f"LAYER {layer}\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 1 ;\n WIDTH "
