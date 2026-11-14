@@ -559,7 +559,7 @@ def emit_gcm_procedure(case, plan, key_words, plaintext_words, address, word, wa
         out.append('      errors = errors + 1;')
         out.append(f'      $display("[TB {case["name"]}] FAIL: GCM tag word {i} differs");')
         out.append('    end')
-    out.append('    $display("GCM self-consistent checks completed; no independent GCM vector was named by input.");')
+    out.append('    $display("GCM self-consistent checks completed; no independent GCM expected tag was used.");')
     return out
 
 
