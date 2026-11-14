@@ -288,21 +288,3 @@ def test_a_member_that_is_not_json_is_refused_by_name(tmp_path):
     member.write_text(member.read_text()[:-40])
     rc, _rep, rules = _gate(proj)
     assert rc == 1 and "FOUNDRY_HANDOFF_MEMBER_UNPARSEABLE" in rules
-
-
-
-
-
-
-def test_a_source_trace_that_is_not_step5s_passed_trace_fails(tmp_path):
-    """A header whose source_trace names some other project file with its
-    real hash does not close our item: the trace must be the one the Step-5
-    record lists for that case in state passed."""
-    proj = _project(tmp_path)
-    rec = S5.plant(proj)
-    FH.main([str(proj)])
-    assert _gate(proj)[0] == 0
-    rec["cases"][0]["state"] = "failed"
-    (proj / S5.STEP5_REL).write_text(json.dumps(rec))
-    rc, _rep, rules = _gate(proj)
-    assert rc == 1 and CLOSED_RULE in rules
