@@ -890,6 +890,29 @@ def extract_serial_arith_spec(
     if encoding is None:
         return None, 'operand signedness is undeclared — defer to testbench-gen'
 
+    # L9 includes production-test ports before the native inserter adds them.
+    # Reuse the documented functional mode and the existing RTL port binding.
+    from flow_native_verification import eqy_scan_mode
+    scan, _ = eqy_scan_mode(project)
+    functional_inputs = {}; scan_ports = set(); scan_source = None
+    if scan:
+        from l_doc_consumer_contract import load_l_doc, l_doc_fields
+        from testbench_gen import resolve_dut
+        scan_source, document = load_l_doc(project, "L20")
+        values = l_doc_fields(document)["test_mode"]["functional_values"]
+        chain = scan["chain"]
+        functional_inputs = {chain["scan_in"]: 0}
+        functional_inputs.update({name: value for name, value in values.items()
+                                 if type(value) is int and value in (0, 1)})
+        scan_ports = {chain[role] for role in ("scan_enable", "scan_in", "scan_out")}
+        scan_ports.update(functional_inputs)
+        bound_top, bound_ports, _ = resolve_dut(project, top)
+        if bound_top == top:
+            present = {name for _, _, name in bound_ports}
+            ports = [p for p in ports if p['name'] not in scan_ports or p['name'] in present]
+        functional_inputs = {name: value for name, value in functional_inputs.items()
+                             if any(p['name'] == name and p['dir'] == 'input' for p in ports)}
+
     names_lc = {str(p.get("name", "")).lower() for p in ports}
     clk = next((p["name"] for p in ports if p["dir"] == "input"
                 and p["name"].lower() in _CLK_NAMES), None)
@@ -905,8 +928,9 @@ def extract_serial_arith_spec(
         return None, "control/status output present — not a pure serial datapath"
 
     data_in = [p for p in ports if p["dir"] == "input"
-               and p["name"].lower() not in (_CLK_NAMES | _RST_NAMES)]
-    outs = [p for p in ports if p["dir"] == "output"]
+               and p["name"].lower() not in (_CLK_NAMES | _RST_NAMES)
+               and p["name"] not in scan_ports]
+    outs = [p for p in ports if p["dir"] == "output" and p["name"] not in scan_ports]
 
     def _is1(p):
         return _serial_prose_port(p)
@@ -965,6 +989,7 @@ def extract_serial_arith_spec(
         "declared_bit_order": conv.get("bit_order"),
         "declared_latency": conv.get("latency"),
         "parallel_is_lhs": parallel_is_lhs, "other_inputs": other_inputs,
+        **({"functional_inputs": functional_inputs, "scan_source": str(scan_source)} if scan else {}),
         "ports": ports,
     }, "serial-parallel declared-function arithmetic oracle")
 
@@ -1339,6 +1364,8 @@ def emit_serial_oracle_module(module_name: str, spec: dict,
     L.append("    for (_vi = 0; _vi < NV; _vi = _vi + 1) begin")
     for nm in spec.get("other_inputs", []):
         L.append(f"      {nm} = 0;")
+    for name, value in spec.get("functional_inputs", {}).items():
+        L.append(f"      {name} = 1'b{value};")
     if abort_before_each:
         # RESET MID-COMPUTATION, as the case's own text states it: a different
         # operation is in flight when reset asserts on the next line.
@@ -1790,6 +1817,8 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
              project / 'plugin_output/declaration.json',
              *sorted(_pl.rtl_dir(project).rglob('*.v')),
              *sorted(_pl.rtl_dir(project).rglob('*.sv'))]
+    if spec.get('scan_source'):
+        files.append(Path(spec['scan_source']))
     if any(not p.is_file() for p in files):
         defer('current scenario input or DUT file is missing')
         return None
@@ -2088,6 +2117,8 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     for p in spec['ports']:
         if p['dir'] == 'input' and p['name'] != clk:
             lines.append(f" {p['name']}=0;")
+    for name, value in spec.get('functional_inputs', {}).items():
+        lines.append(f" {name}=1'b{value};")
     lines.append(f" {rst}=1'b{on};")
     for i, (a, b) in enumerate(pairs):
         lhs, rhs = (a, b) if spec.get('parallel_is_lhs', True) else (b, a)
