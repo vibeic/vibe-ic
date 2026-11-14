@@ -222,9 +222,16 @@ class PhysicalScan(ScanTool):
 
 class _ScanViews(OpenROADStep):
     id = "VibeIC.ScanPoweredViews"
-    inputs = [DesignFormat.NETLIST, DesignFormat.ODB, DesignFormat.SDC]
+    inputs = [DesignFormat.NETLIST, DesignFormat.ODB, DesignFormat.SDC.mkOptional()]
     outputs = [DesignFormat.ODB, DesignFormat.POWERED_NETLIST]
     from_netlist = False
+
+    def prepare_env(self, env, state):
+        env = super().prepare_env(env, state)
+        env.pop("_SDC_IN", None)
+        if sdc := state.get(DesignFormat.SDC):
+            env["_SDC_IN"] = str(sdc)
+        return env
 
     def get_script_path(self):
         commands = ['source $::env(SCRIPTS_DIR)/openroad/common/io.tcl']

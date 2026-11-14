@@ -46,3 +46,39 @@ def test_scan_keeps_current_powered_and_logical_views(native_design, stage):
         assert result.metrics["scan_preservation_errors"] == 0
     assert result.metrics["dft__scan__bits"] == 1
     assert result.metrics["dft__scan__checked_edges"] == 8
+
+
+def test_scan_preservation_accepts_state_without_sdc(native_design):
+    from pathlib import Path
+
+    from flow_dft_steps import ScanInsertion, ScanPreservation
+    from librelane.state import DesignFormat, State
+    from librelane.steps import Step
+
+    project = native_design
+    netlist = project / "mapped.v"
+    netlist.write_text(
+        "module core(input clk,rst,d,inout VDD,VSS,output q);\n"
+        "gf180mcu_fd_sc_mcu7t5v0__dffq_1 ff(.CLK(clk),.D(d),.Q(q));\n"
+        "endmodule\n"
+    )
+    owner, state, toolbox = mapped_flow(project, netlist, "Classic")
+    config = owner.config.copy(VDD_NETS=["VDD"], GND_NETS=["VSS"],
+                               PDN_ENABLE_GLOBAL_CONNECTIONS=True)
+    inserted = ScanInsertion(config, state).start(
+        toolbox=toolbox, step_dir=str(project / "insertion"))
+    resynth = Step.factory.get("Yosys.Resynthesis")(config, inserted).start(
+        toolbox=toolbox, step_dir=str(project / "resynthesis"))
+    current = State(resynth, overrides={DesignFormat.SDC: None})
+    logical = Path(current[DesignFormat.NETLIST]).read_bytes()
+    result = ScanPreservation(config, current).start(
+        toolbox=toolbox, step_dir=str(project / "preservation"))
+    assert result.get(DesignFormat.SDC) is None
+    assert result[DesignFormat.NETLIST] == current[DesignFormat.NETLIST]
+    assert result[DesignFormat.ODB] == current[DesignFormat.ODB]
+    assert Path(result[DesignFormat.NETLIST]).read_bytes() == logical
+    assert result.metrics["scan_preservation_errors"] == 0
+    assert result.metrics["dft__scan__bits"] == 1
+    assert result.metrics["dft__scan__checked_edges"] == 8
+    for log in (project / "preservation").rglob("vibeic-scanpoweredviews.log"):
+        assert "Reading design constraints file" not in log.read_text()
