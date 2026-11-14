@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import json
-from pathlib import Path
 import re
 import sys
 
@@ -148,12 +146,17 @@ def _reset_timing(text: str):
     return (is_async, active_high)
 
 
-def _reset_values(text: str, k, h, choices=None):
-    """Read stated values first, then the table's class convention, then zero.
+def _reset_values(text: str, k, h):
+    """The K-bit PHT counter reset value AND the H-bit history reset value.
 
-    The caller has established the predictor structure, unsigned saturation,
-    increment-on-taken update and MSB prediction. Only a matching table width
-    permits the registered class convention; unsupported declarations defer.
+    A gshare prompt must STATE both. Acceptable statements include a named state
+    pinned to a value ("counters reset to weakly-not-taken (2'b01)"), an explicit
+    literal ("the PHT resets to 2'b01", "history resets to 0"), or a fully
+    enumerated saturating-counter state encoding tied to the reset state. We do NOT
+    accept the bare name "weakly not taken" alone — the numeric value of a 2-bit
+    saturating counter's weakly-not-taken state (01 vs 10 depending on whether the
+    MSB is the taken bit) is itself a convention, so we require the literal value
+    to be disclosed.
     """
     # PHT reset value: an explicit literal tied to the PHT/counter reset.
     pht_val = None
@@ -178,7 +181,7 @@ def _reset_values(text: str, k, h, choices=None):
 
     # history reset value: an explicit literal tied to the history register reset.
     hist_val = None
-    if len(re.findall(r"history\s+register[^.\n]{0,80}?reset", text, re.I)) > 1:
+    if len(re.findall(r"history\s+register[^.\n]{0,80}?reset", text, re.I)) != 1:
         return None
     m = re.search(
         r"(?:global\s+)?(?:branch\s+)?history\s+register[^.\n]{0,80}?reset"
@@ -195,26 +198,7 @@ def _reset_values(text: str, k, h, choices=None):
                 return None
             if int(m.group(1)) != h:
                 return None
-    # Defaults require silence across the whole input, not a named storage.
-    # Mode-only descriptions are not value expressions; unknown values defer.
-    if (pht_val is None or hist_val is None) and any(
-            re.search(r"\b(?:reset\w*|clear\w*|initial\w*|power[ -]?(?:on|up)|start[ -]?up)\b", clause, re.I)
-            and re.search(r"\d|'\w+|\b(?:zero|clear\w*|set\w*)\b|\b(?:to|is)\s+(?!(?:a?synchronous|active[ -](?:high|low))\b)\S+", clause, re.I)
-            for clause in re.split(r"[.\n]", text)):
-        return None
-    if pht_val is None:
-        rule = json.loads((Path(__file__).resolve().parent.parent /
-                           "flow/rtl_conventions.json").read_text())["register_initial_value"]["class_conventions"]["two_bit_branch_direction_counter"]
-        matched = k == rule["counter_bits"]
-        pht_val = rule["value"] if matched else 0
-        if choices is not None:
-            choices.append({"register": "pht[*]", "value": pht_val, "mechanism": "reset",
-                            "source": "two_bit_branch_direction_counter" if matched else "zero"})
-    if hist_val is None:
-        hist_val = 0
-        if choices is not None:
-            choices.append({"register": "history_r", "value": 0, "mechanism": "reset", "source": "zero"})
-    if hist_val >= (1 << h):
+    if pht_val is None or hist_val is None or hist_val >= (1 << h):
         return None
     return (pht_val, hist_val)
 
@@ -294,7 +278,7 @@ def _emit(top, clk, areset, ports, h, pc_w, k, pht_n, async_reset,
     return "\n".join(lines)
 
 
-def synth(prompt_text: str, top: str = "TopModule", *, reset_choices=None):
+def synth(prompt_text: str, top: str = "TopModule"):
     if not _is_gshare_family(prompt_text):
         return None
     ins, outs = _parse_ports(prompt_text)
@@ -358,19 +342,14 @@ def synth(prompt_text: str, top: str = "TopModule", *, reset_choices=None):
         return None
     async_reset, active_high = rt
 
-    choices = []
-    rv = _reset_values(prompt_text, k, h, choices)
+    rv = _reset_values(prompt_text, k, h)
     if rv is None:
         return None
     pht_reset, hist_reset = rv
 
     rtl = _emit(top, clk, areset, ports, h, pc_w, k, pht_n,
                 async_reset, active_high, pht_reset, hist_reset)
-    if reset_choices is not None:
-        reset_choices.extend(choices)
-    comments = "".join(f"// flow/rtl_conventions.json: {c['register']} reset = {c['value']} ({c['source']}; input silent).\n"
-                       for c in choices)
-    return comments + rtl
+    return rtl
 
 
 if __name__ == "__main__":

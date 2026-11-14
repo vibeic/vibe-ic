@@ -133,12 +133,10 @@ Reset is asynchronous active-high.
 
 
 @pytest.mark.parametrize("bits,stated,pht_value,history_value", [
-    (2, "", 1, 0),  # published two-bit counter convention
-    (3, "", 0, 0),  # no registered convention for this counter width
     (2, "PHT counters reset to 2'b11. The global history register resets to 3'b101.", 3, 5),
     (2, "PHT counters reset to 2'b00. The global history register resets to 0.", 0, 0),
 ])
-def test_program_reset_precedence_is_input_then_class_then_zero(
+def test_program_stated_predictor_reset_values_are_retained(
         tmp_path, bits, stated, pht_value, history_value):
     root = tmp_path / "predictor"
     bio.stage("cvdp", {"id": "neutral", "record": {"input": {
@@ -167,13 +165,7 @@ $finish;end endmodule
     assert build.returncode == 0, build.stderr
     run = subprocess.run(['vvp',str(tmp_path/'direction.vvp')],capture_output=True,text=True)
     assert run.returncode == 0, run.stdout + run.stderr
-    if not stated:
-        assert "flow/rtl_conventions.json" in rtl.read_text()
-    choices = result.extras.get('startup_defaults', [])
-    if not stated:
-        assert {r['register']:r['value'] for r in choices} == {'pht[*]':pht_value, 'history_r':history_value}
-    else:
-        assert choices == []
+    assert result.extras.get('startup_defaults', []) == []
 
 
 def test_actor_precedence_text_matches_table():
@@ -207,6 +199,10 @@ def test_unhandled_stated_startup_keeps_the_author_path(tmp_path):
     "At power-on the PHT counters are 2'b11. The global history register resets to 0.",
     "On reset, all stored state is zero.",
     "Reset clears all state.",
+    "",  # no parsed predictor reset values: keep main's author path
+    "The PHT counters have a reset value\nof 2'b11.",
+    "Initially,\nall PHT counters are 2'b11.",
+    "At t=0, every PHT entry equals 2'b11.",
 ])
 def test_unparsed_register_startup_cue_keeps_main_author_path(tmp_path, stated):
     import gshare_predictor_synth as predictor

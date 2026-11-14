@@ -2484,12 +2484,6 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                 kind, rtl = "canonical_primitive_synth", primitive.emit_rtl(shape, text)
                 top = primitive.module_of_shape(shape, text)
         if rtl:
-            reset_choices = []
-            if kind == "gshare_predictor":
-                # Ask the accepted producer for its same structured choices;
-                # never recover report meaning by parsing the RTL comments.
-                from gshare_predictor_synth import synth as emit_predictor
-                emit_predictor(text, top, reset_choices=reset_choices)
             rtl, _, extras = _emit_states_declared_timescale(project, rtl)
             rtl_dir.mkdir(parents=True, exist_ok=True)
             path = rtl_dir / (top + ".sv")
@@ -2506,7 +2500,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                 return StepResult("rtl_gen", "PASS", time.monotonic() - started,
                                   f"Deterministic RTL via {kind}.", [str(path)],
                                   extras={"deterministic_generator": kind, "program_first": True,
-                                          "startup_defaults": reset_choices + [{"register": name, "value": 0,
+                                          "startup_defaults": [{"register": name, "value": 0,
                                                                 "mechanism": "initial", "source": "zero"} for name in defaults],
                                           **extras})
         generator = config.get("rtl_gen")
