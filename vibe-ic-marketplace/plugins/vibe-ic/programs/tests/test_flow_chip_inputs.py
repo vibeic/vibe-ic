@@ -1125,6 +1125,8 @@ def test_native_timing_environment_and_driving_cells_reach_sdc(inputs):
                   TIME_DERATING_CONSTRAINT=5, MAX_FANOUT_CONSTRAINT=4,
                   MAX_TRANSITION_CONSTRAINT=3, MAX_CAPACITANCE_CONSTRAINT=0.2, OUTPUT_CAP_LOAD=10,
                   SYNTH_DRIVING_CELL="data_driver/Y", SYNTH_CLK_DRIVING_CELL="clock_driver/Z")
+    config.update(MAX_FANOUT_CONSTRAINT=4, MAX_TRANSITION_CONSTRAINT=3,
+                  MAX_CAPACITANCE_CONSTRAINT=0.2)
     result = chip.prepare(project, config)
     text = Path(result["PNR_SDC_FILE"]).read_text()
     assert "set_timing_derate -late 1.05" in text
@@ -1132,8 +1134,7 @@ def test_native_timing_environment_and_driving_cells_reach_sdc(inputs):
     assert "set_clock_uncertainty [sta::time_sta_ui [expr {0.25 * 1e-9}]]" in text
     assert "set_clock_transition [sta::time_sta_ui [expr {0.15 * 1e-9}]]" in text
     assert "set_max_transition [sta::time_sta_ui [expr {3 * 1e-9}]] [current_design]" in text
-    assert "set_max_capacitance [sta::capacitance_sta_ui [expr {0.2 * 1e-12}]] $_chip_core_pins" in text
-    assert "set_max_capacitance [sta::capacitance_sta_ui [expr {0.2 * 1e-12}]] [current_design]" not in text
+    assert "set_max_capacitance [sta::capacitance_sta_ui [expr {0.2 * 1e-12}]] [current_design]" in text
     assert "set_load [sta::capacitance_sta_ui [expr {10 * 1e-15}]]" in text
     assert "set_driving_cell" not in text
     assert "_chip_pad_max" not in text and "_chip_pad_min" not in text
@@ -1161,13 +1162,20 @@ def test_native_core_cap_limit_and_pad_liberty_limit_both_remain(tmp_path, hiera
         pin (PAD) { direction : input; capacitance : 3.12; }
         pin (Y) { direction : output; function : "PAD"; max_capacitance : 1; }
       }
-      cell (buffer) {
-        pin (A) { direction : input; capacitance : 0.01; }
-        pin (Z) { direction : output; function : "A"; max_capacitance : 1; }
-      }
       cell (driver) {
         pin (A) { direction : input; capacitance : 0.28; }
         pin (PAD) { direction : output; function : "A"; max_capacitance : 4; }
+      }
+    }''')
+    core_library = tmp_path / "core.lib"
+    core_library.write_text('''library (core) {
+      delay_model : table_lookup; time_unit : "1ns";
+      voltage_unit : "1V"; current_unit : "1mA";
+      capacitive_load_unit (1,pf);
+      nom_voltage : 5; nom_temperature : 25; nom_process : 1;
+      cell (buffer) {
+        pin (A) { direction : input; capacitance : 0.28; }
+        pin (Z) { direction : output; function : "A"; max_capacitance : 1; }
       }
     }''')
     netlist = tmp_path / "chip.v"
@@ -1187,16 +1195,17 @@ def test_native_core_cap_limit_and_pad_liberty_limit_both_remain(tmp_path, hiera
     ports = [{"name": name, "direction": direction, "indexed": False}
              for name, direction in (("bond_in", "input"), ("bond_out", "output"))]
     config = {"PDK": "gf180mcuD", "CLOCK_PORT": ["bond_in"], "CLOCK_PERIOD": 24, "IO_DELAY_CONSTRAINT": 20,
-              "MAX_CAPACITANCE_CONSTRAINT": .2, "OUTPUT_CAP_LOAD": 3530}
+              "MAX_CAPACITANCE_CONSTRAINT": .2, "OUTPUT_CAP_LOAD": 3530, "LIB": [str(core_library)]}
     sdc = tmp_path / "constraints.sdc"
-    sdc.write_text(chip._sdc(tmp_path, config, ports))
+    sdc.write_text(chip._sdc(tmp_path, config, ports, declared=set()))
     script = tmp_path / "check.tcl"
-    script.write_text(f'''read_liberty {{{library}}}
+    script.write_text(f'''read_liberty {{{core_library}}}
+read_liberty {{{library}}}
 read_verilog {{{netlist}}}
 link_design chip
 read_sdc {{{sdc}}}
 puts CORE_AND_PAD_LIMITS
-report_check_types -max_capacitance
+report_check_types -max_capacitance -violators
 set_load 4.5 [get_ports bond_out]
 puts PAD_OWN_LIMIT_VIOLATION
 report_check_types -max_capacitance -violators
@@ -1208,9 +1217,17 @@ exit
     assert "Error" not in process.stdout + process.stderr
     assert any("core_buf/Z" in line and "0.20" in line and "VIOLATED" in line
                for line in first.splitlines()), process.stdout
+    assert any("pad_in/Y" in line and "0.20" in line and "VIOLATED" in line
+               for line in first.splitlines()), process.stdout
     assert not any(pad_pin in line and "VIOLATED" in line for line in first.splitlines()), process.stdout
     assert any(pad_pin in line and "4.00" in line and "VIOLATED" in line
                for line in second.splitlines()), process.stdout
+    sdc.write_text(chip._sdc(tmp_path, config, ports, declared={"MAX_CAPACITANCE_CONSTRAINT"}))
+    process = subprocess.run([sta, "-no_init", "-no_splash", "-exit", script],
+                             capture_output=True, text=True, check=True)
+    first = process.stdout.split("PAD_OWN_LIMIT_VIOLATION")[0]
+    assert any(pad_pin in line and "0.20" in line and "VIOLATED" in line
+               for line in first.splitlines()), process.stdout
 
 
 @pytest.mark.parametrize("declared", [None, "0.23"])
@@ -2082,3 +2099,90 @@ quit -noprompt
     assert {"A", "Y"} <= ports, spice
     assert ("CORE_POWER" in ports) is (step_id != "Magic.SpiceExtraction"), spice
     assert any(line.startswith("X") and "CORE_POWER" in line for line in spice.splitlines()), spice
+
+
+@pytest.mark.parametrize("declared_global", [False, True])
+def test_native_default_slew_scope_keeps_core_faces_and_explicit_global_limits(tmp_path, declared_global):
+    import shutil
+    import subprocess
+
+    sta = shutil.which("sta")
+    if sta is None:
+        pytest.skip("Native OpenSTA required for slew scope checks")
+    header = '''delay_model : table_lookup; time_unit : "1ns";
+      voltage_unit : "1V"; current_unit : "1mA";
+      capacitive_load_unit (1,pf);
+      nom_voltage : 1; nom_temperature : 25; nom_process : 1;
+      default_fanout_load : 1;
+      lu_table_template (edge) {
+        variable_1 : input_net_transition; index_1 ("0.1, 2");
+      }
+    '''
+
+    def buffer(name, source, sink, slew):
+        return f'''cell ({name}) {{
+          pin ({source}) {{ direction : input; capacitance : 0.15; max_transition : 25; }}
+          pin ({sink}) {{ direction : output; function : "{source}"; max_transition : 25;
+            timing () {{ related_pin : "{source}"; timing_sense : positive_unate;
+              cell_rise (edge) {{ values ("0.1, 0.1"); }}
+              cell_fall (edge) {{ values ("0.1, 0.1"); }}
+              rise_transition (edge) {{ values ("{slew}, {slew}"); }}
+              fall_transition (edge) {{ values ("{slew}, {slew}"); }}
+            }}
+          }}
+        }}'''
+
+    core = _write(tmp_path / "arbitrary-core-filename.lib",
+                  "library (logic_corner) {" + header + buffer("buffer", "A", "Z", 1)
+                  + buffer("repair_buffer", "A", "Z", 1) + "}")
+    pad = _write(tmp_path / "unrelated-pad-filename.lib", "library (pad_corner) {" + header
+                 + buffer("receiver", "PAD", "Y", 1) + buffer("driver", "A", "PAD", 1.2) + "}")
+    netlist = _write(tmp_path / "chip.v", '''module chip(input bond_in, output bond_out);
+      wire a, b;
+      receiver pad_in(.PAD(bond_in), .Y(a));
+      buffer core_buf(.A(a), .Z(b));
+      wire extra_input, extra_output, extra_core;
+      buffer extra_sink_input(.A(a), .Z(extra_input));
+      buffer extra_sink_output(.A(b), .Z(extra_output));
+      buffer extra_sink_core(.A(b), .Z(extra_core));
+      driver pad_out(.A(b), .PAD(bond_out));
+    endmodule''')
+    config = {"PDK": "neutral", "CLOCK_PORT": ["bond_in"], "CLOCK_PERIOD": 24,
+              "IO_DELAY_CONSTRAINT": 20, "MAX_TRANSITION_CONSTRAINT": .75,
+              "MAX_FANOUT_CONSTRAINT": 1, "MAX_CAPACITANCE_CONSTRAINT": 0.2,
+              "LIB": {"*": [str(core)]}}
+    ports = [{"name": name, "direction": direction, "indexed": False}
+             for name, direction in (("bond_in", "input"), ("bond_out", "output"))]
+    sdc = _write(tmp_path / "constraints.sdc", chip._sdc(
+        tmp_path, config, ports, declared={"MAX_TRANSITION_CONSTRAINT", "MAX_FANOUT_CONSTRAINT",
+                                          "MAX_CAPACITANCE_CONSTRAINT"} if declared_global else set()))
+    script = _write(tmp_path / "check.tcl", f'''read_liberty {{{core}}}
+read_liberty {{{pad}}}
+read_verilog {{{netlist}}}
+link_design chip
+read_sdc {{{sdc}}}
+set_input_transition 0.1 [get_ports bond_in]
+set_propagated_clock [all_clocks]
+make_net repaired
+make_instance inserted logic_corner/repair_buffer
+disconnect_pin b pad_out/A
+disconnect_pin b extra_sink_output/A
+connect_pin b inserted/A
+connect_pin repaired inserted/Z
+connect_pin repaired pad_out/A
+connect_pin repaired extra_sink_output/A
+report_check_types -max_slew -max_fanout -max_capacitance -violators
+exit
+''')
+    run = subprocess.run([sta, "-no_init", "-no_splash", "-exit", script],
+                         capture_output=True, text=True, check=True)
+    text = run.stdout + run.stderr
+    assert "Error" not in text, text
+    rows = [row.split() for row in text.splitlines() if "(VIOLATED)" in row]
+    assert any(row[:2] == ["core_buf/Z", "0.75"] for row in rows), text
+    assert any(row[:2] == ["pad_in/Y", "0.75"] for row in rows), text
+    assert any(row[:2] == ["pad_out/PAD", "0.75"] for row in rows) == declared_global, text
+    assert any(row[0] == "core_buf/Z" and float(row[1]) == 1 for row in rows), text
+    assert any(row[0] == "pad_in/Y" and float(row[1]) == 1 for row in rows), text
+    for limit in (0.75, 0.2, 1):
+        assert any(row[0] == "inserted/Z" and float(row[1]) == limit for row in rows), text
