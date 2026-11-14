@@ -167,13 +167,15 @@ def bind_vector(case: dict,
 def dut_parameters(project, dut_module):
     """Transport literal/package bindings without changing main's port path."""
     from flow_config import design_parameters
+    parameters = design_parameters(project, {"DESIGN_NAME": dut_module})
+    if not parameters:
+        return {}
     from register_bus_driver_gen import (
         _module_declaring_file, _dut_header_text, _dut_body_text,
         _IMPORT_PKG_RE, _MODULE_IMPORT_LIST_RE, _PACKAGE_RE, _decl_hits, _PARAM_DECL_RE, _LOCALPARAM_DECL_RE, _int_expr,
     )
     from _rtl_fsm_extract import TYPEDEF_ENUM_RE
     from module_port_audit import split_top_level
-    parameters = design_parameters(project, {"DESIGN_NAME": dut_module})
     leaves = {str(value).strip() for value in parameters.values()
               if re.fullmatch(r"[A-Za-z_]\w*", str(value).strip())}
     if any(_int_expr(str(value), {}) is None
