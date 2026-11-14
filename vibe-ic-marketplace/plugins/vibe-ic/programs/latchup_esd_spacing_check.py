@@ -914,7 +914,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     report = _native_recorded_lef_screen(args)
     if report is None:
-        report = run_geometry_layer(args.def_file, args.netlist, screen_um=args.max_um)
+        import ctypes
+        import os
+        sys.stdout.flush()
+        saved_stdout = os.dup(1)
+        try:
+            os.dup2(2, 1)
+            report = run_geometry_layer(args.def_file, args.netlist, screen_um=args.max_um)
+        finally:
+            try:
+                sys.stdout.flush()
+                ctypes.CDLL(None).fflush(None)
+            finally:
+                os.dup2(saved_stdout, 1)
+                os.close(saved_stdout)
     print(json.dumps(report, indent=2))
     # exit non-zero ONLY on a conclusive structural gap (CI-friendly)
     return 1 if report["any_conclusive_gap"] else 0

@@ -224,10 +224,23 @@ def measure(project, gds, *, top='', profile_path=None):
             lefs = pads.discover_io_lefs(profile.get('pdk_root'), profile.get('pdk'))
         masters, sources = set(), []
         for lef in lefs:
+            import ctypes
+            import sys
             sources.append(_release_file(lef))
-            with pads.lef_database([lef]) as database:
-                masters.update(master.getName() for library in database.getLibs()
-                               for master in library.getMasters() if master.isPad())
+            sys.stdout.flush()
+            saved_stdout = os.dup(1)
+            try:
+                os.dup2(2, 1)
+                with pads.lef_database([lef]) as database:
+                    masters.update(master.getName() for library in database.getLibs()
+                                   for master in library.getMasters() if master.isPad())
+            finally:
+                try:
+                    sys.stdout.flush()
+                    ctypes.CDLL(None).fflush(None)
+                finally:
+                    os.dup2(saved_stdout, 1)
+                    os.close(saved_stdout)
         if not masters:
             raise ValueError('no PDK CLASS PAD masters resolved')
         report['master_sources'] = sources
