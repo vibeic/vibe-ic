@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -89,4 +91,45 @@ def test_explicit_signal_pin_on_power_net_is_supply(tmp_path: Path, pin_use):
     assert report['connected_nets'] == report['not_connected_nets'] == report['undecided_nets'] == []
     assert report['routed_supply_pins'] == [{
         'pin': 'signal', 'net': 'signal', 'use': 'POWER', 'source': 'DEF net USE',
+        'supply_pad_terminals': [{'instance': 'pad', 'terminal': 'PAD', 'master': 'bond_pad'}]}]
+
+
+@pytest.mark.parametrize('missing_input', ['io', 'tech'])
+def test_missing_lef_cli_reporting(tmp_path: Path, missing_input):
+    _measure(tmp_path, 'translated')
+    missing = tmp_path / ('pad.lef' if missing_input == 'io' else 'tech.lef')
+    missing.unlink()
+    report_path = tmp_path / 'missing.json'
+    result = subprocess.run([
+        sys.executable, str(Path(coincidence.__file__)), str(tmp_path),
+        '--def', str(tmp_path / 'physical.def'),
+        '--tech-lef', str(tmp_path / 'tech.lef'),
+        '--io-lef', str(tmp_path / 'pad.lef'), '--json', str(report_path),
+    ], capture_output=True, text=True)
+    if missing_input == 'tech':
+        assert result.returncode == 1
+        assert not report_path.exists()
+        assert 'FileNotFoundError' in result.stderr
+        return
+    assert result.returncode == 2, result.stderr
+    report = json.loads(report_path.read_text())
+    assert report['schema'] == coincidence.SCHEMA
+    assert report['program'] == coincidence.PROGRAM
+    assert report['n_ports_on_a_pad'] == 0
+    assert report['connected_nets'] == report['not_connected_nets'] == report['undecided_nets'] == []
+    assert report['nets'] == report['routed_supply_pins'] == []
+    assert report['def'] == str(tmp_path / 'physical.def')
+    assert str(missing) in report['error']
+    assert 'FileNotFoundError' not in result.stderr
+
+
+@pytest.mark.parametrize('net_use', ['POWER', 'GROUND'])
+@pytest.mark.parametrize('pin_use', ['CLOCK', 'ANALOG', 'SIGNAL', None])
+def test_pin_on_supply_net_follows_native_net_use(tmp_path: Path, net_use, pin_use):
+    rc, report = _measure(tmp_path, 'away', pin_use=pin_use, net_use=net_use,
+                          master_class='PAD POWER', terminal_use=net_use)
+    assert rc == 2 and report['n_ports_on_a_pad'] == 0
+    assert report['connected_nets'] == report['not_connected_nets'] == report['undecided_nets'] == []
+    assert report['routed_supply_pins'] == [{
+        'pin': 'signal', 'net': 'signal', 'use': net_use, 'source': 'DEF net USE',
         'supply_pad_terminals': [{'instance': 'pad', 'terminal': 'PAD', 'master': 'bond_pad'}]}]

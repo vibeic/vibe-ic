@@ -310,9 +310,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not def_path.is_file():
         print(f"[{PROGRAM}] no DEF at {def_path}", file=sys.stderr)
         return 2
-    rc, report = run(def_path, Path(args.tech_lef), io_lefs,
-                     odb_path=Path(args.odb) if args.odb else None,
-                     cell_lefs=list(map(Path, args.cell_lef)))
+    try:
+        rc, report = run(def_path, Path(args.tech_lef), io_lefs,
+                         odb_path=Path(args.odb) if args.odb else None,
+                         cell_lefs=list(map(Path, args.cell_lef)))
+    except OSError as exc:
+        if (exc.filename not in {str(path) for path in io_lefs}
+                or exc.filename == str(Path(args.tech_lef))):
+            raise
+        rc, report = 2, {
+            "schema": SCHEMA, "program": PROGRAM,
+            "design": None, "units": None, "layer_min_widths": {},
+            "n_ports_on_a_pad": 0, "connected_nets": [],
+            "not_connected_nets": [], "undecided_nets": [],
+            "nets": [], "routed_supply_pins": [], "error": str(exc),
+            "consumer_contract": "No signal-routing exclusions were measured.",
+        }
     report["def"] = str(def_path)
     dest = Path(args.json) if args.json else (project / REPORT_REL)
     if not dest.is_absolute():
