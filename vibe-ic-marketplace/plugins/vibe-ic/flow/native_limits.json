@@ -2781,9 +2781,8 @@
     "analog_parasitic_extraction": [
       {
         "old_name": "pex_annotation_coverage",
-        "class": "T",
-        "reason": "OpenSTA report_parasitic_annotation annotated and unannotated native nets. Wire only this native report; both sides must come from the tool.",
-        "native_population": "OpenSTA report_parasitic_annotation annotated and unannotated native nets"
+        "class": "X",
+        "reason": "Analog extraction produces RC SPICE for analog simulation, not OpenSTA-annotated digital nets. Native Magic.RCX parasitic audit and source-device inventory remain authoritative; native failures and missing extraction remain blocking."
       }
     ],
     "analog_post_layout_performance": [
