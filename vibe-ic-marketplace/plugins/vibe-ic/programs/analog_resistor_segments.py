@@ -85,6 +85,10 @@ def _segment_rows(row, parent):
 
 def apply(ir, maximum, env, safe_eval, min_length_um=None):
     """Return `ir` with every longer resistor replaced by its series chain."""
+    if min_length_um is not None and maximum < min_length_um:
+        raise SegmentRefused(NOT_REALISABLE,
+                             f"maximum segment {maximum} um is below "
+                             f"this PDK's minimum length {min_length_um} um")
     measured = ir.get("pdk_measured_params") or {}
     r_end, r_per_um = measured.get("r_end_ohm"), measured.get("r_per_um_ohm")
     if not _is_number(r_end) or not _is_number(r_per_um) or r_per_um <= 0:
@@ -102,10 +106,6 @@ def apply(ir, maximum, env, safe_eval, min_length_um=None):
         if length is None or length <= maximum:
             devices.append(device)
             continue
-        if min_length_um is not None and maximum < min_length_um:
-            raise SegmentRefused(NOT_REALISABLE,
-                                 f"{name}: maximum segment {maximum} um is below "
-                                 f"this PDK's minimum length {min_length_um} um")
         count = _segment_count(length, maximum, added_length)
         each = (length - (count - 1) * added_length) / count
         if each <= 0 or (min_length_um is not None and each < min_length_um):

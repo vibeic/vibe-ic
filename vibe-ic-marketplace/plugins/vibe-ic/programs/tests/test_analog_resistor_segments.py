@@ -150,6 +150,24 @@ def test_segment_sizing_choice_preserves_document_upper_bound(tmp_path, choice):
     assert (directory / "spec.json").read_bytes() == spec_before
 
 
+@pytest.mark.parametrize("choice", [1e-5, 1e-320])
+def test_below_pdk_sizing_choice_emits_a_controlled_gap(tmp_path, choice):
+    project, directory, result = _case(tmp_path, measured={
+        "r_end_ohm": -0.021632088257319992,
+        "r_per_um_ohm": 520.0018720056144})
+    assert result.returncode == 0, result.stdout + result.stderr
+    spec_before = (directory / "spec.json").read_bytes()
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: choice}))
+    emitted = subprocess.run([sys.executable, str(A2), str(project)],
+                             capture_output=True, text=True, timeout=5)
+    assert emitted.returncode == 2, emitted.stdout + emitted.stderr
+    gap = read_json(directory / "topology_gap.json")
+    assert gap["status"] == segments.NOT_REALISABLE
+    assert "minimum length" in json.dumps(gap)
+    assert not (directory / "topology.json").exists()
+    assert (directory / "spec.json").read_bytes() == spec_before
+
+
 def test_a_spec_sized_length_stays_spec_bound(tmp_path):
     project, directory, result = _case(tmp_path, ROW, **STARTUP)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -254,12 +272,14 @@ def test_segments_below_the_process_minimum_are_refused():
     assert refused.value.status == segments.NOT_REALISABLE
 
 
-def test_impossible_small_segment_is_refused_without_unbounded_count_search():
-    ir = _flat_ir(200.0, r_end=-0.02)
+@pytest.mark.parametrize("maximum", [1e-6, 1e-5, 1e-320])
+def test_impossible_small_segment_is_refused_without_unbounded_count_search(maximum):
+    ir = _flat_ir(200.0, r_end=-0.021632088257319992)
+    ir["pdk_measured_params"]["r_per_um_ohm"] = 520.0018720056144
     program = f'''
 import analog_resistor_segments as segments
 try:
-    segments.apply({ir!r}, 1e-6, {{}}, lambda expression, values: 0, min_length_um=0.5)
+    segments.apply({ir!r}, {maximum!r}, {{}}, lambda expression, values: 0, min_length_um=0.5)
 except segments.SegmentRefused as exc:
     assert exc.status == segments.NOT_REALISABLE
     print('PDK_MINIMUM_REFUSED')
