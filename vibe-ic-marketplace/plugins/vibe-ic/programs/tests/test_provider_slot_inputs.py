@@ -50,7 +50,7 @@ def test_minimal_provider_binds_native_slot_through_step2_and_chip(inputs, provi
     assert prepared['DIE_AREA'] == [0.125, 0.25, 100.125, 100.25]
     assert prepared['CORE_AREA'] == [22.125, 22.25, 78.125, 78.25]
     assert 'native_cob_pad' not in prepared['PAD_NORTH']
-    sized = chip.sized_floorplan(project, prepared, {}, 1)
+    sized = chip.sized_floorplan(project, {**native, **prepared}, {}, 1)
     assert sized['DIE_AREA'] == prepared['DIE_AREA']
     assert sized['CORE_AREA'] == prepared['CORE_AREA']
     assert source.read_bytes() == original
@@ -105,3 +105,24 @@ def test_existing_ingestion_selects_native_file_alias(tmp_path, provider_slot):
     slots = chip._selected_slot(tmp_path)
     assert slots['slot'] == '1x1'
     assert slots['die_area']['raw'] == [0.125, 0.25, 100.125, 100.25]
+
+
+def test_explicit_operator_path_and_slot_override_packaged_selection(tmp_path, provider_slot):
+    profile(tmp_path)
+    root = tmp_path / 'operator'
+    _write(root / 'custom.yaml', json.dumps({'DIE_AREA': [2, 3, 73, 86]}))
+    _write(tmp_path / 'input/step_0_5ic_answers.json', json.dumps({
+        'operator_template': {'path': 'operator', 'slot': 'custom'}}))
+    declarations(tmp_path)
+    assert chip._selected_slot(tmp_path)['slot'] == 'custom'
+    assert finishing.provider_target(tmp_path)['technical_target']['dimensions_um'] == [71, 83]
+
+
+def test_template_discovery_keeps_directory_symlinks_unvisited(tmp_path, provider_slot):
+    import _submission_template as submission
+
+    root = tmp_path / 'template'
+    root.mkdir()
+    (root / 'external-directory').symlink_to(provider_slot, target_is_directory=True)
+    slots, _ = submission.discover_slots(root)
+    assert slots == []

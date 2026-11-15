@@ -991,6 +991,12 @@ def physical_declarations(project, directory, tool, commands, route):
         return {"ran": True, "exit_code": 0,
                 "metrics": {"slot_owed": False, "pad_ring_owed": False, "die_outputs_owed": False},
                 "detail": "Pure hard IP owes no shuttle slot, pad ring or die outputs."}
+    from die_finishing_gen import PROVIDER_TARGET_REL, _provider_slot_inputs
+    if (project / PROVIDER_TARGET_REL).is_file():
+        try:
+            operator = _provider_slot_inputs(project, operator)
+        except (FileNotFoundError, ValueError) as exc:
+            return {"ran": False, "exit_code": None, "detail": str(exc)}
     slots = sorted((project / declaration.SLOTS_REL).glob("*.yaml")) + sorted(
         (project / declaration.SLOTS_REL).glob("*.yml"))
     template = operator.get("path")
