@@ -1,45 +1,5 @@
 #!/usr/bin/env python3
-"""serial_parallel_mul_synth.py — deterministic SOLVER for the SERIAL-PARALLEL
-integer-multiplier subset of ``digital_arithmetic_primitive`` (spec -> RTL).
-
-THE AUDITED GAP (capture, IC-expert recovery on the spm x sky130A cell):
-``digital_arithmetic_primitive`` ships ``rtl_gen=null`` in ic_class_registry.json
-and defers the ENTIRE family to ``fallback_skill=spec-to-rtl`` — i.e. a human/AI
-hand-authors the RTL every blind run. But the SERIAL-PARALLEL MULTIPLIER shape
-(one PARALLEL N-bit operand ``x`` + one 1-bit SERIAL operand ``y`` + one 1-bit
-SERIAL result ``p`` + clk + rst, computing ``p = (x * y) mod 2^N``) is
-CLOSED-FORM and its functional golden is ALREADY self-calibrated by
-``arith_oracle_tb_gen`` (the serial-parallel declared-function oracle). A closed
-function whose oracle the plugin can already CHECK is Bucket A: it can also be
-GENERATED. This solver fills exactly that hole so the next blind run recovers the
-RTL with NO agent.
-
-FIRES only on the unambiguous serial-parallel MULTIPLIER shape:
-  * L2/FRS states a MULTIPLY (``*`` / "multiplier" / "product" / "x × y").
-  * top_ports resolve to EXACTLY: one clk, one rst, one input of width>1
-    (the parallel multiplicand), one 1-bit input (the serial multiplier),
-    one 1-bit output (the serial product).
-On ANY ambiguity (operator not multiply, >1 wide operand, missing serial
-in/out, missing clk/rst) it returns (None, reason) — a FAIL-CLOSED SKIP. A wrong
-multiplier is far worse than an honest skip; the spec-to-rtl fallback still
-stands for the shapes this solver declines.
-
-Latency + bit-order are Plugin-chosen (the spec grants R3 freedom) and the
-oracle self-calibrates them, so the emitted core uses a clean textbook
-carry-save shift-add datapath (LSB-first y / LSB-first p; its latency is the
-register-stage count of the emitted serial path, `serial_path_latency`: `yr`
-then `pr`, i.e. 2 -- R-0929-SPM-LATENCY). Provenance:
-authored from the public/textbook carry-save serial-parallel multiplier
-algorithm — NOT copied from any benchmark reference RTL.
-
-CLI:
-    python3 serial_parallel_mul_synth.py <project_dir> [--emit]
-      (default) prints a JSON verdict {emitted|deferred, reason, ...}
-      --emit     writes phase2/stage1/rtl/<top>.v when the shape matches
-
-Exit codes: 0 = emitted (or would emit); 2 = deferred (shape not matched);
-            1 = error.
-"""
+"""Structured serial-parallel integer multiplier emitter with existing project contracts."""
 from __future__ import annotations
 
 import argparse
@@ -378,10 +338,7 @@ def emit_rtl(spec: Dict[str, Any]) -> str:
 //   {y} : serial multiplier, one bit per clock, LSB-first
 //   {p} : serial product,   one bit per clock, LSB-first
 // Reset    : {reset_mode}, {rst_word}
-// Algorithm: textbook carry-save shift-add serial-parallel multiplier. Latency
-//   and bit-order are Plugin-chosen (spec R3 freedom); the flow's serial-
-//   parallel oracle self-calibrates them, so any functionally-correct variant
-//   verifies. Provenance: public/textbook algorithm, not any reference RTL.
+// Algorithm: textbook carry-save shift-add serial-parallel multiplier.
 //============================================================================
 module {top} #(
     parameter {sz} = {szd}
@@ -436,8 +393,7 @@ def serial_path_latency(rtl: str, serial_in: str, serial_out: str) -> Optional[i
     `serial_in` in the emitted RTL (a nonblocking `<=` is one register stage,
     `assign` / `wire x =` is none). Derived from the RTL this solver emits,
     never restated: on `emit_rtl` the path is y -> yr -> m -> so -> pr -> p,
-    two registers, which every oracle framing search measured
-    (R-0929-SPM-LATENCY; U5). None when no path exists."""
+    two registers. None when no path exists."""
     regs = set(_REG_DECL_RE.findall(rtl))
     edges: Dict[str, List[Tuple[str, int]]] = {}
     for lhs, rhs in _NB_RE.findall(rtl):
@@ -483,9 +439,7 @@ def plugin_declaration(spec: Dict[str, Any]) -> Dict[str, Any]:
     ``latency_cycles``: the register stages between a serial input bit and
                      the product bit it reaches, COUNTED on the RTL
                      ``emit_rtl`` returns (``serial_path_latency``): ``yr``
-                     then ``pr``, 2. It used to be the literal 1 ("one
-                     register stage (``yr``)"), which missed ``pr``; every
-                     oracle framing search measured 2 (R-0929-SPM-LATENCY).
+                     then ``pr``, 2.
     ``integer_encoding``: unsigned — the algorithm computes
                      ``p = (x * y) mod 2^N``; ``emit_rtl`` declares no signed
                      port and applies no two's-complement handling anywhere.
@@ -507,14 +461,6 @@ def plugin_declaration(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _declared_scenario_populations(project: Path, spec: Dict[str, Any]) -> Dict[str, Any]:
-    """Producer-owned populations for L10 consecutive arithmetic scenarios.
-
-    The case identifier is read from the current L10 document and the scenario
-    family is classified by the same chip-agnostic parser used by the Step-4
-    consumer.  A row saying only "multiple/consecutive transactions" therefore
-    gets the smallest real population (two); an explicitly stated larger
-    population is preserved.  No case name or benchmark identity is special.
-    """
     l10 = project / "phase1" / "generated_docs" / "L10_TEST_CASES.json"
     try:
         document = json.loads(l10.read_text())

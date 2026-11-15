@@ -1365,26 +1365,6 @@ module main_fsm (
               tx_drv <= 1'b1;            // v1.6.204 (#86 P0-A-NEW)
               state <= S_BUILD_TX;
             end
-            8'h76: begin
-              // Wave 60 — GET_INFO minimal handler.  Reference TB
-              // (`aid_class_reference_tb.v`) requires DUT to reply >=1
-              // byte to 0x76 to count as PASS_GET_INFO.  Full L3 spec
-              // emits 0x77 + VID + PID + REV + AV + SN[0..5] + CRC
-              // (12 bytes from OTP[0x60..0x69]); for now we emit a
-              // minimal 3-byte echo (opcode + ACK + CRC) — same shape
-              // as 0xE0/0xE2 stubs. Future RTL enhancement: extend to full OTP
-              // multi-byte read using S_OTP_STREAM state.
-              tx_buf[0] <= 8'h77;
-              tx_buf[1] <= 8'h00;
-              tx_total <= 4'd3;
-              crc_byte_idx <= 0;
-              crc_byte_in <= 8'h77;
-              crc_bit_idx <= 0;
-              crc_local <= 8'hFF;
-              crc_active <= 1;
-              tx_drv <= 1'b1;            // v1.6.204 (#86 P0-A-NEW)
-              state <= S_BUILD_TX;
-            end
             8'h78: begin
               // Wave 60 — GET_MSN minimal handler.  L3: reply 0x79 +
               // MSN[0..19] + CRC (22 bytes).  Minimal stub: 3-byte echo.
@@ -2013,7 +1993,7 @@ def gen(project_dir, spec_compliance=False, top_name="chip_top"):
     # opcode_dispatch_completeness_check accepts.
     # ----------------------------------------------------------------
     _SPEC_HANDLED = {
-        0x70, 0x72, 0x74, 0x76, 0x78, 0x7A, 0xE0, 0xE2,
+        0x70, 0x72, 0x74, 0x78, 0x7A, 0xE0, 0xE2,
     }
     # The spec-compliant FSM also references these explicitly in the
     # `op_explicit_silent_reject` wire, so they already appear in a
@@ -2061,6 +2041,10 @@ def gen(project_dir, spec_compliance=False, top_name="chip_top"):
         return out
 
     l3_ops = _l3_opcodes(l3)
+    if any(op == 0x76 for op, _ in l3_ops):
+        raise ValueError(
+            "GET_INFO response is not implemented by this template; author its "
+            "payload and timing from the supplied L3 command contract.")
 
     # Spec-compliant: extra dispatch arms for L3 opcodes not already
     # hardcoded above (opcode_dispatch_completeness_check sees an
@@ -2439,7 +2423,8 @@ def gen(project_dir, spec_compliance=False, top_name="chip_top"):
   - R26 0xE2 LEN  limit 0..0x7C
   - R27 0xE2 ADDR limit 0..0x7F
   - 0x74 GET_ID always emits valid 0x75+OTP+CRC reply (preserves byte[6]=0xF2)
-  - other opcodes (0x76/0x78/0x7A/0xE0/0xE2/0xE4/0xE6/0xE8/0xEA/0xEC) silent
+  - GET_INFO (0x76) is unsupported; a declared request requires input-derived RTL authoring.
+  - Other command payloads require verification against the supplied L3 contract.
 """)
 
     print(f"AID-class RTL generated to {rtl_dir}/")

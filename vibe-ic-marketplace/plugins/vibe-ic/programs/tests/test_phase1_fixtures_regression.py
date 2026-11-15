@@ -540,6 +540,387 @@ def test_neutral_port_fields_reach_l1_and_every_l9_alias(tmp_path):
                 for row in rows} == expected
 
 
+def test_package_pin_columns_are_not_signal_widths_from_public_entry(tmp_path):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    for name, text in _load_fixture("package_pin_columns").items():
+        (source / name).write_text(text)
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    expected = {"clk", "rst", "x", "y", "p", "scan_enable", "scan_in", "scan_out"}
+    assert {p["name"] for p in l1["pin_table"]} == expected
+    for key in ("ports", "top_ports", "top_module_pins"):
+        rows = {p["name"]: p for p in l9[key]}
+        assert set(rows) == expected
+        assert rows["x"]["width"] == 32
+        assert {n: rows[n]["width"] for n in ("scan_enable", "scan_in", "scan_out")} == {
+            "scan_enable": 1, "scan_in": 1, "scan_out": 1}
+
+
+@pytest.mark.parametrize("name", ["i_gpio", "o_gpio"])
+def test_uncertain_interface_width_stays_unresolved_from_public_entry(tmp_path, name):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    for filename, text in _load_fixture("uncertain_interface_widths").items():
+        (source / filename).write_text(text)
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for ports in [l1["pin_table"], *(l9[key] for key in
+                                    ("ports", "top_ports", "top_module_pins"))]:
+        row = next(port for port in ports if port["name"] == name)
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+        if name == "i_gpio":
+            assert row.get("optional") is True, row
+
+
+def test_unstated_interface_width_stays_unresolved_from_public_entry(tmp_path):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    (source / "ports.md").write_text(
+        "# External interface\n\n"
+        "| Signal | Direction | Description |\n"
+        "|---|---|---|\n"
+        "| data_in | input | payload |\n")
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        row = next(port for port in l9[key] if port["name"] == "data_in")
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+
+
+@pytest.mark.parametrize("header,row,expected,symbolic", [
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | optional | payload", None, None),
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | ≥ 1-bit | payload", None, None),
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | | payload", None, None),
+    ("Signal | Direction | Package pin | Type | Description",
+     "data_in | input | 40 | payload_t | payload", None, "payload_t"),
+    ("Signal | Direction | Package pin | Description",
+     "data_in[7:0] | input | 40 | payload", 8, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in[DATA_W-1:0] | input | 40 | payload", "[DATA_W-1:0]", "DATA_W-1:0"),
+    ("Port group | Direction | Package pin | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package start pin | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin LSB | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | 40-47 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | 40, 41 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | - | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Description",
+     "data_in | input | 40 | 40-47 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Description",
+     "data_in | input | 40 | TBD | payload", None, None),
+    ("Signal | Direction | Package pin | Package pin for other sizes | Description",
+     "data_in | input | 40 | 40-47 | payload", None, None),
+    ("Signal | Direction | Package pin | Package pin LSB | Description",
+     "data_in | input | 40 | 40 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Description",
+     "data_in | input | 40 | 41 | payload", None, None),
+    ("Signal | Direction | Package pin | Package pin for other sizes | Description",
+     "data_in | input | 40 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin | Description",
+     "data_in | input | 40 | payload", 1, None),
+    ("Signal | Direction | Package pin at SIZE = 32 | Package pin for other sizes | Description",
+     "data_in | input | 40 | SIZE + 7 | payload", 1, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 16 | Package pin for other sizes | Description",
+     "data_in | input | 40 | 41 | SIZE + 7 | payload", 1, None),
+    ("Signal | Direction | Package pin for bit 0 | Package pin for bit 1 | Description",
+     "data_in | input | 40 | 41 | input data bus bits", None, None),
+    ("Signal | Direction | Package pin for phase 0 | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Description",
+     "data_in | input | 40 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at SIZE = 08 | Package pin for other sizes | Description",
+     "data_in | input | 40 | 41 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin at WIDTH = 16 | Package pin for other sizes | Description",
+     "data_in | input | 40 | 41 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin for other widths | Description",
+     "data_in | input | 40 | SIZE + 7 | payload", None, None),
+    ("Signal | Direction | Package pin at SIZE = 8 | Package pin for other sizes | Package pin for other sizes | Description",
+     "data_in | input | 40 | SIZE + 7 | SIZE + 9 | payload", None, None),
+    ("Signal | Direction | Package pin | Package pins | Description",
+     "data_in | input | 40 | 41 | payload", None, None),
+])
+def test_package_assignment_does_not_override_interface_uncertainty(
+        tmp_path, header, row, expected, symbolic):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    count = len(header.split("|"))
+    text = ("# External interface\n\n| " + header + " |\n|"
+            + "---|" * count + "\n| " + row + " |\n")
+    extracted = {"ports.md": text}
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        port = next(port for port in doc[key] if port["name"] == "data_in")
+        assert port.get("width") == expected, port
+        assert port.get("width_symbolic") == symbolic, port
+        assert not any(field.startswith("_package") or field == "_width_declared"
+                       for field in port), port
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_unknown_width_wins_over_package_assignment_in_any_document_order(
+        tmp_path, reverse):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    inputs = [
+        ("ports.md", "# External interface\n\n"
+         "| Signal | Width | Direction | Description |\n"
+         "|---|---|---|---|\n| data_in | | input | payload |\n"),
+        ("bond_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin | Description |\n"
+         "|---|---|---|---|\n| data_in | input | 40 | payload |\n"),
+    ]
+    extracted = dict(reversed(inputs) if reverse else inputs)
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        port = next(port for port in doc[key] if port["name"] == "data_in")
+        assert port.get("width") is None, port
+        assert port.get("msb") is None, port
+        assert port.get("lsb") is None, port
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unresolved_package_configuration_blocks_scalar_across_documents(tmp_path, reverse):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    inputs = [
+        ("first_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin at SIZE = 8 | Description |\n"
+         "|---|---|---|---|\n| data_in | input | 40 | payload |\n"),
+        ("other_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin at SIZE = 16 | Description |\n"
+         "|---|---|---|---|\n| data_in | input | TBD | payload |\n"),
+    ]
+    extracted = dict(reversed(inputs) if reverse else inputs)
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        port = next(port for port in doc[key] if port["name"] == "data_in")
+        assert port.get("width") is None, port
+        assert port.get("msb") is None, port
+        assert port.get("lsb") is None, port
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("parenthesized", [False, True])
+def test_package_bit_members_block_other_scalar_candidates(tmp_path, reverse, parenthesized):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    members = _load_fixture("package_bit_members")
+    if parenthesized:
+        members = {filename: text.replace("Package pin for", "Package pin(s) for")
+                   for filename, text in members.items()}
+    inputs = [
+        ("bond_map.md", "# Package pins\n\n"
+         "| Signal | Direction | Package pin | Description |\n"
+         "|---|---|---|---|\n| data_in | input | 40 | payload |\n"),
+        *members.items(),
+    ]
+    extracted = dict(reversed(inputs) if reverse else inputs)
+    producer.gen_l1_datasheet(tmp_path, extracted)
+    emitted = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    doc = json.loads(Path(emitted.path).read_text())
+    for key in ("ports", "top_ports", "top_module_pins"):
+        row = next(port for port in doc[key] if port["name"] == "data_in")
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+
+
+@pytest.mark.parametrize("width,expected", [("8", 8), (None, 1)])
+def test_type_column_with_suffix_direction_keeps_public_interface(tmp_path, width, expected):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    width_header = " Width |" if width is not None else ""
+    width_row = " " + width + " |" if width is not None else ""
+    columns = 4 if width is not None else 3
+    (source / "interface.md").write_text(
+        "# External interface\n\n| Signal | Type |" + width_header + " Description |\n|"
+        + "---|" * columns + "\n| req_i | logic |" + width_row
+        + " request input payload |\n")
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    assert {port["name"]: port.get("width") for port in l1["pin_table"]} == {
+        "req_i": expected if width is not None else None}
+    for ports in (l9[key] for key in ("ports", "top_ports", "top_module_pins")):
+        assert {port["name"]: port.get("width") for port in ports} == {"req_i": expected}
+
+
+@pytest.mark.parametrize("width", ["TBD", "not specified"])
+def test_unresolved_gfm_width_text_is_not_published_as_precise_width(tmp_path, width):
+    from programs import phase1_doc_one_shot_runner as producer
+
+    extracted = {"ports.md": "# External interface\n\n"
+                 "Signal | Direction | Width | Description\n"
+                 "---|---|---|---\n"
+                 "data_in | input | " + width + " | payload\n"}
+    l1 = producer.gen_l1_datasheet(tmp_path, extracted)
+    l9 = producer.gen_l9_integration_spec(tmp_path, extracted, {})
+    for path, keys in ((l1.path, ("pin_table",)),
+                       (l9.path, ("ports", "top_ports", "top_module_pins"))):
+        doc = json.loads(Path(path).read_text())
+        for key in keys:
+            row = next(port for port in doc[key] if port["name"] == "data_in")
+            assert row.get("width") is None, row
+            assert row.get("msb") is None, row
+            assert row.get("lsb") is None, row
+
+
+@pytest.mark.parametrize("borderless,width,l1_width,l9_width", [
+    (True, "DATA_W", None, None),
+    (False, "DATA_W", "DATA_W", "DATA_W"),
+    (False, "[DATA_W-1:0]", "[DATA_W-1:0]", 8),
+])
+def test_declared_parameter_width_keeps_existing_public_interpretation(
+        tmp_path, borderless, width, l1_width, l9_width):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    table = ["Signal | Width | Direction | Description", "---|---|---|---",
+             "data_in | " + width + " | input | payload"]
+    if not borderless:
+        table = ["| " + row + " |" for row in table]
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    (source / "interface.md").write_text(
+        "# External interface\n\n" + "\n".join(table)
+        + "\n\n## Design Parameters\n\n"
+        "| Parameter | Default | Description |\n"
+        "|---|---|---|\n| DATA_W | 8 | Payload width |\n")
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    assert {port["name"]: port.get("width") for port in l1["pin_table"]} == {
+        "data_in": l1_width}
+    for key in ("ports", "top_ports", "top_module_pins"):
+        assert {port["name"]: port.get("width") for port in l9[key]} == {
+            "data_in": l9_width}
+
+
+def test_package_bit_members_do_not_prove_scalar_from_public_entry(tmp_path):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    for filename, text in _load_fixture("package_bit_members").items():
+        (source / filename).write_text(text)
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for ports in [l1["pin_table"], *(l9[key] for key in
+                                    ("ports", "top_ports", "top_module_pins"))]:
+        row = next(port for port in ports if port["name"] == "data_in")
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+
+
+def test_source_package_axes_preserve_identifier_case_from_public_entry(tmp_path):
+    import subprocess
+    import sys
+    from programs import phase1_doc_one_shot_runner as producer
+
+    source = tmp_path / "input/docs"
+    source.mkdir(parents=True)
+    for filename, text in _load_fixture("package_axis_identity").items():
+        (source / filename).write_text(text)
+    run = subprocess.run([sys.executable, producer.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    generated = tmp_path / "phase1/generated_docs"
+    l1 = json.loads((generated / "L1_DATASHEET.json").read_text())
+    l9 = json.loads((generated / "L9_INTEGRATION_SPEC.json").read_text())
+    for ports in [l1["pin_table"], *(l9[key] for key in
+                                    ("ports", "top_ports", "top_module_pins"))]:
+        row = next(port for port in ports if port["name"] == "data_in")
+        assert row.get("width") is None, row
+        assert row.get("msb") is None, row
+        assert row.get("lsb") is None, row
+
+
+@pytest.mark.parametrize("header,row,width,description", [
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | 8 | sampled payload", 8, "sampled payload"),
+    ("Signal | Width | Package pin | Direction | Description",
+     "data_in | 8 | 40 | input | sampled payload", 8, "sampled payload"),
+    ("Signal | Direction | Pad side | Package pin | Description",
+     "data_in | input | North | 40 | serial payload", None, "serial payload"),
+    ("Signal | Direction | Pad side | Package pin",
+     "data_in | input | 3 | 40", None, None),
+    ("Signal | Direction | Width | Description",
+     "data_in | input | 8 | sampled payload", 8, "sampled payload"),
+    ("Signal | Direction | Package pin | Width | Description",
+     "data_in | input | 40 | [7:0] | sampled payload", 8, "sampled payload"),
+])
+def test_port_columns_follow_their_headers(tmp_path, header, row, width, description):
+    from programs import phase1_doc_one_shot_runner as producer
+    count = len(header.split("|"))
+    text = "# Pin interface\n\n| " + header + " |\n|" + "---|" * count + "\n| " + row + " |\n"
+    emitted = producer.gen_l1_datasheet(tmp_path, {"ports.md": text})
+    pins = json.loads(Path(emitted.path).read_text())["pin_table"]
+    assert len(pins) == 1, pins
+    assert pins[0]["name"] == "data_in"
+    assert pins[0].get("width") == width, pins
+    assert pins[0].get("description") == description, pins
+
+
 def test_neutral_pvt_supply_rail(tmp_path):
     """#3283: a native supply table is not a missing regulator circuit."""
     from programs import phase1_doc_one_shot_runner as producer
@@ -1248,3 +1629,40 @@ def test_primary_clock_uses_complete_markdown_table_row(tmp_path):
     data = json.loads(result.path.read_text())
     assert [(d['name'], d['freq_mhz']) for d in data['clock_domains']
             if d.get('role') == 'primary'] == [('clk', 1.2823)], data
+
+
+def test_l4_registers_read_whole_from_input(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/l4_registers_read_whole/registers.md'
+    result = producer.gen_l4_regmap(tmp_path, {fixture.name: fixture.read_text()})
+    registers = json.loads(result.path.read_text())['registers']
+    expected = {f'CONFIG_{index:03d}': 4 * index for index in range(130)}
+    actual = {register['name']: register['address_int'] for register in registers}
+    assert actual == expected
+    from programs.phase2_scaffold_gen import derive_registers
+    consumed = derive_registers({'registers': registers}, {})
+    assert {row['name']: int(row['offset'], 0) for row in consumed} == expected
+
+
+def test_l4_registers_keep_prose_beside_hdl_declarations(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/l4_registers_read_whole/registers.md'
+    members = ', '.join(f'DECLARED_{index} = 16\'h{0x1000 + 4 * index:04x}'
+                        for index in range(20))
+    declared = 'package p; typedef enum logic [15:0] {' + members + '} address_map_e; endpackage'
+    result = producer.gen_l4_regmap(tmp_path, {
+        fixture.name: fixture.read_text(), 'map.sv': declared})
+    registers = json.loads(result.path.read_text())['registers']
+    assert {register['name'] for register in registers} == (
+        {f'CONFIG_{index:03d}' for index in range(130)} |
+        {f'DECLARED_{index}' for index in range(20)})
+
+
+def test_headered_interface_table_keeps_all_declared_rows(tmp_path):
+    from programs import phase1_doc_one_shot_runner as producer
+    fixture = Path(__file__).parent / 'fixtures/phase1_local/large_interface_table/interface.md'
+    result = producer.gen_l1_datasheet(tmp_path, {fixture.name: fixture.read_text()})
+    pins = json.loads(result.path.read_text())['pin_table']
+    expected = {f'control_{index:03d}' for index in range(300)}
+    assert {pin['name'] for pin in pins} == expected
+    assert all(pin['width'] == 1 and pin['mode'] == 'input' for pin in pins)

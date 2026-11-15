@@ -67,6 +67,7 @@ endmodule
 RECORD = {
     'verdict': 'WROTE', 'chip_top_module': 'chip_top', 'core_module': 'core',
     'chip_top_verilog': 'phase3/stage3/pnr/chip_top_io.v',
+    'port_map': {'clk_i':'clk', 'x_i':'x', 'p_o':'p'},
     'io_library_liberty': ['/pdk/x/libs.ref/pads/lib/pads__tt.lib'],
     'pad_instances': {
         'u_pad_clk': {'port': 'clk', 'terminal': 'PAD', 'core_pin': 'Y'},
@@ -106,12 +107,12 @@ def _project(tmp_path, *, record=True):
 
 # ------------------------------------------------ 3. the DUT, as declared ---
 
-def test_the_dut_binds_through_the_declared_chip_top_pad_by_pad(tmp_path):
+def test_the_dut_binds_through_the_declared_chip_top_port_map(tmp_path):
     project = _project(tmp_path)
     declared = sgs.declared_dut_binding(project, 'core', ROUTED)
     assert sgs.declared_dut_binding(project, None, ROUTED) == declared
     assert declared['dut_module'] == 'chip_top' and declared['rebound']
-    # core port -> its net in the declared Verilog -> the pad -> the chip port
+    # The producer records core-to-chip aliases; GLS does not inspect pads.
     assert declared['port_map'] == {'clk_i': 'clk', 'x_i': 'x', 'p_o': 'p'}
     text, binding = sgs.bind_dut_module(TB, 'core', 'dut', ROUTED, declared)
     assert 'chip_top dut (.clk(clk), .x(x), .p(p));' in text
@@ -130,7 +131,7 @@ def test_without_the_chip_top_record_nothing_is_bound_by_name(tmp_path):
 
 
 @pytest.mark.parametrize('change', ['none', 'other_core', 'wrong_chip', 'missing_pad', 'stale_legacy'])
-def test_native_preparation_traces_existing_core_bench(tmp_path, change):
+def test_native_preparation_maps_existing_core_bench(tmp_path, change):
     project = _project(tmp_path, record=False)
     write(project / 'phase2/stage1/rtl/core.v',
           'module core(input clk_i,input [1:0] x_i,output p_o); assign p_o=x_i[0]; endmodule\n')
@@ -142,11 +143,11 @@ def test_native_preparation_traces_existing_core_bench(tmp_path, change):
     pads = dict(RECORD['pad_instances'])
     if change == 'missing_pad':
         pads.pop('u_pad_clk')
-    put(project / 'work/flow/chip/preparation.json', {'pads': pads})
+    put(project / 'work/flow/chip/preparation.json', {'pads': pads, 'port_map': RECORD['port_map']})
     if change == 'stale_legacy':
         put(project / sgs.CHIP_TOP_RECORD_REL,
             {**RECORD, 'chip_top_module': 'obsolete_chip', 'core_module': 'obsolete_core'})
-    if change not in {'none', 'stale_legacy'}:
+    if change not in {'none', 'stale_legacy', 'missing_pad'}:
         with pytest.raises(ValueError):
             sgs.declared_dut_binding(project, 'another_core' if change == 'other_core' else 'core', ROUTED)
     else:
@@ -161,10 +162,9 @@ def test_native_preparation_traces_existing_core_bench(tmp_path, change):
 @pytest.mark.parametrize('edit,code', [
     (lambda r: {**r, 'core_module': 'other'}, 'CHIP_TOP_WRAPS_ANOTHER_CORE'),
     (lambda r: {**r, 'chip_top_module': 'pad_ring'}, 'ROUTED_TOP_IS_NOT_THE_DECLARED_CHIP_TOP'),
-    (lambda r: {**r, 'pad_instances': {k: v for k, v in r['pad_instances'].items()
-                                       if k != 'u_pad_clk'}}, 'CORE_PORT_NOT_TRACEABLE'),
+
 ])
-def test_a_declaration_that_does_not_trace_refuses(tmp_path, edit, code):
+def test_a_declaration_for_another_chip_or_core_refuses(tmp_path, edit, code):
     project = _project(tmp_path)
     put(project / sgs.CHIP_TOP_RECORD_REL, edit(RECORD))
     with pytest.raises(ValueError, match=code):

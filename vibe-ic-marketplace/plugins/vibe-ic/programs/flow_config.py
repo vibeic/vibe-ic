@@ -26,10 +26,52 @@ def native_parameters(config: dict) -> dict[str, str]:
     return dict(value.split("=", 1) for value in config.get("SYNTH_PARAMETERS") or [])
 
 
-def design_parameters(project: Path | str, config=None) -> dict[str, str]:
-    """The selected design binding shared by every RTL elaboration consumer."""
-    return native_parameters({**(config or {}),
-        **_load(Path(project) / "work/flow/native_overrides.json")})
+def design_parameters(project: Path | str, config=None, *, top: str | None = None) -> dict[str, str]:
+    """Native bindings, with documented overrides scoped to the project root."""
+    project = Path(project)
+    top = top if top is not None else (config or {}).get("DESIGN_NAME")
+    native = native_parameters({**(config or {}),
+        **_load(project / "work/flow/native_overrides.json")})
+    if not (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file():
+        return native
+    if not (project / "phase2/stage1/rtl").is_dir():
+        return native
+    try:
+        files, root = _select_rtl_inputs(project, {})
+    except FileNotFoundError:
+        if top is not None:
+            return native
+        raise
+    if top is not None and top != root:
+        return native
+    return _declared_root_parameters(project, files, root, native)
+
+
+def _declared_root_parameters(project, files, top, native):
+    from design_one_shot_runner import (
+        _apply_l8_param_overrides, _chip_top_extract_param_and_ports,
+        _chip_top_mask_comments, _chip_top_resolve_excluded_variant_params,
+        _resolve_param_defaults_in_block,
+    )
+
+    for path in files:
+        scan = _chip_top_mask_comments(path.read_text(errors="replace"))
+        match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b", scan)
+        if not match:
+            continue
+        block, _ = _chip_top_extract_param_and_ports(scan, match.end())
+        if not block:
+            return native
+        block, stated, _ = _apply_l8_param_overrides(project, block)
+        block = _resolve_param_defaults_in_block(
+            block, {name: {"value": value} for name, value in native.items()})
+        _, resolved, refusals = _chip_top_resolve_excluded_variant_params(
+            project, project / "phase2/stage1/rtl", block, {**stated, **native})
+        if refusals:
+            raise ValueError("; ".join(item["message"] for item in refusals))
+        return {**stated, **{name: info["value"] for name, info in resolved.items()},
+                **native}
+    return native
 
 
 def parameter_args(parameters, tool, top=None):
@@ -134,6 +176,7 @@ def native_wire_rc(config):
 
 def create_native_flow(kind, config, **kwargs):
     """Compile the stock flow with the variables of our routed sizing step."""
+    from librelane.config import Config
     from librelane.flows import Flow
     from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
 
@@ -142,7 +185,11 @@ def create_native_flow(kind, config, **kwargs):
     class NativeFlow(base):
         config_vars = base.config_vars + PostRouteSizing.config_vars
 
-    return NativeFlow(config, **kwargs)
+    flow = NativeFlow(config, **kwargs)
+    meta = flow.config.meta.copy()
+    meta.flow = kind
+    flow.config = Config(flow.config, meta=meta)
+    return flow
 
 
 def routed_repair_headroom(config):
@@ -200,8 +247,20 @@ def _load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
-def _authored_rtl_top(rtl: list[Path]) -> str:
-    """Return the unique root selected by native Yosys hierarchy analysis."""
+def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
+    """Return the unique root selected by native Yosys hierarchy analysis.
+
+    Yosys runs where the caller's other native tools run: on this host when it
+    is installed here, otherwise in the selected EDA container. A host without
+    Yosys used to leave the top unresolved even though the container that
+    lints the same files had been selected, so native lint stayed NOT_MEASURED.
+    """
+    import shutil
+    from _container_exec import docker_exec_argv, no_container_route
+    selected = (container or os.environ.get("VIBEIC_EDA_CONTAINER")
+                or os.environ.get("EDA_CONTAINER", "")).strip()
+    in_container = bool(selected) and shutil.which("yosys") is None \
+        and not no_container_route()
     with tempfile.TemporaryDirectory(prefix="flow-authored-top-",
                                      dir=os.environ.get("TMPDIR") or None) as raw:
         output = Path(raw) / "hierarchy.json"
@@ -210,18 +269,37 @@ def _authored_rtl_top(rtl: list[Path]) -> str:
             include = " ".join("-I" + shlex.quote(str(parent)) for parent in
                                {path.parent, *(p.parent for p in rtl)})
             reads.append("read_verilog -sv " + include + " " + shlex.quote(str(path)))
-        script = "; ".join([*reads, "hierarchy -check", "proc",
-                             "write_json " + shlex.quote(str(output))])
+        analysis = [*reads, "hierarchy -check", "proc"]
+        if in_container:
+            # The container reads the RTL at the paths native lint already
+            # hands it; the hierarchy comes back on stdout, so no scratch
+            # path has to exist on both sides.
+            command = docker_exec_argv(
+                selected, "yosys", "-Q", "-T", "-q", "-p",
+                "; ".join([*analysis, "write_json /dev/stdout"]),
+                opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", str(rtl[0].parent)))
+        else:
+            command = ["yosys", "-Q", "-T", "-p",
+                       "; ".join([*analysis, "write_json " + shlex.quote(str(output))])]
         try:
-            completed = subprocess.run(["yosys", "-Q", "-T", "-p", script],
-                capture_output=True, text=True, check=False)
+            completed = subprocess.run(command, capture_output=True, text=True, check=False)
         except OSError as exc:
             raise FileNotFoundError(f"Native Yosys top resolution is unavailable: {exc}") from exc
-        if completed.returncode or not output.is_file():
+        if in_container and completed.returncode and (completed.stderr or "").startswith((
+                "Error response from daemon:", "OCI runtime exec failed:")):
+            raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
+                                    f"selected container {selected}: "
+                                    + completed.stderr.strip()[-600:])
+        if completed.returncode or not (in_container or output.is_file()):
             detail = (completed.stderr or completed.stdout).strip()[-1200:]
             raise FileNotFoundError("Native Yosys could not resolve the RTL-authored top"
                                     + (f": {detail}" if detail else "."))
-        modules = json.loads(output.read_text()).get("modules", {})
+        try:
+            modules = json.loads(completed.stdout if in_container
+                                 else output.read_text()).get("modules", {})
+        except ValueError as exc:
+            raise FileNotFoundError("Native Yosys could not resolve the RTL-authored top: "
+                                    f"unreadable hierarchy ({exc})") from exc
     marked = sorted(name for name, body in modules.items()
                     if "top" in body.get("attributes", {}))
     if len(marked) == 1:
@@ -435,7 +513,8 @@ def declared_power_checks(project: Path, *, config: dict | None = None, metrics:
     return checks
 
 
-def _resolve_rtl_inputs(project: Path, sources: dict) -> RTLInputs:
+def _select_rtl_inputs(project: Path, sources: dict,
+                       container: str | None = None) -> tuple[list[Path], str]:
     from _rtl_include_hub import silicon_rtl_selection
     from _design_module_set import module_names_in_text
 
@@ -467,19 +546,31 @@ def _resolve_rtl_inputs(project: Path, sources: dict) -> RTLInputs:
         l9_top = None
     top = (_load(project / "plugin_output/declaration.json").get("top_module")
            or l9_top or tapeout_metadata.get("top_cell"))
-    parameters = design_parameters(project)
     if not top:
-        top = _authored_rtl_top(rtl)
+        top = _authored_rtl_top(rtl, container)
         _record_authored_top(l9_path, l9, top)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
     if not top or top not in modules:
         raise FileNotFoundError(f"Declared top module {top} is absent from produced RTL")
-    return RTLInputs(rtl, top, parameters)
+    return rtl, top
 
 
-def resolve_rtl_inputs(project: Path | str) -> RTLInputs:
-    """Select produced RTL and resolve the top shared by native tool callers."""
-    return _resolve_rtl_inputs(Path(project).resolve(), {})
+def _resolve_rtl_inputs(project: Path, sources: dict,
+                        container: str | None = None, *, top: str | None = None) -> RTLInputs:
+    rtl, root = _select_rtl_inputs(project, sources, container)
+    selected = top or root
+    native = native_parameters(_load(project / "work/flow/native_overrides.json"))
+    parameters = (_declared_root_parameters(project, rtl, root, native)
+                  if selected == root else native)
+    return RTLInputs(rtl, selected, parameters)
+
+
+def resolve_rtl_inputs(project: Path | str, container: str | None = None, *, top: str | None = None) -> RTLInputs:
+    """Select produced RTL and resolve the top shared by native tool callers.
+
+    `container` is the caller's selected EDA container, when it has one.
+    """
+    return _resolve_rtl_inputs(Path(project).resolve(), {}, container, top=top)
 
 
 def _pdk_name(value: str) -> str:

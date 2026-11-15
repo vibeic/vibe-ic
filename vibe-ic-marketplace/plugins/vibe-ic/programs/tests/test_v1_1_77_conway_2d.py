@@ -132,10 +132,19 @@ def test_conway_dims_packing_wrap():
 
 
 def test_rule_is_general_not_keyed():
+    # These original briefs omit the clock edge and load polarity.
+    assert C.synth(_CONWAY_4x4, "TopModule") is None
+    assert C.synth(_HIGHLIFE_4x4, "TopModule") is None
+
+
+_EXPLICIT_CONTROLS = " Positive edge clock. Load high copies data."
+
+
+def test_explicit_controls_rule_is_general_not_keyed():
     # B36/S23 must emit a DIFFERENT birth set than B3/S23 (the rule drives the
     # emitted membership test, not a problem name / Conway hard-coding).
-    r_conway = C.synth(_CONWAY_4x4, "TopModule")
-    r_high = C.synth(_HIGHLIFE_4x4, "TopModule")
+    r_conway = C.synth(_CONWAY_4x4 + _EXPLICIT_CONTROLS, "TopModule")
+    r_high = C.synth(_HIGHLIFE_4x4 + _EXPLICIT_CONTROLS, "TopModule")
     assert r_conway is not None and r_high is not None
     assert "BIRTH counts {3}" in r_conway
     assert "BIRTH counts {3,6}" in r_high
@@ -160,7 +169,12 @@ def test_two_d_skips_one_d_rule90():
     q[512]) are both zero (off).
     """
     assert C.synth(rule90, "TopModule") is None
-    assert C1D.synth(rule90, "TopModule") is not None  # 1-D owns it
+    assert C1D.synth(rule90, "TopModule") is None
+    complete = rule90 + (
+        " Wolfram convention. Off-array boundaries are zero."
+        " Left=q[i+1], right=q[i-1]. Positive edge clock. Load high copies data.")
+    assert C.synth(complete, "TopModule") is None
+    assert C1D.synth(complete, "TopModule") is not None
 
 
 def test_one_d_skips_conway():
@@ -321,12 +335,17 @@ def _python_golden_b3s23_4x4(seed: int, steps: int) -> int:
 
 
 def test_host_score_generality_4x4_b3s23(tmp_path):
+    # Native stimulus cannot supply facts missing from the generator input.
+    assert C.synth(_CONWAY_4x4, "TopModule") is None
+
+
+def test_native_explicit_controls_generality_4x4_b3s23(tmp_path):
     # GENERALITY: a DIFFERENT dims (4x4) + rule (B3/S23) prompt, host-scored
     # against an independent Python golden across several seeds x 2 steps. This
     # proves the wrap map / packing / count-membership generalize beyond Prob144.
     if not _iverilog_available():
         pytest.skip("iverilog/vvp not available")
-    rtl = C.synth(_CONWAY_4x4, "TopModule")
+    rtl = C.synth(_CONWAY_4x4 + _EXPLICIT_CONTROLS, "TopModule")
     assert rtl is not None, "synthetic 4x4 B3/S23 must FIRE"
     seeds = [0x0007, 0x0231, 0xFFFF, 0x1248, 0xA5A5, 0x8001]
     g1 = {s: _python_golden_b3s23_4x4(s, 1) for s in seeds}
@@ -393,3 +412,9 @@ def test_corpus_no_leak_and_no_collision_with_1d():
     # the only known 2-D CA in this corpus is Prob144
     assert fired_2d == [f"{_PROB144}_prompt.txt"], \
         f"unexpected 2-D fires: {fired_2d}"
+
+
+def test_unrelated_positive_load_edge_does_not_override_negative_clock():
+    text = _CONWAY.replace("positive edge of the clock",
+                           "negative edge of the clock; the positive edge of load must not update q")
+    assert C.synth(text) is None

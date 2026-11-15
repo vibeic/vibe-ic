@@ -82,20 +82,11 @@ from typing import List
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _progress_run as _pr  # noqa: E402
 
-# Defaults MIRROR the authoritative official RTLLM scorer
-# (benchmark-data/evaluation/rtllm/score_rtllm.py): PASS iff "Your Design Passed"
-# is present AND no real failure marker "Test failed" / "Your Design Failed"
-# appears. The scorer DELIBERATELY TOLERATES a zero-count summary line
-# ("0/100 failures", "Error count: 0", "No mismatch") on a pass — so the fail
-# veto must be the SPECIFIC failure verdict, NOT the generic words
-# "failures"/"Error"/"mismatch" (over-flooring those would mis-classify a
-# genuinely-recoverable floor as unrecoverable, contradicting the official
-# scorer). §4.05: the pass token is the specific phrase (word-boundary, not a
-# generic "PASS"/"successful" that matches "bypass"/"unsuccessful"). A non-RTLLM
-# benchmark supplies its own --pass-token / --fail-token.
-#: Grace windows: how long the tree may be COMPLETELY IDLE, never how long the
-#: work may take. Reusing the numbers the old runtime caps used means this can
-#: only ever kill LESS than they did — a strict subset.
+# Default result-protocol tokens are exact phrases rather than generic
+# substrings such as "fail" that can occur in zero-error summaries. A real
+# failure marker vetoes a success token. Callers can supply their own
+# --pass-token / --fail-token for the selected result protocol.
+# Grace windows measure complete process-tree idleness, not total useful work.
 _STALL_GRACE_S = 300
 _SIM_STALL_GRACE_S = 120
 

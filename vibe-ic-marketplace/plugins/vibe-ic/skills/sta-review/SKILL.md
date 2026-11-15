@@ -692,3 +692,12 @@ constant controls changed the retained-report consumer from FAIL at 360 to
 PASS at zero, with the original zero limit. Other native metrics stayed
 unchanged. This measurement covers the report consumer, not a fresh full
 implementation or a selected PPA trial.
+
+## Captured rule
+
+Preserve a supplied child configuration as an original input of its fresh
+workspace. Carry an explicitly declared fanout bound into L19 before comparing
+the native fanout report with that bound. An effective tool or PDK default is
+not a design declaration, and a child's configuration does not set its parent's
+limit. Native violations against a preserved declaration remain failures until
+the physical repair meets that same limit.

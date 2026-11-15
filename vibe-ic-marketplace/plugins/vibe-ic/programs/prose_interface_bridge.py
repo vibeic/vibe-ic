@@ -84,8 +84,8 @@ def _delimited_names(text: str) -> frozenset:
     MEASURED over the 302-record CVDP corpus, refusals by what the check
     defends: every (name, width) the raw parse produced -> 8 readers refused,
     and 2 of those 8 had dropped nothing but fabrications
-    (`vga_controller_0001` dropped `Initializes`/`Resets`/`Sets`;
-    `ethernet_packet_parser_0001` dropped an "output" `data` read out of the
+    (`vga controller` dropped `Initializes`/`Resets`/`Sets`;
+    `ethernet packet parser` dropped an "output" `data` read out of the
     sentence `data[31:16]`). Defending only DELIMITED names recovers the first.
     Comparing names rather than widths, across both directions, recovers the
     second (see `_reads`). What is left is 6 refusals, every one a reader that
@@ -165,7 +165,7 @@ def _claim(text: str):
     `record_prompt_context_bridge._prose_ports`: 226 records COMPLETE before the chain was
     wired, 239 after, 233 with this check — and the 6 records this check costs
     were COMPLETE only because a partial reading had deleted most of the
-    interface they were judged on. `thermostat_0001` was COMPLETE on one output.
+    interface they were judged on. `thermostat` was COMPLETE on one output.
     """
     defend = _delimited_names(text)
     before = _reads(text, defend)

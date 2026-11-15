@@ -182,21 +182,11 @@ _CONTRACT_PHRASE_RE = re.compile(
     rf"|\b`?({_CONTRACT_NAME_TOKENS})`?\s+(?:port|signal|pin)\b",
     re.IGNORECASE)
 
-# ORGANIC #518 reopen (round-11) — the DOMINANT RTLLM/VerilogEval port-contract
-# form is a colon list under an `Input ports:` / `Output ports:` heading:
-#     Input ports:
-#         arstn: active-low async reset
-#         clk:   system clock
-# The four context regexes above (backtick / table cell / Verilog decl /
-# `port <name>` phrasing) never match this `NAME: <description>` line, so the
-# spec-declared reset/clock port (e.g. `arstn`) was NOT registered as a contract
-# port → #518 canonicalised it (arstn -> rst_n) UNSUPPRESSED and the hidden TB
-# binding `.arstn(arstn)` then `port 'arstn' is not a port of dut`-FAILed.
-#
-# Recognise a colon-form port LINE (multiline-anchored `^\s*<token>\s*:`) but
-# ONLY inside an `Input/Output ports:` SECTION, so a stray `reset:` in loose
-# prose elsewhere never over-suppresses (no-leak). The section runs from its
-# heading to the next blank line / next `*** ports:` heading / EOF.
+# A colon-form name under an Input/Output ports heading declares an
+# interface port, including domain-specific clock and reset spellings.
+# Preserve that input-declared spelling during alias selection. Restrict the
+# match to the port section so an unrelated prose label cannot suppress a
+# rename; stop at a blank line, next port heading or end of input.
 _CONTRACT_PORTSECTION_HDR_RE = re.compile(
     r"^[ \t>*#-]*\b(?:input|output|inout|i/o|in|out)\b[ \t]*ports?\s*[：:]?\s*$",
     re.IGNORECASE | re.MULTILINE)
@@ -1242,28 +1232,13 @@ def emit_variant_alias_wrapper(core_module: str,
             tri = "tri1" if pol == "active_low" else "tri0"
             op = "&" if pol == "active_low" else "|"
             net = f"{name}__rcvar_net"
-            # Dual-spelling additive reset (#792), REVISED (#115): the tri0/tri1
-            # net-type must NOT sit on the port faces for event-driven
-            # simulators — stock iverilog 11 coerces a tri-typed input port to
-            # inout and then rejects any TB that procedurally drives it with a
-            # reg ("Unable to assign to unresolved wires"), which broke the
-            # DRIVEN spelling outright (RTLLM up_down_counter /
-            # sequence_detector / synchronizer under iverilog 11). Both faces
-            # are therefore PLAIN inputs; the inactive-default pull moves to
-            # INTERNAL tri0/tri1 nets: an undriven face floats z, the
-            # continuous assign transfers the z, and the pull resolves it
-            # INACTIVE (IEEE 1364 net resolution — verified on iverilog
-            # 11/12/14). VERILATOR alone keeps the pull on the PORT (`ifdef
-            # VERILATOR`): it ties an unbound plain input to 0 (never z) so an
-            # internal pull cannot fire there, while it accepts reg-driven tri
-            # ports without iverilog's coercion error; its combine stays
-            # port-direct. Yosys sees plain inputs + the plain combine
-            # (unchanged). The port NAME still appears ONCE per decl (the
-            # directive wraps only the tri token) so a take-every-arm parse
-            # never doubles the port.
-            # net-type BEFORE the range (`input tri0 [0:0] r` is the legal
-            # order; `input [0:0] tri0 r` is a syntax error — an inherited
-            # ordering bug from the old emission, now fixed)
+            # Keep both alias faces as plain inputs for event-driven simulators.
+            # A tri-typed port can be coerced to inout and reject procedural drivers.
+            # Internal tri0/tri1 nets can instead resolve an undriven high-impedance face
+            # to its inactive value. Verilator handles unbound inputs differently, so
+            # its existing conditional path retains port pulls. Yosys uses plain inputs
+            # and the ordinary combine expression. Put net type before the range; keep
+            # one occurrence of each port name per declaration.
             for face in (name, canon):
                 decls.append(
                     f"    {direction}\n`ifdef VERILATOR\n    {tri}\n`endif\n"

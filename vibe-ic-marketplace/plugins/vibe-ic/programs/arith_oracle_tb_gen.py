@@ -72,20 +72,10 @@ _RST_NAMES = {"rst", "reset", "rst_n", "reset_n", "rstn", "i_rst",
               "rst_ni", "arst_n"}
 
 
-# A CLOCK OR RESET IS NEVER AN ARITHMETIC OPERAND, whatever it is called.
-# The exact-name sets above are an ALLOW-LIST, and a design that names its
-# clocks by domain — `wclk`/`rclk`, `clk_a`/`clk_b` — or its resets `wrstn`/
-# `rrstn`/`arstn` walks straight past them. MEASURED 2026-09-06 on the RTLLM
-# asyn_fifo: with `wclk` and `rclk` left in the operand pool and every port
-# resolving to 1 bit (the data buses are parameter-wide, so no numeric width
-# survives), the generator emitted a "closed-form" XOR oracle asserting
-# `wfull == wclk ^ rclk` and FAILED 2 of its 4 vectors against an async FIFO
-# that passes its own dataset testbench. A false rejection is as expensive as a
-# false certificate: the design was sent to repair, the repair was inert, and
-# the emitter's output was waived to AI backup.
-# chip-AGNOSTIC: clock/reset vocabulary by SHAPE, no design or vendor literal.
-#: the bare clock/reset words, matched against a name's own TOKENS rather than
-#: as a substring, so `clocks_per_bit` stays an operand while `wclk` does not.
+# Clock and reset ports are control signals, not arithmetic operands.
+# Recognize domain-qualified names by token shape as well as exact spelling;
+# otherwise a sequential design can be mistaken for a combinational operation.
+# Match whole name tokens so words such as clocks_per_bit remain data operands.
 _CLK_RST_TOKENS = frozenset({"clk", "clock", "rst", "reset", "rstn", "resetn",
                              "nrst", "nreset"})
 #: single-letter domain prefixes a design puts on a clock or reset it owns:
@@ -603,11 +593,8 @@ def extract_arith_spec(project: Path,
     # datapath keeps its more-specific reason. chip-AGNOSTIC: clock/handshake/
     # status port-name grammar.
     _names_lc = {str(p.get("name", "")).lower() for p in ports}
-    # The clock is recognised by SHAPE, not by an exact-name allow-list. This
-    # guard already said the right thing and `wclk`/`rclk` walked straight past
-    # it, so an asynchronous FIFO was handed a closed-form combinational XOR
-    # oracle over its own clocks and failed 2 of 4 vectors while passing its own
-    # dataset testbench (MEASURED 2026-09-06, RTLLM asyn_fifo).
+    # A domain-qualified clock is still a clock. Use the same shape-aware
+    # control-port exclusion here as in operand selection.
     if any(is_clock_or_reset_port(str(p.get("name", ""))) and p.get("dir") == "input"
            for p in ports):
         return None, (
@@ -903,6 +890,29 @@ def extract_serial_arith_spec(
     if encoding is None:
         return None, 'operand signedness is undeclared — defer to testbench-gen'
 
+    # L9 includes production-test ports before the native inserter adds them.
+    # Reuse the documented functional mode and the existing RTL port binding.
+    from flow_native_verification import eqy_scan_mode
+    scan, _ = eqy_scan_mode(project)
+    functional_inputs = {}; scan_ports = set(); scan_source = None
+    if scan:
+        from l_doc_consumer_contract import load_l_doc, l_doc_fields
+        from testbench_gen import resolve_dut
+        scan_source, document = load_l_doc(project, "L20")
+        values = l_doc_fields(document)["test_mode"]["functional_values"]
+        chain = scan["chain"]
+        functional_inputs = {chain["scan_in"]: 0}
+        functional_inputs.update({name: value for name, value in values.items()
+                                 if type(value) is int and value in (0, 1)})
+        scan_ports = {chain[role] for role in ("scan_enable", "scan_in", "scan_out")}
+        scan_ports.update(functional_inputs)
+        bound_top, bound_ports, _ = resolve_dut(project, top)
+        if bound_top == top:
+            present = {name for _, _, name in bound_ports}
+            ports = [p for p in ports if p['name'] not in scan_ports or p['name'] in present]
+        functional_inputs = {name: value for name, value in functional_inputs.items()
+                             if any(p['name'] == name and p['dir'] == 'input' for p in ports)}
+
     names_lc = {str(p.get("name", "")).lower() for p in ports}
     clk = next((p["name"] for p in ports if p["dir"] == "input"
                 and p["name"].lower() in _CLK_NAMES), None)
@@ -918,8 +928,9 @@ def extract_serial_arith_spec(
         return None, "control/status output present — not a pure serial datapath"
 
     data_in = [p for p in ports if p["dir"] == "input"
-               and p["name"].lower() not in (_CLK_NAMES | _RST_NAMES)]
-    outs = [p for p in ports if p["dir"] == "output"]
+               and p["name"].lower() not in (_CLK_NAMES | _RST_NAMES)
+               and p["name"] not in scan_ports]
+    outs = [p for p in ports if p["dir"] == "output" and p["name"] not in scan_ports]
 
     def _is1(p):
         return _serial_prose_port(p)
@@ -978,6 +989,7 @@ def extract_serial_arith_spec(
         "declared_bit_order": conv.get("bit_order"),
         "declared_latency": conv.get("latency"),
         "parallel_is_lhs": parallel_is_lhs, "other_inputs": other_inputs,
+        **({"functional_inputs": functional_inputs, "scan_source": str(scan_source)} if scan else {}),
         "ports": ports,
     }, "serial-parallel declared-function arithmetic oracle")
 
@@ -1352,6 +1364,8 @@ def emit_serial_oracle_module(module_name: str, spec: dict,
     L.append("    for (_vi = 0; _vi < NV; _vi = _vi + 1) begin")
     for nm in spec.get("other_inputs", []):
         L.append(f"      {nm} = 0;")
+    for name, value in spec.get("functional_inputs", {}).items():
+        L.append(f"      {name} = 1'b{value};")
     if abort_before_each:
         # RESET MID-COMPUTATION, as the case's own text states it: a different
         # operation is in flight when reset asserts on the next line.
@@ -1564,14 +1578,12 @@ def _relocated_pdk_model_bindings(binding: dict, actual: dict) -> dict:
 
 
 def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = None,
-                           sources: Optional[dict] = None) -> Tuple[Optional[dict], str]:
-    """Fixed within-cycle schedule from the selected INPUT interface.
+                           sources: Optional[dict] = None,
+                           sdc: Optional[Path] = None) -> Tuple[Optional[dict], str]:
+    """SDC receiver timing on the selected, source-bound interface.
 
-    L9 owns the clock period. Optional observation choices live in the existing
-    declaration verification_stimuli.arithmetic_observation, keyed by top.
-    A changed surface requires an explicit clock/output, settling bound, sample
-    and exact wrapper/model binding. No waveform or golden is consulted.
-    The direct surface retains its 1 ns observation when no choice is supplied.
+    Preserve surface/clock/model validation; only the timing values come from
+    SDC, shared by RTL and GLS, rather than a declared fixed settling offset.
     """
     import hashlib
     selected = top or spec['top']
@@ -1598,6 +1610,26 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
     if period <= 4 or not ns(period / 2) or clocks[0].get('duty_cycle', 0.5) != 0.5:
         return refuse('unsupported clock half-cycle or duty cycle for between-edge reset pulses',
                       f'{l9_path}#/clocks or #/clock_domains (name={spec["clk"]})')
+    def schedule(binding):
+        import sdc_constraints
+        paths = sdc_constraints.collect_sdc_files(project, [project / 'phase2/stage2/constraints'])
+        text = Path(sdc).read_text() if sdc is not None else paths[0].read_text() if paths else ''
+        record = _read_json(project / 'reports/phase3/io_pad_chip_top.json') or {}
+        ports = record.get('port_map') or {} if selected != spec['top'] else {}
+        try:
+            timing = sdc_constraints.bench_output_deadline(
+                text, ports.get(spec['serial_out'], spec['serial_out']),
+                ports.get(spec['clk'], spec['clk']), period)
+        except ValueError as error:
+            return refuse(str(error))
+        from sdf_gate_sim import bench_input_delays, _SDC_SET_UNITS_TIME_RE, _UNIT_S
+        units = _SDC_SET_UNITS_TIME_RE.findall(text)
+        unit_s = float(units[-1][0] or 1) * _UNIT_S[units[-1][1]] if units else 1e-9
+        arrivals = bench_input_delays('`timescale 1ns/1ps',
+            {'clocks_s': {spec['clk']: period * 1e-9}, 'unit_s': unit_s}, text)
+        return {'top': selected, **timing, 'settle_ns': 0, 'binding': binding,
+                'input_delays_ns': {name: float(value) for name, value in arrivals.items()}}, ''
+
     declaration = _read_json(declaration_path) or {}
     stimuli = declaration.get('verification_stimuli', {})
     choices = stimuli.get('arithmetic_observation', {}) if isinstance(stimuli, dict) else None
@@ -1605,16 +1637,11 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
         return refuse('arithmetic observation choices must be a mapping by selected top')
     choice = choices.get(selected)
     if choice is None and selected == spec['top'] and selected not in choices:
-        return {'top': selected, 'clock': spec['clk'], 'output': spec['serial_out'],
-                'clock_period_ns': period, 'sample_offset_ns': 1,
-                'settle_ns': 0, 'binding': {}}, ''
+        return schedule({})
     if not isinstance(choice, dict):
         return refuse('selected top has no declared arithmetic observation contract')
     if choice.get('clock') != spec['clk'] or choice.get('output') != spec['serial_out']:
         return refuse('observation clock/output does not match the selected arithmetic interface')
-    sample, settle = choice.get('sample_offset_ns'), choice.get('settle_ns')
-    if not ns(sample) or not ns(settle) or not 0 <= settle < sample < period / 2:
-        return refuse('observation must be after declared settling and strictly inside the half-cycle')
     binding = choice.get('binding', {})
     if not isinstance(binding, dict):
         return refuse('observation source binding must be a mapping')
@@ -1668,9 +1695,7 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
                         return refuse(f'observation source bytes changed: {path}')
         except OSError:
             return refuse(f'observation source could not be read: {path}')
-    return {'top': selected, 'clock': spec['clk'], 'output': spec['serial_out'],
-            'clock_period_ns': period, 'sample_offset_ns': sample,
-            'settle_ns': settle, 'binding': binding}, ''
+    return schedule(binding)
 
 
 
@@ -1678,7 +1703,8 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
 def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
                              *, request: Optional[dict] = None,
                              observation_top: Optional[str] = None,
-                             observation_sources: Optional[dict] = None) -> Optional[dict]:
+                             observation_sources: Optional[dict] = None,
+                             observation_sdc: Optional[Path] = None) -> Optional[dict]:
     """Supported L10 scope plus declared framing/rearm, without alignment search."""
     import hashlib
     spec, why = extract_serial_arith_spec(project, ic_class)
@@ -1748,7 +1774,7 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
         defer('declared framing and reset role are required')
         return None
     observation, why = arithmetic_observation(project, spec, top=observation_top,
-                                              sources=observation_sources)
+                                              sources=observation_sources, sdc=observation_sdc)
     if observation is None:
         defer('MISSING_OBSERVATION_CONTRACT: ' + why)
         if request is not None:
@@ -1803,6 +1829,8 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
              project / 'plugin_output/declaration.json',
              *sorted(_pl.rtl_dir(project).rglob('*.v')),
              *sorted(_pl.rtl_dir(project).rglob('*.sv'))]
+    if spec.get('scan_source'):
+        files.append(Path(spec['scan_source']))
     if any(not p.is_file() for p in files):
         defer('current scenario input or DUT file is missing')
         return None
@@ -1990,7 +2018,10 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     latency = framing['settled_latency']; pairs = plan['pairs']
     random_vectors = plan['scenario'] == 'random_transactions'
     observation = plan['observation']
-    deadline = bool(observation.get('postlayout_deadline'))
+    arrivals = observation.get('input_delays_ns') or {}
+    launch_delay = min(arrivals.values()) if arrivals else 0
+    zero_launch = bool(arrivals) and launch_delay == 0
+    deadline = bool(arrivals) or Decimal(str(observation['sample_offset_ns'])) >= Decimal(str(observation['clock_period_ns'])) / 2
     half = _time_literal_ns(Decimal(str(observation['clock_period_ns'])) / 2)
     sample = _time_literal_ns(observation['sample_offset_ns'])
     on, off = (0, 1) if spec['reset_active_low'] else (1, 0)
@@ -2006,14 +2037,25 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     lines = ['`timescale 1ns/1ps', *headers,
              f'module {module_name};', f'localparam integer N={n}, NV={len(pairs)}, L={latency};']
     pad_nets = {p['name']: '_pad_' + p['name'] for p in spec['ports']
-                if p['dir'] == 'input' and p['name'] in (inout_ports or set())}
+                if p['dir'] == 'input' and (p['name'] in (inout_ports or set())
+                    or arrivals.get(p['name'], launch_delay) > launch_delay
+                    or (zero_launch and p['name'] != clk))}
     for p in spec['ports']:
         width = n if p['name'] == par else int(p.get('numeric_width') or 1)
         lines.append(f"{'reg' if p['dir'] == 'input' else 'wire'} "
                      f"{'['+str(width-1)+':0] ' if width > 1 else ''}{p['name']};")
         if p['name'] in pad_nets:
-            lines.append(f"wire {'['+str(width-1)+':0] ' if width > 1 else ''}{pad_nets[p['name']]}; "
-                         f"assign {pad_nets[p['name']]} = {p['name']};")
+            delta = Decimal(str(arrivals.get(p['name'], launch_delay))) - Decimal(str(launch_delay))
+            delay = f'#({_time_literal_ns(delta)}) ' if delta else ''
+            dimensions = '['+str(width-1)+':0] ' if width > 1 else ''
+            if zero_launch and not delta and p['name'] != clk:
+                # A regular NBA process keeps zero-arrival pins out of the
+                # active capture region in both Icarus and Verilator.
+                lines.append(f"reg {dimensions}{pad_nets[p['name']]}; "
+                             f"always @({p['name']}) {pad_nets[p['name']]} <= {p['name']};")
+            else:
+                lines.append(f"wire {dimensions}{pad_nets[p['name']]}; "
+                             f"assign {delay}{pad_nets[p['name']]} = {p['name']};")
     # A gate-level adapter may retain the logical module as a temporary
     # placeholder for its declared pad-port binder. The observation/header
     # still identifies the physical surface whose schedule was validated.
@@ -2101,6 +2143,8 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
     for p in spec['ports']:
         if p['dir'] == 'input' and p['name'] != clk:
             lines.append(f" {p['name']}=0;")
+    for name, value in spec.get('functional_inputs', {}).items():
+        lines.append(f" {name}=1'b{value};")
     lines.append(f" {rst}=1'b{on};")
     for i, (a, b) in enumerate(pairs):
         lhs, rhs = (a, b) if spec.get('parallel_is_lhs', True) else (b, a)
@@ -2183,6 +2227,41 @@ def emit_arithmetic_scenario_module(module_name: str, plan: dict, *,
         lines[slot:slot] = checks
         slot = next(i for i, line in enumerate(lines) if 'ARITH_SCENARIO_DONE transactions=' in line)
         lines[slot:slot] = summaries
+    arrivals = observation.get('input_delays_ns') or {}
+    if arrivals:
+        if not 0 <= launch_delay <= max(arrivals.values()) < observation['clock_period_ns']:
+            raise ValueError('generated serial bench needs nonnegative SDC input arrivals within the clock cycle')
+        delay = f'#{_time_literal_ns(launch_delay)};' if launch_delay else ''
+        # The next vector launches at the current active edge plus input delay,
+        # then the existing posedge wait captures it on the following edge.
+        lines = [line.replace(f'@(negedge {clk});', delay) for line in lines]
+        for index, line in enumerate(lines):
+            if line == f' {delay} clear_state({reset_cycles});':
+                lines[index] = f' @(posedge {clk}); {delay} clear_state({reset_cycles});'
+        slot = lines.index('task clear_state(input integer holds); begin') + 1
+        lines.insert(slot, f' wait(pending_observers==0); @(posedge {clk}); {delay}')
+    elif deadline:
+        slot = lines.index('task clear_state(input integer holds); begin') + 1
+        lines.insert(slot, f' wait(pending_observers==0); @(negedge {clk});')
+    if zero_launch:
+        # A zero-time driver must let each fork capture its automatic args
+        # before advancing the loop. This handshake changes no simulation time.
+        slot = next(i for i, line in enumerate(lines) if line.startswith('task '))
+        prefix = '_pad_flow_observers'
+        identifiers = {p['name'] for p in spec['ports']} | set(pad_nets.values())
+        while prefix + '_started' in identifiers or prefix + '_launched' in identifiers:
+            prefix += '_'
+        lines.insert(slot, f'integer {prefix}_started=0, {prefix}_launched=0;')
+        synchronized = []
+        for line in lines:
+            line = line.replace('pending_observers=pending_observers+1;',
+                f'pending_observers=pending_observers+1; {prefix}_launched={prefix}_launched+1;')
+            if line.lstrip().startswith('fork '):
+                line = line.replace('join_none', f'join_none\n wait({prefix}_started=={prefix}_launched);')
+            synchronized.append(line)
+            if re.match(r'task automatic (?:begin_transaction|observe_hold|observe_product|phase_begin|phase_end)\b', line):
+                synchronized.append(f' {prefix}_started={prefix}_started+1;')
+        lines = synchronized
     return '\n'.join(lines) + '\n'
 
 

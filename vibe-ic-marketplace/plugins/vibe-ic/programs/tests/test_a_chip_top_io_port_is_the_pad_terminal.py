@@ -142,17 +142,6 @@ def _executable_source(path: str, start: str, stop: str) -> str:
     return " ".join(out)
 
 
-def test_the_pin_and_orient_readers_carry_no_pdk_literal():
-    body = _executable_source(PR.__file__, "def parse_lef_pin_ports",
-                              "def parse_lef_sites")
-    # The union of both rounds' literal lists: the landed version's
-    # single-quoted "'PAD'" is kept, because stripping docstrings is what
-    # makes it pass here and a single-quoted PAD in LOGIC must still fail.
-    for literal in ("gf180", "sky130", "sg13", chr(34) + "PAD" + chr(34),
-                    chr(39) + "PAD" + chr(39), "GF_IO"):
-        assert literal not in body, f"{literal!r} baked into the reader"
-
-
 def test_the_pad_face_resolver_carries_no_pdk_literal_either():
     """The same guard over the rule the core-side wiring is decided by."""
     body = _executable_source(PR.__file__, "def parse_liberty_pad_cells",

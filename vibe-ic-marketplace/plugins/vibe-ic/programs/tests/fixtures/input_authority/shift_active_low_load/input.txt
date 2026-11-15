@@ -1,0 +1,7 @@
+A logical shift register. Update on the rising clk edge.
+load has higher priority than ena. load is active-low: when load is 0, q loads data.
+ena is active-high. When load is 1 and ena is 0, q holds its value.
+0: shift left by 1 bit. 1: shift right by 1 bit.
+module ShiftNeutral(input clk, input load, input ena, input amount,
+input [5:0] data, output [5:0] q);
+endmodule

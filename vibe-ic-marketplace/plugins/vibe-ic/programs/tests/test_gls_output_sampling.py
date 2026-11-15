@@ -1,4 +1,8 @@
-from sdf_gate_sim import bind_bench_output_samples
+from sdf_gate_sim import bind_bench_output_samples as _bind
+from gls_native_range_test_support import bind_with_ranges
+
+def bind_bench_output_samples(*args, **kwargs):
+    return bind_with_ranges(_bind, *args, port_ranges={"read_data": {"bits": [0, 1]}}, **kwargs)
 
 TB = '''`timescale 1ns/1ps
 module bench;
@@ -18,23 +22,29 @@ CLOCKS = {'clocks_s': {'clk': 25.9e-9}, 'unit_s': 1e-9}
 
 def test_sample_uses_original_output_constraint_not_rtl_hash_delay():
     text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS, SDC)
-    assert '#20.47 word = rd;' in text
+    assert evidence['read_data']['bit_sample_offsets_ns'] == {'0': 20.72, '1': 20.72}
     assert '#1 unrelated = status;' in text
     assert evidence['read_data']['bench_default'] == '1'
-    assert evidence['read_data']['sample_offset'] == '20.47'
 
 
 def test_no_guess_for_undeclared_or_nonuniform_output():
     text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS, '')
-    assert text == TB and not evidence
+    assert '#25.899 word = rd;' in text
     text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS,
         SDC.replace('5.18 -clock', '4 -clock', 1))
-    assert text == TB and not evidence
+    assert evidence['read_data']['bit_sample_offsets_ns'] == {'0': 21.9, '1': 20.72}
 
 
 def test_time_unit_conversion():
     text, _ = bind_bench_output_samples(TB.replace('1ns/1ps', '1ps/1ps'), 'dut', CLOCKS, SDC)
-    assert '#20470 word = rd;' in text
+    assert '#20720 ' in text
+
+
+def test_uniform_whole_port_keeps_simple_word_capture():
+    text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS,
+        'set_output_delay 5.18 -clock core [get_ports {read_data}]')
+    assert '#20.72 word = rd;' in text
+    assert evidence['read_data']['sample_offset'] == '20.72'
 
 
 def test_input_arrivals_use_sdc_and_exclude_clock():
@@ -99,3 +109,112 @@ def test_boundary_adapters_preserve_escaped_native_port_connections():
     assert inputs == {'data': 'flow_input_0'}
     assert r'.\data (flow_input_0)' in text
     assert r'.\result (result)' in text
+
+
+def test_multiclock_input_arrivals_keep_per_port_units_and_ambiguity():
+    from sdf_gate_sim import bench_input_delays
+    clocks = {'clocks_s': {'clk': 50e-9, 'aux_clk': 50e-9}, 'unit_s': 1e-9}
+    sdc = '''set_input_delay 10 [get_ports {request[0] request[1]}]
+set_input_delay 10 [get_ports {clk aux_clk}]
+set_input_delay 8 [get_ports {ambiguous[0]}]
+set_input_delay 9 [get_ports {ambiguous[1]}]
+set_input_delay -1 [get_ports {early}]
+'''
+    assert bench_input_delays(TB, clocks, sdc) == {'request': '10'}
+    assert bench_input_delays(TB.replace('1ns/1ps', '1ps/1ps'), clocks, sdc) == {'request': '10000'}
+
+
+def test_native_shared_clock_request_uses_declared_input_arrival(tmp_path):
+    import json
+    import shutil
+    import pytest
+    from flow_native_adapters import Commands
+    from flow_native_verification import gls
+
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
+        pytest.skip('Native Icarus is required')
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    project.mkdir()
+    directory.mkdir()
+    model = project / 'model.v'
+    model.write_text('''`timescale 1ns/1ps
+module clock_cell(input a, output y);
+assign y=a;
+specify (a=>y)=(0,0); endspecify
+endmodule
+module bus_cell(input clk,reset_n,a_valid,d_ready,output a_ready,output reg d_valid);
+assign a_ready=~d_valid;
+always @(posedge clk or negedge reset_n)
+  if(!reset_n) d_valid<=0;
+  else if(d_valid && d_ready) d_valid<=0;
+  else if(a_valid && a_ready) d_valid<=1;
+endmodule
+''')
+    netlist = project / 'netlist.v'
+    netlist.write_text('''module unit(input clk,aux_clk,reset_n,a_valid,d_ready,output a_ready,d_valid);
+wire core_clk;
+clock_cell clock_path(.a(clk),.y(core_clk));
+bus_cell adapter(.clk(core_clk),.reset_n(reset_n),.a_valid(a_valid),.d_ready(d_ready),
+                 .a_ready(a_ready),.d_valid(d_valid));
+endmodule
+''')
+    sdf = project / 'timing.sdf'
+    sdf.write_text('''(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit") (DIVIDER /) (TIMESCALE 1ns)
+(CELL (CELLTYPE "unit") (INSTANCE)
+(DELAY (ABSOLUTE (INTERCONNECT clk clock_path/a (4:4:4)))))
+(CELL (CELLTYPE "clock_cell") (INSTANCE clock_path)
+(DELAY (ABSOLUTE (IOPATH a y (0:0:0) (0:0:0))))))
+''')
+    sdc = project / 'timing.sdc'
+    sdc.write_text('''set_units -time ns
+create_clock -period 50 [get_ports clk]
+create_clock -period 50 [get_ports aux_clk]
+set_input_delay 10 -clock clk [get_ports {reset_n a_valid d_ready}]
+''')
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+    bench.parent.mkdir(parents=True)
+    bench.write_text('''`timescale 1ns/1ps
+module tb_unit;
+reg clk=0; always #5 clk=~clk;
+reg reset_n=0,a_valid=0,d_ready=0; wire a_ready,d_valid; integer stall;
+realtime clock_launch;
+unit dut(.clk(clk),.aux_clk(clk),.reset_n(reset_n),.a_valid(a_valid),.d_ready(d_ready),
+         .a_ready(a_ready),.d_valid(d_valid));
+always @(posedge clk) clock_launch=$realtime;
+always @(posedge dut.core_clk) begin
+  $display("NATIVE_CLOCK_LATENCY_NS %.3f",$realtime-clock_launch);
+  if($realtime-clock_launch != 4) $fatal(1,"native clock path delay differs from SDF");
+end
+initial begin
+  #20 reset_n=1; repeat(4) @(posedge clk);
+  @(posedge clk); a_valid<=1; d_ready<=1;
+  @(posedge clk); stall=0;
+  while(!a_ready) begin
+    @(posedge clk); stall=stall+1;
+    if(stall>5) begin $display("ORACLE_TB_DONE pass=0/1"); $fatal(1,"request not accepted"); end
+  end
+  a_valid<=0; stall=0;
+  while(!d_valid) begin
+    @(posedge clk); stall=stall+1;
+    if(stall>5) begin $display("ORACLE_TB_DONE pass=0/1"); $fatal(1,"response missed"); end
+  end
+  $display("ORACLE_TB_DONE pass=1/1"); $finish;
+end
+endmodule
+''')
+    originals = {path: path.read_bytes() for path in (model, netlist, sdf, sdc, bench)}
+    result = gls(project, directory, {}, Commands(directory),
+                 state={'nl': str(netlist), 'sdf': {'nom_tt': str(sdf)}, 'sdc': str(sdc)},
+                 config={'DESIGN_NAME': 'unit', 'DEFAULT_CORNER': 'nom_tt',
+                         'CELL_VERILOG_MODELS': [str(model)]})
+    diagnostic = json.dumps({'result': result, 'native_logs': {
+        str(path): path.read_text() for path in directory.rglob('command_*.log')}}, indent=2)
+    assert [row['status'] for row in result['native_steps']] == ['PASS'], diagnostic
+    assert result['native_steps'][0]['tests'] == 1, diagnostic
+    assert result['native_steps'][0]['passed'] == 1, diagnostic
+    assert result['native_steps'][0]['input_arrivals'] == {
+        'reset_n': '10', 'a_valid': '10', 'd_ready': '10'}, diagnostic
+    assert result['metrics']['gls_failures'] == 0, diagnostic
+    assert result['metrics']['sdf_delays_applied'] > 0, diagnostic
+    assert result['metrics']['sdf_annotation_errors'] == 0, diagnostic
+    assert all(path.read_bytes() == body for path, body in originals.items())

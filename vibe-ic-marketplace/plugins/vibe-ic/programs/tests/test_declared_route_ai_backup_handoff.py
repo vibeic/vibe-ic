@@ -220,6 +220,7 @@ def test_solve_covers_program_and_declared_route_rows_exactly(tmp_path,
     assert task["skill"] == "rtl-repair"
     assert task["declared_skills"] == ["rtl-repair"]
     assert task["handoff_source"] == "route_declaration"
+    assert task["input_authority"] == "original"
     assert task["prompt_sha256"] == bd._sha256_text(prompt)
     assert task["write_rtl_to"] == str(project / "phase2" / "stage1" / "rtl")
     assert task["regate_entry_step"] == "2"
@@ -252,6 +253,7 @@ def test_rtl_gen_waive_remains_the_primary_backup_handoff(tmp_path,
     assert backup[0]["skill"] == "spec-to-rtl"
     assert backup[0]["declared_skills"] == ["spec-to-rtl"]
     assert backup[0]["handoff_source"] == "rtl_gen_waive"
+    assert backup[0]["input_authority"] == "original"
     assert backup[0]["runner_said"] == "generic fixture waived"
 
 

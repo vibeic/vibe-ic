@@ -30,10 +30,10 @@ def test_setback_is_outside_native_footprint_on_native_io_site(monkeypatch):
     import flow_chip_inputs as chip
     import flow_chip_pad_geometry as access
     class Sites:
-        def __init__(self,*args):pass
+        def __init__(self,*args,**kwargs):pass
         def resolve_site(self,name):return {'size':[1,200]}
     monkeypatch.setattr(chip.pads,'IoLibrary',Sites)
-    monkeypatch.setattr(chip.pads,'discover_io_site_declarations',lambda *args:[])
+    monkeypatch.setattr(chip.pads,'discover_io_library_configs',lambda *args, **kwargs:[])
     monkeypatch.setattr(access,'pad_edge_spacing',lambda native,*args:native['PAD_EDGE_SPACING'])
     native={'PAD_EDGE_SPACING':0,'PAD_SITE_NAME':'native_site'}
     library={'lefs':[],'root':Path('/fixture'),'pdk':'native'}

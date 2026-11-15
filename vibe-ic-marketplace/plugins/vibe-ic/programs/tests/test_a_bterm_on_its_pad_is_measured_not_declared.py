@@ -27,10 +27,12 @@ on the real design, `pin_access` on the same tree:
 from __future__ import annotations
 
 
+import json
+from pathlib import Path
+
 import pytest
 
 import pad_bterm_coincidence_check as C
-import phase3_one_shot_runner as R
 
 UNITS = 2000
 MINW = {"Metal5": 800, "Metal4": 560}
@@ -82,13 +84,6 @@ def test_a_pin_with_no_rectangle_is_undecided():
     assert v == "UNDECIDED"
 
 
-def test_the_minimum_widths_come_from_the_tech_lef():
-    tech = ("LAYER Metal4\n  TYPE ROUTING ;\n  WIDTH 0.28 ;\nEND Metal4\n"
-            "LAYER Metal5\n  TYPE ROUTING ;\n  WIDTH 0.44 ;\nEND Metal5\n")
-    got = C.layer_min_widths(tech, UNITS)
-    assert got["Metal5"] == 880 and got["Metal4"] == 560
-
-
 # ── the deck consumer ──────────────────────────────────────────────────────
 
 
@@ -120,8 +115,42 @@ def test_the_minimum_widths_come_from_the_tech_lef():
 # same in BOTH discovery orders, and it is NOT the answer `"sparser"` would
 # have given. The third clause is the one a flip kills.
 
-_M5_TECH = "LAYER Metal5\n  TYPE ROUTING ;\n  WIDTH 0.400 ;\nEND Metal5\n"
+_M5_TECH = """VERSION 5.8 ;
+UNITS DATABASE MICRONS 2000 ; END UNITS
+MANUFACTURINGGRID 0.001 ;
+LAYER Metal4
+ TYPE ROUTING ;
+ DIRECTION HORIZONTAL ;
+ PITCH 1 ;
+ WIDTH 0.280 ;
+END Metal4
+LAYER Metal5
+ TYPE ROUTING ;
+ DIRECTION VERTICAL ;
+ PITCH 1 ;
+ WIDTH 0.400 ;
+END Metal5
+END LIBRARY
+"""
 
+
+
+def _run(tmp_path, def_text, tech_text, io_lefs):
+    physical, technology, report_path = [tmp_path / name for name in
+                                        ('native.def', 'native-tech.lef', 'native-report.json')]
+    physical.write_text(def_text)
+    technology.write_text(tech_text)
+    for lef in io_lefs:
+        text = lef.read_text()
+        if not text.lstrip().startswith('VERSION'):
+            lef.write_text(f'VERSION 5.8 ;\nUNITS DATABASE MICRONS {UNITS} ; END UNITS\n'
+                           + text + '\nEND LIBRARY\n')
+    args = [str(tmp_path), '--def', str(physical), '--tech-lef', str(technology),
+            '--json', str(report_path)]
+    for lef in io_lefs:
+        args.extend(['--io-lef', str(lef)])
+    rc = C.main(args)
+    return rc, json.loads(report_path.read_text())
 
 def _io_macro(name, w, h, pins):
     """One LEF MACRO with a SIZE and the PORT rectangles it presents."""
@@ -175,7 +204,7 @@ def _signal_with_supply(tmp_path, pin_use, net_use, signal_rect):
     text = text.replace('END DESIGN', 'SPECIALNETS 1 ;\n'
         f'- analog_rail ( PIN supply_port ) ( power_pad RAIL ) {use} ;\n'
         'END SPECIALNETS\nEND DESIGN')
-    return C.run(text, _M5_TECH, [lef])
+    return _run(tmp_path, text, _M5_TECH, [lef])
 
 
 @pytest.mark.parametrize('pin_use,net_use,source', [
@@ -202,16 +231,18 @@ def test_a_supply_name_does_not_remove_a_signal_from_the_check(tmp_path):
     lef = tmp_path / 'signal.lef'
     lef.write_text(_io_macro('tl__bi', 60, 100, [('PAD', [('Metal5', (1, 1, 3, 3))])]))
     text = _def('N', (40000, 40000, 42000, 42000)).replace('sig', 'VDD')
-    rc, report = C.run(text, _M5_TECH, [lef])
+    rc, report = _run(tmp_path, text, _M5_TECH, [lef])
     assert rc == 0 and report['not_connected_nets'] == ['VDD']
     assert report['routed_supply_pins'] == []
 
 
 def _shared_supply(tmp_path, section, connection, port_x, use='POWER'):
+    if section == 'NETS' and connection == '( * RAIL )':
+        connection = '( rail_left RAIL ) ( rail_right RAIL )'
     lef = tmp_path / 'rail.lef'
     lef.write_text(_io_macro('rail_bridge', 60, 100,
                             [('RAIL', [('Metal5', (1, 1, 3, 3))])])
-                   .replace('CLASS PAD INOUT', 'CLASS PAD ' + use)
+                   .replace('CLASS PAD INOUT', 'CLASS PAD POWER')
                    .replace('USE SIGNAL', 'USE ' + use))
     text = f"""VERSION 5.8 ;
 DESIGN neutral_top ;
@@ -237,7 +268,7 @@ END DESIGN
 @pytest.mark.parametrize('use', ['POWER', 'GROUND'])
 def test_supply_pad_not_on_net_is_not_connected(tmp_path, use):
     text, lef = _shared_supply(tmp_path, 'SPECIALNETS', '', 20000, use)
-    rc, report = C.run(text, _M5_TECH, [lef])
+    rc, report = _run(tmp_path, text, _M5_TECH, [lef])
     assert report['not_connected_nets'] == ['supply']
     assert rc == 0
     assert report['nets'][0]['verdict'] == 'NOT_CONNECTED'
@@ -249,7 +280,7 @@ def test_supply_pad_not_on_net_is_not_connected(tmp_path, use):
 @pytest.mark.parametrize('use', ['POWER', 'GROUND'])
 def test_wildcard_supply_joins_every_matching_pin_and_measures_the_pad(tmp_path, section, use):
     text, lef = _shared_supply(tmp_path, section, '( * RAIL )', 220000, use)
-    rc, report = C.run(text, _M5_TECH, [lef])
+    rc, report = _run(tmp_path, text, _M5_TECH, [lef])
     assert rc == 2 and report['nets'] == []
     assert report['connected_nets'] == report['not_connected_nets'] == []
     assert report['routed_supply_pins'][0]['supply_pad_terminals'] == [
@@ -260,7 +291,7 @@ def test_wildcard_supply_joins_every_matching_pin_and_measures_the_pad(tmp_path,
 @pytest.mark.parametrize('use', ['POWER', 'GROUND'])
 def test_supply_pin_on_strap_away_from_its_pad_is_not_a_failure(tmp_path, use):
     text, lef = _shared_supply(tmp_path, 'SPECIALNETS', '( rail_left RAIL )', 220000, use)
-    rc, report = C.run(text, _M5_TECH, [lef])
+    rc, report = _run(tmp_path, text, _M5_TECH, [lef])
     assert rc == 2 and report['nets'] == []
     assert report['not_connected_nets'] == report['undecided_nets'] == []
     assert report['routed_supply_pins'][0]['supply_pad_terminals'] == [
@@ -274,7 +305,7 @@ def test_supply_interface_requires_supply_pad_class_and_matching_pin_use(tmp_pat
     text, lef = _shared_supply(tmp_path, 'SPECIALNETS', '( * RAIL )', 220000)
     lef.write_text(lef.read_text().replace('CLASS PAD POWER', 'CLASS ' + macro_class)
                    .replace('USE POWER', 'USE ' + pin_use))
-    _rc, report = C.run(text, _M5_TECH, [lef])
+    _rc, report = _run(tmp_path, text, _M5_TECH, [lef])
     assert report['not_connected_nets'] == ['supply']
     assert report['routed_supply_pins'][0]['supply_pad_terminals'] == []
 
@@ -284,7 +315,7 @@ def test_supply_interface_refuses_a_master_class_conflict(tmp_path):
     other = tmp_path / 'conflicting.lef'
     other.write_text(lef.read_text().replace('CLASS PAD POWER', 'CLASS PAD INOUT'))
     for lefs in ([lef, other], [other, lef]):
-        _rc, report = C.run(text, _M5_TECH, lefs)
+        _rc, report = _run(tmp_path, text, _M5_TECH, lefs)
         assert report['not_connected_nets'] == ['supply']
         assert report['routed_supply_pins'][0]['supply_pad_terminals'] == []
 
@@ -293,7 +324,7 @@ def test_signal_off_pad_still_refuses(tmp_path):
     lef = tmp_path / 'signal.lef'
     lef.write_text(_io_macro('tl__bi', 60, 100,
                             [('PAD', [('Metal5', (1, 1, 3, 3))])]))
-    rc, report = C.run(_def('N', (40000, 40000, 42000, 42000)), _M5_TECH, [lef])
+    rc, report = _run(tmp_path, _def('N', (40000, 40000, 42000, 42000)), _M5_TECH, [lef])
     assert rc == 0 and report['not_connected_nets'] == ['sig']
 
 
@@ -309,27 +340,10 @@ def test_a_coincident_endcap_is_not_a_supply_pad(tmp_path):
     text = text.replace("END COMPONENTS", "- proper_pad rail_bridge + FIXED "
                         "( 120000 20000 ) N ;\nEND COMPONENTS")
     text = text.replace("( u_pad PAD )", "( u_pad PAD ) ( proper_pad PAD )")
-    _rc, report = C.run(text, _M5_TECH, [lef])
+    _rc, report = _run(tmp_path, text, _M5_TECH, [lef])
     assert report["connected_nets"] == []
     assert report["not_connected_nets"] == ["sig"]
     assert report["nets"][0]["instance"] == "proper_pad"
-
-
-def test_routed_wildcard_coordinate_is_not_a_component_pin():
-    text = """SPECIALNETS 1 ;
-- supply ( * RAIL ) + ROUTED Metal5 100 ( 2000 4000 ) ( * 9000 ) ;
-END SPECIALNETS
-"""
-    assert C.def_net_terminals(text) == {"supply": [("*", "RAIL")]}
-
-
-def test_subnet_terminal_connections_still_belong_to_the_parent_net():
-    text = """NETS 1 ;
-- supply ( PIN port ) + SUBNET branch ( pad RAIL )
-  + ROUTED Metal5 ( 2000 4000 ) ( * 9000 ) ;
-END NETS
-"""
-    assert C.def_net_terminals(text) == {"supply": [("pad", "RAIL")]}
 
 
 @pytest.mark.parametrize('use', ['SIGNAL', 'POWER'])
@@ -342,23 +356,34 @@ def test_wildcard_coincidence_reads_a_checked_in_io_outline(tmp_path, use):
     from programs.tests._hostpaths import require_repo
     root = require_repo("vibe-ic-marketplace", "plugins", "vibe-ic", "programs",
                         "tests", "fixtures", "u22_perc_sweep_lef_class")
-    source = next(p for p in sorted(root.rglob("*.lef"))
-                  if any(c.split()[0] == "PAD" for c in
-                         C.PR.parse_lef_macro_classes(p.read_text()).values()))
+    outline = None
+    for source in sorted(root.rglob("*.lef")):
+        with C.PR.lef_database([source]) as database:
+            for library in database.getLibs():
+                for candidate in library.getMasters():
+                    if candidate.getType().startswith("PAD"):
+                        outline = (source, candidate.getName(),
+                                   candidate.getWidth() / database.getTech().getDbUnitsPerMicron())
+                        break
+                if outline:
+                    break
+        if outline:
+            break
+    assert outline is not None
+    source, master, width = outline
     text = source.read_text()
-    sizes = C.PR.parse_lef_macros(text)
-    master = next(iter(sizes))
     terminal, layer, rectangle = "TERMINAL", "Metal5", (1, 1, 3, 3)
     lef = tmp_path / "outlined-pad.lef"
     pin = (f"  PIN {terminal}\n    PORT\n      LAYER {layer} ;\n"
            f"      RECT 1 1 3 3 ;\n    END\n  END {terminal}\n")
     lef.write_text(text.replace(f"END {master}", pin + f"END {master}"))
     rect = [round(v * UNITS) for v in rectangle]
-    step = round((sizes[master][0] + 100) * UNITS)
+    step = round((width + 100) * UNITS)
     point = 20000 + step
-    tech = (f"LAYER {layer}\n TYPE ROUTING ;\n WIDTH "
+    tech = (f"VERSION 5.8 ;\nUNITS DATABASE MICRONS {UNITS} ; END UNITS\n"
+            f"LAYER {layer}\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 1 ;\n WIDTH "
             f"{min(rectangle[2]-rectangle[0], rectangle[3]-rectangle[1])/2} ;\n"
-            f"END {layer}\n")
+            f"END {layer}\nEND LIBRARY\n")
     native_lef_def = f"""VERSION 5.8 ;
 DESIGN neutral_top ;
 UNITS DISTANCE MICRONS {UNITS} ;
@@ -376,7 +401,7 @@ SPECIALNETS 1 ;
 END SPECIALNETS
 END DESIGN
 """
-    rc, report = C.run(native_lef_def, tech, [lef])
+    rc, report = _run(tmp_path, native_lef_def, tech, [lef])
     if use == 'SIGNAL':
         assert rc == 0 and report["connected_nets"] == ["rail"]
         assert report["nets"][0]["instance"] == "second_pad"
@@ -395,8 +420,8 @@ def _both_orders(tmp_path, def_text, lef_a, lef_b):
     z = tmp_path / "z_second.lef"
     a.write_text(lef_a)
     z.write_text(lef_b)
-    fwd = C.run(def_text, _M5_TECH, [a, z])
-    rev = C.run(def_text, _M5_TECH, [z, a])
+    fwd = _run(tmp_path, def_text, _M5_TECH, [a, z])
+    rev = _run(tmp_path, def_text, _M5_TECH, [z, a])
     return fwd, rev
 
 
@@ -430,7 +455,7 @@ def test_the_richer_pin_port_map_decides_which_terminal_is_measured(tmp_path):
     # a statement about WHICH source won and not about the fixture.
     only_poor = tmp_path / "only_poor.lef"
     only_poor.write_text(lef_poor)
-    _rc, poor_alone = C.run(def_text, _M5_TECH, [only_poor])
+    _rc, poor_alone = _run(tmp_path, def_text, _M5_TECH, [only_poor])
     assert poor_alone["not_connected_nets"] == ["sig"], (
         "precondition: the two libraries really do read differently")
     assert fwd["connected_nets"] != poor_alone["connected_nets"]
@@ -467,7 +492,7 @@ def test_the_richer_macro_size_decides_where_the_terminal_lands(tmp_path):
     assert fwd["nets"][0]["terminal_rect"] == [174000, 214000, 178000, 218000]
     only_narrow = tmp_path / "only_narrow.lef"
     only_narrow.write_text(lef_narrow)
-    _rc, narrow_alone = C.run(def_text, _M5_TECH, [only_narrow])
+    _rc, narrow_alone = _run(tmp_path, def_text, _M5_TECH, [only_narrow])
     assert narrow_alone["not_connected_nets"] == ["sig"], (
         "precondition: the two SIZE records really do read differently")
     assert fwd["connected_nets"] != narrow_alone["connected_nets"]
@@ -486,7 +511,7 @@ _IO_LEF = """MACRO PADX
   END PAD
 END PADX
 """
-_TECH = "LAYER Metal5\n  TYPE ROUTING ;\n  WIDTH 0.44 ;\nEND Metal5\n"
+_TECH = _M5_TECH.replace("WIDTH 0.400", "WIDTH 0.44")
 
 
 def _ring_def(section):
@@ -506,7 +531,7 @@ def test_a_port_net_the_tool_wrote_as_special_is_still_measured(tmp_path):
     lef = tmp_path / "io.lef"
     lef.write_text(_IO_LEF)
     for section in ("NETS", "SPECIALNETS"):
-        rc, report = C.run(_ring_def(section), _TECH, [lef])
+        rc, report = _run(tmp_path, _ring_def(section), _TECH, [lef])
         assert (rc, report["n_ports_on_a_pad"]) == (0, 1), section
         assert report["connected_nets"] == ["clk"], section
 
@@ -515,5 +540,34 @@ def test_a_special_net_off_its_pad_still_goes_back_to_the_router(tmp_path):
     lef = tmp_path / "io.lef"
     lef.write_text(_IO_LEF)
     moved = _ring_def("SPECIALNETS").replace("( 75000 640000 )", "( 1500000 1500000 )")
-    rc, report = C.run(moved, _TECH, [lef])
+    rc, report = _run(tmp_path, moved, _TECH, [lef])
     assert report["connected_nets"] == [] and report["not_connected_nets"] == ["clk"]
+
+
+def _package_pad_status(project, lef):
+    import flow109_package_ready as readiness
+    result = readiness.execute(project, def_path=project / 'native.def',
+                               tech_lef=project / 'native-tech.lef', io_lefs=[lef])
+    return next(row['status'] for row in result['checks']
+                if row['check'] == 'pad_bterm_coincidence_check')
+
+
+def test_bus_pin_obstruction_is_not_terminal_metal(tmp_path):
+    lef = tmp_path / 'io.lef'
+    text = _io_macro('tl__bi', 60, 100, [('bus[0]', [('Metal5', (1, 1, 3, 3))])])
+    lef.write_text(text.replace('  END bus[0]\nEND tl__bi',
+        '  END bus[0]\n  OBS\n    LAYER Metal5 ;\n    RECT 20 20 25 25 ;\n  END\nEND tl__bi'))
+    physical = _def('N', (40000, 40000, 50000, 50000)).replace(
+        '( u_pad PAD )', '( u_pad bus[0] )')
+    rc, report = _run(tmp_path, physical, _M5_TECH, [lef])
+    assert rc == 0 and report['not_connected_nets'] == ['sig']
+    assert _package_pad_status(tmp_path, lef) == 'FAIL'
+
+
+def test_repeated_pin_retains_each_declared_shape(tmp_path):
+    lef = tmp_path / 'io.lef'
+    lef.write_text(_io_macro('tl__bi', 60, 100,
+        [('PAD', [('Metal5', (1, 1, 3, 3))]), ('PAD', [('Metal5', (20, 20, 25, 25))])]))
+    rc, report = _run(tmp_path, _def('N', (2000, 2000, 6000, 6000)), _M5_TECH, [lef])
+    assert rc == 0 and report['connected_nets'] == ['sig']
+    assert _package_pad_status(tmp_path, lef) == 'PASS'

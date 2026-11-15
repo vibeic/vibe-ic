@@ -1,5 +1,8 @@
 # IC Expert Schema & Lessons — L1
 
+Schema guidance does not supply task facts. Populate values from the current
+input and retain missing values as unresolved; do not copy example IC values.
+
 ## Schema (REQUIRED top-level keys, benchmark-derived)
 
 Target filename: `L1_DATASHEET.json`

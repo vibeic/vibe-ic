@@ -440,3 +440,16 @@ direct-instruction invocation it runs until every one of the four duties
 reads clean (upstream lag measured and published, zero no longer required
 since 2026-11-11; 0 open issues/PRs; image reflects every landed commit; page
 reflects current state), then reports what it did.
+
+## Smallest fix of the original problem (Charter C10, owner 2026-11-14)
+
+Owner: "fixing PR/issue 不要越搞越複雜，用最小的方式、最小的改動去修正原來的問題." Before a fix, state the
+original problem in one sentence; keep main's existing path and change only what that problem needs. Review asks
+only: is the original problem fixed, is anything worse than main, and is the fix general and no-cheating? A defect found in behaviour main already has
+is a separate known gap, written down, never folded into the same PR. After about two SEND BACKs, or when a PR keeps
+adding new mechanism (parsers, analyses, inventories, readers) to answer counterexamples, stop and restart from main
+as the smallest fix of the original problem.
+A smallest fix enters the plugin or a skill only if it is also general and no-cheating (owner 2026-11-14):
+it holds for any design meeting the same condition, names no benchmark, problem, design or testbench, and takes
+nothing from a testbench, reference answer, scorer or score. A design-specific fix belongs in that design, not in
+the product.

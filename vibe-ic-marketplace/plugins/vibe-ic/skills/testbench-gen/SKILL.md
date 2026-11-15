@@ -106,9 +106,13 @@ It **combines open-source** frameworks rather than re-inventing them: **cocotb**
 implemented netlist or SDF annotation.
 
 **What to do:** preserve the clock frequency, transaction sequence and expected
-cycle behavior. Sample outputs after their declared or native propagation delay,
-before the next sampling edge. An arbitrary subcycle delay in an RTL testbench
-does not create a specification limit for the physical chip.
+cycle behavior. For RTL and gate-level benches, drive inputs at the SDC
+`set_input_delay` instants. Sample each output at its capturing clock edge minus
+that port's SDC `set_output_delay -max`, using each bit's own delay for indexed
+constraints. A zero input delay drives immediately after the active edge in the
+same time step through a non-blocking assignment. If no output delay is declared, sample
+just before the next active edge. Never use a fixed offset after the launching
+edge or choose a sample time from the DUT's measured propagation delay.
 
 Prove asynchronous reset while the clock is held stopped: establish idle inputs,
 assert reset, allow propagation, check the specified reset outputs, and check
@@ -274,6 +278,34 @@ _Captured by benchmark-enhancement-capture 2026-10-21._
 
 _Captured by benchmark-enhancement-capture 2026-11-02._
 
+### Skill: Close instruction coverage through independent public effects
+
+**When to apply:** native branch coverage is below its original floor even
+though every authored processor test ran and passed. Read the raw uncovered
+points and the declared instruction profile before changing stimulus.
+
+**What to do:** extend the persistent `expert_reference_tb.py` with the missing
+source-supported encoding families. Keep disabled extensions disabled; test
+their required rejection instead of enabling them to reach decoder branches.
+Construct instruction encodings and expected public transactions before DUT
+execution. Exercise compressed register, stack, memory and control forms when
+the profile admits them. For an illegal instruction, check the source-defined
+trap cause, precise instruction address, faulting encoding and resumed progress.
+For a call, observe both the link value and a destination marker: a correct
+return address alone does not distinguish a jump from fall-through execution.
+Preserve every existing program, expected result, test and coverage point.
+The native JUnit results and unchanged coverage limits decide closure.
+
+**Measured scope:** an RV32IMC hard-macro public prefix on stock image 0.4.81
+ran all 23 original cases successfully but hit only 374 of 632 branch points.
+Five added instruction-family cases retain those original programs and use
+934 independent public bus comparisons per service mode. The matched native
+after passes 28 of 28 tests and hits 447 of the same 632 branch points, 70.73%
+against the original 70% floor. All eight public-prefix rows pass with no newly
+failed rows. This is a verification-stimulus repair; it does not establish
+whole-route signoff or a PPA improvement. The native coverage reader and
+professional testbench handoff required no program change.
+
 ### Skill: Test eligible interrupt priority and distinct vectors
 
 **When to apply:** a reference model checks interrupt arbitration or vectored dispatch.
@@ -293,3 +325,16 @@ _Captured by benchmark-enhancement-capture 2026-11-07._
 **Model derivation**: After the producer's typed handoff, fill only its declared `expert_reference_tb.py` with an independent input-derived model. Derive operand and result widths, signedness, overflow and flag ordering, reset behavior, deassertion and settled observation phases from that contract. For a wrapping result, determine whether the flag observes the width-limited value; for selection, establish the specified bit significance. Check source-promised known values and latch behavior after deassertion: an X-only check can miss a wrong known value. Expected results must not come from DUT behavior or a hidden oracle. Preserve the prior candidate, receipts and reviews.
 
 **Worked pattern and scope**: An absent hook produced one genuine JUnit skip and no passes or failures. Filling the declared hook with an independent model allowed the same frozen RTL to execute; substantive wrong-behavior controls failed without skipping and exact restoration passed. These are component proofs. Rerun the normal producer and require actual non-skipped JUnit comparisons, its success markers, discriminating wrong-behavior controls and a fresh independent review. Retain required gates and do not perturb RTL to force entry. Model derivation from arbitrary visible prose requires engineering judgment; existing programs own handoff and execution validation. Component evidence cannot credit canonical handoff, regating, whole-flow acceptance or a benchmark score. _Captured by benchmark-enhancement-capture 2026-11-02._
+
+## Captured rule — Input-required paired verification needs both operations
+
+When the input affirmatively requires paired or round-trip verification, a
+passing forward-only simulation does not establish that obligation. Compare
+the original requirement with L10 and the actual generated sequence before
+accepting the functional result. The existing typed request is `round_trip: true`
+with the cited input sentence in `round_trip_source`; if it is missing, return
+the requirement to the Phase-1 author instead of inferring intent from a name,
+a keyword, or an optional or prohibited operation. Confirm that the native
+sequence actually exercises the reverse operation and checks the recovered
+source data. Missing input-declared operation encodings remain unresolved;
+neither a forward-only PASS nor code coverage supplies the missing evidence.

@@ -188,10 +188,13 @@ distribution path convention, and this flow's own relative paths.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import fnmatch
 import glob
 import os
 import re
+from contextlib import contextmanager
 from math import floor, gcd, isfinite
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -388,114 +391,32 @@ def footprint(size_um: Tuple[float, float], orient: str,
 
 
 # ── DEF ─────────────────────────────────────────────────────────────────────
-_UNITS_RE = re.compile(r"^\s*UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;", re.M)
-_DIEAREA_RE = re.compile(r"^\s*DIEAREA\s+(.*?);", re.M | re.S)
-_POINT_RE = re.compile(r"\(\s*(-?\d+)\s+(-?\d+)\s*\)")
-_COMPONENT_RE = re.compile(r"^-\s+(?P<inst>\S+)\s+(?P<master>\S+)\b(?P<tail>.*)$",
-                           re.S)
-_PLACEMENT_RE = re.compile(
-    r"\+\s*(?P<status>PLACED|FIXED|COVER|UNPLACED)"
-    r"(?:\s*\(\s*(?P<x>-?\d+)\s+(?P<y>-?\d+)\s*\)\s*(?P<orient>\w+))?")
+@contextmanager
+def def_block(def_path: Path, *, odb_path=None, tech_lefs=(), lefs=()):
+    """Read the supplied physical view and keep its native database alive."""
+    import odb
+
+    database = odb.dbDatabase.create()
+    try:
+        if odb_path is not None:
+            with Path(odb_path).open("rb"):
+                pass
+            odb.read_db(database, str(odb_path))
+        else:
+            if not tech_lefs:
+                raise ValueError("Reading DEF requires its technology LEF")
+            for path in dict.fromkeys([*tech_lefs, *lefs]):
+                with Path(path).open("rb"):
+                    pass
+                odb.read_lef(database, str(path))
+            with Path(def_path).open("rb"):
+                pass
+            odb.read_def(database.getTech(), str(def_path))
+        yield database.getChip().getBlock()
+    finally:
+        odb.dbDatabase.destroy(database)
 
 
-class DefError(ValueError):
-    """The DEF could not be read as a DEF. Never swallowed into a verdict."""
-
-
-class Component:
-    __slots__ = ("instance", "master", "status", "x", "y", "orient")
-
-    def __init__(self, instance, master, status, x, y, orient):
-        self.instance, self.master, self.status = instance, master, status
-        self.x, self.y, self.orient = x, y, orient
-
-    @property
-    def placed(self) -> bool:
-        return (self.status in ("PLACED", "FIXED", "COVER")
-                and self.x is not None and self.y is not None)
-
-    def as_dict(self) -> Dict[str, object]:
-        return {"instance": self.instance, "master": self.master,
-                "status": self.status, "x": self.x, "y": self.y,
-                "orient": self.orient}
-
-
-class Def:
-    """The four DEF facts this step needs, and nothing else."""
-
-    def __init__(self, units, diearea, components, pins, design):
-        self.units = units
-        self.diearea = diearea
-        self.components = components
-        self.pins = pins
-        self.design = design
-
-    @property
-    def box(self) -> Tuple[int, int, int, int]:
-        xs = [p[0] for p in self.diearea]
-        ys = [p[1] for p in self.diearea]
-        return min(xs), min(ys), max(xs), max(ys)
-
-    @property
-    def n_die_corners(self) -> int:
-        """Corner cells a ring on THIS die needs.
-
-        A DEF states a rectangular die as two points and a rectilinear one as
-        its vertices. Derived from the die the run declares, never a constant.
-        """
-        return 4 if len(self.diearea) == 2 else len(self.diearea)
-
-
-def _section(text: str, name: str) -> str:
-    start = re.search(rf"^\s*{name}\s+\d+\s*;", text, re.M)
-    if not start:
-        return ""
-    end = re.search(rf"^\s*END\s+{name}\b", text[start.end():], re.M)
-    return (text[start.end():start.end() + end.start()] if end
-            else text[start.end():])
-
-
-def parse_def(text: str) -> Def:
-    """Parse the DEF facts this step uses. Raises `DefError` on a non-DEF."""
-    m_units = _UNITS_RE.search(text)
-    if not m_units:
-        raise DefError("no `UNITS DISTANCE MICRONS` record")
-    m_die = _DIEAREA_RE.search(text)
-    if not m_die:
-        raise DefError("no `DIEAREA` record")
-    pts = [(int(a), int(b)) for a, b in _POINT_RE.findall(m_die.group(1))]
-    if len(pts) < 2:
-        raise DefError(f"`DIEAREA` declares {len(pts)} point(s), needs >= 2")
-
-    components: Dict[str, Component] = {}
-    for entry in _section(text, "COMPONENTS").split(";"):
-        entry = entry.strip()
-        if not entry.startswith("-"):
-            continue
-        m = _COMPONENT_RE.match(entry)
-        if not m:
-            continue
-        pl = _PLACEMENT_RE.search(m.group("tail"))
-        components[m.group("inst")] = Component(
-            m.group("inst"), m.group("master"),
-            pl.group("status") if pl else "UNPLACED",
-            int(pl.group("x")) if pl and pl.group("x") else None,
-            int(pl.group("y")) if pl and pl.group("y") else None,
-            pl.group("orient") if pl else None)
-
-    pins: List[str] = []
-    for entry in _section(text, "PINS").split(";"):
-        entry = entry.strip()
-        if entry.startswith("-") and entry[1:].split():
-            pins.append(entry[1:].split()[0])
-
-    m_design = re.search(r"^\s*DESIGN\s+(\S+)\s*;", text, re.M)
-    return Def(int(m_units.group(1)), pts, components, pins,
-               m_design.group(1) if m_design else None)
-
-
-def read_def(path: Path) -> Def:
-    return parse_def(path.read_text(errors="replace"))
 
 
 def nearest_side(cx: float, cy: float,
@@ -513,56 +434,20 @@ def nearest_side(cx: float, cy: float,
 
 
 # ── LEF ─────────────────────────────────────────────────────────────────────
-_MACRO_RE = re.compile(r"^\s*MACRO\s+(\S+)", re.M)
-_SITE_DECL_RE = re.compile(r"^\s*SITE\s+(\S+)\s*$", re.M)
-_SIZE_RE = re.compile(r"^\s*SIZE\s+([0-9.]+)\s+BY\s+([0-9.]+)\s*;", re.M)
-_CLASS_RE = re.compile(r"^\s*CLASS\s+([A-Za-z_]+)", re.M)
+@contextmanager
+def lef_database(lefs: Sequence[Path], tech_lefs: Sequence[Path] = ()):
+    """Read selected LEFs with OpenDB and retain their native object lifetime."""
+    import odb
 
-
-def parse_lef_macros(text: str) -> Dict[str, Tuple[float, float]]:
-    """`{macro: (width_um, height_um)}` for every MACRO carrying a SIZE."""
-    out: Dict[str, Tuple[float, float]] = {}
-    hits = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        # Bound the body at this macro's own END. Without it a SITE declared
-        # between two MACROs would lend the first macro its SIZE.
-        stop = re.compile(rf"^\s*END\s+{re.escape(m.group(1))}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        s = _SIZE_RE.search(text, m.end(), end)
-        if s:
-            out[m.group(1)] = (float(s.group(1)), float(s.group(2)))
-    return out
-
-
-def parse_lef_macro_classes(text: str) -> Dict[str, str]:
-    """`{macro: CLASS}` for every MACRO carrying one, e.g. "PAD INOUT".
-
-    THE CLASS IS WHAT SAYS WHAT A MASTER IS FOR. `parse_lef_macros` above
-    returns geometry, and geometry cannot distinguish an input pad from a
-    filler from a corner: in one open 5 V IO library eight masters are all 75.0 x 350.0
-    and they are `PAD INOUT`, `PAD INPUT` and `PAD POWER`. A producer choosing
-    a master for a port direction needs the class and nothing else does the
-    job. Same body-bounding as `parse_lef_macros`, for the same reason.
-
-    Whitespace inside the class is collapsed to single spaces so
-    "CLASS  PAD   INOUT ;" and "CLASS PAD INOUT ;" are one string.
-    """
-    out: Dict[str, str] = {}
-    hits = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(m.group(1))}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        c = re.compile(r"^\s*CLASS\s+([^;]+);", re.M).search(
-            text, m.end(), end)
-        if c:
-            out[m.group(1)] = " ".join(c.group(1).split()).upper()
-    return out
+    database = odb.dbDatabase.create()
+    try:
+        for path in (*tech_lefs, *lefs):
+            with Path(path).open("rb"):
+                pass
+            odb.read_lef(database, str(path))
+        yield database
+    finally:
+        odb.dbDatabase.destroy(database)
 
 
 #: `set ::env(PAD_PLACE_IO_TERMINALS) "<master>/<terminal> ..."` — the PDK's
@@ -571,136 +456,14 @@ def parse_lef_macro_classes(text: str) -> Dict[str, str]:
 #: top wires the port to that pin, and the ring places the die's BTerm ON it.
 #: The pad's signal pin is NOT always called `PAD` — one open 5 V library
 #: presents `ASIG5V` on its analog pad — so it is read, never assumed.
-_TERMINALS_RE = re.compile(
-    r"set\s+::env\(PAD_PLACE_IO_TERMINALS\)\s+\"(?P<body>.*?)\"", re.S)
-_TERMINAL_ENTRY_RE = re.compile(r"(?P<master>[A-Za-z0-9_$:(){}]+)/(?P<pin>\w+)")
-
-
 def io_terminals(configs: Sequence[Path],
-                 prefix: Optional[str] = None) -> Dict[str, str]:
-    """`{master: terminal pin}` from the PDK's own PAD_PLACE_IO_TERMINALS.
-
-    `$::env(PAD_CELL_LIBRARY)` is the only substitution these entries use and
-    it is resolved from `prefix`, which itself came from a master the PDK
-    named; an entry carrying any other substitution is skipped rather than
-    half-expanded.
-    """
-    out: Dict[str, str] = {}
+                 prefix: Optional[str] = None, context: Optional[dict] = None) -> Dict[str, str]:
+    """Read the PDK's evaluated PAD_PLACE_IO_TERMINALS list."""
+    out = {}
     for cfg in configs:
-        try:
-            text = cfg.read_text(errors="replace")
-        except OSError:
-            continue
-        m = _TERMINALS_RE.search(text)
-        if m is None:
-            continue
-        for e in _TERMINAL_ENTRY_RE.finditer(m.group("body")):
-            master = e.group("master")
-            if "$" in master or "{" in master:
-                if prefix is None:
-                    continue
-                tail = master.rsplit("__", 1)
-                if len(tail) != 2 or "$" in tail[1]:
-                    continue
-                master = prefix + tail[1]
-            out[master] = e.group("pin")
-    return out
-
-
-_PIN_RE = re.compile(r"^\s*PIN\s+(\S+)", re.M)
-_LAYER_RE = re.compile(r"^\s*LAYER\s+(\S+)\s*;", re.M)
-_RECT_RE = re.compile(
-    r"^\s*RECT\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s*;",
-    re.M)
-
-
-def parse_lef_pin_ports(text: str
-                        ) -> Dict[str, Dict[str, List[Tuple[str, Tuple[
-                            float, float, float, float]]]]]:
-    """`{macro: {pin: [(layer, (x1, y1, x2, y2) in um), ...]}}`.
-
-    The geometry a pad presents to the outside world. Every RECT is kept with
-    the LAYER most recently named inside its PORT, which is how LEF scopes
-    them; a PORT that names no layer contributes nothing rather than
-    inheriting the previous pin's.
-    """
-    out: Dict[str, Dict[str, List[Tuple[str, Tuple[
-        float, float, float, float]]]]] = {}
-    macros = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(macros):
-        name = m.group(1)
-        end = macros[i + 1].start() if i + 1 < len(macros) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(name)}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        body = text[m.end():end]
-        pins: Dict[str, List[Tuple[str, Tuple[float, float, float,
-                                              float]]]] = {}
-        hits = list(_PIN_RE.finditer(body))
-        for j, ph in enumerate(hits):
-            pin = ph.group(1)
-            pend = hits[j + 1].start() if j + 1 < len(hits) else len(body)
-            pstop = re.compile(rf"^\s*END\s+{re.escape(pin)}\b",
-                               re.M).search(body, ph.end(), pend)
-            if pstop:
-                pend = pstop.start()
-            pbody = body[ph.end():pend]
-            rects: List[Tuple[str, Tuple[float, float, float, float]]] = []
-            layer: Optional[str] = None
-            for tok in re.finditer(
-                    r"^\s*(?:LAYER\s+(?P<layer>\S+)\s*;|RECT\s+"
-                    r"(?P<x1>-?[0-9.]+)\s+(?P<y1>-?[0-9.]+)\s+"
-                    r"(?P<x2>-?[0-9.]+)\s+(?P<y2>-?[0-9.]+)\s*;)",
-                    pbody, re.M):
-                if tok.group("layer"):
-                    layer = tok.group("layer")
-                elif layer is not None:
-                    rects.append((layer, (
-                        float(tok.group("x1")), float(tok.group("y1")),
-                        float(tok.group("x2")), float(tok.group("y2")))))
-            if rects:
-                pins[pin] = rects
-        if pins:
-            out[name] = pins
-    return out
-
-
-def parse_lef_pin_roles(text: str) -> Dict[str, Dict[str, Tuple[str, str]]]:
-    """`{macro: {pin: (DIRECTION, USE)}}` — what each pin of a master IS.
-
-    `parse_lef_pin_ports` above answers WHERE a pin is; this answers WHAT it
-    is for, which is the half a producer needs to decide which pin faces the
-    core. A pin declaring neither is omitted rather than defaulted: "the LEF
-    did not say" and "the LEF said INPUT" are different facts.
-    """
-    out: Dict[str, Dict[str, Tuple[str, str]]] = {}
-    macros = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(macros):
-        name = m.group(1)
-        end = macros[i + 1].start() if i + 1 < len(macros) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(name)}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        body = text[m.end():end]
-        pins: Dict[str, Tuple[str, str]] = {}
-        hits = list(_PIN_RE.finditer(body))
-        for j, ph in enumerate(hits):
-            pin = ph.group(1)
-            pend = hits[j + 1].start() if j + 1 < len(hits) else len(body)
-            pstop = re.compile(rf"^\s*END\s+{re.escape(pin)}\b",
-                               re.M).search(body, ph.end(), pend)
-            if pstop:
-                pend = pstop.start()
-            pbody = body[ph.end():pend]
-            d = re.search(r"^\s*DIRECTION\s+(\S+)\s*;", pbody, re.M)
-            u = re.search(r"^\s*USE\s+(\S+)\s*;", pbody, re.M)
-            if d or u:
-                pins[pin] = (d.group(1).upper() if d else "",
-                             u.group(1).upper() if u else "")
-        if pins:
-            out[name] = pins
+        for master, pin in pad_config(cfg, context)["terminals"].items():
+            if prefix is None or master.startswith(prefix):
+                out[master] = pin
     return out
 
 
@@ -987,46 +750,6 @@ def bond_resistor_paths(subckts, cell: str, bond: str) -> Dict[str, List[str]]:
     return {port: paths[port] for port in ports if port != bond and port in paths}
 
 
-def parse_verilog_rail_bridges(text: str) -> Dict[str, List[Tuple[str, str]]]:
-    """Identity connections of a PDK model made only of inouts and assigns.
-
-    An expression, conditional or active device model is not a connector.
-    The caller still verifies these terminals against the selected IO LEF
-    and Liberty voltages and must instantiate the declared connector.
-    """
-    import _hdl_code_text as hct
-    code = hct.strip_hdl_comments_and_strings(text)
-    out = {}
-    for module in _V_MODULE_RE.finditer(code):
-        body = re.sub(r"^\s*\([^;]*\)\s*;", "", module.group(2), count=1)
-        inouts = set()
-        def declaration(match):
-            inouts.update(x.strip() for x in match.group(1).split(","))
-            return ""
-        body = re.sub(r"\binout\s+([A-Za-z_][\w\s,]*)\s*;", declaration, body)
-        pairs = []
-        def connection(match):
-            pairs.append((match.group(1), match.group(2)))
-            return ""
-        body = re.sub(r"\bassign\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*;",
-                      connection, body)
-        if not body.strip() and pairs and all(a in inouts and b in inouts
-                                             for a, b in pairs):
-            out[module.group(1)] = pairs
-    return out
-
-
-# ── BUSSED PORTS of the IO library's own Verilog ──────────────────────────
-# A LEF lists a bus bit by bit (`DM[0]`, `DM[1]`, ...) and says nothing about
-# which end is the MSB; a named connection cannot select one bit. The IO
-# library's Verilog declares the range, so it is what a concatenation is
-# ordered by.
-_V_MODULE_RE = re.compile(r"\bmodule\s+([A-Za-z_]\w*)(.*?)\bendmodule\b", re.S)
-_V_BUS_DECL_RE = re.compile(
-    r"\b(?:input|output|inout)\s+(?:(?:wire|reg|tri|logic|signed)\s+)*"
-    r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*([A-Za-z_][\w\s,]*?)\s*(?=[;,)])")
-
-
 def discover_io_verilog(pdk_root: Optional[str] = None,
                         pdk: Optional[str] = None, reader=None) -> List[Path]:
     """The IO library's Verilog models, sibling `verilog/` of its `lef/`."""
@@ -1039,26 +762,95 @@ def discover_io_verilog(pdk_root: Optional[str] = None,
     return list(out.values())
 
 
-def parse_verilog_bus_ports(text: str) -> Dict[str, Dict[str, Tuple[int, int]]]:
-    """`{module: {port: (msb, lsb)}}` for every port declared with a constant
-    integer range. Comments and strings are blanked first; a range that is not
-    two integer literals is not read (its bits stay undeclared)."""
-    import _hdl_code_text as _hct
-    code = _hct.strip_hdl_comments_and_strings(text)
-    out: Dict[str, Dict[str, Tuple[int, int]]] = {}
-    for m in _V_MODULE_RE.finditer(code):
-        buses: Dict[str, Tuple[int, int]] = {}
-        for d in _V_BUS_DECL_RE.finditer(m.group(2)):
-            rng = (int(d.group(1)), int(d.group(2)))
-            for name in re.split(r"\s*,\s*", d.group(3).strip()):
-                if re.fullmatch(r"[A-Za-z_]\w*", name) and name not in (
-                        "input", "output", "inout"):
-                    buses.setdefault(name, rng)
-        if buses:
-            out.setdefault(m.group(1), {}).update(
-                {k: v for k, v in buses.items()
-                 if k not in out.get(m.group(1), {})})
-    return out
+
+@contextmanager
+def verilog_design(paths, *, defines=(), include_dirs=(), top=None, options=()):
+    """Keep native port or selected-body objects inside their owning Design."""
+    from pyosys import libyosys as ys
+    from librelane.scripts.pyosys import ys_common  # noqa: F401
+
+    design = ys.Design()
+    files = [str(path) for path in paths]
+    try:
+        if files:
+            for path in files:
+                with Path(path).open("rb"):
+                    pass
+            if top is None:
+                design.add_blackbox_models(files, includes=include_dirs, defines=defines)
+            else:
+                design.read_verilog_files(
+                    files, top=top, synth_parameters=(), includes=include_dirs,
+                    defines=defines, use_slang=True,
+                    slang_arguments=("--no-proc", *options))
+        yield design
+    finally:
+        design.reset()
+
+
+def rail_connections(module):
+    """Direct scalar inout identities, or None when the native body is unproven."""
+    if (any(name.str() == "\\blackbox" and module.get_bool_attribute(name)
+            for name in module.attributes) or module.processes or module.memories):
+        return None
+    wires = list(module.wires_.values())
+    if not wires or any(not wire.port_input or not wire.port_output or wire.width != 1
+                        for wire in wires):
+        return None
+    ports = {name.str() for name in module.ports}
+    assignments = list(module.connections())
+    for cell in module.cells_.values():
+        if cell.type.str() != "$buf":
+            return None
+        connections = {name.str(): signal for name, signal in cell.connections().items()}
+        if set(connections) != {"\\A", "\\Y"}:
+            return None
+        assignments.append((connections["\\Y"], connections["\\A"]))
+    pairs = []
+    for left, right in assignments:
+        left_bits, right_bits = list(left.bits()), list(right.bits())
+        if len(left_bits) != 1 or len(right_bits) != 1:
+            return None
+        bits = [left_bits[0], right_bits[0]]
+        if any(bit.wire is None or bit.offset != 0 or bit.wire.name.str() not in ports
+               for bit in bits):
+            return None
+        pairs.append(tuple(bit.wire.name.str().removeprefix("\\") for bit in bits))
+    return sorted(pairs)
+
+
+def rail_model_connections(paths, top, *, defines=(), include_dirs=(), options=()):
+    """An optional body query may fail natively without terminating its caller."""
+    import json
+    import subprocess
+    import sys
+    import vibeic_temp as tempfile
+
+    if not paths:
+        return None
+    request = {"paths": [str(path) for path in paths], "top": top,
+               "defines": list(defines), "include_dirs": [str(path) for path in include_dirs],
+               "options": list(options)}
+    code = """import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from _pad_ring import verilog_design, rail_connections
+request = json.loads(sys.argv[2])
+with verilog_design(**request) as design:
+    result = rail_connections(design.modules_["\\\\" + request["top"]])
+Path(sys.argv[3]).write_text(json.dumps(result))
+"""
+    with tempfile.TemporaryDirectory(prefix="rail_model_") as folder:
+        result = Path(folder) / "connections.json"
+        process = subprocess.run(
+            [sys.executable, "-c", code, str(Path(__file__).parent), json.dumps(request), str(result)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if process.stdout:
+            print(process.stdout, file=sys.stderr, end="")
+        if process.returncode or not result.is_file():
+            return None
+        pairs = json.loads(result.read_text())
+        return [tuple(pair) for pair in pairs] if pairs is not None else None
 
 
 _LITERAL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -1325,52 +1117,126 @@ def orient_rect(rect: Tuple[float, float, float, float], orient: str,
     return _ORIENT_RECT[orient](rect[0], rect[1], rect[2], rect[3], w, h)
 
 
-def parse_lef_sites(text: str) -> Dict[str, Dict[str, object]]:
-    """`{site: {"class": str, "size": (w_um, h_um)}}` for standalone SITEs.
+def pad_config(path: Path, context: Optional[dict] = None) -> dict:
+    """Evaluate one PDK configuration with the installed Tcl interpreter."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    import tkinter
+    interpreter = tkinter.Tcl()
+    interpreter.eval("array unset ::env")
+    if path.parent.parent.name != "libs.tech":
+        interpreter.setvar("::env(PAD_CELL_LIBRARY)", path.parent.name)
+    for parent in path.parents:
+        if parent.name == "libs.tech":
+            interpreter.setvar("::env(PDK)", parent.parent.name)
+            interpreter.setvar("::env(PDK_ROOT)", str(parent.parent.parent))
+            break
+    if context:
+        # LibreLane Config.__get_pdk_raw seeds the PDK, SCL and pad selectors.
+        for key in ("PDK_ROOT", "PDK", "STD_CELL_LIBRARY", "PAD_CELL_LIBRARY"):
+            if context.get(key) is not None:
+                interpreter.setvar(f"::env({key})", str(context[key]))
+        if context.get("STD_CELL_LIBRARY") is not None:
+            interpreter.setvar("::env(STD_CELL_LIBRARY_OPT)", str(context["STD_CELL_LIBRARY"]))
+    records, location, sources, roster_sources, prior_rosters = {}, {}, {}, {}, {}
 
-    Only the top-level `SITE <name>` declaration form is read; the `SITE
-    <name> ;` reference inside a MACRO names a site, it does not declare one.
-    """
-    out: Dict[str, Dict[str, object]] = {}
-    hits = list(_SITE_DECL_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        body = text[m.end():end]
-        stop = re.search(rf"^\s*END\s+{re.escape(m.group(1))}\b", body, re.M)
-        if stop:
-            body = body[:stop.start()]
-        s = _SIZE_RE.search(body)
-        c = _CLASS_RE.search(body)
-        out[m.group(1)] = {
-            "class": (c.group(1).upper() if c else ""),
-            "size": ((float(s.group(1)), float(s.group(2))) if s else None),
-        }
-    return out
+    def step(*args):
+        if args[-1] == "leavestep":
+            if not interpreter.call("trace", "info", "variable", "::env"):
+                interpreter.eval("trace add variable ::env {write unset} pad_write")
+            return
+        frame = interpreter.call("info", "frame", -1)
+        frame = dict(zip(frame[::2], frame[1::2]))
+        if frame.get("type") == "source":
+            location.clear()
+            location.update(frame)
 
+    def write(array, key, operation):
+        if operation == "unset":
+            if key:
+                records.pop(key, None)
+                sources.pop(key, None)
+                if key == "PAD_LIBS":
+                    prior_rosters.clear()
+                    roster_sources.clear()
+            else:
+                records.clear()
+                sources.clear()
+                prior_rosters.clear()
+                roster_sources.clear()
+            return
+        if key.startswith("PAD_"):
+            records[key] = (interpreter.call("format", "%s", interpreter.getvar(f"::env({key})")),
+                            int(location["line"]))
+            sources[key] = str(location["file"])
+            if key == "PAD_LIBS":
+                value = interpreter.getvar("::env(PAD_LIBS)")
+                keys = interpreter.splitlist(interpreter.call("dict", "keys", value))
+                for removed in set(prior_rosters) - set(keys):
+                    prior_rosters.pop(removed)
+                    roster_sources.pop(removed, None)
+                for pattern in keys:
+                    selected = interpreter.call("format", "%s", interpreter.call("dict", "get", value, pattern))
+                    if prior_rosters.get(pattern) != selected:
+                        roster_sources[pattern] = (sources[key], int(location["line"]))
+                    prior_rosters[pattern] = selected
 
-#: `dict set ::env(PAD_FAKE_SITES) "<site>" "<width_um>, <height_um>"`, the
-#: one form the distributions in the image write. Both the quoted and the
-#: braced Tcl word forms are accepted because both are the same Tcl word.
-_FAKE_SITE_RE = re.compile(
-    r"^[^\S\n]*dict\s+set\s+::env\(\s*PAD_FAKE_SITES\s*\)\s+"
-    r"(?P<q1>[\"{])(?P<name>[^\"}\s]+)[\"}]\s+"
-    r"(?P<q2>[\"{])\s*(?P<w>[0-9]+(?:\.[0-9]*)?)\s*,"
-    r"\s*(?P<h>[0-9]+(?:\.[0-9]*)?)\s*[\"}]",
-    re.M)
-
-
-def parse_pad_site_declarations(text: str) -> Dict[str, Tuple[float, float]]:
-    """`{site: (width_um, height_um)}` for every `PAD_FAKE_SITES` entry.
-
-    Upstream's own PDK variable, read verbatim. A file that declares none
-    contributes nothing — absence is reported by absence, never by a size this
-    function chose.
-    """
-    out: Dict[str, Tuple[float, float]] = {}
-    for m in _FAKE_SITE_RE.finditer(text):
-        out[m.group("name")] = (float(m.group("w")), float(m.group("h")))
-    return out
-
+    interpreter.createcommand("pad_step", step)
+    interpreter.createcommand("pad_write", write)
+    try:
+        interpreter.eval("trace add execution source {enterstep leavestep} pad_step; "
+                         "trace add variable ::env {write unset} pad_write")
+        interpreter.setvar("pad_config_file", str(path.resolve()))
+        try:
+            parent_config = path.parent.parent / _SITE_DECL_FILE
+            if path.parent.parent.name != "libs.tech" and parent_config.is_file():
+                interpreter.setvar("pad_context_file", str(parent_config.resolve()))
+                interpreter.eval("source $pad_context_file")
+                if interpreter.call("info", "exists", "::env(STD_CELL_LIBRARY)"):
+                    cell_library = str(interpreter.getvar("::env(STD_CELL_LIBRARY)"))
+                    technology = path.parent.parent.parent
+                    candidates = [technology / flow / cell_library / _SITE_DECL_FILE
+                                  for flow in ("librelane", "openlane")]
+                    candidates.append(path.parent.parent / cell_library / _SITE_DECL_FILE)
+                    cell_config = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+                    if cell_config.resolve() != path.resolve():
+                        interpreter.setvar("pad_context_file", str(cell_config.resolve()))
+                        interpreter.eval("source $pad_context_file")
+            interpreter.eval("source $pad_config_file")
+            sites = {}
+            if interpreter.call("info", "exists", "::env(PAD_FAKE_SITES)"):
+                from librelane.config.flow import pad_variables
+                from librelane.common import GenericDict
+                value = interpreter.getvar("::env(PAD_FAKE_SITES)")
+                declared = {name: interpreter.call("format", "%s", interpreter.call("dict", "get", value, name))
+                            for name in interpreter.splitlist(interpreter.call("dict", "keys", value))}
+                variable = next(v for v in pad_variables if v.name == "PAD_FAKE_SITES")
+                _, processed = variable.compile(GenericDict({"PAD_FAKE_SITES": declared}), [], permissive_typing=True)
+                sites = {name: tuple(map(float, dimensions)) for name, dimensions in (processed or {}).items()}
+            rosters = []
+            for pattern, value in prior_rosters.items():
+                source, line = roster_sources[pattern]
+                rosters.append({"config": source, "line": line, "pattern": pattern,
+                                "paths": list(interpreter.splitlist(value)), "refusal": None})
+            value = records.get("PAD_PLACE_IO_TERMINALS", ("", None))[0]
+            terminals = {}
+            for token in interpreter.splitlist(value):
+                master, separator, pin = token.rpartition("/")
+                if separator:
+                    terminals[master] = pin
+            fillers = list(interpreter.splitlist(records.get("PAD_FILLERS", ("", None))[0]))
+            return {"values": records, "sources": sources, "sites": sites,
+                    "rosters": rosters, "terminals": terminals, "fillers": fillers,
+                    "library": (str(interpreter.getvar("::env(PAD_CELL_LIBRARY)"))
+                                if interpreter.call("info", "exists", "::env(PAD_CELL_LIBRARY)") else None)}
+        except (tkinter.TclError, ValueError) as exc:
+            raise AssignmentError("PAD_CONFIG_MALFORMED", f"native Tcl could not read {path}: {exc}") from exc
+    finally:
+        interpreter.eval("trace remove execution source {enterstep leavestep} pad_step; "
+                         "trace remove variable ::env {write unset} pad_write")
+        interpreter.tk.deletecommand("pad_step")
+        interpreter.tk.deletecommand("pad_write")
 
 
 # ── THE PDK AS THE RUN'S TOOLS SEE IT, NOT AS THIS HOST HAPPENS TO ──────────
@@ -1465,79 +1331,14 @@ def discover_io_liberty(pdk_root: Optional[str] = None,
     return list(seen.values())
 
 
-# ``PAD_LIBS`` is the PDK's own corner-to-IO-model selection contract.  The
-# direct flow historically ignored it and rediscovered every sibling ``*.lib``
-# instead; that gave the timing consumer an inventory, not a selection.  These
-# patterns deliberately parse only the two forms shipped by the open PDKs:
-# literal paths and one ``[glob ...]`` inside a quoted ``dict set`` value.
-_PAD_LIBS_DICT_RE = re.compile(
-    r'^[ \t]*dict[ \t]+set[ \t]+::env\(PAD_LIBS\)[ \t]+'
-    r'(?P<key>"[^"]+"|[^\s"]+)[ \t]+"(?P<body>(?:[^"\\]|\\.)*)"',
-    re.M | re.S)
-_PAD_LIBS_ENV_RE = re.compile(
-    r'\$::env\((PDK_ROOT|PDK|PAD_CELL_LIBRARY)\)')
-_PAD_LIBS_GLOB_RE = re.compile(r'^\[glob\s+([^\]]+)\]$')
-
-
-def parse_pad_liberty_rosters(text: str, *, config: Path,
-                              pdk_root: str, pdk: str
-                              ) -> List[Dict[str, object]]:
-    """Parse source-declared ``PAD_LIBS`` rows from one PDK config.
-
-    Unknown substitutions and Tcl commands are returned as refused rows.  No
-    Tcl is evaluated and no filename is interpreted as voltage/PVT here: the
-    key is retained as the PDK's own mapping pattern, while model content is
-    validated by the producer that consumes this result.
-    """
-    rows: List[Dict[str, object]] = []
-    values = {"PDK_ROOT": str(pdk_root), "PDK": str(pdk),
-              "PAD_CELL_LIBRARY": config.parent.name}
-    for match in _PAD_LIBS_DICT_RE.finditer(text):
-        key = match.group("key").strip().strip('"')
-        raw = re.sub(r"\\\s*\n\s*", " ", match.group("body")).strip()
-        expanded = _PAD_LIBS_ENV_RE.sub(lambda m: values[m.group(1)], raw)
-        line = text.count("\n", 0, match.start()) + 1
-        paths: List[str] = []
-        refusal = None
-        gm = _PAD_LIBS_GLOB_RE.fullmatch(expanded)
-        if gm:
-            paths = sorted(glob.glob(gm.group(1).strip()))
-            if not paths:
-                refusal = "PAD_LIBS glob selected no files"
-        elif "$" in expanded or "[" in expanded or "]" in expanded:
-            refusal = "PAD_LIBS uses an unsupported Tcl substitution or command"
-        else:
-            paths = [token for token in expanded.split() if token]
-        rows.append({
-            "config": str(config), "line": line, "pattern": key,
-            "paths": paths, "refusal": refusal,
-        })
-    return rows
-
-
 def discover_pad_liberty_rosters(pdk_root: Optional[str] = None,
-                                 pdk: Optional[str] = None
+                                 pdk: Optional[str] = None, *, context: Optional[dict] = None
                                  ) -> List[Dict[str, object]]:
-    """All PDK-declared IO timing rosters, retaining their source config."""
+    """Timing rosters from the PDK's selected native Tcl configuration."""
     if not pdk_root or not pdk:
         return []
-    out: List[Dict[str, object]] = []
-    for tree in _pdk_trees(pdk_root, pdk):
-        tech = tree / _LIBS_TECH
-        if not tech.is_dir():
-            continue
-        for flow in sorted(path for path in tech.iterdir() if path.is_dir()):
-            for library in sorted(path for path in flow.iterdir()
-                                  if path.is_dir()
-                                  and _IO_LIB_TOKEN in path.name.lower()):
-                config = library / _SITE_DECL_FILE
-                try:
-                    text = config.read_text(errors="replace")
-                except OSError:
-                    continue
-                out.extend(parse_pad_liberty_rosters(
-                    text, config=config, pdk_root=str(pdk_root), pdk=str(pdk)))
-    return out
+    return [row for cfg in discover_io_library_configs(pdk_root, pdk, context=context)
+            for row in pad_config(cfg, context)["rosters"]]
 
 
 _LIB_MODEL_NAME_RE = re.compile(
@@ -1655,215 +1456,61 @@ def pad_liberty_pattern_matches(pattern: str, core_liberty: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(stem, pattern)
 
 
-def discover_io_site_declarations(pdk_root: Optional[str] = None,
-                                  pdk: Optional[str] = None,
-                                  reader=None) -> List[Path]:
-    """Locate the PDK TECH-view files that DECLARE a pad site.
-
-    The sibling of `discover_io_lefs`, and it exists because the LEF view is
-    not the only place a distribution declares a pad SITE — see this module's
-    header. Same tree resolution, same `io` token on the library directory,
-    and only files that actually name upstream's variable are returned, so a
-    tree that declares nothing yields an empty list rather than a file whose
-    contents would have to be interpreted.
-    """
-    found: List[Path] = []
+def discover_io_library_configs(pdk_root: Optional[str] = None,
+                                pdk: Optional[str] = None, *, reader=None, context: Optional[dict] = None) -> List[Path]:
+    """Locate IO configuration files; Tcl determines their declarations."""
+    found = []
     for tree in _pdk_trees(pdk_root, pdk, reader=reader):
         tech = tree / _LIBS_TECH
         if not _ask(tech, "is_dir", reader=reader):
             continue
-        for flow in _subdirs(tech, reader=reader):
-            for lib in _subdirs(flow, reader=reader):
-                if _IO_LIB_TOKEN not in lib.name.lower():
+        flows = _subdirs(tech, reader=reader)
+        for name in ("librelane", "openlane"):
+            primary = tech / name
+            if _ask(primary / _SITE_DECL_FILE, "is_file", reader=reader):
+                flows = [primary]
+                break
+        for flow in flows:
+            libraries = _subdirs(flow, reader=reader)
+            selected = (context or {}).get("PAD_CELL_LIBRARY")
+            if flow.name not in ("librelane", "openlane") and not any(
+                    _IO_LIB_TOKEN in library.name.lower() or library.name == selected
+                    for library in libraries):
+                continue
+            top = flow / _SITE_DECL_FILE
+            if _ask(top, "is_file", reader=reader):
+                selected = pad_config(top, context)["library"]
+                if selected is None:
                     continue
-                cfg = lib / _SITE_DECL_FILE
+            if selected is not None:
+                cfg = flow / str(selected) / _SITE_DECL_FILE
                 if not _ask(cfg, "is_file", reader=reader):
-                    continue
-                # An UNREADABLE declaration is not an absent one, but it is also
-                # not this function's business to judge: it yields no site, and
-                # the caller's own `resolved` state reports the library it could
-                # not read. What must never happen is a container-side read
-                # failure being recorded as "this PDK declares no pad site".
-                try:
-                    text = _ask(cfg, "read", reader=reader)
-                except OSError:
-                    continue
-                if parse_pad_site_declarations(text):
-                    found.append(cfg)
-    return found
-
-
-#: `set ::env(<VAR>) "<value>"` in a PDK TECH-view config, with Tcl's
-#: backslash line continuation. A COMMENTED line is not a declaration, so the
-#: pattern is anchored to the start of the line with only whitespace before
-#: `set` — upstream's own file carries five commented `set ::env(PAD_*)` lines
-#: and reading one of them would put a variable into a config the PDK
-#: deliberately left unset.
-_PAD_ENV_RE = re.compile(
-    r"^[ \t]*set[ \t]+::env\((?P<var>PAD_[A-Z_0-9]+)\)[ \t]+"
-    r"\"(?P<value>(?:[^\"\\]|\\.)*)\"",
-    re.M | re.S)
-
-
-#: A Tcl substitution — `$name`, `$::env(...)`, or a `[...]` command. MEASURED
-#: in the pinned image: one open PDK writes its corner master as
-#: `"$::env(PAD_CELL_LIBRARY)__cor"`. That string is not a cell name; only Tcl
-#: knows what it becomes. Copying it into a config would put a master no
-#: library carries into an artefact that reads like a real one, so a value
-#: carrying a substitution is NOT a literal declaration and this parser does
-#: not return one — see `parse_pad_env_unresolved`, which returns exactly those
-#: so the omission is reportable instead of silent.
-_TCL_SUBST_RE = re.compile(r"[$\[]")
-
-
-def _pad_env_matches(text: str):
-    for m in _PAD_ENV_RE.finditer(text):
-        # Tcl's line continuation inside a quoted string: backslash-newline
-        # plus the run of whitespace that follows it is one separator.
-        value = re.sub(r"\\\s*\n\s*", " ", m.group("value")).strip()
-        yield m.group("var"), value, text.count("\n", 0, m.start()) + 1
-
-
-def parse_pad_env_declarations(text: str) -> Dict[str, Tuple[str, int]]:
-    """`{variable: (value, line number)}` for every `set ::env(PAD_*)` a PDK
-    TECH-view config declares as a LITERAL string.
-
-    The line number is carried so a value can be cited to the file and line
-    that states it rather than asserted. A variable this file does not declare
-    is ABSENT from the mapping — there is no default here; a `dict create`
-    form (upstream's own spelling for a table, not a scalar) declares no scalar
-    and is not returned; and neither is a value carrying a Tcl substitution.
-    """
-    return {var: (value, line) for var, value, line in _pad_env_matches(text)
-            if not _TCL_SUBST_RE.search(value)}
-
-
-def parse_pad_env_unresolved(text: str) -> Dict[str, Tuple[str, int]]:
-    """The declarations `parse_pad_env_declarations` LEFT OUT because their
-    value carries a Tcl substitution this program cannot expand.
-
-    Returned so a caller can say "the PDK declares this variable in terms I
-    cannot resolve" instead of the variable simply going missing. An unread
-    declaration and an absent one are different facts.
-    """
-    return {var: (value, line) for var, value, line in _pad_env_matches(text)
-            if _TCL_SUBST_RE.search(value)}
-
-
-def discover_io_library_configs(pdk_root: Optional[str] = None,
-                                pdk: Optional[str] = None) -> List[Path]:
-    """Locate every PDK TECH-view config that DECLARES a pad variable.
-
-    The sibling of `discover_io_site_declarations`, and it differs in exactly
-    one way: that one returns files declaring a SITE, this one returns files
-    declaring ANY `PAD_*` scalar, because a distribution may state the
-    orientation convention and the corner master in a file that declares no
-    fake site. Same tree resolution and same `io` token on the library
-    directory; a tree that declares nothing yields an empty list.
-    """
-    found: List[Path] = []
-    for tree in _pdk_trees(pdk_root, pdk):
-        tech = tree / _LIBS_TECH
-        if not tech.is_dir():
-            continue
-        for flow in sorted(p for p in tech.iterdir() if p.is_dir()):
-            for lib in sorted(p for p in flow.iterdir() if p.is_dir()):
-                if _IO_LIB_TOKEN not in lib.name.lower():
-                    continue
-                cfg = lib / _SITE_DECL_FILE
-                if not cfg.is_file():
-                    continue
-                try:
-                    text = cfg.read_text(errors="replace")
-                except OSError:
-                    continue
-                if (parse_pad_env_declarations(text)
-                        or parse_pad_env_unresolved(text)):
+                    raise FileNotFoundError(cfg)
+                found.append(cfg)
+                continue
+            for library in libraries:
+                cfg = library / _SITE_DECL_FILE
+                if _IO_LIB_TOKEN in library.name.lower() and _ask(cfg, "is_file", reader=reader):
                     found.append(cfg)
     return found
 
 
 # ── the PDK-adoption layer ──────────────────────────────────────────────────
-#: The five variables of `REQUIRED_VARS` that are properties of the IO CELL
-#: LIBRARY rather than of the project: the two site names, the corner and
-#: filler MASTERS, and the die-edge-to-IO-row distance. Every one of them is
-#: answered by the same `libs.tech/*/*io*/config.tcl` this module already opens
-#: for `PAD_FAKE_SITES` — `parse_pad_env_declarations` returns them today and
-#: nothing consumed them, so the file transcribed two of the answers into its
-#: own header and still asked an operator for all five.
-#:
-#: THE DOCTRINE IS THE ONE THIS MODULE ALREADY STATES FOR SITES, unchanged:
-#: only the PDK may declare these, they are read out of a PDK file and nowhere
-#: else, and there is no default for any of them anywhere in this file. What
-#: is added is that a declaration is USED rather than transcribed, and that a
-#: project CONTRADICTING one is REFUSED instead of silently preferred.
-#:
-#: WHAT IS DELIBERATELY NOT HERE is the other eight: the four side lists, the
-#: three rotations and `SIGNAL_MAP`. Five of those eight ARE the package
-#: pin-out, and a pin-out this program chose would be indistinguishable in the
-#: artefact from one somebody decided. They stay the caller's SKIP branch.
-#:
-#: The three rotations are the near miss and are excluded on their own
-#: grounds: `pad_assignment_gen.PDK_DELEGATED_VARS` DOES delegate them, because
-#: that program answers "what did the design's documents leave to the PDK" for
-#: a config it then WRITES. This tuple answers a different question — "what may
-#: this step adopt into a config somebody else wrote" — and a rotation adopted
-#: here would be adopted into a step that has measured it cannot honour a
-#: non-default one (see `SIDE_ORIENT`). `PDK_DECLARED_VARS` is therefore a
-#: strict subset of `PDK_DELEGATED_VARS`, and
-#: `test_the_adoption_set_is_a_subset_of_what_the_generator_delegates` says so
-#: rather than leaving the two tuples to drift.
+#: Library properties the pad step may adopt from native PDK configuration.
+#: Instance order, signal mapping and rotations retain their existing owners.
 PDK_DECLARED_VARS: Tuple[str, ...] = (
     "PAD_SITE_NAME", "PAD_CORNER_SITE_NAME", "PAD_EDGE_SPACING",
     "PAD_CORNER", "PAD_FILLERS",
 )
 
-#: Variables upstream spells as one whitespace-separated Tcl word and this
-#: flow's config contract spells as a list. Splitting on whitespace is a
-#: TRANSCRIPTION between two file formats; no element is added, dropped or
-#: reordered.
 PDK_LIST_VARS: Tuple[str, ...] = ("PAD_FILLERS",)
-
-#: The ONE Tcl substitution resolved here, and the reason it can be: upstream
-#: sets `PAD_CELL_LIBRARY` to the library whose config it is loading, so the
-#: expansion is the name of the DIRECTORY the file sits in — read off the
-#: path, not guessed. MEASURED in the pinned image: one open PDK writes its
-#: corner master as `"$::env(PAD_CELL_LIBRARY)__cor"`, which
-#: `parse_pad_env_declarations` correctly refuses to return as a literal and
-#: `parse_pad_env_unresolved` hands over instead.
-#:
-#: Anything ELSE still carrying a `$` or a `[` after this one expansion is NOT
-#: adopted. It is recorded in `rejected` with the raw text, because "the PDK
-#: said nothing" and "the PDK said something this step could not expand" are
-#: different facts and only the second one names a file to go and read.
-_CELL_LIB_REF = "$::env(PAD_CELL_LIBRARY)"
-
-
-def _pdk_library_name(cfg: Path) -> str:
-    """The IO cell library a TECH-view config belongs to: its directory.
-
-    `discover_io_library_configs` finds these at
-    `<tree>/libs.tech/<flow>/<library>/config.tcl` and matches the `io` token
-    on `<library>`, so the parent directory IS the library name — the same
-    string upstream's `PAD_CELL_LIBRARY` holds while it loads that file.
-    """
-    return cfg.parent.name
-
-
-def _coerce_declared(var: str, value: str) -> object:
-    return [tok for tok in value.split() if tok] if var in PDK_LIST_VARS \
-        else value
-
 
 class PdkDeclarations:
     """What the PDK itself declares for `PDK_DECLARED_VARS`, and what it did
     not get to declare.
 
-    Built on this module's EXISTING parser — `parse_pad_env_declarations` for
-    the literals and `parse_pad_env_unresolved` for the values carrying a Tcl
-    substitution — so there is exactly one `set ::env(PAD_*)` reader in this
-    file and the line number that reader already carries is used, rather than
-    a second parser that would have to be kept agreeing with the first.
+    Tcl supplies evaluated values and source lines. The existing cross-library
+    conflict and master-presence checks determine which values can be adopted.
 
     Four states, kept apart because they are four different facts:
 
@@ -1876,13 +1523,12 @@ class PdkDeclarations:
                     resolving that by directory order would pick a master or a
                     spacing out of a directory listing, which is the same
                     error `site_declaration_conflicts` refuses one level down
-        rejected    declared, but not usable — a substitution this module does
-                    not expand, or a master name the IO library does not
+        rejected    declared, but not usable — a master name the IO library does not
                     carry. Recorded WITH its reason rather than dropped
     """
 
     def __init__(self, files: Sequence[Path] = (),
-                 masters: Optional[Dict[str, Tuple[float, float]]] = None):
+                 masters: Optional[Dict[str, Tuple[float, float]]] = None, *, context: Optional[dict] = None):
         self.files: List[Path] = list(files)
         self.values: Dict[str, object] = {}
         self.sources: Dict[str, str] = {}
@@ -1892,40 +1538,17 @@ class PdkDeclarations:
 
         for cfg in self.files:
             try:
-                text = cfg.read_text(errors="replace")
+                result = pad_config(cfg, context)
             except OSError:
                 continue
             self.files_read.append(str(cfg))
-            for var, value, line in self._candidates(cfg, text):
-                self._offer(cfg, var, value, line, masters)
-
-    # -- reading -----------------------------------------------------------
-    def _candidates(self, cfg: Path, text: str):
-        """`(var, coerced value, line)` for every `PDK_DECLARED_VARS` entry
-        this file resolvably declares; the unresolvable ones go to `rejected`
-        on the way past."""
-        literals = parse_pad_env_declarations(text)
-        for var in PDK_DECLARED_VARS:
-            if var in literals:
-                raw, line = literals[var]
-                if raw:
-                    yield var, _coerce_declared(var, raw), line
-                continue
-            unresolved = parse_pad_env_unresolved(text).get(var)
-            if unresolved is None:
-                continue                       # absent: reported by absence
-            raw, line = unresolved
-            expanded = raw.replace(_CELL_LIB_REF, _pdk_library_name(cfg))
-            if _TCL_SUBST_RE.search(expanded):
-                self.rejected[var] = (
-                    f"declared in {cfg}:{line} as {raw!r}, whose value still "
-                    f"carries a Tcl substitution after the one expansion this "
-                    f"step performs — only Tcl knows what it becomes, and a "
-                    f"master name with a '$' in it would be looked up, not "
-                    f"found, and refused three steps later with the PDK "
-                    f"blamed for it")
-                continue
-            yield var, _coerce_declared(var, expanded), line
+            for var in PDK_DECLARED_VARS:
+                if var not in result["values"]:
+                    continue
+                value, line = result["values"][var]
+                if value:
+                    adopted = result["fillers"] if var in PDK_LIST_VARS else value.strip()
+                    self._offer(Path(result["sources"][var]), var, adopted, line, masters)
 
     def _offer(self, cfg: Path, var: str, value: object, line: int,
                masters: Optional[Dict[str, Tuple[float, float]]]) -> None:
@@ -1990,7 +1613,8 @@ class IoLibrary:
     """
 
     def __init__(self, lefs: Sequence[Path],
-                 site_declarations: Sequence[Path] = (), reader=None):
+                 site_declarations: Sequence[Path] = (), reader=None, *,
+                 tech_lefs: Sequence[Path] = (), context: Optional[dict] = None):
         self.lefs = list(lefs)
         self.masters: Dict[str, Tuple[float, float]] = {}
         self.sites: Dict[str, Dict[str, object]] = {}
@@ -2002,12 +1626,18 @@ class IoLibrary:
         self.unread_lefs: List[Path] = []
         for lef in self.lefs:
             try:
-                text = _ask(lef, "read", reader=reader)
+                with lef_database([lef], tech_lefs) as database:
+                    for library in database.getLibs():
+                        units = database.getTech().getDbUnitsPerMicron()
+                        self.masters.update({master.getName(): (
+                            master.getWidth() / units, master.getHeight() / units)
+                            for master in library.getMasters()})
+                        self.sites.update({site.getName(): {
+                            "class": site.getClass(),
+                            "size": (site.getWidth() / units, site.getHeight() / units)}
+                            for site in library.getSites()})
             except OSError:
                 self.unread_lefs.append(lef)
-                continue
-            self.masters.update(parse_lef_macros(text))
-            self.sites.update(parse_lef_sites(text))
 
         self.site_declarations = list(site_declarations)
         self.declared_sites: Dict[str, Dict[str, object]] = {}
@@ -2020,7 +1650,7 @@ class IoLibrary:
         #: Tech-view declarations that were FOUND and could not be READ. The
         #: same fact the LEF half keeps above, and for the same reason: this
         #: loop used to read with a bare `cfg.read_text()` while the paths came
-        #: from `discover_io_site_declarations`, which asks the run's own
+        #: from `discover_io_library_configs`, which asks the run's own
         #: environment. A declaration discovered in the container and then read
         #: on the host raises, was swallowed here, and left `declared_sites`
         #: empty -- reported downstream as "PAD-class sites available: []",
@@ -2028,11 +1658,11 @@ class IoLibrary:
         self.unread_site_declarations: List[Path] = []
         for cfg in self.site_declarations:
             try:
-                text = _ask(cfg, "read", reader=reader)
+                sites = pad_config(cfg, context)["sites"]
             except OSError:
                 self.unread_site_declarations.append(cfg)
                 continue
-            for name, size in parse_pad_site_declarations(text).items():
+            for name, size in sites.items():
                 rec = {"class": DECLARED_SITE_CLASS, "size": size,
                        "declared_in": str(cfg)}
                 prev = self.declared_sites.get(name)

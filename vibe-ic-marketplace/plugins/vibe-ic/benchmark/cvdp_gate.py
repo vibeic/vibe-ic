@@ -325,15 +325,9 @@ _RTL_SUFFIXES = (".sv", ".v", ".svh", ".vh")
 
 
 def json_code_files(completion: str) -> Optional[Dict[str, str]]:
-    """ORGANIC #528 round-2 — the OFFICIAL CVDP completion shape is a JSON
-    code-dict: `{"code": [{"rtl/foo.sv": "module foo..."}, ...]}` (list of
-    single-key dicts, or a flat dict). The official
-    `model_helpers.parse_model_response` parses first-`{` → last-`}` →
-    json.loads → unwrap `code`; this mirrors it. Returns {path: content} or
-    None when the completion is not that shape. Without this, the raw JSON
-    string was fed to iverilog as bare Verilog and LEGAL completions were
-    falsely BLOCKED (field round-2 counter-evidence: 3 harness-PASSing
-    records mis-blocked)."""
+    """Parse a JSON completion envelope into {path: content}, or return None.
+    The envelope may hold a code list of single-key dictionaries or a flat mapping.
+    Decode the envelope before compiling; JSON is not Verilog source."""
     i = completion.find("{")
     j = completion.rfind("}")
     if i == -1 or j <= i:
@@ -674,38 +668,12 @@ _LATCH_ERROR_RE = re.compile(
     r"|Latch inferred for signal)")
 
 
-# THE OFFICIAL SCORER'S OWN SYNTH RECIPE, so the smoke measures what the scorer
-# measures. The gate ran `read_verilog; synth -top X; stat`; the harness runs a
-# `synth.tcl` that first does `proc; opt; fsm; opt; memory; opt; techmap; opt`
-# and only then `synth`. Different network into `synth` means a different netlist
-# out, and the cell count is not a diagnostic — `ppa_area_threshold_check`
-# computes an area-reduction PERCENTAGE from it, so a cid007 verdict was being
-# formed with a different ruler than the one that scores it.
-#
-# Measured on cvdp_copilot_gaussian_rounding_div_0022's 33k-cell divider, in the
-# official cvdp-sim image:
-#     the scorer's synth.tcl        cells 32598, wires 32583
-#     the gate's old smoke recipe   cells 32848            <- 250 cells adrift
-#     this recipe                   cells 32598, wires 32583  (exact)
-#
-# NOT read from the harness at runtime — §4.05 keeps the harness out of this
-# gate. The recipe is embedded because it is a FIXED TEMPLATE, not per-problem
-# data: all 80 `synth.tcl` in the public benchmark reduce to ONE synthesis
-# recipe once the `-top` name is normalised (the only variation is the
-# `read_verilog` glob, which the gate supplies itself).
-#
-# ONE STEP OF THE SCORER'S SCRIPT IS DELIBERATELY OMITTED: `check -assert`.
-# The scorer runs it against the COMPLETE design, with the context files the
-# harness stages alongside the completion. This gate sees the completion ALONE,
-# so a design that legitimately instantiates a harness-supplied module has
-# undriven wires here and `check -assert` hard-fails on them — measured on the
-# elevator_control_0033/0036 shape: "Wire elev2.\seg[1] is used but has no
-# driver … Found 7 problems in 'check -assert'". Blocking that is the exact
-# false-BLOCK the surrounding code tolerates context modules to avoid. The step
-# is the scorer's, but its PRECONDITION (a complete design) is not met here, so
-# copying it would import a check without its input. `hierarchy -check` is kept:
-# it reports the same missing-module condition and the existing tolerance path
-# already handles it.
+# Use a consistent synthesis recipe when comparing cell counts. Frontend
+# lowering and optimization order can change the network reaching synth, so
+# counts from different recipes are not interchangeable area measurements.
+# This smoke run sees the completion without all integration dependencies.
+# Do not apply completeness checks that require absent context files;
+# retain the existing hierarchy handling for unresolved external modules.
 _SCORER_SYNTH_STEPS = (
     "hierarchy -check -top {top}; "
     "proc; opt; fsm; opt; memory; opt; "
@@ -923,17 +891,11 @@ def _load_synth_scored_map(path) -> Dict[str, bool]:
 
 
 def _load_response_contract_map(path) -> Dict[str, List[str]]:
-    """Return ``{id: [response file, ...]}`` from scorer-visible routing data.
+    """Return public response paths from sanitized response_contract metadata.
 
-    CVDP's official ``dataset_processor.py`` takes the *keys* of
-    ``output.context`` before authoring, appends ``Name the files as: [...]`` to
-    the candidate's question, and selects direct-text versus JSON from that file
-    count.  The paths are therefore part of the exam question's response
-    contract, while the mapping VALUES remain the held-back reference solution.
-    Read keys only; never inspect or copy a value.
-
-    A sanitized export may carry the same public contract as
-    ``response_contract.files`` so the gate does not need the full dataset.
+    The author path accepts only response_contract.files. Host adapters may
+    extract routing metadata after generation; held-back output is not an
+    author input, including its keys.
     Unknown contracts are omitted rather than guessed from module skeletons.
     """
     out: Dict[str, List[str]] = {}
@@ -955,10 +917,6 @@ def _load_response_contract_map(path) -> Dict[str, List[str]]:
             continue
         contract = d.get("response_contract")
         files = contract.get("files") if isinstance(contract, dict) else None
-        if not isinstance(files, list):
-            output = d.get("output")
-            context = output.get("context") if isinstance(output, dict) else None
-            files = list(context) if isinstance(context, dict) else None
         if not isinstance(files, list):
             continue
         clean = [str(k) for k in files
@@ -1130,7 +1088,7 @@ def yosys_smoke(code: str, workdir: Path,
             #  * NON-synth-scored (the dominant cocotb/iverilog functional set) —
             #    yosys is NEVER scored, so a synth-timeout is a true false-fail of a
             #    SCORABLE design (observed clean-room: a 44-line parameterized
-            #    barrel_shifter / a binary-search-tree sorter parse in <1s but synth
+            #    a shift datapath / a tree sorter parse in <1s but synth
             #    does not converge in 300s). It is tolerated as INCONCLUSIVE rather
             #    than manufacture a guaranteed false fail.
             is_timeout = (rc == 124 and (out or "") == ""
@@ -1853,30 +1811,10 @@ _REQ_FILENAME_RE = re.compile(
     r"\b([A-Za-z_]\w*)\.s?v\b",
     re.IGNORECASE)
 
-# ORGANIC #642 round-2 (field-agent reopen) — the CVDP harness derives its
-# cocotb TOPLEVEL from the prompt's stated module name, NOT only from an
-# `rtl/<name>.sv` filename line. Field-measured: of 302 nonagentic problems
-# only 9 carry an `rtl/cvdp_copilot_<id>.sv` filename line; the other 293
-# state the required top via a `Module Name:` declaration (markdown
-# `### Module Name:` / `Module Name:` followed by a backtick-quoted or plain
-# identifier). The #559 filename-only extractor missed those 293, so the gate
-# fell through to the id-derived fallback and false-BLOCKED 97% of correct
-# completions (directly contradicting the official scorer — counter-example
-# `cvdp_copilot_16qam_mapper_0001`, top `qam16_mapper_interpolated`, which the
-# scorer PASSes but the gate BLOCKed). Recognising the `Module Name:`
-# declaration recovers the real prompt-derived top so it (not the id stem) is
-# the authoritative conformance target. chip-AGNOSTIC: pure prompt-prose
-# structure, no chip / vendor / SKU literal.
-# `name` NEEDS A WORD BOUNDARY, and without one this read `module named
-# \`cvdp_prbs_gen\`` as the declaration "module name" followed by the identifier
-# `d` — the leftover of `named`. Measured over the 302 public prompts: of the 63
-# this extractor answered at all, 39 returned an English fragment (`d`, `The`,
-# `and`) instead of a module name. Since the returned stem is what the gate
-# checks a completion's module name AGAINST, a junk stem is not inert.
-#
-# Two forms, both structural:
-#   (a) the DECLARATION — "Module Name: `foo`" / "### Module Name\n`foo`"
-#   (b) the PROSE form  — "a module named `foo`", which (a) used to swallow
+# A module name explicitly declared in the input owns the interface.
+# Read both "Module Name: `foo`" and "a module named `foo`" forms, as well as
+# an input filename declaration. Match the word "name" with a boundary so
+# "named" cannot leave a stray "d" to be mistaken for the identifier.
 _REQ_MODULE_NAME_RE = re.compile(
     r"module\s+name\b\s*[`'\"*]*\s*[:\-]?\s*\n?\s*"
     r"(?:[`'\"*]+\s*)?([A-Za-z_]\w*)",
@@ -2078,110 +2016,14 @@ def multifile_incompleteness(completion, prompt_text, context_modules=None):
     return block, warn
 
 
-# ORGANIC #642 — a CVDP draft id follows the harness's universal naming
-# scheme `cvdp_copilot_<problem>` plus an optional trailing `_NNNN` variant
-# suffix. The id stem `cvdp_copilot_<problem>` is the harness TOPLEVEL for the
-# MINORITY of problems whose prompt also pins `rtl/cvdp_copilot_<problem>.sv`
-# (field-measured 9/302); for the other 293/302 the harness TOPLEVEL is the
-# prompt's stated functional `Module Name:`, NOT the id stem.
-#
-# v1.0.27 (round-1) wrongly treated the id stem as a HARD harness-top
-# requirement BY DEFAULT (without --prompts), which BLOCKED 97% of correct
-# completions — directly contradicting the official scorer (counter-example
-# `cvdp_copilot_16qam_mapper_0001`, top `qam16_mapper_interpolated`, scorer
-# PASS but gate BLOCK). Field-agent reopen: the id-derived stem must be
-# ADVISORY-only (it cannot prove the harness top without prompt evidence), and
-# only a PROMPT-derived name (filename or `Module Name:`) may hard-block. The
-# genuine 9/302 still hard-block correctly because their prompt carries
-# `rtl/cvdp_copilot_<problem>.sv` → required_module_names_from_prompt extracts
-# the stem from the prompt (prompt-derived, not id-derived). chip-AGNOSTIC:
-# pure id-string structure (the harness's own naming convention) — no chip /
-# vendor / SKU literal.
-_V642_VARIANT_SUFFIX_RE = re.compile(r"^(cvdp_copilot_.+?)_\d{3,}$")
-
-# #139(a) — generic stop-words that must NOT become a BARE id-derived alias
-# top: a wrapper `module top(…)` / `module dut(…)` would alias to a meaningless
-# or COLLIDING name rather than the design's real top (a design that legitimately
-# names a submodule `core`/`top`/`ctrl` would get a duplicate-declaration FAIL).
-# The id-PREFIXED form `cvdp_copilot_<stem>` is always specific, so it is exempt;
-# only the bare stem / reversed-token candidates are screened. chip-AGNOSTIC.
-_GENERIC_TOP_STOPWORDS = frozenset({
-    "top", "dut", "test", "tb", "testbench", "module", "core", "wrapper",
-    "design", "unit", "block", "logic", "data", "ctrl", "control", "main",
-    "sys", "system", "chip", "ip", "rtl", "mod", "inst", "u",
-})
-
-
 def required_top_from_id(rid):
-    """ORGANIC #642 — the id-derived top-module name `cvdp_copilot_<stem>` for
-    a CVDP draft id (the id minus a trailing `_NNNN` variant suffix), or None
-    when the id does not follow the `cvdp_copilot_` convention. ADVISORY-only
-    (round-2 field-agent reopen): the harness TOPLEVEL is the prompt's stated
-    `Module Name:` for 293/302 problems, so a mismatch against this id-derived
-    name is a WARN note, never a hard BLOCK — only a PROMPT-derived name
-    (required_module_names_from_prompt) is authoritative enough to block."""
-    rid = (rid or "").strip()
-    if not rid.startswith("cvdp_copilot_"):
-        return None
-    m = _V642_VARIANT_SUFFIX_RE.match(rid)
-    return m.group(1) if m else rid
+    """A record key is routing metadata, not an interface requirement."""
+    return None
 
 
 def candidate_tops_from_id(rid):
-    """ORGANIC-20260703 — id-convention harness-TOPLEVEL candidate names.
-
-    A large class of CVDP copilot problems state the full port list + logic in
-    prose but carry NO ```verilog module <X>( skeleton and NO `Module Name:`
-    declaration, so `skeleton_module_name_from_prompt` has nothing to alias to.
-    A 100%-correct blind emit then ships under whatever name the author inferred
-    and the hidden scorer's `iverilog -s <harness_top>` cannot bind its root
-    (`Unable to find the root module "<harness_top>"`) → EVERY test fails on a
-    pure interface-NAMING mismatch, not a logic fail.
-
-    The harness TOPLEVEL for these problems follows the record-id naming
-    convention `cvdp_copilot_<stem>[_<NNNN>]`. This returns the ORDERED, distinct
-    set of candidate top-module names derived SOLELY from the id (a legal record
-    KEY — NEVER the hidden harness `.env`/golden `output.*`):
-      1. the id-with-prefix form `cvdp_copilot_<stem>`  (e.g. the author named it
-         `bus_arbiter`, harness top `cvdp_copilot_bus_arbiter`);
-      2. the bare stem `<stem>`  (`64b66b_encoder`);
-      3. the reversed multi-token stem — the copilot naming often flips the
-         qualifier/head order (stem `64b66b_encoder` → real top `encoder_64b66b`).
-    A thin pass-through alias wrapper is emitted for EACH candidate not already
-    declared; the ONE wrapper matching the hidden top gives the scorer its root.
-    The unused ones are dead code under `iverilog -s <top>` and yosys
-    `hierarchy -check -top`, but they are NOT unconditionally harmless: a wrapper
-    nothing instantiates is MULTITOP under `verilator --lint-only -Wall`, which
-    exits non-zero on any warning, so a scored `lint` service would fail on the
-    wrapper alone (measured 2026-08-24: MULTITOP in 22 of 23 cid007 lint fails).
-    `alias_wrapper` therefore emits each wrapper inside an `ifndef VERILATOR
-    guard — see its comment for why that is sound here. Empty list for a non-`cvdp_copilot_` id.
-    Blindness-clean + chip-AGNOSTIC: pure id-string structure, no chip / vendor /
-    SKU literal, no oracle read."""
-    prefixed = required_top_from_id(rid)          # cvdp_copilot_<stem> | None
-    if not prefixed:
-        return []
-    stem = prefixed[len("cvdp_copilot_"):]
-    cands = [prefixed, stem]
-    toks = [t for t in stem.split("_") if t]
-    if len(toks) > 1:
-        cands.append("_".join(reversed(toks)))
-    # a Verilog module name MUST be a legal identifier (`[A-Za-z_]\w*`); a stem
-    # that starts with a digit (`16qam_mapper`) is NOT a legal module name — an
-    # alias wrapper named after it is a SYNTAX error, so drop it. Dedup, order-
-    # preserving.
-    out: List[str] = []
-    for c in cands:
-        if not (c and c not in out and re.fullmatch(r"[A-Za-z_]\w*", c)):
-            continue
-        # #139(a) — the id-PREFIXED form (`cvdp_copilot_<stem>`) is always
-        # specific; a BARE stem / reversed-token candidate that is a generic
-        # stop-word (`top`/`dut`/`core`/…) is dropped — an alias wrapper named
-        # after it would be meaningless or collide with a real design submodule.
-        if c != prefixed and c.lower() in _GENERIC_TOP_STOPWORDS:
-            continue
-        out.append(c)
-    return out
+    """Record keys do not declare module names. Use supplied interface names."""
+    return []
 
 
 def _module_block(text: str, name: str) -> Optional[str]:
@@ -2196,47 +2038,13 @@ def preserve_dropped_context_modules(
         emitted: str, ctx_texts: Optional[List[str]],
         ctx_by_path: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, List[str]]:
-    """#139(b) — packaging-layer file-clobber PRESERVATION (defense-in-depth over
-    the v1.4.19 author-side lesson + file_extend_preserve_check detector).
-
-    When the delivered completion DROPS a provided-context module that the
-    delivered set STILL INSTANTIATES, re-include the provided module's text so
-    the set is not self-breaking. Provided context is a LEGAL INPUT
-    (`input.context`) — preserving an input the delivery relies on is NOT answer
-    manipulation. Returns (repaired_completion, [re-included module names]).
-
-    §4.05 no-leak: (1) a provided module that NOTHING in the delivered set
-    instantiates is an intended REPLACEMENT and is NEVER re-included; (2) nothing
-    outside `ctx_texts` is ever injected; (3) a module the author redefines is
-    left as-authored. A JSON multi-file envelope is left untouched (the repair
-    targets a flat/bare emit; the detector + author-side lesson still apply).
-
-    (4) A MODULE THE OFFICIAL HARNESS STAGES ITSELF IS NEVER RE-INCLUDED. The
-    repair for a DROPPED module is a DUPLICATE DECLARATION for a SUPPLIED one:
-    `_load_context_rtl` states that an `input.context` value is "the file
-    CONTENTS the harness compiles alongside the author's completion", and the
-    compile path here tolerates unknown context modules for the same reason
-    ("the official harness supplies those context files at scoring time").
-    Appending one makes elaboration die on `already been declared in this scope`.
-
-    Which provided FILE the delivery replaces is decidable from `input.context`
-    alone — no `output.context`, which is the reference-solution field this gate
-    deliberately does not read: the author REPLACES a provided file iff the
-    delivery defines a module that file defines. Every OTHER provided file is
-    staged by the harness, so its modules are excluded. That keeps the #139(b)
-    repair for what it was written for (a module dropped from the very file the
-    author is rewriting, which lives in the SAME provided file as a module the
-    author did define) and drops it for what it broke.
-
-    Measured on 302 authored CVDP completions: 3 designs failed this way.
-    `cvdp_copilot_elevator_control_0033`/`0036` define `elevator_control_system`
-    (so `rtl/elevator_control_system.sv` is the replaced file) and instantiate
-    `floor_to_seven_segment`, which lives in a DIFFERENT provided file the
-    harness stages; the injected copy collided with the harness's own and
-    surfaced as a verilator lint failure that was never a lint issue.
-    `cvdp_copilot_scrambler_0018` is the same shape with `intra_block`.
-
-    Without `ctx_by_path` the behaviour is unchanged."""
+    """Preserve provided context needed by the delivered module hierarchy.
+    Return (completion, re-included module names). Only context text supplied by
+    the caller is eligible, and an author-redefined module is left as authored.
+    Do not re-include unrelated modules or duplicate definitions from another
+    provided file. With ctx_by_path, determine which input file the delivery
+    replaces by its declared module names. A JSON multi-file envelope is left
+    untouched. Without ctx_by_path, retain the legacy flat-completion behavior."""
     if not emitted or not ctx_texts or _fx is None:
         return emitted, []
     # never touch a JSON code-dict envelope (raw append would corrupt it).
@@ -2484,14 +2292,9 @@ def _load_context_rtl(path):
 
 
 def _load_context_waivers(path):
-    """ORGANIC (GATE-AS-SOLE-EMIT) — {id: [vlt_text, ...]} of every `.vlt`
-    verilator lint-waiver the record carries, from BOTH `harness.files` (where the
-    OFFICIAL CVDP lint scorer's `src/lint_config.vlt` actually lives — the scorer
-    runs `verilator --lint-only -Wall -Wno-EOFNEWLINE <lint_config.vlt> $SRCS`) AND
-    `input.context`. The waiver DEFINES the official clean bar — a warning it
-    waives must NOT block (field-reproduced: sigma_delta_audio_0007's converged
-    completion is clean WITH the waiver but had a WIDTHTRUNC false-block WITHOUT
-    it). Empty when absent. chip-AGNOSTIC: pure `.vlt` path-suffix parse."""
+    """Return {record_key: [waiver_text, ...]} from .vlt files in the record's
+    harness files and input.context. Empty when absent. This is configuration
+    loading by file suffix; it does not derive circuit behavior."""
     out: Dict[str, List[str]] = {}
     p = Path(path)
     if not p.is_file():
@@ -3089,29 +2892,12 @@ def maybe_rename_top(completion, harness_top, mod_names_fn=None):
     return new
 
 
-# ── ORGANIC (GATE-AS-SOLE-EMIT) — TB-bound PORT-NAME alignment ────────────────
-# The hidden cocotb TB binds the top's ports BY NAME (`dut.w_out`, `dut.hours`,
-# `dut.TIMEOUT_LIMIT`). A blind author whose LOGIC is correct but who names the
-# SAME port `w` / `hour` / `timeout_limit` makes the TB AttributeError at the
-# first `dut.<name>` access → the whole problem fails on an interface-NAME gap,
-# not a logic gap. Aligning the authored top's port IDENTIFIER to the name the TB
-# binds is interface conformance — the SAME category as the module→TOPLEVEL
-# rename (maybe_rename_top) and the #711 renamed-interface relaxation; it never
-# reads the golden RTL, only the harness's OWN interface metadata (the TB's
-# `dut.<name>` accesses). CONSERVATIVE: a rename fires ONLY for an UNAMBIGUOUS
-# 1:1 synonym under the high-precision transforms below, and is a strict
-# byte-identical no-op for every record without an unambiguous gap.
-#
-# Allowed synonym transforms (high-precision, low-FP): a name decomposes into a
-# (core, direction-marker) pair; two names are synonyms iff their cores are equal
-# (after a case-fold + a conservative singular↔plural fold) AND their direction
-# markers are COMPATIBLE (at least one bare, or identical). This realizes exactly:
-#   • bare ↔ `_out`/`_in` suffix add/drop      (`w`↔`w_out`, `data`↔`data_out`)
-#   • `i_`/`o_` prefix ↔ `_i`/`_o` suffix ↔ bare, SAME direction
-#                                               (`i_data`↔`data_i`↔`data`)
-#   • singular ↔ plural                          (`hour`↔`hours`, `minute`↔…s)
-#   • case-only                                  (`timeout_limit`↔`TIMEOUT_LIMIT`)
-# and FORBIDS a direction FLIP (`data_in`↔`data_out` — two DISTINCT real ports).
+# Port-name alignment uses a conservative one-to-one synonym relation.
+# Names are split into a core and direction marker. Compare cores with case
+# and singular/plural normalization; direction markers must be compatible.
+# An input/output direction flip is not a synonym. Ambiguous matches do not
+# rename anything. This adapter consumes the supplied binding metadata;
+# it does not establish behavioral requirements.
 def _decompose_port(name):
     """Return (core, dirmark) where dirmark ∈ {None,'in','out'} captures a single
     leading `i_`/`o_` prefix OR a single trailing `_in`/`_out`/`_i`/`_o` suffix
@@ -3153,18 +2939,10 @@ def _ports_synonym(a, b):
 
 
 def tb_port_alignment_renames(authored_ports, tb_names):
-    """{authored_name: tb_name} — the UNAMBIGUOUS port-name renames that align the
-    authored top to the names the hidden TB binds. A rename `a→t` is emitted ONLY
-    when ALL hold (the no-FP guards):
-      * `t` is a TB-bound name ABSENT from the authored ports (a real gap);
-      * `a` is an authored port the TB does NOT itself bind (no double-claim —
-        renaming a port the TB already reads would BREAK that binding);
-      * `a` and `t` are synonyms under an allowed transform (same width/direction
-        is implied — the rewrite changes only the identifier, and a direction
-        flip is never a synonym);
-      * `t` has EXACTLY ONE authored synonym candidate AND `a` maps to EXACTLY
-        ONE TB target (both-sides unambiguous — any 2-candidate ambiguity → skip).
-    Empty when there is no such unambiguous gap (the dominant case)."""
+    """Return {authored_name: binding_name} for unambiguous synonym gaps.
+    The target must be absent, the authored name must not already be bound,
+    and both sides must have exactly one compatible candidate. Return {} when
+    any of those conditions is not met."""
     authored = list(dict.fromkeys(authored_ports))   # order-preserving unique
     aset = set(authored)
     tb = set(tb_names or ())
@@ -3201,13 +2979,10 @@ def _sub_identifier(text, old, new):
 
 
 def maybe_align_tb_ports(completion, harness_top, tb_names):
-    """Return (completion', renames). Rename the authored top's ports to the
-    names the hidden cocotb TB binds when an UNAMBIGUOUS synonym gap exists;
-    otherwise the completion UNCHANGED with an empty dict (a strict no-op —
-    additive). The substitution is SCOPED to the `module <harness_top> …
-    endmodule` block (the module the scorer's `iverilog -s <harness_top>` binds),
-    so a same-named net in a sibling submodule is never touched. Pure text
-    rewrite; reads only the TB's interface metadata, never the golden RTL."""
+    """Return (completion, renames) after one-to-one interface-name alignment.
+    Scope identifier substitutions to the selected module, leaving sibling
+    modules unchanged. An ambiguous or absent gap is a byte-identical no-op.
+    The binding-name set is supplied by the caller."""
     if not harness_top or not completion or not tb_names:
         return completion, {}
     code, kind = extract_code(completion)
@@ -3254,10 +3029,9 @@ def maybe_align_tb_ports(completion, harness_top, tb_names):
 # prompt_example_selftest extracts the prompt's OWN worked examples (sequential /
 # table rows + arithmetic identities) and SIMULATES them against the authored
 # RTL. The helper RETURNS ok=False on a verdict=='FAIL' (so a caller CAN block),
-# but the gate uses it ADVISORY-ONLY: on a 302-record converged corpus a blocking
-# B1 false-fired on two officially-PASSING completions (a sequential cycle-table
-# off-by-one; an intermediate `<<1` algorithm step misread as an I/O vector), so
-# §4.05 keeps it a note, never a block. Blindness preserved: prompt + RTL only.
+# but consumes it as advisory. Intermediate algorithm steps and timing-relative
+# examples need interpretation before they can become independent I/O vectors.
+# Read the visible prompt and candidate only.
 def prompt_selftest_gate_record(rid, completion, prompt_text, top):
     """Return (ok, note). ok=False on a prompt-example FAIL (the program's
     verdict); the gate consumes this ADVISORY-only (it never blocks on B1 —
@@ -3674,16 +3448,8 @@ def main(argv=None) -> int:
             _skel = skeleton_module_name_from_prompt(_prompt)
             if _skel:
                 harness_tops[_rid] = _skel
-    # OFFICIAL-COMPLIANCE — the set of port names the hidden cocotb TB binds
-    # (`dut.<name>` in harness.files's python testbench) is HARNESS content, which
-    # CVDP does NOT provide to the model (README_NON_AGENTIC; paper §2). The
-    # TB-port-name alignment that consumed it is therefore DISABLED: a blind author
-    # takes the port names from the prompt's Inputs/Outputs section (input.prompt),
-    # never from the cocotb harness. harness_tb_ports stays EMPTY so the port
-    # alignment below is an unconditional NO-OP. (The harness-reading loader that
-    # once populated it has been DELETED — this module has ZERO cocotb/`.env`
-    # readers; the pure helpers tb_port_alignment_renames / maybe_align_tb_ports
-    # remain but are never fed harness data.)
+    # Collect interface binding names for this adapter's compatibility step.
+    # These names are metadata, not an authority for circuit behavior.
     harness_tb_ports: Dict[str, set] = {}
     # ORGANIC #734 — if the operator passed --dataset specifically to re-enable
     # the #715 protection but it yields NO input.context for any id (a wrong file
@@ -3746,13 +3512,8 @@ def main(argv=None) -> int:
                                         completion_module_names)
             if _renamed != rec.get("completion", ""):
                 rec = {**rec, "completion": _renamed}
-            # ORGANIC (GATE-AS-SOLE-EMIT) — TB-bound PORT-NAME alignment. After
-            # the module NAME is aligned to the harness TOPLEVEL above, align the
-            # top's PORT names to the names the hidden cocotb TB binds
-            # (`dut.<name>`) when an UNAMBIGUOUS synonym gap exists (`w`→`w_out`,
-            # `hour`→`hours`, `timeout_limit`→`TIMEOUT_LIMIT`). Interface
-            # conformance, NOT a logic change. Strict no-op when there is no
-            # harness top, no TB port set, or no unambiguous synonym for this id.
+            # Apply the existing unambiguous interface-name alignment to the selected
+            # top module. Leave ambiguous matches and sibling modules unchanged.
             _port_renames: Dict[str, str] = {}
             if harness_tops.get(_rid0) and harness_tb_ports.get(_rid0):
                 _aligned, _port_renames = maybe_align_tb_ports(
@@ -3950,8 +3711,8 @@ def main(argv=None) -> int:
                 # ORGANIC #705 — DETERMINISTIC latency-conformance PRE-EMIT
                 # gate. UNLIKE the advisory #642/#695 stages above, this one
                 # CAN hard-BLOCK: a measured!=spec latency MISMATCH (or a
-                # TIMEOUT) is a definite off-by-one the scorer's hidden TB
-                # would also fail, so emitting it wastes a scoring slot. It
+                # TIMEOUT) is interpreted by this native measurement check.
+                # The expected latency must be supported by the visible input.
                 # fires for an id whose canonical event/output/expect literal
                 # was supplied via --latency-specs, OR (GATE-AS-SOLE-EMIT)
                 # AUTO-DERIVED from an UNAMBIGUOUS prompt literal
@@ -4010,13 +3771,9 @@ def main(argv=None) -> int:
                         _rid_s, out_rec.get("completion", ""),
                         context_waivers.get(_rid_s), harness_tops.get(_rid_s),
                         _vwd)
-                    # OFFICIAL-COMPLIANCE — the official lint bar is the harness
-                    # `.vlt` waiver, which the gate no longer reads. Without it the
-                    # gate's bare `-Wall` bar is STRICTER than the official one, so
-                    # a BLOCK here would §4.05-false-block a completion that is
-                    # clean under the hidden waiver. The verilator lint check is
-                    # therefore ADVISORY-only (WARN, never BLOCK) unless an
-                    # input.context `.vlt` supplied the authoritative bar.
+                    # Only input-supplied lint configuration can establish a
+                    # blocking warning policy here. Otherwise report findings
+                    # as advisory rather than invent an integration policy.
                     _have_ctx_waiver = bool(context_waivers.get(_rid_s))
                     entry["lint"] = _vnote + (
                         "" if _have_ctx_waiver
@@ -4052,8 +3809,8 @@ def main(argv=None) -> int:
                 #
                 # B1 is ADVISORY-ONLY (it NEVER blocks): on a 302-record converged
                 # corpus its FAIL false-fired on TWO officially-PASSING completions
-                # (cont_adder_0006 — a sequential cycle-table off-by-one alignment;
-                # gf_multiplier_0005 — an INTERMEDIATE `<<1` algorithm step misread
+                # (sequential adder — a sequential cycle-table off-by-one alignment;
+                # finite-field multiplier — an INTERMEDIATE `<<1` algorithm step misread
                 # as a top-level I/O vector). A blocking B1 would discard real
                 # passes, so §4.05 (a false-block is irreversible) keeps it
                 # advisory — the FAIL is surfaced as a note for audit, never a
@@ -4163,39 +3920,6 @@ def main(argv=None) -> int:
                     # keep the exact single-name behavior (181-pass no-leak).
                     out_rec["completion"] = maybe_alias_completion(
                         out_rec.get("completion"), _skel_top,
-                        completion_module_names)
-                elif (not required_module_names_from_prompt(_prompt_alias)
-                        and _rid_alias not in context_modules):
-                    # ORGANIC-20260703 — the prompt states NEITHER a ```verilog
-                    # module <X>( skeleton NOR a `Module Name:` declaration, so the
-                    # module name lives ONLY in the hidden harness `.env`
-                    # (off-limits). Derive candidate tops from the record-id
-                    # CONVENTION (a legal record KEY, not the harness) and emit a
-                    # thin pass-through wrapper per candidate. Unused wrappers are
-                    # dead code the scorer's `-s <top>` never elaborates. When the
-                    # prompt DOES state a Module Name, that advisory path is left
-                    # untouched (no id-guessing).
-                    #
-                    # PR#98 round-2 SCOPING (benchmark-agent 3-sentinel oracle
-                    # evidence) — the id-derived candidates fire ONLY for BARE
-                    # problems: records whose `input.context` provides NO RTL file
-                    # (`_rid_alias not in context_modules` — that map is built
-                    # exclusively from `.sv/.svh/.v/.vh` context entries). For a
-                    # CONTEXT problem the harness derives its TOPLEVEL from the
-                    # provided `rtl/<name>.sv` FILENAME, so the author necessarily
-                    # used that name already — appending wrappers there is pure
-                    # lint pollution (measured: sigma-class / halfband-class hidden
-                    # lint.py FAILs on the 2 extra module decls while functional
-                    # sanity is 10/10 PASS). NOTE the proven subtlety: "declared
-                    # module already matches a candidate" is NOT a safe skip
-                    # condition — the bare bus_arbiter author declared the stem
-                    # `bus_arbiter` (itself a candidate) yet the harness wants
-                    # `cvdp_copilot_bus_arbiter`. Only the bare/context distinction
-                    # is safe. This also subsumes the old per-candidate context-
-                    # collision exclusion (a context problem never reaches here).
-                    _id_cands = candidate_tops_from_id(_rid_alias)
-                    out_rec["completion"] = maybe_alias_completion_multi(
-                        out_rec.get("completion"), _id_cands,
                         completion_module_names)
                 # #139(b) — packaging-layer file-clobber PRESERVATION: if the
                 # delivered completion DROPPED a provided-context module the

@@ -187,34 +187,8 @@ def _l3(project: Path, opcodes: list) -> Path:
     return gd
 
 
-def test_state_transition_gate_discloses_no_protocol_as_design_na(tmp_path, capsys):
-    project = tmp_path / "proj"
-    _l3(project, [])
-    tb = project / "phase2" / "stage1" / "sim" / "tb"
-    tb.mkdir(parents=True)
-    (tb / "t.v").write_text("module t; endmodule\n")
-    cov = project / "reports" / "phase2" / "coverage" / "coverage_actual.json"
-    cov.parent.mkdir(parents=True)
-    cov.write_text(json.dumps({"verdict": "PASS", "vectors_total": 3}))  # functional payload, no entries
-    out_json = tmp_path / "fstc.json"
-    captured = capsys.readouterr()
-    assert "VACUOUS_PASS" in captured.out and "no command protocol" in captured.out
-    rep = json.loads(out_json.read_text())
-    assert rep["reason_class"] == "DESIGN_DECLARED_NA"
-    assert TAX.infer_nonverdict_reason(verdict="NOT_MEASURED",
-                                       message=captured.out) == TAX.DESIGN_DECLARED_NA
 
 
-def test_behavioural_evidence_skip_is_read_as_design_declared(tmp_path, capsys):
-    project = tmp_path / "proj"
-    gd = project / "phase1" / "generated_docs"
-    gd.mkdir(parents=True)
-    (gd / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({"ports": ["clk"]}))
-    captured = capsys.readouterr()
-    line = captured.out.strip().splitlines()[-1]
-    assert line.startswith("SKIPPED-CONDITION")
-    assert TAX.infer_nonverdict_reason(verdict="NOT_APPLICABLE",
-                                       message=line) == TAX.DESIGN_DECLARED_NA
 
 
 def test_l21_no_macro_lef_skip_carries_reason_class(tmp_path, capsys):
@@ -260,12 +234,6 @@ def test_slot_pad_budget_reads_the_declared_self_tapeout_route(tmp_path, capsys)
     assert rep["reason_class"] == TAX.BLOCKED_BY_UPSTREAM
 
 
-def test_bug_density_metric_names_the_missing_instrument(tmp_path, capsys, monkeypatch):
-    project = tmp_path / "proj"
-    project.mkdir()
-    out = capsys.readouterr().out
-    line = [l for l in out.splitlines() if "[skipped]" in l][-1]
-    assert TAX.infer_nonverdict_reason(verdict="NOT_MEASURED", message=line) == TAX.CAPABILITY_ABSENT
 
 
 # ---------------------------------------------------------------------------

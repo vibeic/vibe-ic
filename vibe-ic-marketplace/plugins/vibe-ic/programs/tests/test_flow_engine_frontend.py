@@ -102,6 +102,244 @@ def test_owner_session_runs_one_window_for_all_result_readers(tmp_path, monkeypa
     assert json.loads((tmp_path / "steps/lint/phase2_one_shot.json").read_text()) == measured
 
 
+def _owner_output_fixture(project, names, reverse=False, aliased=False):
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit; endmodule\n")
+    outputs = [project / name for name in names]
+    for index, source in enumerate(outputs):
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(json.dumps({"declared_value": index}) + "\n")
+    listed = [*reversed(outputs)] if reverse else outputs
+    if aliased:
+        alias = project.parent / (project.name + "-alias")
+        alias.symlink_to(project, target_is_directory=True)
+        listed = [alias / source.relative_to(project) for source in listed]
+    report = project / "reports/orchestrator/phase2_one_shot.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"steps": [{"name": "rtl_gen", "status": "PASS",
+        "output_files": [str(source.relative_to(project)) if source.is_relative_to(project)
+                         else str(source) for source in [rtl, *listed]]}]}))
+    session = frontend.OwnerSession(project, {"delivery_target": "ip_hardmacro"})
+    session.executed = True
+    return session, project / "steps/author", outputs
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("paths,aliased", [
+    (("plugin_output/declaration.json", "declaration.json"), False),
+    (("block_a/generated/declaration.json", "block_b/generated/declaration.json"), False),
+    (("inputs/data/values.json", "outputs/data/values.json", "metadata/inputs"), False),
+    (("plugin_output/declaration.json", "declaration.json"), True),
+    (("steps/author/artifacts/declaration.json", "artifacts/declaration.json"), False),
+    (("steps/author/note.txt",), False),
+    (("steps/author/note.txt",), True),
+])
+def test_owner_retains_distinct_output_files(tmp_path, paths, aliased, reverse):
+    session, directory, outputs = _owner_output_fixture(tmp_path, paths, reverse, aliased)
+    original = {source: source.read_bytes() for source in outputs}
+    snapshots = []
+    for _ in range(2):
+        result = session.result(directory, "rtl_gen")
+        retained = [Path(path) for path in result["reports"]
+                    if Path(path).name in {source.name for source in outputs}]
+        assert len(set(retained)) == len(outputs)
+        assert {path.read_bytes() for path in retained} == set(original.values())
+        assert all(path.is_relative_to(directory) for path in retained)
+        assert all(source.read_bytes() == value for source, value in original.items())
+        for source in outputs:
+            if sum(other.name == source.name for other in outputs) > 1:
+                tail = source.relative_to(tmp_path).parts
+                assert any(path.parts[-len(tail):] == tail and path.read_bytes() == original[source]
+                           for path in retained)
+        assert all(path.read_bytes() == value for path, value in snapshots)
+        snapshots.extend((path, path.read_bytes()) for path in retained)
+    assert (directory / "unit.v").read_bytes() == (tmp_path / "phase2/stage1/rtl/unit.v").read_bytes()
+    assert (directory / "phase2_one_shot.json").read_bytes() == (
+        tmp_path / "reports/orchestrator/phase2_one_shot.json").read_bytes()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_owner_reenters_a_legacy_flat_publication(tmp_path, reverse):
+    names = ("inputs/data/values.json", "outputs/data/values.json", "metadata/inputs")
+    session, directory, outputs = _owner_output_fixture(tmp_path, names, reverse)
+    original = {source: source.read_bytes() for source in outputs}
+    directory.mkdir(parents=True)
+    (directory / "values.json").write_bytes(outputs[1].read_bytes())
+    (directory / "inputs").write_bytes(outputs[2].read_bytes())
+    result = session.result(directory, "rtl_gen")
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name in {source.name for source in outputs}]
+    assert len(set(retained)) == len(outputs)
+    assert {path.read_bytes() for path in retained} == set(original.values())
+    assert all(source.read_bytes() == value for source, value in original.items())
+    assert (directory / "inputs").read_bytes() == outputs[2].read_bytes()
+
+
+@pytest.mark.parametrize("occupied", ["namespace", "directory", "symlink", "hardlink"])
+def test_owner_publication_preserves_occupied_targets(tmp_path, occupied):
+    names = ("plugin_output/declaration.json", "declaration.json", "metadata/owner-outputs-2")
+    if occupied != "namespace":
+        names = ("input/value.json", "input/other.json")
+    session, directory, outputs = _owner_output_fixture(tmp_path, names)
+    original = {source: source.read_bytes() for source in outputs}
+    directory.mkdir(parents=True)
+    if occupied == "namespace":
+        (directory / "owner-outputs-1").write_text("retained before this publication\n")
+    elif occupied == "directory":
+        (directory / "value.json").mkdir()
+    elif occupied == "symlink":
+        (directory / "value.json").symlink_to(outputs[1])
+    else:
+        (directory / "value.json").hardlink_to(outputs[1])
+    result = session.result(directory, "rtl_gen")
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name in {source.name for source in outputs}]
+    assert len(set(retained)) == len(outputs)
+    assert {path.read_bytes() for path in retained} == set(original.values())
+    assert all(source.read_bytes() == value for source, value in original.items())
+    assert all(path.is_relative_to(directory) for path in retained)
+    if occupied == "namespace":
+        assert (directory / "owner-outputs-1").read_text() == "retained before this publication\n"
+        assert (directory / "owner-outputs-2").read_bytes() == outputs[2].read_bytes()
+
+
+def test_owner_publication_preserves_unlisted_hardlink_target(tmp_path):
+    session, directory, outputs = _owner_output_fixture(tmp_path, ("input/value.json",))
+    source = outputs[0]
+    original = source.read_bytes()
+    outside = tmp_path / "unrelated-existing-document.json"
+    outside.write_bytes(b"OUTSIDE MUST SURVIVE\n")
+    directory.mkdir(parents=True)
+    (directory / "value.json").hardlink_to(outside)
+
+    result = session.result(directory, "rtl_gen")
+
+    assert outside.read_bytes() == b"OUTSIDE MUST SURVIVE\n"
+    assert source.read_bytes() == original
+    retained = [Path(path) for path in result["reports"] if Path(path).name == source.name]
+    assert len(retained) == 1
+    assert retained[0].is_relative_to(directory)
+    assert retained[0].read_bytes() == original
+
+
+def test_reused_authoring_preserves_existing_hardlink_target(tmp_path):
+    session, directory, _ = _owner_output_fixture(tmp_path, ("input/value.json",))
+    session.executed = False
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    original = report.read_bytes()
+    outside = tmp_path / "outside-authoring.json"
+    outside.write_bytes(b"RETAINED AUTHORING MUST SURVIVE\n")
+    directory.mkdir(parents=True)
+    (directory / "reused_authoring.json").hardlink_to(outside)
+
+    result = session.result(directory, "rtl_gen")
+
+    assert outside.read_bytes() == b"RETAINED AUTHORING MUST SURVIVE\n"
+    assert report.read_bytes() == original
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name == "reused_authoring.json"]
+    assert len(retained) == 1
+    assert retained[0].read_bytes() == original
+
+
+def test_bounded_router_preserves_existing_hardlink_target(tmp_path):
+    route = {"entry_step": "1", "verify_through": "1", "delivery_target": "rtl",
+             "input_contract": "original"}
+    directory = tmp_path / "steps/requirements"
+    directory.mkdir(parents=True)
+    outside = tmp_path / "outside-router.json"
+    original = b'{"outside": "ROUTER MUST SURVIVE"}\n'
+    outside.write_bytes(original)
+    (directory / "router_selection.json").hardlink_to(outside)
+
+    result = frontend.OwnerSession(tmp_path, route).result(directory, "phase1")
+
+    assert outside.read_bytes() == original
+    assert len(result["reports"]) == 1
+    retained = Path(result["reports"][0])
+    assert retained.is_relative_to(directory)
+    assert json.loads(retained.read_text()) == route
+
+
+def test_owner_log_preserves_existing_hardlink_and_later_reader(tmp_path):
+    session, directory, _ = _owner_output_fixture(tmp_path, ("input/value.json",))
+    session.executed = False
+    rtl = tmp_path / "phase2/stage1/rtl/unit.v"
+    rtl.unlink()
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    original = report.read_bytes()
+    outside = tmp_path / "outside-owner.log"
+    outside.write_bytes(b"RETAINED LOG MUST SURVIVE\n")
+    directory.mkdir(parents=True)
+    (directory / "owner.log").hardlink_to(outside)
+    code = ("from pathlib import Path; import sys; "
+            f"Path(sys.argv[1]).write_bytes({original!r}); "
+            "Path(sys.argv[2]).write_text('module unit; endmodule\\n'); "
+            "sys.stdout.write('OWNER LOG FROM PRODUCER\\n')")
+    command = [sys.executable, "-c", code, str(report), str(rtl)]
+    with patch.object(session, "_command", return_value=command):
+        authored = session.result(directory, "rtl_gen", rerun=True)
+    checked = session.result(tmp_path / "steps/lint", "rtl_validate")
+
+    assert outside.read_bytes() == b"RETAINED LOG MUST SURVIVE\n"
+    for result in (authored, checked):
+        retained = [Path(path) for path in result["reports"] if Path(path).name == "owner.log"]
+        assert len(retained) == 1
+        assert retained[0].read_bytes() == b"OWNER LOG FROM PRODUCER\n"
+    assert session.log.is_file()
+
+
+def test_authoring_history_hole_preserves_previous_snapshot(tmp_path):
+    session, directory, _ = _owner_output_fixture(tmp_path, ("input/value.json",))
+    session.executed = False
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    original = report.read_bytes()
+    first = session.retain_authoring_report(report)
+    changed = {**json.loads(original), "retained_revision": 2}
+    report.write_text(json.dumps(changed, indent=2) + "\n")
+    second = session.retain_authoring_report(report)
+    previous = second.read_bytes()
+    first.unlink()
+    outside = tmp_path / "outside-history.json"
+    outside.hardlink_to(second)
+    report.write_bytes(original)
+
+    result = session.result(directory, "rtl_gen")
+
+    assert outside.read_bytes() == previous
+    assert second.read_bytes() == previous
+    assert report.read_bytes() == original
+    assert session.reused_authoring_path != second
+    assert session.reused_authoring_path.read_bytes() == original
+    retained = [Path(path) for path in result["reports"]
+                if Path(path).name == "reused_authoring.json"]
+    assert len(retained) == 1
+    assert retained[0].read_bytes() == original
+    assert session.retain_authoring_report(report) == session.reused_authoring_path
+
+
+def test_owner_report_survives_framework_result_publication(tmp_path):
+    import flow_engine as engine
+
+    _, directory, outputs = _owner_output_fixture(tmp_path, ("diagnostics/result.json",))
+    source = outputs[0]
+    original = source.read_bytes()
+    row = {"name": "author", "title": "author fixture", "when": "always",
+           "legacy_id": {"native": ["1"]}, "checks": [],
+           "tool": {"kind": "adapter", "function": "step_rtl_gen"}}
+    route = {"entry_step": "author", "verify_through": "author",
+             "delivery_target": "rtl", "input_contract": "original"}
+    with patch.object(frontend.OwnerSession, "_command", return_value=None):
+        result = engine.run(tmp_path, table={"steps": [row]}, route=route)
+    retained = [Path(path) for path in result["steps"][0]["reports"]
+                if Path(path).name == "result.json"]
+    assert len(retained) == 1
+    assert retained[0].read_bytes() == original
+    assert source.read_bytes() == original
+    assert json.loads((directory / "result.json").read_text())["name"] == "author"
+
+
 def test_owner_log_does_not_change_the_project_during_generation(tmp_path):
     report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
     report.parent.mkdir(parents=True)
@@ -150,6 +388,35 @@ def test_author_fallback_is_decided_by_produced_rtl(tmp_path, produced, owner_st
     session = frontend.OwnerSession(tmp_path, {"delivery_target": "ip_hardmacro"})
     result = flow_engine.ToolResult(**session.result(tmp_path / "steps/author", "rtl_gen"))
     assert flow_engine.evaluate(result, []) == ("PASS" if produced else "FAIL")
+
+
+def test_pending_author_handoff_keeps_actionable_detail_and_instructions(tmp_path):
+    import flow_engine
+
+    stage = tmp_path / "phase2/stage1"
+    stage.mkdir(parents=True)
+    skill = stage / "fallback_skill.md"
+    skill.write_text("Write the required RTL in phase2/stage1/rtl.\n")
+    guidance = stage / "lessons.md"
+    guidance.write_text("Follow the source clock and reset requirements.\n")
+    detail = f"No deterministic producer completed this design. Invoke `spec-to-rtl`. Read {skill}."
+    report = tmp_path / "reports/orchestrator/phase2_one_shot.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"steps": [{"name": "rtl_gen", "status": "PASS_WITH_WAIVERS",
+        "detail": detail, "extras": {"fallback_skill": "spec-to-rtl",
+            "fallback_skill_path": str(skill), "knowledge_paths": [str(guidance)]}}]}))
+    session = frontend.OwnerSession(tmp_path, {"delivery_target": "ip_hardmacro"})
+    session.executed = True
+    directory = tmp_path / "steps/rtl_authoring"
+    result = flow_engine.ToolResult(**session.result(directory, "rtl_gen"))
+
+    assert flow_engine.evaluate(result, []) == "FAIL"
+    assert detail in result.detail
+    assert detail in result.native_steps[0]["detail"]
+    for source in (skill, guidance):
+        retained = directory / source.name
+        assert str(retained) in result.reports
+        assert retained.read_text() == source.read_text()
 
 
 def test_public_entry_preserves_router_closure_without_a_stored_receipt(tmp_path, monkeypatch):

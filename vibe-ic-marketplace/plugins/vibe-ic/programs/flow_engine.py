@@ -94,6 +94,23 @@ def predicate(expression: str, features: dict) -> bool:
     return visit(ast.parse(expression, mode="eval").body)
 
 
+_DFT_FEATURES = {"requires_dft", "requires_scan", "early_atpg", "requires_path_atpg", "requires_sdd"}
+
+
+def dft_dependent(expression: str, table: dict) -> bool:
+    expressions, visited = [expression], set()
+    while expressions:
+        names = {node.id for node in ast.walk(ast.parse(expressions.pop(), mode="eval"))
+                 if isinstance(node, ast.Name)}
+        if names.intersection(_DFT_FEATURES):
+            return True
+        for name in names - visited:
+            if name in table.get("predicates", {}):
+                expressions.append(table["predicates"][name])
+        visited.update(names)
+    return False
+
+
 def design_text(project: Path) -> str:
     paths = sorted((project / "input/docs").glob("*.md"))
     prompt = project / "input/phase1_prompt.md"
@@ -191,6 +208,12 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     if "has_digital" not in explicit and profile.get("is_pure_analog") is True:
         features["has_digital"] = bool(profile.get("is_data_converter") or profile.get("is_mixed_signal"))
         sources["has_digital"] = "reports/ic_class.json#/is_pure_analog,is_data_converter,is_mixed_signal"
+    if features.get("has_analog") and "has_digital" not in explicit:
+        from analog_interface_classify import digital_datapath_absent
+        absent, reason, _ = digital_datapath_absent(project)
+        if absent:
+            features["has_digital"] = False
+            sources["has_digital"] = reason
     observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
             "isolation_cells", "level_shifters")
     observe("requires_scan", "L20", "scan_required", "scan_chains")
@@ -228,11 +251,16 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                     hard_ip=target == "ip_hardmacro", rtl_only=target == "rtl")
     if "requires_cts" not in explicit:
         features["requires_cts"] = bool(
-            (features["ic"] or features["hard_ip"] or features.get("assembly_only"))
+            features["has_digital"] and (features["ic"] or features["hard_ip"] or features.get("assembly_only"))
             and (read_json(docs / "L8_TIMING_WAVEFORM.json").get("clock_domains")
                  or read_json(docs / "L8_RTL_CONSTANTS.json").get("clock_domains")))
         if features["requires_cts"]:
             sources["requires_cts"] = "L8 timing/RTL constants #/clock_domains"
+    if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "UNDETERMINED":
+        for name in _DFT_FEATURES:
+            features[name] = True
+            sources[name] = "L20 intent UNDETERMINED: conservatively selected for NOT_MEASURED pending expert reading; not a declared fault model."
+        explicit.update(_DFT_FEATURES)  # Keep feature defaults from hiding pending rows.
     pending = dict(table.get("predicates", {}))
     for _ in range(len(pending) + 1):
         for key, expression in pending.items():
@@ -433,20 +461,29 @@ class NativeChain:
         from librelane.steps import Step, StepError, StepException
         for module in tool.get("imports", []):
             importlib.import_module(module)
+        repeat = tool.get("repeat_while_changed", {})
+
         def planned():
-            # A repair whose own reroute can leave new work repeats, as the
-            # native antenna repair does, until it reports no edit.
-            repeat = tool.get("repeat_while_changed", {})
+            limit = repeat.get("rounds")
             for name in tool.get("steps", []):
                 yield name, 1
                 if repeat and name == repeat["steps"][-1]:
-                    for round_number in range(2, repeat["rounds"] + 1):
+                    round_number = 2
+                    while limit is None or round_number <= limit:
                         if result.metrics.get(repeat["metric"]) != 1 or result.exit_code:
+                            break
+                        if limit is None and any(
+                                (not call["ran"] or call.get("exit_code"))
+                                and not (call.get("native_config_disabled") or call.get("native_no_change"))
+                                for call in result.native_steps):
                             break
                         for again in repeat["steps"]:
                             yield again, round_number
+                        round_number += 1
 
         for name, round_number in planned():
+            if repeat and repeat.get("rounds") is None and name == repeat["steps"][0]:
+                result.metrics.pop(repeat["metric"], None)
             unchanged = tool.get("skip_when_unchanged", [])
             if any(name in group["steps"] and result.metrics.get(group["metric"]) == 0
                    for group in ([unchanged] if isinstance(unchanged, dict) else unchanged)):
@@ -905,6 +942,13 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                                         time.perf_counter() - before)
     feature_sources = {}
     features = design_features(project, route, table, sources=feature_sources)
+    l20 = read_json(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json")
+    dft_intent = l20.get("fields", l20)
+    dft_pending = dft_intent.get("dft_intent_status") == "UNDETERMINED"
+    dft_reason = dft_intent.get("dft_intent_reason", "DFT intent requires Phase 1 expert reading.")
+    for record in dft_intent.get("dft_intent_evidence", []):
+        citation = record.get("source", {})
+        dft_reason += f" {citation.get('document', '')}:{citation.get('row_line', '')}: {record.get('literal', '')}"
     selected = select_steps(table, route, features, from_name, to_name)
     complete_selection = select_steps(table, route, features, None, None)
     chain = NativeChain(project, route, pdk=pdk)
@@ -1005,7 +1049,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         ready_reports()
         beginning = time.perf_counter()
         preparation = ToolResult()
-        if restore_directory is not None:
+        unresolved_dft = dft_pending and dft_dependent(row["when"], table)
+        if restore_directory is not None and not unresolved_dft:
             if chain.prepare() is None:
                 chain.restore(restore_directory)
                 if first > positions.get("die_floorplan_and_macros", first):
@@ -1024,6 +1069,11 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         context = {"row": row, "tool": tool, "preparation": preparation,
                    "config": chain.config,
                    "elapsed": time.perf_counter() - beginning + prepared.get(row["name"], (None, 0))[1]}
+        if unresolved_dft:
+            context["tool"] = {key: value for key, value in tool.items()
+                               if key not in {"report_readers", "check_readers", "steps"}}
+            publish(context, ToolResult(detail=dft_reason))
+            continue
         if kind in {"aggregate", "native_report"}:
             if kind == "aggregate" or tool["from"] in selected_names and tool["from"] not in results:
                 deferred.append(context)
@@ -1052,6 +1102,9 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             native = ToolResult(detail=tool.get("gap", "Native adapter is not available"))
         context.update(config=chain.config, elapsed=time.perf_counter() - beginning + prepared.get(row["name"], (None, 0))[1])
         publish(context, native)
+        if refresh_author and results[row["name"]]["status"] != "PASS":
+            print(native.detail, flush=True)
+            return write_summary()
     ready_reports()
     return write_summary()
 

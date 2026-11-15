@@ -763,7 +763,7 @@ def stamp_generated(text: str, emitter: str) -> str:
 
 
 def _emit_case_arithmetic_scenario(project: Path, ic_class, case: dict,
-                                   out_dir: Path, report) -> "Path | None":
+                                   out_dir: Path, report, *, sdc: "Path | None" = None) -> "Path | None":
     """An actual declared scenario; unsupported scope keeps the expert handoff."""
     name = str(case.get("name") or case.get("id") or "")
     if not _LEGAL_ID_RE.match(name):
@@ -773,7 +773,7 @@ def _emit_case_arithmetic_scenario(project: Path, ic_class, case: dict,
         return kept
     import arith_oracle_tb_gen as arith
     request: dict = {}
-    plan = arith.arithmetic_scenario_plan(project, ic_class, case, request=request)
+    plan = arith.arithmetic_scenario_plan(project, ic_class, case, request=request, observation_sdc=sdc)
     if plan is None:
         if request and report is not None:
             target = out_dir / f"{name}.v"
@@ -941,7 +941,8 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
                                    ports: "List[Tuple[str, str, str]]",
                                    out_dir: Path,
                                    report: "dict | None",
-                                   timescale: "str | None" = None) -> "Path | None":
+                                   timescale: "str | None" = None,
+                                   binding_cache=None) -> "Path | None":
     """G19 — emit a REAL self-checking TB for an L10 `known_answer_vector`.
 
     This is the emitter the capture exists for: the case carries a TYPED
@@ -963,7 +964,29 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
     kept = authored_oracle_preserved(out_dir, case.get("name", ""), report)
     if kept is not None:
         return kept
-    text, why = _ktb.emit_case_oracle_from_ports(case, dut_module, ports, timescale=timescale)
+    binding_cache = [] if binding_cache is None else binding_cache
+    if not binding_cache:
+        parameters = _ktb.dut_parameters(project, dut_module)
+        resolved, reason = ports, None
+        if parameters:
+            from flow_config import resolve_rtl_inputs
+            from professional_tb_gen import _native_top_ports
+            try:
+                selected, native_ports, reason = _native_top_ports(
+                    project, rtl=resolve_rtl_inputs(project).files, top=dut_module)
+                resolved = ([(port["dir"], f"[{port['numeric_width'] - 1}:0]" if port["numeric_width"] > 1 else "", port["name"])
+                             for port in native_ports] if selected == dut_module and native_ports else None)
+            except FileNotFoundError:
+                parameters = {}  # Preserve main's pre-existing top-resolution fallback.
+        binding_cache.append((parameters, resolved, reason))
+    parameters, ports, reason = binding_cache[0]
+    if ports is None:
+        if report is not None:
+            report.setdefault("known_answer_vector_unbound", []).append(
+                {"case": case.get("name"), "reason": reason})
+        return None
+    binding = {"parameters": parameters}
+    text, why = _ktb.emit_case_oracle_from_ports(case, dut_module, ports, timescale=timescale, **binding)
     if not text:
         # The design may state its transport — opentitan_aes does: "經自建 TB
         # 由 TL-UL register interface 驅動". A peripheral whose interface is a
@@ -971,7 +994,7 @@ def _emit_case_known_answer_vector(project: Path, case: dict, dut_module: str,
         # the normal case, not the end of it. Second route, same fail-closed
         # contract, and it drives what the design says it is driven over.
         text, why2 = _ktb.emit_case_register_bus(project, case, dut_module,
-                                                 ports)
+                                                 ports, **binding)
         if not text:
             why = f"{why}; register-bus route: {why2}"
     if not text:
@@ -1365,8 +1388,9 @@ def _in_flow_testbench(project: Path, name: str) -> "Path | None":
     for ext in (".v", ".sv"):
         f = tb_dir / f"{name}{ext}"
         try:
-            if f.is_file() and ORACLE_NONE_MARKER not in f.read_text(
-                    errors="replace"):
+            if (f.resolve().is_relative_to(Path(project).resolve()) and f.is_file()
+                    and ORACLE_NONE_MARKER not in f.read_text(
+                    errors="replace")):
                 return f
         except OSError:
             return f        # unreadable: not evidence of absence
@@ -1381,7 +1405,8 @@ def _input_file_leaves(project: Path) -> "set":
         return leaves
     for f in root.rglob("*"):
         try:
-            if f.is_file() and _input_safe(f.relative_to(Path(project)).parts):
+            if (f.resolve().is_relative_to(root.resolve()) and f.is_file()
+                    and _input_safe(f.relative_to(Path(project)).parts)):
                 leaves.add(f.name.lower())
         except (OSError, ValueError):
             continue
@@ -1797,7 +1822,7 @@ def _emit_case_delivered_oracle(project: Path, case: dict, out_dir: Path,
     return dst
 
 
-def oracle_provenance(project: Path) -> dict:
+def oracle_provenance(project: Path, *, sdc: "Path | None" = None) -> dict:
     """Per-case: was this testbench AUTHORED, GENERATED, or a SUBSTANCE FLOOR?
 
     R-0915-89(ii). `authored_oracle_preserved` already recognises a delivered
@@ -1896,7 +1921,7 @@ def oracle_provenance(project: Path) -> dict:
         if str(case.get('name') or case.get('id') or '') in authored:
             continue
         request: dict = {}
-        arith.arithmetic_scenario_plan(project, _detect_ic_class(project), case, request=request)
+        arith.arithmetic_scenario_plan(project, _detect_ic_class(project), case, request=request, observation_sdc=sdc)
         if request:
             requests.append(request)
     if requests:
@@ -1937,7 +1962,8 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
                   scaffold: bool = True,
                   case_stated: bool = False,
                   case_ids: "list[str] | None" = None,
-                  dut_ports: "List[Tuple[str, str, str]] | None" = None) -> int:
+                  dut_ports: "List[Tuple[str, str, str]] | None" = None,
+                  sdc: "Path | None" = None) -> int:
     """ORGANIC #797 — importable producer entry point. Emit one unit TB per L10
     test case under `<project>/sim/tb/`, optionally KIND-SCOPED.
 
@@ -2034,6 +2060,7 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
     ic_class = _detect_ic_class(project)
     scope = scaffold_kind_scope(kind)
     emitted = 0
+    known_answer_binding = [({}, ports, None)] if dut_ports is not None else []
     for c in cases:
         # ORGANIC #761 — the REAL oracle emitters run for EVERY case. Both are
         # content-keyed and fail-closed (a closed-form declared function for the
@@ -2050,7 +2077,8 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
         wrote = _emit_case_delivered_oracle(project, c, out_dir, report)
         if wrote is None:
             wrote = _emit_case_known_answer_vector(project, c, dut_module,
-                ports, out_dir, report, timescale="1ns/1ps" if dut_ports is not None else None)
+                ports, out_dir, report, timescale="1ns/1ps" if dut_ports is not None else None,
+                binding_cache=known_answer_binding)
         if wrote is None:
             # R-0915-113(2) — the design may state its transport as a plain
             # memory-mapped register bus and state BOTH halves of the vector
@@ -2059,7 +2087,7 @@ def emit_unit_tbs(project: Path, top: str = "chip_top",
             wrote = _emit_case_stated_vector_bus(project, c, dut_module,
                                                  ports, out_dir, report)
         if wrote is None:
-            wrote = _emit_case_arithmetic_scenario(project, ic_class, c, out_dir, report)
+            wrote = _emit_case_arithmetic_scenario(project, ic_class, c, out_dir, report, sdc=sdc)
         if wrote is None and any(r['case'] == (c.get('name') or c.get('id'))
                                  for r in report.get('arithmetic_scenario_requests', [])):
             # A generic arithmetic PASS cannot fulfill a declared scenario.
@@ -2670,6 +2698,7 @@ def main() -> int:
                    help='emit/run only this declared case; repeat for an explicit selection')
     p.add_argument('--output-dir', type=Path,
                    help='fresh isolated project-local output for --case --run')
+    p.add_argument('--sdc', type=Path, help='selected native SDC for generated interface drive and capture timing')
     args = p.parse_args()
     if not args.run and (args.case_ids is not None or args.output_dir is not None):
         p.error('isolated --case/--output-dir selection requires --run')
@@ -2692,7 +2721,7 @@ def main() -> int:
                            for p in protected)):
                 p.error('--output-dir must be a fresh non-symlink project-local directory')
             emitted = emit_unit_tbs(args.project, args.top, args.kind, report,
-                out_dir=args.output_dir / 'tb', scaffold=False, case_ids=args.case_ids)
+                out_dir=args.output_dir / 'tb', scaffold=False, case_ids=args.case_ids, sdc=args.sdc)
             if emitted != len(args.case_ids):
                 print('[NOT_EXECUTED] selected case emission incomplete', file=sys.stderr)
                 return 2
@@ -2721,7 +2750,7 @@ def main() -> int:
             print(f"    {c['state']:8s} {c['name']} {c['message']}")
         return 0 if (rep["failed"] == 0 and rep["errored"] == 0) else 1
     try:
-        emitted = emit_unit_tbs(args.project, args.top, args.kind, report)
+        emitted = emit_unit_tbs(args.project, args.top, args.kind, report, sdc=args.sdc)
     except Exception as e:
         print(f"[FAIL] testbench_gen: L10 parse failed: {e}")
         return 1

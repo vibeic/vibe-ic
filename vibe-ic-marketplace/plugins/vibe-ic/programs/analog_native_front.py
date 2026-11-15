@@ -336,12 +336,24 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         netlist = bdir / (name + '.sp')
         testbench = bdir / ('tb_' + name + '.sp')
         provenance = bdir / 'netlist_provenance.json'
-        if not netlist.is_file():
+        topology_path = bdir / 'topology.json'
+        generated = False
+        if netlist.is_file() and topology_path.is_file():
+            from analog_a3_netlist_emit import PRODUCER, PROVENANCE_SCHEMA
+            marker = rf'^\*\s+_provenance: producer={re.escape(PRODUCER)} schema={PROVENANCE_SCHEMA}\s*$'
+            generated = bool(re.search(marker, netlist.read_text(errors='replace'), re.MULTILINE))
+        if generated:
+            from analog_native_sim import _active_runs
+            active = _active_runs(options, name)
+            if active or name in (options.get('active_blocks') or []):
+                return finish('NOT_MEASURED', 'existing native jobs are running; generated netlist was not changed',
+                              executions=active)
+        if not netlist.is_file() or generated:
             args = [project, '--block', name]
             if options.get('pdk'):
                 args.extend(['--pdk', options['pdk']])
-            if options.get('container') or options.get('transport') == 'LOCAL':
-                # An empty LOCAL selection must survive the emitter's legacy
+            if options.get('container') or options.get('transport') in ('LOCAL', 'HOST'):
+                # An empty local selection must survive the emitter's legacy
                 # named-container CLI default.
                 args.extend(['--container', options.get('container') or ''])
             failure = failed(call('analog_a3_netlist_emit.py', args), 'A05_NETLIST_PRODUCER')
@@ -373,13 +385,12 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                 return failure
         try:
             from flow_native_analog import _spec_rows
-            from analog_real_corner_sweep import normalize_spec_label
-            measurements = {}
-            for spec in _spec_rows(block):
-                binding = spec.get('measurement')
-                if isinstance(binding, dict) and str(binding.get('analysis', '')).upper() == 'OP':
-                    key = normalize_spec_label(spec.get('name', ''), block.get('type')) or spec.get('name', '')
-                    measurements[key] = binding
+            from analog_a3_netlist_emit import op_measurements
+            topology = _read(bdir / 'topology.json')
+            measurement_ir = {} if cfg.get('op_deck') else dict(topology)
+            measurement_ir['block_type'] = (block.get('type') or block.get('block_type')
+                                            or topology.get('block_type'))
+            measurements = op_measurements(measurement_ir, {'specs': _spec_rows(block)})
             if cfg.get('op_deck'):
                 deck = _file(project, cfg['op_deck'])
                 text = deck.read_text()
@@ -392,7 +403,7 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                 with tempfile.NamedTemporaryFile(mode='w', prefix='native-op-', suffix='.sp',
                                                  dir=bdir, delete=False) as handle:
                     handle.write(_op_deck(testbench.read_text(),
-                                          topology=_read(bdir / 'topology.json'),
+                                          topology=topology,
                                           subckt=str(cfg.get('dut_subckt') or name),
                                           measurements=measurements))
                     deck = Path(handle.name)

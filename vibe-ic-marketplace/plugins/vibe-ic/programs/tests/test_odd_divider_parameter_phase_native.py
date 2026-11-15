@@ -51,6 +51,16 @@ initial begin
 end endmodule''')
 
 
+@pytest.mark.parametrize("width_clause", [
+    "Each phase uses a 2-bit counter.",
+    "Each phase uses a 6-bit counter. Each phase uses an 8-bit counter.",
+])
+def test_incompatible_counter_storage_declines(width_clause):
+    prompt = odd_prompt("pre", default=7, module="storage_unit") + width_clause
+    assert counter.synth(prompt, top="storage_unit") is None
+    assert chain.try_emit_ex(prompt, top="storage_unit")[1] is None
+
+
 
 @pytest.mark.parametrize("suffix", [
     "Decode the current counter value before incrementing; output is low on the counter wrap edge.",

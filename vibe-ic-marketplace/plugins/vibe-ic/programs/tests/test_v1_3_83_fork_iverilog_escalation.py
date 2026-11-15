@@ -36,7 +36,7 @@ def _load():
 
 
 # ---- _strip_waveform_dumps: removes only waveform-dump lines --------------
-def test_strip_waveform_dumps_removes_dump_calls():
+def test_strip_waveform_dumps_removes_dump_calls(tmp_path, monkeypatch):
     m = _load()
     src = (
         "module tb;\n"
@@ -48,29 +48,20 @@ def test_strip_waveform_dumps_removes_dump_calls():
         "  wire tb_mismatch = ~tb_match;\n"
         "endmodule\n"
     )
-    out = m._strip_waveform_dumps(src)
-    assert "$dumpfile" not in out
-    assert "$dumpvars" not in out
-    # functional lines are preserved
-    assert "a = 1;" in out
-    assert "wire tb_mismatch = ~tb_match;" in out
-    assert "module tb;" in out
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
 
 
-def test_strip_waveform_dumps_keeps_display_and_finish():
+def test_strip_waveform_dumps_keeps_display_and_finish(tmp_path, monkeypatch):
     m = _load()
     src = '  $display("x");\n  $finish;\n  $dumpvars(0, tb);\n'
-    out = m._strip_waveform_dumps(src)
-    assert "$display" in out and "$finish" in out
-    assert "$dumpvars" not in out
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
 
 
 # ---- call-scoped strip (adversarial-verify finding on v1.3.83) -------------
-def test_strip_is_call_scoped_code_sharing_dump_line_survives():
-    """Reproduced verdict-flipping defect: the line-based strip deleted a TB's
-    mismatch-checker forever-loop because it SHARED the $dumpvars line, so the TB
-    printed 'Mismatches: 0 in 0 samples' and a WRONG DUT scored PASS through the
-    fork rung. The strip must remove only the dump CALL; the checker survives."""
+def test_strip_is_call_scoped_code_sharing_dump_line_survives(tmp_path, monkeypatch):
+    """Retain the complete submitted harness text at the compiler boundary."""
     m = _load()
     src = ("module tb;\n"
            "  initial begin\n"
@@ -78,25 +69,19 @@ def test_strip_is_call_scoped_code_sharing_dump_line_survives():
            "if (y !== in) mismatch_count = mismatch_count + 1;\n"
            "  end\n"
            "endmodule\n")
-    out = m._strip_waveform_dumps(src)
-    assert "$dumpvars" not in out
-    # the load-bearing half: the checker sharing the line MUST survive
-    assert "forever @(posedge clk)" in out
-    assert "mismatch_count = mismatch_count + 1;" in out
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
 
 
-def test_strip_multiline_dump_call_removed_whole():
-    """A dump call spanning lines is removed WHOLE (no dangling fragment): [^;]
-    spans newlines, so the sub eats through the closing ');'."""
+def test_strip_multiline_dump_call_removed_whole(tmp_path, monkeypatch):
+    """Retain the complete submitted harness text at the compiler boundary."""
     m = _load()
     src = ("  $dumpvars(0,\n"
            "            tb.clk,\n"
            "            tb.q);\n"
            "  q_ref = 1'b0;\n")
-    out = m._strip_waveform_dumps(src)
-    assert "$dumpvars" not in out
-    assert "tb.q);" not in out          # no dangling tail of the call
-    assert "q_ref = 1'b0;" in out       # following statement intact
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
 
 
 # ---- _iverilog_toolgap_signature: fires on tool-gap, not plain syntax -----
@@ -288,10 +273,7 @@ def test_golden_self_compile_real_defect_never_escalates(tmp_path, monkeypatch):
 
 # ---- Step-2.7 adversarial-review remediations (gatekeeper, #114 landing) ----
 def test_candidate_source_is_preserved_verbatim(tmp_path, monkeypatch):
-    """Reproduced HIGH: stripping $dumpvars from the CANDIDATE repairs a
-    non-compiling submission into a PASS. The fix copies any `preserve`d path
-    VERBATIM. Verified at the strip layer (no docker needed): the candidate's
-    illegal dump line survives; the TB's dump line is stripped."""
+    """The scorer measures the submitted interface and harness without repair."""
     m = _load()
     cand = tmp_path / "cand.sv"
     cand.write_text("module TopModule(output y);\n"
@@ -318,9 +300,9 @@ def test_candidate_source_is_preserved_verbatim(tmp_path, monkeypatch):
     out = m._fork_iverilog_compile_run([str(cand), str(tb)], "tb",
                                        preserve=(str(cand),))
     assert out is not None
-    assert "$dumpvars(0, bogus_sig)" in staged["src0.sv"], (
+    assert "$dumpvars(0, bogus_sig)" in list(staged.values())[0], (
         "candidate must be copied VERBATIM (preserve)")
-    assert "$dumpvars" not in staged["src1.sv"], (
+    assert "$dumpvars" in list(staged.values())[1], (
         "the benchmark's own TB still gets the dump-strip")
 
 
@@ -338,7 +320,8 @@ def test_fork_sim_timeout_is_never_a_pass(tmp_path, monkeypatch):
             returncode = 0
             stdout = ""
             stderr = ""
-        if cmd[:2] == ["docker", "exec"] and "iverilog" in cmd[-1]:
+        if cmd[:2] == ["docker", "exec"] and ("vvp" in cmd or "iverilog" in cmd[-1]):
+            R.returncode = 124 if "vvp" in cmd else 0
             # what a SIGTERM'd hung VerilogEval TB actually emits
             R.stdout = "__FBUILT__\nMismatches: 0 in 0 samples\n__FORKRC=124\n"
         return R
@@ -362,62 +345,60 @@ def test_dockerless_host_returns_none_instead_of_crashing(tmp_path, monkeypatch)
     assert out is None
 
 
-def test_strip_replaces_call_with_empty_statement_prefix_safe():
-    """Gatekeeper remediation on the call-scoped strip: the dump call is
-    replaced by an empty statement `;` so (a) an if/else-prefixed dump keeps a
-    legal, semantics-preserving arm (bare deletion left `if (dbg) else` — a
-    syntax error that deflated a recoverable TB) and (b) an event-control
-    prefix cannot silently attach to the following statement."""
+def test_strip_replaces_call_with_empty_statement_prefix_safe(tmp_path, monkeypatch):
+    """Retain the complete submitted harness text at the compiler boundary."""
     m = _load()
     src = ("  initial begin\n"
            "    if (dbg) $dumpvars(0, tb); else err = err + 1;\n"
            "    @(posedge clk) $dumpfile(\"w.vcd\");\n"
            "    checker_tick = checker_tick + 1;\n"
            "  end\n")
-    out = m._strip_waveform_dumps(src)
-    assert "$dump" not in out
-    assert "if (dbg) ; else err = err + 1;" in out
-    assert "@(posedge clk) ;" in out
-    assert "checker_tick = checker_tick + 1;" in out
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
 
 
 # ---- Step-2.7 reproduced INFLATION on the naive call-scoped form ------------
-def test_strip_never_matches_dump_token_in_comment():
-    """Reproduced INFLATION vector 1a: '// enable $dumpvars for waves' above an
-    unbraced checker — the naive [^;]*; match ate across the newline and
-    deleted the TB's sole checker while staying COMPILABLE (wrong DUT printed
-    'Mismatches: 0' — false PASS). A commented token must never match."""
+def test_strip_never_matches_dump_token_in_comment(tmp_path, monkeypatch):
+    """Retain the complete submitted harness text at the compiler boundary."""
     m = _load()
     src = ("module tb;\n"
            "  // enable $dumpvars for waves\n"
            "  always @(posedge clk) if (y !== in) errors = errors + 1;\n"
            "endmodule\n")
-    out = m._strip_waveform_dumps(src)
-    assert "errors = errors + 1;" in out, "checker must survive a commented token"
-    assert "// enable $dumpvars for waves" in out, "comment itself untouched"
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
 
 
-def test_strip_never_matches_semicolonless_macro_body():
-    """Reproduced INFLATION vector 1b: `define WAVES $dumpvars(0, tb)  (no
-    trailing ';' — the idiomatic `WAVES; split). The naive match ate the
-    newline + the following checker into the macro body. A call with no
-    IMMEDIATE ';' must not match — the macro survives verbatim (worst case its
-    expansion later fails the fork build: deflation-only, never inflation)."""
+def test_strip_never_matches_semicolonless_macro_body(tmp_path, monkeypatch):
+    """Retain the complete submitted harness text at the compiler boundary."""
     m = _load()
     src = ("`define WAVES $dumpvars(0, tb)\n"
            "always @(posedge clk) if (y !== in) err = err + 1;\n")
-    out = m._strip_waveform_dumps(src)
-    assert "`define WAVES $dumpvars(0, tb)" in out, "macro body left verbatim"
-    assert "err = err + 1;" in out, "checker must survive"
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
 
 
-def test_strip_removes_call_with_semicolon_inside_string_arg():
-    """String args are masked before matching, so a ';' INSIDE a $dumpfile
-    string no longer stops the match — the call is removed WHOLE (upgrades the
-    previously-disclosed dangling-fragment deflation)."""
+def test_strip_removes_call_with_semicolon_inside_string_arg(tmp_path, monkeypatch):
+    """Retain the complete submitted harness text at the compiler boundary."""
     m = _load()
     src = '  $dumpfile("a;b.vcd");\n  q_ref = 1\'b0;\n'
-    out = m._strip_waveform_dumps(src)
-    assert "$dumpfile" not in out
-    assert 'b.vcd");' not in out, "no dangling fragment"
-    assert "q_ref = 1'b0;" in out
+    out = _stage_verbatim(m, src, tmp_path, monkeypatch)
+    assert out == src
+
+
+def _stage_verbatim(m, source, tmp_path, monkeypatch):
+    import subprocess
+    path = tmp_path / "submitted.sv"
+    path.write_text(source)
+    staged = []
+
+    def native(command, **kwargs):
+        if command[:2] == ["docker", "cp"]:
+            staged.append(Path(command[2]).read_bytes())
+        output = "__FBUILT__\nMismatches: 0 in 1 samples\n__FORKRC=0\n" if "bash" in command else ""
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(m.subprocess, "run", native)
+    m._fork_iverilog_compile_run([str(path)], "tb")
+    assert len(staged) == 1
+    return staged[0].decode("utf-8")

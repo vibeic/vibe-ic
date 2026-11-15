@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""The history-register-reset-to-a-constant advisory.
+"""Constant-reset history is a structural observation, not an input contract.
 
-Distilled from a blind CVDP failure, specified in full, and then NOT SHIPPED —
-after which the same design failed again in the next clean-room round by the
-identical mechanism, byte for byte. This file is the difference between a
-record and enforcement.
-
-The tests also pin the honest limit: the signature does NOT separate the defect
-from legitimate use, so every finding is WARN and the check never blocks.
+Neither a constant reset nor sampling the source determines which post-reset
+events or intervals the design input considers valid. No source-only pattern
+may prescribe a rewrite or produce a behavior verdict.
 """
 import subprocess
 import sys
@@ -51,15 +47,16 @@ endmodule
 
 def test_the_defect_shape_is_reported():
     f, status = check_text(DEFECT)
-    assert status == "FAIL" and len(f) == 1, f
+    assert status == "NOT_MEASURED" and len(f) == 1, f
     assert f[0].symbol == "prev"
-    assert "prev <= sig" in f[0].message, "the message must name the repair"
+    assert "prev <= sig" not in f[0].message
+    assert "input" in f[0].message
 
 
 def test_resetting_the_history_to_its_source_is_silent():
     """The fix the message recommends must actually satisfy the check."""
     f, status = check_text(FIXED)
-    assert not f and status == "PASS", f
+    assert not f and status == "NOT_MEASURED", f
 
 
 def test_a_plain_pipeline_register_is_not_a_history_register():
@@ -79,7 +76,7 @@ def test_findings_are_advisory_and_the_cli_does_not_fail(tmp_path):
     which fails). What separates them lives in the stimulus, not the RTL.
     """
     f, _ = check_text(DEFECT)
-    assert all(x.severity == "WARN" for x in f), (
+    assert all(x.severity == "INFO" for x in f), (
         "an ERROR finding would make _structural_finding_gate BLOCK the emit, "
         "and this signature cannot carry that weight")
     src = tmp_path / "m.v"
@@ -90,7 +87,7 @@ def test_findings_are_advisory_and_the_cli_does_not_fail(tmp_path):
     assert "EDGE_HISTORY_RESET_TO_CONSTANT" in cp.stdout
     strict = subprocess.run([sys.executable, str(PROG), str(src), "--strict"],
                             capture_output=True, text=True, timeout=60)
-    assert strict.returncode == 1, "--strict exists for callers that want a stop"
+    assert strict.returncode == 0, "a flag cannot supply a missing rearming contract"
 
 
 def test_falling_edge_and_xor_spellings_are_recognised():
