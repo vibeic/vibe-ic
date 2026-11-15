@@ -34,11 +34,9 @@ the narrowest width elsewhere on the layer are never segment geometry.
     ), OR
   * a supplied **jmax JSON** (see schema below).
 
-Because the foundry Jmax is calibrated to a target lifetime, we also report a
-Black's-equation RELATIVE lifetime headroom  (Jmax / J) ** n  (n≈2) per the
-current-density term of  MTTF = A * J^-n * exp(Ea / kT).  Absolute MTTF needs
-Ea / T / A constants that a LEF does not carry, so only the relative headroom
-(honest, un-fabricated) is reported.
+Only supplied current/geometry and Jmax comparisons are reported. A current-density
+ratio and a generic exponent do not constitute a measured lifetime; lifetime
+requires a calibrated reliability producer and its native report.
 
 Honest §4.05 rules — a missing input is NEVER a fabricated PASS and NEVER the
 old decap-count proxy:
@@ -953,8 +951,7 @@ def _screen_segment(seg: Dict[str, Any], table: Dict[str, Dict[str, Any]],
                     "cuts": seg["native_cuts"],
                     "density_A_per_um2": density, "value": density,
                     "limit": limit, "utilization": util,
-                    "geometry_source": "bound_native_current_density",
-                    "lifetime_ratio": _lifetime_ratio(util, blacks_n)}
+                    "geometry_source": "bound_native_current_density"}
         # The native tool owns its effective cut population. Offline inputs
         # keep the conservative whole-branch screen; no VIA-master count is
         # substituted for the measured native branch.
@@ -968,8 +965,7 @@ def _screen_segment(seg: Dict[str, Any], table: Dict[str, Dict[str, Any]],
                 "current_A": cur, "value_A_per_cut": value,
                 **({"cuts": cuts, "geometry_source": "bound_native_current_density"}
                    if cuts is not None else {}),
-                "limit_A_per_cut": limit, "utilization": util,
-                "lifetime_ratio": _lifetime_ratio(util, blacks_n)}
+                "limit_A_per_cut": limit, "utilization": util}
 
     entry = table.get(l0)
     if entry is None:
@@ -1013,19 +1009,7 @@ def _screen_segment(seg: Dict[str, Any], table: Dict[str, Dict[str, Any]],
         "density_A_per_um2": dens_areal,
         "density_A_per_um": dens_per_width,
         "value": value, "limit": limit, "utilization": util,
-        "lifetime_ratio": _lifetime_ratio(util, blacks_n),
     }
-
-
-def _lifetime_ratio(util: float, n: float) -> Optional[float]:
-    """Black's-equation RELATIVE lifetime headroom vs the Jmax reference:
-    MTTF ∝ J^-n  ⇒  (Jmax/J)^n = (1/util)^n. util=0 → unbounded (None)."""
-    if util <= 0:
-        return None
-    try:
-        return (1.0 / util) ** n
-    except OverflowError:
-        return None
 
 
 _PDK_REGISTRY = Path(__file__).with_name("pdk_registry.json")
@@ -1358,7 +1342,6 @@ def evaluate(em_path: Optional[Path], jmax_path: Optional[Path],
     n_total = n_screened = n_unscreened = 0
     offenders: List[Dict[str, Any]] = []
     worst_util = -1.0
-    min_life: Optional[float] = None
     per_layer: Dict[str, Dict[str, Any]] = {}
     unscreened_reasons: Dict[str, int] = {}
     unscreened_by_net_layer: Dict[str, int] = {}
@@ -1428,9 +1411,6 @@ def evaluate(em_path: Optional[Path], jmax_path: Optional[Path],
         pl["max_utilization"] = max(pl["max_utilization"], r["utilization"])
         if r["utilization"] > worst_util:
             worst_util = r["utilization"]
-        lr = r.get("lifetime_ratio")
-        if lr is not None and (min_life is None or lr < min_life):
-            min_life = lr
         if r["status"] == "offender":
             offenders.append(r)
 
@@ -1442,7 +1422,6 @@ def evaluate(em_path: Optional[Path], jmax_path: Optional[Path],
         "unscreened_by_net_layer": unscreened_by_net_layer,
         "unmeasured_shape_families": unmeasured_shape_families,
         "worst_utilization": (round(worst_util, 6) if worst_util >= 0 else None),
-        "worst_case_lifetime_ratio": (round(min_life, 4) if min_life is not None else None),
         "per_layer": {k: {"segments": v["segments"],
                           "max_utilization": round(v["max_utilization"], 6)}
                       for k, v in sorted(per_layer.items())},
@@ -1523,10 +1502,7 @@ def evaluate(em_path: Optional[Path], jmax_path: Optional[Path],
     rep["findings"].append({
         "severity": "INFO", "rule": "EM_CURRENT_DENSITY_UNDER_JMAX",
         "message": (f"all {n_screened} screened segment(s) below Jmax with "
-                    f"margin {margin}; worst utilization {worst_util:.4f} "
-                    f"(worst-case Black's lifetime headroom "
-                    f"{min_life:.2f}x)" if min_life is not None else
-                    f"all {n_screened} screened segment(s) below Jmax")})
+                    f"margin {margin}; worst utilization {worst_util:.4f}")})
     return "PASS", rep
 
 
@@ -1589,8 +1565,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help=f"guardband fraction, PASS iff J < Jmax*(1-margin) "
                          f"(default {_DEFAULT_MARGIN})")
     ap.add_argument("--blacks-n", type=float, default=_DEFAULT_BLACKS_N,
-                    help=f"Black's-equation current-density exponent "
-                         f"(default {_DEFAULT_BLACKS_N})")
+                    help="Legacy compatibility option; no lifetime estimate is reported")
     ap.add_argument("--net", default=None,
                     help="net name hint when the CSV has no net column")
     ap.add_argument("--top-offenders", type=int, default=20,

@@ -97,7 +97,8 @@ def test_all_under_jmax_pass(tmp_path):
     assert rep["verdict"] == "PASS"
     assert rep["pass"] is True
     assert rep["summary"]["segments_screened"] == 3
-    assert rep["summary"]["worst_case_lifetime_ratio"] is not None
+    assert "lifetime_ratio" not in json.dumps(rep)
+    assert "Black's lifetime" not in json.dumps(rep)
 
 
 def test_all_under_jmax_pass_via_tech_lef(tmp_path):
