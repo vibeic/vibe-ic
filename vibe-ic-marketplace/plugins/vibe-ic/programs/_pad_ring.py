@@ -775,46 +775,6 @@ def bond_resistor_paths(subckts, cell: str, bond: str) -> Dict[str, List[str]]:
     return {port: paths[port] for port in ports if port != bond and port in paths}
 
 
-def parse_verilog_rail_bridges(text: str) -> Dict[str, List[Tuple[str, str]]]:
-    """Identity connections of a PDK model made only of inouts and assigns.
-
-    An expression, conditional or active device model is not a connector.
-    The caller still verifies these terminals against the selected IO LEF
-    and Liberty voltages and must instantiate the declared connector.
-    """
-    import _hdl_code_text as hct
-    code = hct.strip_hdl_comments_and_strings(text)
-    out = {}
-    for module in _V_MODULE_RE.finditer(code):
-        body = re.sub(r"^\s*\([^;]*\)\s*;", "", module.group(2), count=1)
-        inouts = set()
-        def declaration(match):
-            inouts.update(x.strip() for x in match.group(1).split(","))
-            return ""
-        body = re.sub(r"\binout\s+([A-Za-z_][\w\s,]*)\s*;", declaration, body)
-        pairs = []
-        def connection(match):
-            pairs.append((match.group(1), match.group(2)))
-            return ""
-        body = re.sub(r"\bassign\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*;",
-                      connection, body)
-        if not body.strip() and pairs and all(a in inouts and b in inouts
-                                             for a, b in pairs):
-            out[module.group(1)] = pairs
-    return out
-
-
-# ── BUSSED PORTS of the IO library's own Verilog ──────────────────────────
-# A LEF lists a bus bit by bit (`DM[0]`, `DM[1]`, ...) and says nothing about
-# which end is the MSB; a named connection cannot select one bit. The IO
-# library's Verilog declares the range, so it is what a concatenation is
-# ordered by.
-_V_MODULE_RE = re.compile(r"\bmodule\s+([A-Za-z_]\w*)(.*?)\bendmodule\b", re.S)
-_V_BUS_DECL_RE = re.compile(
-    r"\b(?:input|output|inout)\s+(?:(?:wire|reg|tri|logic|signed)\s+)*"
-    r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*([A-Za-z_][\w\s,]*?)\s*(?=[;,)])")
-
-
 def discover_io_verilog(pdk_root: Optional[str] = None,
                         pdk: Optional[str] = None, reader=None) -> List[Path]:
     """The IO library's Verilog models, sibling `verilog/` of its `lef/`."""
@@ -827,26 +787,95 @@ def discover_io_verilog(pdk_root: Optional[str] = None,
     return list(out.values())
 
 
-def parse_verilog_bus_ports(text: str) -> Dict[str, Dict[str, Tuple[int, int]]]:
-    """`{module: {port: (msb, lsb)}}` for every port declared with a constant
-    integer range. Comments and strings are blanked first; a range that is not
-    two integer literals is not read (its bits stay undeclared)."""
-    import _hdl_code_text as _hct
-    code = _hct.strip_hdl_comments_and_strings(text)
-    out: Dict[str, Dict[str, Tuple[int, int]]] = {}
-    for m in _V_MODULE_RE.finditer(code):
-        buses: Dict[str, Tuple[int, int]] = {}
-        for d in _V_BUS_DECL_RE.finditer(m.group(2)):
-            rng = (int(d.group(1)), int(d.group(2)))
-            for name in re.split(r"\s*,\s*", d.group(3).strip()):
-                if re.fullmatch(r"[A-Za-z_]\w*", name) and name not in (
-                        "input", "output", "inout"):
-                    buses.setdefault(name, rng)
-        if buses:
-            out.setdefault(m.group(1), {}).update(
-                {k: v for k, v in buses.items()
-                 if k not in out.get(m.group(1), {})})
-    return out
+
+@contextmanager
+def verilog_design(paths, *, defines=(), include_dirs=(), top=None, options=()):
+    """Keep native port or selected-body objects inside their owning Design."""
+    from pyosys import libyosys as ys
+    from librelane.scripts.pyosys import ys_common  # noqa: F401
+
+    design = ys.Design()
+    files = [str(path) for path in paths]
+    try:
+        if files:
+            for path in files:
+                with Path(path).open("rb"):
+                    pass
+            if top is None:
+                design.add_blackbox_models(files, includes=include_dirs, defines=defines)
+            else:
+                design.read_verilog_files(
+                    files, top=top, synth_parameters=(), includes=include_dirs,
+                    defines=defines, use_slang=True,
+                    slang_arguments=("--no-proc", *options))
+        yield design
+    finally:
+        design.reset()
+
+
+def rail_connections(module):
+    """Direct scalar inout identities, or None when the native body is unproven."""
+    if (any(name.str() == "\\blackbox" and module.get_bool_attribute(name)
+            for name in module.attributes) or module.processes or module.memories):
+        return None
+    wires = list(module.wires_.values())
+    if not wires or any(not wire.port_input or not wire.port_output or wire.width != 1
+                        for wire in wires):
+        return None
+    ports = {name.str() for name in module.ports}
+    assignments = list(module.connections())
+    for cell in module.cells_.values():
+        if cell.type.str() != "$buf":
+            return None
+        connections = {name.str(): signal for name, signal in cell.connections().items()}
+        if set(connections) != {"\\A", "\\Y"}:
+            return None
+        assignments.append((connections["\\Y"], connections["\\A"]))
+    pairs = []
+    for left, right in assignments:
+        left_bits, right_bits = list(left.bits()), list(right.bits())
+        if len(left_bits) != 1 or len(right_bits) != 1:
+            return None
+        bits = [left_bits[0], right_bits[0]]
+        if any(bit.wire is None or bit.offset != 0 or bit.wire.name.str() not in ports
+               for bit in bits):
+            return None
+        pairs.append(tuple(bit.wire.name.str().removeprefix("\\") for bit in bits))
+    return sorted(pairs)
+
+
+def rail_model_connections(paths, top, *, defines=(), include_dirs=(), options=()):
+    """An optional body query may fail natively without terminating its caller."""
+    import json
+    import subprocess
+    import sys
+    import vibeic_temp as tempfile
+
+    if not paths:
+        return None
+    request = {"paths": [str(path) for path in paths], "top": top,
+               "defines": list(defines), "include_dirs": [str(path) for path in include_dirs],
+               "options": list(options)}
+    code = """import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from _pad_ring import verilog_design, rail_connections
+request = json.loads(sys.argv[2])
+with verilog_design(**request) as design:
+    result = rail_connections(design.modules_["\\\\" + request["top"]])
+Path(sys.argv[3]).write_text(json.dumps(result))
+"""
+    with tempfile.TemporaryDirectory(prefix="rail_model_") as folder:
+        result = Path(folder) / "connections.json"
+        process = subprocess.run(
+            [sys.executable, "-c", code, str(Path(__file__).parent), json.dumps(request), str(result)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if process.stdout:
+            print(process.stdout, file=sys.stderr, end="")
+        if process.returncode or not result.is_file():
+            return None
+        pairs = json.loads(result.read_text())
+        return [tuple(pair) for pair in pairs] if pairs is not None else None
 
 
 _LITERAL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")

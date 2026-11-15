@@ -2603,7 +2603,8 @@ def test_gls_annotates_the_native_delay_field_for_each_rc_corner(tmp_path, corne
     assert result["native_steps"][0]["status"] == "PASS", result
 
 
-def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path):
+@pytest.mark.parametrize("physical", [False, True])
+def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path, physical):
     if not all(shutil.which(tool) for tool in ("iverilog", "vvp", "cocotb-config")):
         pytest.skip("Native Icarus and cocotb are required")
     import re
@@ -2611,6 +2612,17 @@ def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path):
     project, directory = tmp_path / "project", tmp_path / "run"
     directory.mkdir()
     state, config = gls_fixture(project, cocotb=True)
+    if physical:
+        model = Path(config["CELL_VERILOG_MODELS"][0])
+        model.write_text(model.read_text() + "module utility(inout rail); endmodule\n")
+        lef = project / "utility.lef"
+        lef.write_text("MACRO utility\n CLASS CORE SPACER ;\n PIN rail\n"
+                       " DIRECTION INOUT ;\n USE POWER ;\n END rail\nEND utility\n")
+        config["CELL_LEFS"] = [str(lef)]
+        netlist = Path(state["nl"])
+        netlist.write_text(netlist.read_text().replace("endmodule", "wire rail;\n"
+            "utility physical_cell(.rail(rail));\nendmodule"))
+    originals = {path: path.read_bytes() for path in (Path(state["nl"]), Path(state["sdf"]["nom_tt"]))}
     benches = []
     for index in range(5):
         bench = project / f"phase2/stage1/sim/tb_case_{index}.py"
@@ -2634,6 +2646,8 @@ def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path):
     compiles = sum(len(re.findall(r"(?m)^(?:\S*/)?iverilog -o ", Path(record["log"]).read_text()))
                    for record in commands.records)
     assert compiles == 1, f"Native Icarus compiled {compiles} times for 45 replays"
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+    assert {path: path.read_bytes() for path in originals} == originals
 
 
 @pytest.mark.parametrize("different", [False, True])
@@ -2937,7 +2951,7 @@ def test_gls_accepts_native_physical_cell_models(tmp_path, connected):
     ("supply", False), ("ansi_supply", False), ("comb", False),
     ("power_only", False), ("power_only", True), ("power_only_active", False),
 ])
-def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
+def test_gls_retains_empty_physical_library_cells(tmp_path, kind, different):
     if not all(shutil.which(name) for name in ("yosys", "iverilog", "vvp")):
         pytest.skip("Native Yosys and Icarus are required")
     project, directory = tmp_path / "project", tmp_path / "run"
@@ -2971,22 +2985,20 @@ def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
     assert result["metrics"]["sdf_annotation_errors"] == 0
     assert result["metrics"]["sdf_delays_applied"] > 0
     omitted = json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"]
-    assert omitted == (["utility"] if kind in {"spacer", "tap"} else [])
+    assert omitted == []
     assert {path: path.read_bytes() for path in originals} == originals
-    if omitted:
-        assert "physical_0" not in (directory / "signal_netlist.v").read_text()
 
 
 @pytest.mark.parametrize("kind,different,expected", [
-    ("passive", False, "PASS"), ("passive", True, "FAIL"),
+    ("passive", False, "FAIL"), ("passive", True, "FAIL"),
     ("logic", False, "FAIL"), ("state", False, "FAIL"),
     ("signal", False, "FAIL"), ("constant", False, "FAIL"),
     ("init", False, "FAIL"), ("io", False, "FAIL"),
     ("macro", False, "FAIL"), ("conditional", False, "FAIL"),
     ("unused_signal", False, "FAIL"), ("ansi", False, "FAIL"),
-    ("header_macro", False, "FAIL"),
+    ("header_macro", False, "FAIL"), ("delayed", False, "FAIL"),
 ])
-def test_gls_omits_only_passive_supply_connectors(tmp_path, kind, different, expected):
+def test_gls_retains_supply_connectors_with_unmodeled_pins(tmp_path, kind, different, expected):
     if not all(shutil.which(name) for name in ("yosys", "iverilog", "vvp")):
         pytest.skip("Native Yosys and Icarus are required")
     project, directory = tmp_path / "project", tmp_path / "run"
@@ -3008,6 +3020,7 @@ def test_gls_omits_only_passive_supply_connectors(tmp_path, kind, different, exp
         "unused_signal": "assign p1=p0; assign g1=g0;",
         "ansi": "assign p1=p0; assign g1=g0;",
         "header_macro": "assign p1=p0; assign g1=g0;",
+        "delayed": "assign #5 p1=p0; assign g1=g0;",
     }[kind]
     names = "p0,p1,g0,g1" + (",unused" if kind == "unused_signal" else "")
     declarations = ("input p0; output p1; inout g0,g1;" if kind == "io" else f"inout {names};")
@@ -3041,14 +3054,83 @@ def test_gls_omits_only_passive_supply_connectors(tmp_path, kind, different, exp
     assert result["native_steps"][0]["status"] == expected, result
     assert netlist.read_bytes() == original
     assert Path(state["sdf"]["nom_tt"]).read_bytes() == original_sdf
-    if kind == "passive":
-        summary = json.loads((directory / "gls.json").read_text())
-        assert summary["physical_only_types_omitted"] == ["connector"]
-        assert result["metrics"]["sdf_delays_applied"] > 0
-        assert result["metrics"]["sdf_annotation_errors"] == 0
-        assert bool(result["metrics"]["gls_failures"]) == different
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+
+
+@pytest.mark.parametrize("agree", [True, False])
+def test_gls_passive_connector_uses_the_actual_bench_include_context(tmp_path, agree):
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    bench_directory = project / "phase2/stage1/sim"
+    (bench_directory / "rail_context.vh").write_text("`define BENCH_RAIL_ALIAS\n")
+    model = project / "connector.v"
+    model.write_text('`include "rail_context.vh"\n'
+        'module connector(inout p0,p1,g0,g1);\n'
+        '`ifdef BENCH_RAIL_ALIAS\nassign p1=p0; assign g1=g0;\n'
+        '`else\nassign p1=~p0; assign g1=g0;\n`endif\nendmodule\n')
+    config["PAD_VERILOG_MODELS"] = [str(model)]
+    lef = project / "physical.lef"
+    lef.write_text("MACRO connector\n" + "".join(
+        f" PIN {pin}\n  DIRECTION INOUT ;\n  USE {use} ;\n END {pin}\n"
+        for pin, use in [("p0", "POWER"), ("p1", "POWER"),
+                         ("g0", "GROUND"), ("g1", "GROUND")]) + "END connector\n")
+    config["PAD_LEFS"] = [str(lef)]
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("endmodule", "wire v0,v1,g0,g1,aux;\n"
+        "connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux(aux));\nendmodule"))
+    originals = {path: path.read_bytes() for path in (model, netlist, Path(state["sdf"]["nom_tt"]))}
+    tool = {}
+    if not agree:
+        other = project / "other_bench"
+        other.mkdir()
+        (other / "rail_context.vh").write_text("")
+        (other / "tb_unit.v").write_bytes((bench_directory / "tb_unit.v").read_bytes())
+        tool["testbenches"] = [str(bench_directory / "tb_unit.v"), str(other / "tb_unit.v")]
+    result = gls(project, directory, tool, Commands(directory), state=state, config=config)
+    assert all(row["status"] == "FAIL" for row in result["native_steps"]), result
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+    assert {path: path.read_bytes() for path in originals} == originals
+
+
+@pytest.mark.parametrize("lowered", [False, True])
+def test_gls_retains_unknown_connector_in_bench_macro_context(tmp_path, lowered):
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    if lowered:
+        rtl = project / "phase2/stage1/rtl"
+        rtl.mkdir()
+        (rtl / "rail_package.sv").write_text("package rail_package; parameter FLAG=1; endpackage\n")
+        bench.write_text("`define SUPPORT_ALIAS\nimport rail_package::*;\n" + bench.read_text())
+        selector = "`ifdef SUPPORT_ALIAS\nassign p1=p0;\n`else\nassign p1=~p0;\n`endif\n"
     else:
-        assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+        bench.write_text("`define BENCH_ACTIVE\n" + bench.read_text())
+        selector = "`ifdef BENCH_ACTIVE\nassign p1=~p0;\n`else\nassign p1=p0;\n`endif\n"
+    model = project / "connector.v"
+    model.write_text("module connector(inout p0,p1,g0,g1);\n" + selector
+                     + "assign g1=g0; endmodule\n")
+    config["PAD_VERILOG_MODELS"] = [str(model)]
+    lef = project / "physical.lef"
+    lef.write_text("MACRO connector\n" + "".join(
+        f" PIN {pin}\n  DIRECTION INOUT ;\n  USE {use} ;\n END {pin}\n"
+        for pin, use in [("p0", "POWER"), ("p1", "POWER"),
+                         ("g0", "GROUND"), ("g1", "GROUND")]) + "END connector\n")
+    config["PAD_LEFS"] = [str(lef)]
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("endmodule", "wire v0,v1,g0,g1,aux;\n"
+        "connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux(aux));\nendmodule"))
+    originals = {path: path.read_bytes() for path in (model, bench, netlist, Path(state["sdf"]["nom_tt"]))}
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "FAIL", result
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+    if lowered:
+        lowered_bench = directory / "corner_1/bench_support.v"
+        assert lowered_bench.is_file()
+        assert "SUPPORT_ALIAS" not in lowered_bench.read_text()
+        assert result["native_steps"][0]["testbench_support"]
+    assert {path: path.read_bytes() for path in originals} == originals
 
 
 def test_gls_uses_the_native_sdc_clock(tmp_path):
@@ -3454,3 +3536,92 @@ def test_native_eqy_blackbox_boundary_proves_pad_connections(tmp_path, change):
     remainder = next(step for step in result["native_steps"] if step["name"] == "Yosys.Wrapper")
     assert remainder["status"] == ("FAIL" if change in {"disconnect", "pg", "master", "directional_outputs_join", "undefined_control"} else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
+
+
+def test_gls_keeps_a_type_with_an_active_parameter_override(tmp_path):
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    model = Path(config['CELL_VERILOG_MODELS'][0])
+    model.write_text(model.read_text() + '''
+module utility #(parameter DRIVE=0)(rail);
+  inout rail;
+  generate if (DRIVE) assign rail=1'b0; endgenerate
+endmodule
+''')
+    lef = project / 'physical.lef'
+    lef.write_text('MACRO utility\n CLASS CORE SPACER ;\n PIN rail\n'
+                   ' DIRECTION INOUT ;\n USE POWER ;\n END rail\nEND utility\n')
+    config['CELL_LEFS'] = [str(lef)]
+    netlist = Path(state['nl'])
+    netlist.write_text(netlist.read_text().replace('endmodule', '''
+wire dummy;
+utility passive(.rail(dummy));
+utility #(.DRIVE(1)) active(.rail(y));
+endmodule'''))
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result['native_steps'][0]['status'] == 'FAIL', result
+    assert 'utility' not in json.loads((directory / 'gls.json').read_text())['physical_only_types_omitted']
+
+
+@pytest.mark.parametrize('kind', ['passive', 'ansi', 'header_macro'])
+def test_gls_keeps_a_connector_with_an_unknown_pin_on_live_logic(tmp_path, kind):
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    model = project / 'connector.v'
+    if kind == 'ansi':
+        header = 'module connector(inout p0,p1,g0,g1);\n'
+    elif kind == 'passive':
+        header = 'module connector(p0,p1,g0,g1); inout p0,p1,g0,g1;\n'
+    else:
+        library = Path(config['CELL_VERILOG_MODELS'][0])
+        library.write_text(library.read_text() + '\n`define CONNECTOR_PORTS p0,p1,g0,g1\n')
+        header = 'module connector(`CONNECTOR_PORTS); inout p0,p1,g0,g1;\n'
+    model.write_text(header + 'assign p1=p0; assign g1=g0;\nendmodule\n')
+    config['PAD_VERILOG_MODELS'] = [str(model)]
+    lef = project / 'physical.lef'
+    lef.write_text('MACRO connector\n' + ''.join(
+        f' PIN {pin}\n DIRECTION INOUT ;\n USE {use} ;\n END {pin}\n'
+        for pin, use in [('p0', 'POWER'), ('p1', 'POWER'), ('g0', 'GROUND'), ('g1', 'GROUND')])
+        + 'END connector\n')
+    config['PAD_LEFS'] = [str(lef)]
+    netlist = Path(state['nl'])
+    netlist.write_text(netlist.read_text().replace('endmodule', '''
+wire v0,v1,g0,g1;
+connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux0(y),.aux1(a));
+endmodule'''))
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result['native_steps'][0]['status'] == 'FAIL', result
+    assert 'connector' not in json.loads((directory / 'gls.json').read_text())['physical_only_types_omitted']
+
+
+def test_gls_keeps_connector_when_testbench_observes_unknown_pin(tmp_path):
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    model = project / 'connector.v'
+    model.write_text('module connector(inout p0,p1,g0,g1);\nassign p1=p0; assign g1=g0;\nendmodule\n')
+    config['PAD_VERILOG_MODELS'] = [str(model)]
+    lef = project / 'physical.lef'
+    lef.write_text('MACRO connector\n' + ''.join(
+        f' PIN {pin}\n DIRECTION INOUT ;\n USE {use} ;\n END {pin}\n'
+        for pin, use in [('p0', 'POWER'), ('p1', 'POWER'), ('g0', 'GROUND'), ('g1', 'GROUND')])
+        + 'END connector\n')
+    config['PAD_LEFS'] = [str(lef)]
+    netlist = Path(state['nl'])
+    netlist.write_text(netlist.read_text().replace('endmodule', '''
+wire v0,v1,g0,g1,aux0,aux1;
+connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux0(aux0),.aux1(aux1));
+endmodule'''))
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+    bench.write_text(bench.read_text().replace('endmodule', '''
+initial begin
+  #1; force dut.aux0 = 1'b1;
+  #1; if (dut.aux0 !== 1'b1) $fatal(1, "hierarchical net failed");
+  release dut.aux0;
+end
+endmodule'''))
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result['native_steps'][0]['status'] == 'FAIL', result
+    assert 'connector' not in json.loads((directory / 'gls.json').read_text())['physical_only_types_omitted']

@@ -224,8 +224,8 @@ def receiver_ring(tmp_path, monkeypatch):
     spice = _write(tmp_path / "pads.spice", "\n".join(
         f".subckt {master} {bond} {' '.join(rails)}\nR0 {bond} {rail} 1\n.ends"
         for master, (bond, rail) in feeds.items()))
-    model = (f"module {bridge}(QUIET, CORE);\ninout QUIET, CORE;\n"
-             "assign QUIET = CORE;\nendmodule\n")
+    model = _write(tmp_path / "connector.v", f"module {bridge}(QUIET, CORE);\ninout QUIET, CORE;\n"
+                   "assign QUIET = CORE;\nendmodule\n")
     library = {"classes": classes, "sizes": {master: (10, 20) for master in classes},
                "roles": roles, "prefix": "neutral__", "sources": {},
                "terminals": {receiver: "BOND", **{master: bond
@@ -233,7 +233,8 @@ def receiver_ring(tmp_path, monkeypatch):
                "libs": [liberty], "root": str(tmp_path), "pdk": "neutral",
                "verilog": [model], "conflicts": {},
                "cells": chip.pads.parse_liberty_pad_cells(liberty.read_text())}
-    native = {"VDD_PIN": "VDD", "GND_PIN": "VSS", "LIB": {"*": [str(core)]}}
+    native = {"VDD_PIN": "VDD", "GND_PIN": "VSS", "LIB": {"*": [str(core)]},
+              "PDK": "neutral", "STD_CELL_LIBRARY": "neutral_std", "PAD_VERILOG_MODELS": [str(model)]}
     ports = [{"name": "din", "direction": "input", "width": 1, "indexed": False}]
     monkeypatch.setattr(chip.pads, "discover_io_netlists", lambda *args: [spice])
     monkeypatch.setattr(chip, "_side_ports", lambda *args: (
@@ -251,6 +252,21 @@ def test_ring_connects_the_receiver_supply_through_a_passive_library_connector(r
     except (ValueError, chip.electrical.Refusal) as exc:
         observed = (str(exc), None, [])
     assert observed == ("IN_CORE", "VDD", ["neutral__quiet_bridge"])
+
+
+def test_ring_rejects_an_inactive_passive_connector_branch(receiver_ring):
+    project, native, ports, library = receiver_ring
+    model = _write(project / "configured_pad.v", """`ifdef PASSIVE_CONNECTOR
+module neutral__quiet_bridge(QUIET, CORE); inout QUIET, CORE; assign QUIET = CORE; endmodule
+`else
+module neutral__quiet_bridge(QUIET, CORE); inout QUIET, CORE; assign QUIET = ~CORE; endmodule
+`endif
+""")
+    native.update({"PDK": "neutral", "STD_CELL_LIBRARY": "neutral_std", "PAD_VERILOG_MODELS": [str(model)],
+                   "VERILOG_DEFINES": []})
+    library["verilog"] = [model]
+    with pytest.raises(ValueError, match="0 output pin.*core face"):
+        chip._ring(project, native, ports, library)
 
 
 def test_unavailable_passive_connector_keeps_the_receiver_refusal(receiver_ring):
@@ -407,7 +423,6 @@ END LIBRARY
               "FP_ASPECT_RATIO": 1, "PDN_CORE_RING": False}
     monkeypatch.setattr(chip.pads, "discover_io_library_configs", lambda *args: [pdk])
     monkeypatch.setattr(chip.pads, "discover_io_site_declarations", lambda *args: [])
-    monkeypatch.setattr(chip.pads, "discover_io_verilog", lambda *args: [])
     monkeypatch.setattr(chip, "_native_core", lambda *args: (
         native, ports, 40.0, [{"name": "Yosys.Synthesis", "tool_seconds": 0.0}]))
     return project, config, native, ports, doc
@@ -2197,3 +2212,25 @@ exit
     assert any(row[0] == "pad_in/Y" and float(row[1]) == 1 for row in rows), text
     for limit in (0.75, 0.2, 1):
         assert any(row[0] == "inserted/Z" and float(row[1]) == limit for row in rows), text
+
+
+def test_ring_discovers_connector_across_selected_model_files(tmp_path, monkeypatch):
+    definitions = _write(tmp_path / 'definitions.v', '`define BRIDGE_PORTS VCCHIB,VCCD,VSWITCH,VDDIO\n')
+    connector = _write(tmp_path / 'connector.v',
+        'module lib__bridge(`BRIDGE_PORTS);\n'
+        'inout VCCHIB,VCCD,VSWITCH,VDDIO;\n'
+        'assign VCCHIB=VCCD; assign VSWITCH=VDDIO; endmodule\n')
+    calls = []
+    monkeypatch.setattr(chip, '_side_ports', lambda *_: ({s: [] for s in chip.SIDES}, {}, []))
+    def resolve(*args, ring_implementation, **kwargs):
+        calls.append(ring_implementation['connector_masters'])
+        return [], {'ring_rails_without_bond': ['VCCHIB']}, None
+    monkeypatch.setattr(chip.electrical, 'resolve_supply_pad_pair', resolve)
+    monkeypatch.setattr(chip.electrical, 'connect_bonded_ring_rails', lambda *a, **k: None)
+    library = {'classes': {'lib__bridge': 'PAD AREAIO'}, 'sizes': {},
+               'roles': {}, 'prefix': 'lib__', 'sources': {}, 'terminals': {},
+               'libs': [], 'root': str(tmp_path), 'pdk': 'test',
+               'verilog': [definitions, connector], 'conflicts': {}, 'cells': {}}
+    native = {'VDD_PIN': 'VPWR', 'GND_PIN': 'VGND', 'LIB': ['core.lib']}
+    chip._ring(tmp_path, native, [], library)
+    assert calls == [[], ['lib__bridge']]
