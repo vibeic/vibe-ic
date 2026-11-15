@@ -80,11 +80,11 @@ class IRDropChecker(Step):
 class TransientIR(OpenROADStep):
     """The vibeic/OpenROAD fork's `analyze_power_grid -transient` on every
     VDD and GND net, on IRDropReport's basis (ODB, SDC, SPEF, resistance,
-    sources).  The period is the design's own SDC clock.  With no on-die
-    capacitance the solve is quasi-static -- a fixed scaling of the static
-    drop -- and the record says so (`scaled_static_bound`).  With a decap it
-    is genuine only when every net's droop is measurably below its
-    quasi-static reference (`decap_effect`). Missing dynamic data or a decap
+    sources). Native GLS activity supplies sampled instance currents and
+    the simulation duration; otherwise the solver uses the SDC clock and
+    its vectorless profile. With no on-die capacitance the solve is
+    quasi-static. With a decap it is genuine only when every net's droop is
+    measurably below its quasi-static reference (`decap_effect`). Missing dynamic data or a decap
     the solve did not model as declared stays NOT_MEASURED.
     """
 
@@ -95,6 +95,9 @@ class TransientIR(OpenROADStep):
     outputs = []
 
     config_vars = OpenROADStep.config_vars + [
+        Variable("VIBEIC_ACTIVITY_MANIFEST", Optional[Path],
+                 "Native gate-level activity.json with a passing VCD and DUT scope. "
+                 "When supplied, estimate instance currents with OpenSTA over the full trace."),
         Variable("VSRC_LOC_FILES", Optional[Dict[str, Path]],
                  "Map of power and ground nets to PSM location files."),
         Variable("VIBEIC_TRANSIENT_STEPS", Optional[int],
@@ -103,7 +106,8 @@ class TransientIR(OpenROADStep):
                  "On-die decoupling capacitance in farads, passed to the tool "
                  "in the session's capacitance unit and read back; each net "
                  "is also solved quasi-static as the reference its effect is "
-                 "measured against.  None -> quasi-static only."),
+                 "measured against. None prepares native cell/model capacitance "
+                 "when gate-level activity is available; otherwise quasi-static."),
     ]
 
     def get_script_path(self):
@@ -124,6 +128,53 @@ class TransientIR(OpenROADStep):
         env["LIB_VOLTAGE"] = str(voltage)
         env["CURRENT_SPEF_DEFAULT_CORNER"] = str(spefs[0])
         env["_VIBEIC_PERIOD"] = str(period)
+        from psm_activity_current import previous_gls_activity
+        activity_file = self.config.get("VIBEIC_ACTIVITY_MANIFEST") or previous_gls_activity(
+            self.config.get("DESIGN_DIR"), self.config.get("DEFAULT_CORNER"))
+        if activity_file:
+            import gzip
+            import shutil
+            from psm_activity_current import window_power_tcl
+
+            activity = json.loads(Path(str(activity_file)).read_text())
+            if activity.get("status") != "PASS" or not activity.get("scope_verified"):
+                raise StepException("NOT_MEASURED: gate-level activity has no passing DUT-scoped VCD")
+            if activity.get("sdc"):
+                period, period_source = dyn.derive_period_ns(Path(activity["sdc"]))
+            if period_source == "default_fallback":
+                raise StepException("NOT_MEASURED: native GLS activity has no resolved SDC clock period")
+            waveform = Path(activity["vcd"])
+            if not waveform.is_absolute():
+                waveform = Path(str(activity_file)).parent / waveform
+            if waveform.suffix == ".gz":
+                uncompressed = Path(self.step_dir) / "activity.vcd"
+                with gzip.open(waveform, "rb") as source, uncompressed.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+                waveform = uncompressed
+            if self.config.get("VIBEIC_DECAP_CAP") is None:
+                from .native_capacitance import NativeCapacitance
+
+                native = NativeCapacitance(self.config, state_in)
+                measured = native.start(toolbox=self.toolbox,
+                    step_dir=str(Path(self.step_dir) / "native_capacitance"),
+                    activity=dict(activity, vcd=str(waveform)), period_ns=period)
+                capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
+                self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
+                env["VIBEIC_DECAP_CAP"] = str(capacitance)
+            steps = self.config.get("VIBEIC_TRANSIENT_STEPS")
+            profile_script, profile = window_power_tcl(
+                waveform, activity["scope"], float(voltage), period,
+                100 if steps is None else steps, Path(self.step_dir))
+            producer = Path(self.step_dir) / "activity-current.tcl"
+            producer.write_text(profile_script)
+            (Path(self.step_dir) / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")
+            env["_VIBEIC_ACTIVITY_CURRENT_TCL"] = str(producer)
+            env["_VIBEIC_ACTIVITY_CURRENT_FILE"] = str(Path(self.step_dir) / "instance-current.txt")
+            env["_VIBEIC_ACTIVITY_MEAN_POWER"] = str(Path(self.step_dir) / "mean-power.tcl")
+            env["_VIBEIC_ACTIVITY_STEPS"] = str(profile["windows"])
+            period = Decimal(profile["duration_s"]) * Decimal("1e9")
+            period_source = "full gate-level VCD duration"
+            env["_VIBEIC_PERIOD"] = str(period)
         views, metrics = super().run(state_in, env=env, **kwargs)
         report = open(os.path.join(self.step_dir, "transient_ir.rpt")).read()
         nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]

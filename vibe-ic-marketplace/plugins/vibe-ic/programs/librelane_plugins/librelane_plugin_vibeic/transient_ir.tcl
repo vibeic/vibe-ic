@@ -10,6 +10,11 @@ source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
 
 read_spef $::env(CURRENT_SPEF_DEFAULT_CORNER)
 
+if { [info exists ::env(_VIBEIC_ACTIVITY_CURRENT_TCL)] } {
+    source $::env(_VIBEIC_ACTIVITY_CURRENT_TCL)
+    source $::env(_VIBEIC_ACTIVITY_MEAN_POWER)
+}
+
 set vsrc_files [dict create]
 if { [info exists ::env(VSRC_LOC_FILES)] } {
     set vsrc_files $::env(VSRC_LOC_FILES)
@@ -21,10 +26,24 @@ foreach {nets voltage} [list $::env(VDD_NETS) $::env(LIB_VOLTAGE) $::env(GND_NET
         if { [info exists ::env(VIBEIC_TRANSIENT_STEPS)] } {
             lappend arg_list -steps $::env(VIBEIC_TRANSIENT_STEPS)
         }
+        if { [info exists ::env(_VIBEIC_ACTIVITY_CURRENT_FILE)] } {
+            # One analysis period covers the entire VCD, at the sampled step count.
+            set arg_list [list -net $net -transient -period $::env(_VIBEIC_ACTIVITY_PERIOD) \
+                -steps $::env(_VIBEIC_ACTIVITY_STEPS) \
+                -instance_current_file $::env(_VIBEIC_ACTIVITY_CURRENT_FILE)]
+        }
         if { [dict exists $vsrc_files $net] } {
             lappend arg_list -vsrc [dict get $vsrc_files $net]
         }
         set_pdnsim_net_voltage -net $net -voltage $voltage
+        if { [info exists ::env(_VIBEIC_ACTIVITY_CURRENT_FILE)] } {
+            puts "=== VIBEIC_ACTIVITY_STATIC $net"
+            set static_args [list -net $net]
+            if { [dict exists $vsrc_files $net] } {
+                lappend static_args -vsrc [dict get $vsrc_files $net]
+            }
+            log_cmd analyze_power_grid {*}$static_args
+        }
         if { [info exists ::env(VIBEIC_DECAP_CAP)] } {
             # The quasi-static reference the decap's effect is measured against.
             puts "=== VIBEIC_TRANSIENT_REF $net"

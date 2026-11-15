@@ -219,6 +219,7 @@ def run(project, directory, tool, commands, *, state, config):
         functional_dir.mkdir(exist_ok=True)
         functional = gls(project, functional_dir,
             {**base, 'simulator': 'verilator', 'corners': None, 'stop_on_failure': False,
+             'dump_activity': False,
              'testbenches': list(map(str, benches))}, type(commands)(functional_dir),
             state=state, config=config)
         reason = _pad_model_rejection(project, state, config, functional) if chip else None
