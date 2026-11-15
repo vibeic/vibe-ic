@@ -177,3 +177,23 @@ def test_conflicting_provider_and_operator_slots_are_visible(tmp_path, provider_
     assert 'conflict' in result['detail'].lower()
     with pytest.raises(ValueError, match='[Cc]onflict'):
         finishing.provider_target(tmp_path)
+
+
+@pytest.mark.parametrize('source', ['answers', 'ldoc_fields'])
+def test_provider_sizing_consumes_step2_selected_template(tmp_path, provider_slot, source):
+    authored = profile(tmp_path)
+    original = authored.read_bytes()
+    _write(tmp_path / 'custom/1x1.yaml', json.dumps({
+        'DIE_AREA': [0, 0, 100, 200], 'CORE_AREA': [10, 10, 90, 190]}))
+    operator = {'operator_template': {'path': 'custom', 'slot': '1x1'}}
+    if source == 'answers':
+        _write(tmp_path / 'input/step_0_5ic_answers.json', json.dumps(operator))
+    else:
+        _write(tmp_path / 'phase1/generated_docs/L9_PHYSICAL.json',
+               json.dumps({'fields': operator}))
+    result = declarations(tmp_path)
+    assert result['exit_code'] == 0
+    assert chip._selected_slot(tmp_path)['die_area']['raw'] == [0, 0, 100, 200]
+    assert finishing.provider_target(tmp_path)['technical_target']['dimensions_um'] == [100, 200]
+    assert finishing.die_size(tmp_path, tmp_path / 'unused.gds', None, None)[:2] == (100, 200)
+    assert authored.read_bytes() == original
