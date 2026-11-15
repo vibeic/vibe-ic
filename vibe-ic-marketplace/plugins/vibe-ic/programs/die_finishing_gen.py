@@ -656,6 +656,8 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
             or any(isinstance(x, bool) or not isinstance(x, (int, float))
                    or not math.isfinite(x) or x <= 0 for x in dims)):
         raise ValueError(f"{path}: engineering dimensions are not positive finite spans")
+    if value["provider"] == "wafer.space" and target.get("packaging") is None:
+        value = {**value, "technical_target": {**target, "packaging": "bare_die"}}
     return value
 
 

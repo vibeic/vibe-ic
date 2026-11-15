@@ -1153,6 +1153,10 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
         return {**result, "detail": "The supplied operator slot has no declared provider."}
     if profile["provider"] != "wafer.space":
         return {**result, "detail": f"No native precheck is available for {profile['provider']!r}."}
+    target = profile["technical_target"]
+    packaging = target.get("packaging")
+    if packaging is not None and not isinstance(packaging, str):
+        return {**result, "detail": "The provider packaging must be a string."}
     command = shutil.which("gf180mcu-precheck")
     if command is None:
         return {**result, "detail": "Native provider command gf180mcu-precheck is unavailable."}
@@ -1168,8 +1172,10 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
             "--run-tag", "native", "--threads", str(container_cpus()), "--workers", "1"]
     if config.get("DESIGN_NAME"):
         argv += ["--top", str(config["DESIGN_NAME"])]
-    if str(profile["technical_target"].get("packaging", "")).casefold() == "cob":
+    if packaging and packaging.casefold() == "cob":
         argv.append("--cob")
+    if target.get("assigned_id") is not None:
+        argv += ["--id", str(target["assigned_id"])]
     commands = Commands(output)
     try:
         process = commands.run(argv)
