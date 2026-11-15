@@ -4343,6 +4343,8 @@
       "name": "final_perc_esd_and_latch_up",
       "title": "Final PERC ESD and latch-up",
       "when": "physical and requires_perc",
+      "applicability_reason": "Chip pad-ring delivery requires ESD and latch-up checks. This row has a tool_gap: the delivered electrical and necessary-only tap geometry checks do not supply a full native ESD/latch-up result. The selected row remains NOT_MEASURED until a native producer, its rule scope and original limit are available.",
+      "tool_gap": "No delivered native producer emits final_perc_latchup_errors. CVC electrical checks and PDK DRC geometry subsets do not establish full ESD/latch-up coverage; their results must not be substituted for this missing measurement.",
       "tool": {
         "kind": "librelane",
         "imports": [
