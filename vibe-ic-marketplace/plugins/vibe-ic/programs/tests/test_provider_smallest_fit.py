@@ -321,3 +321,17 @@ def test_late_precheck_receives_the_recommended_native_token(auto_project, monke
     assert result['verdict'] == 'PASS'
     argv = json.loads(record.read_text())
     assert argv[argv.index('--slot') + 1] == 'fit'
+
+
+def test_native_fit_tool_failure_is_not_an_unknown_capacity(measured_inputs, choices, monkeypatch, tmp_path):
+    import subprocess
+    from librelane.steps import StepError
+
+    project, *_ = measured_inputs
+    def failed(*args, **kwargs):
+        raise StepError('Native fitting tool failed', underlying_error=subprocess.CalledProcessError(7, 'native-fit'))
+    monkeypatch.setattr(chip, '_floorplan', failed)
+    result = chip.recommend_provider_slot(project, choices, tmp_path / 'measure')
+    assert result['status'] == 'FAIL'
+    assert result['selected_slot'] is None
+    assert result['exit_code'] == 7
