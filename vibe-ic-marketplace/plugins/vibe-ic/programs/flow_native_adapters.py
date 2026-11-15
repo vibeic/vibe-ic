@@ -1213,7 +1213,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "reports": [str(path) for path in work.rglob("*") if path.is_file()],
                 "tool_seconds": time.perf_counter() - started,
                 "detail": result.get("reason", ""),
-                "native_steps": [{"name": "KLayout tapeout precheck", "ran": code is not None,
+                "native_steps": result.get("native_steps") or [{"name": "KLayout tapeout precheck", "ran": code is not None,
                                   "exit_code": code, "status": result["verdict"],
                                   "checks": result.get("checks", [])}]}
     if tool.get("adapter") == "physical_declarations":

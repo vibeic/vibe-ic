@@ -5209,27 +5209,14 @@
         "adapter": "tapeout_precheck",
         "program": "tapeout_precheck.py"
       },
-      "checks": [
-        {
-          "metric": "provider_design_rule_errors",
-          "operator": "==",
-          "limit": 0,
-          "when": "provider_deck_declared",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 18870
-          },
-          "unit": "count",
-          "tool_gap": "Without a provider deck this duplicates final native DRC (D). A declared provider deck requires its native DRC run."
-        }
-      ],
+      "checks": [],
       "legacy_id": {
         "registry": "D80",
         "native": [
           "37.5ic"
         ]
       },
-      "applicability_reason": "IC delivery requires precheck. A provider-specific deck can select additional checks but its absence does not remove the IC precheck obligation."
+      "applicability_reason": "IC delivery requires the final-GDS precheck. A declared provider runs its full native precheck and owns the result against its original rules."
     },
     {
       "name": "design_release",
