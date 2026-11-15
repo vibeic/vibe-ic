@@ -1169,7 +1169,7 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
             raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
         return body
     pattern = re.compile(r"(?m)^(?P<tag>[ \t]*(?:[\w ~-]+:[ \t]*)?)"
-                         r"(?P<command>prep|hierarchy|read_slang)\b(?P<args>[^\n]*)")
+                         r"(?P<command>prep|hierarchy|read_slang|read_verilog)\b(?P<args>[^\n]*)")
     commands = list(pattern.finditer(script))
 
     def command_top(command):
@@ -1183,6 +1183,9 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
     bound = set()
 
     def bind(command):
+        if command["command"] == "read_verilog":
+            bound.clear()
+            return command[0]
         selected = command_top(command)
         if selected is None and command["command"] == "read_slang":
             choices = {command_top(other) for other in commands
