@@ -991,11 +991,14 @@ def physical_declarations(project, directory, tool, commands, route):
         return {"ran": True, "exit_code": 0,
                 "metrics": {"slot_owed": False, "pad_ring_owed": False, "die_outputs_owed": False},
                 "detail": "Pure hard IP owes no shuttle slot, pad ring or die outputs."}
+    import _submission_template as submission
     from die_finishing_gen import PROVIDER_TARGET_REL, _provider_slot_inputs
+
+    recommendation = None
     if (project / PROVIDER_TARGET_REL).is_file():
         try:
             operator = _provider_slot_inputs(project, operator)
-        except (FileNotFoundError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             return {"ran": False, "exit_code": None, "detail": str(exc)}
     slots = sorted((project / declaration.SLOTS_REL).glob("*.yaml")) + sorted(
         (project / declaration.SLOTS_REL).glob("*.yml"))
@@ -1005,15 +1008,44 @@ def physical_declarations(project, directory, tool, commands, route):
                 "metrics": {"operator_template_present": False, "slot_files": 0,
                             "die_outputs_owed": die_owed, "pad_ring_owed": pads_owed},
                 "detail": "No operator template or slots supplied; generate die and pads from design documents and the PDK."}
+    selected_slot = operator.get("slot")
+    if (project / PROVIDER_TARGET_REL).is_file() and not selected_slot:
+        from flow_chip_inputs import recommend_provider_slot
+
+        path = Path(template)
+        root = path if path.is_absolute() else project / path
+        records, scan = submission.discover_slots(root)
+        for unreadable in scan["unparsable"]:
+            records.append({"slot": Path(unreadable["file"]).stem,
+                            "source_file": unreadable["file"], "die_area": None,
+                            "unreadable_reason": unreadable["reason"]})
+        if scan["truncated"]:
+            records.append({"slot": None, "source_file": str(root), "die_area": None,
+                            "unreadable_reason": scan["truncated_reason"]})
+        recommendation = recommend_provider_slot(project, records, directory / "native_fit",
+                                                  pdk=route.get("pdk"))
+        recommendation["catalog_scan"] = scan
+        selected_slot = recommendation["selected_slot"]
     ingest = [sys.executable, str(Path(__file__).with_name("submission_template_ingest.py")), str(project)]
     if template:
         path = Path(template)
         ingest += ["--template", str(path if path.is_absolute() else project / path)]
-    if operator.get("slot"):
-        ingest += ["--slot", str(operator["slot"])]
+    if selected_slot:
+        ingest += ["--slot", str(selected_slot)]
     completed = commands.run(ingest)
     if completed is None or completed.returncode:
         return commands.result(detail="Operator template ingestion did not complete.")
+    report = project / submission.REPORT_REL
+    if recommendation is not None:
+        document = json.loads(report.read_text())
+        document["recommendation"] = recommendation
+        report.write_text(json.dumps(document, indent=2) + "\n")
+        if recommendation["status"] != "RECOMMENDED":
+            result = commands.result(reports=[report], detail=recommendation.get("reason", "No measured slot fit"))
+            result["tool_seconds"] += recommendation.get("tool_seconds", 0)
+            result["ran"] = recommendation["status"] == "FAIL"
+            result["exit_code"] = recommendation.get("exit_code", 1) if result["ran"] else None
+            return result
     source = project / "input/step_0_5ic_answers.json"
     if operator and operator != answers.get("operator_template"):
         source = directory / "declarations.json"
@@ -1022,10 +1054,14 @@ def physical_declarations(project, directory, tool, commands, route):
     if source.is_file():
         argv += ["--answers", str(source)]
     commands.run(argv)
-    return commands.result({"operator_template_present": bool(template), "slot_files": len(list(
+    result = commands.result({"operator_template_present": bool(template), "slot_files": len(list(
         (project / declaration.SLOTS_REL).glob("*.yaml")))},
-        [project / "reports/phase1/submission_template.json", project / declaration.REPORT_REL],
+        [report, project / declaration.REPORT_REL],
         "Supplied operator template and declarations evaluated; unanswered declarations do not require manual answers.")
+    if recommendation is not None:
+        result["tool_seconds"] += recommendation.get("tool_seconds", 0)
+    return result
+
 
 
 ADAPTERS = {"cdc": cdc, "simulation": simulation, "formal": formal, "technology": technology, "macro_views": macro_views}

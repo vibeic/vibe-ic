@@ -2,6 +2,7 @@
 """Generate native Chip inputs from the elaborated core and active PDK."""
 from __future__ import annotations
 
+import copy
 import fnmatch
 import json
 import math
@@ -392,7 +393,8 @@ def _slot_geometry(native: dict, slot: dict) -> dict:
         if value is None and field == "core_area":
             continue
         rect = submission.parse_rect((value or {}).get("rect") or (value or {}).get("raw"))
-        if rect is None or min(submission.rect_wh(rect)) <= 0:
+        if (rect is None or not all(number.is_finite() for number in rect)
+                or min(submission.rect_wh(rect)) <= 0):
             raise ValueError(f"Selected operator slot {slot['slot']!r} has no usable {key}")
         native[key] = [float(number) for number in rect]
     return native
@@ -400,9 +402,9 @@ def _slot_geometry(native: dict, slot: dict) -> dict:
 
 def _slot_pads(project: Path, chosen: dict, ordered: dict, slot: dict):
     """Resolve the slot's pad instances against this generated wrapper."""
-    from die_finishing_gen import provider_target
+    from die_finishing_gen import provider_declaration
 
-    profile = provider_target(project)
+    profile = provider_declaration(project)
     if (profile and profile.get("provider") == "wafer.space"
             and profile["technical_target"].get("packaging") in
             ("bare_die", "non-CoB bare-die technical profile")):
@@ -578,6 +580,10 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     return chosen, ordered, supplies, power, ground, placement
 
 
+class SlotCapacityError(ValueError):
+    pass
+
+
 def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: float, placement, pdn_geometry=None):
     sizes = library["sizes"]
     corners = _required(native, "PAD_CORNER")
@@ -672,7 +678,7 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
             if legal:
                 break
             if explicit_die:
-                raise ValueError(f"Declared DIE_AREA cannot fit the pad ring on {edges}")
+                raise SlotCapacityError(f"Declared DIE_AREA cannot fit the pad ring on {edges}")
             conductor = max(filler_units) ** 2 // filler_gcd
             if available - max(round(spans[side] * units) for side in edges) >= (
                     max(len(ordered[side]) for side in edges) + 1) * (
@@ -689,11 +695,136 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
             or (core[2] - core[0]) * (core[3] - core[1]) < area / util
             or core[2] - core[0] < minimum_core.get("V", 0)
             or core[3] - core[1] < minimum_core.get("H", 0)):
-        raise ValueError("Declared geometry cannot fit mapped core area/utilization and native pad/PDN inset")
+        raise SlotCapacityError("Declared geometry cannot fit mapped core area/utilization and native pad/PDN inset")
     return die, core, {"mapped_cell_area_um2": area, "core_utilization_percent": util * 100,
                        "pad_depth_um": depth, "corner_um": corner, "edge_spacing_um": edge,
                        "pdn_envelope_um": envelope, "core_inset_um": inset,
                        "pad_side_widths_um": spans, "manufacturing_grid_um": grid}
+
+
+def recommend_provider_slot(project: Path, records: list[dict], directory: Path, *,
+                            pdk=None, on_tool_run=None) -> dict:
+    import _submission_template as submission
+    from librelane.steps import StepError, StepException
+    from flow_pdn_current import current_settings
+    from flow_chip_seal_geometry import declared_edge
+    from flow_config import build_config
+    from die_finishing_gen import provider_declaration, PROVIDER_TARGET_REL
+    from decimal import Decimal
+
+    originals = {}
+    for record in records:
+        source = Path(record["source_file"])
+        key = source.resolve()
+        previous = originals.get(key)
+        if previous is None or (Path(previous["source_file"]).stem.startswith("slot_")
+                                and not source.stem.startswith("slot_")):
+            originals[key] = record
+    candidates = []
+    for record in originals.values():
+        die = record.get("die_area") or {}
+        rect = submission.parse_rect(die.get("rect") or die.get("raw"))
+        area = None
+        if rect is not None and all(number.is_finite() for number in rect):
+            width, height = submission.rect_wh(rect)
+            if width.is_finite() and height.is_finite() and width > 0 and height > 0:
+                area = width * height
+        candidates.append({"slot": record["slot"], "source_file": record["source_file"],
+                           "die_area": die, "core_area": record.get("core_area"),
+                           "die_area_um2": str(area) if area is not None else None,
+                           "fits": None, "reason": record.get("unreadable_reason") or
+                               ("Native fit has not been measured" if area is not None else
+                                "The original slot has no usable die rectangle for ranking"),
+                           "_record": record, "_area": area})
+    candidates.sort(key=lambda row: (row["_area"] is None, row["_area"] or 0, str(row["slot"])))
+    token_counts = {row["slot"]: sum(other["slot"] == row["slot"] for other in candidates)
+                    for row in candidates}
+    observed = []
+    def observe(run):
+        observed.append(run)
+        if on_tool_run is not None:
+            on_tool_run(run)
+    result = {"status": "NOT_MEASURED", "selected_slot": None,
+              "chooser": "program", "candidates": candidates, "native_steps": observed}
+    if not candidates:
+        return {**result, "reason": "No original provider slot records are available", "tool_seconds": 0}
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        declaration = provider_declaration(project)
+        dimensions = (declaration or {}).get("technical_target", {}).get("dimensions_um")
+        required_dimensions = [Decimal(str(value)) for value in dimensions] if dimensions is not None else None
+        core_config = build_config(project, route="ic", pdk=pdk)
+        native, core_ports, area, runs = _native_core(project, core_config, directory, observe)
+        native = copy.deepcopy(native)
+        ports = [*core_ports, *_scan_ports(project, core_ports)]
+        library = _library(native)
+        chosen, ordered, supplies, power, ground, placement = _ring(project, native, ports, library)
+        native.update(VDD_NETS=[power], GND_NETS=[ground])
+        explicit_edge = declared_edge(project, core_config)
+        if explicit_edge is not None:
+            native["PAD_EDGE_SPACING"] = explicit_edge
+        settings = current_settings(project, native, metrics={})
+        result["pdn_basis"] = "Native or declared grid; current-run power is not yet available at Step 2"
+        result.update(mapped_cell_area_um2=area, pad_count=len(chosen),
+                      pad_side_counts={side: len(items) for side, items in ordered.items()},
+                      sizing_runs=runs)
+        for candidate in candidates:
+            if candidate["_area"] is None:
+                continue
+            if token_counts[candidate["slot"]] != 1:
+                candidate["reason"] = "Slot token is declared by multiple original files"
+                continue
+            try:
+                current = _slot_geometry(native, candidate["_record"])
+                if required_dimensions is not None:
+                    die = candidate["_record"]["die_area"]
+                    spans = submission.rect_wh(submission.parse_rect(die.get("rect") or die.get("raw")))
+                    if list(spans) != required_dimensions:
+                        candidate.update(fits=False, reason=(
+                            f"{PROVIDER_TARGET_REL}: authored dimensions_um {dimensions} do not match "
+                            f"DIE_AREA spans {list(map(str, spans))} in {candidate['source_file']}"))
+                        continue
+                current_pads, current_sides = _slot_pads(project, copy.deepcopy(chosen),
+                    copy.deepcopy(ordered), candidate["_record"])
+                current.update(settings)
+                _, _, geometry = _floorplan(current, current_pads, current_sides,
+                    library, area, placement, settings)
+                candidate.update(fits=True, reason="Existing native pad and mapped-core sizing fits",
+                                 geometry=geometry)
+            except SlotCapacityError as exc:
+                candidate.update(fits=False, reason=str(exc))
+            except (OSError, ValueError, StepException) as exc:
+                candidate["reason"] = str(exc)
+        unrankable = any(row["_area"] is None for row in candidates)
+        unknown_areas = [row["_area"] for row in candidates
+                         if row["fits"] is None and row["_area"] is not None]
+        for candidate in candidates:
+            if candidate["fits"] is not True:
+                continue
+            if result["selected_slot"] is not None:
+                candidate["reason"] = "A smaller or equal-area fitting slot was selected first"
+            elif unrankable or any(area < candidate["_area"] for area in unknown_areas):
+                candidate["reason"] = "Fit measured, but a smaller or unrankable candidate is unknown"
+            else:
+                result.update(selected_slot=candidate["slot"], status="RECOMMENDED")
+                candidate["reason"] = "Smallest slot satisfying the existing native sizing rules"
+        if result["selected_slot"] is None:
+            result["reason"] = "No smallest measured fit is established; inspect every candidate's native reason"
+    except (OSError, ValueError, StepError, StepException) as exc:
+        result["reason"] = str(exc)
+        for candidate in candidates:
+            if candidate["_area"] is not None and candidate["fits"] is None:
+                candidate["reason"] = str(exc)
+        if isinstance(exc, StepError) or any(run.get("status") == "FAIL" for run in observed):
+            result["status"] = "FAIL"
+            result["exit_code"] = getattr(getattr(exc, "underlying_error", None), "returncode", None) or next(
+                (run["exit_code"] for run in observed if run.get("status") == "FAIL" and run.get("exit_code")), 1)
+    finally:
+        result["tool_seconds"] = sum(run.get("tool_seconds", 0) for run in observed)
+        for candidate in candidates:
+            candidate.pop("_record")
+            candidate.pop("_area")
+    return result
 
 
 def sized_floorplan(project: Path, native: dict, settings: dict, area: float) -> dict:
