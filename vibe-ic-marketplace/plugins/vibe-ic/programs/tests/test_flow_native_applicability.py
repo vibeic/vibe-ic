@@ -22,7 +22,7 @@ def test_early_rows_follow_design_scope(tmp_path, target, safety, expected):
     table = engine.read_json(engine.TABLE)
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
-    (docs / 'L1_DATASHEET.json').write_text(json.dumps({'requires_functional_safety': safety}))
+    (docs / 'L1_DATASHEET.json').write_text(json.dumps({'requires_functional_safety': safety, **({'asil': 'B'} if safety else {})}))
     route = {'entry_step': 'requirements_and_delivery_route', 'verify_through': 'functional_safety_plan_and_tool_confidence', 'delivery_target': target}
     features = engine.design_features(tmp_path, route, table)
     chosen = engine.select_steps(table, route, features, 'submission_and_implementation_interface', None)
@@ -33,7 +33,7 @@ def test_selected_safety_without_tool_is_visible(tmp_path):
     safety = row('functional_safety_plan_and_tool_confidence')
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
-    (docs / 'L1_DATASHEET.json').write_text(json.dumps({'requires_functional_safety': True}))
+    (docs / 'L1_DATASHEET.json').write_text(json.dumps({'requires_functional_safety': True, 'asil': 'B'}))
     table = engine.read_json(engine.TABLE)
     route = {'entry_step': 'requirements_and_delivery_route', 'verify_through': safety['name'], 'delivery_target': 'ip_hardmacro'}
     result = engine.run(tmp_path, table=table, route=route, from_name=safety['name'])
