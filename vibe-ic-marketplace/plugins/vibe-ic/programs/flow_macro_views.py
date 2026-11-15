@@ -169,12 +169,87 @@ def handover(state, definition):
             for corner, value in matches.items():
                 consumed[corner if kind == "lib" or len(matches) > 1 else pattern] = [str(p) for p in paths(value)]
         definition[kind] = consumed
+    # A parent that connects the macro's supply pins under VERILOG_POWER_DEFINE
+    # elaborates against the powered netlist; LibreLane prefers it there.
+    powered = paths(state.get("pnl"))
+    if powered and all(p.is_file() for p in powered):
+        definition["pnl"] = [str(p) for p in powered]
 
 
-def _child(project, name, config, raw, pdk, commands, library=None, parameters=None, port_aliases=None):
-    from librelane.flows import Flow
+def interface_header(name, definition, parameters, directory, power_define):
+    """Give a parameterized hard macro the Verilog header its parent elaborates.
+
+    The child's netlist is its module with the parent's parameter values
+    applied, so it has no parameters left, while the parent RTL still binds
+    them on the instance. LibreLane's own macro view for a module interface is
+    the Verilog header (`vh`), read before the netlists by Yosys and Verilator.
+    The header declares the child netlist's ports and each parameter at the
+    value the child was hardened with; a different binding then elaborates to
+    a parameter the layout does not implement, and the child's netlists stay
+    the files every netlist step reads.
+    """
+    if not parameters:
+        return
+    def interface(kind):
+        sources = paths(definition.get(kind))
+        if not sources:
+            return [], []
+        body = re.sub(r"//[^\n]*|/\*.*?\*/", "", sources[0].read_text(), flags=re.S)
+        module = re.search(r"\bmodule\s+" + re.escape(name) + r"\s*\(([^;]*)\)\s*;(.*?)\bendmodule\b", body, re.S)
+        if module is None:
+            raise FileNotFoundError(f"Child {name} {kind} view does not define module {name}")
+        ports = [port.strip() for port in module.group(1).split(",") if port.strip()]
+        directions = [" ".join(row.split()) for row in
+                      re.findall(r"\b((?:input|output|inout)\b[^;]*);", module.group(2))]
+        return ports, directions
+    ports, directions = interface("nl")
+    powered, powered_directions = interface("pnl")
+    if not ports and not powered:
+        raise FileNotFoundError(f"Child {name} has no netlist view to take its interface from")
+    supplies = [port for port in powered if port not in ports]
+    supply_rows = [row for row in powered_directions if row not in directions]
+    signals = ports or [port for port in powered if port not in supplies]
+    rows = directions or [row for row in powered_directions if row not in supply_rows]
+    lines = [f"module {name} ("]
+    if supplies:
+        lines += [f"`ifdef {power_define}"] + [f"  {port}," for port in supplies] + ["`endif"]
+    lines += [",\n".join(f"  {port}" for port in signals), ");"]
+    lines += [f"  parameter {key} = {value};" for key, value in parameters.items()]
+    if supply_rows:
+        lines += [f"`ifdef {power_define}"] + [f"  {row};" for row in supply_rows] + ["`endif"]
+    lines += [f"  {row};" for row in rows] + ["endmodule", ""]
+    header = directory / "interface_headers" / f"{name}.vh"
+    header.parent.mkdir(parents=True, exist_ok=True)
+    header.write_text("\n".join(lines))
+    definition["vh"] = [str(header)]
+
+
+def parent_context_rows(rows):
+    """Child rows the parent's own simulation rows measure on the child netlist.
+
+    A child without a standalone bench leaves its simulation rows NOT_MEASURED,
+    and its aggregate rows fail only by counting them. Its native views are
+    then still handed over: the parent rows simulate the hierarchy with the
+    child's own final netlist and SDF. Any native FAIL, or an unmeasured row
+    of another kind, keeps the child a failure. The child's rows stay
+    NOT_MEASURED in its own report; nothing passes by inheritance.
+    """
+    table = json.loads((Path(__file__).parent.parent / "flow/steps.json").read_text())["steps"]
+    tools = {step["name"]: step.get("tool", {}) for step in table}
+    simulated = {"simulation", "functional_activity", "gls"}
+    deferred = [row["name"] for row in rows if row.get("status") == "NOT_MEASURED"]
+    if not deferred or any(tools.get(name, {}).get("adapter") not in simulated for name in deferred):
+        return []
+    if any(row.get("status") == "FAIL" and tools.get(row["name"], {}).get("kind") != "aggregate"
+           for row in rows):
+        return []
+    return deferred
+
+
+def _child(project, name, config, raw, pdk, commands, library=None, parameters=None, port_aliases=None,
+           selected=None):
     from flow_native_adapters import testbenches
-    from flow_config import resolve_rtl_inputs
+    from flow_config import create_native_flow, resolve_rtl_inputs
     from formal_property_run import resolve_include_headers
     from sim_activity_dump import dut_instance
 
@@ -185,6 +260,9 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
     docs = project / "input/docs"
     if docs.is_dir():
         shutil.copytree(docs, child / "input/docs")
+    supplied_config = child / "input/docs/supplied_constraints/config.json"
+    supplied_config.parent.mkdir(parents=True, exist_ok=True)
+    supplied_config.write_text(json.dumps(raw, indent=2) + "\n")
     resolved = resolve_config(config, raw, pdk, library)
     # A child is an independently authored design, including its physical
     # configuration. Do not silently throw away its prepared pin order, PDN,
@@ -192,11 +270,12 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
     authored_config = root / "work/flow/native_overrides.json"
     if authored_config.is_file():
         resolved.update(json.loads(authored_config.read_text()))
-    native = Flow.factory.get("Classic")(resolved, design_dir=str(config.parent),
+    native = create_native_flow("Classic", resolved, design_dir=str(config.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
     # The child workspace owns authored inputs; every public run stays fresh.
-    supplied = paths(resolved.get("VERILOG_FILES"))
-    sources = (resolve_rtl_inputs(root)[0] if (root / "phase2/stage1/rtl").is_dir()
+    # The parent's selected definition of a child module is the one hardened.
+    supplied = list(selected) if selected is not None else paths(resolved.get("VERILOG_FILES"))
+    sources = (resolve_rtl_inputs(root)[0] if selected is None and (root / "phase2/stage1/rtl").is_dir()
                else supplied)
     include_dirs = list(dict.fromkeys([*(path.parent for path in [*sources, *supplied]),
                                       *paths(resolved.get("VERILOG_INCLUDE_DIRS"))]))
@@ -205,9 +284,9 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
         supplied_parameters = native.get("SYNTH_PARAMETERS") or []
         explicit = {value.split("=", 1)[0].strip() for value in supplied_parameters}
         candidate = [f"{key}={value}" for key, value in parameters.items() if key not in explicit]
-        selected = native.copy(VERILOG_FILES=list(map(str, sources)),
+        parameter_config = native.copy(VERILOG_FILES=list(map(str, sources)),
             VERILOG_INCLUDE_DIRS=list(map(str, include_dirs)), SYNTH_PARAMETERS=candidate + supplied_parameters)
-        hierarchy = native_hierarchy(selected, child / "parameter_resolution", commands)
+        hierarchy = native_hierarchy(parameter_config, child / "parameter_resolution", commands)
         actual = instance_parameters(hierarchy, [name], top=name)[name]
         if set(actual) != set(parameters):
             raise FileNotFoundError(f"Child {name}: parent hierarchy did not resolve child parameters "
@@ -223,7 +302,7 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
         from child_input_prepare import prepare
         prepare(resolved, hierarchy, name, child / "prepared_inputs", port_aliases)
     # Phase 1 and every native step must see the same derived child inputs.
-    native = Flow.factory.get("Classic")(resolved, design_dir=str(config.parent),
+    native = create_native_flow("Classic", resolved, design_dir=str(config.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
     supplied_sdc = {p for p in paths(resolved) if p.suffix.lower() == ".sdc"}
     staged_sdc = set()
@@ -285,8 +364,7 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
 def produce(project, directory, commands, route):
     from catalog_glue_closure_resolver import _strip_comments, build_index
     from ip_integration_check import audit
-    from librelane.flows import Flow
-    from flow_config import resolve_rtl_inputs
+    from flow_config import create_native_flow, resolve_rtl_inputs
 
     l9_path = project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
     l9 = json.loads(l9_path.read_text()) if l9_path.is_file() else {}
@@ -316,7 +394,7 @@ def produce(project, directory, commands, route):
     current.pop("MACROS", None)
     if overrides.is_file():
         overrides.write_text(json.dumps(current, indent=2) + "\n")
-    packages, reports, native_steps, tool_seconds = {}, [], [], 0.0
+    packages, reports, native_steps, tool_seconds, deferred = {}, [], [], 0.0, {}
     for macro in declared:
         name = macro["name"]
         if not wrapper.get("MACROS", {}).get(name):
@@ -324,9 +402,12 @@ def produce(project, directory, commands, route):
         if name not in configs:
             raise FileNotFoundError(f"Child {name}: no supplied native hardening configuration or RTL")
     parent = {**wrapper, **current, "MACROS": {}}
-    if "VERILOG_FILES" not in current:
-        if (project / "phase2/stage1/rtl").is_dir():
-            parent["VERILOG_FILES"] = list(map(str, resolve_rtl_inputs(project)[0]))
+    rtl_root = project / "phase2/stage1/rtl"
+    # A source list inside the produced RTL is this step's earlier selection.
+    produced = rtl_root.is_dir() and all(path.is_relative_to(rtl_root)
+                                         for path in paths(current.get("VERILOG_FILES")))
+    if produced:
+        parent["VERILOG_FILES"] = list(map(str, resolve_rtl_inputs(project)[0]))
     # Parent-selected definitions win; read missing child implementations for
     # elaboration while their physical views are still being produced.
     supplied = list(dict.fromkeys(paths(parent.get("VERILOG_FILES"))))
@@ -336,19 +417,29 @@ def produce(project, directory, commands, route):
         return {(kind, name) for kind in ("mod_def", "pkg_def", "macro_def") for name in index[kind]}
     for source in supplied:
         known.update(definitions(source))
+    selected, child_sources = list(supplied), {}
     for macro in declared:
         child_config = resolve_config(*configs[macro["name"]], pdk, library)
+        sources = child_sources.setdefault(macro["name"], [])
         for source in paths(child_config.get("VERILOG_FILES")):
             names = definitions(source)
-            if source in supplied or (names and names <= known):
-                continue
-            supplied.append(source)
-            known.update(names)
+            if source in supplied:
+                sources.append(source)
+            elif names and names <= known:
+                # Produced RTL owns the implementation; a supplied parent
+                # definition may only be its child's blackbox interface.
+                sources.extend((path for path in selected if definitions(path) & names)
+                               if produced else [source])
+            else:
+                sources.append(source)
+                supplied.append(source)
+                known.update(names)
+        child_sources[macro["name"]] = list(dict.fromkeys(sources))
     parent["VERILOG_FILES"] = list(map(str, supplied))
     include_dirs = paths(parent.get("VERILOG_INCLUDE_DIRS"))
     parent["VERILOG_INCLUDE_DIRS"] = list(map(str, dict.fromkeys([
         *include_dirs, *(path.parent for path in paths(parent.get("VERILOG_FILES")))])))
-    parent_native = Flow.factory.get("Classic")(parent, design_dir=str(wrapper_path.parent),
+    parent_native = create_native_flow("Classic", parent, design_dir=str(wrapper_path.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
     hierarchy = native_hierarchy(parent_native, directory / "parent_parameters", commands)
     parameters = instance_parameters(hierarchy, [macro["name"] for macro in declared], top=top)
@@ -359,14 +450,17 @@ def produce(project, directory, commands, route):
         definition = wrapper.get("MACROS", {}).get(name)
         child, summary, code = _child(project, name, *configs[name], pdk, commands,
                                      library=wrapper.get("STD_CELL_LIBRARY"), parameters=parameters[name],
-                                     port_aliases=port_bindings(hierarchy, top, name))
+                                     port_aliases=port_bindings(hierarchy, top, name),
+                                     selected=child_sources[name])
         if (child / "reports/flow_engine.json").is_file():
             reports.append(str(child / "reports/flow_engine.json"))
         native_steps.extend(run for row in summary.get("steps", [])
                             for run in row.get("native_steps", []) if run.get("ran"))
         tool_seconds += summary.get("tool_seconds", 0.0)
         failed = [r for r in summary.get("steps", []) if r.get("status") == "FAIL"]
-        if failed or summary.get("fail") or code not in (None, 0, 2):
+        in_parent = parent_context_rows(summary.get("steps", []))
+        deferred.update({name: in_parent} if in_parent else {})
+        if not in_parent and (failed or summary.get("fail") or code not in (None, 0, 2)):
             native_steps.extend({"name": row.get("title", row["name"]),
                 "ran": row.get("tool_ran", True), "exit_code": row.get("tool_exit_code"),
                 "status": row["status"]} for row in failed)
@@ -382,13 +476,26 @@ def produce(project, directory, commands, route):
         if final is None:
             raise FileNotFoundError(f"Child {name} has no native final State")
         handover(json.loads(final.read_text()), definition)
+        interface_header(name, definition, parameters[name], directory,
+                         wrapper.get("VERILOG_POWER_DEFINE") or "USE_POWER_PINS")
         packages[name] = view_files(definition)
     overrides.parent.mkdir(parents=True, exist_ok=True)
-    overrides.write_text(json.dumps({**wrapper, **current, "MACROS": wrapper["MACROS"]}, indent=2, default=str) + "\n")
+    implemented = {**wrapper, **current, "MACROS": wrapper["MACROS"]}
+    if produced:
+        # The produced RTL is the design; a hardened child is read from MACROS,
+        # so its produced implementation files leave the parent's source list
+        # unless the supplied wrapper configuration itself lists that content.
+        own = set().union(*(definitions(path) for path in paths(wrapper.get("VERILOG_FILES")) if path.is_file()))
+        hardened = {path for sources in child_sources.values() for path in sources
+                    if not definitions(path) & own}
+        implemented["VERILOG_FILES"] = [str(path) for path in selected if path not in hardened]
+    overrides.write_text(json.dumps(implemented, indent=2, default=str) + "\n")
     report = audit(project, packages=packages)
     path = directory / "macro_views.json"
     path.write_text(json.dumps(report, indent=2) + "\n")
     return {**commands.result({"macro_count": len(packages)}, [*reports, path],
-        "MACROS points directly at child native outputs; native corner views retained."),
+        "MACROS points directly at child native outputs; native corner views retained."
+        + (f" Child rows left NOT_MEASURED for the parent's simulation of the child's own netlist: {deferred}."
+           if deferred else "")),
         "ran": True, "exit_code": report["rc"], "native_steps": native_steps,
         "tool_seconds": tool_seconds + sum(row.get("tool_seconds", 0) for row in commands.records)}

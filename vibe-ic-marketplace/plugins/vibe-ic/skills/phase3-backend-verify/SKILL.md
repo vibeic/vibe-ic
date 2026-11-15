@@ -651,6 +651,45 @@ use that model to establish functional behavior. The compiled functional arm
 defines `FUNCTIONAL`; the Icarus SDF arm keeps the timing view and its existing
 annotation checks. Keep the authored functional checks and source stimulus.
 
+
+## Captured rule — a parent with a hardened child: what each side reads
+
+A hierarchical IP (a wrapper that instantiates a child hardened first) fails
+in a handful of repeatable ways. Read the native message, then match it here.
+
+- **"Module ... does not have a parameter named ..." (Yosys, Verilator lint).**
+  The parent RTL binds parameters on the instance; the hardened netlist has
+  them applied. `flow_macro_views.interface_header` writes the macro's `vh`
+  view (LibreLane reads it before the netlists) with the child's ports and
+  each parameter at the hardened value. The child's `nl`/`pnl` stay untouched.
+- **EQY "Can't find object for defparam".** Same cause in the equivalence,
+  on both sides: the parent's own netlist keeps the binding on the instance.
+  `parameterized_macro_netlist` gives both sides the same child netlist with
+  the header's parameters declared.
+- **EQY cannot read or match physical-only cells inside a macro.** The
+  child's final netlist includes taps and fill whose LEF pins are all power
+  or ground, with no signal function. `macro_physical_cell_stubs` supplies
+  their empty definitions on both sides. After flattening, remove those
+  instances and the empty modules before EQY partitions the design. Yosys
+  selects an empty module with `delete =<module>`, whereas `delete <module>`
+  does not match it. Supplying stubs alone leaves EQY reporting "No matched
+  IDs for module". In the retained hierarchical run, both equivalence rows
+  proved all 9,199 partitions, including 65 gold-X partitions, with zero
+  unproved against the original zero limit. This measures equivalence;
+  physical-cell connectivity remains with native LVS.
+- **Icarus "Could not find intermodpath" on records that name a pin inside the
+  child.** The parent SDF names cell pins across the child's port boundary.
+  That is legal SDF; it needs an Icarus that follows port buffers of enclosing
+  modules (vibeic/iverilog PR 24). Count the errors per source port before
+  blaming the netlist: when every one crosses the child boundary it is the
+  tool.
+
+Parent simulation reads the child's own final netlist. Read the simulator's
+native annotation and functional results against the original limits. A child
+without its own bench keeps its own rows NOT_MEASURED; parent execution does
+not change them.
+
+
 ## Captured rule
 
 Preserve authored severity tasks when lowering an Icarus GLS bench and its
@@ -658,3 +697,11 @@ support with `sv2v --exclude=SeverityTask`. Default lowering can replace
 `$fatal` with a printed fatal and `$finish(1)`, which Icarus exits successfully.
 A native fatal or error line fails GLS even after an earlier passing marker
 and even when the simulator exits zero. Keep the complete runtime transcript.
+
+## Captured rule
+
+Prepare hierarchical views with the same native-flow constructor that owns
+the implementation configuration variables. Plain stock-flow construction
+can reject valid routed-sizing inputs before a native view is produced.
+Preserve the supplied values and native validation; do not strip keys or
+accept unregistered options to make preparation proceed.

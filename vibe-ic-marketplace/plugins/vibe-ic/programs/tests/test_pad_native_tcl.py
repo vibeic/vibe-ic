@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _pad_ring as pads
 
@@ -139,3 +140,31 @@ def test_native_root_selection_does_not_require_an_io_directory_token(tmp_path):
     selected.write_text('set ::env(PAD_CORNER) corner\n')
     (flow / 'config.tcl').write_text('set ::env(PAD_CELL_LIBRARY) custompads\n')
     assert pads.discover_io_library_configs(str(tmp_path / 'pdk'), 'proc') == [selected]
+
+
+@pytest.mark.parametrize("variable", ["PAD_PLACE_IO_TERMINALS", "PAD_FILLERS"])
+def test_assignment_cli_reports_invalid_native_lists(tmp_path, variable):
+    import json
+    import subprocess
+    import test_io_pad_chip_top_gen as fixtures
+
+    project = fixtures._project(tmp_path)
+    root = tmp_path / "pdk"
+    config = root / "testpdk" / "libs.tech" / "native" / "fixture_io" / "config.tcl"
+    config.parent.mkdir(parents=True)
+    config.write_text('set ::env(' + variable + ') "\\{"\n')
+    report = project / "report.json"
+    process = subprocess.run(
+        [sys.executable, str(Path(pads.__file__).with_name("pad_assignment_gen.py")),
+         str(project), "--pdk-root", str(root), "--pdk", "testpdk", "--json", str(report)],
+        capture_output=True, text=True)
+
+    assert process.returncode == 1, process.stdout + process.stderr
+    assert report.is_file(), process.stdout + process.stderr
+    result = json.loads(report.read_text())
+    assert result["verdict"] == "REFUSE"
+    assert "native Tcl could not read" in result["reason"]
+    assert "unmatched open brace in list" in result["reason"]
+    with pytest.raises(pads.AssignmentError) as error:
+        pads.pad_config(config)
+    assert error.value.rule == "PAD_CONFIG_MALFORMED"

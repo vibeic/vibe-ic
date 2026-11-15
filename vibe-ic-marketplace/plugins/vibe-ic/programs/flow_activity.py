@@ -183,12 +183,15 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             absent.append("Icarus or Verilator")
         if absent:
             return result("NOT_MEASURED", "Activity executables unavailable: " + ", ".join(absent))
-        closure = verilog_model_closure(models, netlist_used_cells(simulation_netlist[0].read_text()))
+        from flow_native_verification import hierarchy_netlist
+        simulated = hierarchy_netlist(directory, simulation_netlist[0], simulation_netlist[0].read_text(),
+                                      core_config if core_scope else config)[0]
+        closure = verilog_model_closure(models, netlist_used_cells(simulated.read_text()))
         if closure["unresolved"] or closure["clashes"]:
             return result("NOT_MEASURED", "Activity functional cell models are incomplete: " + str(closure))
         if closure["blackboxed"]:
             ports, model_reports = library_cell_ports(directory, libraries, commands,
-                models=[simulation_netlist[0], *closure["files"]], cells=closure["blackboxed"])
+                models=[simulated, *closure["files"]], cells=closure["blackboxed"])
             if ports is None:
                 return result("FAIL" if any(row["exit_code"] for row in commands.records) else "NOT_MEASURED",
                               "Native Liberty reader did not produce functional pin directions.")
@@ -202,7 +205,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             completed = commands.run(argv, cwd=cwd)
             return completed.returncode, completed.stdout, completed.stderr
 
-        files = [str(simulation_netlist[0]), *closure["files"]]
+        files = [str(simulated), *closure["files"]]
         activity_benches = list(map(str, benches))
         if not python_scenario:
             sources, include_dirs = simulation_sources(project, list(map(Path, files)),

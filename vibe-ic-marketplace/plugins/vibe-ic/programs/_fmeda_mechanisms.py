@@ -334,10 +334,12 @@ def measure(project: Path, args):
 def consume(project: Path | None, report: dict, asil, min_dc):
     import fmeda_fault_injection_coverage as fi
 
-    asil = (asil if asil is not None else "D").strip().upper()
-    if asil not in fi.ASIL_DC_FLOOR:
+    asil = str(asil or report.get("asil") or "").strip().upper()
+    if asil and asil not in fi.ASIL_LEVELS:
         return {"gate": "fmeda_coverage_check", "passed": False, "verdict": "FAIL",
                 "reason": f"Unknown ASIL: {asil}"}
+    if min_dc is None and project is not None and (project / MANIFEST).is_file():
+        min_dc = load_json(project / MANIFEST).get("min_dc")
     floor = fi.asil_floor(asil, min_dc)
     rows = report.get("mechanisms") or [report]
     measured = report.get("measured", True) and all(

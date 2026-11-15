@@ -147,17 +147,13 @@ def test_an_unread_link_is_a_named_NOT_MEASURED_never_a_default(
     assert pdk_dir in got["not_measured"][missing]
 
 
-def test_a_read_that_hit_the_size_cap_says_so_instead_of_answering(
-        tmp_path, monkeypatch):
-    """A cap that fires is a read that did not finish: the last file came back
-    cut and its declarations are missing from the parse. Answering from a
-    partial read is worse than saying it could not be read."""
+def test_a_large_source_keeps_its_declared_seal_width(tmp_path):
     _root, _name, pdk_dir = _fake_pdk(
         tmp_path,
         band="sealring_edge_width = 16\n" + ("# pad\n" * 200000))
-    val, why = SRM.ring_band_um(pdk_dir, _sh)
-    assert val is None, "a truncated read must not answer"
-    assert "cap" in why and "read only in part" in why
+    value, basis = SRM.ring_band_um(pdk_dir, _sh)
+    assert value == 16, basis
+    assert "sealring_edge_width" in basis
 
 
 def test_two_disagreeing_seal_widths_are_NOT_MEASURED_not_a_choice(tmp_path):

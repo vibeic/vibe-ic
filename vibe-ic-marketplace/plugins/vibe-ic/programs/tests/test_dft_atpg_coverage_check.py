@@ -40,6 +40,11 @@ def _write_cov(project: Path, payload: dict) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     p = d / "coverage.json"
     p.write_text(json.dumps(payload, indent=2))
+    target = next((payload[k] for k in ('target_pct', 'stuck_at_target', 'stuck_at_target_percent') if k in payload), None)
+    if isinstance(target, (int, float)):
+        docs = project / 'phase1/generated_docs'
+        docs.mkdir(parents=True, exist_ok=True)
+        (docs / 'L20_TEST.json').write_text(json.dumps({'fields': {'final_test_pattern_coverage': {'min': target * 100 if target < 1 else target}}}))
     return p
 
 
@@ -151,9 +156,9 @@ def test_fail_fabricated_boolean_overridden(tmp_path):
 
 def test_fail_no_report_at_all(tmp_path):
     r = _run(str(tmp_path))
-    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.returncode == 2, r.stdout + r.stderr
     rep = json.loads(r.stdout)
-    assert rep["verdict"] == "FAIL"
+    assert rep["verdict"] == "NOT_MEASURED"
     assert rep["measured_coverage_pct"] is None
     assert any("no DFT/ATPG coverage evidence" in x for x in rep["reasons"])
 
@@ -163,9 +168,9 @@ def test_fail_present_but_no_number(tmp_path):
     to verify → honest FAIL (insufficient substance, not a pass)."""
     _write_cov(tmp_path, {"stuck_at_ge_target": True})
     r = _run(str(tmp_path))
-    assert r.returncode == 1
+    assert r.returncode == 2
     rep = json.loads(r.stdout)
-    assert rep["verdict"] == "FAIL"
+    assert rep["verdict"] == "NOT_MEASURED"
     assert any("no measured stuck-at coverage" in x for x in rep["reasons"])
 
 
@@ -174,9 +179,9 @@ def test_fail_invalid_json(tmp_path):
     d.mkdir(parents=True)
     (d / "coverage.json").write_text("{ not json")
     r = _run(str(tmp_path))
-    assert r.returncode == 1
+    assert r.returncode == 2
     rep = json.loads(r.stdout)
-    assert rep["verdict"] == "FAIL"
+    assert rep["verdict"] == "NOT_MEASURED"
 
 
 # ── .rpt fallback parsing (both dialects) ───────────────────────────────
@@ -208,7 +213,7 @@ def test_rpt_fallback_runner_dialect_fail(tmp_path):
                "Test vectors generated     : 200\n"
                "Stuck-at coverage reached  : 0.0% (target was ≥50%)\n"
                "Result: stuck_at_coverage = 0.0%, target ≥ 50%, status FAIL\n")
-    r = _run(str(tmp_path))
+    r = _run(str(tmp_path), "--coverage-target", "50")
     assert r.returncode == 1, r.stdout + r.stderr
     rep = json.loads(r.stdout)
     assert rep["verdict"] == "FAIL"

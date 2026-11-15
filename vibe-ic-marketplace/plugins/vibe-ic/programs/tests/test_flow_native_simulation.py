@@ -101,6 +101,67 @@ def test_missing_command_does_not_publish_a_run(tmp_path):
     assert commands.result()["ran"] is False
 
 
+@pytest.mark.parametrize("context", ["synthesis_guard", "translate_off", "engine_define", "selected_generate", "mixed_generate"])
+def test_hdl_binding_uses_the_simulators_selected_context(tmp_path, context):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "verilator", "verilator_coverage")):
+        pytest.skip("Native functional and coverage simulators are required")
+    rtl = tmp_path / "core.sv"
+    rtl.write_text("`timescale 1ns/1ps\nmodule core #(parameter WIDTH=3, EXTRA=1)"
+        "(input wire [WIDTH-1:0] a, output wire [WIDTH-1:0] z); assign z=~a; endmodule\n")
+    headers = {
+        "synthesis_guard": "`ifndef SYNTHESIS\n#(parameter WIDTH=3)\n`endif",
+        "translate_off": "#(\n// synopsys translate_off\nparameter WIDTH=3\n// synopsys translate_on\n)",
+        "engine_define": "#(\n`ifdef __ICARUS__\nparameter WIDTH=3\n`elsif VERILATOR\nparameter WIDTH=3\n`else\nparameter OTHER=3\n`endif\n)",
+        "selected_generate": "#(parameter WIDTH=3)",
+        "mixed_generate": "#(parameter WIDTH=3)",
+    }
+    if context in {"selected_generate", "mixed_generate"}:
+        body = ("generate if(WIDTH==9) begin core #(.WIDTH(WIDTH)) dut(a,z); end "
+                "else begin missing_default dut(a,z); end endgenerate\n")
+    else:
+        body = "core #(.WIDTH(WIDTH)) dut(a,z);\n"
+    bench = tmp_path / "tb_core.sv"
+    bench.write_text("`timescale 1ns/1ps\nmodule tb_core\n" + headers[context] + ";\n"
+        "reg [8:0] a=0; wire [8:0] z;\n" + body
+        + 'initial begin #1; if(z!==511) $fatal(1,"selected binding lost");\n'
+        + 'a=511; #1; if(z!==0) $fatal(1,"function changed");\n'
+        + '$display("ORACLE_TB_DONE pass=2/2"); $finish; end endmodule\n')
+    overrides = tmp_path / "work/flow/native_overrides.json"
+    overrides.parent.mkdir(parents=True)
+    bindings = ["WIDTH=9", *(["EXTRA=1"] if context == "mixed_generate" else [])]
+    overrides.write_text(json.dumps({"SYNTH_PARAMETERS": bindings}))
+    original = bench.read_bytes()
+    result = execute(tmp_path, tmp_path / "output", {"adapter": "simulation", "rtl": [str(rtl)],
+        "top": "core", "testbenches": [str(bench)]}, {})
+    assert flow_engine.evaluate(flow_engine.ToolResult(**result), []) == "PASS", result
+    assert result["metrics"]["assertion_failures"] == 0
+    assert all(row["status"] == "PASS" for row in result["native_steps"])
+    assert bench.read_bytes() == original
+
+
+@pytest.mark.parametrize("failure,exit_code", [("missing_module", 2), ("wrong_function", 1)])
+def test_hdl_root_binding_retry_preserves_native_failures(tmp_path, failure, exit_code):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "verilator", "verilator_coverage")):
+        pytest.skip("Native functional and coverage simulators are required")
+    rtl = tmp_path / "core.v"
+    rtl.write_text("module core #(parameter WIDTH=3, EXTRA=1)(output wire [WIDTH-1:0] q); assign q=~0; endmodule\n")
+    instance = ("missing_actual dut(q);" if failure == "missing_module"
+                else "core #(.WIDTH(WIDTH)) dut(q);")
+    bench = tmp_path / "tb_core.v"
+    bench.write_text("module tb_core #(parameter WIDTH=3); wire [8:0] q;\n" + instance
+        + '\ninitial begin #1; if(q!==0) $fatal(1,"function mismatch");\n'
+        + '$display("ORACLE_TB_DONE pass=1/1"); $finish; end endmodule\n')
+    overrides = tmp_path / "work/flow/native_overrides.json"
+    overrides.parent.mkdir(parents=True)
+    overrides.write_text('{"SYNTH_PARAMETERS":["WIDTH=9","EXTRA=1"]}')
+    result = execute(tmp_path, tmp_path / "output", {"adapter": "simulation", "rtl": [str(rtl)],
+        "top": "core", "testbenches": [str(bench)]}, {})
+    assert flow_engine.evaluate(flow_engine.ToolResult(**result), []) == "FAIL", result
+    assert result["exit_code"] == exit_code, result
+    functional = next(row for row in result["native_steps"] if row["name"] == "Icarus.Functional")
+    assert functional["status"] == "FAIL" and functional["exit_code"] == exit_code
+
+
 @pytest.mark.parametrize("language,outcome,status", [
     ("verilog", "pass", "PASS"), ("verilog", "fail", "FAIL"),
     ("python", "pass", "PASS"), ("python", "fail", "FAIL"),
