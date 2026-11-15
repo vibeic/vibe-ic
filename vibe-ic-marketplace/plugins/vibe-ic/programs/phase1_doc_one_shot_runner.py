@@ -64323,6 +64323,7 @@ def _post_emit_floorplan_contract(project: Path) -> None:
     ic_class."""
     try:
         integration = _try_load_l_doc(project, "L9_INTEGRATION_SPEC") or {}
+        integration = integration.get("fields", integration)
         contract = _fpc.extract_floorplan_contract(project, integration.get("top_module"))
     except Exception as e:
         print(f"      floorplan-contract extract FAILED (fail-open): {e}",
@@ -64417,6 +64418,13 @@ def _post_emit_floorplan_contract(project: Path) -> None:
                 "FP_CORE_UTIL_AUTHORITY_CONFLICT",
                 "L19 constraint_declarations is not a list")
         for declaration in new_declarations:
+            if declaration.get("kind") == "flow_setting":
+                from l19_constraint_token_emit import _new_declarations_without_authority_conflict
+                additional = _new_declarations_without_authority_conflict(existing_declarations, [declaration])
+                if additional:
+                    existing_declarations.extend(additional)
+                    changed = True
+                continue
             token = declaration.get("token")
             matching = [
                 row for row in existing_declarations

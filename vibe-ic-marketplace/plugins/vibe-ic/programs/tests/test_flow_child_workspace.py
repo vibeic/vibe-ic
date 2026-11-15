@@ -144,3 +144,19 @@ def test_parent_selected_rtl_overrides_stale_child_workspace(tmp_path, parent_se
                                     SimpleNamespace(run=public), selected=[current] if parent_selection else None)
     assert summary == {} and code == 9 and len(observed) == 1
     assert all(path.read_bytes() == body for path, body in preserved.items())
+
+
+@pytest.mark.parametrize('supplied_limit', [True, False])
+def test_child_phase1_receives_original_config_without_native_defaults(tmp_path, supplied_limit):
+    config, raw = supplied(tmp_path)
+    if supplied_limit:
+        raw['MAX_FANOUT_CONSTRAINT'] = 17
+    original = json.loads(json.dumps(raw))
+
+    def observe(child):
+        staged = child / 'input/docs/supplied_constraints/config.json'
+        assert json.loads(staged.read_text()) == original
+
+    _, summary, code = run_child(tmp_path, config, raw, observe)
+    assert summary == {} and code == 9
+    assert raw == original

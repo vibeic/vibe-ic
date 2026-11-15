@@ -261,6 +261,9 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
     docs = project / "input/docs"
     if docs.is_dir():
         shutil.copytree(docs, child / "input/docs")
+    supplied_config = child / "input/docs/supplied_constraints/config.json"
+    supplied_config.parent.mkdir(parents=True, exist_ok=True)
+    supplied_config.write_text(json.dumps(raw, indent=2) + "\n")
     resolved = resolve_config(config, raw, pdk, library)
     # A child is an independently authored design, including its physical
     # configuration. Do not silently throw away its prepared pin order, PDN,
