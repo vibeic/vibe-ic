@@ -712,3 +712,11 @@ the implementation configuration variables. Plain stock-flow construction
 can reject valid routed-sizing inputs before a native view is produced.
 Preserve the supplied values and native validation; do not strip keys or
 accept unregistered options to make preparation proceed.
+
+
+## Captured rule
+
+A fresh PPA trial must retain authored child RTL, benches and reference hooks
+from each canonical child Phase 2 workspace. Excluding implementation work
+must not discard these source inputs. Keep prior native States, run folders
+and reports out of the clone; measure the trial from its supplied sources.

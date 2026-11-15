@@ -31,6 +31,8 @@ def copy_project(source, destination):
     shutil.copytree(source, destination, ignore=lambda path, names: {
         name for name in names if Path(path) == source and
         name in {"steps", "reports", "work", "runs", ".git"}})
+    for authored in source.glob("work/flow/children/*/phase2"):
+        shutil.copytree(authored, destination / authored.relative_to(source))
 
 
 def librelane_search(project, output, config, *, cpus, flow_kind="Classic"):
