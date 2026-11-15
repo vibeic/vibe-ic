@@ -2,7 +2,7 @@
 """Tests for thermal_screen_check.py — power-density / Tj thermal screen.
 
 Covers PASS (under limit), FAIL (over power-density limit; over Tj_max via
-report and via θ_ja estimate), and the honest SKIP edges: absent /
+report only; θ_ja parameters cannot create a measurement), and the honest SKIP edges: absent /
 not_computed / no-value power report, absent / degenerate die area, bad
 JSON. Exit codes: 0 PASS / 1 FAIL / 2 IO-or-arg / 3 SKIP.
 """
@@ -117,14 +117,15 @@ def test_fail_tj_from_report_over_max(tmp_path):
     assert any("junction temperature" in f["message"] for f in rep["findings"])
 
 
-def test_fail_tj_estimate_from_theta_ja(tmp_path):
-    # Tj = 25 + 0.5W * 250 C/W = 150 C >= 125
+def test_no_tj_estimate_from_theta_ja(tmp_path):
     rpt = _write(tmp_path / "power.json", {"total_power_w": 0.5})
-    r = _run(rpt, "--die-area-mm2", "10", "--theta-ja", "250", "--ambient", "25")
-    assert r.returncode == 1
+    r = _run(rpt, "--die-area-mm2", "10", "--theta-ja", "250", "--ambient", "25",
+             "--limit-w-per-mm2", "1", "--tj-max", "125")
+    assert r.returncode == 0
     rep = json.loads(r.stdout)
-    assert rep["measured"]["tj_c"] == 150.0
-    assert "estimate" in rep["measured"]["tj_provenance"]
+    assert rep["measured"]["tj_c"] is None
+    assert rep["measured"]["tj_provenance"] is None
+    assert not any("Tj 150" in item["message"] for item in rep["findings"])
 
 
 # --------------------------------------------------- HONEST SKIP / §4.05

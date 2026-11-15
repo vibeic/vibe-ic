@@ -3137,7 +3137,7 @@
             "original_ref": "codex_tasks/review70/review70_final.json#/rows/step_id=25/harvest/0",
             "kind": "feature",
             "declared_destination": "vibeic_gate (now); fork_patch:OpenROAD if an A/B shows check_current_density lacks per-layer LEF Jmax",
-            "item": "Per-layer J vs Jmax read from the PDK tech LEF (DCCURRENTDENSITY), with relative lifetime headroom. It replaced a decap-count proxy.",
+            "item": "Per-layer J vs Jmax read from the PDK tech LEF (DCCURRENTDENSITY). It replaced a decap-count proxy.",
             "prior_tool_support_claim": "false in LibreLane (0 grep hits). For OpenROAD, check_current_density is present (tool_inventory:149); whether it does the same is NOT_MEASURED.",
             "accepted_destination_binding": "REUSE_EXISTING_ACCEPTED_HARVEST_PACKETS; not newly adjudicated by this collection"
           },
