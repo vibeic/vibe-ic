@@ -949,18 +949,10 @@ def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] |
     outputs = [bit for bit, value in directions.items() if value == "output"]
     if outputs and config.get("OUTPUT_CAP_LOAD") is not None:
         lines.append(f"set_load [sta::capacitance_sta_ui [expr {{{float(config['OUTPUT_CAP_LOAD']):g} * 1e-15}}]] {collection(outputs)}")
+    # Core driving cells model block interfaces, not an off-chip bond-pad driver.
+    # Without a documented edge, leave the native STA input defaults in place.
     from sdc_environment import _design_input_transition
     declared_edge = _design_input_transition(project)
-    # Match LibreLane base.sdc: use the resolved PDK drivers at the external ports.
-    # OpenSTA supplies the driver input transition when the design declares none.
-    for names, driver in (
-        ([bit for bit, value in directions.items() if value == "input" and bit not in clocks],
-         config.get("SYNTH_DRIVING_CELL")),
-        (clocks, config.get("SYNTH_CLK_DRIVING_CELL") or config.get("SYNTH_DRIVING_CELL")),
-    ):
-        if names and driver and declared_edge is None:
-            master, pin = str(driver).rsplit("/", 1)
-            lines.append(f"set_driving_cell -lib_cell {_tcl_word(master)} -pin {_tcl_word(pin)} {collection(names)}")
     if declared_edge:
         inputs = [bit for bit, value in directions.items() if value == "input"]
         if inputs:

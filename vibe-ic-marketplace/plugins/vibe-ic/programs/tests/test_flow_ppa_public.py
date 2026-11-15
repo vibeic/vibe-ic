@@ -205,7 +205,7 @@ def test_pad_input_timing_requires_documented_external_edge(tmp_path, chip, decl
         native_steps=[{'name': 'OpenROAD.STAPostPNR', 'ran': True,
                        'exit_code': native_exit, 'status': 'PASS' if not native_exit else 'FAIL'}])
     row = {'name': 'post_route_timing_repair', 'title': 'Post-route timing repair', 'checks': []}
-    result = engine.finish_step(project, row, {'kind': kind}, native, {}, {'ic': chip},
+    result = engine.finish_step(project, row, {'kind': kind, 'from': 'post_route_timing_repair'}, native, {}, {'ic': chip},
                                 elapsed=0, previous={'status': 'PASS'})
     assert result['status'] == expected
     assert result['native_metrics']['timing__setup_r2r__ws'] == 2.0
