@@ -175,7 +175,12 @@ class TransientIR(OpenROADStep):
             period = Decimal(profile["duration_s"]) * Decimal("1e9")
             period_source = "full gate-level VCD duration"
             env["_VIBEIC_PERIOD"] = str(period)
-        views, metrics = super().run(state_in, env=env, **kwargs)
+        try:
+            views, metrics = super().run(state_in, env=env, **kwargs)
+        except StepError as exc:
+            if "analyze_power_grid -instance_current_file is not a known keyword or flag." in str(exc):
+                raise StepException(f"NOT_MEASURED: {exc}") from exc
+            raise
         report = open(os.path.join(self.step_dir, "transient_ir.rpt")).read()
         nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
         nets = list(dict.fromkeys([*nets, *(net for kind, net in transient_blocks(report) if kind == "psm")]))
