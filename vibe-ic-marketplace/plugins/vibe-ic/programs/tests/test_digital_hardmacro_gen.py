@@ -670,7 +670,7 @@ def test_characterise_uses_recorded_artifacts_not_module_stem(tmp_path, monkeypa
         assert calls == [], "bad input must be refused before tool invocation"
 
 
-@pytest.mark.parametrize("case", ["selected-reader", "malformed", "host-only"])
+@pytest.mark.parametrize("case", ["selected-reader", "malformed", "host-only", "missing-backend"])
 def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case):
     import importlib.util
     import os
@@ -698,7 +698,8 @@ def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case
     mounts = json.loads(inspection.stdout)[0]["Mounts"]
     assert not any(str(project).startswith(m["Source"] + "/")
                    or str(project) == m["Source"] for m in mounts)
-    selected = "host" if case == "host-only" else container
+    selected = "host" if case == "host-only" else (container + "-absent"
+                                                    if case == "missing-backend" else container)
     cp, record = run(project, "--container", selected,
                      "--pdk-root", str(tmp_path / "absent-pdk"))
     (tmp_path / "argv.json").write_text(json.dumps(cp.args))
@@ -717,3 +718,9 @@ def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case
         assert record["status"] == "ERROR", record
         assert "native Liberty" in record["reason"]
         assert record["produced"] == []
+        if case == "malformed":
+            assert "Syntax error in liberty file" in record["reason"]
+        elif case == "missing-backend":
+            assert "workspace unavailable" in record["reason"]
+        else:
+            assert "host-only mode" in record["reason"]
