@@ -120,7 +120,7 @@ def test_fail_tj_from_report_over_max(tmp_path):
 def test_no_tj_estimate_from_theta_ja(tmp_path):
     rpt = _write(tmp_path / "power.json", {"total_power_w": 0.5})
     r = _run(rpt, "--die-area-mm2", "10", "--theta-ja", "250", "--ambient", "25",
-             "--limit-w-per-mm2", "1", "--tj-max", "125")
+             "--limit-w-per-mm2", "1")
     assert r.returncode == 0
     rep = json.loads(r.stdout)
     assert rep["measured"]["tj_c"] is None
@@ -195,3 +195,28 @@ def test_exit2_bad_limit(tmp_path):
 def test_exit2_missing_die_source(tmp_path):
     rpt = _write(tmp_path / "power.json", {"total_power_w": 0.1})
     assert _run(rpt, "--die-source", tmp_path / "nope.def").returncode == 2
+
+
+def test_declared_temperature_limit_requires_reported_temperature(tmp_path):
+    rpt = _write(tmp_path / 'power.json', {'total_power_w': 0.5})
+    result = _run(rpt, '--die-area-mm2', '10', '--limit-w-per-mm2', '1', '--tj-max', '125')
+    assert result.returncode == 3
+    report = json.loads(result.stdout)
+    assert report['measured']['tj_c'] is None
+    assert report['measured']['power_density_w_per_mm2'] == 0.05
+    assert report['skip_reason'] == 'junction_temperature_not_reported'
+
+
+def test_density_violation_still_fails_when_required_temperature_is_missing(tmp_path):
+    rpt = _write(tmp_path / 'power.json', {'total_power_w': 2})
+    result = _run(rpt, '--die-area-mm2', '1', '--limit-w-per-mm2', '1', '--tj-max', '125')
+    assert result.returncode == 1
+    assert json.loads(result.stdout)['measured']['tj_c'] is None
+
+
+def test_explicit_target_preserves_reported_temperature_comparison(tmp_path):
+    for temperature,expected in [(85,0),(140,1)]:
+        rpt=_write(tmp_path/'power.json',{'total_power_w':0.05,'tj_c':temperature})
+        result=_run(rpt,'--die-area-mm2','1','--tj-max','125')
+        assert result.returncode==expected
+        assert json.loads(result.stdout)['measured']['tj_c']==temperature
