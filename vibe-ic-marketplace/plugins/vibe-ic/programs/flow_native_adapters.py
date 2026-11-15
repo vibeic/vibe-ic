@@ -133,6 +133,8 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
         netlist = state.get("nl") if state is not None else None
         if not netlist or not Path(netlist).is_file():
             return commands.result(detail="Implemented CDC needs the native State netlist and Liberty models.")
+        from flow_native_verification import hierarchy_netlist
+        netlist = hierarchy_netlist(directory, netlist, Path(netlist).read_text(), config)[0]
         text = Path(netlist).read_text()
         used = netlist_used_cells(text)
         liberty, pad_liberty, functional_liberty = [], set(), set()
@@ -325,6 +327,41 @@ def simulation_sources(project, files, top, benches):
             list(dict.fromkeys(path.parent for path in [*benches, *selected])))
 
 
+def _unsupported_hdl_root_parameters(completed, parameters):
+    text = (completed.stdout or "") + (completed.stderr or "")
+    tool = Path(completed.args[0]).name
+    names = set()
+    if tool == "iverilog":
+        top = str(completed.args[completed.args.index("-s") + 1])
+        pattern = (r"\berror:\s*(?:parameter\s+[`'\"]?([A-Za-z_][\w$]*)[`'\"]?\s+not\s+found"
+                   r"|Cannot\s+override\s+localparam\s+[`'\"]?([A-Za-z_][\w$]*)[`'\"]?)"
+                   r"\s+in\s+[`'\"]?" + re.escape(top) + r"[`'\"]?\.?\s*$")
+        for line in text.splitlines():
+            if match := re.search(pattern, line):
+                names.add(match.group(1) or match.group(2))
+    elif tool == "verilator":
+        for match in re.finditer(r"(?m)^%Error:\s*Parameters from the command line were not found in the design:\s*([^\n]+)$", text):
+            names.update(re.findall(r"[A-Za-z_][\w$]*", match.group(1)))
+    return names.intersection(parameters)
+
+
+def run_hdl_command(commands, argv, parameters, frontend_failures, cwd=None):
+    """Retry only root bindings the actual compiler reports it cannot accept."""
+    from flow_config import parameterized_command
+
+    retained = dict(parameters)
+    while True:
+        index = len(commands.records)
+        completed = commands.run(parameterized_command(argv, retained), cwd=cwd)
+        if completed is None or not completed.returncode or not retained:
+            return completed, retained
+        unsupported = _unsupported_hdl_root_parameters(completed, retained)
+        if not unsupported:
+            return completed, retained
+        frontend_failures.add(index)
+        retained = {name: value for name, value in retained.items() if name not in unsupported}
+
+
 def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *, waves=False, parameters=None):
     import verilator_coverage_measure as coverage
     directory.mkdir()
@@ -411,17 +448,16 @@ def simulation(project, directory, tool, commands):
 
     def invoke(argv, cwd):
         nonlocal coverage_run
-        from flow_config import design_parameters, parameterized_command
+        from flow_config import design_parameters
         flag = {"verilator": "--top-module", "iverilog": "-s"}.get(Path(argv[0]).name)
         binding = (design_parameters(project, top=str(argv[argv.index(flag) + 1]))
                    if flag in argv else parameters)
-        argv = parameterized_command(argv, binding)
         if argv[0] == "verilator":
             if failures is None:
                 argv[1:1] = ["--dump-tree-json", "--dumpi-tree-json", "3"]
             argv = [argv[0], *["-I" + str(path) for path in include_dirs
                               if "-I" + str(path) not in argv], *argv[1:]]
-        completed = commands.run(argv, cwd)
+        completed, _ = run_hdl_command(commands, argv, binding, frontend_failures, cwd=cwd)
         if argv[0] != "verilator":
             coverage_run = completed
         return ((completed.returncode, completed.stdout, completed.stderr) if completed is not None
@@ -462,12 +498,12 @@ def simulation(project, directory, tool, commands):
                 dats.append(data)
         else:
             executable = run / "functional.vvp"
-            from flow_config import design_parameters, parameter_args
+            from flow_config import design_parameters
             bench_top = coverage._tb_top_module(tb)
             binding = design_parameters(project, top=bench_top)
-            compiled = commands.run(["iverilog", "-g2012", "-s", bench_top,
-                *parameter_args(binding, "iverilog", bench_top),
-                "-o", executable, *["-I" + str(path) for path in include_dirs], *files, tb])
+            compiled, _ = run_hdl_command(commands, ["iverilog", "-g2012", "-s", bench_top,
+                "-o", executable, *["-I" + str(path) for path in include_dirs], *files, tb],
+                binding, frontend_failures)
             elaborated = compiled is not None and compiled.returncode == 0
             functional = (commands.run(["vvp", executable], cwd=tb.parent)
                           if compiled is not None and compiled.returncode == 0 else compiled)

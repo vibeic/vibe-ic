@@ -908,3 +908,54 @@ def test_negated_noncurrent_predicate_keeps_current_core(tmp_path, statement):
     _block_bounds_docs(tmp_path, ['Core dimensions must be 128 x 128 um. ' + statement],
                        fields={'die_area_budget_um': [2000, 2000]})
     assert FPC.documented_block_bounds(tmp_path)['core']['size_um'] == [128, 128]
+
+
+@pytest.mark.parametrize('supplied', [True, False], ids=['supplied-limit', 'effective-default-only'])
+def test_original_native_fanout_reaches_existing_l19_consumer(tmp_path, supplied):
+    from flow_config import declared_fanout_checks
+
+    l19 = _seed_l19(tmp_path)
+    _write(tmp_path / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json',
+           json.dumps({'fields': {'top_module': 'compute_tile'}}))
+    if supplied:
+        _write(tmp_path / 'input/docs/supplied_constraints/config.json',
+               json.dumps({'DESIGN_NAME': 'compute_tile', 'MAX_FANOUT_CONSTRAINT': 17}))
+    _write(tmp_path / 'work/flow/native_overrides.json',
+           json.dumps({'MAX_FANOUT_CONSTRAINT': 17}))
+    P1._post_emit_floorplan_contract(tmp_path)
+    checks = declared_fanout_checks(tmp_path, config={'PDK': 'sky130A', 'MAX_FANOUT_CONSTRAINT': 17})
+    assert [item['declared_max_fanout'] for item in checks] == ([17] if supplied else [])
+    if supplied:
+        declarations = json.loads(l19.read_text())['fields']['constraint_declarations']
+        assert any(item['source'] == 'input/docs/supplied_constraints/config.json'
+                   and item['token'] == 'MAX_FANOUT_CONSTRAINT'
+                   for item in declarations)
+
+
+def test_child_config_cannot_declare_its_parents_fanout(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    _seed_l19(tmp_path)
+    _write(tmp_path / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json',
+           json.dumps({'fields': {'top_module': 'parent_wrapper'}}))
+    _write(tmp_path / 'input/design_src/child/config.json',
+           json.dumps({'DESIGN_NAME': 'compute_tile', 'MAX_FANOUT_CONSTRAINT': 17}))
+    P1._post_emit_floorplan_contract(tmp_path)
+    assert declared_fanout_checks(tmp_path, config={'PDK': 'sky130A'}) == []
+
+
+def test_same_fanout_in_prose_and_supplied_config_is_corroboration(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    l19 = _seed_l19(tmp_path)
+    doc = json.loads(l19.read_text())
+    doc['fields']['constraint_declarations'] = [{
+        'kind': 'flow_setting', 'token': 'MAX_FANOUT_CONSTRAINT',
+        'value': 17, 'scope': None, 'source': 'input/docs/constraints.md', 'line': 3}]
+    _write(l19, json.dumps(doc))
+    _write(tmp_path / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json',
+           json.dumps({'fields': {'top_module': 'compute_tile'}}))
+    _write(tmp_path / 'input/docs/supplied_constraints/config.json',
+           json.dumps({'DESIGN_NAME': 'compute_tile', 'MAX_FANOUT_CONSTRAINT': 17}))
+    P1._post_emit_floorplan_contract(tmp_path)
+    assert [item['declared_max_fanout'] for item in declared_fanout_checks(tmp_path)] == [17]

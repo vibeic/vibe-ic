@@ -3585,6 +3585,64 @@ def test_manual_cocotb_driver_uses_its_declared_sdc_clock(tmp_path, style, perio
         assert "COCOTB_CLOCK_UNBOUND:" in logs
 
 
+def test_gls_simulates_each_macro_instance_from_its_own_netlist(tmp_path):
+    from flow_native_verification import hierarchy_netlist
+
+    child = tmp_path / "child.nl.v"
+    child.write_text("module child(input a, output y);\n  sky130_fd_sc_hd__buf_1 _1_ (.A(a), .X(y));\nendmodule\n")
+    parent = "module top(input a, output y);\n  child mprj (.a(a), .y(y));\nendmodule\n"
+    netlist = tmp_path / "top.nl.v"
+    netlist.write_text(parent)
+
+    assert hierarchy_netlist(tmp_path, netlist, parent, {}) == (netlist, [])
+    assert hierarchy_netlist(tmp_path, netlist, parent, {"MACROS": {"child": {"nl": []}}}) == (netlist, [])
+    simulated, instances = hierarchy_netlist(tmp_path, netlist, parent,
+                                             {"MACROS": {"child": {"nl": [str(child)]}}})
+    assert instances == ["mprj"] and simulated != netlist
+    assert "module top" in simulated.read_text() and "module child" in simulated.read_text()
+    assert netlist.read_text() == parent
+
+
+@pytest.mark.parametrize("annotation,expected", [
+    ("applied", "PASS"), ("missing", "NOT_MEASURED"), ("error", "FAIL")])
+def test_hierarchical_gls_reads_the_simulator_annotation_result(tmp_path, monkeypatch, annotation, expected):
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    netlist = Path(state["nl"])
+    child = project / "hardened/child.nl.v"
+    child.parent.mkdir()
+    child.write_text(netlist.read_text().replace("module unit", "module child"))
+    netlist.write_text("module unit(input a, output y);\nchild mprj(.a(a),.y(y));\nendmodule\n")
+    config["MACROS"] = {"child": {"nl": [str(child)]}}
+    originals = {path: path.read_bytes() for path in (netlist, child, Path(state["sdf"]["nom_tt"]))}
+    invocations = []
+
+    class SimulatorResult(Commands):
+        def run(self, argv, cwd=None, *, input_text=None):
+            argv = list(map(str, argv))
+            invocations.append(argv)
+            output = ""
+            if argv[0] == "vvp":
+                output = "ORACLE_TB_DONE pass=1/1\n"
+                if annotation != "missing":
+                    output += "SDF INFO: Putting delay on gate.a\n"
+                if annotation == "error":
+                    output += "SDF ERROR: annotation could not bind gate.a\n"
+            log = self.directory / f"command_{len(self.records) + 1}.log"
+            log.write_text(output)
+            self.records.append({"command": argv, "exit_code": 0, "log": str(log), "seconds": 0.0})
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    result = gls(project, directory, {}, SimulatorResult(directory), state=state, config=config)
+    assert [row["status"] for row in result["native_steps"]] == [expected], result
+    assert [Path(argv[0]).name for argv in invocations] == ["iverilog", "vvp"]
+    sources = [Path(arg) for arg in invocations[0] if arg.endswith(".v") and Path(arg).is_file()]
+    assert any("module child" in path.read_text() and "module unit" in path.read_text() for path in sources)
+    assert all(path.read_bytes() == body for path, body in originals.items())
+
+
 @pytest.mark.parametrize("change", ["none", "swap", "disconnect", "pg", "master", "package_swap", "directional_outputs_join", "undefined_control"])
 def test_native_eqy_blackbox_boundary_proves_pad_connections(tmp_path, change):
     if not shutil.which("eqy"):

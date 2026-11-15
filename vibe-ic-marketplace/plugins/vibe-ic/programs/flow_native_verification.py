@@ -602,6 +602,14 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                 output.write_text(prepared)
                 path = output
             models.append(path)
+    # A hard macro is the same native netlist under the RTL and under the gates.
+    macros = {name: views for name, views in macro_netlists(config).items() if name in used}
+    models.extend(path for name, views in macros.items()
+                  for path in parameterized_macro_netlist(directory, name, views, config))
+    stubs = macro_physical_cell_stubs(directory, [path for views in macros.values() for path in views],
+                                      classes, [*liberty, *models])
+    if stubs:
+        models.append(stubs)
     pad_types = set().union(*(_LIB_CELL_RE.findall(Path(path).read_text()) for path in pad_liberty))
     from lec_post_layout_check import _NETLIST_MODULE_RE
     pad_types.update(match["name"] for path in pad_models
@@ -616,6 +624,12 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         views=directory, liberty_files=list(map(Path, liberty)), model_verilog=models,
         parameters=design_parameters(project, config),
         encoding=synthesis_fsm_encoding(project, Path(netlist)))
+    if stubs:
+        # Flattened into the parent they are cells without logic; EQY cannot match an empty module.
+        # Yosys selects an empty module only with the `=` prefix.
+        flatten = f"prep -top {top} -flatten\n"
+        names = re.findall(r"^module (\S+) ", stubs.read_text(), re.M)
+        source = source.replace(flatten, flatten + "".join(f"delete */t:{name}\ndelete ={name}\n" for name in names), 1)
     if physical:
         removal = "\n".join("delete */t:" + master for master in sorted(physical)) + "\n"
         source = source.replace("[gate]", removal + "[gate]", 1).replace("[script]", removal + "[script]", 1)
@@ -790,6 +804,87 @@ def layout_step(directory, tool, commands, state, config, step_class, metric, ov
     result["native_steps"] = [{"name": step_class.id, "ran": bool(commands.records),
                                "exit_code": result["exit_code"], "status": status}]
     return result
+
+
+def macro_netlists(config):
+    """Each hard macro's own native netlist files, as MACROS names them."""
+    found = {}
+    for name, macro in (config.get("MACROS") or {}).items():
+        views = macro.get("nl") if isinstance(macro, dict) else getattr(macro, "nl", None)
+        views = [views] if isinstance(views, (str, Path)) else list(views or [])
+        if views and all(Path(path).is_file() for path in views):
+            found[name] = [Path(path) for path in views]
+    return found
+
+
+def parameterized_macro_netlist(directory, name, views, config):
+    """The macro netlist as its parent instantiates it.
+
+    The parent RTL binds parameters that the hardened netlist already has
+    applied, and the parent's own netlist keeps the binding on the instance.
+    Both sides of the equivalence read the same netlist with those parameters
+    declared, at the values of the macro's Verilog header.
+    """
+    macro = (config.get("MACROS") or {})[name]
+    headers = macro.get("vh") if isinstance(macro, dict) else getattr(macro, "vh", None)
+    headers = [headers] if isinstance(headers, (str, Path)) else list(headers or [])
+    declared = [row for header in headers
+                for row in re.findall(r"^\s*parameter\b[^;]*;", Path(header).read_text(), re.M)]
+    if not declared:
+        return list(views)
+    bound = []
+    for path in views:
+        text, count = re.subn(r"(\bmodule\s+" + re.escape(name) + r"\s*\([^;]*\)\s*;)",
+                              lambda header: header.group(1) + "\n" + "\n".join(declared), path.read_text(), count=1)
+        output = Path(directory) / "parameterized_macros" / path.name
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text)
+        bound.append(output if count else path)
+    return bound
+
+
+def macro_physical_cell_stubs(directory, netlists, classes, definitions):
+    """Empty modules for the physical-only cells inside hard macro netlists.
+
+    A hardened child's netlist keeps its taps, fill and end caps. They have no
+    logic and no model; a parent that reads the child needs their names
+    defined, or reading stops at the first tap.
+    """
+    from lec_post_layout_check import _LIB_CELL_RE, _NETLIST_MODULE_RE
+    from sdf_gate_sim import netlist_used_cells
+
+    used = set().union(*(netlist_used_cells(Path(path).read_text()) for path in netlists)) if netlists else set()
+    physical = {name for name in used if (kind := classes.get(name, ""))
+                in {"PAD SPACER", "CORE SPACER", "CORE WELLTAP"} or kind.startswith("ENDCAP ")}
+    for path in definitions:
+        if physical:
+            text = Path(path).read_text()
+            physical -= set(_LIB_CELL_RE.findall(text)) | {match["name"] for match in _NETLIST_MODULE_RE.finditer(text)}
+    if not physical:
+        return None
+    output = Path(directory) / "macro_physical_cells.v"
+    output.write_text("\n".join(f"module {name} (); endmodule" for name in sorted(physical)) + "\n")
+    return output
+
+
+def hierarchy_netlist(directory, netlist, text, config):
+    """Read each hard macro's own final netlist under its parent instance.
+
+    MACROS names the child's native netlist; without it the child module stays
+    unresolved and the run is NOT_MEASURED, never a PASS on a stand-in.
+    Returns the combined netlist and the parent's macro instance names.
+    """
+    import sdf_gate_sim as native
+
+    names = macro_netlists(config)
+    files = [path for views in names.values() for path in views]
+    instances = sorted(instance[2].lstrip("\\") for instance in native._INSTANCE_STMT_RE.finditer(text)
+                       if instance[1] in names)
+    if not instances:
+        return Path(netlist), []
+    combined = Path(directory) / "hierarchy_netlist.v"
+    combined.write_text("\n".join([text, *(path.read_text() for path in dict.fromkeys(files))]))
+    return combined, instances
 
 
 @dataclass(frozen=True)
@@ -1035,9 +1130,13 @@ def gls(project, directory, tool, commands, *, state, config):
                 for path in config.get(key) or []]
     if any(not path.is_file() for path in declared):
         return commands.result(detail="GLS needs the configured PDK's functional and timing cell models.")
+    # The STA identity stays the parent's native netlist; simulation also
+    # elaborates each macro's own final netlist below its parent instance.
+    simulated, macro_instances = hierarchy_netlist(directory, netlist, text, config)
+    text = simulated.read_text()
     used = native.netlist_used_cells(text)
     closure = native.verilog_model_closure(declared, used)
-    signal_netlist, signal_text, physical = Path(netlist), text, []
+    signal_netlist, signal_text, physical = Path(simulated), text, []
     model_sources = {path: Path(path).read_text() for path in closure["files"]}
     model_text = "\n".join(model_sources.values())
     if arm.owns_timing:
@@ -1594,6 +1693,7 @@ def gls(project, directory, tool, commands, *, state, config):
     incomplete = any(not row["ran"] for row in rows)
     summary = directory / "gls.json"
     summary.write_text(json.dumps({"runs": rows, "cell_models": closure,
+        "macro_instances_simulated_from_their_own_netlist": macro_instances,
         "physical_only_types_omitted": physical,
         "selected_corners": selected, "unmeasured_corners": unmeasured,
         "suite_fully_launched": not incomplete, "stop_on_failure": stop_on_failure,

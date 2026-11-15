@@ -157,6 +157,28 @@ def test_parent_binding_reaches_native_hdl_testbench_parameters(child):
     assert result["metrics"]["assertion_failures"] == 0
 
 
+@pytest.mark.parametrize("local", [False, True])
+def test_fixed_hdl_bench_keeps_its_nested_dut_binding(child, local):
+    project, _, _ = child
+    bench = project / "fixed_width_tb.v"
+    declaration = "localparam WIDTH=9;" if local else ""
+    width = "WIDTH" if local else "9"
+    bench.write_text("`timescale 1ns/1ps\nmodule fixed_width_tb;\n" + declaration
+        + "reg [8:0] a=0; wire [8:0] z;\n"
+        + f"compute_tile #(.WIDTH({width})) dut(a,z);\n"
+        + "initial begin #1; if ($bits(dut.z)!=9 || z!=511) $fatal(1,\"width lost\");\n"
+        + "a=511; #1; if (z!=0) $fatal(1,\"wrong function\");\n"
+        + '$display("ORACLE_TB_DONE pass=2/2"); $finish; end endmodule\n')
+    original = bench.read_bytes()
+    directory = project / "fixed-hdl-control"
+    directory.mkdir()
+    result = native.simulation(project, directory, {"testbenches": [str(bench)]}, native.Commands(directory))
+    assert engine.evaluate(engine.ToolResult(**result), []) == "PASS", result
+    assert result["metrics"]["assertion_failures"] == 0
+    assert all(row["status"] == "PASS" for row in result["native_steps"])
+    assert bench.read_bytes() == original
+
+
 def test_power_simulation_binds_the_nested_dut_with_native_xezim_option(child):
     from flow_power import simulation
     project, _, _ = child

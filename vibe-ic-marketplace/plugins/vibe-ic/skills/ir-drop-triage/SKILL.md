@@ -111,3 +111,14 @@ through 10 cuts. Read as a density that was 19 violations, worst 166.44 %; per
 cut it is 3.7 % of the 0.29 mA limit, and the row passed with 0 violations,
 worst 8.08 % (met1), on identical segment currents. The limit itself is
 unchanged. Widening the straps does not address such a finding.
+
+## Captured rule
+
+A connected, unloaded power grid can have a valid native PSM solution with
+solved supply voltages and zero load current. An empty load-current map does
+not invalidate that solution. Judge IR drop and electromigration from the
+native reports against the original limits. Do not invent a load to obtain a
+solution or waive an unmeasured result.
+
+An unloaded-grid result does not establish loaded-grid performance. Include
+the design's actual power demand when evaluating loaded IR drop and EM.

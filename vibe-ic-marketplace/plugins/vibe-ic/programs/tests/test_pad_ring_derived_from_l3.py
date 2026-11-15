@@ -260,14 +260,16 @@ def test_the_two_instance_questions_stay_owed_and_nothing_is_written(tmp_path):
     assert not (project / PR.ASSIGNMENT_REL).exists()
 
 
-def test_control_a_commented_pdk_declaration_is_not_a_declaration():
+def test_control_a_commented_pdk_declaration_is_not_a_declaration(tmp_path):
     """Upstream's own IO config carries commented `set ::env(PAD_*)` lines for
     variables the distribution deliberately leaves unset. Reading one would put
     a value into a config the PDK declined to state."""
     text = ('set ::env(PAD_SITE_NAME) "site_a"\n'
             '#set ::env(PAD_BONDPAD_NAME) "bondpad"\n'
             '  # set ::env(PAD_CORNER) "corner"\n')
-    got = PR.parse_pad_env_declarations(text)
+    cfg = tmp_path / "config.tcl"
+    cfg.write_text(text)
+    got = PR.pad_config(cfg)["values"]
     assert set(got) == {"PAD_SITE_NAME"}
     assert got["PAD_SITE_NAME"][0] == "site_a"
     assert got["PAD_SITE_NAME"][1] == 1
@@ -539,7 +541,7 @@ def test_the_rotation_the_library_declares_is_not_one_this_step_implements():
     # what `per_source_record_merge_check` refuses. The record is
     # `(value, line)`, so the meaning is the value.
     declared, _conflicts = merge_source_records(
-        (PR.parse_pad_env_declarations(cfg.read_text())
+        (PR.pad_config(cfg)["values"]
          for cfg in PR.discover_io_library_configs(_PDK_ROOT, _PDK_TREE)),
         content=lambda rec: rec[0],
         on_conflict="richer")
@@ -553,15 +555,12 @@ def test_the_rotation_the_library_declares_is_not_one_this_step_implements():
 
 
 @_needs_pdk
-def test_control_a_tcl_substitution_is_not_a_literal_declaration():
-    """MEASURED in the pinned image: one open PDK writes its corner master as
-    a Tcl substitution. That string is not a cell name — only Tcl knows what it
-    becomes — so it must NOT reach a config, and it must be reported as
-    declared-but-unread rather than vanish."""
+def test_control_tcl_resolves_the_selected_library_name(tmp_path):
+
     text = ('set ::env(PAD_SITE_NAME) "site_a"\n'
             'set ::env(PAD_CORNER) "$::env(PAD_CELL_LIBRARY)__cor"\n')
-    literal = PR.parse_pad_env_declarations(text)
-    unresolved = PR.parse_pad_env_unresolved(text)
-    assert set(literal) == {"PAD_SITE_NAME"}
-    assert set(unresolved) == {"PAD_CORNER"}
-    assert unresolved["PAD_CORNER"][0] == "$::env(PAD_CELL_LIBRARY)__cor"
+    cfg = tmp_path / "config.tcl"
+    cfg.write_text(text)
+    result = PR.pad_config(cfg)["values"]
+    assert result["PAD_SITE_NAME"] == ("site_a", 1)
+    assert result["PAD_CORNER"] == (tmp_path.name + "__cor", 2)
