@@ -229,3 +229,20 @@ and counter sparse state flops; **21,178 -> 21,022** cells and
 **170,442.2176 -> 171,560.7904 um2**. This does NOT close netlist equivalence
 on that design: the partition result is unchanged (90 -> 44 -> 18 partitions,
 one unproved cone), so do not expect an encoding fix to shrink a proof cone.
+
+## Captured rule — Map wrapper constants to physical tie cells
+
+A wrapper that instantiates a hard macro can still require technology mapping:
+constant outputs and output-enable bits need the target library's legal tie
+cells. If native netlist checking rejects remaining constant assignments, inspect
+the resolved `SYNTH_ELABORATE_ONLY` setting and the emitted netlist. An elaborated
+hierarchy with zero unmapped cells does not establish a physically mapped wrapper.
+Use the existing native full-mapping mode (`SYNTH_ELABORATE_ONLY: false`) when
+required, recording an explicit authored override of conflicting supplied
+configuration rather than silently changing its authority.
+
+Keep the macro black box and interface intact. Read the native mapped netlist,
+tie-cell instances, synthesis check results and equivalence result; do not waive
+the assignment checker, hand-edit the netlist, or remove constant outputs to pass.
+The mapped standard-cell area excludes an uncharacterized macro and must not be
+reported as the complete design area.
