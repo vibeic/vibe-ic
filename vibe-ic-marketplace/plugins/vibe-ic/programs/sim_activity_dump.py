@@ -25,6 +25,7 @@ chip-AGNOSTIC: module/instance names come from the design's own sources.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -248,7 +249,8 @@ def vcd_scopes(vcd: Path) -> List[str]:
     """Every `a/b/c` scope path declared in the VCD header."""
     stack: List[str] = []
     found: List[str] = []
-    with vcd.open("r", errors="replace") as fh:
+    opener = gzip.open if vcd.suffix == ".gz" else open
+    with opener(vcd, "rt", errors="replace") as fh:
         for line in fh:
             if line.startswith("$enddefinitions"):
                 break

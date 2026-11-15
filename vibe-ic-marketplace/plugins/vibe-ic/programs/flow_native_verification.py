@@ -1354,9 +1354,11 @@ def gls(project, directory, tool, commands, *, state, config):
                     reports.append(entry)
                     clock_ports = {port.name for port in ports if port.width == 1}
                     if set(clocks["clocks_s"]) <= clock_ports:
-                        targets = ", ".join(f"dut.\\{name} " for name in clocks["clocks_s"])
+                        targets = ("dut" if tool.get("dump_activity") else
+                                   ", ".join(f"dut.\\{name} " for name in clocks["clocks_s"]))
+                        depth = 1 if tool.get("dump_activity") else 0
                         dump = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
-                                f'  $dumpvars(0, {targets});\nend\n')
+                                f'  $dumpvars({depth}, {targets});\nend\n')
                         wrapper = wrapper.replace("\nendmodule\n", dump + "\nendmodule\n", 1)
             shim.write_text(wrapper if not arm.owns_timing else native.inject_sdf_annotation(
                 wrapper, "flow_sdf_tb", "dut", str(sdf), runtime=True))
@@ -1401,6 +1403,9 @@ def gls(project, directory, tool, commands, *, state, config):
                         shutil.copyfileobj(source, destination)
                     clock_trace.unlink()
                     reports.append(compressed)
+                    if tool.get("dump_activity"):
+                        row["activity"] = {"vcd": str(compressed), "scope": "flow_sdf_tb/dut",
+                                           "dut_module": top, "tb": str(bench), "corner": str(corner)}
                     if "clock_observation" in row:
                         row["clock_observation"]["trace"] = str(compressed)
                 summary = parse_junit(work / "results.xml")
@@ -1605,10 +1610,15 @@ def gls(project, directory, tool, commands, *, state, config):
                 row["detail"] = "The testbench does not instantiate the native netlist top."
                 return lambda: (row, reports, commands)
             injected = work / "annotated_tb.v"
+            observe_clock_trace = bool(clock_trace)
+            if tool.get("dump_activity"):
+                clock_trace = work / "flow_clocks.vcd"
             if clock_trace:
-                targets = ", ".join(f"{instance}.\\{port} " for port in clocks["clocks_s"])
+                targets = (instance if tool.get("dump_activity") else
+                           ", ".join(f"{instance}.\\{port} " for port in clocks["clocks_s"]))
+                depth = 1 if tool.get("dump_activity") else 0
                 probe = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
-                         f'  $dumpvars(0, {targets});\nend\n')
+                         f'  $dumpvars({depth}, {targets});\nend\n')
                 header = r"(?m)^(\s*module\s+" + re.escape(module[1]) + r"\b[^;]*;)"
                 tb_text = re.sub(header, lambda match: match[0] + probe, tb_text, count=1)
             injected.write_text(tb_text if not arm.owns_timing else native.inject_sdf_annotation(
@@ -1660,9 +1670,10 @@ def gls(project, directory, tool, commands, *, state, config):
                 failures = total - passed if verdict["verdict"] else None
                 unmeasured = False
                 if clock_trace:
-                    row["clock_observation"] = _observe_gls_clocks(
-                        clock_trace, clocks["clocks_s"], transcript, scope=f"{module[1]}/{instance}")
-                    unmeasured = not row["clock_observation"]["qualified"]
+                    if observe_clock_trace:
+                        row["clock_observation"] = _observe_gls_clocks(
+                            clock_trace, clocks["clocks_s"], transcript, scope=f"{module[1]}/{instance}")
+                        unmeasured = not row["clock_observation"]["qualified"]
                     if clock_trace.is_file():
                         import gzip
                         compressed = clock_trace.with_suffix(".vcd.gz")
@@ -1670,7 +1681,11 @@ def gls(project, directory, tool, commands, *, state, config):
                             shutil.copyfileobj(source, destination)
                         clock_trace.unlink()
                         reports.append(compressed)
-                        row["clock_observation"]["trace"] = str(compressed)
+                        if tool.get("dump_activity"):
+                            row["activity"] = {"vcd": str(compressed), "scope": f"{module[1]}/{instance}",
+                                               "dut_module": top, "tb": str(bench), "corner": str(corner)}
+                        if observe_clock_trace:
+                            row["clock_observation"]["trace"] = str(compressed)
                 return completed, unmeasured, failures, passed, total
         def execute_case():
             completed, clock_unmeasured, failures, passed, total = simulate()
@@ -1698,6 +1713,15 @@ def gls(project, directory, tool, commands, *, state, config):
                        passed=passed, failures=failures,
                        detail=detail + ("Compiled functional replay; SDF is checked by the separate Icarus arm."
                            if compiled_simulator else "Icarus does not implement SDF timing checks; setup/hold remain STA checks."))
+            if activity := row.get("activity"):
+                from sim_activity_dump import MANIFEST, write_json, vcd_scopes
+                activity["status"] = status
+                activity["scope_verified"] = activity["scope"] in vcd_scopes(Path(activity["vcd"]))
+                if not activity["scope_verified"]:
+                    activity.update(status="NOT_MEASURED", reason="The GLS dump has no declared DUT scope.")
+                manifest = work / MANIFEST
+                write_json(manifest, activity)
+                reports.append(manifest)
             if not arm.owns_timing:
                 row["simulation_mode"] = "zero_delay"
             else:
