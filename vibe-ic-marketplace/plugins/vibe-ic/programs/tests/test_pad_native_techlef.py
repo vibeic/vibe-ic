@@ -84,3 +84,36 @@ def test_grid_uses_native_database_units_when_lef_units_are_undeclared(tmp_path)
         assert database.getTech().getLefUnits() == 0
         assert database.getTech().getDbUnitsPerMicron() == 1000
     assert routing_grid(native) == (1000, 3000, ["M1"])
+
+
+def test_native_read_error_is_catchable_and_does_not_poison_next_grid(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    valid = technology(tmp_path, "LAYER M1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n"
+                       " PITCH 0.2 ;\n WIDTH 0.1 ;\nEND M1")
+    path = Path(valid["TECH_LEFS"][0])
+    malformed = path.with_name("invalid.lef")
+    malformed.write_text(path.read_text().replace("LAYER M1", "NOT_LEF ;\nLAYER M1", 1))
+    invalid = {**valid, "TECH_LEFS": [str(malformed)]}
+    code = '''import json, resource, sys
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+sys.path.insert(0, sys.argv[1])
+from flow_chip_pad_geometry import routing_grid
+try:
+    routing_grid(json.loads(sys.argv[2]))
+except RuntimeError as error:
+    assert "ODB-0289" in str(error), str(error)
+    print("CAUGHT_NATIVE_LEF_ERROR", flush=True)
+else:
+    raise AssertionError("malformed LEF was accepted")
+assert routing_grid(json.loads(sys.argv[3])) == (1000, 3000, ["M1"])
+print("NEXT_GRID_VALID", flush=True)
+'''
+    process = subprocess.run(
+        [sys.executable, "-c", code, str(Path(__file__).resolve().parents[1]),
+         json.dumps(invalid), json.dumps(valid)], capture_output=True, text=True)
+    assert process.returncode == 0, process.stdout + process.stderr
+    assert "CAUGHT_NATIVE_LEF_ERROR" in process.stdout
+    assert "NEXT_GRID_VALID" in process.stdout
