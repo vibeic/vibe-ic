@@ -65,6 +65,19 @@ def _property_check(reference, native_steps):
                      or cell["type"] == "$check" and cell.get("parameters", {}).get("FLAVOR") == "assert")]
         if len(cells) == 1 and status == "PASS" and step["status"] == "PASS":
             result["status"] = "PASS"
+        elif len(cells) == 1 and status == "FAIL" and step["status"] == "FAIL":
+            xml = Path(step.get("property_xml") or "")
+            try:
+                cases = [case for case in ET.parse(xml).getroot().iter("testcase")
+                         if case.get("type") == "ASSERT" and case.get("id") == reference["property"]]
+            except (OSError, ET.ParseError):
+                return result
+            if len(cases) == 1:
+                case = cases[0]
+                trace = case.get("tracefile")
+                if (case.find("failure") is not None and case.find("skipped") is None
+                        and case.find("error") is None and trace and (xml.parent / trace).is_file()):
+                    result.update(status="FAIL", property_xml=str(xml), trace=str(xml.parent / trace))
         return result
     xml = Path(step.get("property_xml") or "")
     try:
