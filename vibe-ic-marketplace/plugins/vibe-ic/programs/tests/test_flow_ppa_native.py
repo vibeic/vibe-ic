@@ -548,3 +548,31 @@ def test_only_full_native_selected_result_can_supply_orfs_best(tmp_path, samples
         assert 'probe' in (tmp_path / 'RESULT.md').read_text()
     if expected is None:
         assert result['comparison_to_baseline']['overall'] == 'NOT_MEASURED'
+
+
+@pytest.mark.parametrize("name", ["compute_tile", "control_tile"])
+def test_ppa_clone_preserves_authored_child_sources_without_prior_run_state(tmp_path, name):
+    source, clone = tmp_path / "source", tmp_path / "clone"
+    child = Path("work/flow/children") / name
+    inputs = {
+        Path("input/docs/design.md"): "Original design requirements.",
+        Path("phase2/stage1/rtl/wrapper.v"): "module wrapper; endmodule\n",
+        child / "phase2/stage1/rtl/tile.v": "module tile; endmodule\n",
+        child / "phase2/stage1/sim_professional" / name / "expert_reference_tb.py":
+            "def expected(value): return value + 1\n",
+    }
+    runtime = [Path("reports/flow_engine.json"), Path("steps/native/state_out.json"),
+               child / "run_old/steps/native/state_out.json",
+               child / "work/flow/native_overrides.json", child / "reports/flow_engine.json"]
+    for path, text in {**inputs, **dict.fromkeys(runtime, "stale runtime output")}.items():
+        target = source / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+    native.copy_project(source, clone)
+    for path, text in inputs.items():
+        assert (clone / path).is_file(), f"PPA clone lost authored input {path}"
+        assert (clone / path).read_text() == text
+    assert not any((clone / path).exists() for path in runtime)
+    import runpy
+    hook = clone / child / "phase2/stage1/sim_professional" / name / "expert_reference_tb.py"
+    assert runpy.run_path(str(hook))["expected"](7) == 8
