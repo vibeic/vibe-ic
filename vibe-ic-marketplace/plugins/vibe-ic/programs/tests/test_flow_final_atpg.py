@@ -40,7 +40,7 @@ def test_final_atpg_uses_native_coverage_and_serial_replay(tmp_path, monkeypatch
         argv = list(map(str, argv))
         calls.append(argv)
         assert argv[argv.index("--reset") + 1] == "rst"
-        assert "--no-transition" not in argv
+        assert "--no-transition" in argv
         assert [argv[index + 1] for index, value in enumerate(argv) if value == "--bypassing"] == ["shift=0", "sin=0"]
         if declared is None:
             assert "--observe-only" in argv
@@ -166,3 +166,40 @@ def test_final_atpg_empty_fill_uses_existing_native_pg_exemption(tmp_path, monke
         config={"CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(std)],
                 "PAD_VERILOG_MODELS": [str(pad)]})
     assert bool(calls) == expected_call
+
+
+def test_stuck_at_leaves_transition_generation_to_its_native_owner(tmp_path):
+    import shutil
+    import flow_atpg
+
+    if not shutil.which("fault"):
+        pytest.skip("native Fault required")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_in": "sin", "scan_out": "q", "scan_enable": "shift", "clock": "clk"}],
+        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}))
+    netlist = tmp_path / "native.v"
+    netlist.write_text("module unit(clk,rst,sin,shift,d,q);\ninput clk,rst,sin,shift,d;\noutput q;\nwire state;\nDFF ff(.CLK(clk),.D(d),.Q(state));\nBUF b(.A(state),.Y(q));\nendmodule\n")
+    model = tmp_path / "cells.v"
+    model.write_text("module DFF(input CLK,input D,output reg Q); always @(posedge CLK) Q<=D; endmodule\nmodule BUF(input A,output Y); assign Y=A; endmodule\n")
+    transition = tmp_path / "reports/phase2/dft/transition_coverage.json"
+    transition.parent.mkdir(parents=True)
+    native_record = b'{"owner":"independent transition producer"}\n'
+    transition.write_bytes(native_record)
+    directory = tmp_path / "native-stuck-at"
+    directory.mkdir()
+    result = flow_atpg.stuck_at(tmp_path, directory,
+        state={"nl": str(netlist)}, config={"DESIGN_DIR": str(tmp_path),
+        "DESIGN_NAME": "unit", "CLOCK_PORT": "clk", "CELL_VERILOG_MODELS": [str(model)]})
+    assert (tmp_path / "native-stuck-at/fault_atpg_run.json").is_file(), json.dumps(result)
+    native = json.loads((tmp_path / "native-stuck-at/fault_atpg_run.json").read_text())
+    assert native["atpg_exit"] == 0
+    assert native["coverage_measured"] is True
+    assert result["native_steps"][0]["status"] == "PASS"
+    report = (tmp_path / "phase2/stage2/dft/atpg_coverage.rpt").read_text()
+    assert "Transition     : SKIPPED (--no-transition)" in report
+    assert "ENGINE-LIMITED" not in report
+    assert native["transition"] is None
+    assert not (tmp_path / "phase2/stage2/dft/transition_atpg_plan.md").exists()
+    assert transition.read_bytes() == native_record
