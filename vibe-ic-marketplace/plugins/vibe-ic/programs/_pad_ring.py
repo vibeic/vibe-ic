@@ -1214,24 +1214,24 @@ def pad_config(path: Path, context: Optional[dict] = None) -> dict:
                 variable = next(v for v in pad_variables if v.name == "PAD_FAKE_SITES")
                 _, processed = variable.compile(GenericDict({"PAD_FAKE_SITES": declared}), [], permissive_typing=True)
                 sites = {name: tuple(map(float, dimensions)) for name, dimensions in (processed or {}).items()}
+            rosters = []
+            for pattern, value in prior_rosters.items():
+                source, line = roster_sources[pattern]
+                rosters.append({"config": source, "line": line, "pattern": pattern,
+                                "paths": list(interpreter.splitlist(value)), "refusal": None})
+            value = records.get("PAD_PLACE_IO_TERMINALS", ("", None))[0]
+            terminals = {}
+            for token in interpreter.splitlist(value):
+                master, separator, pin = token.rpartition("/")
+                if separator:
+                    terminals[master] = pin
+            fillers = list(interpreter.splitlist(records.get("PAD_FILLERS", ("", None))[0]))
+            return {"values": records, "sources": sources, "sites": sites,
+                    "rosters": rosters, "terminals": terminals, "fillers": fillers,
+                    "library": (str(interpreter.getvar("::env(PAD_CELL_LIBRARY)"))
+                                if interpreter.call("info", "exists", "::env(PAD_CELL_LIBRARY)") else None)}
         except (tkinter.TclError, ValueError) as exc:
             raise AssignmentError("PAD_CONFIG_MALFORMED", f"native Tcl could not read {path}: {exc}") from exc
-        rosters = []
-        for pattern, value in prior_rosters.items():
-            source, line = roster_sources[pattern]
-            rosters.append({"config": source, "line": line, "pattern": pattern,
-                            "paths": list(interpreter.splitlist(value)), "refusal": None})
-        value = records.get("PAD_PLACE_IO_TERMINALS", ("", None))[0]
-        terminals = {}
-        for token in interpreter.splitlist(value):
-            master, separator, pin = token.rpartition("/")
-            if separator:
-                terminals[master] = pin
-        fillers = list(interpreter.splitlist(records.get("PAD_FILLERS", ("", None))[0]))
-        return {"values": records, "sources": sources, "sites": sites,
-                "rosters": rosters, "terminals": terminals, "fillers": fillers,
-                "library": (str(interpreter.getvar("::env(PAD_CELL_LIBRARY)"))
-                            if interpreter.call("info", "exists", "::env(PAD_CELL_LIBRARY)") else None)}
     finally:
         interpreter.eval("trace remove execution source {enterstep leavestep} pad_step; "
                          "trace remove variable ::env {write unset} pad_write")
