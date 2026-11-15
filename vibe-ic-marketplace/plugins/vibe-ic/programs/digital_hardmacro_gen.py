@@ -2198,16 +2198,17 @@ def run(project: Path, pdk_root: str, full_lef: bool, pinonly: bool,
                 if not container or container.strip() == "host":
                     raise RuntimeError("native Liberty reader unavailable in host-only mode") from exc
                 reader_site = MagicSite(container)
-                with tempfile.TemporaryDirectory(prefix="digital-hm-pg-read-") as td:
-                    host_tmp = Path(td)
-                    try:
-                        ok, why = reader_site.open(host_tmp)
-                        if not ok:
-                            raise RuntimeError(f"native Liberty workspace unavailable: {why}")
-                        ok, why = reader_site.put(path.resolve(), "view.lib")
-                        if not ok:
-                            raise RuntimeError(f"native Liberty input could not be staged: {why}")
-                        query = '''import json,sys
+                try:
+                    with tempfile.TemporaryDirectory(prefix="digital-hm-pg-read-") as td:
+                        host_tmp = Path(td)
+                        try:
+                            ok, why = reader_site.open(host_tmp)
+                            if not ok:
+                                raise RuntimeError(f"native Liberty workspace unavailable: {why}")
+                            ok, why = reader_site.put(path.resolve(), "view.lib")
+                            if not ok:
+                                raise RuntimeError(f"native Liberty input could not be staged: {why}")
+                            query = '''import json,sys
 from pathlib import Path
 from libparse import LibertyParser
 with open(sys.argv[1], encoding="utf8") as stream:
@@ -2222,26 +2223,28 @@ for cell in library.children:
                 (attr.value.strip('"') for attr in pin.children if attr.id == "pg_type"), "")
 Path(sys.argv[2]).write_text(json.dumps(result))
 '''
-                        ok, why = reader_site.put_text(query, "read_pg.py", host_tmp)
-                        if not ok:
-                            raise RuntimeError(f"native Liberty query could not be staged: {why}")
-                        work = reader_site.path
-                        rc, out, err = reader_site.sh("python3 " + " ".join(
-                            shlex.quote(f"{work}/{name}")
-                            for name in ("read_pg.py", "view.lib", "pg.json")))
-                        if rc:
-                            raise RuntimeError(f"native Liberty PG read failed: {(err or out).strip()}")
-                        answer = host_tmp / "pg.json"
-                        ok, why = reader_site.get("pg.json", answer)
-                        if not ok:
-                            raise RuntimeError(f"native Liberty result unavailable: {why}")
-                        try:
-                            pg_types = json.loads(answer.read_text())
-                        except (OSError, ValueError) as parse_error:
-                            raise RuntimeError("native Liberty result unreadable") from parse_error
-                        return {name: pg_type_to_use(kind) for name, kind in pg_types.items()}
-                    finally:
-                        reader_site.close()
+                            ok, why = reader_site.put_text(query, "read_pg.py", host_tmp)
+                            if not ok:
+                                raise RuntimeError(f"native Liberty query could not be staged: {why}")
+                            work = reader_site.path
+                            rc, out, err = reader_site.sh("python3 " + " ".join(
+                                shlex.quote(f"{work}/{name}")
+                                for name in ("read_pg.py", "view.lib", "pg.json")))
+                            if rc:
+                                raise RuntimeError(f"native Liberty PG read failed: {(err or out).strip()}")
+                            answer = host_tmp / "pg.json"
+                            ok, why = reader_site.get("pg.json", answer)
+                            if not ok:
+                                raise RuntimeError(f"native Liberty result unavailable: {why}")
+                            try:
+                                pg_types = json.loads(answer.read_text())
+                            except (OSError, ValueError) as parse_error:
+                                raise RuntimeError("native Liberty result unreadable") from parse_error
+                            return {name: pg_type_to_use(kind) for name, kind in pg_types.items()}
+                        finally:
+                            reader_site.close()
+                except OSError as error:
+                    raise RuntimeError(f"native Liberty PG transport failed: {error}") from error
             with path.open(encoding="utf8") as stream:
                 library = LibertyParser(stream).ast
             result = {}
