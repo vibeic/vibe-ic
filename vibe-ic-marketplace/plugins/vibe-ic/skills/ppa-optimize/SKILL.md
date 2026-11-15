@@ -321,3 +321,11 @@ area — the macro footprint an integrator places — next to instance area. A s
 area inside the same die is not a smaller macro. The Level 3 report prints the die line as
 reported, not scored; the adoption rule is unchanged. On SPM IP the LibreLane best result had a
 core of 19,208 µm² inside a 26,360.1 µm² die.
+
+
+## Captured rule
+
+A fresh PPA trial must retain authored child RTL, benches and reference hooks
+from each canonical child Phase 2 workspace. Excluding implementation work
+must not discard these source inputs. Keep prior native States, run folders
+and reports out of the clone; measure the trial from its supplied sources.
