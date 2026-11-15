@@ -79,6 +79,26 @@ def test_provider_cob_is_an_explicit_native_option(native_provider, tmp_path):
     assert "--cob" in json.loads(record.read_text())["argv"]
 
 
+def test_provider_assigned_id_reaches_the_native_tool(native_provider, tmp_path):
+    project, profile, gds, record, config = native_provider
+    value = json.loads(profile.read_text())
+    value["technical_target"]["assigned_id"] = "A0B1C2D3"
+    profile.write_text(json.dumps(value))
+    assert precheck.execute(project, gds=gds, config=config, directory=tmp_path / "row")["verdict"] == "PASS"
+    argv = json.loads(record.read_text())["argv"]
+    assert "--id" in argv
+    assert argv[argv.index("--id") + 1] == "A0B1C2D3"
+
+
+def test_malformed_packaging_is_not_silently_non_cob(native_provider, tmp_path):
+    project, profile, gds, record, config = native_provider
+    value = json.loads(profile.read_text())
+    value["technical_target"]["packaging"] = {"kind": "CoB"}
+    profile.write_text(json.dumps(value))
+    assert precheck.execute(project, gds=gds, config=config, directory=tmp_path / "row")["verdict"] == "NOT_MEASURED"
+    assert not record.exists()
+
+
 def test_missing_provider_command_stays_unmeasured(native_provider, tmp_path, monkeypatch):
     project, _, gds, record, config = native_provider
     original = shutil.which

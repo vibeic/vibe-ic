@@ -138,7 +138,7 @@ def test_malformed_provider_profile_is_controlled_unmeasured(tmp_path, value):
 
 
 @pytest.mark.parametrize('provider,packaging', [
-    ('unsupported-provider', 'bare_die'), ('wafer.space', None),
+    ('unsupported-provider', 'bare_die'),
     ('wafer.space', []), ('wafer.space', 'unrecognized')])
 def test_provider_without_supported_bare_die_profile_keeps_pad_binding(inputs, provider_slot, provider, packaging):
     import submission_template_ingest as ingest
@@ -151,6 +151,22 @@ def test_provider_without_supported_bare_die_profile_keeps_pad_binding(inputs, p
     source.write_text(json.dumps(value))
     with pytest.raises(ValueError, match='does not resolve to one unused wrapper pad'):
         chip.prepare(project, config)
+
+
+@pytest.mark.parametrize('form', ['absent', 'null'])
+def test_undeclared_packaging_uses_native_non_cob_default(inputs, provider_slot, form):
+    project, config, _, _, _ = inputs
+    source = profile(project, packaging=None)
+    value = json.loads(source.read_text())
+    if form == 'absent':
+        value['technical_target'].pop('packaging')
+    source.write_text(json.dumps(value))
+    original = source.read_bytes()
+    declarations(project)
+    assert finishing.provider_target(project)['technical_target']['packaging'] == 'bare_die'
+    prepared = chip.prepare(project, config)
+    assert 'native_cob_pad' not in prepared['PAD_NORTH']
+    assert source.read_bytes() == original
 
 
 def test_conflicting_provider_and_operator_slots_are_visible(tmp_path, provider_slot):
