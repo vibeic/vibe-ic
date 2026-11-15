@@ -2271,6 +2271,123 @@ def gls_fixture(project, *, different=False, annotated=True, cocotb=False):
     return state, config
 
 
+def fixed_parameter_gls(project, *, binding=".MODE(0)", different=False):
+    state, config = gls_fixture(project, different=different)
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit #(parameter MODE=0)(input a,output y);\n"
+                   "assign y=MODE ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=0"])
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text(bench.read_text().replace("unit dut", f"unit #({binding}) dut"))
+    return state, config
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+@pytest.mark.parametrize("binding", [".MODE(0)", ".MODE(1-1)", "0"])
+def test_gls_replays_realized_parameterized_hdl_case(tmp_path, arm, binding):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=binding)
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result
+    assert result["metrics"]["gls_failures"] == 0, result
+    if GLS_ARMS[arm].owns_timing:
+        assert result["metrics"]["sdf_delays_applied"] > 0
+        assert result["metrics"]["sdf_annotation_errors"] == 0
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_prepared_parameter_case_keeps_local_include(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project)
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    (bench.parent / "values.vh").write_text("`define EXPECTED_OUTPUT 1\n")
+    bench.write_text('`include "values.vh"\n' + bench.read_text()
+                     .replace("if(y!==1)", "if(y!==`EXPECTED_OUTPUT)"))
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result["detail"]
+    assert result["metrics"]["gls_failures"] == 0
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_realized_parameters_keep_actual_gate_failure(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, different=True)
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "FAIL", result
+    assert result["metrics"]["gls_failures"] == 1, result
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_different_same_width_parameter_is_unmeasured(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=".MODE(1)")
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
+    assert "gls_failures" not in result["metrics"], result
+
+
+def test_gls_root_localparam_cannot_force_a_matching_gate_binding(tmp_path):
+    if not all(shutil.which(name) for name in ("yosys", "verilator")):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=".MODE(MODE)", different=True)
+    config["SYNTH_PARAMETERS"] = ["MODE=1"]
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text(bench.read_text().replace("module tb_unit;", "module tb_unit; localparam MODE=0;"))
+    result = gls(project, directory, {"simulator": "verilator"}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
+    assert "gls_failures" not in result["metrics"], result
+
+
+def test_gls_compares_the_native_physical_default_not_the_simulation_default(tmp_path):
+    if not all(shutil.which(name) for name in ("yosys", "iverilog", "vvp")):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, different=True)
+    config["SYNTH_PARAMETERS"] = []
+    Path(config["VERILOG_FILES"][0]).write_text(
+        "`ifdef SYNTHESIS\n`define UNIT_MODE 1\n`else\n`define UNIT_MODE 0\n`endif\n"
+        "module unit #(parameter MODE=`UNIT_MODE)(input a,output y);\n"
+        "assign y=MODE ? ~a : a; endmodule\n")
+    result = gls(project, directory, {"simulator": "icarus"}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
+    assert "gls_failures" not in result["metrics"], result
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_keeps_forwarded_root_binding_for_selected_valid_gate_case(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=".MODE(MODE)")
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text(bench.read_text().replace("module tb_unit;", "module tb_unit #(parameter MODE=1);")
+        .replace("unit #(.MODE(MODE)) dut(a,y);", "generate if (MODE != 0) begin\n"
+                 "missing_default unavailable();\nend endgenerate\n"
+                 "unit #(.MODE(MODE)) dut(a,y);"))
+    original = bench.read_bytes()
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result
+    assert result["metrics"]["gls_failures"] == 0, result
+    assert bench.read_bytes() == original
+
+
 @pytest.mark.parametrize("simulator", ["icarus", "verilator"])
 @pytest.mark.parametrize("different", [False, True])
 def test_gls_reads_bench_packages_and_helpers_without_replacing_native_dut(tmp_path, simulator, different):
