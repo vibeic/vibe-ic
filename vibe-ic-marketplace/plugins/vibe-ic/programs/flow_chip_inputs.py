@@ -962,6 +962,16 @@ def _check_input_edge(project: Path, chosen: dict, library: dict) -> None:
                                  f"max_transition {limit:g} ns of {master}/{terminal} in {path}")
 
 
+def _platform_fanout_default(project: Path, core_config: dict[str, Any]):
+    from flow_config import create_native_flow, native_defaults
+
+    platform_config = {key: value for key, value in core_config.items()
+                       if key != "MAX_FANOUT_CONSTRAINT"}
+    owner = create_native_flow("Chip", platform_config, design_dir=str(project),
+                               pdk_root=os.environ.get("PDK_ROOT"))
+    return native_defaults(owner.config).get("MAX_FANOUT_CONSTRAINT")
+
+
 def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dict[str, Any]:
     """Return a native Chip config, with all generated inputs under work/flow/chip."""
     project = Path(project).resolve()
@@ -1003,7 +1013,20 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     wrapper.write_text(_wrapper(core_config["DESIGN_NAME"], top, core_ports, chosen, ordered,
                                 supplies, native, library, test_ports=test_ports))
     sdc = destination / "constraints.sdc"
-    sdc.write_text(_sdc(project, {**native, **core_config}, ports, declared=set(core_config))
+    sdc_config = {**native, **core_config}
+    sdc_declared = set(core_config)
+    from flow_config import synthesis_only_fanout
+    l19 = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    fields = json.loads(l19.read_text()).get("fields", {}) if l19.is_file() else {}
+    if (not sdc_config.get("PNR_SDC_FILE") and "MAX_FANOUT_CONSTRAINT" in core_config
+            and synthesis_only_fanout(fields, native["PDK"])):
+        default = _platform_fanout_default(project, core_config)
+        sdc_declared.discard("MAX_FANOUT_CONSTRAINT")
+        if default is None:
+            sdc_config.pop("MAX_FANOUT_CONSTRAINT", None)
+        else:
+            sdc_config["MAX_FANOUT_CONSTRAINT"] = default
+    sdc.write_text(_sdc(project, sdc_config, ports, declared=sdc_declared)
                    + _pad_sdc(chosen, library))
     result = dict(core_config)
     pad_spice = list(dict.fromkeys([*(native.get("PAD_SPICE_MODELS") or []),
