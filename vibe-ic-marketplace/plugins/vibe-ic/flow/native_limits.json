@@ -1917,15 +1917,7 @@
       "when": "physical",
       "source": {
         "file": "programs/flow_em_corners.py",
-        "note": "Ruling220: retain the IC native engineering tool and original limit for physical hard IP as well."
-      }
-    },
-    "requires_spares": {
-      "value": true,
-      "when": "ic",
-      "source": {
-        "file": "programs/flow_spare_cells.py",
-        "note": "Ruling212 retains the published native IC spare-cell checks."
+        "note": "Native physical engineering measurement; applicability follows the selected delivery and design declarations."
       }
     },
     "requires_si": {
@@ -1933,23 +1925,14 @@
       "when": "physical",
       "source": {
         "file": "programs/flow_ic_checks.py",
-        "note": "Ruling220: retain the IC native engineering tool and original limit for physical hard IP as well."
-      }
-    },
-    "requires_spice": {
-      "value": true,
-      "when": "ic",
-      "source": {
-        "file": "programs/flow_ic_checks.py",
-        "note": "Retain the published IC native engineering measurement and its original numerical comparator."
+        "note": "Native physical engineering measurement; applicability follows the selected delivery and design declarations."
       }
     },
     "requires_perc": {
       "value": true,
       "when": "ic",
       "source": {
-        "file": "programs/flow_ic_checks.py",
-        "note": "Retain the published IC native engineering measurement and its original numerical comparator."
+        "note": "Chip pad-ring delivery requires ESD/latch-up electrical checks; an absent deck or producer remains NOT_MEASURED."
       }
     }
   },

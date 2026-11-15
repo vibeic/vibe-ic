@@ -86,6 +86,69 @@ def native_tools():
         pytest.skip("Native Icarus and OpenSTA executables are required")
 
 
+@pytest.mark.parametrize("binding", [".MODE(0)", "0"])
+def test_native_activity_replays_realized_parameterized_case(activity_case, binding):
+    native_tools()
+    if not shutil.which("yosys"):
+        pytest.skip("Native RTL elaboration is required")
+    project, _, config, tool = activity_case
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit #(parameter MODE=0)(input a,output y);\n"
+                   "assign y=MODE ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=0"])
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text().replace("unit dut", f"unit #({binding}) dut"))
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "PASS", result
+    assert result["metrics"]["activity__annotated_pin_count"] > 0
+    assert result["metrics"]["power__total__corner:nominal"] >= 0
+
+
+def test_native_activity_different_same_width_parameter_is_unmeasured(activity_case):
+    native_tools()
+    if not shutil.which("yosys"):
+        pytest.skip("Native RTL elaboration is required")
+    project, _, config, tool = activity_case
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit #(parameter MODE=0)(input a,output y);\n"
+                   "assign y=MODE ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=0"])
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text().replace("unit dut", "unit #(.MODE(1)) dut"))
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED", result
+    assert result["metrics"] == {}
+    assert not (project / "result/power.tcl").exists()
+
+
+def test_native_activity_parameterized_bench_keeps_local_include(activity_case):
+    native_tools()
+    if not shutil.which("yosys"):
+        pytest.skip("Native RTL elaboration is required")
+    project, state, config, tool = activity_case
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("module unit(a, y);",
+                                                  "module unit(a, y); parameter MODE=0;"))
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit #(parameter MODE=0)(input a,output y);\n"
+                   "assign y=MODE ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=0"])
+    directory = project / "phase2/stage1/sim"
+    directory.mkdir()
+    (directory / "values.vh").write_text("`define EXPECTED_OUTPUT 1\n")
+    bench = directory / "workload.v"
+    original = Path(tool["testbenches"][0]).read_text()
+    bench.write_text('`include "values.vh"\n' + original.replace("unit dut", "unit #(.MODE(0)) dut")
+                     .replace("if(y !== 1)", "if(y !== `EXPECTED_OUTPUT)"))
+    tool["testbenches"] = [str(bench)]
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "PASS", result["detail"]
+    assert result["metrics"]["activity__annotated_pin_count"] > 0
+
+
 def test_native_activity_dump_and_vector_power_read_the_state_netlist(activity_case):
     native_tools()
     result = run_case(activity_case)

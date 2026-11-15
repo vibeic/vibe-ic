@@ -82,7 +82,7 @@ def write_json(path: Path, value: Any) -> None:
 def predicate(expression: str, features: dict) -> bool:
     def visit(node):
         if isinstance(node, ast.Name):
-            return features[node.id]
+            return True if node.id == "always" else features[node.id]
         if isinstance(node, ast.Constant) and type(node.value) is bool:
             return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
@@ -195,7 +195,13 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         if name not in explicit and not features.get(name):
             sources[name] = "No positive declaration in " + path + "#/" + prefix + ",".join(fields)
         for field in fields:
-            if name not in explicit and present(payload.get(field)):
+            value = payload.get(field)
+            if name == "requires_spares" and field == "eco_readiness" and isinstance(value, dict):
+                from _ppa.feasibility import eco_requirement_state, ECO_NOT_REQUIRED, ECO_NOT_DECLARED
+                state, _, _ = eco_requirement_state(value)
+                if state in {ECO_NOT_REQUIRED, ECO_NOT_DECLARED}:
+                    continue
+            if name not in explicit and present(value):
                 features[name] = True
                 sources[name] = path + "#/" + prefix + field
 
@@ -217,6 +223,9 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
             "isolation_cells", "level_shifters")
     observe("requires_scan", "L20", "scan_required", "scan_chains")
+    for layer in layers:
+        observe("requires_spares", layer, "eco_readiness", "eco_ready", "spare_cells_required")
+        observe("requires_spice", layer, "post_layout_spice_required", "postlayout_spice_required")
     observe("requires_dft", "L20", "dft_present", "scan_chains", "bist_mbist", "jtag_tap", "test_compression")
     if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "PLANNED_UNMEASURED":
         observe("requires_dft", "L20", "dft_intent_status")
@@ -274,6 +283,20 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                 if features[key] != default["value"]:
                     sources[key] = "Native tool default: " + json.dumps(default.get("source", {}))
                 features[key] = default["value"]
+    # Safety applies to a declared ASIL, never a default ASIL D. A generic
+    # safety flag or an empty/unknown target is not an ASIL declaration.
+    declared_asil = [(payload.get(key), path + "#/" + prefix + key)
+                     for payload, path, prefix in layers.values()
+                     for key in ("asil", "asil_target", "safety_asil")
+                     if str(payload.get(key, "")).strip().upper() in {"A", "B", "C", "D"}]
+    features["requires_functional_safety"] = bool(declared_asil)
+    sources["requires_functional_safety"] = (declared_asil[0][1] if declared_asil else
+                                            "No design-declared ASIL")
+    # A shippable chip includes its pad ring. Extracted false flags cannot
+    # remove the delivery's ESD/latch-up obligation when no deck exists.
+    if features["ic"]:
+        features["requires_perc"] = True
+        sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
     return features
 
 

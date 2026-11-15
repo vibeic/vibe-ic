@@ -771,3 +771,21 @@ def test_view_snapshot_cannot_replace_the_ip_document_program(tmp_path, monkeypa
     assert calls == [adapter]
     assert (directory / 'IP_DATASHEET.md').is_file()
     assert report['steps'][0]['native_metrics']['release_documents'] == 6
+
+
+@pytest.mark.parametrize('materialized_always', [False, True])
+def test_unconditional_native_limits_need_no_materialized_feature(materialized_always):
+    row = next(row for row in json.loads(engine.TABLE.read_text())['steps']
+               if row['name'] == 'candidate_electromigration')
+    features = {'ic': False, 'hard_ip': True}
+    if materialized_always:
+        features['always'] = True
+    observed = engine.measure(row['checks'],
+        {'em_violations': 1, 'em_worst_utilization_pct': 101}, {}, features)
+    assert [item['status'] for item in observed] == ['FAIL', 'FAIL']
+    assert [item['limit'] for item in observed] == [0, 100]
+
+
+def test_unknown_feature_remains_an_explicit_input_error():
+    with pytest.raises(KeyError, match='missing_feature'):
+        engine.predicate('missing_feature', {})

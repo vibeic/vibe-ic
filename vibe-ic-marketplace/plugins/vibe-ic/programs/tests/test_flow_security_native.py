@@ -151,6 +151,37 @@ def test_native_failure_is_not_cleared_by_quantitative_inapplicability(tmp_path,
     assert result["status"] == "FAIL"
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("exact", "FAIL"), ("other_property", "NOT_MEASURED"),
+    ("missing_trace", "NOT_MEASURED"), ("duplicate", "NOT_MEASURED"),
+    ("skipped", "NOT_MEASURED"),
+])
+def test_named_assertion_refutation_requires_its_native_failure_and_trace(tmp_path, case, expected):
+    step = native_property(tmp_path, status="FAIL")
+    xml = Path(step["property_xml"])
+    identifier = "Other" if case == "other_property" else "Locked"
+    child = '<failure />' + ('<skipped />' if case == 'skipped' else '')
+    entry = f'<testcase type="ASSERT" id="{identifier}" tracefile="trace.vcd">{child}</testcase>'
+    xml.write_text('<testsuites><testsuite>' + entry + (entry if case == 'duplicate' else '')
+                   + '</testsuite></testsuites>')
+    if case != "missing_trace":
+        (xml.parent / "trace.vcd").write_text("native counterexample fixture\n")
+    assert security._property_check(reference(), [step])["status"] == expected
+
+
+def test_named_claim_reports_refutation_even_with_other_unfinished_checks(tmp_path, monkeypatch):
+    declarations(tmp_path, checks=[reference(), reference("cover", "LockedReached")])
+    proof = native_property(tmp_path, status="FAIL")
+    xml = Path(proof["property_xml"])
+    xml.write_text('<testsuites><testsuite><testcase type="ASSERT" id="Locked" '
+                   'tracefile="trace.vcd"><failure /></testcase></testsuite></testsuites>')
+    (xml.parent / "trace.vcd").write_text("native counterexample fixture\n")
+    result = finished(tmp_path, monkeypatch, native_steps=[proof])
+    claim = next(c for c in result["metrics"] if c.get("property_id") == "ACCESS.LOCK")
+    assert claim["status"] == "FAIL"
+    assert [c["status"] for c in claim["native_checks"]] == ["FAIL", "NOT_MEASURED"]
+
+
 def test_bmc_is_not_an_unbounded_assertion_proof(tmp_path, monkeypatch):
     declarations(tmp_path, checks=[reference()])
     result = finished(tmp_path, monkeypatch, native_steps=[native_property(tmp_path, mode="bmc")])

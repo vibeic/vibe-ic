@@ -700,6 +700,13 @@ and even when the simulator exits zero. Keep the complete runtime transcript.
 
 ## Captured rule
 
+An unconditional native limit check must run even when the caller has not
+materialized an `always` feature. Fix a reporting crash without skipping its
+checks or turning native violations into a pass. Unknown design features
+remain explicit input errors.
+
+## Captured rule
+
 Prepare hierarchical views with the same native-flow constructor that owns
 the implementation configuration variables. Plain stock-flow construction
 can reject valid routed-sizing inputs before a native view is produced.
