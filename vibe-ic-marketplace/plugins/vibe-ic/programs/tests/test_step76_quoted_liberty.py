@@ -138,6 +138,23 @@ def test_unresolved_or_malformed_reference_facts_stay_unmeasured(damage, tmp_pat
     assert calls == []
 
 
+def test_double_waveform_quote_corruption_cannot_produce_a_reference(tmp_path):
+    text = liberty(binding='"ramp"').replace(
+        'driver_waveform_rise : "ramp";', 'driver_waveform_rise : "ramp;')
+    library = native_library(text)
+    actual, _ = stage()
+    calls = []
+
+    result = SCC.measure_pdk_characterisation('', {0: {'library': library, 'identity': {}}}, {}, [],
+        [actual], tmp_path, SCC.correlation_conditions(library),
+        reference_runner=lambda *args: calls.append(args))
+
+    assert result['complete'] is False
+    assert result['reference_cell_ns'] is None
+    assert result['incomplete']
+    assert calls == []
+
+
 def test_native_default_runner_needs_no_global_normalized_waveform(tmp_path, monkeypatch):
     text = FIXTURE.read_text()
     start = text.index('    normalized_driver_waveform (')
