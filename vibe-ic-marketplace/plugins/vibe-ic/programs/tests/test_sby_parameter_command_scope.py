@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from test_named_root_parameter_binding import project_with_parameters
@@ -229,3 +231,61 @@ prep -top word_buffer
     assert result["exit_code"] == 0, result
     assert result["metrics"]["unproved_required_properties"] == 0, result
     assert (directory / "proof_1_1/status").read_text().startswith("PASS")
+
+
+@pytest.mark.parametrize("selected", [3, 5])
+@pytest.mark.parametrize("late_write", [False, True])
+def test_selected_parameter_survives_authored_chparam(tmp_path, selected, late_write):
+    from flow_native_adapters import Commands, formal
+
+    project = project_with_parameters(tmp_path, [{"name": "WIDTH", "value": str(selected), "override": True}])
+    source = project / "phase2/stage1/rtl/word_buffer.sv"
+    source.write_text("""module word_buffer #(parameter WIDTH=8)(input clk);
+reg [7:0] q=0;
+reg valid=0;
+always @(posedge clk) begin
+ q<=q+WIDTH; valid<=1;
+ if(valid) Good: assert(q==($past(q)+8'd3));
+end
+endmodule
+""")
+    write = "chparam -set WIDTH 3 word_buffer\n"
+    script = "read_verilog -formal -sv word_buffer.sv\nhierarchy -check -top word_buffer\n"
+    if not late_write:
+        script += write
+    script += "proc\nopt -fast\nprep -top word_buffer\n"
+    if late_write:
+        script += write + "proc\nopt -fast\n"
+    deck = project / "conflict.sby"
+    deck.write_text(f"""[tasks]
+p proof
+b bounded
+[options]
+proof: mode prove
+bounded: mode bmc
+depth 8
+timeout 60
+multiclock on
+[engines]
+proof: abc pdr
+bounded: abc bmc3
+[script]
+{script}[files]
+{source}
+""")
+    directory = project / "native"
+    directory.mkdir()
+    result = formal(project, directory, {"properties": [str(deck)]}, Commands(directory))
+    for index in (1, 2):
+        proof = directory / f"proof_1_{index}"
+        model = (proof / "model/design.il").read_text()
+        actual = int(re.search(r"^  parameter \\WIDTH (\d+)$", model, re.M)[1])
+        status = (proof / "status").read_text().strip()
+        if selected == 3:
+            assert status.startswith("PASS"), result
+        else:
+            assert not (actual != selected and status.startswith("PASS") and result["exit_code"] == 0), result
+    if selected == 3:
+        assert result["exit_code"] == 0, result
+    else:
+        assert result["exit_code"] != 0, result
