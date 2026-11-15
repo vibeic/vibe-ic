@@ -893,7 +893,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             item.get("name", "").startswith("OpenROAD.STA") for item in native.native_steps):
         from sdc_environment import _design_input_transition
         if _design_input_transition(project) is None:
-            native.detail += " Off-chip input edge is undeclared in L9."
+            reason = "Pad-input timing NOT_MEASURED: no external edge declared in design/package documents."
+            native.detail += " " + reason
+            observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
     elapsed += time.perf_counter() - finishing
     status = evaluate(native, observed)
     if (kind == "native_report" and not observed
