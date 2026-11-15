@@ -1473,8 +1473,9 @@ def discover_io_library_configs(pdk_root: Optional[str] = None,
         for flow in flows:
             libraries = _subdirs(flow, reader=reader)
             selected = (context or {}).get("PAD_CELL_LIBRARY")
-            if not any(_IO_LIB_TOKEN in library.name.lower() or library.name == selected
-                       for library in libraries):
+            if flow.name not in ("librelane", "openlane") and not any(
+                    _IO_LIB_TOKEN in library.name.lower() or library.name == selected
+                    for library in libraries):
                 continue
             top = flow / _SITE_DECL_FILE
             if _ask(top, "is_file", reader=reader):
