@@ -424,7 +424,8 @@ def simulation(project, directory, tool, commands):
     professional = project / "phase2/stage1/sim_professional" / str(top)
     managed = (professional / "verification_plan.json").is_file() and any(
         bench.parent == professional for bench in benches)
-    if files and (not benches or managed):
+    if files and (not benches or managed or (not tool.get("testbenches")
+            and (professional / "expert_reference_tb.py").is_file())):
         from professional_tb_gen import generate
         generated = generate(project, rtl=files, top=top)
         producer_report.parent.mkdir(parents=True, exist_ok=True)

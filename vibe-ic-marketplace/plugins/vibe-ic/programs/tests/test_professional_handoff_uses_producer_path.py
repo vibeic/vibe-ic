@@ -98,7 +98,8 @@ def test_model_handoff_stays_outside_a_lint_only_window(tmp_path):
 
 
 @pytest.mark.parametrize("hook", ["valid", "invalid", "absent"])
-def test_directed_bench_keeps_the_provided_professional_author_input(tmp_path, monkeypatch, hook):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_directed_bench_keeps_the_provided_professional_author_input(tmp_path, monkeypatch, hook, explicit):
     project = prepare_project(tmp_path, "NativeUnit")
     directed = project / "phase2/stage1/sim/tb/tb_directed.v"
     directed.parent.mkdir(parents=True)
@@ -122,15 +123,16 @@ def test_directed_bench_keeps_the_provided_professional_author_input(tmp_path, m
     work = tmp_path / "native"
     work.mkdir()
     commands = native.Commands(work)
-    if hook == "invalid":
-        result = native.simulation(project, work, {}, commands)
+    tool = {"testbenches": [str(directed)]} if explicit else {}
+    if hook == "invalid" and not explicit:
+        result = native.simulation(project, work, tool, commands)
         assert "requires its reference model" in result["detail"], result
         assert selected == [] and commands.records == []
     else:
         with pytest.raises(BeforeNativeExecution):
-            native.simulation(project, work, {}, commands)
+            native.simulation(project, work, tool, commands)
         assert directed in selected
-        if hook == "valid":
+        if hook == "valid" and not explicit:
             generated = bundle / "tb_NativeUnit.py"
             assert selected == [directed, generated]
             assert generated.read_text() == EXPERT
