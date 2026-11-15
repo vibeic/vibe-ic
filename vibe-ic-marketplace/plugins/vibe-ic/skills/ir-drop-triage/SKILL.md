@@ -114,28 +114,11 @@ unchanged. Widening the straps does not address such a finding.
 
 ## Captured rule
 
-Distinguish an empty grid from an unloaded grid. A physical network with
-voltage sources can have solved node voltages and no load-terminal current
-entries. Its segment currents still follow from the solved voltage differences
-and resistance. An empty load-current map does not invalidate that solution.
+A connected, unloaded power grid can have a valid native PSM solution with
+solved supply voltages and zero load current. An empty load-current map does
+not invalidate that solution. Judge IR drop and electromigration from the
+native reports against the original limits. Do not invent a load to obtain a
+solution or waive an unmeasured result.
 
-Before changing grid geometry for PSM-0111, inspect the native IR report and
-solver state. Stock image 0.4.81 reproduced this failure on a connected,
-unloaded grid: a declared 1.1 V source was reported as 0 V, followed by
-"No power-grid solution". The native solver's `hasSolution()` required a
-nonempty load-current map. Preserve the existence of both corner maps and
-nonempty solved voltages; do not manufacture current entries or waive EM.
-The correction is tracked in [OpenROAD PR #93](https://github.com/vibeic/OpenROAD/pull/93).
-The patched native regression reports 1.10 V and 318 fully judged segments.
-A reconstructed Caravel PDN diagnostic measures all eight grids: 58,363
-finite OK segments, zero violations and no missing-limit or missing-area
-skips. Its power is 0 W throughout. Full fork qualification remains held by
-nine failures that also reproduce on the unpatched fork base.
-
-Stock image 0.4.81 does not contain this correction. A fork merge and a
-released image are distinct adoption states. Keep the stock row result until
-a released image containing the correction supplies a new native result.
-
-An unloaded-grid measurement does not establish loaded macro power, IR or EM.
-Keep the hardened child's actual power demand and the enclosing power-grid
-analysis open until the native analysis includes that demand.
+An unloaded-grid result does not establish loaded-grid performance. Include
+the design's actual power demand when evaluating loaded IR drop and EM.
