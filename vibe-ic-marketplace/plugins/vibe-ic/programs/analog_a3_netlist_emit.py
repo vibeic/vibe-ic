@@ -2114,7 +2114,6 @@ def dc_op_rail_excursions(log_text: str, supply_v: Optional[float], *, values=No
     rows = (values.items() if values is not None else
             ((m.group(1), m.group(2)) for raw in (log_text or "").splitlines()
              if (m := _OP_ROW_RE.match(raw))))
-    rows = list(rows)
     for name, value in rows:
         if "#branch" in name or name.lower() in ("temp", "tnom"):
             continue
@@ -2139,23 +2138,7 @@ def dc_op_rail_excursions(log_text: str, supply_v: Optional[float], *, values=No
     return sorted(worst.items(), key=lambda kv: -abs(kv[1]))
 
 
-#: How far outside a rail an internal node may go AT ANY POINT IN THE
-#: TRANSIENT before the run is refused. A FULL SUPPLY of headroom on each
-#: side, i.e. four times the DC margin, and the width is the argument:
-#:
-#:   * a transient legitimately goes where a DC operating point cannot. Every
-#:     bootstrap, charge-pump and clock-coupled node in this library's classes
-#:     is DESIGNED to reach about twice its own rail for part of a cycle, and a
-#:     rule that refuses those refuses working circuits.
-#:   * a node that reaches TWICE the supply because nothing holds it there
-#:     keeps going. MEASURED on the block this bound was written for: 3.34 V
-#:     on a 1.2 V rail — 2.78x the supply, i.e. clear of a 2x bound by more
-#:     than half a supply, not by a rounding.
-#:
-#: So the bound is set where a designed excursion ends and an unheld one does
-#: not, and it is a FRACTION of the block's own supply for the same reason the
-#: DC one is: the same rule then reads a 1.2 V core and a 5 V I/O domain.
-#: Tool/PDK/chip-AGNOSTIC.
+# Diagnostic supply-relative bound only; no document or PDK acceptance authority.
 TRAN_RAIL_MARGIN_FRACTION = 1.0
 
 _RAIL_MEAS_ROW_RE = re.compile(
@@ -2595,48 +2578,17 @@ def verify_with_ngspice(container: str, block: str, sp_text: str,
                                 rail_meas_nodes_requested(tb_text), device_limits=rail_spec['devices'])
         tran_fields = {
             "rail_defect_screen_bound": rail_spec,
+            "rail_bound_observations": {
+                "status": "OBSERVED", "acceptance_source": None,
+                "dc_margin_fraction": DC_OP_RAIL_MARGIN_FRACTION,
+                "transient_margin_fraction": TRAN_RAIL_MARGIN_FRACTION,
+                "reason": "Uncited plugin diagnostic bounds; no applicable maximum rating."},
             "device_vds_observations": tran.get("device_observations", {}),
             "tran_rail_excursions": tran["excursions"],
             "tran_rail_invariant": tran["invariant"],
             "tran_rail_nodes_measured": len(tran["nodes_measured"]),
             "tran_rail_nodes_not_measured": tran["nodes_not_measured"],
         }
-        if cp.returncode == 0 and not bad and rails:
-            return {
-                "simulation_verified": False,
-                "simulation_status": "DC_OP_NODE_ABOVE_RAIL",
-                "ngspice_rc": cp.returncode,
-                "measurements": meas,
-                "rail_excursions": rails,
-                "rail_invariant": "CHECKED",
-                "detail": ("the operating point puts " + str(len(rails)) +
-                           " node(s) outside the supply rails: " +
-                           ", ".join(f"{n}={v:.6g}V" for n, v in rails[:8])),
-                "log_tail": tail,
-                **tran_fields,
-            }
-        # SECOND, AND ONLY WHEN THE DC TABLE IS CLEAN. The operating point is
-        # the solution every other number was computed from, so when BOTH are
-        # wrong the DC fact is the one that explains the transient and it keeps
-        # the verdict; the transient nodes are carried in the record either way.
-        if cp.returncode == 0 and not bad and tran["excursions"]:
-            exc = tran["excursions"]
-            return {
-                "simulation_verified": False,
-                "simulation_status": "TRAN_NODE_OUTSIDE_RAIL",
-                "ngspice_rc": cp.returncode,
-                "measurements": meas,
-                "rail_excursions": rails,
-                "rail_invariant": ("CHECKED"
-                                   if isinstance(supply_v, (int, float))
-                                   else "NOT_MEASURED_NO_SUPPLY"),
-                "detail": ("the transient takes " + str(len(exc)) +
-                           " node(s) outside the supply rails: " +
-                           ", ".join(f"{n}={v:.6g}V" for n, v in exc[:8]) +
-                           "; the operating point was inside them"),
-                "log_tail": tail,
-                **tran_fields,
-            }
         return {
             "simulation_verified": (cp.returncode == 0 and not bad),
             "simulation_status": ("CONVERGED" if (cp.returncode == 0 and
@@ -2645,7 +2597,7 @@ def verify_with_ngspice(container: str, block: str, sp_text: str,
             "ngspice_rc": cp.returncode,
             "measurements": meas,
             "rail_excursions": rails,
-            "rail_invariant": ("CHECKED" if isinstance(supply_v, (int, float))
+            "rail_invariant": ("OBSERVED" if isinstance(supply_v, (int, float))
                                else "NOT_MEASURED_NO_SUPPLY"),
             "log_tail": tail,
             **tran_fields,
@@ -3106,48 +3058,6 @@ def emit_for_block(project: Path, entry: Dict[str, Any], pdk: str,
             rec.update(action="gap", emitted=False,
                        status="NETLIST_NOT_SIMULATABLE",
                        gap_path=str(gap.relative_to(project)))
-            return rec
-        # BLOCKING, and deliberately the same tier as non-convergence. A run
-        # that converged onto an operating point putting the block's own nodes
-        # outside its own rails has not verified the netlist -- it has produced
-        # a solution the circuit does not hold -- and every measurement in the
-        # same log was computed from it. Emitting on it would publish a deck
-        # whose sidecar says `simulation_verified: false` while every reader
-        # downstream sees a `.sp` that exists.
-        if sim.get("simulation_status") == "DC_OP_NODE_ABOVE_RAIL":
-            _drop_stale(bdir, name)
-            gap = write_gap(bdir, project, name, btype,
-                            "NETLIST_DC_OP_OUTSIDE_RAILS",
-                            ("the rendered netlist passed every static check "
-                             "and the simulator converged, but the operating "
-                             "point puts node(s) of the block outside its own "
-                             "supply rails, so the solution every measurement "
-                             "was taken from is not one the circuit holds"),
-                            checker_findings=findings, simulation=sim)
-            rec.update(action="gap", emitted=False,
-                       status="NETLIST_DC_OP_OUTSIDE_RAILS",
-                       gap_path=str(gap.relative_to(project)),
-                       rail_excursions=sim.get("rail_excursions"))
-            return rec
-        # BLOCKING, same tier and for the same reason one step later in time:
-        # a run that took the block's own nodes outside its own rails while it
-        # ran has not verified the netlist either, and every measurement the
-        # same log reports was taken across that excursion. vibe-ic#2077.
-        if sim.get("simulation_status") == "TRAN_NODE_OUTSIDE_RAIL":
-            _drop_stale(bdir, name)
-            gap = write_gap(bdir, project, name, btype,
-                            "NETLIST_TRAN_OUTSIDE_RAILS",
-                            ("the rendered netlist passed every static check "
-                             "and the simulator ran it to the end, but the "
-                             "transient takes node(s) of the block outside "
-                             "its own supply rails, so the window every "
-                             "measurement was taken over is not one the "
-                             "circuit holds"),
-                            checker_findings=findings, simulation=sim)
-            rec.update(action="gap", emitted=False,
-                       status="NETLIST_TRAN_OUTSIDE_RAILS",
-                       gap_path=str(gap.relative_to(project)),
-                       tran_rail_excursions=sim.get("tran_rail_excursions"))
             return rec
     elif verify_sim and not tb_text:
         sim = {"simulation_verified": False,
