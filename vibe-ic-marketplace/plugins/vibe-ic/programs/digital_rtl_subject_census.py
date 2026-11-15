@@ -162,20 +162,35 @@ def digital_content_census(project: Path) -> Dict[str, Any]:
             unreadable.append(key)
             continue
         val = doc.get(field)
-        if val is None:
-            # The field is absent from a doc that WAS read. The schema declares
-            # it a list; a doc that does not carry it made no statement about
-            # it, so it cannot be counted as an emptiness either.
+        if not isinstance(val, list):
             fields[key] = None
             unreadable.append(key)
             continue
-        if isinstance(val, (list, tuple, dict)):
-            n = len(val)
-        else:
-            n = 1 if val else 0
+        n = len(val)
         fields[key] = n
         if n:
             present.append(key)
+    for directory in _generated_docs_dirs(project):
+        for path in directory.glob("L*.json"):
+            try:
+                document = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(document, dict) and any(
+                    isinstance(container, dict) and container.get("has_digital") is True
+                    for container in (document, document.get("fields"), document.get("features"))):
+                present.append(path.stem + ".has_digital")
+    from data_converter_rtl_gen import has_declared_datapath, Refusal
+    try:
+        if has_declared_datapath(project):
+            present.append("L5_ADI_SPEC.CIC_structure")
+    except Refusal:
+        unreadable.append("L5_ADI_SPEC")
+    from _path_layout import rtl_dir
+    from reused_ip_rtl_consume import discover_supplied_design_sources
+    if (any(rtl_dir(project).rglob("*.v")) or any(rtl_dir(project).rglob("*.sv"))
+            or discover_supplied_design_sources(project)):
+        present.append("design_rtl")
     return {
         "fields": fields,
         "present": present,

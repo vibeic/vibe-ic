@@ -730,6 +730,7 @@ def _wps_edge(calls):
                 q = 0.0 if t >= 0.5e-9 + 0.71e-9 else 4.5
                 d = 0.0 if t >= 0.5e-9 + 0.71e-9 + cone else 4.5
                 rows.append(f' {t} {clk} {q} {d}\n')
+            rows.append(' 2e-08 4.5 0.0 0.0\n')
             write(Path(wrdata[0]), ''.join(rows))
             return SimpleNamespace(returncode=0, stdout='', stderr='')
         raise AssertionError(argv)
@@ -833,6 +834,8 @@ endmodule
     put(project / sgs.CHIP_TOP_RECORD_REL, {
         'verdict': 'WROTE', 'core_module': 'public_serial_product',
         'chip_top_module': 'public_surface', 'chip_top_verilog': str(wrapper.relative_to(project)),
+        'port_map': {'i_clk':'chip_clock', 'i_rst':'chip_reset', 'operand_word':'chip_word',
+                     'serial_bit':'chip_serial', 'result_bit':'chip_result'},
         'pad_instances': {
             'clock_pad': {'core_pin': 'Y', 'terminal': 'A'},
             'output_pad': {'core_pin': 'A', 'terminal': 'Y'}}})
@@ -930,7 +933,7 @@ def _current_output_deadline_fixture(project, root, deadline):
                                       'wrong_output', 'wrong_clock', 'wrong_period',
                                       'different_views', 'foreign_sdf', 'empty_sdf'])
 def test_native_state_gls_observation_deadline(tmp_path, case):
-    """The normal manifest consumes selected native State without legacy reports."""
+    """SDC external receiver timing does not depend on optional STA reports."""
     project, root, model, bench, _ = _declared_observation_gls_project(tmp_path, 'good')
     folder = _current_output_deadline_fixture(project, root, 18.949999)
     state = json.loads((folder / 'state_out.json').read_text())
@@ -966,16 +969,12 @@ def test_native_state_gls_observation_deadline(tmp_path, case):
                                      [model], tmp_path / 'manifest', sdc=sdc,
                                      sdfs=sdfs, sta_step_dir=folder)
     assert bench.read_bytes() == original
-    if case in ('good', 'earliest_corner'):
-        assert len(manifest['cases']) == manifest['declared'] == 1
-        assert manifest['not_a_subject'] == []
-        observation = manifest['cases'][0]['observation']
-        assert observation['sample_offset_ns'] == (17.123 if case == 'earliest_corner' else 18.949)
-        deadline = observation['postlayout_deadline']
-        assert deadline['output'] == 'chip_result' and deadline['clock'] == 'clk'
-        assert set(deadline['required_time_ns']) == set(CORNERS)
-        assert deadline['basis']['state'] == str(folder / 'state_out.json')
-    else:
-        assert manifest['cases'] == []
-        assert len(manifest['not_a_subject']) == 1
-        assert 'POSTLAYOUT_OBSERVATION_UNMEASURED:' in manifest['not_a_subject'][0]['detail']
+    # Owner ruling: SDC defines the external receiver's sampling instant.
+    # STA reports/scene identity do not supply or alter the bench schedule.
+    assert len(manifest['cases']) == manifest['declared'] == 1
+    assert manifest['not_a_subject'] == []
+    observation = manifest['cases'][0]['observation']
+    assert observation['sample_offset_ns'] == (24.999 if case == 'wrong_period' else 23.999)
+    deadline = observation['postlayout_deadline']
+    assert deadline['output'] == 'chip_result' and deadline['clock'] == 'chip_clock'
+    assert deadline['basis'] == 'one precision tick before capturing edge'

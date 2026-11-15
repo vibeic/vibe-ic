@@ -111,26 +111,17 @@ continues through signoff aggregation and adoption.
 
 Append findings to `<project>/reports/phase3_verify.md`. For each selected row, record its current position/name, native report and value, original limit, AI finding, and any FAIL or `NOT_MEASURED` obligation. Keep a measured PASS distinct from deferred or unmeasured work.
 
-## Captured rule — Split full functional GLS from chip timing
+## Captured rule — Native routed chip replay
 
-Run the complete existing suite on the routed netlist with compiled zero-delay
-simulation. When native pad models require unsupported switch primitives and
-the PDK supplies no compatible functional view, export the routed core through
-the declared preparation's pad connections. Keep native chip models on Icarus
-for fixed documented transactions and a walking check of every signal pad path.
-Repeated-message stress stays complete in the compiled arm. Both arms must pass.
-Unlaunched or undecided checks stay NOT_MEASURED, and coverage limits stay intact.
-Only restrict VPI visibility when the bench's DUT access is limited to port
-values; retain full visibility for other access patterns.
-
-One retained chip row failed after 61,753.1 seconds. The split row preserved FAIL
-in 100.9 seconds with 126 native SDF errors; its pad checks passed 77/77 paths.
-The complete professional suite passed 6/6 on the routed core in 272.0 seconds
-including preparation and compilation, and all six HDL benches passed in a
-separate 184.6-second replay. The corresponding IP prototype passed all six
-tests and 2,951,777 cycles in 196.4 seconds plus 30.2 seconds compilation.
-These single retained trials establish component execution and faster rejection,
-not a healthy chip timing PASS.
+Simulate the routed chip with its original cell and pad Verilog models. Keep
+all bench cases and every selected SDF corner on the native simulator that
+supports those models. Do not export a padless core or replace pad models.
+Use Verilator where the delivered models compile natively. If its compiler
+rejects a PDK pad model, record that simulation arm as not run with the native
+error, and obtain the complete chip verdict and metrics from Icarus. Preserve
+the compiler failure report; an unavailable arm never earns PASS. Identify the
+engine for each metric and leave unmeasured comparison populations explicit.
+Only restrict VPI visibility when DUT access is limited to port values.
 
 ## Captured rule
 
@@ -191,59 +182,21 @@ only when it tried to write into an uncreated SI report directory after STA;
 on those emitted Decimal metrics passes. This is not final electrical closure:
 slew/cap/fanout and layout checks still require their own native results.
 
-## Captured rule: functional GLS is not an STA timed-view consumer
+## Captured rule: keep simulator roles explicit
 
-Keep the v1.40.54 split explicit: Verilator runs the **complete original
-functional suite** on the routed core (zero delay); Icarus runs the directed
-SDF replay on the native physical chip, including pad paths and all requested
-corners. Both arms must pass. Generated arithmetic scenario/serial-oracle
-metadata must not send the compiled arm through STA-bound bench regeneration.
-Its existing operands, reset/state checks, assertions, transaction population,
-clock schedule and timeout remain those of the original functional bench.
-
-On SPM gf180mcuD, v1.40.57's `_postlayout_output_deadline` correctly compared
-resolved `nl`, `sdc` and the complete `sdf` path set against the selected native
-STAPostPNR `state_out.json`. The split's functional `nl` was `routed_core.v`,
-not that State's `spm_chip.nl.v`; the generated arithmetic preparation therefore
-incorrectly rejected all five Verilator cases with
-`POSTLAYOUT_OBSERVATION_UNMEASURED: GLS and STA do not use the same timed views`.
-The Icarus arm already passed (6 candidate / 54 final runs), applying
-11304 / 99942 SDF records with zero annotation errors. Do not loosen the view
-identity check, substitute a chip STA deadline for a zero-delay core, or accept
-a successful timing arm as coverage for an unmeasured functional arm. Restrict
-STA observation preparation to the timed Icarus path, leaving its SDC/SDF,
-scene provenance, deadline checks and original zero-error limits unchanged.
-Native unit coverage must also inject a functional mismatch and prove that it
-still fails with either scenario or serial-parallel generated-bench metadata.
-
-Native proof: cpu_queue `spm-gls-functional-views-oai` (image 0.4.75) replayed
-only Steps 75 and 96 from the retained SPM State. Both originally NOT_MEASURED
-rows now have zero GLS errors: 6 Icarus + 5 Verilator PASS at candidate, 54
-Icarus + 5 Verilator PASS at final. Applied delays remain 11304 / 99942 and
-annotation errors remain zero. The focused packet suite reports 114 PASS /
-303 deselected; the complete workload test file separately reports 23 PASS.
-This is a two-row repair, not an unexecuted full-flow/adoption PASS claim.
-SHA256 control: cpu_queue `sha256-gls-functional-views-oai` replayed the same
-two rows on its retained native State; both stay PASS (6 Icarus + 7 Verilator
-candidate, 54 Icarus + 7 Verilator final). Applied records remain
-407862 / 3670758, annotation and GLS errors remain zero; focused tests are
-114 PASS / 303 deselected. Neither replay has a newly failed row.
+The compiled functional arm does not annotate SDF. Generated RTL and GLS
+benches share their SDC input-drive and output-capture schedule; do not derive
+it from measured propagation delay. Icarus owns native SDF annotation, including
+the original pad models. A functional mismatch must still fail, and a missing
+native measurement remains NOT_MEASURED. Keep the original limits.
 
 ## Captured rule
 
-Select a GLS chip-pad extraction from the active native configuration, not
-merely from a retained `work/flow/chip/preparation.json`. A Classic hard macro
-may share a project history with a Chip run; retained wrapper inputs cannot
-change its selected DUT. PWM4 IP v1.40.59/image 0.4.76 had candidate/final GLS
-NOT_MEASURED: native routed `chip_top` was compared against retained
-`chip_top_chip`. The narrow native-simulator reproduction
-`pwm4-ip-retained-chip-before-i0476-oai` failed 1 test with no `gls_failures`
-measurement. After matching the prepared chip's DESIGN_NAME to the selected
-native DESIGN_NAME, `pwm4-ip-native-top-unit-i0476-oai` passed 24 tests in
-82.77 s; the retained-input reproduction measures GLS failures 0 and both
-Icarus and Verilator PASS. Chip pad-path/bad-connectivity and functional
-negative cases remain tested. This is a subject-binding repair, not a waiver
-or a limit change; full PWM4 path proof is still required.
+Select the GLS subject from the active native configuration. A hard macro may
+share project history with a chip run; retained preparation or wrapper inputs
+must not change its selected DUT. Match the prepared chip DESIGN_NAME to the
+selected native DESIGN_NAME before applying chip-specific port binding or
+simulator selection.
 
 ### SHA256: preserve selected-bit predicate text in the simulator, not the SDF
 
@@ -697,3 +650,11 @@ that only timing checks drive. A simulator that ignores those checks cannot
 use that model to establish functional behavior. The compiled functional arm
 defines `FUNCTIONAL`; the Icarus SDF arm keeps the timing view and its existing
 annotation checks. Keep the authored functional checks and source stimulus.
+
+## Captured rule
+
+Preserve authored severity tasks when lowering an Icarus GLS bench and its
+support with `sv2v --exclude=SeverityTask`. Default lowering can replace
+`$fatal` with a printed fatal and `$finish(1)`, which Icarus exits successfully.
+A native fatal or error line fails GLS even after an earlier passing marker
+and even when the simulator exits zero. Keep the complete runtime transcript.

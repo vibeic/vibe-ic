@@ -173,12 +173,9 @@ def test_incompatible_initial_drive_declines_instead_of_false_match(source):
     assert waveform.synth(prompt_for(rows), 'storage_pair') is None
 
 
-def test_undiscriminated_connections_still_replay(tmp_path):
+def test_undiscriminated_connections_decline():
     rows = observations('peer')
     for row in rows:
         if row[0] in (23, 47, 89):
             row[2] = row[3]  # direct input and retained source now agree at every fall
-    rtl = waveform.synth(prompt_for(rows), 'storage_pair')
-    assert rtl is not None
-    run = simulate(tmp_path, rtl, rows)
-    assert run.returncode == 0, run.stdout + run.stderr
+    assert waveform.synth(prompt_for(rows), 'storage_pair') is None

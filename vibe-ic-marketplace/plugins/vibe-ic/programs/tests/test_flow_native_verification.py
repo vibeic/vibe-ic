@@ -263,9 +263,13 @@ def test_native_sby_uses_the_selected_yosys(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tools))
     commands = Commands(tmp_path)
     result = commands.run(["sby", "--dumptasks", "proof.sby"])
-    assert result.stdout.splitlines() == ["--yosys", str(tools / "yosys"), "--dumptasks", "proof.sby"]
+    from flow_native_adapters import container_cpus
+    jobs = ["-j", str(container_cpus())]
+    assert result.stdout.splitlines() == jobs + ["--yosys", str(tools / "yosys"), "--dumptasks", "proof.sby"]
     result = commands.run(["sby", "--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"])
-    assert result.stdout.splitlines() == ["--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"]
+    assert result.stdout.splitlines() == jobs + ["--yosys", "/chosen/yosys", "--dumptasks", "proof.sby"]
+    result = commands.run(["sby", "-j", "1", "--dumptasks", "proof.sby"])
+    assert result.stdout.splitlines() == ["--yosys", str(tools / "yosys"), "-j", "1", "--dumptasks", "proof.sby"]
 
 
 def test_slang_retry_drops_only_the_yosys_define():
@@ -617,6 +621,422 @@ def reset_docs(project):
         "resets": [{"name": "rst_n", "polarity": "active_low", "sync": "synchronous"}]}}))
 
 
+@pytest.mark.parametrize("shared_output", [False, True])
+@pytest.mark.parametrize("change", ["none", "serial", "logic"])
+def test_actual_eqy_compares_scan_implementation_in_functional_mode(tmp_path, shared_output, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    output = "y" if shared_output else "serial_out"
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": output}],
+        "test_mode": {"functional_values": {"shift": 0}}}}))
+    gold, gate, liberty = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text("module unit(input a,output y);assign y=a;endmodule\n")
+    functional = {"none": "a", "serial": "a ^ serial", "logic": "~a"}[change]
+    gate.write_text("module unit(input a,shift,serial,output y"
+        + ("" if shared_output else ",serial_out") + ");\n"
+        + f"assign y=shift ? serial : ({functional});\n"
+        + ("" if shared_output else "assign serial_out=a;\n") + "endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    original = gold.read_bytes(), gate.read_bytes()
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert "native_steps" in result, result
+    assert result["native_steps"][0]["status"] == ("PASS" if change == "none" else "FAIL"), result
+    assert result["metrics"]["unproved_equivalence"] == int(change != "none"), result
+    assert "serial" in (tmp_path / "scratch/gold.ids").read_text()
+    assert (gold.read_bytes(), gate.read_bytes()) == original
+
+
+@pytest.mark.parametrize("values", [{}, {"shift": None}, {"shift": True}])
+def test_eqy_does_not_guess_the_functional_scan_level(tmp_path, values):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": {"functional_values": values}}}))
+    gold, gate, liberty = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text("module unit(input a,output y);assign y=a;endmodule\n")
+    gate.write_text("module unit(input a,shift,serial,output y,serial_out);"
+                    "assign y=shift?serial:a;assign serial_out=a;endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert result["metrics"] == {}, result
+    assert "functional scan-enable level" in result["detail"], result
+
+
+@pytest.mark.parametrize("mode", [{"functional_values": ["shift"]}, "shift=0"],
+                         ids=["map-list", "mode-string"])
+def test_eqy_rejects_nonobject_test_mode(tmp_path, mode):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": mode}}))
+    gold, gate, liberty = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text("module unit(input a,output y);assign y=a;endmodule\n")
+    gate.write_text("module unit(input a,shift,serial,output y,serial_out);"
+                    "assign y=shift?serial:a;assign serial_out=a;endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
+              "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert result["metrics"] == {}, result
+    assert not any(row["status"] == "PASS" for row in result.get("native_steps", [])), result
+
+
+@pytest.mark.parametrize("chains", [
+    pytest.param([None], id="null-chain"),
+    pytest.param(["scan"], id="string-chain"),
+    pytest.param({"scan_enable": "shift"}, id="object-collection"),
+    pytest.param({}, id="empty-object-collection"),
+    pytest.param("scan", id="string-collection"),
+    pytest.param("", id="empty-string-collection"),
+    pytest.param(False, id="boolean-collection"),
+    pytest.param(1, id="numeric-collection"),
+    pytest.param([[]], id="list-chain"),
+    *[pytest.param([{**{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"},
+                    role: value}], id=role + "-" + label)
+      for role in ("scan_enable", "scan_in", "scan_out")
+      for value, label in ((["shift"], "list"), ({"port": "shift"}, "object"),
+                           (False, "boolean"), (1, "numeric"), (None, "null"), (" ", "blank"))],
+])
+def test_actual_eqy_adapter_rejects_malformed_scan_interfaces(tmp_path, chains):
+    from flow_native_adapters import execute
+
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": chains, "test_mode": {"functional_values": {"shift": 0}}}}))
+    rtl = tmp_path / "unit.v"
+    rtl.write_text("module unit(input a, output y); assign y=a; endmodule\n")
+    result = execute(tmp_path, tmp_path / "work", {"adapter": "eqy"}, {},
+                     state={"nl": str(rtl)}, config={"DESIGN_NAME": "unit",
+                     "VERILOG_FILES": [str(rtl)], "LIB": {}})
+    assert result["ran"] is False, result
+    assert result["exit_code"] is None, result
+    assert result["metrics"] == {}, result
+    assert "EQY_SCAN_INTERFACE_INVALID" in result["detail"], result
+
+
+@pytest.mark.parametrize("change", ["none", "serial", "logic"])
+def test_actual_chip_eqy_conditions_the_core_facing_scan_pad(tmp_path, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": {"functional_values": {"shift": 0}}}}))
+    preparation = tmp_path / "work/flow/chip/preparation.json"
+    preparation.parent.mkdir(parents=True)
+    preparation.write_text(json.dumps({"pads": {
+        "pe": {"port": "shift", "core_pin": "Y"},
+        "pi": {"port": "serial", "core_pin": "Y"},
+        "po": {"port": "serial_out", "core_pin": "A"}}}))
+    gold, gate, liberty, pads = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib", "pads.v")]
+    pads.write_text("(* blackbox *) module INPAD(input PAD,output Y);endmodule\n"
+                   "(* blackbox *) module OUTPAD(input A,output PAD);endmodule\n")
+    wrapper = ("module unit(input a,shift,serial,output y,serial_out);wire ia,ie,ii,iy;\n"
+        "INPAD pa(.PAD(a),.Y(ia)); OUTPAD py(.A(iy),.PAD(y));\n")
+    gold.write_text(wrapper + "INPAD pe(.PAD(shift),.Y()); INPAD pi(.PAD(serial),.Y());\n"
+        "OUTPAD po(.A(),.PAD(serial_out));assign iy=ia;endmodule\n")
+    functional = {"none": "ia", "serial": "ia ^ ii", "logic": "~ia"}[change]
+    gate.write_text(wrapper + "INPAD pe(.PAD(shift),.Y(ie)); INPAD pi(.PAD(serial),.Y(ii));\n"
+        + f"OUTPAD po(.A(ia),.PAD(serial_out));assign iy=ie?ii:({functional});endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(liberty)]}, "PAD_VERILOG_MODELS": [str(pads)]}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert "native_steps" in result, result
+    rows = {row["name"]: row["status"] for row in result["native_steps"]}
+    assert rows["Yosys.EQY.Core"] == ("PASS" if change == "none" else "FAIL"), result
+    assert rows["Yosys.Wrapper"] == "PASS", result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
+
+
+def scan_eqy_subject(project, *, padded=False, mode=0, shared=False, change="none"):
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    output = "y" if shared else "serial_out"
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": output}],
+        "test_mode": {"functional_values": {"shift": mode}}}}))
+    gold, gate, liberty, pads = [project / name for name in ("gold.v", "gate.v", "cells.lib", "pads.v")]
+    pads.write_text("(* blackbox *) module INPAD(input PAD,output Y);parameter DRIVE=1;endmodule\n"
+                   "(* blackbox *) module OUTPAD(input A,output PAD);endmodule\n")
+    source = "ia" if padded else "a"
+    serial = "ii" if padded else "serial"
+    enable = "ie" if padded else "shift"
+    y = {"none": source, "serial": f"{source} ^ {serial}", "y": f"~{source}", "z": source}[change]
+    z = source if change == "z" else f"~{source}"
+    functional = f"({enable} == 1'b{mode}) ? ({y}) : {serial}"
+    if padded:
+        header = ("module unit(input a,shift,serial,output y,z"
+            + ("" if shared else ",serial_out") + ");wire ia,ie,ii,iy,iz;\n"
+            "INPAD pa(.PAD(a),.Y(ia));\nOUTPAD py(.A(iy),.PAD(y));\nOUTPAD pz(.A(iz),.PAD(z));\n")
+        gold.write_text(header + "INPAD pe(.PAD(shift),.Y());\nINPAD pi(.PAD(serial),.Y());\n"
+            + ("" if shared else "OUTPAD po(.A(),.PAD(serial_out));\n")
+            + "assign iy=ia;assign iz=~ia;endmodule\n")
+        gate.write_text(header + "INPAD pe(.PAD(shift),.Y(ie));\nINPAD pi(.PAD(serial),.Y(ii));\n"
+            + ("" if shared else "OUTPAD po(.A(ia),.PAD(serial_out));\n")
+            + f"assign iy={functional};assign iz={z};endmodule\n")
+    else:
+        unused = "module unused(input a);endmodule\n"
+        gold.write_text("module unit(input a,output y,z);assign y=a;assign z=~a;endmodule\n" + unused)
+        gate.write_text("module unit(input a,shift,serial,output y,z"
+            + ("" if shared else ",serial_out") + ");\n"
+            + f"assign y={functional};assign z={z};\n"
+            + ("" if shared else "assign serial_out=a;\n") + "endmodule\n" + unused)
+    liberty.write_text("library(neutral) {}\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(liberty)]}, "PAD_VERILOG_MODELS": [str(pads)]}
+    preparation = {"pads": {"pe": {"port": "shift", "core_pin": "Y"},
+                            "pi": {"port": "serial", "core_pin": "Y"},
+                            "py" if shared else "po": {"port": output, "core_pin": "A"}}}
+    return config, {"nl": str(gate)}, preparation
+
+
+def write_scan_preparation(project, text):
+    path = project / "work/flow/chip/preparation.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def run_scan_eqy(project, config, state, entry):
+    directory = project / "proof"
+    if entry == "direct":
+        directory.mkdir()
+        return eqy(project, directory, {}, Commands(directory), state=state, config=config)
+    from flow_native_adapters import execute
+    return execute(project, directory, {"adapter": "eqy"}, {"delivery_target": entry},
+                   state=state, config=config)
+
+
+@pytest.mark.parametrize("entry", ["direct", "ip_hardmacro", "shippable_gds"])
+@pytest.mark.parametrize("retained", ["absent", "valid", "null", "null-pads", "null-entry", "invalid-json"])
+def test_actual_eqy_current_core_ignores_retained_chip_preparation(tmp_path, entry, retained):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path)
+    if retained != "absent":
+        text = {"valid": json.dumps(preparation), "null": "null", "null-pads": '{"pads":null}',
+                "null-entry": '{"pads":{"pe":null}}', "invalid-json": "{"}[retained]
+        write_scan_preparation(tmp_path, text)
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    assert result["metrics"].get("unproved_equivalence") == 0, result
+    assert all(row["status"] == "PASS" for row in result["native_steps"]), result
+
+
+@pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
+@pytest.mark.parametrize("retained", ["valid", "null"])
+def test_actual_core_with_an_unused_pad_instance_keeps_its_clean_result(tmp_path, entry, retained):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    results = []
+    for arm in ("control", "retained"):
+        project = tmp_path / arm
+        project.mkdir()
+        config, state, preparation = scan_eqy_subject(project)
+        for path in (project / "gold.v", project / "gate.v"):
+            path.write_text(path.read_text().replace("module unused(input a);",
+                "module unused(input a);\nINPAD never_used(.PAD(a),.Y());"))
+        if arm == "retained":
+            write_scan_preparation(project, "null" if retained == "null" else json.dumps(preparation))
+        result = run_scan_eqy(project, config, state, entry)
+        assert result.get("native_steps", [{}])[0].get("status") == "PASS", result
+        results.append(result)
+    assert results[0]["metrics"] == results[1]["metrics"]
+    assert results[0]["native_steps"] == results[1]["native_steps"]
+
+
+@pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
+@pytest.mark.parametrize("case", ["absent", "invalid-json", "null", "list", "no-pads", "null-pads",
+    "list-pads", "null-entry", "string-entry", "wrong-instance", "wrong-pin", "wrong-direction", "wide-pin",
+    "reused-terminal",
+    *[role + "-" + issue for role in ("pe", "pi", "po")
+      for issue in ("missing", "duplicate", "blank", "nonstring", "other-pad")]])
+def test_actual_scan_wrapper_refuses_unusable_preparation(tmp_path, entry, case):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=True)
+    text = {"invalid-json": "{", "null": "null", "list": "[]", "no-pads": "{}",
+            "null-pads": '{"pads":null}', "list-pads": '{"pads":[]}',
+            "null-entry": '{"pads":{"pe":null}}', "string-entry": '{"pads":{"pe":"shift"}}'}.get(case)
+    if case == "wrong-instance":
+        preparation["pads"]["absent"] = preparation["pads"].pop("pe")
+    elif case == "wrong-pin":
+        preparation["pads"]["pe"]["core_pin"] = "absent"
+    elif case == "wrong-direction":
+        preparation["pads"]["pe"]["core_pin"] = "PAD"
+    elif case == "wide-pin":
+        pads = tmp_path / "pads.v"
+        pads.write_text(pads.read_text().replace("output Y", "output [1:0] Y"))
+    elif case == "reused-terminal":
+        path = tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+        document = json.loads(path.read_text())
+        document["fields"]["scan_chains"][0]["scan_in"] = "shift"
+        path.write_text(json.dumps(document))
+    elif case.startswith(("pe-", "pi-", "po-")):
+        instance, issue = case.split("-", 1)
+        pad = preparation["pads"][instance]
+        if issue == "missing":
+            del preparation["pads"][instance]
+        elif issue == "duplicate":
+            preparation["pads"]["duplicate"] = dict(pad)
+        elif issue in {"blank", "nonstring"}:
+            pad["core_pin"] = " " if issue == "blank" else 1
+        else:
+            preparation["pads"]["pa" if instance != "po" else "py"] = preparation["pads"].pop(instance)
+    if case != "absent":
+        write_scan_preparation(tmp_path, text if text is not None else json.dumps(preparation))
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    assert "EQY_SCAN_PREPARATION_INVALID" in result["detail"], result
+    assert result["metrics"] == {}, result
+    assert not result.get("native_steps"), result
+    assert not any(Path(path).name == "equivalence.eqy" for path in result["reports"])
+    from flow_engine import ToolResult, evaluate, measure
+    measured = measure([{"metric": "unproved_equivalence", "operator": "==", "limit": 0}],
+                       result["metrics"], {}, {"always": True}, tmp_path)
+    assert evaluate(ToolResult(**result), measured) == "NOT_MEASURED", result
+
+
+def test_actual_functional_pad_wrapper_requires_scan_pad_mappings(tmp_path):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, _ = scan_eqy_subject(tmp_path)
+    for path in (tmp_path / "gold.v", tmp_path / "gate.v"):
+        text = path.read_text().replace("output y,z", "output fy,z").replace("assign y=", "assign fy=")
+        path.write_text(text.replace("endmodule\n", "OUTPAD py(.A(fy),.PAD(y));endmodule\n", 1)
+                        .replace("output fy,z", "output y,z"))
+    write_scan_preparation(tmp_path, json.dumps({"pads": {"py": {"port": "y", "core_pin": "A"}}}))
+    result = run_scan_eqy(tmp_path, config, state, "shippable_gds")
+    assert "EQY_SCAN_PREPARATION_INVALID" in result["detail"], result
+    assert result["metrics"] == {}, result
+    assert not result.get("native_steps"), result
+
+
+@pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
+@pytest.mark.parametrize("retained", ["absent", "unmapped", "null"])
+@pytest.mark.parametrize("use", ["SIGNAL", ""], ids=["signal", "unstated-use"])
+def test_actual_inout_signal_wrapper_requires_scan_preparation(tmp_path, entry, retained, use):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path)
+    for path in (tmp_path / "gold.v", tmp_path / "gate.v"):
+        text = path.read_text().replace(",output", ",inout pad,output", 1)
+        path.write_text(text.replace("endmodule\n", "\nINOUTPAD io(.P(pad));\nendmodule\n", 1))
+    models = tmp_path / "pads.v"
+    models.write_text(models.read_text() + "(* blackbox *) module INOUTPAD(inout P);endmodule\n")
+    lef = tmp_path / "pads.lef"
+    lef.write_text("MACRO INOUTPAD\n CLASS PAD INOUT ;\n PIN P\n DIRECTION INOUT ;\n"
+                   + (" USE SIGNAL ;\n" if use else "") + " END P\nEND INOUTPAD\n")
+    config["PAD_LEFS"] = [str(lef)]
+    if retained != "absent":
+        write_scan_preparation(tmp_path, "null" if retained == "null" else json.dumps(preparation))
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    assert "EQY_SCAN_PREPARATION_INVALID" in result["detail"], result
+    assert result["metrics"] == {}, result
+    assert not result.get("native_steps"), result
+
+
+@pytest.mark.parametrize("entry,padded", [("direct", False), ("ip_hardmacro", False),
+                                          ("direct", True), ("shippable_gds", True)])
+@pytest.mark.parametrize("mode", [0, 1])
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("change", ["none", "serial", "y", "z"])
+def test_actual_scan_eqy_preserves_both_functional_outputs(tmp_path, entry, padded, mode, shared, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=padded, mode=mode, shared=shared, change=change)
+    if padded:
+        write_scan_preparation(tmp_path, json.dumps(preparation))
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
+    assert rows["Yosys.EQY.Core" if padded else "Yosys.EQY"] == ("PASS" if change == "none" else "FAIL"), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
+    script = next(Path(path) for path in result["reports"] if Path(path).name == "equivalence.eqy")
+    assert "serial" in (script.parent / "scratch/gold.ids").read_text()
+    if padded:
+        assert rows["Yosys.Wrapper"] == "PASS", result
+
+
+@pytest.mark.parametrize("entry", ["direct", "shippable_gds"])
+@pytest.mark.parametrize("change", ["gold-connection", "gate-connection", "parameter", "instance"])
+def test_actual_scan_eqy_retains_independent_wrapper_failures(tmp_path, entry, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=True)
+    write_scan_preparation(tmp_path, json.dumps(preparation))
+    path = tmp_path / ("gold.v" if change == "gold-connection" else "gate.v")
+    text = path.read_text()
+    if change.endswith("connection"):
+        text = text.replace("pe(.PAD(shift)", "pe(.PAD(a)")
+    elif change == "parameter":
+        text = text.replace("INPAD pe(", "INPAD #(.DRIVE(2)) pe(")
+    else:
+        text = text.replace("endmodule", "INPAD extra(.PAD(a),.Y());endmodule", 1)
+    path.write_text(text)
+    result = run_scan_eqy(tmp_path, config, state, entry)
+    rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
+    assert "Yosys.EQY.Core" in rows, result
+    if change == "parameter":
+        assert rows["Yosys.EQY.Core"] == "PASS", result
+    assert rows["Yosys.Wrapper"] == ("PASS" if change.endswith("connection") else "FAIL"), result
+    if change.endswith("connection"):
+        assert rows["Yosys.EQY.Core"] == "FAIL", result
+    assert result["metrics"]["unproved_equivalence"] > 0, result
+
+
+def test_actual_eqy_rejects_a_signal_wrapper_on_an_explicit_hard_macro_route(tmp_path):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    config, state, preparation = scan_eqy_subject(tmp_path, padded=True)
+    write_scan_preparation(tmp_path, json.dumps(preparation))
+    result = run_scan_eqy(tmp_path, config, state, "ip_hardmacro")
+    assert "EQY_SCAN_PREPARATION_INVALID" in result["detail"], result
+    assert result["metrics"] == {}, result
+    assert not result.get("native_steps"), result
+
+
+@pytest.mark.parametrize("retained", ["absent", "valid", "null", "invalid-json"])
+def test_actual_scan_eqy_keeps_unconnected_power_ports_as_arbitrary_inputs(tmp_path, retained):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "shift", "scan_in": "serial", "scan_out": "serial_out"}],
+        "test_mode": {"functional_values": {"shift": 0}}}}))
+    if retained != "absent":
+        write_scan_preparation(tmp_path, {"valid": '{"pads":{"pe":{"port":"shift","core_pin":"Y"}}}',
+                                         "null": "null", "invalid-json": "{"}[retained])
+    gold, gate, liberty, pads, lef = [tmp_path / name for name in
+                                     ("gold.v", "gate.v", "cells.lib", "pads.v", "pads.lef")]
+    gold.write_text("module unit(input a,inout power,output y);\n"
+                    "POWERPAD supply(.P(power));\nassign y=a;endmodule\n")
+    gate.write_text("module unit(input a,shift,serial,inout power,output y,serial_out);"
+                    "assign y=shift?serial:a;assign serial_out=a;endmodule\n")
+    liberty.write_text("library(neutral) {}\n")
+    pads.write_text("(* blackbox *) module POWERPAD(inout P);endmodule\n")
+    lef.write_text("MACRO POWERPAD\n CLASS PAD POWER ;\n PIN P\n"
+                   " DIRECTION INOUT ;\n USE POWER ;\n END P\nEND POWERPAD\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(liberty)]}, "PAD_VERILOG_MODELS": [str(pads)],
+              "PAD_LEFS": [str(lef)]}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    assert "native_steps" in result, result
+    rows = {row["name"]: row["status"] for row in result["native_steps"]}
+    assert rows["Yosys.EQY.Core"] == "PASS", result
+    assert rows["Yosys.Wrapper"] == "FAIL", result
+    assert result["metrics"]["unproved_equivalence"] > 0, result
+
+
 def test_ambiguous_reset_declarations_do_not_invent_a_boundary(tmp_path):
     reset_docs(tmp_path)
     assert reset_boundary(tmp_path) == (("clk", "posedge"), ("rst_n", "active_low"))
@@ -948,7 +1368,11 @@ def test_chip_eqy_separates_pad_wrapper_from_resettable_core(tmp_path, change, p
     rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
     wrapper_failures = {"terminal", "instance", "type", "direct_bad_output", "unclassified_physical",
                         "functional_filler_name", "physical_with_rewire", "welltap_with_rewire"}
+    if logical_pad_ports and package_output:
+        wrapper_failures -= {"terminal", "physical_with_rewire", "welltap_with_rewire"}
     assert rows.get("Yosys.Wrapper") == ("FAIL" if change in wrapper_failures else "PASS"), result
+    if logical_pad_ports and package_output and change in {"terminal", "physical_with_rewire", "welltap_with_rewire"}:
+        assert rows.get("Yosys.EQY.Core") == "FAIL", result
     if change in {"none", "unused_models", "renamed_core_ports", "open_pad_pins", "core", "core_pin", "direct_output",
                   "direct_bad_output", "physical_welltap", "welltap_with_core"}:
         assert rows.get("Yosys.EQY.Core") == ("FAIL" if change in {"core", "core_pin", "direct_bad_output", "welltap_with_core"} else "PASS"), result
@@ -1022,7 +1446,7 @@ def test_chip_eqy_uses_native_power_view_and_keeps_supply_checks(tmp_path, chang
               "PAD_VERILOG_MODELS": [str(models)], "PAD_LEFS": [str(lef)], "USE_SLANG": slang}
     result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state=state, config=config)
     rows = {row["name"]: row["status"] for row in result.get("native_steps", [])}
-    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "rail_state", "paired_rail_state"} else "FAIL"), result
+    assert rows.get("Yosys.Wrapper") == ("PASS" if change in {"none", "signal", "rail_state", "paired_rail_state"} else "FAIL"), result
     if change in {"none", "core", "no_power_view"}:
         assert rows.get("Yosys.EQY.Core") == ("FAIL" if change == "core" else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is (change in {"none", "paired_rail_state"}), result
@@ -1180,7 +1604,8 @@ def test_eqy_keeps_independent_outputs_separate_through_packed_inversion(tmp_pat
 
 
 @pytest.mark.parametrize("different", [False, True])
-def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, different):
+@pytest.mark.parametrize("slash_names", [False, True])
+def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, different, slash_names):
     if not shutil.which("eqy"):
         pytest.skip("Native EQY is required")
     gold, gate, cells, pads = [tmp_path/n for n in ("gold.v", "gate.v", "cells.lib", "pads.v")]
@@ -1198,6 +1623,10 @@ def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, diff
         "assign \\_bus[1] =sel & din[1];\n"
         "OUTPAD po0(.A(\\_bus[0] ),.PAD(result[0]));\n"
         "OUTPAD po1(.A(\\_bus[1] ),.PAD(result[1]));endmodule\n")
+    if slash_names:
+        for source in (gold, gate):
+            source.write_text(source.read_text().replace("ps(", "\\ps/0 (")
+                              .replace("po0(", "\\po/0 ("))
     cells.write_text("library(neutral) {}\n")
     pads.write_text("(* blackbox *) module INPAD(inout PAD,output Y);endmodule\n"
                    "(* blackbox *) module OUTPAD(input A,inout PAD);endmodule\n")
@@ -1210,7 +1639,7 @@ def test_chip_eqy_keeps_packed_and_scalar_output_aliases_together(tmp_path, diff
     for side in ("gold", "gate"):
         module = json.loads((tmp_path/"core"/(side+".json")).read_text())["modules"]["unit"]
         bus = module["netnames"].get("_bus[0]") or module["netnames"]["_bus"]
-        assert bus["bits"][0] == module["ports"]["po0.A"]["bits"][0]
+        assert bus["bits"][0] == module["ports"]["po/0.A" if slash_names else "po0.A"]["bits"][0]
 
 
 @pytest.mark.parametrize("encoding", ["binary", "one-hot"])
@@ -1363,14 +1792,15 @@ def test_chip_eqy_keeps_gold_constraints_on_internal_cut_inputs(tmp_path, differ
 
 
 @pytest.mark.parametrize("direct_output", [False, True])
-def test_pad_boundary_removes_logical_package_outputs_and_keeps_core_outputs(tmp_path, direct_output):
+@pytest.mark.parametrize("pad_direction", ["output", "inout"])
+def test_pad_boundary_removes_logical_package_outputs_and_keeps_core_outputs(tmp_path, direct_output, pad_direction):
     if not shutil.which("yosys"):
         pytest.skip("Native Yosys is required")
     from flow_native_verification import eqy_pad_views
 
     models, source = tmp_path / "pads.v", tmp_path / "unit.v"
     models.write_text("(* blackbox *) module INPAD(input PAD,output Y); endmodule\n"
-                      "(* blackbox *) module OUTPAD(input A,output PAD); endmodule\n")
+                      f"(* blackbox *) module OUTPAD(input A,{pad_direction} PAD); endmodule\n")
     ports = "input [6:0] a,output [6:0] y,inout vdd,vss"
     if direct_output:
         ports += ",output monitor"
@@ -1386,7 +1816,11 @@ def test_pad_boundary_removes_logical_package_outputs_and_keeps_core_outputs(tmp
     assert result is not None and count == 0
     for side in ("gold", "gate"):
         module = json.loads((tmp_path / "core" / (side + ".json")).read_text())["modules"]["unit"]
-        assert "y" not in module["ports"] or module["ports"]["y"]["direction"] != "output"
+        if pad_direction == "output":
+            assert module["ports"]["y"]["direction"] == "output"
+            assert len(module["ports"]["y"]["bits"]) == 7
+        else:
+            assert "y" not in module["ports"] or module["ports"]["y"]["direction"] != "output"
         assert (module["ports"].get("monitor", {}).get("direction") == "output") == direct_output
         assert not any(cell["type"] in {"INPAD", "OUTPAD"} for cell in module["cells"].values())
 
@@ -1417,6 +1851,58 @@ def test_chip_eqy_keeps_packed_boolean_bits_separate_from_state_cuts(tmp_path, d
     rows = {row["name"]: row["status"] for row in result["native_steps"]}
     assert rows["Yosys.EQY.Core"] == ("FAIL" if different else "PASS"), result
     assert (result["metrics"].get("unproved_equivalence") == 0) is not different, result
+
+
+@pytest.mark.parametrize("operator", ["and", "not", "mux"])
+@pytest.mark.parametrize("different", [False, True])
+def test_chip_eqy_keeps_vector_boolean_reset_qualifiers(tmp_path, operator, different):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    reset_docs(tmp_path)
+    gold, gate, pads, cells = [tmp_path / name for name in
+                             ("gold.v", "gate.v", "pads.v", "cells.lib")]
+    pads.write_text("(* blackbox *) module INPAD(inout PAD,output Y);endmodule\n"
+                    "(* blackbox *) module OUTPAD(input A,inout PAD);endmodule\n")
+    cells.write_text("library(neutral) {}\n")
+    wrapper = ("module unit(input clk,rst_n,input [1:0] data,output [1:0] result);\n"
+               "wire ic,ir;wire [1:0] id,oq;\n"
+               "INPAD pc(.PAD(clk),.Y(ic));INPAD pr(.PAD(rst_n),.Y(ir));\n"
+               "INPAD pd0(.PAD(data[0]),.Y(id[0]));INPAD pd1(.PAD(data[1]),.Y(id[1]));\n"
+               "OUTPAD po0(.A(oq[0]),.PAD(result[0]));OUTPAD po1(.A(oq[1]),.PAD(result[1]));\n")
+    expression = {"and": "{2{rst_n}} & data",
+                  "not": "~({2{~rst_n}} | ~data)",
+                  "mux": "rst_n ? data : 2'b00"}[operator]
+    gold.write_text(wrapper + "core u_core(ic,ir,id,oq);endmodule\n"
+        "module core(input clk,rst_n,input [1:0] data,output [1:0] result);\n"
+        f"wire [1:0] qualifier={expression};reg [1:0] state;\n"
+        "always @(posedge clk)if(!rst_n)state<=0;else state<=qualifier;\n"
+        "assign result=state^qualifier;endmodule\n")
+    gate.write_text(wrapper + "wire [1:0] \\u_core.qualifier ;reg [1:0] \\u_core.state ;\n"
+        "assign \\u_core.qualifier ={2{ir}}&id;assign oq=\\u_core.state ^\\u_core.qualifier ;\n"
+        f"always @(posedge ic)\\u_core.state <={'~' if different else ''}\\u_core.qualifier ;endmodule\n")
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(cells)]}, "PAD_VERILOG_MODELS": [str(pads)], "USE_SLANG": True}
+    from librelane_eqy import eqy_script
+    from flow_native_verification import eqy_pad_views
+
+    commands = Commands(tmp_path)
+    source = eqy_script("unit", [gold], gate, cells, synthesis=config,
+                        views=tmp_path, model_verilog=[pads])
+    prepared, wrapper_count, _, detail = eqy_pad_views(
+        tmp_path, "unit", source,
+        {"liberty": [], "types": {"INPAD", "OUTPAD"}, "defines": [], "include_dirs": []},
+        [pads], commands, reset_boundary(tmp_path), project=tmp_path)
+    assert prepared is not None and wrapper_count == 0, detail
+    module = json.loads((tmp_path / "core/gold.json").read_text())["modules"]["unit"]
+    assert any(cell["type"] == "$" + operator and len(cell["connections"].get("Y", [])) == 2
+               for cell in module["cells"].values())
+    script = tmp_path / "projected.eqy"
+    script.write_text(prepared)
+    completed = commands.run(["eqy", "-j", "1", "-f", "-d", tmp_path / "scratch", script])
+    assert completed is not None
+    status, count, detail, _ = eqy_partitions(tmp_path / "scratch")
+    assert status == ("FAIL" if different else "PASS"), detail
+    assert (count == 0) is not different, detail
 
 
 @pytest.mark.parametrize("change", ["none", "core", "package", "control"])
@@ -1774,6 +2260,45 @@ def test_gls_reads_bench_packages_and_helpers_without_replacing_native_dut(tmp_p
     assert all(path.read_bytes() == body for path, body in originals.items())
 
 
+@pytest.mark.parametrize("severity", ["fatal", "error", "lowered_fatal", "none"])
+def test_gls_preserves_authored_severity_after_an_earlier_pass(tmp_path, severity):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "sv2v")):
+        pytest.skip("Native Icarus and sv2v are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    support = project / "phase2/stage1/rtl/control_pkg.sv"
+    support.parent.mkdir()
+    support.write_text("package control_pkg; typedef logic bit_t; endpackage\n")
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    terminal = {
+        "fatal": '$fatal(1,"later authored check failed");',
+        "error": '$error("later authored check failed"); $finish;',
+        "lowered_fatal": '$display("Fatal [1] authored check failed"); $finish(1);',
+        "none": '$finish;',
+    }[severity]
+    bench.write_text("`timescale 1ns/1ps\nmodule tb_unit;\n"
+        "control_pkg::bit_t a=0; wire y;\nunit dut(.a(a),.y(y));\n"
+        "initial begin #5; a=1; #5;\n"
+        'if(y!==1) $fatal(1,"native timing fixture failed");\n'
+        '$display("ORACLE_TB_DONE pass=1/1"); #1;\n'
+        + terminal + "\nend\nendmodule\n")
+    original = bench.read_bytes()
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    logs = {str(path): path.read_text() for path in directory.rglob("command_*.log")}
+    diagnostic = json.dumps({"result": result, "native_logs": logs}, indent=2)
+    row, = result["native_steps"]
+    assert row["status"] == ("PASS" if severity == "none" else "FAIL"), diagnostic
+    assert row["exit_code"] == int(severity == "fatal"), diagnostic
+    assert row["sdf_delays_applied"] > 0 and row["sdf_errors"] == 0, diagnostic
+    assert result["metrics"]["gls_failures"] == int(severity != "none"), diagnostic
+    assert any('ORACLE_TB_DONE pass=1/1' in text for text in logs.values()), diagnostic
+    if severity == "fatal":
+        assert any("ORACLE_TB_DONE pass=1/1\nFATAL:" in text
+                   for text in logs.values()), diagnostic
+    assert bench.read_bytes() == original
+
+
 def test_gls_lowered_bench_preserves_declared_time_unit_and_native_path_delay(tmp_path):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "sv2v")):
         pytest.skip("Native Icarus and SystemVerilog converter are required")
@@ -2078,7 +2603,8 @@ def test_gls_annotates_the_native_delay_field_for_each_rc_corner(tmp_path, corne
     assert result["native_steps"][0]["status"] == "PASS", result
 
 
-def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path):
+@pytest.mark.parametrize("physical", [False, True])
+def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path, physical):
     if not all(shutil.which(tool) for tool in ("iverilog", "vvp", "cocotb-config")):
         pytest.skip("Native Icarus and cocotb are required")
     import re
@@ -2086,6 +2612,17 @@ def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path):
     project, directory = tmp_path / "project", tmp_path / "run"
     directory.mkdir()
     state, config = gls_fixture(project, cocotb=True)
+    if physical:
+        model = Path(config["CELL_VERILOG_MODELS"][0])
+        model.write_text(model.read_text() + "module utility(inout rail); endmodule\n")
+        lef = project / "utility.lef"
+        lef.write_text("MACRO utility\n CLASS CORE SPACER ;\n PIN rail\n"
+                       " DIRECTION INOUT ;\n USE POWER ;\n END rail\nEND utility\n")
+        config["CELL_LEFS"] = [str(lef)]
+        netlist = Path(state["nl"])
+        netlist.write_text(netlist.read_text().replace("endmodule", "wire rail;\n"
+            "utility physical_cell(.rail(rail));\nendmodule"))
+    originals = {path: path.read_bytes() for path in (Path(state["nl"]), Path(state["sdf"]["nom_tt"]))}
     benches = []
     for index in range(5):
         bench = project / f"phase2/stage1/sim/tb_case_{index}.py"
@@ -2109,6 +2646,8 @@ def test_gls_compiles_one_cocotb_model_for_all_45_independent_replays(tmp_path):
     compiles = sum(len(re.findall(r"(?m)^(?:\S*/)?iverilog -o ", Path(record["log"]).read_text()))
                    for record in commands.records)
     assert compiles == 1, f"Native Icarus compiled {compiles} times for 45 replays"
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+    assert {path: path.read_bytes() for path in originals} == originals
 
 
 @pytest.mark.parametrize("different", [False, True])
@@ -2410,24 +2949,29 @@ def test_gls_accepts_native_physical_cell_models(tmp_path, connected):
     ("spacer", False), ("tap", False), ("spacer", True),
     ("logic", False), ("signal", False), ("directed", False), ("unknown", False),
     ("supply", False), ("ansi_supply", False), ("comb", False),
+    ("power_only", False), ("power_only", True), ("power_only_active", False),
 ])
-def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
+def test_gls_retains_empty_physical_library_cells(tmp_path, kind, different):
     if not all(shutil.which(name) for name in ("yosys", "iverilog", "vvp")):
         pytest.skip("Native Yosys and Icarus are required")
     project, directory = tmp_path / "project", tmp_path / "run"
     directory.mkdir()
     state, config = gls_fixture(project, different=different)
-    active = kind in {"supply", "ansi_supply", "comb"}
+    active = kind in {"supply", "ansi_supply", "comb", "power_only_active"}
     model = Path(config["CELL_VERILOG_MODELS"][0])
     behavior = {"logic": "assign rail=1'b0;\n", "supply": "supply0 rail;\n",
-                "comb": "always_comb begin if(rail===1'b0) $fatal(1,\"power model failed\"); end\n"}.get(kind, "")
+                "comb": "always_comb begin if(rail===1'b0) $fatal(1,\"power model failed\"); end\n",
+                "power_only_active": "always_comb begin if(rail===1'b0) $fatal(1,\"power model failed\"); end\n"}.get(kind, "")
     header = "module utility(inout supply0 rail);\n" if kind == "ansi_supply" else "module utility(rail); inout rail;\n"
+    if kind.startswith("power_only"):
+        header = "module utility(rail); input rail;\n"
     model.write_text(model.read_text() + header + behavior + "endmodule\n")
     lef = project / "physical.lef"
     klass = "CORE WELLTAP" if kind == "tap" else "CORE" if kind == "unknown" else "CORE SPACER"
     direction, use = ("OUTPUT" if kind == "directed" else "INOUT"), ("SIGNAL" if kind == "signal" else "POWER")
+    pin_direction = "" if kind.startswith("power_only") else f"  DIRECTION {direction} ;\n"
     lef.write_text(f"MACRO utility\n CLASS {klass} ;\n PIN rail\n"
-                   f"  DIRECTION {direction} ;\n  USE {use} ;\n END rail\nEND utility\n")
+                   f"{pin_direction}  USE {use} ;\n END rail\nEND utility\n")
     config["CELL_LEFS"] = [str(lef)]
     netlist = Path(state["nl"])
     netlist.write_text(netlist.read_text().replace("endmodule", "wire supply;\n"
@@ -2441,22 +2985,20 @@ def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
     assert result["metrics"]["sdf_annotation_errors"] == 0
     assert result["metrics"]["sdf_delays_applied"] > 0
     omitted = json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"]
-    assert omitted == (["utility"] if kind in {"spacer", "tap"} else [])
+    assert omitted == []
     assert {path: path.read_bytes() for path in originals} == originals
-    if omitted:
-        assert "physical_0" not in (directory / "signal_netlist.v").read_text()
 
 
 @pytest.mark.parametrize("kind,different,expected", [
-    ("passive", False, "PASS"), ("passive", True, "FAIL"),
+    ("passive", False, "FAIL"), ("passive", True, "FAIL"),
     ("logic", False, "FAIL"), ("state", False, "FAIL"),
     ("signal", False, "FAIL"), ("constant", False, "FAIL"),
     ("init", False, "FAIL"), ("io", False, "FAIL"),
     ("macro", False, "FAIL"), ("conditional", False, "FAIL"),
     ("unused_signal", False, "FAIL"), ("ansi", False, "FAIL"),
-    ("header_macro", False, "FAIL"),
+    ("header_macro", False, "FAIL"), ("delayed", False, "FAIL"),
 ])
-def test_gls_omits_only_passive_supply_connectors(tmp_path, kind, different, expected):
+def test_gls_retains_supply_connectors_with_unmodeled_pins(tmp_path, kind, different, expected):
     if not all(shutil.which(name) for name in ("yosys", "iverilog", "vvp")):
         pytest.skip("Native Yosys and Icarus are required")
     project, directory = tmp_path / "project", tmp_path / "run"
@@ -2478,6 +3020,7 @@ def test_gls_omits_only_passive_supply_connectors(tmp_path, kind, different, exp
         "unused_signal": "assign p1=p0; assign g1=g0;",
         "ansi": "assign p1=p0; assign g1=g0;",
         "header_macro": "assign p1=p0; assign g1=g0;",
+        "delayed": "assign #5 p1=p0; assign g1=g0;",
     }[kind]
     names = "p0,p1,g0,g1" + (",unused" if kind == "unused_signal" else "")
     declarations = ("input p0; output p1; inout g0,g1;" if kind == "io" else f"inout {names};")
@@ -2511,14 +3054,83 @@ def test_gls_omits_only_passive_supply_connectors(tmp_path, kind, different, exp
     assert result["native_steps"][0]["status"] == expected, result
     assert netlist.read_bytes() == original
     assert Path(state["sdf"]["nom_tt"]).read_bytes() == original_sdf
-    if kind == "passive":
-        summary = json.loads((directory / "gls.json").read_text())
-        assert summary["physical_only_types_omitted"] == ["connector"]
-        assert result["metrics"]["sdf_delays_applied"] > 0
-        assert result["metrics"]["sdf_annotation_errors"] == 0
-        assert bool(result["metrics"]["gls_failures"]) == different
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+
+
+@pytest.mark.parametrize("agree", [True, False])
+def test_gls_passive_connector_uses_the_actual_bench_include_context(tmp_path, agree):
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    bench_directory = project / "phase2/stage1/sim"
+    (bench_directory / "rail_context.vh").write_text("`define BENCH_RAIL_ALIAS\n")
+    model = project / "connector.v"
+    model.write_text('`include "rail_context.vh"\n'
+        'module connector(inout p0,p1,g0,g1);\n'
+        '`ifdef BENCH_RAIL_ALIAS\nassign p1=p0; assign g1=g0;\n'
+        '`else\nassign p1=~p0; assign g1=g0;\n`endif\nendmodule\n')
+    config["PAD_VERILOG_MODELS"] = [str(model)]
+    lef = project / "physical.lef"
+    lef.write_text("MACRO connector\n" + "".join(
+        f" PIN {pin}\n  DIRECTION INOUT ;\n  USE {use} ;\n END {pin}\n"
+        for pin, use in [("p0", "POWER"), ("p1", "POWER"),
+                         ("g0", "GROUND"), ("g1", "GROUND")]) + "END connector\n")
+    config["PAD_LEFS"] = [str(lef)]
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("endmodule", "wire v0,v1,g0,g1,aux;\n"
+        "connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux(aux));\nendmodule"))
+    originals = {path: path.read_bytes() for path in (model, netlist, Path(state["sdf"]["nom_tt"]))}
+    tool = {}
+    if not agree:
+        other = project / "other_bench"
+        other.mkdir()
+        (other / "rail_context.vh").write_text("")
+        (other / "tb_unit.v").write_bytes((bench_directory / "tb_unit.v").read_bytes())
+        tool["testbenches"] = [str(bench_directory / "tb_unit.v"), str(other / "tb_unit.v")]
+    result = gls(project, directory, tool, Commands(directory), state=state, config=config)
+    assert all(row["status"] == "FAIL" for row in result["native_steps"]), result
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+    assert {path: path.read_bytes() for path in originals} == originals
+
+
+@pytest.mark.parametrize("lowered", [False, True])
+def test_gls_retains_unknown_connector_in_bench_macro_context(tmp_path, lowered):
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    if lowered:
+        rtl = project / "phase2/stage1/rtl"
+        rtl.mkdir()
+        (rtl / "rail_package.sv").write_text("package rail_package; parameter FLAG=1; endpackage\n")
+        bench.write_text("`define SUPPORT_ALIAS\nimport rail_package::*;\n" + bench.read_text())
+        selector = "`ifdef SUPPORT_ALIAS\nassign p1=p0;\n`else\nassign p1=~p0;\n`endif\n"
     else:
-        assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+        bench.write_text("`define BENCH_ACTIVE\n" + bench.read_text())
+        selector = "`ifdef BENCH_ACTIVE\nassign p1=~p0;\n`else\nassign p1=p0;\n`endif\n"
+    model = project / "connector.v"
+    model.write_text("module connector(inout p0,p1,g0,g1);\n" + selector
+                     + "assign g1=g0; endmodule\n")
+    config["PAD_VERILOG_MODELS"] = [str(model)]
+    lef = project / "physical.lef"
+    lef.write_text("MACRO connector\n" + "".join(
+        f" PIN {pin}\n  DIRECTION INOUT ;\n  USE {use} ;\n END {pin}\n"
+        for pin, use in [("p0", "POWER"), ("p1", "POWER"),
+                         ("g0", "GROUND"), ("g1", "GROUND")]) + "END connector\n")
+    config["PAD_LEFS"] = [str(lef)]
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("endmodule", "wire v0,v1,g0,g1,aux;\n"
+        "connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux(aux));\nendmodule"))
+    originals = {path: path.read_bytes() for path in (model, bench, netlist, Path(state["sdf"]["nom_tt"]))}
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "FAIL", result
+    assert json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"] == []
+    if lowered:
+        lowered_bench = directory / "corner_1/bench_support.v"
+        assert lowered_bench.is_file()
+        assert "SUPPORT_ALIAS" not in lowered_bench.read_text()
+        assert result["native_steps"][0]["testbench_support"]
+    assert {path: path.read_bytes() for path in originals} == originals
 
 
 def test_gls_uses_the_native_sdc_clock(tmp_path):
@@ -2585,7 +3197,8 @@ def timed_arithmetic_fixture(project, *, physical=False, different=False, scenar
             .replace("integer idx=0;", "integer idx=0; reg core_p;\ntiming_cell gate(.a(core_p),.y(p));")
             .replace("p<=", "core_p<="))
         interconnect = '(INTERCONNECT gate/y p (0.1:0.1:0.1))'
-    sdc.write_text("create_clock -name clock -period 24 [get_ports clk]\n")
+    sdc.write_text("create_clock -name clock -period 24 [get_ports clk]\n"
+                   "set_output_delay 5 -clock clock [get_ports p]\n")
     sdf.write_text(f'(DELAYFILE (SDFVERSION "3.0") (DESIGN "{top}") (DIVIDER /) (TIMESCALE 1ns)\n'
         f'(CELL (CELLTYPE "{top}") (INSTANCE) (DELAY (ABSOLUTE\n{interconnect})))\n'
         f'(CELL (CELLTYPE "{cell}") (INSTANCE {instance}) '
@@ -2869,3 +3482,146 @@ def test_manual_cocotb_driver_uses_its_declared_sdc_clock(tmp_path, style, perio
         assert "COCOTB_CLOCK_UNBOUND:" not in logs
     else:
         assert "COCOTB_CLOCK_UNBOUND:" in logs
+
+
+@pytest.mark.parametrize("change", ["none", "swap", "disconnect", "pg", "master", "package_swap", "directional_outputs_join", "undefined_control"])
+def test_native_eqy_blackbox_boundary_proves_pad_connections(tmp_path, change):
+    if not shutil.which("eqy"):
+        pytest.skip("Native EQY is required")
+    gold, gate, cells, models, lef = [tmp_path/n for n in
+        ("gold.v", "gate.v", "cells.lib", "pads.v", "pads.lef")]
+    models.write_text("(* blackbox *) module INPUT_PAD #(parameter VARIANT=0)(input PAD,output Y,inout VP,VN);endmodule\n"
+                      "(* blackbox *) module OTHER_PAD(input PAD,output Y,inout VP,VN);endmodule\n"
+                      "(* blackbox *) module OUTPUT_PAD(input A,output PAD,inout VP,VN);endmodule\n")
+    cells.write_text("library(neutral) {}\n")
+    lef.write_text("\n".join(f"MACRO {master}\n CLASS PAD ;\n"
+        " PIN VP\n  DIRECTION INOUT ;\n  USE POWER ;\n END VP\n"
+        " PIN VN\n  DIRECTION INOUT ;\n  USE GROUND ;\n END VN\n"
+        f"END {master}\n" for master in ("INPUT_PAD", "OUTPUT_PAD", "OTHER_PAD")))
+    source = ("module unit(input a,b,output y,z,inout high,low);wire ai,bi,unused_a,unused_b;\n"
+        "INPUT_PAD first(.PAD(a),.Y(ai),.VP(high),.VN(low));\n"
+        "INPUT_PAD second(.PAD(b),.Y(bi),.VP(high),.VN(low));\n"
+        "INPUT_PAD dormant_a(.PAD(a),.Y(unused_a),.VP(high),.VN(low));\n"
+        "INPUT_PAD dormant_b(.PAD(b),.Y(unused_b),.VP(high),.VN(low));\n"
+        "OUTPUT_PAD result(.A(ai^bi),.PAD(y),.VP(high),.VN(low));\n"
+        "OUTPUT_PAD result2(.A(ai&bi),.PAD(z),.VP(high),.VN(low));endmodule\n")
+    if change == "undefined_control":
+        models.write_text(models.read_text().replace("input PAD,output Y", "input PAD,CTRL,output Y"))
+        source = source.replace("first(.PAD(a)", "first(.CTRL(1'bx),.PAD(a)")
+    gold.write_text(source)
+    if change == "swap":
+        source = source.replace("first(.PAD(a)", "first(.PAD(b)").replace("second(.PAD(b)", "second(.PAD(a)")
+    elif change == "disconnect":
+        source = source.replace(".Y(ai)", ".Y()")
+    elif change == "pg":
+        source = source.replace("first(.PAD(a),.Y(ai),.VP(high)", "first(.PAD(a),.Y(ai),.VP()")
+    elif change == "master":
+        source = source.replace("INPUT_PAD first", "OTHER_PAD first")
+    elif change == "package_swap":
+        source = source.replace("result(.A(ai^bi),.PAD(y)", "result(.A(ai^bi),.PAD(z)")
+        source = source.replace("result2(.A(ai&bi),.PAD(z)", "result2(.A(ai&bi),.PAD(y)")
+    elif change == "directional_outputs_join":
+        source = source.replace("dormant_b(.PAD(b),.Y(unused_b)", "dormant_b(.PAD(b),.Y(unused_a)")
+    elif change == "undefined_control":
+        source = source.replace(".CTRL(1'bx)", ".CTRL(1'b0)")
+    gate.write_text(source)
+    config = {"DESIGN_NAME":"unit", "VERILOG_FILES":[str(gold)], "DEFAULT_CORNER":"typical",
+              "LIB":{"typical":[str(cells)]}, "PAD_VERILOG_MODELS":[str(models)], "PAD_LEFS":[str(lef)]}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl":str(gate), "pnl":str(gate)}, config=config)
+    core = next(step for step in result["native_steps"] if step["name"] == "Yosys.EQY.Core")
+    assert core["status"] == ("FAIL" if change in {"swap", "disconnect", "package_swap"} else "PASS"), result
+    if change in {"package_swap", "directional_outputs_join", "undefined_control"}:
+        assert result["metrics"]["unproved_equivalence"] > 0, result
+        assert result["metrics"]["final_lec_unproved"] > 0, result
+    remainder = next(step for step in result["native_steps"] if step["name"] == "Yosys.Wrapper")
+    assert remainder["status"] == ("FAIL" if change in {"disconnect", "pg", "master", "directional_outputs_join", "undefined_control"} else "PASS"), result
+    assert (result["metrics"].get("unproved_equivalence") == 0) is (change == "none"), result
+
+
+def test_gls_keeps_a_type_with_an_active_parameter_override(tmp_path):
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    model = Path(config['CELL_VERILOG_MODELS'][0])
+    model.write_text(model.read_text() + '''
+module utility #(parameter DRIVE=0)(rail);
+  inout rail;
+  generate if (DRIVE) assign rail=1'b0; endgenerate
+endmodule
+''')
+    lef = project / 'physical.lef'
+    lef.write_text('MACRO utility\n CLASS CORE SPACER ;\n PIN rail\n'
+                   ' DIRECTION INOUT ;\n USE POWER ;\n END rail\nEND utility\n')
+    config['CELL_LEFS'] = [str(lef)]
+    netlist = Path(state['nl'])
+    netlist.write_text(netlist.read_text().replace('endmodule', '''
+wire dummy;
+utility passive(.rail(dummy));
+utility #(.DRIVE(1)) active(.rail(y));
+endmodule'''))
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result['native_steps'][0]['status'] == 'FAIL', result
+    assert 'utility' not in json.loads((directory / 'gls.json').read_text())['physical_only_types_omitted']
+
+
+@pytest.mark.parametrize('kind', ['passive', 'ansi', 'header_macro'])
+def test_gls_keeps_a_connector_with_an_unknown_pin_on_live_logic(tmp_path, kind):
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    model = project / 'connector.v'
+    if kind == 'ansi':
+        header = 'module connector(inout p0,p1,g0,g1);\n'
+    elif kind == 'passive':
+        header = 'module connector(p0,p1,g0,g1); inout p0,p1,g0,g1;\n'
+    else:
+        library = Path(config['CELL_VERILOG_MODELS'][0])
+        library.write_text(library.read_text() + '\n`define CONNECTOR_PORTS p0,p1,g0,g1\n')
+        header = 'module connector(`CONNECTOR_PORTS); inout p0,p1,g0,g1;\n'
+    model.write_text(header + 'assign p1=p0; assign g1=g0;\nendmodule\n')
+    config['PAD_VERILOG_MODELS'] = [str(model)]
+    lef = project / 'physical.lef'
+    lef.write_text('MACRO connector\n' + ''.join(
+        f' PIN {pin}\n DIRECTION INOUT ;\n USE {use} ;\n END {pin}\n'
+        for pin, use in [('p0', 'POWER'), ('p1', 'POWER'), ('g0', 'GROUND'), ('g1', 'GROUND')])
+        + 'END connector\n')
+    config['PAD_LEFS'] = [str(lef)]
+    netlist = Path(state['nl'])
+    netlist.write_text(netlist.read_text().replace('endmodule', '''
+wire v0,v1,g0,g1;
+connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux0(y),.aux1(a));
+endmodule'''))
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result['native_steps'][0]['status'] == 'FAIL', result
+    assert 'connector' not in json.loads((directory / 'gls.json').read_text())['physical_only_types_omitted']
+
+
+def test_gls_keeps_connector_when_testbench_observes_unknown_pin(tmp_path):
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    model = project / 'connector.v'
+    model.write_text('module connector(inout p0,p1,g0,g1);\nassign p1=p0; assign g1=g0;\nendmodule\n')
+    config['PAD_VERILOG_MODELS'] = [str(model)]
+    lef = project / 'physical.lef'
+    lef.write_text('MACRO connector\n' + ''.join(
+        f' PIN {pin}\n DIRECTION INOUT ;\n USE {use} ;\n END {pin}\n'
+        for pin, use in [('p0', 'POWER'), ('p1', 'POWER'), ('g0', 'GROUND'), ('g1', 'GROUND')])
+        + 'END connector\n')
+    config['PAD_LEFS'] = [str(lef)]
+    netlist = Path(state['nl'])
+    netlist.write_text(netlist.read_text().replace('endmodule', '''
+wire v0,v1,g0,g1,aux0,aux1;
+connector rail(.p0(v0),.p1(v1),.g0(g0),.g1(g1),.aux0(aux0),.aux1(aux1));
+endmodule'''))
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+    bench.write_text(bench.read_text().replace('endmodule', '''
+initial begin
+  #1; force dut.aux0 = 1'b1;
+  #1; if (dut.aux0 !== 1'b1) $fatal(1, "hierarchical net failed");
+  release dut.aux0;
+end
+endmodule'''))
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert result['native_steps'][0]['status'] == 'FAIL', result
+    assert 'connector' not in json.loads((directory / 'gls.json').read_text())['physical_only_types_omitted']

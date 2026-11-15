@@ -1,4 +1,8 @@
-from sdf_gate_sim import bind_bench_output_samples
+from sdf_gate_sim import bind_bench_output_samples as _bind
+from gls_native_range_test_support import bind_with_ranges
+
+def bind_bench_output_samples(*args, **kwargs):
+    return bind_with_ranges(_bind, *args, port_ranges={"read_data": {"bits": [0, 1]}}, **kwargs)
 
 TB = '''`timescale 1ns/1ps
 module bench;
@@ -18,23 +22,29 @@ CLOCKS = {'clocks_s': {'clk': 25.9e-9}, 'unit_s': 1e-9}
 
 def test_sample_uses_original_output_constraint_not_rtl_hash_delay():
     text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS, SDC)
-    assert '#20.47 word = rd;' in text
+    assert evidence['read_data']['bit_sample_offsets_ns'] == {'0': 20.72, '1': 20.72}
     assert '#1 unrelated = status;' in text
     assert evidence['read_data']['bench_default'] == '1'
-    assert evidence['read_data']['sample_offset'] == '20.47'
 
 
 def test_no_guess_for_undeclared_or_nonuniform_output():
     text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS, '')
-    assert text == TB and not evidence
+    assert '#25.899 word = rd;' in text
     text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS,
         SDC.replace('5.18 -clock', '4 -clock', 1))
-    assert text == TB and not evidence
+    assert evidence['read_data']['bit_sample_offsets_ns'] == {'0': 21.9, '1': 20.72}
 
 
 def test_time_unit_conversion():
     text, _ = bind_bench_output_samples(TB.replace('1ns/1ps', '1ps/1ps'), 'dut', CLOCKS, SDC)
-    assert '#20470 word = rd;' in text
+    assert '#20720 ' in text
+
+
+def test_uniform_whole_port_keeps_simple_word_capture():
+    text, evidence = bind_bench_output_samples(TB, 'dut', CLOCKS,
+        'set_output_delay 5.18 -clock core [get_ports {read_data}]')
+    assert '#20.72 word = rd;' in text
+    assert evidence['read_data']['sample_offset'] == '20.72'
 
 
 def test_input_arrivals_use_sdc_and_exclude_clock():

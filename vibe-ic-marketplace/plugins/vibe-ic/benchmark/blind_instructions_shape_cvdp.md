@@ -1,5 +1,16 @@
 # Blind AI worklist instructions — CVDP through the general flow
 
+Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
+before writing, repairing or reviewing RTL. A value stated in the original input
+wins. If the input is silent, use a recognized circuit-class convention from
+the table when one applies; otherwise use zero, including internal state. Use a
+reset assignment when the register has a reset, otherwise an `initial` assignment. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark defaults and conventions visibly in RTL comments and list
+register, value, mechanism and convention/source in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table defines the input/convention/zero
+precedence. Never derive values from a testbench, scorer, reference
+answer or score. The scorer must not modify candidates.
+
 CVDP has no benchmark-specific authoring or routing path. Every record enters
 through:
 

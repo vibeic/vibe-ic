@@ -2238,43 +2238,12 @@ def gold_requires_sv2017(gold_files: List[str]) -> bool:
     return False
 
 
-# A WALL-BUDGET KILL IS NOT A FRONTEND FAILURE.
-#
-# MEASURED 2026-08-27 (VerilogEval-Human Prob030_popcount255, a 255-bit popcount
-# whose gold is PURELY COMBINATIONAL): `yosys -s reports/lec_equiv.ys` ground at
-# 99.9% CPU for the full 7195s container budget inside `equiv_simple`, was
-# SIGTERMed, and left `parse_error=True` (no equiv_status, so nothing parsed).
-# `should_retry_gold_with_slang` keys on exactly that observable - "the built-in
-# gold read produced NO equivalence miter at all" - and so read the budget kill
-# as a GOLD-READ failure and re-ran the WHOLE proof under `read_slang` with the
-# SAME 7195s budget. Observed directly on the live sweep: yosys pid A went
-# <defunct> at the deadline, reports/lec_equiv.ys was rewritten with
-# `read_slang` 20s later, and a fresh yosys pid B started on it. NOTHING was
-# written to reports/lec.json or reports/lec.rpt at the deadline - not a FAIL,
-# not a SKIPPED-CONDITION, nothing - because the report is only written after
-# the whole retry ladder finishes. With the -DSYNTHESIS rung as well, the same
-# undecidable proof can consume THREE full budgets (~6h) before the honest
-# "I could not decide this within the resources given" reaches disk.
-#
-# The retry rule was missing one conjunct: "no miter was built" must exclude
-# "we never found out, because the clock killed it". Those are different facts.
-# The gold read DEMONSTRABLY SUCCEEDED here - yosys reached `equiv_simple`,
-# which is downstream of both reads - so a different FRONTEND cannot change the
-# outcome; only a larger budget or a cheaper proof strategy could, and neither
-# is what the retry does.
-#
-# `_EXECUTION_STOP_RE` matches ONLY markers written by this program's own
-# budget-kill and progress-stall paths; neither is tool output a design could
-# emit.  This discriminator therefore cannot fire on a naturally completed
-# run.
-#
-# DIRECTION OF RISK: declining the retry can only make the recorded outcome
-# LESS conclusive, never more. It cannot manufacture a PASS (only a completed
-# `equiv_status` with 0 unproven does that, and a killed run has no
-# equiv_status), and it cannot hide a mismatch (a recorded counterexample keeps
-# its FAIL through `_MISMATCH_EVIDENCE_RE` in the SAME branch). What it removes
-# is one way to spend hours and record nothing. chip/PDK/tool-AGNOSTIC: keys
-# only on this program's own marker.
+# A wall-budget kill is not a frontend failure.
+# A proof that reached equivalence solving has already read both designs.
+# Missing final output after a timeout does not justify restarting the full
+# proof under a different frontend. Exclude budget exhaustion from the
+# frontend retry predicate and write an explicit undecided result. Share the
+# original deadline across all retries; a retry cannot rearm the budget.
 def budget_kill_blocks_frontend_retry(gold_log: str) -> Tuple[bool, str]:
     """(blocked, evidence) - True iff OUR supervisor cut <gold_log> short,
     which makes a gold-FRONTEND retry incapable of changing the answer.
@@ -2337,7 +2306,7 @@ def should_retry_gold_with_slang(parsed: Dict, gold_log: str,
     # line - even though the gold read SUCCEEDED and the proof was running. This
     # retry exists for a gold read that FAILED; firing it on a killed one asks a
     # different frontend to make a combinatorially explosive proof cheap, which
-    # it cannot, and costs another full budget to find out (Prob030_popcount255:
+    # it cannot, and costs another full budget to find out (design:
     # 7195s ground, killed, then re-read with read_slang and started over).
     #
     # ASSEMBLY v1.11.95 - TWO BRANCHES IMPLEMENTED THIS SAME GUARD, and only one
@@ -4311,29 +4280,10 @@ def classify_exhausted_resource(*, budget_exhausted: bool, stopped: bool,
     return (None, "")
 
 
-# ---------------------------------------------------------------------------
-# STEP WALL BUDGET — measured ONCE, from the FIRST attempt, across ALL retries.
-# ---------------------------------------------------------------------------
-# THE DEFECT THIS EXISTS TO PREVENT (measured 2026-08-27 on the VerilogEval-Human
-# sweep `_vehuman_clean156`, problem `Prob030_popcount255` — a 255-bit popcount
-# whose `equiv_induct` is combinatorially explosive):
-#
-#   Every attempt used to be handed the SAME constant `args.timeout`. The gold
-#   read ground for the full 7195s budget, was killed, and the slang gold-read
-#   retry started the SAME problem over with a FRESH full 7195s. A deadline that
-#   a retry re-arms is not a deadline: the real bound was `timeout x attempts`
-#   (three straight-line attempts x 7200s = SIX HOURS against a nominal "7200s
-#   budget"), and NOTHING measured total elapsed. A 156-problem sweep whose
-#   MEDIAN problem takes ~30s sat on ONE problem for 131 minutes with a 0-byte
-#   dispatch log — from outside, indistinguishable from a sweep making progress.
-#
-# THE RULE: the budget is a DEADLINE, established before the first attempt. Each
-# attempt gets what is LEFT of it, never a fresh copy. When nothing meaningful
-# is left the next attempt is NOT LAUNCHED, and the step records how many
-# attempts it made and how long they took — so an exhausted proof is visibly
-# different from a finished one.
-#
-# Injectable clock so the ceiling is testable without spending it.
+# Measure one step deadline from the first attempt across all retries.
+# Each attempt receives only the remaining time. Do not launch a retry when
+# no useful budget remains; record attempts and elapsed time. Inject the clock
+# so deadline behavior can be tested without consuming the real wall budget.
 _MIN_ATTEMPT_BUDGET_S = 30
 
 

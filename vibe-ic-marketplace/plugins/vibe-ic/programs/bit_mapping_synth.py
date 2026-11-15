@@ -1,57 +1,5 @@
 #!/usr/bin/env python3
-"""bit_mapping_synth.py — the deterministic consumer of a bit-mapping contract.
-
-WHAT THIS IS FOR (vibe-ic#2215)
-===============================
-`spec_numeric_pack_extract` retains the conditional numeric bit mapping a
-public input states: per-bit and per-slice targets and sources, the
-transformation, the condition, the extension source, and the preservation
-prohibitions. Retaining it is half the job. An extracted contract that no
-deterministic consumer reads leaves the authoring still to be done by
-judgment, and leaves the contract unfalsifiable -- nothing ever demonstrates
-that the recorded mapping is the mapping a candidate must implement.
-
-This module is the other half, and it is TWO consumers of ONE contract:
-
-    emit_rtl(contract)   synthesizable Verilog implementing exactly the
-                         stated mapping and nothing else
-    emit_tb(contract)    an executable test that DISCRIMINATES the branches:
-                         it sweeps every condition value and every source bit
-                         within a bounded exhaustive space, and it fails any
-                         implementation that differs on any of them
-
-THE TEST IS NOT A RESTATEMENT OF THE RTL, AND THE DIFFERENCE IS MEASURABLE
-=========================================================================
-Both are derived from the same contract, so agreement between them proves
-nothing by itself -- that objection is correct and this module does not
-pretend otherwise. What makes the test worth having is SENSITIVITY, and
-sensitivity is measured by mutation, not asserted: `programs/tests/
-test_issue2215_bit_mapping_synth.py` takes the emitted RTL, removes the
-conditional inversion, and shows the SAME immutable test that passed now
-fails. A test that merely mentions the signal names survives that mutation;
-this one does not. The issue names exactly that check, and it is the reason
-the emitted vectors are exhaustive over the stated space rather than sampled.
-
-REFUSAL IS THE DEFAULT, AND IT IS NOT AN ERROR
-==============================================
-`plan()` returns a REFUSED plan, with named reasons, for every contract that
-is not complete, consistent and supported. Generating from a partial contract
-would invent the part that is missing, which is the §4.05 leak the extractor
-exists to avoid; a caller that gets REFUSED hands the design to the authoring
-path it would have used anyway. Refused, by name:
-
-  * no mapping at all, or no declared output width;
-  * more than one target signal, or a target bit mapped twice with the same
-    condition, or mapped inconsistently;
-  * a target bit no mapping covers -- a gap is an unstated bit, not a zero;
-  * a conditioned bit whose complementary branch is unstated -- half a
-    condition does not say what the other half does;
-  * a preservation prohibition the mapping would violate;
-  * a source slice whose width does not match its target's.
-
-chip-AGNOSTIC: nothing here knows a chip, vendor, SKU or benchmark. The module
-and signal names come from the contract, which came from the public input.
-"""
+"""Emit a complete input-described bit mapping."""
 from __future__ import annotations
 
 # --- sibling-import path (vibe-ic#2104) ------------------------------------
@@ -109,6 +57,8 @@ def plan(items: List[dict], *, module: str = "bit_mapping_unit") -> Dict[str, An
                          "vector has no declared size"], module)
     out_width = int(widths[0]["out_width"])
     in_width = int(widths[0]["in_width"])
+    if min(in_width, out_width) < 1:
+        return _refused(["input and output widths must be positive"], module)
     if len({(int(w["in_width"]), int(w["out_width"])) for w in widths}) != 1:
         reasons.append("the contract states more than one width conversion")
 
@@ -142,12 +92,25 @@ def plan(items: List[dict], *, module: str = "bit_mapping_unit") -> Dict[str, An
             target = {"signal": target_signal, "hi": out_width - 1,
                       "lo": out_width - int(width), "width": int(width)}
         source = item.get("source")
+        if transform != "zero" and not _is_slice_ref(source):
+            reasons.append("a nonzero mapping has no source slice")
+            continue
+        if transform in _BINARY_OP and not item.get("operand"):
+            reasons.append("a binary transform has no stated operand")
+            continue
         condition = item.get("condition")
+        if condition is not None and int(condition["value"]) not in (0, 1):
+            reasons.append("a control condition is not binary")
+            continue
         if condition is not None:
             controls[str(condition["signal"])] = None
         if item.get("operand"):
             controls[str(item["operand"])] = None
         if _is_slice_ref(source):
+            limit = out_width if source["signal"] == target_signal else in_width
+            if not 0 <= int(source["lo"]) <= int(source["hi"]) < limit:
+                reasons.append("a source slice lies outside its declared width")
+                continue
             sources[str(source["signal"])] = None
             if transform != "replicate" and (
                     int(source["hi"]) - int(source["lo"])
@@ -178,6 +141,8 @@ def plan(items: List[dict], *, module: str = "bit_mapping_unit") -> Dict[str, An
             continue
         keys = set(by_bit[bit])
         conditioned = {k for k in keys if k is not None}
+        if len({k[0] for k in conditioned}) > 1:
+            reasons.append("multiple controls for one bit have no stated precedence")
         if conditioned:
             for signal in {k[0] for k in conditioned}:
                 polarities = {k[1] for k in conditioned if k[0] == signal}
@@ -205,6 +170,8 @@ def plan(items: List[dict], *, module: str = "bit_mapping_unit") -> Dict[str, An
     # a bit that sources ITSELF is refused -- that is a combinational loop,
     # and no stated mapping means it.
     sources.pop(target_signal, None)
+    if target_signal in controls:
+        reasons.append("the target cannot also be an external control input")
     for bit, slot in by_bit.items():
         for rule in slot.values():
             ref = rule.get("source")
@@ -214,7 +181,7 @@ def plan(items: List[dict], *, module: str = "bit_mapping_unit") -> Dict[str, An
                                "itself, which is a combinational loop")
     if reasons:
         return _refused(sorted(set(reasons)), module)
-    return {
+    made = {
         "schema": SCHEMA,
         "status": "READY",
         "module": module,
@@ -227,6 +194,9 @@ def plan(items: List[dict], *, module: str = "bit_mapping_unit") -> Dict[str, An
         "prohibited_transforms": sorted(prohibited),
         "reasons": [],
     }
+    if len(_evaluation_order(made)) != out_width:
+        return _refused(["target bit dependencies contain a cycle"], module)
+    return made
 
 
 def _bit_rule(item: dict, source: Any, offset: int, transform: str) -> dict:
@@ -312,9 +282,7 @@ def _evaluation_order(plan_: dict) -> List[int]:
     A mapping may source the target's own bits (sign replication), so bit
     order is a dependency order, not a numeric one. Bits that source only
     inputs come first; the rest follow once what they read exists. A cycle
-    cannot reach here -- `plan` refuses a bit defined in terms of itself --
-    and any bit this cannot order is appended rather than dropped, so the
-    model never silently omits one.
+    leaves unresolved bits out so the plan can refuse a dependency cycle.
     """
     target = plan_["target"]
     pending = list(range(plan_["out_width"]))
@@ -332,7 +300,6 @@ def _evaluation_order(plan_: dict) -> List[int]:
                 pending.remove(bit)
                 progressed = True
         if not progressed:
-            order.extend(pending)
             break
     return order
 

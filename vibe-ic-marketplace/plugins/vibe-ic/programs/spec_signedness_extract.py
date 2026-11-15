@@ -13,12 +13,9 @@ for the signedness topic:
 
 That answers "is the topic MENTIONED?". It does NOT record the STRUCTURE the
 author actually has to implement: WHICH specific signal/operand is signed, or
-the explicit `signed` range declaration that ties a width to a NAMED port. A
-verification FAILURE on an arithmetic design is — per the spec-coverage doctrine
-— almost always one of OUR OWN extraction gaps (a signed operand we never read
-out / never sign-extended / compared with the wrong relational operator), not
-an unfixable floor: a `>` on two operands the spec called signed must be a
-SIGNED comparison, and the hidden testbench exercises exactly that.
+the explicit `signed` range declaration that ties a width to a NAMED port. Preserve
+the declared signedness for each operand so extension and comparison follow
+the input contract; a topic keyword alone cannot establish those bindings.
 
 This module is the STRUCTURAL extension. It returns richer items keyed on a new
 kind so a downstream consumer (or `spec_coverage_check`'s checklist) can demand

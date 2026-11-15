@@ -104,8 +104,6 @@ def test_load_response_contract_reads_keys_not_context_guesses(tmp_path):
     ]))
     m = G._load_response_contract_map(ds)
     assert m == {
-        "m2": ["rtl/foo.sv", "rtl/bar.sv"],
-        "s1": ["rtl/only.sv"],
         "public": ["rtl/a.sv", "rtl/b.sv"],
     }
     assert "SECRET" not in repr(m)

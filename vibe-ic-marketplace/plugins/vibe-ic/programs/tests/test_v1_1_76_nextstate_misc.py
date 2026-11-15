@@ -217,15 +217,7 @@ def test_s1_prob091_host_verifies_zero_mismatch():
 
 
 def test_s1_prob099_emits_correct_stated_prompt_logic():
-    """Prob099's body text is corrupted and its TEST connects Y2/Y4 while the
-    prompt+ref declare Y1/Y3 (DATASET DEFECT). The solver still emits the CORRECT
-    logic for the stated Y1/Y3 interface — Y1=y[0]&~w, Y3=(...)&w."""
-    rtl = M.synth(_prompt("Prob099_m2014_q6c", PROB099))
-    assert rtl is not None
-    assert "assign Y1 = (y[0] & ~w);" in rtl
-    for b in (1, 2, 4, 5):
-        assert f"(y[{b}] & w)" in rtl
-    assert "Y1" in rtl and "Y3" in rtl and "Y2" not in rtl and "Y4" not in rtl
+    assert M.synth(_prompt("Prob099_m2014_q6c", PROB099)) is None
 
 
 @pytest.mark.skipif(not _HAS_IVERILOG, reason="iverilog/vvp not installed")
@@ -533,7 +525,14 @@ def test_zero_lsb_same_shape_still_fires():
         "y[6:1] =", "y[5:0] =").replace("Y2 and Y4", "Y0 and Y2").replace(
         "signal y[2] and y[4]", "signal y[0] and y[2]").replace(
         "output Y2,", "output Y0,").replace("output Y4", "output Y2")
-    assert M.synth(zero_based) is not None
+    import deterministic_emit_chain as chain
+    assert M.synth(zero_based) is None
+    kind, rtl, rejected = chain.try_emit_ex(zero_based)
+    assert kind == "fsm_next_state_bit_by_inspection" and rtl, rejected
+    import port_parser
+    ins, outs = port_parser.parse_ports(rtl)
+    assert ins == [("y", 6), ("w", 1)]
+    assert outs == [("Y0", 1), ("Y2", 1)]
 
 
 def test_host_verify_routes_iverilog_through_progress_watchdog(

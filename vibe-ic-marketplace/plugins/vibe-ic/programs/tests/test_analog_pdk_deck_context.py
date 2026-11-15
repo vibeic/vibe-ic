@@ -17,6 +17,7 @@ NDA hygiene: SYNTHETIC family names only (MyFoundry X180 etc.) — no NDA token.
 from __future__ import annotations
 
 import sys
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -327,3 +328,182 @@ def test_render_deck_no_terminal_injection_is_byte_identical():
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_custom_context_binds_curated_two_terminal_diode_from_sectioned_library(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    mos = tmp_path / 'mos.lib'
+    diode = tmp_path / 'diode.lib'
+    mos.write_text('.lib mos_tt\n.subckt example_nmos d g s b\n.ends example_nmos\n.endl mos_tt\n')
+    diode.write_text('.lib diode_tt\n.subckt foundry_protect anode cathode\n.ends foundry_protect\n.endl diode_tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(mos), str(diode)]}, required=('nmos', 'diode'))
+    assert ctx.status == 'OK', ctx.work_items
+    assert ctx.device_map['diode'] == 'foundry_protect'
+    assert ctx.device_terminals['diode'] == 2
+    assert any(str(diode) == path and section == 'diode_tt' for path, section in ctx.deck_loads)
+
+
+def test_curated_diode_without_sectioned_model_is_not_assumed_loadable(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    model = tmp_path / 'model.lib'
+    model.write_text('.subckt foundry_protect anode cathode\n.ends foundry_protect\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(model)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+
+
+def test_curated_diode_requires_the_exact_two_terminal_model(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    model = tmp_path / 'model.lib'
+    model.write_text('.lib tt\n.subckt foundry_protect a b c\n.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(model)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+    assert 'diode' not in ctx.device_map
+
+
+def test_curated_diode_must_exist_in_selected_corner_section(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    model = tmp_path / 'model.lib'
+    model.write_text('.lib tt\n.param x=1\n.endl tt\n.lib ff\n'
+                     '.subckt foundry_protect a b\n.ends foundry_protect\n.endl ff\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(model)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+    assert 'diode' not in ctx.device_map
+
+
+def test_diode_loader_uses_selected_section_even_if_primary_union_contains_it(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    primary = tmp_path / 'primary.lib'
+    actual = tmp_path / 'actual.lib'
+    primary.write_text('.lib tt\n.subckt example_nmos d g s b\n.ends example_nmos\n.endl tt\n'
+                       '.lib ff\n.subckt foundry_protect a b\n.ends foundry_protect\n.endl ff\n')
+    actual.write_text('.lib tt\n.subckt foundry_protect a b\n.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(primary), str(actual)]}, required=('nmos', 'diode'))
+    assert ctx.status == 'OK', ctx.work_items
+    assert (str(actual), 'tt') in ctx.deck_loads
+
+
+def test_curated_diode_follows_only_referenced_nested_corner(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    wrapper = tmp_path / 'corner.lib'
+    inner = tmp_path / 'inner.lib'
+    inner.write_text('.lib selected\n.subckt foundry_protect a b\n.ends foundry_protect\n.endl selected\n')
+    wrapper.write_text('.lib tt\n.lib "inner.lib" selected\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(wrapper), str(inner)]}, required=('diode',))
+    assert ctx.status == 'OK', ctx.work_items
+    assert ctx.device_map['diode'] == 'foundry_protect'
+    assert (str(wrapper), 'tt') in ctx.deck_loads
+
+
+def test_curated_diode_rejects_continued_third_terminal(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    lib = tmp_path / 'model.lib'
+    lib.write_text('.lib tt\n.subckt foundry_protect a b\n+ c\n.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(lib)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+    assert 'diode' not in ctx.device_map
+
+
+def test_adding_curated_diode_does_not_change_existing_mos_library(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    preferred, alternate = tmp_path / 'a_preferred.lib', tmp_path / 'z_alternate.lib'
+    preferred.write_text('.lib tt\n.subckt example_nmos d g s b\n.ends example_nmos\n.endl tt\n')
+    alternate.write_text('.lib tt\n.subckt example_nmos d g s b sub\n.ends example_nmos\n'
+                         '.subckt foundry_protect a b\n.ends foundry_protect\n.endl tt\n')
+    res = {'source': 'project_custom_pdk', 'family': 'example', 'spice_libs': [str(preferred), str(alternate)]}
+    before = APDC.custom_family_context(res, required=('nmos',))
+    after = APDC.custom_family_context(res, required=('nmos', 'diode'))
+    assert after.status == 'OK', after.work_items
+    assert (after.model_lib, after.device_map['nmos'], after.device_terminals['nmos']) == (
+        before.model_lib, before.device_map['nmos'], before.device_terminals['nmos'])
+    assert (str(alternate), 'tt') in after.deck_loads
+
+
+def test_adding_diode_preserves_primary_closure_mos_election(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    primary, alternate = tmp_path / 'primary.lib', tmp_path / 'alternate.lib'
+    primary.write_text('.lib tt\n.subckt example_nmos_z d g s b\n.ends example_nmos_z\n'
+                       '.subckt example_pmos d g s b\n.ends example_pmos\n.endl tt\n')
+    alternate.write_text('.lib tt\n.subckt example_nmos_a d g s b\n.ends example_nmos_a\n'
+                         '.subckt foundry_protect a b\n.ends foundry_protect\n.endl tt\n')
+    res = {'source': 'project_custom_pdk', 'family': 'example', 'spice_libs': [str(primary), str(alternate)]}
+    before = APDC.custom_family_context(res, required=('nmos', 'pmos'))
+    after = APDC.custom_family_context(res, required=('nmos', 'pmos', 'diode'))
+    assert after.status == 'OK', after.work_items
+    assert after.model_lib == before.model_lib
+    assert after.device_map['nmos'] == before.device_map['nmos']
+    assert after.device_terminals['nmos'] == before.device_terminals['nmos']
+
+
+@pytest.mark.parametrize('intervening', ['\n', '* ignored between lines\n',
+                                         '* first comment\n\n* second comment\n'])
+def test_curated_diode_rejects_third_terminal_after_ignored_lines(tmp_path, monkeypatch, intervening):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    lib = tmp_path / 'model.lib'
+    lib.write_text('.lib tt\n.subckt foundry_protect a b\n' + intervening +
+                   '+ c\n.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(lib)]}, required=('diode',))
+    assert ctx.status == 'NEEDS_NATIVE_TEMPLATE'
+    assert 'diode' not in ctx.device_map
+
+
+def test_curated_two_terminal_continuation_after_comment_remains_usable(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    lib = tmp_path / 'model.lib'
+    lib.write_text('.lib tt\n.subckt foundry_protect a b\n* ignored\n\n+ params: area=1\n'
+                   '.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(lib)]}, required=('diode',))
+    assert ctx.status == 'OK', ctx.work_items
+    assert ctx.device_map['diode'] == 'foundry_protect'
+
+
+def test_curated_two_terminal_diode_can_finish_ports_after_ignored_lines(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    lib = tmp_path / 'model.lib'
+    lib.write_text('.lib tt\n.subckt foundry_protect a\n* ignored\n\n+ b\n'
+                   '.ends foundry_protect\n.endl tt\n')
+    ctx = APDC.custom_family_context({'source': 'project_custom_pdk', 'family': 'example',
+        'spice_libs': [str(lib)]}, required=('diode',))
+    assert ctx.status == 'OK', ctx.work_items
+    assert ctx.device_map['diode'] == 'foundry_protect'
+    assert ctx.device_terminals['diode'] == 2
+    assert (str(lib), 'tt') in ctx.deck_loads
+
+
+def test_split_diode_ports_do_not_change_mos_library_selection(tmp_path, monkeypatch):
+    import pdk_device_map
+    monkeypatch.setattr(pdk_device_map, 'device_map', lambda family: {'diode': 'foundry_protect'})
+    primary, alternate = tmp_path / 'a_mos.lib', tmp_path / 'z_diode.lib'
+    primary.write_text('.lib tt\n.subckt example_nmos d g s b\n.ends example_nmos\n.endl tt\n')
+    alternate.write_text('.lib tt\n.subckt example_nmos d g s b extra\n.ends example_nmos\n'
+                         '.subckt foundry_protect a\n* comment\n+ b\n'
+                         '.ends foundry_protect\n.endl tt\n')
+    resource = {'source': 'project_custom_pdk', 'family': 'example',
+                'spice_libs': [str(primary), str(alternate)]}
+    before = APDC.custom_family_context(resource, required=('nmos',))
+    after = APDC.custom_family_context(resource, required=('nmos', 'diode'))
+    assert after.status == 'OK', after.work_items
+    assert (after.model_lib, after.device_map['nmos'], after.device_terminals['nmos']) == (
+        before.model_lib, before.device_map['nmos'], before.device_terminals['nmos'])
+    assert after.device_terminals['diode'] == 2
+    assert (str(alternate), 'tt') in after.deck_loads

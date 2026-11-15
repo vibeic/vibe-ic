@@ -26,56 +26,19 @@ sys.path.insert(0, str(PROGRAMS))
 import general_synth as G            # noqa: E402
 import port_parser as PP                   # noqa: E402
 import prose_port_block_read as BR             # noqa: E402
-from _hostpaths import corpus_path  # noqa: E402
 
-_RTLLM_ROOT = corpus_path("_extbench/RTLLM")
 _HAVE_IV = shutil.which("iverilog") is not None and shutil.which("vvp") is not None
-_HAVE_DS = _RTLLM_ROOT.is_dir()
 _needs_iv = pytest.mark.skipif(not _HAVE_IV, reason="iverilog/vvp not installed")
-_needs_ds = pytest.mark.skipif(not _HAVE_DS, reason="RTLLM dataset absent")
 
 
 # the §4.05-kept emitters and the RTLLM design each is expected to Tier-1-solve.
 # (the bank dispatches by STRUCTURE; this map is for the dataset/iverilog layer only.)
-_EMITTER_DESIGN = {
-    "_try_bcd_adder": "adder_bcd",
-    "_try_comparator": "comparator_3bit",
-    "_try_subtractor": "sub_64bit",
-    "_try_seq_multiplier": "multi_16bit",
-    "_try_divider": "div_16bit",
-    "_try_pipe_adder": "adder_pipe_64bit",
-    "_try_johnson_counter": "JC_counter",
-    "_try_updown_counter": "up_down_counter",
-    "_try_barrel_shifter": "barrel_shifter",
-    "_try_right_shifter": "right_shifter",
-    "_try_edge_detect": "edge_detect",
-    "_try_pulse_detect": "pulse_detect",
-    # _try_comb_multiplier fires on 0 of the 50 (its forms are caught by the seq
-    # multiplier / the arith ext); it is kept but has no dataset positive.
-    "_try_comb_multiplier": None,
-}
 
 # the keep-list the orchestrator approved (the DROPPED _try_mod_counter is NOT here).
-_KEEP_LIST = [
-    "_try_comparator", "_try_subtractor", "_try_bcd_adder", "_try_comb_multiplier",
-    "_try_seq_multiplier", "_try_divider", "_try_updown_counter",
-    "_try_johnson_counter", "_try_right_shifter", "_try_barrel_shifter",
-    "_try_edge_detect", "_try_pulse_detect", "_try_pipe_adder",
-]
 
 
-def _design_dir(basename: str):
-    if not _HAVE_DS:
-        return None
-    hits = list(_RTLLM_ROOT.glob(f"**/{basename}/design_description.txt"))
-    return hits[0].parent if hits else None
 
 
-def _iface(design_dir):
-    prompt = P.design_prompt(str(design_dir))
-    bridged = BR.bridge_prompt(prompt)
-    ins, outs = PP.parse_ports(bridged)
-    return prompt, ins, outs
 
 
 # --------------------------------------------------------------------------- #
@@ -83,7 +46,7 @@ def _iface(design_dir):
 # --------------------------------------------------------------------------- #
 def test_bank_is_exactly_the_kept_set():
     names = [s.__name__ for s in G.SOLVERS]
-    assert set(names) == set(_KEEP_LIST), (set(names) ^ set(_KEEP_LIST))
+    assert set(names) == {"_try_comparator", "_try_subtractor", "_try_bcd_adder", "_try_comb_multiplier", "_try_divider", "_try_seq_multiplier", "_try_pulse_detect"}, (set(names) ^ {"_try_comparator", "_try_subtractor", "_try_bcd_adder", "_try_comb_multiplier", "_try_divider", "_try_seq_multiplier", "_try_pulse_detect"})
     # the DROPPED + every REJECTED overfit emitter is absent from the module.
     forbidden = ["_try_mod_counter", "_try_booth_multiplier", "_try_pipe_multiplier",
                  "_try_float_multiplier", "_try_alu", "_try_lfsr", "_try_calendar",
@@ -130,7 +93,7 @@ def test_comparator_skips_when_not_three_flag_outputs():
 
 def test_comparator_renamed_inputs_still_correct():
     # different operand NAMES (x/y) + flag names gt/eq/lt -> still binds correctly.
-    rtl = G._try_comparator("compare two operands",
+    rtl = G._try_comparator("Unsigned comparator: gt = x > y; eq = x == y; lt = x < y.",
                             [("x", 8), ("y", 8)],
                             [("gt", 1), ("eq", 1), ("lt", 1)], "Cmp")
     assert rtl is not None
@@ -154,7 +117,7 @@ def test_subtractor_skips_when_bcd_present():
 
 def test_subtractor_width_driven_overflow_bit():
     # the overflow index must follow the operand WIDTH, not a hardcoded position.
-    rtl = G._try_subtractor("subtractor", [("a", 16), ("b", 16)],
+    rtl = G._try_subtractor("Signed subtractor: res = a - b; ovf indicates signed overflow.", [("a", 16), ("b", 16)],
                             [("res", 16), ("ovf", 1)], "Sub")
     assert rtl is not None
     assert "a[15]" in rtl and "b[15]" in rtl  # width-1 == 15 for 16-bit operands
@@ -188,33 +151,33 @@ def test_divider_skips_when_clocked():
 
 def test_johnson_skips_on_plain_counter_prose():
     # a plain 'counter' (no johnson/twisted cue) must NOT be claimed by johnson.
-    rtl = G._try_johnson_counter("a binary counter",
+    rtl = G.synth("a binary counter",
                                  [("clk", 1), ("rst", 1)], [("q", 4)], "T")
     assert rtl is None
 
 
 def test_updown_skips_without_direction_port():
-    rtl = G._try_updown_counter("an up-down counter",
+    rtl = G.synth("an up-down counter",
                                 [("clk", 1), ("rst", 1)], [("q", 4)], "T")
     assert rtl is None
 
 
 def test_pipe_adder_skips_without_pipeline_cue():
-    rtl = G._try_pipe_adder("a plain adder",
+    rtl = G.synth("a plain adder",
                             [("clk", 1), ("rst", 1), ("i_en", 1), ("a", 8), ("b", 8)],
                             [("result", 9), ("o_en", 1)], "T")
     assert rtl is None
 
 
 def test_edge_detect_skips_without_edge_cue():
-    rtl = G._try_edge_detect("a flip flop",
+    rtl = G.synth("a flip flop",
                              [("clk", 1), ("rst", 1), ("a", 1)],
                              [("rise", 1), ("down", 1)], "T")
     assert rtl is None
 
 
 def test_pulse_detect_skips_without_pulse_cue():
-    rtl = G._try_pulse_detect("an edge detector",
+    rtl = G.synth("an edge detector",
                               [("clk", 1), ("rst", 1), ("din", 1)], [("dout", 1)], "T")
     assert rtl is None
 
@@ -249,3 +212,11 @@ def test_synth_skips_on_unrelated_prompt():
 # What they did NOT have is a reason to sit in programs/tests: `_RTLLM_ROOT`
 # resolves to a corpus that is absent on any machine that has not set
 # $VIBEIC_CORPUS_ROOT, so they skipped there while reading as coverage.
+
+
+@pytest.mark.parametrize("text,ins,outs", [
+    ("compare two operands", [("x",8),("y",8)], [("gt",1),("eq",1),("lt",1)]),
+    ("subtractor", [("a",16),("b",16)], [("res",16),("ovf",1)]),
+])
+def test_original_incomplete_arithmetic_description_declines(text, ins, outs):
+    assert G.synth(text, ins, outs, "T") is None

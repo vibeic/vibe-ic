@@ -441,6 +441,130 @@ def _run(monkeypatch, project: Path, stage: FakeStage, *extra):
     return rc, json.loads(out.read_text()) if out.is_file() else {}
 
 
+@pytest.mark.parametrize("container", ["", "selected_runtime"])
+@pytest.mark.parametrize("explicit_root", [None, "/declared pdk"])
+def test_cli_uses_the_selected_runtime_pdk_root(tmp_path, monkeypatch, container,
+                                              explicit_root):
+    class RuntimeRootStage(FakeStage):
+        def sh(self, cmd, timeout=900):
+            if cmd == 'printf "%s" "${PDK_ROOT:-}"':
+                self.commands.append(cmd)
+                return 0, "/runtime pdk", ""
+            return super().sh(cmd, timeout)
+
+    project = _project(tmp_path, ".subckt blk a b\n.ends blk\n")
+    stage = RuntimeRootStage(pdk=False)
+    _install(monkeypatch, stage)
+    monkeypatch.setenv("PDK_ROOT", "/different host pdk")
+    report = project / "emit.json"
+    args = [str(project), "--block", "blk", "--container", container,
+            "--family", "x", "--json", str(report)]
+    if explicit_root is not None:
+        args += ["--pdk-root", explicit_root]
+
+    assert A5E.main(args) == A5E.RC_ENV_UNAVAILABLE
+    result = json.loads(report.read_text())
+    expected = explicit_root or "/runtime pdk"
+    assert expected + "/x/libs.tech/magic/x-fet.tcl" in result["reason"]
+    assert "/different host pdk" not in result["reason"]
+    if explicit_root is not None:
+        assert 'printf "%s" "${PDK_ROOT:-}"' not in stage.commands
+
+
+@pytest.mark.parametrize("root_rc,root", [(0, ""), (7, "/unusable runtime root")])
+def test_cli_without_a_runtime_pdk_root_reports_the_missing_input(tmp_path, monkeypatch,
+                                                               root_rc, root):
+    class MissingRootStage(FakeStage):
+        def sh(self, cmd, timeout=900):
+            if cmd == 'printf "%s" "${PDK_ROOT:-}"':
+                self.commands.append(cmd)
+                return root_rc, root, "runtime query failed" if root_rc else ""
+            return super().sh(cmd, timeout)
+
+    project = _project(tmp_path, ".subckt blk a b\n.ends blk\n")
+    stage = MissingRootStage()
+    _install(monkeypatch, stage)
+    monkeypatch.setenv("PDK_ROOT", "/different host pdk")
+    report = project / "emit.json"
+    rc = A5E.main([str(project), "--block", "blk", "--container", "selected_runtime",
+                   "--family", "x", "--json", str(report)])
+
+    assert rc == A5E.RC_ENV_UNAVAILABLE
+    result = json.loads(report.read_text())
+    assert result["result"] == "ENV_UNAVAILABLE"
+    assert "selected runtime declares no PDK_ROOT" in result["reason"]
+    assert not any(command.startswith("cat ") for command in stage.commands)
+    assert not (project / "phase3/analog/blk/layout.mag").exists()
+
+
+def test_cli_preserves_explicit_magicrc_and_gencell_paths(tmp_path, monkeypatch):
+    project = _project(tmp_path, LEGAL_NARROW)
+    stage = FakeStage()
+
+    _run(monkeypatch, project, stage, "--magicrc", "/override/init file.magicrc",
+         "--gencell-tcl", "/override/custom-fet.tcl")
+
+    assert any("cat " in command and "/override/custom-fet.tcl" in command
+               for command in stage.commands)
+    assert any("magic -dnull" in command and "/override/init file.magicrc" in command
+               for command in stage.commands)
+
+
+@pytest.mark.parametrize("family", ["x", "ihp-sg13g2"])
+@pytest.mark.parametrize("omitted", [None, "magicrc", "gencell-tcl", "drc-tech",
+                                    "magic-tech"])
+def test_cli_complete_explicit_assets_do_not_require_a_pdk_root(tmp_path, monkeypatch,
+                                                              family, omitted):
+    project = _project(tmp_path, LEGAL_NARROW)
+    stage = FakeStage()
+    _install(monkeypatch, stage)
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    report = project / "emit.json"
+    args = [str(project), "--block", "blk", "--container", "selected_runtime",
+            "--family", family, "--json", str(report)]
+    assets = {"magicrc": "/pdk/x.magicrc", "gencell-tcl": "/pdk/x-fet.tcl",
+              "drc-tech": "/pdk/x-drc.tech", "magic-tech": "/pdk/x.tech",
+              "tech-lef": "/pdk/tech.lef"}
+    for name, path in assets.items():
+        if name != omitted:
+            args += ["--" + name, path]
+
+    rc = A5E.main(args)
+    result = json.loads(report.read_text())
+
+    if omitted is None:
+        assert rc == A5E.RC_OK, result
+        assert (project / "phase3/analog/blk/layout.mag").is_file()
+        assert result["blocks"]["blk"]["pdk_sources"]["gencell_tcl"] == assets["gencell-tcl"]
+        assert not any("/" + family + "/" in command for command in stage.commands)
+    else:
+        assert rc == A5E.RC_ENV_UNAVAILABLE
+        assert "selected runtime declares no PDK_ROOT" in result["reason"]
+        assert not any(command.startswith("cat ") for command in stage.commands)
+
+
+@pytest.mark.parametrize("family", ["x", "ihp-sg13g2"])
+def test_cli_explicit_required_assets_preserve_optional_missing_tech_lef(tmp_path,
+                                                                      monkeypatch,
+                                                                      family):
+    project = _project(tmp_path, LEGAL_NARROW)
+    stage = FakeStage()
+    _install(monkeypatch, stage)
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    report = project / "emit.json"
+
+    rc = A5E.main([str(project), "--block", "blk", "--container", "selected_runtime",
+                   "--family", family, "--json", str(report),
+                   "--magicrc", "/pdk/x.magicrc", "--gencell-tcl", "/pdk/x-fet.tcl",
+                   "--drc-tech", "/pdk/x-drc.tech", "--magic-tech", "/pdk/x.tech"])
+
+    result = json.loads(report.read_text())
+    assert rc == A5E.RC_OK, result
+    assert (project / "phase3/analog/blk/layout.mag").is_file()
+    assert result["blocks"]["blk"]["pins_basis"]["result"] == "NOT_DETERMINED"
+    assert not any("/" + family + "/" in command for command in stage.commands)
+
+
 def test_default_ciel_resolver_uses_consolidated_pdk_files():
     stage = CielSky130Stage()
     facts, why = A5E.read_pdk(stage, "/pdk", "sky130A", None, None)
@@ -1475,3 +1599,60 @@ def test_gates_stay_separate_when_they_already_meet_the_deck(monkeypatch):
     clear = [(0, 0, 20, 20), (41, 0, 61, 20)]
     devs, drawn = _gate_join_fixture(monkeypatch, clear, ONE_BAR)
     assert drawn == clear and not any(dev.get('join_gates') for dev in devs)
+
+
+def test_diode_ring_uses_declared_port_order():
+    child = '''magic
+tech pdktech
+<< nsubdiffcont >>
+rect -80 60 80 80
+rect -80 -80 80 -60
+rect -80 -60 -60 60
+rect 60 -60 80 60
+<< pdiffc >>
+rect -20 -20 20 20
+<< labels >>
+rlabel nsubdiffcont 0 -70 0 -70 0 D2
+port 1 nsew
+rlabel pdiffc 0 0 0 0 0 D1
+port 2 nsew
+<< end >>
+'''
+    cell = A5E.parse_cell(child, A5L.layer_identity(MAGIC_TECH))
+    mapping, ring, missing = A5E.terminal_map(
+        {'class': 'diode', 'nets': ['vss', 'clk']}, cell)
+    assert ring == 'nsubdiffcont'
+    assert {net: [label['name'] for label in labels]
+            for net, labels in mapping.items()} == {'vss': ['D2'], 'clk': ['D1']}
+    assert missing == []
+
+
+def test_diode_incomplete_or_duplicate_ports_remain_unmapped():
+    for declarations in ('', 'port 1 nsew\n'):
+        text = f'''magic
+<< labels >>
+rlabel metal1 0 0 0 0 0 A
+port 1 nsew
+rlabel metal1 10 0 10 0 0 B
+{declarations}<< end >>
+'''
+        mapping, _, missing = A5E.terminal_map(
+            {'class': 'diode', 'nets': ['a', 'b']}, A5E.parse_cell(text))
+        assert mapping == {}
+        assert missing == ['?->a', '?->b']
+
+
+def test_diode_port_numbers_override_label_file_order():
+    text = '''magic
+<< labels >>
+rlabel metal1 0 0 0 0 0 B
+port 2 nsew
+rlabel metal1 10 0 10 0 0 A
+port 1 nsew
+<< end >>
+'''
+    mapping, _, missing = A5E.terminal_map(
+        {'class': 'diode', 'nets': ['a', 'b']}, A5E.parse_cell(text))
+    assert {net: labels[0]['name'] for net, labels in mapping.items()} == {
+        'a': 'A', 'b': 'B'}
+    assert missing == []

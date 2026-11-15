@@ -39,9 +39,8 @@ confirm it PASSES against the generated RTL.
   untestable, that is a spec defect to record, not a pass.
 
 > **Spec-first coverage attribution (ORGANIC #697, BINDING — program-first):** before claiming
-> Pillar-1 PASS, run `programs/spec_coverage_check.py` to make our self-verification as complete as
-> the hidden scorer. Both derive from the SAME spec — where "spec" is the WHOLE input chain
-> (prompt → fact graph → L1-L27):
+> Pillar-1 PASS, run `programs/spec_coverage_check.py` to enumerate coverage of the supplied input chain
+> (prompt → fact graph → L1-L27). This local check does not establish hidden-test coverage:
 > ```bash
 > python3 programs/spec_coverage_check.py --prompt input/prompt.md \
 >     [--fact-graph input/fact_graph.json] --ldocs generated_docs/ \

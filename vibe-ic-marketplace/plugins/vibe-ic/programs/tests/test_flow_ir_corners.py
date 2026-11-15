@@ -1,6 +1,8 @@
 import json
 from decimal import Decimal
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -145,3 +147,148 @@ def test_missing_native_drop_is_not_measured(setup, monkeypatch):
     monkeypatch.setattr(native, "run", lambda self, state, **kwargs: ({}, {}))
     with pytest.raises(ir.StepException, match="NOT_MEASURED.*worst drop.*min_ss"):
         step.run(object())
+
+
+@pytest.fixture(scope="module")
+def pad_database(tmp_path_factory):
+    if not shutil.which("openroad"):
+        pytest.skip("native OpenROAD is unavailable")
+    directory = tmp_path_factory.mktemp("pad_database")
+    (directory / "pins.lef").write_text('''VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+UNITS
+ DATABASE MICRONS 1000 ;
+END UNITS
+MANUFACTURINGGRID 0.001 ;
+LAYER metal5
+ TYPE ROUTING ;
+ DIRECTION HORIZONTAL ;
+ PITCH 1.0 ;
+ WIDTH 0.2 ;
+END metal5
+END LIBRARY
+''')
+    (directory / "pins.def").write_text('''VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN pad_chip ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 100000 100000 ) ;
+PINS 2 ;
+- positive_bond + NET external_positive + DIRECTION INOUT + USE POWER
+ + PORT + LAYER metal5 ( -1000 -2000 ) ( 1000 2000 )
+ + FIXED ( 20000 95000 ) N ;
+- negative_bond + NET external_negative + DIRECTION INOUT + USE GROUND
+ + PORT + LAYER metal5 ( -1500 -1500 ) ( 1500 1500 )
+ + FIXED ( 80000 95000 ) N ;
+END PINS
+NETS 2 ;
+- external_positive ( PIN positive_bond ) ;
+- external_negative ( PIN negative_bond ) ;
+END NETS
+END DESIGN
+''')
+    database = directory / "pins.odb"
+    script = directory / "create.tcl"
+    script.write_text(f"read_lef {directory / 'pins.lef'}\n"
+                      f"read_def {directory / 'pins.def'}\nwrite_db {database}\n")
+    completed = subprocess.run(["openroad", "-exit", str(script)],
+                               capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    return database
+
+
+@pytest.fixture
+def pad_step(setup, pad_database, tmp_path):
+    step, native_calls, _ = setup
+    chip = tmp_path / "project/work/flow/chip"
+    chip.mkdir(parents=True)
+    (chip / "config.json").write_text(json.dumps({"DESIGN_NAME": "pad_chip"}))
+    (chip / "preparation.json").write_text(json.dumps({"pads": {
+        "positive_supply": {"is_supply_pad": True, "kind": "power",
+                            "grid_net": "core_power", "port": "positive_bond"},
+        "negative_supply": {"is_supply_pad": True, "kind": "ground",
+                            "grid_net": "core_ground", "port": "negative_bond"},
+        "other_rail": {"is_supply_pad": True, "kind": "power",
+                       "grid_net": "unanalysed_io_power", "port": "absent_io_bond"},
+    }}))
+    step.config.update(DESIGN_DIR=tmp_path / "project", DESIGN_NAME="pad_chip",
+                       VDD_NETS=["core_power"], GND_NETS=["core_ground"],
+                       VDD_PIN="fallback_power", GND_PIN="fallback_ground",
+                       VSRC_LOC_FILES=None)
+    queries = []
+
+    def native_query(command, log_to, **kwargs):
+        completed = subprocess.run(command, capture_output=True, text=True)
+        Path(log_to).write_text(completed.stdout + completed.stderr)
+        queries.append(completed)
+        completed.check_returncode()
+
+    step.run_subprocess = native_query
+    return step, native_calls, {"odb": str(pad_database)}, queries
+
+
+def source_rows(config, net):
+    return [[float(value) for value in line.split(",")]
+            for line in Path(config["VSRC_LOC_FILES"][net]).read_text().splitlines()]
+
+
+def test_native_pad_bterms_supply_each_corner_at_its_liberty_voltage(pad_step):
+    step, calls, state, queries = pad_step
+    step.run(state)
+    assert len(queries) == 1
+    for config, *_ in calls:
+        corner = config["DEFAULT_CORNER"]
+        voltage = float(step.toolbox.get_lib_voltage(config["LIB"][corner]))
+        assert source_rows(config, "core_power") == [[20, 95, 2, voltage]]
+        assert source_rows(config, "core_ground") == [[80, 95, 3, 0]]
+        assert set(config["VSRC_LOC_FILES"]) == {"core_power", "core_ground"}
+    assert step.config["VSRC_LOC_FILES"] is None
+
+
+def test_explicit_owner_sources_stay_authoritative_while_missing_net_is_filled(pad_step, tmp_path):
+    step, calls, state, queries = pad_step
+    source = tmp_path / "owner.csv"
+    source.write_text("1,2,3,4.25\n")
+    step.config["VSRC_LOC_FILES"] = {"core_power": str(source)}
+    step.run(state)
+    assert len(queries) == 1
+    for config, *_ in calls:
+        assert config["VSRC_LOC_FILES"]["core_power"] == str(source)
+        assert source_rows(config, "core_ground") == [[80, 95, 3, 0]]
+    assert source.read_text() == "1,2,3,4.25\n"
+    assert step.config["VSRC_LOC_FILES"] == {"core_power": str(source)}
+
+
+def test_complete_owner_source_map_needs_no_pad_geometry_query(pad_step):
+    step, calls, state, queries = pad_step
+    owner = {"core_power": "owner-power.csv", "core_ground": "owner-ground.csv"}
+    step.config["VSRC_LOC_FILES"] = owner
+    step.run(state)
+    assert not queries
+    assert all(config["VSRC_LOC_FILES"] == owner for config, *_ in calls)
+
+
+def test_empty_analysis_net_lists_are_not_expanded_to_fallback_pins(pad_step):
+    step, calls, state, queries = pad_step
+    step.config.update(VDD_NETS=[], GND_NETS=[], VDD_PIN="core_power", GND_PIN="core_ground")
+    step.run(state)
+    assert not queries
+    assert all(config["VSRC_LOC_FILES"] is None for config, *_ in calls)
+
+
+@pytest.mark.parametrize("change", ["no_chip", "different_top", "different_database"])
+def test_non_chip_or_nonmatching_native_state_keeps_existing_source_behavior(pad_step, change):
+    step, calls, state, queries = pad_step
+    chip = Path(step.config["DESIGN_DIR"]) / "work/flow/chip"
+    if change == "no_chip":
+        (chip / "preparation.json").unlink()
+    elif change == "different_top":
+        (chip / "config.json").write_text(json.dumps({"DESIGN_NAME": "another_chip"}))
+    else:
+        step.config["DESIGN_NAME"] = "another_chip"
+        (chip / "config.json").write_text(json.dumps({"DESIGN_NAME": "another_chip"}))
+    step.run(state)
+    assert all(config["VSRC_LOC_FILES"] is None for config, *_ in calls)
+    assert len(queries) == (1 if change == "different_database" else 0)

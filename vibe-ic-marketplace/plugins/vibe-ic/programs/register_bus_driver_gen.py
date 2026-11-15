@@ -426,7 +426,18 @@ def resolve_register_plan(case: dict, l4: dict, l15: dict,
                           f"{field_role}={mnemonic}")
         ctrl_val |= val << fb[1]
         ctrl_parts.append(f"{field_role}={mnemonic}(0x{val:x})<<{fb[1]}")
+    reverse_ctrl = None
+    if case.get("round_trip"):
+        if str(params.get("operation", "")).lower() != "encrypt":
+            return None, "round-trip currently requires an encrypt plaintext/ciphertext pair"
+        operation = _field_bit(ctrl, (_norm("OPERATION"),))
+        dec = _encoding_value(l15, "OPERATION", "AES_DEC")
+        enc = _encoding_value(l15, "OPERATION", "AES_ENC")
+        if dec is None:
+            return None, "the design's encoding tables give no value for OPERATION=AES_DEC"
+        reverse_ctrl = (ctrl_val & ~(enc << operation[1])) | (dec << operation[1])
     return {
+        "reverse_ctrl_value": reverse_ctrl,
         "endianness": order, "endianness_evidence": endian_why,
         "key": by_role["key"], "iv": by_role["iv"],
         "data_in": by_role["data_in"], "data_out": by_role["data_out"],
@@ -452,6 +463,104 @@ def resolve_register_plan(case: dict, l4: dict, l15: dict,
         "input_ready_bit": in_ready[1] if in_ready else None,
         "input_ready_field": in_ready[0] if in_ready else None,
     }, ""
+
+
+def resolve_gcm_plan(case: dict, l4: dict, l15: dict, plan: dict):
+    """Resolve the supplied INIT/AAD/TEXT/TAG procedure; never invent encodings."""
+    regs = [r for r in (l4.get("registers") or []) if isinstance(r, dict)]
+    ctrl = next((r for r in regs if _CTRL_RE.match(str(r.get("name") or ""))), None)
+    phase_reg = next((r for r in regs if _norm(r.get("name")) == _norm("CTRL_GCM_SHADOWED")), None)
+    if ctrl is None or phase_reg is None:
+        return None, "GCM procedure needs a declared control/CTRL_GCM_SHADOWED register"
+    fields = {role: _field_bit(ctrl, (_norm(role),)) for role in ("MODE", "KEY_LEN", "OPERATION")}
+    phase = _field_bit(phase_reg, (_norm("PHASE"),))
+    valid = _field_bit(phase_reg, (_norm("NUM_VALID_BYTES"),))
+    if any(v is None for v in fields.values()) or phase is None or valid is None:
+        return None, "GCM procedure control fields are unresolved in L4"
+    if plan.get("idle_bit") is None or plan.get("input_ready_bit") is None:
+        return None, "GCM procedure requires documented IDLE and INPUT_READY status fields"
+    controls = {}
+    for op in ("AES_ENC", "AES_DEC"):
+        value = 0
+        for role, mnemonic in (("MODE", "AES_GCM"), ("KEY_LEN", f"AES_{case['parameters']['key_len']}"), ("OPERATION", op)):
+            encoded = _encoding_value(l15, role, mnemonic)
+            if encoded is None:
+                return None, f"GCM procedure has no input encoding for {role}={mnemonic}"
+            value |= encoded << fields[role][1]
+        controls[op] = value
+    phases = {}
+    for name in ("GCM_INIT", "GCM_AAD", "GCM_TEXT", "GCM_TAG"):
+        encoded = _encoding_value(l15, "PHASE", name)
+        if encoded is None:
+            return None, f"GCM procedure has no input PHASE encoding for {name}"
+        phases[name] = (encoded << phase[1]) | (16 << valid[1])
+    field = next(f for f in phase_reg['fields'] if _norm(f.get('field_name') or f.get('name')) == _norm('PHASE'))
+    if 'msb' not in field:
+        return None, "GCM PHASE field width is not stated in L4"
+    mask = ((1 << (int(field['msb']) - phase[1] + 1)) - 1) << phase[1]
+    if not all(i in plan[role] for role in ("iv", "data_in", "data_out") for i in range(4)):
+        return None, "GCM procedure needs the declared 128-bit IV/input/output register groups"
+    if len(_kav.normalise_hex(case['inputs']['plaintext']) or '') != 32:
+        return None, "GCM supplementary procedure currently supports one complete 128-bit input block"
+    return {'controls':controls,'phases':phases,'phase_mask':mask,
+            'phase_addr':int(str(phase_reg['address']),16),
+            'phase_shadowed':'shadow' in _norm(phase_reg.get('name'))}, ''
+
+
+def emit_gcm_procedure(case, plan, key_words, plaintext_words, address, word, wait):
+    """A relational check after the unchanged KAT, not a new GCM KAT."""
+    g = plan['gcm'];out = [
+        '    // GCM self-consistent encrypt/decrypt and tag check.',
+        '    // Input procedure; not an independent GCM known-answer vector.',
+        '    // Nonce is a chosen all-zero 96-bit test stimulus; AAD reuses input plaintext.',
+    ]
+    def phase(name):
+        out.extend(wait(plan['idle_bit'], 'GCM phase change: idle'))
+        for _ in range(2 if g['phase_shadowed'] else 1):
+            out.append(f"    bus_write({address(g['phase_addr'])}, {word(g['phases'][name])});")
+        out.append(f"    bus_read({address(g['phase_addr'])}, rdata);")
+        out.append(f"    if ((rdata & {word(g['phase_mask'])}) !== {word(g['phases'][name] & g['phase_mask'])}) $fatal(1, \"GCM phase write not accepted\");")
+    def write_block(values):
+        out.extend(wait(plan['input_ready_bit'], 'GCM input ready'))
+        for i,v in enumerate(values):out.append(f"    bus_write({address(plan['data_in'][i])}, {v});")
+    def read_block(target=None, expected=None):
+        out.extend(wait(plan['done_bit'], 'GCM output valid'))
+        for i in range(4):
+            out.append(f"    bus_read({address(plan['data_out'][i])}, rdata);")
+            if target:out.append(f"    {target}[{i}] = rdata;")
+            if expected:
+                out.append(f"    if (rdata !== {expected[i]}) begin")
+                out.append('      errors = errors + 1;')
+                out.append(f'      $display("[TB {case["name"]}] FAIL: GCM recovered plaintext word {i}");')
+                out.append('    end')
+    # NIST SP800-38D7.1: [len(A)]64 || [len(C)]64, bit lengths, most-significant byte first.
+    lengths = (128).to_bytes(8,'big') + (128).to_bytes(8,'big')
+    length_words = [word(v) for v in _words(lengths.hex(),plan['endianness'])]
+    pt = [word(v) for v in plaintext_words]
+    for op in ('AES_ENC','AES_DEC'):
+        out.append(f'    // GCM {"encryption" if op=="AES_ENC" else "decryption"}: same key/nonce/AAD.')
+        out.extend(wait(plan['idle_bit'], 'GCM configuration: idle'))
+        for _ in range(2 if plan['ctrl_shadowed'] else 1):
+            out.append(f"    bus_write({address(plan['ctrl_addr'])}, {word(g['controls'][op])});")
+        phase('GCM_INIT')
+        out.extend(wait(plan['idle_bit'], 'GCM key initialization: idle'))
+        for i,addr in sorted(plan['key'].items()):out.append(f"    bus_write({address(addr)}, {word(key_words[i] if i<len(key_words) else 0)});")
+        for addr in plan.get('key_share1',{}).values():out.append(f"    bus_write({address(addr)}, {word(0)});")
+        out.extend(wait(plan['idle_bit'], 'GCM IV initialization: idle'))
+        for i in range(4):out.append(f"    bus_write({address(plan['iv'][i])}, {word(0)});")
+        phase('GCM_AAD');write_block(pt)
+        phase('GCM_TEXT')
+        write_block(pt if op=='AES_ENC' else [f'gcm_ciphertext[{i}]' for i in range(4)])
+        read_block(target='gcm_ciphertext' if op=='AES_ENC' else None,expected=pt if op=='AES_DEC' else None)
+        phase('GCM_TAG');write_block(length_words)
+        read_block(target='gcm_tag_enc' if op=='AES_ENC' else 'gcm_tag_dec')
+    for i in range(4):
+        out.append(f'    if (gcm_tag_dec[{i}] !== gcm_tag_enc[{i}]) begin')
+        out.append('      errors = errors + 1;')
+        out.append(f'      $display("[TB {case["name"]}] FAIL: GCM tag word {i} differs");')
+        out.append('    end')
+    out.append('    $display("GCM self-consistent checks completed; no independent GCM expected tag was used.");')
+    return out
 
 
 def _words(hexval: str, order: str) -> List[int]:
@@ -1756,7 +1865,8 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
                      intg_gen: Optional[dict] = None,
                      env_pairs: Optional[Sequence[dict]] = None,
                      tieoffs: Optional[Dict[str, str]] = None,
-                     widths: Optional[dict] = None
+                     widths: Optional[dict] = None,
+                     parameters: Optional[Dict[str, str]] = None
                      ) -> str:
     """The SystemVerilog testbench for one vector, driven over the design's own
     register bus.
@@ -1844,6 +1954,13 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
     L.append(f"// done bit    : {plan['done_field']} @ bit {plan['done_bit']} "
              f"of the status register (0x{plan['status_addr']:x})")
     L.append(f"module {name};")
+    if plan.get("gcm"):
+        if _DW != 32:
+            raise ValueError("GCM supplementary procedure requires declared 32-bit register words")
+        for role in ("gcm_ciphertext", "gcm_tag_enc", "gcm_tag_dec"):
+            L.append(f"  reg [31:0] {role} [0:3];")
+    if plan.get("gcm_inactive"):
+        L.append("  // GCM supplement inactive: " + plan["gcm_inactive"])
     L.append("  integer errors = 0;")
     L.append("  integer wait_cycles = 0;")
     L.append("  integer stall = 0;")
@@ -1918,7 +2035,8 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
     for p in env:
         if p["req_port"] not in [n for n, _w, _r, _c in extra_in]:
             conn.append(f".{p['req_port']}(tb_env_{p['req_port']})")
-    L.append(f"  {dut_module} dut (" + ", ".join(conn) + ");")
+    parameter_clause = " #(" + ", ".join(f".{name}({value})" for name, value in parameters.items()) + ")" if parameters else ""
+    L.append(f"  {dut_module}{parameter_clause} dut (" + ", ".join(conn) + ");")
     L.append("")
     L.append(f"  task automatic bus_write(input [{_AW-1}:0] addr,")
     L.append(f"                           input [{_DW-1}:0] data);")
@@ -2029,93 +2147,102 @@ def emit_sequence_tb(case: dict, plan: dict, bus: dict, dut_module: str,
             return
         L.append(f'    wait_bit({_al(st)}, {bit}, "{nm}");   // {note}')
 
-    # THE SEQUENCE, in the order the design's own programmer's guide states.
-    # Every wait below is there because that document says a write is IGNORED
-    # or a read is invalid without it — not because a value looked unsettled.
-    _wait(idle_bit, idle_name,
-          "config writes are ignored while the unit is not idle")
-    L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
-             f"{_dl(plan['ctrl_value'])});   // configuration FIRST")
-    if plan.get("ctrl_shadowed"):
-        L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
-                 f"{_dl(plan['ctrl_value'])});"
-                 f"   // second write: the register's own name says shadowed")
-    # RESET UNDER ACTIVE CONTROLS (#2035 family 3). The configuration is live
-    # at this point, which is the only moment the question can be asked: does a
-    # reset asserted while the controls are ACTIVE actually return the design to
-    # the reset condition its own register map documents? A reset exercised only
-    # from an idle machine never tests that. Emitted ONLY when the design's own
-    # input resolved both the bus widths and an idle/status field to check
-    # against -- otherwise the gap is REPORTED, never papered over with a guess.
-    if widths is not None:
-        if idle_bit is None:
-            L.append("    // reset-under-active-controls NOT CHECKED: the status "
-                     "register declares no idle field to observe the reset "
-                     "condition on -- unresolved, routed to review, not guessed")
-        else:
-            _on = f"1'b{'0' if rst_active_low else '1'}"
-            _off = f"1'b{'1' if rst_active_low else '0'}"
-            L.append("    // --- reset asserted WHILE the controls are active ---")
-            L.append(f"    {rst} = {_on};")
-            for _n, _w, _is_rst, _is_clk in extra_in:
-                if _is_rst:
-                    L.append(f"    {_n} = {_on};")
-            L.append(f"    repeat (4) @(posedge {clk});")
-            L.append(f"    {rst} = {_off};")
-            for _n, _w, _is_rst, _is_clk in extra_in:
-                if _is_rst:
-                    L.append(f"    {_n} = {_off};")
-            L.append(f"    repeat (4) @(posedge {clk});")
-            L.append(f'    wait_bit({_al(st)}, {idle_bit}, "{idle_name} after '
-                     f'reset under active controls");')
-            L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
-                     f"{_dl(plan['ctrl_value'])});"
-                     f"   // reprogram: the reset was real, so the control is gone")
-            L.append("    // --- end reset-under-active-controls ---")
-    _wait(idle_bit, idle_name,
-          "writing the configuration may start a reseed; the key must wait")
-    for i2, w in enumerate(key_w):
-        if i2 in plan["key"]:
-            L.append(f"    bus_write({_al(plan['key'][i2])}, "
-                     f"{_dl(w)});   // key word {i2}")
-    for i2 in sorted(plan["key"]):
-        if i2 >= len(key_w):
-            L.append(f"    bus_write({_al(plan['key'][i2])}, {_dz()});"
-                     f"   // unused key word {i2}: every register of the share "
-                     f"is written at least once")
-    for i2 in sorted(plan.get("key_share1") or {}):
-        L.append(f"    bus_write({_al(plan['key_share1'][i2])}, {_dz()});"
-                 f"   // second share word {i2}: the key in effect is the XOR "
-                 f"of the shares, so this share is zero")
-    if iv_w:
+    def _sequence(control, input_words, output_words, reset_active):
+        # THE SEQUENCE, in the order the design's own programmer's guide states.
+        # Every wait below is there because that document says a write is IGNORED
+        # or a read is invalid without it — not because a value looked unsettled.
         _wait(idle_bit, idle_name,
-              "the unit must be idle before the IV registers are written")
-        for i2, w in enumerate(iv_w):
-            if i2 in plan["iv"]:
-                L.append(f"    bus_write({_al(plan['iv'][i2])}, "
-                         f"{_dl(w)});   // iv word {i2}")
-    _wait(inrdy_bit, inrdy_name,
-          "the unit must be ready to accept an input block")
-    for i2, w in enumerate(pt_w):
-        if i2 in plan["data_in"]:
-            L.append(f"    bus_write({_al(plan['data_in'][i2])}, "
-                     f"{_dl(w)});   // input word {i2}")
-    L.append("    // AUTOMATIC mode: the guide says the unit starts on its own")
-    L.append("    // when a full input block has been written, and that the")
-    L.append("    // explicit START trigger belongs to MANUAL operation. The")
-    L.append(f"    // control word written above leaves manual operation clear,")
-    L.append(f"    // so no write to the trigger register (0x{plan['trigger_addr']:x}) is made.")
-    _wait(plan["done_bit"], plan["done_field"],
-          "wait for the unit to finish the block")
-    for i2, w in enumerate(ct_w):
-        if i2 not in plan["data_out"]:
-            continue
-        L.append(f"    bus_read({_al(plan['data_out'][i2])}, rdata);")
-        L.append(f"    if (rdata !== {_dl(w)}) begin")
-        L.append("      errors = errors + 1;")
-        L.append(f'      $display("[TB {name}] FAIL: output word {i2} = %h, '
-                 f'expected %h", rdata, {_dl(w)});')
-        L.append("    end")
+              "config writes are ignored while the unit is not idle")
+        L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
+                 f"{_dl(control)});   // configuration FIRST")
+        if plan.get("ctrl_shadowed"):
+            L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
+                     f"{_dl(control)});"
+                     f"   // second write: the register's own name says shadowed")
+        # RESET UNDER ACTIVE CONTROLS (#2035 family 3). The configuration is live
+        # at this point, which is the only moment the question can be asked: does a
+        # reset asserted while the controls are ACTIVE actually return the design to
+        # the reset condition its own register map documents? A reset exercised only
+        # from an idle machine never tests that. Emitted ONLY when the design's own
+        # input resolved both the bus widths and an idle/status field to check
+        # against -- otherwise the gap is REPORTED, never papered over with a guess.
+        if reset_active and widths is not None:
+            if idle_bit is None:
+                L.append("    // reset-under-active-controls NOT CHECKED: the status "
+                         "register declares no idle field to observe the reset "
+                         "condition on -- unresolved, routed to review, not guessed")
+            else:
+                _on = f"1'b{'0' if rst_active_low else '1'}"
+                _off = f"1'b{'1' if rst_active_low else '0'}"
+                L.append("    // --- reset asserted WHILE the controls are active ---")
+                L.append(f"    {rst} = {_on};")
+                for _n, _w, _is_rst, _is_clk in extra_in:
+                    if _is_rst:
+                        L.append(f"    {_n} = {_on};")
+                L.append(f"    repeat (4) @(posedge {clk});")
+                L.append(f"    {rst} = {_off};")
+                for _n, _w, _is_rst, _is_clk in extra_in:
+                    if _is_rst:
+                        L.append(f"    {_n} = {_off};")
+                L.append(f"    repeat (4) @(posedge {clk});")
+                L.append(f'    wait_bit({_al(st)}, {idle_bit}, "{idle_name} after '
+                         f'reset under active controls");')
+                L.append(f"    bus_write({_al(plan['ctrl_addr'])}, "
+                         f"{_dl(control)});"
+                         f"   // reprogram: the reset was real, so the control is gone")
+                L.append("    // --- end reset-under-active-controls ---")
+        _wait(idle_bit, idle_name,
+              "writing the configuration may start a reseed; the key must wait")
+        for i2, w in enumerate(key_w):
+            if i2 in plan["key"]:
+                L.append(f"    bus_write({_al(plan['key'][i2])}, "
+                         f"{_dl(w)});   // key word {i2}")
+        for i2 in sorted(plan["key"]):
+            if i2 >= len(key_w):
+                L.append(f"    bus_write({_al(plan['key'][i2])}, {_dz()});"
+                         f"   // unused key word {i2}: every register of the share "
+                         f"is written at least once")
+        for i2 in sorted(plan.get("key_share1") or {}):
+            L.append(f"    bus_write({_al(plan['key_share1'][i2])}, {_dz()});"
+                     f"   // second share word {i2}: the key in effect is the XOR "
+                     f"of the shares, so this share is zero")
+        if iv_w:
+            _wait(idle_bit, idle_name,
+                  "the unit must be idle before the IV registers are written")
+            for i2, w in enumerate(iv_w):
+                if i2 in plan["iv"]:
+                    L.append(f"    bus_write({_al(plan['iv'][i2])}, "
+                             f"{_dl(w)});   // iv word {i2}")
+        _wait(inrdy_bit, inrdy_name,
+              "the unit must be ready to accept an input block")
+        for i2, w in enumerate(input_words):
+            if i2 in plan["data_in"]:
+                L.append(f"    bus_write({_al(plan['data_in'][i2])}, "
+                         f"{_dl(w)});   // input word {i2}")
+        L.append("    // AUTOMATIC mode: the guide says the unit starts on its own")
+        L.append("    // when a full input block has been written, and that the")
+        L.append("    // explicit START trigger belongs to MANUAL operation. The")
+        L.append(f"    // control word written above leaves manual operation clear,")
+        L.append(f"    // so no write to the trigger register (0x{plan['trigger_addr']:x}) is made.")
+        _wait(plan["done_bit"], plan["done_field"],
+              "wait for the unit to finish the block")
+        for i2, w in enumerate(output_words):
+            if i2 not in plan["data_out"]:
+                continue
+            L.append(f"    bus_read({_al(plan['data_out'][i2])}, rdata);")
+            L.append(f"    if (rdata !== {_dl(w)}) begin")
+            L.append("      errors = errors + 1;")
+            L.append(f'      $display("[TB {name}] FAIL: output word {i2} = %h, '
+                     f'expected %h", rdata, {_dl(w)});')
+            L.append("    end")
+    _sequence(plan["ctrl_value"], pt_w, ct_w, True)
+    if case.get("round_trip"):
+        L.append("    // Input-requested round-trip: decrypt the checked ciphertext on the same DUT.")
+        _sequence(plan["reverse_ctrl_value"], ct_w, pt_w, False)
+    if plan.get("gcm"):
+        def gcm_wait(bit, reason):
+            return [f'    wait_bit({_al(st)}, {bit}, "{reason}");']
+        L.extend(emit_gcm_procedure(case, plan, key_w, pt_w, _al, _dl, gcm_wait))
     L.append("    if (errors != 0) begin")
     L.append(f'      $display("[TB {name}] FAIL: %0d mismatch(es) against '
              f'{case.get("citation")}", errors);')

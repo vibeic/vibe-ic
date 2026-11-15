@@ -112,8 +112,6 @@ def test_stdout_scrape_still_wins_when_present():
      "engine could not elaborate the netlist"),
     ("", "Found 1000 fault sites\n", 1,
      "non-zero exit — a fault-site count without a completed run"),
-    ("ratio: 0.0\nfaultPoints:\n- a\n", "", 0,
-     "clean exit but zero coverage from a non-run"),
     ("faultPoints:\n- a\n- b\n", "", 0,
      "fault universe but no ratio anywhere"),
 ])
@@ -126,6 +124,15 @@ def test_a_non_run_is_never_a_measurement(cov_text, log, rc, why):
     """
     got = fatpg.parse_atpg_coverage(cov_text, log, rc)
     assert got["coverage_measured"] is False, why
+
+
+def test_a_native_zero_ratio_is_a_measurement_and_not_overwritten_by_stdout():
+    got = fatpg.parse_atpg_coverage("ratio: 0.0\nfaultPoints:\n- a\n",
+        "Final coverage: 80%\n", 0)
+    assert got["coverage_measured"] is True
+    assert got["coverage_pct"] == 0
+    assert got["coverage_source"] == "fault_coverage_metadata_yaml:ratio"
+    assert got["faults_covered"] == 0
 
 
 # ---------------------------------------------------------------------------

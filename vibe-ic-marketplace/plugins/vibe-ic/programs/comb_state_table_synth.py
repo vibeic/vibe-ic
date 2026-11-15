@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""comb_state_table_synth.py — deterministic SOLVER for a COMBINATIONAL state
-transition + output table (the Moore-FSM "combinational portion").
-
-§4.05 SKIP (None) unless: no clk; exactly one state-bus input + one 1-bit input;
-exactly one next_state-bus output (same width) + one 1-bit output; a complete
-table; and an explicit code for EVERY state (all within the bus width).
-
-API: synth(prompt_text, top="TopModule") -> RTL | None
-"""
+"""Emit a complete encoded combinational state table."""
 from __future__ import annotations
 import re
 import sys
@@ -38,7 +30,9 @@ def synth(prompt_text: str, top: str = "TopModule"):
     parsed = _fm._parse_fsm_table(prompt_text)
     if parsed is None:
         return None
-    states, trans, mout, _gov = parsed          # gov (per-state input) unused here
+    states, trans, mout, gov = parsed
+    if any(g not in (None, fin) for g in gov.values()):
+        return None
     # GIVEN encoding: "A=2'b00, B=2'b01, ..." (every state, within the bus width)
     code = {}
     for m in re.finditer(r"\b(\w+)\s*=\s*\d*'?[bB]([01]+)\b", prompt_text):

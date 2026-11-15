@@ -24,7 +24,7 @@ WHY a NEW solver (what the shipped catalog leaves on the floor):
 
 §4.05 PARSE-OR-SKIP / NO-CHEAT (binding):
   * NEVER guess a width. If the data-path width is not stated (explicit `[hi:lo]`,
-    an "N-bit" token, or a parameter whose default is stated and the harness
+    an "N-bit" token, or a parameter whose default is stated and the input
     instantiates), return None.
   * NEVER guess a DIRECTION. CLZ-vs-CTZ, find-FIRST-vs-LAST, MSB-vs-LSB byte
     order: if the prose does not pin it unambiguously, return None.
@@ -577,7 +577,7 @@ def _emit_popcount(prompt, top, ins, outs, mode) -> Optional[str]:
         else "population count (Hamming weight)"
 
     # PARAMETERIZED form: a single governing width parameter with a stated default
-    # governs the data-path width; the CVDP harness re-instantiates across several
+    # governs the data-path width; the input permits several
     # values of it, so we MUST emit a parameterized module whose count-output width
     # tracks it.
     #
@@ -696,7 +696,7 @@ def _emit_selective_reverse(prompt, top, ins, outs) -> Optional[str]:
     """sel-controlled segmented bit-reverse: reverse whole / 2 / 4 / 8 equal
     contiguous (MSB-first) segments, each reversed in place; default = passthrough.
     Width comes from a stated DATA_WIDTH parameter; we emit a PARAMETERIZED module
-    (the harness instantiates at several widths)."""
+    (the input declares configurable widths)."""
     sel = [(n, w) for n, w in ins if n.lower() in ("sel", "select", "mode")]
     data = [(n, w) for n, w in ins if (n.lower() not in ("sel", "select", "mode"))]
     if len(data) != 1 or len(sel) != 1 or len(outs) != 1:
@@ -966,7 +966,7 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
 
 def solve(record: dict) -> Optional[str]:
     """CVDP-record entry: pull the interface via the shipped atomic bridge (which
-    reads the harness/skeleton/prose interface), then classify+emit. None=SKIP.
+    reads the supplied skeleton/prose interface), then classify+emit. None=SKIP.
     Never reads the golden RTL."""
     if not isinstance(record, dict):
         return None

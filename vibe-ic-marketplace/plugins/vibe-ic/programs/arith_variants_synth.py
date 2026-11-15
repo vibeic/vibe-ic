@@ -1,61 +1,5 @@
 #!/usr/bin/env python3
-"""arith_variants_synth.py — deterministic SOLVER for the CVDP integer
-adder/subtractor/multiplier VARIANTS the existing solvers miss.
-
-WHY a dedicated CVDP solver (and not the bridge / arithmetic_synth / compose):
-  KEY INSIGHT (owner directive 2026-06-23): a NAMED adder/multiplier ARCHITECTURE
-  — Wallace, Dadda, array, Booth, carry-save (CSA), carry-select, Kogge-Stone,
-  Han-Carlson, Brent-Kung, carry-lookahead, … — is FUNCTIONALLY just `a + b` or
-  `a * b`. The cocotb scorer checks the FUNCTION, not the prefix/partial-product
-  tree. So the correct emit is the FUNCTIONAL form; the architecture name is
-  irrelevant to correctness. The ONLY things that DO change the function (and so
-  MUST be parsed) are: signed-ness, saturation bounds, the overflow/carry/zero/
-  negative/borrow FLAGS, multi-operand arity, and rounding.
-
-  But the existing solvers MISS a whole shape of these records:
-    * record_prompt_context_bridge.py only emits COMBINATIONAL registry shapes and
-      SHORT-CIRCUITS `\\bsaturat` to SKIP. A named-architecture adder whose cocotb
-      harness wraps `a+b` in a clk + start/done (or a pure valid_out) handshake is
-      NOT combinational, so the bridge returns None (verified: it SKIPs
-      kogge_stone_adder_0007).
-    * arithmetic_synth's prose dialect keys on the RTLLM "Module name:/Input
-      ports:" phrasing, which these CVDP "fix-the-bug" prompts do not use.
-
-  This solver fills exactly that gap: it reads the module name + interface ONLY
-  from `input.prompt` + `input.context` (via record_prompt_context_bridge.toplevel_name /
-  extract_interface — the hidden cocotb harness, .env TOPLEVEL, and golden output
-  are OFF-LIMITS oracle and are NEVER read), recognizes the FUNCTION (add / sub /
-  add-sub-by-mode / multiply / multi-operand sum / saturating add-sub), and emits a
-  functionally-correct datapath — wrapping it in the STATED start/done handshake
-  ONLY when the interface exposes a completion output AND the prompt does not
-  declare a cycle-pinned (pipelined / multi-stage) or FSM-state-encoded protocol.
-
-§4.05 NO-LEAK / NO-CHEAT (binding) — the architecture-name⇒`a+b`/`a*b` premise is
-DEFEATED, and the design MUST be SKIPped (return None), whenever:
-  * the PROMPT declares a pipelined / multi-stage / cycle-counted latency — a
-    functional wrapper cannot match a cycle-pinned protocol (e.g. the pipelined CLA,
-    the sequential/pipelined Booth multipliers). Detected PROSE-only via
-    _prose_pins_protocol; the hidden cocotb `assert latency == N` is OFF-LIMITS;
-  * the PROMPT declares an FSM whose exact state encoding is exposed on a status /
-    state output — a functional wrapper cannot reproduce a pinned state encoding.
-    Detected PROSE-only; the hidden cocotb `assert dut.o_status == k` is OFF-LIMITS;
-  * the FUNCTION itself is not plain integer `a+b`/`a*b`: Galois-field / carry-less
-    multiply, BCD / decimal, fixed-point or floating-point with rounding, modular /
-    Montgomery, complex, matrix, MAC-accumulate, threshold-accumulate;
-  * a flag (overflow / negative / borrow) is requested but the SIGNED-NESS is not
-    stated (signed vs unsigned flag logic differ);
-  * a SATURATING datapath whose saturation BOUND is not stated;
-  * a pipelined / multi-stage shape whose stage count is not stated;
-  * the interface cannot be unambiguously extracted (never guess a width / a port /
-    a direction / a polarity);
-  * the golden/reference RTL is NEVER read (output['context'] is empty in v1.1.0;
-    even if present, only a module HEADER would be a hint, never its body).
-
-A wrong adder/multiplier is far worse than an honest skip.
-
-API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
-chip-AGNOSTIC (no design-name keys), pure-function, deterministic.
-"""
+"""Emit supported input-described combinational arithmetic."""
 from __future__ import annotations
 
 import re
@@ -70,7 +14,6 @@ if str(_HERE) not in sys.path:
 import record_prompt_context_bridge as _bridge  # noqa: E402  INTERFACE + module-name source
 
 from _prose_polarity import is_denied, sentence_scope
-#   (prompt+context ONLY — the hidden cocotb harness / .env / golden are OFF-LIMITS).
 
 Port = Tuple[str, int]  # (name, width)
 
@@ -115,20 +58,6 @@ _COMPOSITE_RE = re.compile(
 )
 
 
-# --------------------------------------------------------------------------- #
-# §4.05 PROSE protocol-pin detection — the harness-free re-expression of the
-# former cocotb `_has_protocol_pin` gate.
-#
-# The architecture-name⇒`a+b`/`a*b` premise (and the single-cycle any-latency
-# start/done wrapper) holds ONLY for a design that checks the FUNCTION and
-# tolerates ANY completion latency. It is DEFEATED — and the design MUST be
-# SKIPped — whenever the PROMPT itself declares a protocol a single-cycle
-# functional wrapper cannot match: a pipelined / multi-stage / cycle-counted
-# latency, or an FSM whose exact state encoding is exposed on a status/state
-# output. The cocotb harness (`assert latency == N`, `assert dut.o_status == k`)
-# is OFF-LIMITS oracle and is NEVER read; these cues are sourced ONLY from
-# `input.prompt`.
-# --------------------------------------------------------------------------- #
 _PIPELINE_PROSE_RE = re.compile(
     r"""(?xi)
       \bpipelined?\b | \bpipeline\s+stages?\b | \bmulti[-\s]?stage\b |
@@ -146,10 +75,6 @@ _STATE_OUT_RE = re.compile(r"(?i)(?:^|_)(?:status|state)(?:$|_)")
 
 
 def _prose_pins_protocol(prompt: str, outs: List[Port]) -> bool:
-    """True if the PROMPT declares a protocol a single-cycle functional wrapper
-    cannot match: a pipelined / multi-stage / cycle-counted latency, or an FSM
-    whose state encoding is exposed on a status/state output. Harness-free
-    (prompt-sourced) replacement for the removed cocotb `_has_protocol_pin`."""
     if _PIPELINE_PROSE_RE.search(prompt):
         return True
     if _FSM_PROSE_RE.search(prompt) and any(
@@ -158,16 +83,6 @@ def _prose_pins_protocol(prompt: str, outs: List[Port]) -> bool:
     return False
 
 
-# --------------------------------------------------------------------------- #
-# CVDP-native parameter-default reader (prompt prose) — used by the multi-operand
-# emit to pull IN_DATA_WIDTH / IN_DATA_NS defaults. PROMPT-sourced only.
-# --------------------------------------------------------------------------- #
-#: A prompt is written by a person, and a person states a RETIRED value as
-#: readily as a live one. `sentence_scope` breaks on ". " and a blank line;
-#: a prompt also ends sentences at a line end, so these are ADDED -- it
-#: cannot remove from the shared set. Not "\n" alone: a prompt wraps
-#: mid-sentence, and breaking there misses a denial written across two
-#: lines, which is the under-reach that publishes the denied value.
 _PROMPT_LINE_BREAKS = (".\n", "!\n", "?\n")
 
 
@@ -253,12 +168,7 @@ def _signed(name: str, signed: bool) -> str:
 # =========================================================================== #
 def _recognize_and_emit(record: dict, top: str, prompt: str,
                         ins: List[Port], outs: List[Port]) -> Optional[str]:
-    low = prompt.lower()
-
-    # ---- multi-operand sum (flattened vector of N elements) FIRST ------------#
-    mo = _try_multi_operand(record, top, prompt, ins, outs)
-    if mo is not None:
-        return mo
+    low = prompt.lower().replace("’", "\'")
 
     a = _find(ins, _A_NAMES)
     b = _find(ins, _B_NAMES)
@@ -267,27 +177,28 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
     aw, bw = a[1], b[1]
 
     clk = _clk_port(ins)
-    rst = _rst_port(ins)
-    start = _find(ins, _START_NAMES)
     done = _find(outs, _DONE_NAMES)
     seq = clk is not None
+    if seq:
+        return None
 
-    # signed-ness: STATED in the prompt, or implied by a signed-only architecture
-    # (Booth). PROMPT-sourced only — the cocotb `.signed_integer` read is OFF-LIMITS.
-    signed = bool(re.search(r"\bsigned\b|two'?s\s+complement|\bbooth\b", low))
+    if re.search(r"sign[-\s]+magnitude", low):
+        return None
+    signed = bool(re.search(r"\bsigned\b|two'?s[-\s]+complement", low))
     if re.search(r"\bunsigned\b", low) and not re.search(
-            r"two'?s\s+complement|\bbooth\b", low) \
+            r"two'?s[-\s]+complement", low) \
             and not re.search(r"(?<!un)\bsigned\b", low):
         signed = False
 
+    if signed and re.search(r"\bunsigned\b", low):
+        return None
+
     # ---- operation family ---------------------------------------------------#
-    is_mul = bool(re.search(r"\bmultipl(?:y|ier|ication)\b|\bbooth\b|\bwallace\b|"
-                            r"\bdadda\b|\barray\s+multiplier\b", low))
+    is_mul = bool(re.search(r"\bmultipl(?:y|ier|ication)\b", low))
     is_addsub_mode = bool(re.search(r"add(?:ition)?\s*/?\s*subtract|add\s+or\s+subtract|"
                                     r"adder[-/\s]*subtractor", low))
     is_sat = bool(re.search(r"\bsaturat", low))
-    is_add = bool(re.search(r"\badder\b|\badd\b|\bsum\b|kogge|han[-\s]?carlson|"
-                            r"brent[-\s]?kung|carry[-\s]?(save|select|lookahead)\b", low))
+    is_add = bool(re.search(r"\badder\b|\badd\b|\bsum\b", low))
     is_sub = bool(re.search(r"\bsubtract", low)) and not is_addsub_mode
 
     cout = _find(outs, _COUT_NAMES)
@@ -300,7 +211,7 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
 
     # §4.05: a signed-ness-dependent flag (overflow/negative/borrow) but the
     # signed-ness is NOT stated -> SKIP (signed vs unsigned flag logic differ).
-    signedness_stated = bool(re.search(r"\b(un)?signed\b|two'?s\s+complement|\bbooth\b",
+    signedness_stated = bool(re.search(r"\b(un)?signed\b|two'?s[-\s]+complement",
                                        low))
     if (ovf or neg or borrow) and not signedness_stated:
         return None
@@ -323,10 +234,12 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
     if aw != bw or aw < 1:
         return None
 
-    # saturating is handled by its own emitter (before generic core build).
     if is_sat:
-        return _try_saturating(top, prompt, ins, outs, a, b, res, signed,
-                               is_sub, clk, rst)
+        if not signedness_stated or cin or any(port != res for port in outs):
+            return None
+        return _try_saturating(top, prompt, ins, outs, a, b, res, signed, is_sub)
+    if is_mul and (cin or cout or ovf or borrow):
+        return None
 
     if is_addsub_mode:
         mode = _find(ins, ("mode", "i_mode", "op", "sub", "add_sub", "sel"))
@@ -337,7 +250,28 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
         if not (m0 and m1):
             return None
         return _emit_addsub_mode(top, ins, outs, a, b, res, mode, signed,
-                                 zero, seq, clk, rst, start, done)
+                                 zero, seq)
+
+    if is_sub:
+        equations = re.findall(r"\b" + re.escape(rname) + r"\s*(?:=|<=)\s*(\w+)\s*-\s*(\w+)\b", prompt.replace("`", ""))
+        pairs = set(equations)
+        if not pairs:
+            pairs = {(right, left) for left, right in re.findall(r"\bsubtract(?:ing)?\s+(\w+)\s+from\s+(\w+)\b", prompt.replace("`", ""), re.I)}
+        if not pairs:
+            return None
+        if len(pairs) > 1:
+            return None
+        if pairs:
+            left, right = next(iter(pairs))
+            if (left, right) == (b[0], a[0]):
+                a, b = b, a
+            elif (left, right) != (a[0], b[0]):
+                return None
+    if not signedness_stated and rw > aw:
+        exact = re.search(r"\b" + re.escape(rname) + r"\s*(?:=|<=)\s*" + re.escape(a[0])
+                          + r"\s*[+*\-]\s*" + re.escape(b[0]) + r"\b", prompt.replace("`", ""))
+        if exact is None:
+            return None
 
     if is_mul:
         if rw < aw:
@@ -368,16 +302,6 @@ def _recognize_and_emit(record: dict, top: str, prompt: str,
                        f"// program-SOLVED combinational {fn_label}; "
                        f"architecture-agnostic; deterministic.")
 
-    # SEQUENTIAL: emit an any-latency start/done wrapper ONLY when the interface
-    # exposes a completion output (done / valid_out) — that is the observable the
-    # any-latency test busy-waits on; without it we cannot assume the protocol
-    # tolerates any latency, so SKIP. (solve() has already applied the pipelined /
-    # FSM PROSE protocol-pin gate that excludes cycle-pinned / state-encoded shapes.)
-    if not done:
-        return None
-    return _emit_seq_wrapper(top, ins, outs, rname, core, flag_assigns,
-                             clk, rst, start, done, fn_label)
-
 
 def _flag_exprs(a, b, res, cout, ovf, zero, neg, borrow, cin, is_sub, is_mul
                 ) -> List[str]:
@@ -402,7 +326,7 @@ def _flag_exprs(a, b, res, cout, ovf, zero, neg, borrow, cin, is_sub, is_mul
                 f"({a[0]}[{msb}] & ~{b[0]}[{msb}] & ~_ov[{msb}]) | "
                 f"(~{a[0]}[{msb}] & {b[0]}[{msb}] & _ov[{msb}]);")
         else:
-            out.append(f"    wire [{aw-1}:0] _ov = {a[0]} + {b[0]};")
+            out.append(f"    wire [{aw-1}:0] _ov = {a[0]} + {b[0]}{' + ' + cin[0] if cin else ''};")
             out.append(
                 f"    assign {ovf[0]} = "
                 f"(~({a[0]}[{msb}] ^ {b[0]}[{msb}])) & "
@@ -416,60 +340,7 @@ def _flag_exprs(a, b, res, cout, ovf, zero, neg, borrow, cin, is_sub, is_mul
     return out
 
 
-def _emit_seq_wrapper(top, ins, outs, rname, core, flag_assigns,
-                      clk, rst, start, done, fn_label) -> str:
-    """A registered single-cycle functional wrapper: on the active clock edge,
-    latch result = <core>; raise done one cycle after start. Tolerated because the
-    test busy-waits `while done==0`."""
-    in_decls = [_decl("input", n, w) for n, w in ins]
-    reg_names = {rname}
-    if done:
-        reg_names.add(done[0])
-    out_decls = [_decl("output", n, w, reg=(n in reg_names)) for n, w in outs]
-    rst_active_high = not bool(rst and re.search(r"(?i)(_n$|n$|low)", rst[0]))
-    if rst:
-        edge = ("posedge " + rst[0]) if rst_active_high else ("negedge " + rst[0])
-        rst_test = rst[0] if rst_active_high else f"!{rst[0]}"
-        sens = f"posedge {clk[0]} or {edge}"
-    else:
-        rst_test = None
-        sens = f"posedge {clk[0]}"
-    body = [f"    always @({sens}) begin"]
-    if rst_test:
-        body.append(f"        if ({rst_test}) begin")
-        body.append(f"            {rname} <= 0;")
-        if done:
-            body.append(f"            {done[0]} <= 0;")
-        body.append("        end else begin")
-        indent = "            "
-    else:
-        indent = "        "
-    if start:
-        body.append(f"{indent}if ({start[0]}) begin")
-        body.append(f"{indent}    {rname} <= {core};")
-        if done:
-            body.append(f"{indent}    {done[0]} <= 1;")
-        body.append(f"{indent}end else begin")
-        if done:
-            body.append(f"{indent}    {done[0]} <= 0;")
-        else:
-            body.append(f"{indent}    {rname} <= {rname};")
-        body.append(f"{indent}end")
-    else:
-        body.append(f"{indent}{rname} <= {core};")
-        if done:
-            body.append(f"{indent}{done[0]} <= 1;")
-    if rst_test:
-        body.append("        end")
-    body.append("    end")
-    body += flag_assigns
-    return _module(top, in_decls, out_decls, body,
-                   f"// program-SOLVED sequential (any-latency start/done wrapper) "
-                   f"{fn_label}; architecture-agnostic; deterministic.")
-
-
-def _emit_addsub_mode(top, ins, outs, a, b, res, mode, signed, zero,
-                      seq, clk, rst, start, done) -> Optional[str]:
+def _emit_addsub_mode(top, ins, outs, a, b, res, mode, signed, zero, seq) -> Optional[str]:
     rname = res[0]
     sa, sb = _signed(a[0], signed), _signed(b[0], signed)
     add_expr = f"{sa} + {sb}"
@@ -489,103 +360,29 @@ def _emit_addsub_mode(top, ins, outs, a, b, res, mode, signed, zero,
         return _module(top, in_decls, out_decls, body,
                        "// program-SOLVED combinational add/subtract by stated mode "
                        "bit; deterministic.")
-    # SEQUENTIAL add/sub: emit the any-latency wrapper ONLY with a completion
-    # output (done / valid_out) to busy-wait on; else SKIP. (The pipelined / FSM
-    # PROSE protocol-pin gate in solve() already excluded state-encoded shapes.)
-    if not done:
-        return None
-    core = f"({mode[0]} ? {sub_expr} : {add_expr})"
-    flags = []
-    if zero:
-        flags.append(f"    assign {zero[0]} = ({rname} == 0);")
-    return _emit_seq_wrapper(top, ins, outs, rname, core, flags,
-                             clk, rst, start, done, "add/subtract by mode bit")
 
 
 # --------------------------------------------------------------------------- #
 # multi-operand: sum of N slices of a flattened input vector.
 # --------------------------------------------------------------------------- #
-def _try_multi_operand(record, top, prompt, ins, outs) -> Optional[str]:
-    low = prompt.lower()
-    if not re.search(r"flattened\s+1-?d?\s+vector|sum\s+of\s+(?:all|multiple|the)\s+"
-                     r"(?:input\s+)?(?:data\s+)?elements|cumulative\s+sum|adder\s+tree|"
-                     r"multi[-\s]?operand", low):
-        return None
-    # §4.05: a multi-operand TREE whose latency the prompt pins exactly is a cycle-
-    # accurate pipeline, not a functional wrapper -> SKIP. That PROSE gate is applied
-    # up front in solve() (_prose_pins_protocol); here the any-latency assumption is
-    # carried by the REQUIRED valid_in / valid_out handshake below (the observable
-    # the busy-wait keys on). No harness read.
-    clk = _clk_port(ins)
-    rst = _rst_port(ins)
-    vin = _find(ins, ("i_valid", "valid_in", "in_valid"))
-    vout = _find(outs, ("o_valid", "valid_out", "out_valid"))
-    din = _find(ins, ("i_data", "data_in", "din", "data"))
-    dout = _find(outs, ("o_data", "data_out", "dout", "sum_out", "result"))
-    if not (clk and rst and vin and vout and din and dout):
-        return None
-    params = _param_defaults(prompt)
-    ew = params.get("IN_DATA_WIDTH") or params.get("DATA_WIDTH")
-    ns = params.get("IN_DATA_NS") or params.get("NUM_INPUTS") or params.get("N")
-    if not (ew and ns):
-        return None
-    rst_low = bool(re.search(r"(?i)(_n$|n$|active[-\s]?low)", rst[0]))
-    edge = ("negedge " + rst[0]) if rst_low else ("posedge " + rst[0])
-    rst_test = (f"!{rst[0]}") if rst_low else rst[0]
-    lines = [
-        f"module {top} #(parameter IN_DATA_WIDTH = {ew}, "
-        f"parameter IN_DATA_NS = {ns}) (",
-        f"    input {clk[0]},",
-        f"    input {rst[0]},",
-        f"    input {vin[0]},",
-        f"    input [IN_DATA_WIDTH*IN_DATA_NS-1:0] {din[0]},",
-        f"    output reg {vout[0]},",
-        f"    output reg [IN_DATA_WIDTH+$clog2(IN_DATA_NS)-1:0] {dout[0]}",
-        ");",
-        "    integer idx;",
-        f"    reg [IN_DATA_WIDTH+$clog2(IN_DATA_NS)-1:0] acc;",
-        f"    always @(posedge {clk[0]} or {edge}) begin",
-        f"        if ({rst_test}) begin",
-        f"            {dout[0]} <= 0;",
-        f"            {vout[0]} <= 0;",
-        "        end else begin",
-        f"            if ({vin[0]}) begin",
-        "                acc = 0;",
-        "                for (idx = 0; idx < IN_DATA_NS; idx = idx + 1)",
-        f"                    acc = acc + {din[0]}[idx*IN_DATA_WIDTH +: IN_DATA_WIDTH];",
-        f"                {dout[0]} <= acc;",
-        f"                {vout[0]} <= 1;",
-        "            end else begin",
-        f"                {vout[0]} <= 0;",
-        "            end",
-        "        end",
-        "    end",
-        "endmodule",
-        "",
-    ]
-    return ("// program-SOLVED multi-operand flattened-vector sum (any-latency "
-            "valid handshake); architecture-agnostic; deterministic.\n"
-            + "\n".join(lines))
 
 
 # --------------------------------------------------------------------------- #
 # saturating add/sub with a STATED bound.
 # --------------------------------------------------------------------------- #
-def _try_saturating(top, prompt, ins, outs, a, b, res, signed, is_sub,
-                    clk, rst) -> Optional[str]:
+
+
+# --------------------------------------------------------------------------- #
+# entry point
+# --------------------------------------------------------------------------- #
+def _try_saturating(top, prompt, ins, outs, a, b, res, signed, is_sub) -> Optional[str]:
     low = prompt.lower()
     rname, rw = res
     aw = a[1]
-    bound_stated = bool(re.search(
-        r"saturat\w*\s+(?:to|at)\s+(?:the\s+)?(?:maximum|max|minimum|min|"
-        r"2\^|0x[0-9a-f]+|\d+)|"
-        r"clamp\w*\s+(?:to|at)|"
-        r"maximum\s+(?:representable|value)|minimum\s+(?:representable|value)|"
-        r"(?:upper|lower)\s+(?:bound|limit)", low))
-    if not bound_stated:
+    if re.search(r"(?:maximum|minimum|max|min|bound|limit)\s+(?:value\s+)?(?:of\s+|=\s*)?\d+", low):
         return None
-    if clk is not None:
-        return None  # only the combinational saturating form here
+    if not re.search(r"maximum\s+representable|saturat\w*\s+(?:to|at)\s+(?:the\s+)?maximum|clamp\w*\s+to\s+the\s+maximum", low):
+        return None
     if aw < 2 or aw != b[1] or rw != aw:
         return None
     op = "-" if is_sub else "+"
@@ -598,9 +395,9 @@ def _try_saturating(top, prompt, ins, outs, a, b, res, signed, is_sub,
             f"    wire signed [{aw}:0] _ext = "
             f"$signed({a[0]}) {op} $signed({b[0]});",
             "    always @(*) begin",
-            f"        if (_ext > $signed({{1'b0, {{{aw-1}{{1'b1}}}}}}))",
+            f"        if (_ext > {(1 << (aw-1))-1})",
             f"            {rname} = {maxv};",
-            f"        else if (_ext < $signed({{1'b1, {{{aw}{{1'b0}}}}}}))",
+            f"        else if (_ext < {- (1 << (aw-1))})",
             f"            {rname} = {minv};",
             "        else",
             f"            {rname} = _ext[{aw-1}:0];",
@@ -631,16 +428,7 @@ def _try_saturating(top, prompt, ins, outs, a, b, res, signed, is_sub,
                    + ("subtract" if is_sub else "add")
                    + " (stated bound); deterministic.")
 
-
-# --------------------------------------------------------------------------- #
-# entry point
-# --------------------------------------------------------------------------- #
 def solve(record: dict) -> Optional[str]:
-    """Emit a functionally-correct integer adder/subtractor/multiplier variant
-    (module named per the PROMPT), or None (SKIP). Reads ONLY input.prompt +
-    input.context (module name via _bridge.toplevel_name, interface via
-    _bridge.extract_interface); the hidden cocotb harness / .env / golden are
-    OFF-LIMITS oracle and are NEVER read."""
     if not isinstance(record, dict):
         return None
     prompt = (record.get("input") or {}).get("prompt") or ""
@@ -660,11 +448,6 @@ def solve(record: dict) -> Optional[str]:
         return None
     ins, outs = iface
 
-    # §4.05 protocol-pin global gate (PROSE-sourced): if the PROMPT declares a
-    # pipelined / multi-stage / cycle-counted latency, or an FSM whose exact state
-    # encoding is exposed on a status/state output, a functional emit (combinational
-    # OR single-cycle wrapper) cannot match the pinned protocol — SKIP. (Replaces
-    # the removed cocotb-harness `_has_protocol_pin`; the harness is never read.)
     if _prose_pins_protocol(prompt, outs):
         return None
     try:

@@ -1,0 +1,2 @@
+Clock generator. The period is defined by parameter real PERIOD = 3.0. Use time unit 1ns and precision 1ps. The complete clock rule is initial clk = 0; forever #(PERIOD / 2) clk = ~clk. There are no inputs.
+module dut(output clk); endmodule

@@ -1,36 +1,5 @@
 #!/usr/bin/env python3
-"""gf_synth.py — a DETERMINISTIC solver for the CVDP Galois-field / carry-less
-multiplication family.
-
-WHY (owner directive 2026-06-23): the shipped `record_prompt_context_bridge.py` deliberately
-SKIPs every Galois-field / carry-less / polynomial-multiply CVDP problem, because a
-GF(2^n) multiply is NOT plain integer `a*b` and the registry's plain-`*` op would
-MIS-EMIT it (§4.05: "a wrong op is worse than an honest skip"). This synth fills that
-gap with the CORRECT operation: it PARSES the field width `n` and the irreducible
-polynomial STATED IN THE PROMPT PROSE and emits a combinational carry-less-multiply-
-then-reduce datapath. It REUSES the bridge's interface / module-name helpers
-(`toplevel_name`, `extract_interface`) so the ports come from the dataset harness, not
-from a guess.
-
-GENERAL — keyed on GF SEMANTICS (galois / GF(2^n) / carry-less / irreducible
-polynomial / modulo the polynomial / AES field), never on a design name. The parsed
-field and polynomial drive the emit; nothing is hard-coded to a benchmark id.
-
-NO-CHEAT / §4.05 (binding):
-  * The irreducible polynomial and field width are parsed from the PROMPT PROSE only.
-    The golden / reference RTL is NEVER read (the bridge already enforces header-only
-    interface extraction; this synth never touches `output['context']` bodies).
-  * SKIP (return None) when:
-      - the polynomial OR the field width is NOT stated / cannot be pinned down;
-      - the parsed polynomial degree does not match the field width (inconsistent);
-      - the design is a GF INVERSE / division / AES S-box / a clocked crypto FSM /
-        an LFSR (a polynomial appears but it is NOT a plain GF multiply);
-      - the interface cannot be unambiguously extracted by the bridge.
-    NEVER emit integer `a*b` for a GF multiply, and never guess a width or a polynomial.
-
-API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
-chip-AGNOSTIC, pure-function, deterministic.
-"""
+"""Emit input-specified finite-field multiplication structures, or return None."""
 from __future__ import annotations
 
 import re
@@ -73,7 +42,6 @@ _GF_MULT_RE = re.compile(
 # Operations that LOOK GF but are NOT a plain GF multiply we can pin down — SKIP.
 # A GF inverse / division / S-box is a different (table / extended-Euclid) datapath;
 # a clocked crypto controller or LFSR is sequential, not a combinational multiply.
-# NOTE: `divide`/`division` is NOT listed bare — the dataset's MAC prose says
 # "Divide the inputs a and b into 8-bit segments", a benign byte-SPLIT, not a GF
 # division operation. We only SKIP a GF division when it is clearly the stated
 # field OPERATION (`GF division`, `division in GF`, `divider`, `quotient`).
@@ -218,9 +186,6 @@ def parse_field_and_poly(prompt: str, result_width: Optional[int]) -> Optional[T
 # RTL emit — combinational carry-less-multiply-then-reduce
 # --------------------------------------------------------------------------- #
 def _emit_plain_mult(top: str, a: str, b: str, res: str, n: int, poly: int) -> str:
-    """A combinational GF(2^n) multiplier: clmul(a,b) then reduce mod the parsed
-    irreducible polynomial. Functionally identical to the reference shift-and-add
-    (per-bit XOR of shifted multiplicand + conditional reduction)."""
     prod_w = 2 * n - 1                      # carry-less product is up to 2n-1 bits
     poly_bits = f"{n+1}'b{poly:0{n+1}b}"    # full poly incl x^n, e.g. 9'b100011011
     lines = []
@@ -251,60 +216,6 @@ def _emit_plain_mult(top: str, a: str, b: str, res: str, n: int, poly: int) -> s
     return "\n".join(lines)
 
 
-def _emit_mac(top: str, a: str, b: str, res: str, poly: int,
-              width_default: int, extra_flags: bool) -> str:
-    """A GF(2^8) multiply-accumulate over 8-bit segments: each byte-pair is GF(2^8)-
-    multiplied (poly parsed) and the products are XOR-accumulated into an 8-bit
-    result. `a`/`b` are WIDTH-bit (WIDTH a multiple of 8). The poly is fixed at
-    GF(2^8) for the MAC family (the only field the dataset's MAC states)."""
-    poly_bits = f"9'b{poly:09b}"
-    lines = []
-    lines.append(f"module {top} #(")
-    lines.append(f"    parameter WIDTH = {width_default}")
-    lines.append(f") (")
-    lines.append(f"    input  [WIDTH-1:0] {a},")
-    lines.append(f"    input  [WIDTH-1:0] {b},")
-    if extra_flags:
-        lines.append(f"    output reg [7:0] {res},")
-        lines.append(f"    output            valid_result,")
-        lines.append(f"    output            error_flag")
-    else:
-        lines.append(f"    output reg [7:0] {res}")
-    lines.append(f");")
-    lines.append(f"    // GF(2^8) multiply-accumulate over 8-bit segments; GF add == XOR.")
-    lines.append(f"    // Per-segment product reduced mod {poly_bits} (parsed from the spec).")
-    lines.append(f"    localparam SEGMENTS = WIDTH / 8;")
-    lines.append(f"    integer s, i;")
-    lines.append(f"    reg [7:0]  as, bs;")
-    lines.append(f"    reg [15:0] prod;")
-    lines.append(f"    reg [7:0]  segres;")
-    lines.append(f"    reg [7:0]  acc;")
-    lines.append(f"    always @(*) begin")
-    lines.append(f"        acc = 8'b0;")
-    lines.append(f"        for (s = 0; s < SEGMENTS; s = s + 1) begin")
-    lines.append(f"            as = {a}[s*8 +: 8];")
-    lines.append(f"            bs = {b}[s*8 +: 8];")
-    lines.append(f"            // carry-less multiply of the two bytes")
-    lines.append(f"            prod = 16'b0;")
-    lines.append(f"            for (i = 0; i < 8; i = i + 1)")
-    lines.append(f"                if (bs[i]) prod = prod ^ ({{8'b0, as}} << i);")
-    lines.append(f"            // reduce mod the irreducible polynomial (bits 15..8)")
-    lines.append(f"            for (i = 15; i >= 8; i = i - 1)")
-    lines.append(f"                if (prod[i]) prod = prod ^ ({{7'b0, {poly_bits}}} << (i - 8));")
-    lines.append(f"            segres = prod[7:0];")
-    lines.append(f"            acc = acc ^ segres;   // GF add == XOR accumulate")
-    lines.append(f"        end")
-    if extra_flags:
-        lines.append(f"        if (WIDTH % 8 != 0) {res} = 8'b0;")
-        lines.append(f"        else                {res} = acc;")
-    else:
-        lines.append(f"        {res} = acc;")
-    lines.append(f"    end")
-    if extra_flags:
-        lines.append(f"    assign valid_result = (WIDTH % 8 == 0) ? 1'b1 : 1'b0;")
-        lines.append(f"    assign error_flag   = (WIDTH % 8 != 0) ? 1'b1 : 1'b0;")
-    lines.append(f"endmodule")
-    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------- #
@@ -316,17 +227,12 @@ def _is_mac(prompt: str) -> bool:
         or bool(re.search(r"(?i)\bsegment", prompt) and re.search(r"(?i)\baccumulat", prompt))
 
 
-def _wants_flags(prompt: str) -> bool:
-    return bool(re.search(r"(?i)\berror_flag\b", prompt) and re.search(r"(?i)\bvalid_result\b", prompt))
 
 
 # --------------------------------------------------------------------------- #
 # entry point
 # --------------------------------------------------------------------------- #
 def solve(record: dict) -> Optional[str]:
-    """Emit a deterministic GF(2^n) multiply / MAC datapath (module named per the
-    harness TOPLEVEL), or None (SKIP) when the field / polynomial is not stated or
-    the design is not a plain GF multiply we can pin down. Never reads golden RTL."""
     if not isinstance(record, dict):
         return None
     prompt = (record.get("input") or {}).get("prompt") or ""
@@ -346,24 +252,8 @@ def solve(record: dict) -> Optional[str]:
     if not top:
         return None
 
-    is_mac = _is_mac(prompt)
-    wants_flags = _wants_flags(prompt)
-
-    # ----- MAC family: ports a/b (WIDTH-bit), 8-bit result, GF(2^8) -----
-    if is_mac:
-        # MAC is byte-segmented GF(2^8); require the GF(2^8) poly to be stated.
-        fp = parse_field_and_poly(prompt, 8)
-        if not fp:
-            return None
-        n, poly = fp
-        if n != 8:
-            return None
-        # interface: a, b, result names. Reuse the bridge for names; default WIDTH.
-        a, b, res = _mac_port_names(record, prompt, top)
-        if not (a and b and res):
-            return None
-        wdef = _mac_default_width(prompt)
-        return _emit_mac(top, a, b, res, poly, wdef, wants_flags)
+    if _is_mac(prompt):
+        return None
 
     # ----- plain multiplier: A/B/result all n-bit -----
     iface = _bridge.extract_interface(record, top)
@@ -391,32 +281,8 @@ def solve(record: dict) -> Optional[str]:
 # resolver yields the 8-bit segment width; we take only the NAMES from it and
 # re-declare a/b as WIDTH-bit).
 # --------------------------------------------------------------------------- #
-def _mac_port_names(record: dict, prompt: str, top: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-    iface = _bridge.extract_interface(record, top)
-    if iface:
-        ins, outs = iface
-        names_in = [n for n, _ in ins]
-        names_out = [n for n, _ in outs]
-        if len(names_in) >= 2 and len(names_out) >= 1:
-            # the result is the 8-bit output named in the prose
-            res = names_out[0]
-            return names_in[0], names_in[1], res
-    # prose fallback: a, b, result are the dataset's canonical MAC names.
-    if re.search(r"(?i)\ba\b", prompt) and re.search(r"(?i)\bb\b", prompt) \
-            and re.search(r"(?i)\bresult\b", prompt):
-        return "a", "b", "result"
-    return None, None, None
 
 
-def _mac_default_width(prompt: str) -> int:
-    """Default WIDTH for the MAC parameter. The dataset's MAC examples/tests use
-    32; default to 32 if a WIDTH example is shown, else 8 (the minimal valid)."""
-    m = re.search(r"(?i)\bWIDTH\s*=?\s*(8|16|32|64|128)\b", prompt)
-    if m:
-        return int(m.group(1))
-    if re.search(r"(?i)\bWIDTH\b", prompt):
-        return 32
-    return 8
 
 
 # --------------------------------------------------------------------------- #
@@ -426,7 +292,7 @@ def main(argv=None) -> int:
     import argparse
     import json
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--jsonl", required=True, help="CVDP code-generation jsonl")
+    ap.add_argument("--jsonl", required=True, help="Input records in JSONL")
     ap.add_argument("--id", help="solve only this record id")
     ap.add_argument("--emit", action="store_true", help="print emitted RTL")
     a = ap.parse_args(argv)

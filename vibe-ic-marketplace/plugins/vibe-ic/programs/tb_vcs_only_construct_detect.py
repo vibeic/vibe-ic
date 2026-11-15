@@ -1,83 +1,15 @@
 #!/usr/bin/env python3
-"""tb_vcs_only_construct_detect.py — detect VCS/Xcelium-only
-SystemVerilog testbench constructs that iverilog cannot run.
+"""tb_vcs_only_construct_detect.py — identify simulator feature gaps.
 
-Extracted from open-benchmark-methodology § 4 Category D
-(tool-substitution gap). When a benchmark mandates Synopsys VCS or
-Cadence Xcelium and we substitute iverilog, a failing TB may be
-failing purely because it uses a commercial-only construct iverilog
-rejects — that is a Category-D tool-gap, not an agent-fixable RTL
-bug. This program scans the TB for the known iverilog-rejecting
-constructs and reports the offending line(s) as evidence, so the
-triage can auto-classify Category-D instead of burning close-loop
-compute on it.
+Scan supplied SystemVerilog for constructs unsupported by the selected
+compiler, reporting source lines rather than attributing a frontend error
+to circuit behavior. A construct match alone does not establish that a
+candidate is correct or that every implementation must fail.
 
-FORK-FIXABLE, NOT a terminal FLOOR (v1.3.43 doctrine update): because
-we FORK the EDA tools (`vibeic/{iverilog,verilator,yosys,OpenROAD,…}`,
-shipped as `vibeic-eda`), a Category-D hit is an ENGINEERING BACKLOG
-ITEM against the fork — route it to `tools/vibeic-eda/FIX_STATUS.md`,
-NOT a permanent ceiling. Detecting the construct does NOT by itself
-prove the case is unwinnable: run the § 4.1 floor-proof (build+run the
-GOLDEN under a tool that supports the feature — Verilator `--timing`,
-forked iverilog). If the golden PASSES → confirmed genuine tool-gap →
-fork the capability (many are already closed, e.g. `break;`/`continue;`
-in the forked iverilog 14-devel). If the golden ALSO fails there → it
-was NEVER a pure tool-gap; re-triage as a dataset/RTL floor. NEVER
-patch a tool to "pass benchmark X" — fix the CAPABILITY, not the case.
-
-Detected constructs (the ones observed to reject under iverilog 12
-in the 2026-05-28 RTLLM sweep, e.g. ring_counter / asyn_fifo):
-  * array-aggregate / assignment-pattern init   `'{ ... }`
-  * `break;` / `continue;` inside SV loops (iverilog -g2012 gap)
-  * `std::randomize` / `.randomize()` constrained-random
-  * `$urandom_range(` system task
-  * `unique`/`priority` case (some iverilog versions reject)
-  * `wait_order` / `fork ... join_none` advanced fork
-  * SV `string` queue ops `.push_back(` / `.pop_front(`
-
-Usage
-=====
-  python3 tb_vcs_only_construct_detect.py <testbench.v|.sv> [--json out.json]
-
-  # RUN the § 4.1 floor-proof instead of only asking for one:
-  python3 tb_vcs_only_construct_detect.py <tb> --golden <golden.v>
-      --tb-top <tb_module> --dut-name <name-the-TB-instantiates>
-      [--golden-top <name>] [--data-dir <dir>] [--json out.json]
-
-  # ALSO try the deterministic safe-subset rewrite (break;/continue;/
-  # unique-priority) into a *_iv sidecar instead of routing straight to the
-  # fork backlog. With --golden the rewrite is rejected unless the golden
-  # STILL passes the rewritten TB:
-  python3 tb_vcs_only_construct_detect.py <tb> --remediate
-      [--remediate-out <path>] [--golden <golden.v> --tb-top ... --dut-name ...]
-
-  With `--golden` the report carries a `floor_proof` record measured by
-  `verilator_timing_fallback_check.adjudicate` — golden PASSES its own TB under
-  Verilator --timing => `disposition = SCORABLE-UNDER-VERILATOR`; golden FAILS
-  or Verilator is absent => the FLOOR-D stands and the disposition is unchanged.
-  The exit code is the DETECTOR's either way: the construct is present, and
-  rc 1 means "the detector fired", which is this program's stated contract.
-
-Honest failure / semantics
-==========================
-  * FAIL (rc 1) means "VCS-only construct(s) FOUND" → the TB is a
-    Category-D tool-gap; the report lists the construct + line and
-    marks `disposition = FORK-FIXABLE` with a `fork_route` to
-    FIX_STATUS.md. (FAIL here is the *detector firing*, i.e. evidence
-    the case fails under our current substitution — the next step is
-    the § 4.1 floor-proof + fork the capability, NOT shelve a floor.)
-  * PASS (rc 0) means "no known VCS-only construct found" → the TB
-    is NOT a Category-D tool-gap; a failing run must be triaged
-    elsewhere (real RTL bug / spec-ambiguity / etc.).
-  * Missing / unreadable TB → rc 2 (usage error): cannot scan a file
-    that isn't there; never a vacuous PASS.
-
-Exit codes
-==========
-  0 — PASS (no VCS-only construct detected)
-  1 — FAIL (VCS-only construct detected — Category-D floor evidence)
-  2 — usage error (missing/unreadable input)
-"""
+Tool substitution needs a native compile/run result with the requested
+semantics preserved. Fix simulator capability generally; do not weaken
+functional checks or derive authoring instructions from reference behavior.
+Host-side grading diagnostics remain separate from visible design input."""
 from __future__ import annotations
 
 import argparse
