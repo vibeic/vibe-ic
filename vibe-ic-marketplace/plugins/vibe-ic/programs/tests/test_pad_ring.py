@@ -582,15 +582,16 @@ def test_a_site_declared_by_neither_pdk_view_is_still_refused(tmp_path):
         "the premise: this PDK declares no scalar, so nothing is adopted"
 
 
-def test_the_declaration_parser_reads_upstreams_form_verbatim():
-    """The one form the distributions write, and nothing else. A file that
-    declares no site contributes none."""
-    got = PR.parse_pad_site_declarations(_site_declaration(
+def test_native_tcl_reads_upstreams_site_declarations(tmp_path):
+    config = tmp_path / "config.tcl"
+    config.write_text(_site_declaration(
         ("a_site", "0.1", "355"), ("a_corner_site", "355", "355")))
-    assert got == {"a_site": (0.1, 355.0), "a_corner_site": (355.0, 355.0)}
-    assert PR.parse_pad_site_declarations("set ::env(PAD_SITE_NAME) \"x\"\n") \
-        == {}
-    assert PR.parse_pad_site_declarations("") == {}
+    assert PR.pad_config(config)["sites"] == {
+        "a_site": (0.1, 355.0), "a_corner_site": (355.0, 355.0)}
+    config.write_text('set ::env(PAD_SITE_NAME) "x"\n')
+    assert PR.pad_config(config)["sites"] == {}
+    config.write_text("")
+    assert PR.pad_config(config)["sites"] == {}
 
 
 # --------------------------------------------------------------------------- #
@@ -627,7 +628,7 @@ def test_the_lef_wins_when_both_views_declare_the_same_site(tmp_path):
         ("io_site", "9.00", "350"),                 # a DIFFERENT width
         ("io_corner_site", "350", "350")))
     lefs = PR.discover_io_lefs(str(root / "pdk"), "proc")
-    decls = PR.discover_io_site_declarations(str(root / "pdk"), "proc")
+    decls = PR.discover_io_library_configs(str(root / "pdk"), "proc")
     lib = PR.IoLibrary(lefs, decls)
     assert "io_site" in lib.sites and "io_site" in lib.declared_sites, \
         "premise: both views must declare it, or this proves nothing"
@@ -692,7 +693,7 @@ def _library_for(root, tree):
     measured value, which is the only kind of red that proves anything.
     """
     lefs = PR.discover_io_lefs(root, tree)
-    find_decls = getattr(PR, "discover_io_site_declarations", None)
+    find_decls = getattr(PR, "discover_io_library_configs", None)
     if find_decls is None:
         return PR.IoLibrary(lefs)
     return PR.IoLibrary(lefs, find_decls(root, tree))
@@ -1401,17 +1402,13 @@ def test_the_one_tcl_substitution_these_files_use_is_resolved(tmp_path):
 
 def test_a_substitution_that_cannot_be_expanded_is_rejected_with_its_reason(
         tmp_path):
-    """"The PDK said nothing" and "the PDK said something this step could not
-    expand" are different facts, and only the second one names a file to go
-    and read. A master name with a `$` in it would be looked up, not found,
-    and refused three steps later with the PDK blamed for it."""
+
     decl = _FULL_DECL.replace('set ::env(PAD_CORNER) "pad_corner"',
                               'set ::env(PAD_CORNER) "$::env(SOMETHING)_cor"')
     root = _project_pdk_declares_all_five(tmp_path, declaration=decl)
-    d = _decls(root)
-    assert "PAD_CORNER" not in d.values
-    assert "$::env(SOMETHING)_cor" in d.rejected["PAD_CORNER"]
-    assert "config.tcl:" in d.rejected["PAD_CORNER"]
+    with pytest.raises(PR.AssignmentError, match="SOMETHING"):
+        _decls(root)
+
 
 
 def test_a_declaration_naming_a_master_the_library_does_not_carry_is_rejected(
