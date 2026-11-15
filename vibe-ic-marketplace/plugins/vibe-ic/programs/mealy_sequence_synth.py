@@ -1,32 +1,5 @@
 #!/usr/bin/env python3
-"""mealy_sequence_synth.py — deterministic SOLVER for the MEALY FSM table /
-sequence-detector family (the Mealy twin of full_moore_fsm_synth).
-
-§4.05 NO-LEAK — returns None (SKIP, author untouched) on ANY ambiguity. In
-particular it SKIPs when: the prompt says "Moore" (never steal a Moore problem); the
-ports aren't (clk + reset + ≥1 1-bit input + exactly one 1-bit output); a non-clk/
-non-reset port is multi-bit; the reset is not fully specified (sync|async + level +
-— for the table form — a named reset state); FORM (a) the transition/output table is
-incomplete (some state missing an in=0 or in=1 arrow, an unknown next-state, or an
-inconsistent output cell); FORM (b) the target sequence isn't a unique stated binary
-string, the overlap semantics aren't stated, the machine is described as Moore, or a
-Moore-style "assert forever until reset" latching output is requested (that is a
-Moore-output recognizer, not a Mealy pulse — left to other solvers).
-
-API: synth(prompt_text, top="TopModule") -> RTL string | None
-
-RTLLM-PROSE DIALECT (folded 2026-06-23): the same Mealy STATED-SEQUENCE detector
-stated in the RTLLM structured-prose dialect ("Module name:/Input ports:" + a
-"detects ... When the input is <bits>, output <NAME> is 1" sentence) that the
-VE-phrasing forms above do not phrase. synth() tries the NATIVE VE forms FIRST
-(byte-identical) and only falls through to the dialect (_dia_synth) when the native
-path returns None. The dialect is GATED to the structured-prose form (it REQUIRES a
-literal "Module name:" + "Input ports:" header), so it never re-fires on a VE bullet
-prompt the native path deliberately SKIPs. Ports are read through the RTLLM prose
-bridge; the bridge is a no-op on the VE bullet/header forms, so the VE path is
-unchanged. Every dialect fire is §4.05 parse-or-SKIP (the target sequence and the
-reset polarity are PARSED from the prose) and host-verified against the dataset TB.
-"""
+"""Emit input-specified Mealy transition structures, or return None."""
 from __future__ import annotations
 
 # --- sibling-import path (vibe-ic#2104) ------------------------------------
@@ -111,7 +84,6 @@ def _parse_reset_level(prompt: str):
 def _parse_reset_state(prompt: str, known):
     """Return the UNIQUE named reset state (for the table form), or None."""
     targets = []
-    # Capture to the SENTENCE end (`.`), not the first newline: the VE-v2 twin
     # soft-wraps the reset clause ("Resets into\nstate A and ..."), so the "into
     # state X" target lives on the next physical line. The UNIQUE-target guard below
     # still SKIPs if two different reset states are named.
@@ -387,16 +359,11 @@ def _synth_table(prompt, top, clk, rst, in_name, out_name, level):
                  reset_state, level, encoding)
 
 
-def _synth_sequence(prompt, top, clk, rst, in_name, out_name, level, dialect=False):
+def _synth_sequence(prompt, top, clk, rst, in_name, out_name, level):
     if _is_latching_output(prompt):           # 'forever/until reset' -> not Mealy
         return None
-    pat = (_dia_target_sequence if dialect else _parse_target_sequence)(prompt)
+    pat = _parse_target_sequence(prompt)
     overlapping = _overlap_mode(prompt)
-    # If the prose explicitly says non-overlapping, honour it; the RTLLM detector
-    # default (and what this family states with "continuous input/loop detection")
-    # is the standard OVERLAPPING KMP automaton.
-    if dialect and overlapping is None:
-        overlapping = True
     if pat is None or len(pat) < 2 or overlapping is None:
         return None
     return _emit_sequence(top, clk, rst, in_name, out_name, pat, overlapping, level)
@@ -412,8 +379,6 @@ def _emit_sequence(top, clk, rst, in_name, out_name, pat, overlapping, level):
 
 def _fsm_ports(ins, outs):
     if not ins or len(outs) != 1 or outs[0][1] != 1:
-        # NATIVE VE path needs a bullet/header interface; fall through to the
-        # RTLLM-prose dialect (which reads its interface through the bridge).
         return None
     out_name = outs[0][0]
     names = [n for n, _ in ins]
@@ -435,17 +400,18 @@ def _fsm_ports(ins, outs):
 
 
 def synth(prompt_text: str, top: str = "TopModule"):
-    if _is_moore(prompt_text):                # never steal a Moore problem
+    from dff_edge_synth import _clock_edge
+    if _clock_edge(prompt_text) != "posedge" or _is_moore(prompt_text):
         return None
     ins, outs = _parse_ports(prompt_text)
     ports = _fsm_ports(ins, outs)
     if ports is None:
-        return _dia_synth(prompt_text, top)
+        return None
     clk, rst, in_name, out_name = ports
 
     level = _parse_reset_level(prompt_text)
     if level is None:
-        return _dia_synth(prompt_text, top)
+        return None
 
     # FORM (a): explicit Mealy transition+output table wins (it is fully determined).
     rtl = _synth_table(prompt_text, top, clk, rst, in_name, out_name, level)
@@ -456,103 +422,11 @@ def synth(prompt_text: str, top: str = "TopModule"):
     # detector (the output asserts on the completing input, never a latched 'forever'
     # output — that latch case is excluded inside _synth_sequence / _is_latching_output).
     if not _says_mealy(prompt_text):
-        return _dia_synth(prompt_text, top)
+        return None
     rtl = _synth_sequence(prompt_text, top, clk, rst, in_name, out_name, level)
     if rtl is not None:
         return rtl
-    # NATIVE forms did not phrase it -> try the RTLLM-prose dialect.
-    return _dia_synth(prompt_text, top)
-
-
-# =========================================================================== #
-#  RTLLM-PROSE DIALECT (folded 2026-06-23) — the doc->json->rtl GENERAL path.
-#
-#  The same Mealy STATED-SEQUENCE detector in the RTLLM structured-prose dialect.
-#  This is NOT a second solver: it is the same Mealy KMP automaton reading a second
-#  prompt dialect. Gated to the structured-prose form (REQUIRES a literal
-#  "Module name:" + "Input ports:" header) so a VE bullet prompt the native path
-#  SKIPs never re-fires here. §4.05 parse-or-SKIP throughout.
-# =========================================================================== #
-
-# The dialect fires ONLY on the structured-prose header pair; both must be present.
-_DIA_MODNAME_RE = re.compile(r"^\s*Module\s+name\s*[:：]", re.I | re.M)
-_DIA_INPORTS_RE = re.compile(r"^\s*Input\s+ports?\s*[:：]", re.I | re.M)
-
-# A reset port whose name carries the active-low `_n` suffix (rst_n/reset_n/aresetn/
-# resetn). Active-low is then ALSO confirmable from prose ("negative-edge ... reset" /
-# "active low"); active-high otherwise.
-_DIA_RSTN_NAME_RE = re.compile(r"(?:rst|reset|areset)_?n$|^aresetn$|^resetn$", re.I)
-_DIA_ACTIVE_LOW_PROSE_RE = re.compile(
-    r"negative[-\s]edge(?:[-\s]triggered)?[^.\n]*reset|active[-\s]?low", re.I)
-
-
-def _dia_parse_ports(text):
-    """(ins, outs) read through the RTLLM prose bridge then port_parser."""
-    import prose_port_block_read as _bridge
-    return _parse_ports(_bridge.bridge_prompt(text))
-
-
-def _dia_module_name(text, top):
-    """Bind to the `Module name:` field (the name the TB instantiates), else `top`."""
-    m = re.search(r"Module\s+name\s*[:：]\s*\n?\s*([A-Za-z_]\w*)", text, re.I)
-    return m.group(1) if m else top
-
-
-def _dia_target_sequence(text):
-    """The UNIQUE stated binary target sequence for the RTLLM phrasing
-    ("When the input is 10011, output MATCH is 1"), or None. >=2 bits; a second
-    distinct literal -> ambiguous -> None."""
-    found = set()
-    # "When the input is <bits>, output ... is 1" — the RTLLM detector phrasing.
-    for m in re.finditer(
-            r"when\s+the\s+input\s+is\s+([01]{2,})\b", text, re.I):
-        found.add(m.group(1))
-    # also the generic quoted / 'sequence <bits>' phrasings (shared with native).
-    for m in re.finditer(r"sequence\s+[\"']?([01]{2,})[\"']?", text, re.I):
-        found.add(m.group(1))
-    for m in re.finditer(r"(?:detects?|detection)\b[^.\n0-9]*?\b([01]{2,})\b",
-                         text, re.I):
-        found.add(m.group(1))
-    if len(found) != 1:
-        return None
-    return next(iter(found))
-
-
-def _dia_reset_polarity(rst_name, text):
-    """Return active_high (bool). Active-low when the reset name carries the `_n`
-    suffix OR the prose names a negative-edge / active-low reset; else active-high."""
-    if _DIA_RSTN_NAME_RE.search(rst_name) or _DIA_ACTIVE_LOW_PROSE_RE.search(text):
-        return False
-    return True
-
-
-def _dia_synth(prompt_text, top):
-    if _is_moore(prompt_text):                       # never steal a Moore problem
-        return None
-    # GATE: the RTLLM structured-prose header pair must both be present, so a VE
-    # bullet prompt (no "Module name:"/"Input ports:" headers) never reaches here.
-    if not (_DIA_MODNAME_RE.search(prompt_text)
-            and _DIA_INPORTS_RE.search(prompt_text)):
-        return None
-    # MEALY-ONLY: a Mealy detector is observably different from a Moore one (output a
-    # function of state AND input, asserted on the COMPLETING bit). Require an explicit
-    # Mealy cue so a Moore-style state-only sequence_detector (which says neither
-    # "Mealy" nor "Moore") falls through to behavioral_fsm_synth, never stolen here.
-    if not _says_mealy(prompt_text):
-        return None
-    ins, outs = _dia_parse_ports(prompt_text)
-    ports = _fsm_ports(ins, outs)
-    if ports is None:
-        return None
-    clk, rst, in_name, out_name = ports
-
-    # A latched 'forever/until reset' output is a MOORE recognizer, not a Mealy pulse
-    # -> not this family (left to behavioral_fsm_synth). SKIP.
-    # RTLLM reset: async (the prose drives it on a clock/RST edge) — emit a posedge
-    # clk + reset edge. Polarity PARSED from the name's `_n` suffix / active-low prose.
-    active_high = _dia_reset_polarity(rst, prompt_text)
-    return _synth_sequence(prompt_text, _dia_module_name(prompt_text, top), clk, rst,
-                           in_name, out_name, (True, active_high), dialect=True)
+    return None
 
 
 if __name__ == "__main__":

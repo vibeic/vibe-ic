@@ -1,34 +1,5 @@
 #!/usr/bin/env python3
-"""behavioral_fsm_synth.py — deterministic SOLVER for three GENERAL, mechanically-
-parseable BEHAVIORAL-PROSE Moore-FSM shapes that NO sibling solver covers.
-
-  (C) directional bump+fall walker. The prompt completely states two walking
-      directions, obstacle-side mapping (left bump -> walk right; right bump ->
-      walk left; both -> switch), falling when support is absent, resume-in-the-
-      same-direction memory, bump immunity at both fall boundaries, Moore outputs,
-      and an asynchronous reset direction. Those facts uniquely imply four states:
-      WALK_LEFT/WALK_RIGHT/FALL_LEFT/FALL_RIGHT. The recognizer is strict
-      parse-or-SKIP and accepts functional role aliases, not a benchmark name.
-
-NON-OVERLAP (read full_moore_fsm_synth.py + fsm_prose_synth.py + mealy_sequence_
-synth.py FIRST):
-  * full_moore_fsm_synth.py / fsm_prose_synth.py need an EXPLICIT transition table
-    (arrow / tabular / one-hot decode). The behavioral prose here has NO table.
-  * mealy_sequence_synth.py owns the MEALY pulse detector and EXPLICITLY refuses the
-    "forever/until reset" latched output. Shape (A) here is precisely that refused
-    case; we never fire when the output is a Mealy pulse (we REQUIRE the latch
-    phrasing). The firing predicates are mutually exclusive.
-
-§4.05 NO-LEAK — returns None (SKIP, author untouched) on ANY ambiguity. The
-behavioral FSMs whose transitions are woven into incomplete narrative (Lemmings
-dig/splat precedence, PS/2 byte framing, the "w=1 in exactly two of three cycles"
-window-count, the multi-phase motor controller) have NO mechanically-complete rule —
-so they MUST SKIP. The basic bump+fall shape fires only when every transition,
-priority, memory, output-style, and reset fact above is explicit. FLOOR-proof for
-each residual SKIP lives in test_v1_1_76_behavioral_fsm.py. Every firing shape is
-host-verified against its dataset test before being claimed.
-
-API: synth(prompt_text, top="TopModule") -> RTL string | None"""
+"""Emit supported input-described Moore machines."""
 from __future__ import annotations
 
 import re
@@ -140,10 +111,6 @@ def _is_latched_output(prompt: str) -> bool:
     a forever/until-reset qualifier so a plain pulse never qualifies."""
     if not re.search(r"\b(?:forever|until\s+reset)\b", prompt, re.I):
         return False
-    # `[^.]` (not `[^.\n]`) so the assert-verb→1 phrase may span a soft LINE WRAP: the
-    # VE-v2 twin wraps "it should set\nstart_shifting to 1, forever, until reset". The
-    # non-greedy match still stops at the nearest "1" within the same sentence, and the
-    # forever/until-reset gate above keeps a plain pulse from qualifying.
     return bool(re.search(
         r"\b(?:set|assert|hold|drive|keep|raise)\b[^.]*?\b(?:to\s+)?1\b",
         prompt, re.I))
@@ -296,10 +263,6 @@ _DIRECTIONAL_ROLE_ALIASES = {
 _DIRECTIONAL_ACTIVE_HIGH_RESET_ALIASES = frozenset(
     ("areset", "reset_signal"))
 
-# Only these corpus-backed singular/plural spellings denote one story actor.
-# Do not derive plurals by stripping a trailing ``s``: the actor grammar also
-# permits identifiers, where distinct names such as ``robot_`` and ``robot_s``
-# must never collapse to one identity.
 _DIRECTIONAL_ACTOR_PLURALS = {
     "lemmings": "lemming",
     "robots": "robot",
@@ -315,11 +278,6 @@ def _unique_role(ports, role):
 
 
 def _directional_fall_roles(other_ins, outs):
-    """Resolve functional roles from supplied one-bit port names.
-
-    The names are interface facts, not benchmark identifiers.  Strict cardinality
-    plus disjoint-role checks make an unmodelled control/output a safe SKIP.
-    """
     if len(other_ins) != 3 or len(outs) != 3:
         return None
     roles = {
@@ -396,15 +354,6 @@ def _directional_fall_actor_is_bound(prompt: str):
 
 
 def _directional_fall_closed_dialect(prompt: str, roles, clk: str, rst: str):
-    """Consume every sentence in the one supported prose dialect.
-
-    Positive regex hits alone cannot prove that a later sentence does not add an
-    exception, fifth state, opposite polarity, or Mealy output.  This whitelist is
-    intentionally closed: after normalizing port bullets, every sentence must be
-    one of the finite preamble/interface/base-machine forms below.  Any unconsumed
-    prose is an honest SKIP.  The forms bind functional role identifiers, not a
-    benchmark id or design leaf name.
-    """
     if not _directional_fall_actor_is_bound(prompt):
         return False
 
@@ -541,12 +490,6 @@ def _directional_fall_closed_dialect(prompt: str, roles, clk: str, rst: str):
 
 
 def _directional_fall_reset(prompt: str, rst: str):
-    """Return True only for an explicitly async, active-high, reset-to-left spec.
-
-    Keep this parser local to Shape C: the corpus phrase "positive edge triggered
-    asynchronous" states the active reset edge without using the words
-    "active-high", while the older shapes deliberately require an explicit level.
-    """
     if rst.lower() not in _DIRECTIONAL_ACTIVE_HIGH_RESET_ALIASES:
         return False
     low = " ".join(prompt.split()).lower()
@@ -585,11 +528,6 @@ def _directional_fall_complete(prompt: str, roles, clk: str, rst: str):
     text = " ".join(prompt.split()).lower()
     if not _directional_fall_closed_dialect(prompt, roles, clk, rst):
         return False
-    # The transition prose must bind each selected bump port to the asserted
-    # logic value.  A role name without this fact is not a polarity contract:
-    # absence of an ``_n`` suffix cannot prove that logic 1 means "bumped".
-    # Shape C intentionally accepts only the corpus-backed finite phrasing; an
-    # unbound or explicit-zero condition belongs to the safe AI/defer path.
     for role in (roles["bump_left"], roles["bump_right"]):
         binding = (
             rf"\breceiv(?:e|es|ed|ing)\s+(?:a\s+)?1\s+on\s+"
@@ -855,19 +793,8 @@ def synth(prompt_text: str, top: str = "TopModule"):
         if rtl:
             return rtl
 
-    # NATIVE shapes did not phrase it -> try the RTLLM-prose dialect.
     return _dia_synth(prompt_text, top)
 
-
-# =========================================================================== #
-#  RTLLM-PROSE DIALECT (folded 2026-06-23) — the doc->json->rtl GENERAL path.
-#
-#  The same Moore STATED-SEQUENCE detector in the RTLLM structured-prose dialect.
-#  This is NOT a second solver: it is the same Moore KMP automaton reading a second
-#  prompt dialect. Gated to the structured-prose form (REQUIRES a literal
-#  "Module name:" + "Input ports:" header) so a VE bullet prompt the native path
-#  SKIPs never re-fires here. §4.05 parse-or-SKIP throughout.
-# =========================================================================== #
 
 _DIA_MODNAME_RE = re.compile(r"^\s*Module\s+name\s*[:：]", re.I | re.M)
 _DIA_INPORTS_RE = re.compile(r"^\s*Input\s+ports?\s*[:：]", re.I | re.M)
@@ -880,7 +807,6 @@ _DIA_MEALY_RE = re.compile(r"\bMealy\b", re.I)
 
 
 def _dia_parse_ports(text):
-    """(ins, outs) read through the RTLLM prose bridge then port_parser."""
     import os
     import sys
     here = os.path.dirname(os.path.abspath(__file__))
@@ -910,16 +836,7 @@ def _dia_target_sequence(text):
     return next(iter(found))
 
 
-def _dia_reset_polarity(rst_name, text):
-    """active_high (bool): active-low when the reset name carries `_n` OR the prose
-    names a negative-edge/active-low reset; else active-high."""
-    if _DIA_RSTN_NAME_RE.search(rst_name) or _DIA_ACTIVE_LOW_PROSE_RE.search(text):
-        return False
-    return True
-
-
 def _dia_synth(prompt_text, top):
-    # GATE: the RTLLM structured-prose header pair must both be present.
     if not (_DIA_MODNAME_RE.search(prompt_text)
             and _DIA_INPORTS_RE.search(prompt_text)):
         return None
@@ -937,94 +854,8 @@ def _dia_synth(prompt_text, top):
         return None
     in_name = other_ins[0][0]
 
-    pat = _dia_target_sequence(prompt_text)
-    if pat is None or len(pat) < 2:                  # no unique stated sequence -> SKIP
-        return None
-
-    latched = _is_latched_output(prompt_text)
-    # A Mealy + latch combination is contradictory; we already SKIP Mealy above, so
-    # here `latched` selects ABSORBING (forever/until-reset) vs the ordinary
-    # OVERLAPPING (non-absorbing) accept state.
-    active_high = _dia_reset_polarity(rst, prompt_text)
-    module = _dia_module_name(prompt_text, top)
-    return _dia_emit_moore_sequence(module, clk, rst, in_name, out_name,
-                                    pat, latched, active_high)
-
-
-def _dia_emit_moore_sequence(top, clk, rst, in_name, out_name, pat,
-                             latched, active_high):
-    """Moore KMP detector. state = longest pattern-prefix that is a suffix of the
-    stream so far (0..L). Output = (state == L). When `latched`, state L is ABSORBING
-    (self-loops forever until reset); otherwise the accept state is non-absorbing —
-    the KMP automaton steps through it, the textbook OVERLAPPING detector."""
-    L = len(pat)
-    f = _kmp_failure(pat)
-
-    def step(j, b):
-        # KMP automaton transition from matched-prefix length j on bit b (0<=j<L).
-        while j > 0 and b != pat[j]:
-            j = f[j]
-        if b == pat[j]:
-            j += 1
-        return j
-
-    def nxt(j, b):
-        if j == L:
-            if latched:
-                return L                              # absorbing accept (latched)
-            # overlapping: re-enter at the longest border, then step on b.
-            return _overlap_step(pat, f, b)
-        return min(step(j, b), L)
-
-    width = max(1, L.bit_length())
-    rst_lvl = rst if active_high else f"!{rst}"
-    edge = f"posedge {clk} or {'posedge' if active_high else 'negedge'} {rst}"
-    port_lines = [f"input {clk}", f"input {rst}", f"input {in_name}",
-                  f"output {out_name}"]
-    lines = [
-        "// program-SOLVED Moore sequence detector (KMP prefix automaton; free",
-        f"// internal encoding; {'latched' if latched else 'overlapping'});"
-        " deterministic, no AI.",
-        f"module {top}(",
-        "    " + ",\n    ".join(port_lines),
-        ");",
-        f"    localparam [{width-1}:0] ACCEPT = {width}'d{L};",
-        f"    reg [{width-1}:0] state, nstate;",
-        "    always @(*) begin",
-        "        case (state)",
-    ]
-    for s in range(L + 1):
-        n0, n1 = nxt(s, "0"), nxt(s, "1")
-        lines.append(
-            f"            {width}'d{s}: nstate = {in_name} ? "
-            f"{width}'d{n1} : {width}'d{n0};")
-    lines += [
-        f"            default: nstate = {width}'d0;",
-        "        endcase",
-        "    end",
-        f"    always @({edge}) begin",
-        f"        if ({rst_lvl}) state <= {width}'d0;",
-        "        else state <= nstate;",
-        "    end",
-        f"    assign {out_name} = (state == ACCEPT);",
-        "endmodule",
-        "",
-    ]
-    return "\n".join(lines)
-
-
-def _overlap_step(pat, f, b):
-    """For an OVERLAPPING detector at the full-match state L: the next state is the
-    KMP step from the longest proper border f[L] on the incoming bit b — i.e. the
-    matched window's longest suffix that is also a prefix is reused. Returns the new
-    matched-prefix length (0..L)."""
-    L = len(pat)
-    j = f[L]
-    while j > 0 and b != pat[j]:
-        j = f[j]
-    if b == pat[j]:
-        j += 1
-    return min(j, L)
+    return _synth_latched_sequence(prompt_text, _dia_module_name(prompt_text, top),
+                                   clk, rst, in_name, out_name)
 
 
 if __name__ == "__main__":

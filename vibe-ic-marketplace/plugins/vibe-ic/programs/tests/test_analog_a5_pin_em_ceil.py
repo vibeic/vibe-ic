@@ -8,6 +8,37 @@ from test_analog_a5_2d_bank import connected
 from test_analog_a5_pins_and_min_area import TECH_LEF
 
 
+@pytest.mark.parametrize('via', [5, 6], ids=['below', 'above'])
+def test_power_pin_contains_the_adjacent_pdk_via_landing(via):
+    rules = {
+        'metal_space_um': {n: .21 for n in range(1, 8)},
+        'metal_width_um': {n: .2 for n in range(1, 8)},
+        'metal_area_um2': {},
+        'via_width_um': {n: .2 for n in range(1, 7)},
+        'via_space_um': {n: .21 for n in range(1, 7)},
+        'via_surround_um': {(via, 6): .5}, 'via_surround_dir_um': {},
+        'metal_width_spacing_um': {},
+    }
+    rules['metal_width_um'][6] = 1.64
+    rules['via_width_um'][via] = .9
+    geo = a.Geo(rules, .21, 100, .3, .15)
+    facts = a.PdkFacts()
+    facts.tech_lef = a.tech_lef_layers(TECH_LEF)
+    spec, _ = a.pin_spec_for(['vp'], {'vdd': 'vp'}, {}, facts, geo)
+    plan = a.Plan()
+    sites = a.Sites([], geo)
+    plan.sites = sites
+    rail = (200, 985, 10000, 1015)
+    plan.paint('vp', 'metal2', *rail)
+    a._draw_pins(plan, ['vp'], {'vp': rail}, spec, geo, sites, 10000, 69)
+    strip = plan.pins[0]['strip_box']
+    x = (strip[0] + strip[2]) // 2
+    _, bars = a._pin_stack_boxes(x, 9000, via, via+1, geo, 1)
+    landing = bars[6]
+    assert strip[0] <= landing[0] and landing[2] <= strip[2], (strip, landing)
+    assert strip[1] <= landing[1] and landing[3] <= strip[3], (strip, landing)
+
+
 @pytest.mark.parametrize('rail_end,center', [(300, 1813), (6000, 1815)], ids=['short', 'long'])
 @pytest.mark.parametrize('current_ma,required_width', [(25.05, 167), (25.2, 168)], ids=['odd', 'even'])
 @pytest.mark.parametrize('corridor_width', [None, 166, 168], ids=['clear', 'narrow', 'exact-fit'])

@@ -188,10 +188,13 @@ distribution path convention, and this flow's own relative paths.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import fnmatch
 import glob
 import os
 import re
+from contextlib import contextmanager
 from math import floor, gcd, isfinite
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -388,114 +391,32 @@ def footprint(size_um: Tuple[float, float], orient: str,
 
 
 # ── DEF ─────────────────────────────────────────────────────────────────────
-_UNITS_RE = re.compile(r"^\s*UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;", re.M)
-_DIEAREA_RE = re.compile(r"^\s*DIEAREA\s+(.*?);", re.M | re.S)
-_POINT_RE = re.compile(r"\(\s*(-?\d+)\s+(-?\d+)\s*\)")
-_COMPONENT_RE = re.compile(r"^-\s+(?P<inst>\S+)\s+(?P<master>\S+)\b(?P<tail>.*)$",
-                           re.S)
-_PLACEMENT_RE = re.compile(
-    r"\+\s*(?P<status>PLACED|FIXED|COVER|UNPLACED)"
-    r"(?:\s*\(\s*(?P<x>-?\d+)\s+(?P<y>-?\d+)\s*\)\s*(?P<orient>\w+))?")
+@contextmanager
+def def_block(def_path: Path, *, odb_path=None, tech_lefs=(), lefs=()):
+    """Read the supplied physical view and keep its native database alive."""
+    import odb
+
+    database = odb.dbDatabase.create()
+    try:
+        if odb_path is not None:
+            with Path(odb_path).open("rb"):
+                pass
+            odb.read_db(database, str(odb_path))
+        else:
+            if not tech_lefs:
+                raise ValueError("Reading DEF requires its technology LEF")
+            for path in dict.fromkeys([*tech_lefs, *lefs]):
+                with Path(path).open("rb"):
+                    pass
+                odb.read_lef(database, str(path))
+            with Path(def_path).open("rb"):
+                pass
+            odb.read_def(database.getTech(), str(def_path))
+        yield database.getChip().getBlock()
+    finally:
+        odb.dbDatabase.destroy(database)
 
 
-class DefError(ValueError):
-    """The DEF could not be read as a DEF. Never swallowed into a verdict."""
-
-
-class Component:
-    __slots__ = ("instance", "master", "status", "x", "y", "orient")
-
-    def __init__(self, instance, master, status, x, y, orient):
-        self.instance, self.master, self.status = instance, master, status
-        self.x, self.y, self.orient = x, y, orient
-
-    @property
-    def placed(self) -> bool:
-        return (self.status in ("PLACED", "FIXED", "COVER")
-                and self.x is not None and self.y is not None)
-
-    def as_dict(self) -> Dict[str, object]:
-        return {"instance": self.instance, "master": self.master,
-                "status": self.status, "x": self.x, "y": self.y,
-                "orient": self.orient}
-
-
-class Def:
-    """The four DEF facts this step needs, and nothing else."""
-
-    def __init__(self, units, diearea, components, pins, design):
-        self.units = units
-        self.diearea = diearea
-        self.components = components
-        self.pins = pins
-        self.design = design
-
-    @property
-    def box(self) -> Tuple[int, int, int, int]:
-        xs = [p[0] for p in self.diearea]
-        ys = [p[1] for p in self.diearea]
-        return min(xs), min(ys), max(xs), max(ys)
-
-    @property
-    def n_die_corners(self) -> int:
-        """Corner cells a ring on THIS die needs.
-
-        A DEF states a rectangular die as two points and a rectilinear one as
-        its vertices. Derived from the die the run declares, never a constant.
-        """
-        return 4 if len(self.diearea) == 2 else len(self.diearea)
-
-
-def _section(text: str, name: str) -> str:
-    start = re.search(rf"^\s*{name}\s+\d+\s*;", text, re.M)
-    if not start:
-        return ""
-    end = re.search(rf"^\s*END\s+{name}\b", text[start.end():], re.M)
-    return (text[start.end():start.end() + end.start()] if end
-            else text[start.end():])
-
-
-def parse_def(text: str) -> Def:
-    """Parse the DEF facts this step uses. Raises `DefError` on a non-DEF."""
-    m_units = _UNITS_RE.search(text)
-    if not m_units:
-        raise DefError("no `UNITS DISTANCE MICRONS` record")
-    m_die = _DIEAREA_RE.search(text)
-    if not m_die:
-        raise DefError("no `DIEAREA` record")
-    pts = [(int(a), int(b)) for a, b in _POINT_RE.findall(m_die.group(1))]
-    if len(pts) < 2:
-        raise DefError(f"`DIEAREA` declares {len(pts)} point(s), needs >= 2")
-
-    components: Dict[str, Component] = {}
-    for entry in _section(text, "COMPONENTS").split(";"):
-        entry = entry.strip()
-        if not entry.startswith("-"):
-            continue
-        m = _COMPONENT_RE.match(entry)
-        if not m:
-            continue
-        pl = _PLACEMENT_RE.search(m.group("tail"))
-        components[m.group("inst")] = Component(
-            m.group("inst"), m.group("master"),
-            pl.group("status") if pl else "UNPLACED",
-            int(pl.group("x")) if pl and pl.group("x") else None,
-            int(pl.group("y")) if pl and pl.group("y") else None,
-            pl.group("orient") if pl else None)
-
-    pins: List[str] = []
-    for entry in _section(text, "PINS").split(";"):
-        entry = entry.strip()
-        if entry.startswith("-") and entry[1:].split():
-            pins.append(entry[1:].split()[0])
-
-    m_design = re.search(r"^\s*DESIGN\s+(\S+)\s*;", text, re.M)
-    return Def(int(m_units.group(1)), pts, components, pins,
-               m_design.group(1) if m_design else None)
-
-
-def read_def(path: Path) -> Def:
-    return parse_def(path.read_text(errors="replace"))
 
 
 def nearest_side(cx: float, cy: float,
@@ -513,56 +434,20 @@ def nearest_side(cx: float, cy: float,
 
 
 # ── LEF ─────────────────────────────────────────────────────────────────────
-_MACRO_RE = re.compile(r"^\s*MACRO\s+(\S+)", re.M)
-_SITE_DECL_RE = re.compile(r"^\s*SITE\s+(\S+)\s*$", re.M)
-_SIZE_RE = re.compile(r"^\s*SIZE\s+([0-9.]+)\s+BY\s+([0-9.]+)\s*;", re.M)
-_CLASS_RE = re.compile(r"^\s*CLASS\s+([A-Za-z_]+)", re.M)
+@contextmanager
+def lef_database(lefs: Sequence[Path], tech_lefs: Sequence[Path] = ()):
+    """Read selected LEFs with OpenDB and retain their native object lifetime."""
+    import odb
 
-
-def parse_lef_macros(text: str) -> Dict[str, Tuple[float, float]]:
-    """`{macro: (width_um, height_um)}` for every MACRO carrying a SIZE."""
-    out: Dict[str, Tuple[float, float]] = {}
-    hits = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        # Bound the body at this macro's own END. Without it a SITE declared
-        # between two MACROs would lend the first macro its SIZE.
-        stop = re.compile(rf"^\s*END\s+{re.escape(m.group(1))}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        s = _SIZE_RE.search(text, m.end(), end)
-        if s:
-            out[m.group(1)] = (float(s.group(1)), float(s.group(2)))
-    return out
-
-
-def parse_lef_macro_classes(text: str) -> Dict[str, str]:
-    """`{macro: CLASS}` for every MACRO carrying one, e.g. "PAD INOUT".
-
-    THE CLASS IS WHAT SAYS WHAT A MASTER IS FOR. `parse_lef_macros` above
-    returns geometry, and geometry cannot distinguish an input pad from a
-    filler from a corner: in one open 5 V IO library eight masters are all 75.0 x 350.0
-    and they are `PAD INOUT`, `PAD INPUT` and `PAD POWER`. A producer choosing
-    a master for a port direction needs the class and nothing else does the
-    job. Same body-bounding as `parse_lef_macros`, for the same reason.
-
-    Whitespace inside the class is collapsed to single spaces so
-    "CLASS  PAD   INOUT ;" and "CLASS PAD INOUT ;" are one string.
-    """
-    out: Dict[str, str] = {}
-    hits = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(m.group(1))}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        c = re.compile(r"^\s*CLASS\s+([^;]+);", re.M).search(
-            text, m.end(), end)
-        if c:
-            out[m.group(1)] = " ".join(c.group(1).split()).upper()
-    return out
+    database = odb.dbDatabase.create()
+    try:
+        for path in (*tech_lefs, *lefs):
+            with Path(path).open("rb"):
+                pass
+            odb.read_lef(database, str(path))
+        yield database
+    finally:
+        odb.dbDatabase.destroy(database)
 
 
 #: `set ::env(PAD_PLACE_IO_TERMINALS) "<master>/<terminal> ..."` — the PDK's
@@ -604,103 +489,6 @@ def io_terminals(configs: Sequence[Path],
                     continue
                 master = prefix + tail[1]
             out[master] = e.group("pin")
-    return out
-
-
-_PIN_RE = re.compile(r"^\s*PIN\s+(\S+)", re.M)
-_LAYER_RE = re.compile(r"^\s*LAYER\s+(\S+)\s*;", re.M)
-_RECT_RE = re.compile(
-    r"^\s*RECT\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s*;",
-    re.M)
-
-
-def parse_lef_pin_ports(text: str
-                        ) -> Dict[str, Dict[str, List[Tuple[str, Tuple[
-                            float, float, float, float]]]]]:
-    """`{macro: {pin: [(layer, (x1, y1, x2, y2) in um), ...]}}`.
-
-    The geometry a pad presents to the outside world. Every RECT is kept with
-    the LAYER most recently named inside its PORT, which is how LEF scopes
-    them; a PORT that names no layer contributes nothing rather than
-    inheriting the previous pin's.
-    """
-    out: Dict[str, Dict[str, List[Tuple[str, Tuple[
-        float, float, float, float]]]]] = {}
-    macros = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(macros):
-        name = m.group(1)
-        end = macros[i + 1].start() if i + 1 < len(macros) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(name)}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        body = text[m.end():end]
-        pins: Dict[str, List[Tuple[str, Tuple[float, float, float,
-                                              float]]]] = {}
-        hits = list(_PIN_RE.finditer(body))
-        for j, ph in enumerate(hits):
-            pin = ph.group(1)
-            pend = hits[j + 1].start() if j + 1 < len(hits) else len(body)
-            pstop = re.compile(rf"^\s*END\s+{re.escape(pin)}\b",
-                               re.M).search(body, ph.end(), pend)
-            if pstop:
-                pend = pstop.start()
-            pbody = body[ph.end():pend]
-            rects: List[Tuple[str, Tuple[float, float, float, float]]] = []
-            layer: Optional[str] = None
-            for tok in re.finditer(
-                    r"^\s*(?:LAYER\s+(?P<layer>\S+)\s*;|RECT\s+"
-                    r"(?P<x1>-?[0-9.]+)\s+(?P<y1>-?[0-9.]+)\s+"
-                    r"(?P<x2>-?[0-9.]+)\s+(?P<y2>-?[0-9.]+)\s*;)",
-                    pbody, re.M):
-                if tok.group("layer"):
-                    layer = tok.group("layer")
-                elif layer is not None:
-                    rects.append((layer, (
-                        float(tok.group("x1")), float(tok.group("y1")),
-                        float(tok.group("x2")), float(tok.group("y2")))))
-            if rects:
-                pins[pin] = rects
-        if pins:
-            out[name] = pins
-    return out
-
-
-def parse_lef_pin_roles(text: str) -> Dict[str, Dict[str, Tuple[str, str]]]:
-    """`{macro: {pin: (DIRECTION, USE)}}` — what each pin of a master IS.
-
-    `parse_lef_pin_ports` above answers WHERE a pin is; this answers WHAT it
-    is for, which is the half a producer needs to decide which pin faces the
-    core. A pin declaring neither is omitted rather than defaulted: "the LEF
-    did not say" and "the LEF said INPUT" are different facts.
-    """
-    out: Dict[str, Dict[str, Tuple[str, str]]] = {}
-    macros = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(macros):
-        name = m.group(1)
-        end = macros[i + 1].start() if i + 1 < len(macros) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(name)}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        body = text[m.end():end]
-        pins: Dict[str, Tuple[str, str]] = {}
-        hits = list(_PIN_RE.finditer(body))
-        for j, ph in enumerate(hits):
-            pin = ph.group(1)
-            pend = hits[j + 1].start() if j + 1 < len(hits) else len(body)
-            pstop = re.compile(rf"^\s*END\s+{re.escape(pin)}\b",
-                               re.M).search(body, ph.end(), pend)
-            if pstop:
-                pend = pstop.start()
-            pbody = body[ph.end():pend]
-            d = re.search(r"^\s*DIRECTION\s+(\S+)\s*;", pbody, re.M)
-            u = re.search(r"^\s*USE\s+(\S+)\s*;", pbody, re.M)
-            if d or u:
-                pins[pin] = (d.group(1).upper() if d else "",
-                             u.group(1).upper() if u else "")
-        if pins:
-            out[name] = pins
     return out
 
 
@@ -987,46 +775,6 @@ def bond_resistor_paths(subckts, cell: str, bond: str) -> Dict[str, List[str]]:
     return {port: paths[port] for port in ports if port != bond and port in paths}
 
 
-def parse_verilog_rail_bridges(text: str) -> Dict[str, List[Tuple[str, str]]]:
-    """Identity connections of a PDK model made only of inouts and assigns.
-
-    An expression, conditional or active device model is not a connector.
-    The caller still verifies these terminals against the selected IO LEF
-    and Liberty voltages and must instantiate the declared connector.
-    """
-    import _hdl_code_text as hct
-    code = hct.strip_hdl_comments_and_strings(text)
-    out = {}
-    for module in _V_MODULE_RE.finditer(code):
-        body = re.sub(r"^\s*\([^;]*\)\s*;", "", module.group(2), count=1)
-        inouts = set()
-        def declaration(match):
-            inouts.update(x.strip() for x in match.group(1).split(","))
-            return ""
-        body = re.sub(r"\binout\s+([A-Za-z_][\w\s,]*)\s*;", declaration, body)
-        pairs = []
-        def connection(match):
-            pairs.append((match.group(1), match.group(2)))
-            return ""
-        body = re.sub(r"\bassign\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*;",
-                      connection, body)
-        if not body.strip() and pairs and all(a in inouts and b in inouts
-                                             for a, b in pairs):
-            out[module.group(1)] = pairs
-    return out
-
-
-# ── BUSSED PORTS of the IO library's own Verilog ──────────────────────────
-# A LEF lists a bus bit by bit (`DM[0]`, `DM[1]`, ...) and says nothing about
-# which end is the MSB; a named connection cannot select one bit. The IO
-# library's Verilog declares the range, so it is what a concatenation is
-# ordered by.
-_V_MODULE_RE = re.compile(r"\bmodule\s+([A-Za-z_]\w*)(.*?)\bendmodule\b", re.S)
-_V_BUS_DECL_RE = re.compile(
-    r"\b(?:input|output|inout)\s+(?:(?:wire|reg|tri|logic|signed)\s+)*"
-    r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*([A-Za-z_][\w\s,]*?)\s*(?=[;,)])")
-
-
 def discover_io_verilog(pdk_root: Optional[str] = None,
                         pdk: Optional[str] = None, reader=None) -> List[Path]:
     """The IO library's Verilog models, sibling `verilog/` of its `lef/`."""
@@ -1039,26 +787,95 @@ def discover_io_verilog(pdk_root: Optional[str] = None,
     return list(out.values())
 
 
-def parse_verilog_bus_ports(text: str) -> Dict[str, Dict[str, Tuple[int, int]]]:
-    """`{module: {port: (msb, lsb)}}` for every port declared with a constant
-    integer range. Comments and strings are blanked first; a range that is not
-    two integer literals is not read (its bits stay undeclared)."""
-    import _hdl_code_text as _hct
-    code = _hct.strip_hdl_comments_and_strings(text)
-    out: Dict[str, Dict[str, Tuple[int, int]]] = {}
-    for m in _V_MODULE_RE.finditer(code):
-        buses: Dict[str, Tuple[int, int]] = {}
-        for d in _V_BUS_DECL_RE.finditer(m.group(2)):
-            rng = (int(d.group(1)), int(d.group(2)))
-            for name in re.split(r"\s*,\s*", d.group(3).strip()):
-                if re.fullmatch(r"[A-Za-z_]\w*", name) and name not in (
-                        "input", "output", "inout"):
-                    buses.setdefault(name, rng)
-        if buses:
-            out.setdefault(m.group(1), {}).update(
-                {k: v for k, v in buses.items()
-                 if k not in out.get(m.group(1), {})})
-    return out
+
+@contextmanager
+def verilog_design(paths, *, defines=(), include_dirs=(), top=None, options=()):
+    """Keep native port or selected-body objects inside their owning Design."""
+    from pyosys import libyosys as ys
+    from librelane.scripts.pyosys import ys_common  # noqa: F401
+
+    design = ys.Design()
+    files = [str(path) for path in paths]
+    try:
+        if files:
+            for path in files:
+                with Path(path).open("rb"):
+                    pass
+            if top is None:
+                design.add_blackbox_models(files, includes=include_dirs, defines=defines)
+            else:
+                design.read_verilog_files(
+                    files, top=top, synth_parameters=(), includes=include_dirs,
+                    defines=defines, use_slang=True,
+                    slang_arguments=("--no-proc", *options))
+        yield design
+    finally:
+        design.reset()
+
+
+def rail_connections(module):
+    """Direct scalar inout identities, or None when the native body is unproven."""
+    if (any(name.str() == "\\blackbox" and module.get_bool_attribute(name)
+            for name in module.attributes) or module.processes or module.memories):
+        return None
+    wires = list(module.wires_.values())
+    if not wires or any(not wire.port_input or not wire.port_output or wire.width != 1
+                        for wire in wires):
+        return None
+    ports = {name.str() for name in module.ports}
+    assignments = list(module.connections())
+    for cell in module.cells_.values():
+        if cell.type.str() != "$buf":
+            return None
+        connections = {name.str(): signal for name, signal in cell.connections().items()}
+        if set(connections) != {"\\A", "\\Y"}:
+            return None
+        assignments.append((connections["\\Y"], connections["\\A"]))
+    pairs = []
+    for left, right in assignments:
+        left_bits, right_bits = list(left.bits()), list(right.bits())
+        if len(left_bits) != 1 or len(right_bits) != 1:
+            return None
+        bits = [left_bits[0], right_bits[0]]
+        if any(bit.wire is None or bit.offset != 0 or bit.wire.name.str() not in ports
+               for bit in bits):
+            return None
+        pairs.append(tuple(bit.wire.name.str().removeprefix("\\") for bit in bits))
+    return sorted(pairs)
+
+
+def rail_model_connections(paths, top, *, defines=(), include_dirs=(), options=()):
+    """An optional body query may fail natively without terminating its caller."""
+    import json
+    import subprocess
+    import sys
+    import vibeic_temp as tempfile
+
+    if not paths:
+        return None
+    request = {"paths": [str(path) for path in paths], "top": top,
+               "defines": list(defines), "include_dirs": [str(path) for path in include_dirs],
+               "options": list(options)}
+    code = """import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from _pad_ring import verilog_design, rail_connections
+request = json.loads(sys.argv[2])
+with verilog_design(**request) as design:
+    result = rail_connections(design.modules_["\\\\" + request["top"]])
+Path(sys.argv[3]).write_text(json.dumps(result))
+"""
+    with tempfile.TemporaryDirectory(prefix="rail_model_") as folder:
+        result = Path(folder) / "connections.json"
+        process = subprocess.run(
+            [sys.executable, "-c", code, str(Path(__file__).parent), json.dumps(request), str(result)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if process.stdout:
+            print(process.stdout, file=sys.stderr, end="")
+        if process.returncode or not result.is_file():
+            return None
+        pairs = json.loads(result.read_text())
+        return [tuple(pair) for pair in pairs] if pairs is not None else None
 
 
 _LITERAL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -1323,29 +1140,6 @@ def orient_rect(rect: Tuple[float, float, float, float], orient: str,
     """
     w, h = size
     return _ORIENT_RECT[orient](rect[0], rect[1], rect[2], rect[3], w, h)
-
-
-def parse_lef_sites(text: str) -> Dict[str, Dict[str, object]]:
-    """`{site: {"class": str, "size": (w_um, h_um)}}` for standalone SITEs.
-
-    Only the top-level `SITE <name>` declaration form is read; the `SITE
-    <name> ;` reference inside a MACRO names a site, it does not declare one.
-    """
-    out: Dict[str, Dict[str, object]] = {}
-    hits = list(_SITE_DECL_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        body = text[m.end():end]
-        stop = re.search(rf"^\s*END\s+{re.escape(m.group(1))}\b", body, re.M)
-        if stop:
-            body = body[:stop.start()]
-        s = _SIZE_RE.search(body)
-        c = _CLASS_RE.search(body)
-        out[m.group(1)] = {
-            "class": (c.group(1).upper() if c else ""),
-            "size": ((float(s.group(1)), float(s.group(2))) if s else None),
-        }
-    return out
 
 
 #: `dict set ::env(PAD_FAKE_SITES) "<site>" "<width_um>, <height_um>"`, the
@@ -1990,7 +1784,8 @@ class IoLibrary:
     """
 
     def __init__(self, lefs: Sequence[Path],
-                 site_declarations: Sequence[Path] = (), reader=None):
+                 site_declarations: Sequence[Path] = (), reader=None, *,
+                 tech_lefs: Sequence[Path] = ()):
         self.lefs = list(lefs)
         self.masters: Dict[str, Tuple[float, float]] = {}
         self.sites: Dict[str, Dict[str, object]] = {}
@@ -2002,12 +1797,18 @@ class IoLibrary:
         self.unread_lefs: List[Path] = []
         for lef in self.lefs:
             try:
-                text = _ask(lef, "read", reader=reader)
+                with lef_database([lef], tech_lefs) as database:
+                    for library in database.getLibs():
+                        units = database.getTech().getDbUnitsPerMicron()
+                        self.masters.update({master.getName(): (
+                            master.getWidth() / units, master.getHeight() / units)
+                            for master in library.getMasters()})
+                        self.sites.update({site.getName(): {
+                            "class": site.getClass(),
+                            "size": (site.getWidth() / units, site.getHeight() / units)}
+                            for site in library.getSites()})
             except OSError:
                 self.unread_lefs.append(lef)
-                continue
-            self.masters.update(parse_lef_macros(text))
-            self.sites.update(parse_lef_sites(text))
 
         self.site_declarations = list(site_declarations)
         self.declared_sites: Dict[str, Dict[str, object]] = {}

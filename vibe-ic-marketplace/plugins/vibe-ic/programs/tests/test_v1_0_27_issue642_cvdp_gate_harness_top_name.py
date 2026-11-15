@@ -75,7 +75,7 @@ def test_id_derived_mismatch_is_advisory_not_blocked(tmp_path):
                            "output b);\n  assign b = a;\nendmodule\n```\n"}])
     assert recs[0]["verdict"] == "PASS"
     assert "cvdp_copilot_16qam_mapper_0001" in passed
-    assert any("module-name-conformance" in n
+    assert not any("module-name-conformance" in n
                for n in recs[0].get("notes", []))
     assert "filename_conformance" not in recs[0]
 
@@ -170,12 +170,12 @@ def test_non_cvdp_id_imposes_no_requirement_NOLEAK(tmp_path):
 # ── (3) helper unit: id → id-derived advisory top ─────────────────────────────
 
 @pytest.mark.parametrize("rid,expected", [
-    ("cvdp_copilot_bus_arbiter_0001", "cvdp_copilot_bus_arbiter"),
-    ("cvdp_copilot_ethernet_parser_0042", "cvdp_copilot_ethernet_parser"),
+    ("cvdp_copilot_bus_arbiter_0001", None),
+    ("cvdp_copilot_ethernet_parser_0042", None),
     # no variant suffix → returned as-is
-    ("cvdp_copilot_axis_image_border_gen", "cvdp_copilot_axis_image_border_gen"),
+    ("cvdp_copilot_axis_image_border_gen", None),
     # name with an embedded number, real variant stripped
-    ("cvdp_copilot_axi4_lite_0007", "cvdp_copilot_axi4_lite"),
+    ("cvdp_copilot_axi4_lite_0007", None),
     # non-CVDP id → no requirement
     ("my_design_42", None),
     ("bus_arbiter", None),

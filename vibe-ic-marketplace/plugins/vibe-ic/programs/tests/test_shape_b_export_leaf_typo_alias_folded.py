@@ -35,30 +35,6 @@ def _write(d: Path, name: str, body: str) -> Path:
     return p
 
 
-def test_separate_file_leaf_typo_alias_is_folded(tmp_path):
-    rtl = tmp_path / "rtl"
-    rtl.mkdir()
-    # leaf (typo spelling) in one file
-    _write(rtl, "fixed_point_substractor.v",
-           "module fixed_point_substractor #(parameter Q=8, parameter N=16)\n"
-           " (input [N-1:0] a, input [N-1:0] b, output [N-1:0] c);\n"
-           "  assign c = a - b;\nendmodule\n")
-    # canonical-spelling alias wrapper in a SEPARATE file (as the runner emits)
-    _write(rtl, "fixed_point_subtractor.v",
-           "module fixed_point_subtractor #(parameter Q=8, parameter N=16)\n"
-           " (input [N-1:0] a, input [N-1:0] b, output [N-1:0] c);\n"
-           "  fixed_point_substractor #(.Q(Q),.N(N)) u (.a(a),.b(b),.c(c));\n"
-           "endmodule\n")
-    samples = tmp_path / "samples"
-    res = EX.export(rtl, "fixed_point_substractor", samples)
-    assert res.get("verdict") == "PASS", res
-    out = (samples / "fixed_point_substractor.v").read_text()
-    mods = _module_names(out)
-    assert "fixed_point_substractor" in mods
-    assert "fixed_point_subtractor" in mods, \
-        "the separate-file canonical-spelling alias must be folded into the sample"
-
-
 def test_no_typo_leaf_is_a_noop(tmp_path):
     """§4.05 no-leak: a correctly-spelled leaf with an unrelated sibling file is
     NOT altered — the fold fires only for a genuine typo."""
@@ -98,6 +74,10 @@ def test_unrelated_canonical_module_not_folded(tmp_path):
     assert mods == {"substractor"}
 
 
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
+
+
 def test_multi_module_alias_file_no_duplicate(tmp_path):
     """Step-2.7 (LOW): the alias FILE may carry more than the wrapper. Folding it
     whole could re-declare a sub-module already in the sample → duplicate-module
@@ -122,7 +102,3 @@ def test_multi_module_alias_file_no_duplicate(tmp_path):
     decls = _re.findall(r"\bmodule\s+(\w+)", out)
     dups = [m for m in set(decls) if decls.count(m) > 1]
     assert not dups, f"fold must never create a duplicate module decl: {dups}"
-
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q"]))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -107,9 +108,9 @@ def inputs(project, tool):
     files = [Path(p) if Path(p).is_absolute() else project / p for p in tool.get("rtl", [])]
     top = tool.get("top")
     if files and top:
-        return RTLInputs(files, top, design_parameters(project))
-    produced, declared, parameters = resolve_rtl_inputs(project)
-    return RTLInputs(files or produced, top or declared, parameters)
+        return RTLInputs(files, top, design_parameters(project, top=top))
+    produced, selected, parameters = resolve_rtl_inputs(project, top=top)
+    return RTLInputs(files or produced, selected, parameters)
 
 
 def cdc(project, directory, tool, commands, *, state=None, config=None):
@@ -128,7 +129,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
         from lec_post_layout_check import _LIB_CELL_RE, _NETLIST_MODULE_RE
         from sdf_gate_sim import missing_empty_cell_stubs, netlist_used_cells
         from flow_chip_inputs import _paths
-        from _pad_ring import parse_lef_macro_classes, parse_lef_pin_roles
+        from _pad_ring import lef_database
         netlist = state.get("nl") if state is not None else None
         if not netlist or not Path(netlist).is_file():
             return commands.result(detail="Implemented CDC needs the native State netlist and Liberty models.")
@@ -161,33 +162,38 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                 if not path.is_file():
                     continue
                 lef = path.read_text()
-                classes = parse_lef_macro_classes(lef)
                 delimiters = re.search(r'BUSBITCHARS\s+"(.)(.)"\s*;', lef)
                 left, right = delimiters.groups() if delimiters else ("[", "]")
-                bit_pin = re.compile(r"(.+)" + re.escape(left) + r"([0-9]+)" + re.escape(right) + r"$")
-                for master, pins in parse_lef_pin_roles(lef).items():
-                    if master not in used - defined or (key != "PAD_LEFS"
-                            and not classes.get(master, "").startswith("PAD")):
-                        continue
-                    if any(direction not in {"INPUT", "OUTPUT", "INOUT"} for direction, _ in pins.values()):
-                        continue
-                    ports, buses = [], {}
-                    for pin, (direction, _) in pins.items():
-                        match = bit_pin.fullmatch(pin)
-                        if match:
-                            buses.setdefault(match[1], []).append((int(match[2]), direction))
-                        else:
-                            ports.append(f"{direction.lower()} \\{pin} ")
-                    if any(len({direction for _, direction in bits}) != 1
-                           or {index for index, _ in bits} != set(range(min(index for index, _ in bits),
-                                                                       max(index for index, _ in bits) + 1))
-                           for bits in buses.values()):
-                        continue
-                    for name, bits in buses.items():
-                        lo, hi = min(index for index, _ in bits), max(index for index, _ in bits)
-                        ports.append(f"{bits[0][1].lower()} [{hi}:{lo}] \\{name} ")
-                    pad_stubs[master] = f"(* blackbox *) module \\{master} (" + ", ".join(ports) + "); endmodule"
-                    defined.add(master)
+                with lef_database([path]) as database:
+                    for library in database.getLibs():
+                        bit_pin = re.compile(r"(.+)" + re.escape(left) + r"([0-9]+)" + re.escape(right) + r"$")
+                        for cell in library.getMasters():
+                            master = cell.getName()
+                            kind = str(cell.getType()).replace("_", " ")
+                            pins = {pin.getName(): (str(pin.getIoType()), str(pin.getSigType()))
+                                    for pin in cell.getMTerms()}
+                            if master not in used - defined or (key != "PAD_LEFS"
+                                    and not kind.startswith("PAD")):
+                                continue
+                            if any(direction not in {"INPUT", "OUTPUT", "INOUT"} for direction, _ in pins.values()):
+                                continue
+                            ports, buses = [], {}
+                            for pin, (direction, _) in pins.items():
+                                match = bit_pin.fullmatch(pin)
+                                if match:
+                                    buses.setdefault(match[1], []).append((int(match[2]), direction))
+                                else:
+                                    ports.append(f"{direction.lower()} \\{pin} ")
+                            if any(len({direction for _, direction in bits}) != 1
+                                   or {index for index, _ in bits} != set(range(min(index for index, _ in bits),
+                                                                               max(index for index, _ in bits) + 1))
+                                   for bits in buses.values()):
+                                continue
+                            for name, bits in buses.items():
+                                lo, hi = min(index for index, _ in bits), max(index for index, _ in bits)
+                                ports.append(f"{bits[0][1].lower()} [{hi}:{lo}] \\{name} ")
+                            pad_stubs[master] = f"(* blackbox *) module \\{master} (" + ", ".join(ports) + "); endmodule"
+                            defined.add(master)
         stubs = missing_empty_cell_stubs(text, used - defined, "")
         models = []
         if stubs or pad_stubs:
@@ -236,14 +242,18 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
 
 def testbenches(project, tool):
     if tool.get("testbenches"):
-        return [Path(p) if Path(p).is_absolute() else project / p for p in tool["testbenches"]]
+        paths = [Path(p) if Path(p).is_absolute() else project / p for p in tool["testbenches"]]
+        # Explicit producer/consumer paths include generated directed benches in
+        # the current run directory. Only automatic discovery is project-bounded.
+        return paths
     from testbench_gen import is_unit_tb
     paths = []
     for name in ("sim", "sim_unit", "sim_full_stack", "sim_professional"):
         root = project / "phase2/stage1" / name
         for pattern in ("*.v", "*.sv", "tb*.py"):
             paths.extend(p for p in sorted(root.rglob(pattern))
-                         if not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
+                         if p.resolve().is_relative_to(project.resolve())
+                         and not any(part in {"build", "obj_dir", "sim_build", "cov_build"} for part in p.parts)
                          and (p.name.startswith("tb") or is_unit_tb(p)))
     return list(dict.fromkeys(paths))
 
@@ -340,10 +350,20 @@ def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *, 
                          *(["WAVES=1", "FST=-vcd"] if waves and simulator == "icarus" else [])], cwd=directory)
 
 
+def _simulation_failures(text):
+    from sdf_gate_sim import parse_l10_case_stdout, parse_sim_stdout
+
+    parsed = parse_l10_case_stdout(text)
+    if parsed["verdict"] is None:
+        parsed = parse_sim_stdout(text)
+    if parsed["verdict"] is not None and parsed["total"] > 0:
+        return parsed["total"] - parsed["passed"]
+    return None
+
+
 def simulation(project, directory, tool, commands):
     import verilator_coverage_measure as coverage
     from _sim_results_bridge import parse_junit
-    from sdf_gate_sim import parse_l10_case_stdout, parse_sim_stdout
     files, top, parameters = inputs(project, tool)
     if files:
         from testbench_gen import emit_unit_tbs
@@ -391,9 +411,14 @@ def simulation(project, directory, tool, commands):
 
     def invoke(argv, cwd):
         nonlocal coverage_run
-        from flow_config import parameterized_command
-        argv = parameterized_command(argv, parameters)
+        from flow_config import design_parameters, parameterized_command
+        flag = {"verilator": "--top-module", "iverilog": "-s"}.get(Path(argv[0]).name)
+        binding = (design_parameters(project, top=str(argv[argv.index(flag) + 1]))
+                   if flag in argv else parameters)
+        argv = parameterized_command(argv, binding)
         if argv[0] == "verilator":
+            if failures is None:
+                argv[1:1] = ["--dump-tree-json", "--dumpi-tree-json", "3"]
             argv = [argv[0], *["-I" + str(path) for path in include_dirs
                               if "-I" + str(path) not in argv], *argv[1:]]
         completed = commands.run(argv, cwd)
@@ -406,8 +431,11 @@ def simulation(project, directory, tool, commands):
         run = directory / f"testbench_{index + 1}"
         run.mkdir()
         failures = None
+        data = None
         coverage_run = None
         simulator = "Icarus"
+        measured_verilator = False
+        functional_failures = None
         frontend_record = len(commands.records)
         if tb.suffix == ".py":
             if not top or not shutil.which("cocotb-config"):
@@ -434,19 +462,18 @@ def simulation(project, directory, tool, commands):
                 dats.append(data)
         else:
             executable = run / "functional.vvp"
-            from flow_config import parameter_args
-            compiled = commands.run(["iverilog", "-g2012", "-s", coverage._tb_top_module(tb),
-                *parameter_args(parameters, "iverilog", coverage._tb_top_module(tb)),
+            from flow_config import design_parameters, parameter_args
+            bench_top = coverage._tb_top_module(tb)
+            binding = design_parameters(project, top=bench_top)
+            compiled = commands.run(["iverilog", "-g2012", "-s", bench_top,
+                *parameter_args(binding, "iverilog", bench_top),
                 "-o", executable, *["-I" + str(path) for path in include_dirs], *files, tb])
             elaborated = compiled is not None and compiled.returncode == 0
             functional = (commands.run(["vvp", executable], cwd=tb.parent)
                           if compiled is not None and compiled.returncode == 0 else compiled)
             if functional is not None and compiled is not None and compiled.returncode == 0:
-                parsed = parse_l10_case_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is None:
-                    parsed = parse_sim_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is not None and parsed["total"] > 0:
-                    failures = parsed["total"] - parsed["passed"]
+                failures = _simulation_failures(functional.stdout + functional.stderr)
+            functional_failures = failures
             try:
                 data = coverage.verilate_tb_and_run(list(map(str, files)), str(tb),
                     str(run / "build"), str(run), exec_fn=invoke, build_jobs=min(8, container_cpus()))
@@ -457,22 +484,38 @@ def simulation(project, directory, tool, commands):
             if not elaborated and coverage_run is not None:
                 simulator, functional = "Verilator", coverage_run
                 frontend_failures.add(frontend_record)
-                parsed = parse_l10_case_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is None:
-                    parsed = parse_sim_stdout(functional.stdout + functional.stderr)
-                if parsed["verdict"] is not None and parsed["total"] > 0:
-                    failures = parsed["total"] - parsed["passed"]
+                failures = _simulation_failures(functional.stdout + functional.stderr)
+                functional_failures = failures
+            if failures is None and coverage_run is not None and data is not None and Path(data).is_file():
+                from _native_check_counts import measure
+                failures = measure(run / "build", data, tb.resolve(), top, coverage_run.returncode)
+                if failures == 0 and re.search(r"(?im)^\s*(?:\*\*\s*)?(?:FATAL|ERROR)\b",
+                                             coverage_run.stdout + coverage_run.stderr):
+                    failures = None
+                measured_verilator = True
+                reports.extend(sorted((run / "build").glob("*_coverage.tree.json")))
+                reports.extend(sorted((run / "build").glob("*.tree.meta.json")))
+                if simulator == "Verilator":
+                    functional_failures = failures
+        if tb.suffix == ".py":
+            functional_failures = failures
         if failures is not None:
             assertions.append(failures)
+        execution_only = measured_verilator and simulator == "Icarus"
         native_steps.extend([
-            {"name": simulator + ".Functional", "ran": functional is not None,
+            {"name": simulator + (".Execution" if execution_only else ".Functional"), "ran": functional is not None,
              "exit_code": functional.returncode if functional is not None else None,
-             "status": ("FAIL" if functional.returncode or failures
-                        else "PASS" if failures == 0 else "NOT_MEASURED") if functional is not None else "NOT_MEASURED"},
+             "status": ("FAIL" if functional.returncode or functional_failures
+                        else "PASS" if execution_only or functional_failures == 0 else "NOT_MEASURED") if functional is not None else "NOT_MEASURED"},
             {"name": "Verilator.Coverage", "ran": completed is not None,
              "exit_code": (getattr(completed, "returncode", 0) if completed is not None else None),
              "status": "PASS" if completed is not None and not getattr(completed, "returncode", 0)
                        else "NOT_MEASURED"}])
+        if measured_verilator and simulator != "Verilator":
+            native_steps.append({"name": "Verilator.Functional", "ran": True,
+                "exit_code": coverage_run.returncode,
+                "status": "FAIL" if coverage_run.returncode or failures else
+                          "PASS" if failures == 0 else "NOT_MEASURED"})
         reports.extend(dats[-1:])
     metrics = {}
     if commands.records and not any(r["exit_code"] for i, r in enumerate(commands.records)
@@ -514,10 +557,11 @@ def formal(project, directory, tool, commands):
     from formal_harness_gen import _resolve_top
 
     authored = {}
-    from flow_config import design_parameters
+    from flow_config import design_parameters, native_parameters
     from formal_property_run import bind_sby_parameters, rebind_sby_project_paths
-    parameters = design_parameters(project)
     declared_top = _resolve_top([], tool.get("top"), project)
+    runtime_file = project / "work/flow/native_overrides.json"
+    runtime_parameters = native_parameters(json.loads(runtime_file.read_text()) if runtime_file.is_file() else {})
     configured = tool.get("properties", [])
     paths = [Path(p) if Path(p).is_absolute() else project / p for p in configured]
     if not paths:
@@ -539,6 +583,7 @@ def formal(project, directory, tool, commands):
             paths = [path]
     if not paths or any(not path.is_file() for path in paths):
         return commands.result(detail="The owner program has not emitted a native formal .sby input.")
+    deck_names = Counter(path.name for path in paths)
     statuses, covers, reports, required, observed, native_steps, scope, proof_scopes = [], [], [], [], [], [], [], []
     frontend_failures = set()
     unmodeled_inputs = set()
@@ -620,13 +665,15 @@ def formal(project, directory, tool, commands):
         native_steps.append({"name": key + ".Cover", "ran": result is not None,
             "exit_code": result.returncode if result is not None else None,
             "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
-            "deck": source.name, "task": task, "mode": "cover",
+            "deck": deck_name, "deck_path": deck_path, "task": task, "mode": "cover",
             "model": str(cells), "status_file": str(status_file),
             "property_xml": str(destination / "cover.xml")})
         reports.extend([cells, selected, deck, *sorted(destination.rglob("status"))])
         return assertions
 
     for index, source in enumerate(paths):
+        deck_path = source.relative_to(project).as_posix() if source.is_relative_to(project) else str(source)
+        deck_name = deck_path if deck_names[source.name] > 1 else source.name
         native_source = source
         rebound = rebind_sby_project_paths(source.read_text(), project)
         if rebound != source.read_text():
@@ -636,7 +683,10 @@ def formal(project, directory, tool, commands):
         model_text = _model_texts(native_source, source.parent, None)
         _ensure_expert_observers_bound(native_source, source.parent,
                                       harness_text=model_text)
-        body = bind_sby_parameters(native_source.read_text(), parameters)
+        body = native_source.read_text()
+        if runtime_parameters or (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file():
+            body = bind_sby_parameters(body,
+                lambda top: design_parameters(project, top=top), native=runtime_parameters)
         body = expand_sby(body)
         if "$global_clock" in model_text and not re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+", body):
             body = body.replace("[options]\n", "[options]\nmulticlock on\n", 1)
@@ -654,7 +704,7 @@ def formal(project, directory, tool, commands):
                 "exit_code": listing.returncode, "status": "NOT_MEASURED"}]
             return result
         for task_index, task in enumerate(listing.stdout.split() or [""]):
-            key = f"{source.name}:{task}"
+            key = f"{deck_name}:{task}"
             required.append(key)
             output = directory / f"proof_{index + 1}_{task_index + 1}"
             first_read = len(commands.records)
@@ -742,10 +792,10 @@ def formal(project, directory, tool, commands):
                 body = config.read_text()
                 mode_match = re.search(r"^mode\s+(\S+)\s*$", body, re.M)
                 mode = mode_match[1] if mode_match else ""
-            row = {"name": f"SymbiYosys.{task}", "ran": True,
+            row = {"name": f"SymbiYosys.{key if deck_names[source.name] > 1 else task}", "ran": True,
                    "exit_code": completed.returncode,
                    "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
-                   "deck": source.name, "task": task, "mode": mode,
+                   "deck": deck_name, "deck_path": deck_path, "task": task, "mode": mode,
                    "model": str(output / "model/cover_inputs.json"),
                    "status_file": str(output / "status"),
                    "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}
@@ -1015,14 +1065,21 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return release(project, work, tool, route, state=state, config=config)
     if tool.get("adapter") == "package_readiness":
         from fnmatch import fnmatch
+        from flow_chip_inputs import _paths
         import flow109_package_ready
         config = config or {}
         tech = [path for pattern, path in config.get("TECH_LEFS", {}).items()
                 if fnmatch(config.get("DEFAULT_CORNER", ""), pattern)]
+        lefs = [*_paths(config.get("CELL_LEFS")), *_paths(config.get("EXTRA_LEFS")),
+                *_paths(config.get("MACRO_LEFS"))]
+        for macro in (config.get("MACROS") or {}).values():
+            lefs.extend(_paths(macro.get("lef") if isinstance(macro, dict) else macro.lef))
         started = time.perf_counter()
         result = flow109_package_ready.execute(project,
             def_path=state.get("def") if state is not None else None,
-            tech_lef=tech[0] if len(tech) == 1 else None, io_lefs=config.get("PAD_LEFS"))
+            odb_path=state.get("odb") if state is not None else None,
+            tech_lef=tech[0] if len(tech) == 1 else None, io_lefs=config.get("PAD_LEFS"),
+            cell_lefs=lefs)
         report = work / "pad_readiness.json"
         report.write_text(json.dumps(result, indent=2) + "\n")
         pads = next((row["detail"] for row in result["checks"]
@@ -1071,7 +1128,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if tool.get("adapter") == "functional_activity":
         from flow_activity import execute as activity
         return activity(project, work, tool, route, state=state, config=config)
-    if tool.get("adapter") in {"eqy", "xor", "gls"}:
+    if tool.get("adapter") == "eqy":
+        from flow_native_verification import eqy
+        return eqy(project, work, tool, commands, state=state, config=config or {}, route=route)
+    if tool.get("adapter") in {"xor", "gls"}:
         import flow_native_verification
         return getattr(flow_native_verification, tool["adapter"])(
             project, work, tool, commands, state=state, config=config or {})

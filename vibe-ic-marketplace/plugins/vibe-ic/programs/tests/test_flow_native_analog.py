@@ -171,6 +171,22 @@ def test_plain_previous_native_output_is_available_to_dependent_steps(tmp_path, 
     assert seen[0]["metrics"]["output_voltage"] == 1.2
 
 
+def test_previous_op_follows_current_public_step_report_not_newer_history(tmp_path):
+    project = project_at(tmp_path)
+    current = project / "reports/native/current/analog_results.json"
+    history = project / "reports/native/newer-history/analog_results.json"
+    for path, value in ((current, 1.2), (history, 1.5)):
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"blocks": [{"step": "A05", "block": "unit", "status": "PASS",
+            "metrics": {"op_measurements": {"vout": value}}}]}))
+    step = project / "steps/analog_netlist_and_sizing/result.json"
+    step.parent.mkdir(parents=True)
+    step.write_text(json.dumps({"status": "PASS", "tool_ran": True, "reports": [str(current)]}))
+    assert analog._previous_results(project)["A05"]["unit"]["metrics"]["op_measurements"] == {"vout": 1.2}
+    step.unlink()
+    assert "A05" not in analog._previous_results(project)
+
+
 @pytest.mark.parametrize("value,expected", [(14.01, "PASS"), (13.99, "FAIL"), (None, "NOT_MEASURED")])
 def test_a19_preserves_original_resolution_limit(tmp_path, value, expected):
     project = project_at(tmp_path, [{"name": "ENOB", "min": 14, "unit": "bit"}])
@@ -365,3 +381,173 @@ def test_native_extraction_reaches_technology_check_with_actual_inputs(tmp_path,
     result = physical._extract(tmp_path, "unit", "", "", "", {})
     assert result["status"] == "NOT_MEASURED"
     assert result["detail"] == "native extraction technology is absent"
+
+
+def test_public_analog_layout_forwards_block_configuration(tmp_path, monkeypatch):
+    import analog_native_physical as physical
+
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({
+        'blocks': {'unit': {'steps': {'A11': {'max_row_width_um': 350}}}}
+    }))
+    output = tmp_path / 'output'
+    output.mkdir()
+    commands = CapturedCommands(output, report={})
+    monkeypatch.setattr(analog_native_flow, '_dispatch',
+                        lambda step, project, block, options, run:
+                        physical.run_step(step, project, block, options, run))
+    analog.execute(project, output, {'step': 'analog_layout'}, commands)
+    argv = commands.calls[0][0]
+    assert argv[argv.index('--max-row-width-um') + 1] == '350'
+
+
+def test_public_analog_rejects_non_object_config_without_dispatch(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text('[]')
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    monkeypatch.setattr(analog_native_flow, '_dispatch', lambda *args: calls.append(args))
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output))
+    assert not calls
+    assert result['ran'] is False
+    assert any('analog_flow.json must contain an object' in row.get('reason', '')
+               for row in result['native_steps'])
+
+
+def test_public_analog_keeps_declared_active_block_guard(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'active_blocks': ['unit']}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options)
+        return {'status': 'NOT_MEASURED', 'detail': 'active run', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    analog.execute(project, output, {'step': 'analog_netlist_and_sizing'}, CapturedCommands(output))
+    assert calls[0]['active_blocks'] == ['unit']
+
+
+@pytest.mark.parametrize('native_pdk,config_pdk,expected', [
+    (None, 'gf180mcuD', None),
+    (None, 'ihp-sg13g2', 'ihp-sg13g2'),
+    (None, None, 'ihp-sg13g2'),
+    ('ihp-sg13g2', 'gf180mcuD', 'ihp-sg13g2'),
+    ('gf180mcuD', 'ihp-sg13g2', None),
+])
+def test_public_analog_resolves_configured_pdk_before_dispatch(tmp_path, monkeypatch, native_pdk, config_pdk, expected):
+    project = project_at(tmp_path)
+    docs = project / 'phase1/generated_docs'
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': config_pdk}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options['pdk'])
+        return {'status': 'NOT_MEASURED', 'detail': 'selected', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output),
+                            config={'PDK': native_pdk} if native_pdk else None)
+    if expected is None:
+        assert not calls
+        assert any('PDK mismatch' in row.get('reason', '') for row in result['native_steps'])
+    else:
+        assert calls == [expected]
+
+
+@pytest.mark.parametrize('invalid', [0, False, [], {}])
+def test_public_analog_rejects_selected_falsy_nonstring_pdk(tmp_path, monkeypatch, invalid):
+    project = project_at(tmp_path)
+    (project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').write_text(
+        json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': invalid}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    monkeypatch.setattr(analog_native_flow, '_dispatch', lambda *args: calls.append(args))
+    result = analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output))
+    assert not calls
+    assert any('analog PDK selection must be a string' in row.get('reason', '')
+               for row in result['native_steps'])
+
+
+def test_explicit_native_pdk_overrides_unselected_invalid_config_pdk(tmp_path, monkeypatch):
+    project = project_at(tmp_path)
+    (project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').write_text(
+        json.dumps({'fields': {'pdk_target': 'ihp-sg13g2'}}))
+    (project / 'input').mkdir()
+    (project / 'input/analog_flow.json').write_text(json.dumps({'pdk': 0}))
+    output = tmp_path / 'output'
+    output.mkdir()
+    calls = []
+    def dispatch(step, project, block, options, run):
+        calls.append(options['pdk'])
+        return {'status': 'NOT_MEASURED', 'detail': 'selected', 'metrics': {}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    analog.execute(project, output, {'step': 'analog_layout'}, CapturedCommands(output),
+                   config={'PDK': 'ihp-sg13g2'})
+    assert calls == ['ihp-sg13g2']
+
+
+@pytest.mark.parametrize("counts,ran,expected", [
+    ([0, 0], [True, True], 0),
+    ([0, 3], [True, True], 3),
+    ([0, None], [True, True], None),
+    ([3, None], [True, True], None),
+    ([0, 0], [True, False], None),
+    ([0, True], [True, True], None),
+])
+def test_public_block_drc_reports_real_klayout_counts_for_all_blocks(tmp_path, monkeypatch, counts, ran, expected):
+    project = project_at(tmp_path)
+    doc = project / "phase1/generated_docs/L5_ADI_SPEC.json"
+    body = json.loads(doc.read_text())
+    body["analog_blocks"].append({"name": "second", "type": "ldo"})
+    doc.write_text(json.dumps(body))
+    output = tmp_path / "output"
+    output.mkdir()
+    def dispatch(_step, _project, block, _options, _run):
+        index = 0 if block["name"] == "unit" else 1
+        metric = {"status": "MEASURED", "value": counts[index]}
+        return {"native_ran": ran[index], "status": "PASS", "metrics": {
+            "drc": {"executed": True, "native": {"engines": {
+                "KLayout.DRC": {"metric": metric}}}}}}
+    monkeypatch.setattr(analog_native_flow, "_dispatch", dispatch)
+    result = analog.execute(project, output, {"step": "analog_block_physical_verification"}, CapturedCommands(output))
+    assert result["metrics"].get("klayout__drc_error__count") == expected
+    assert "magic__illegal_overlap__count" not in result["metrics"]
+    assert "design__lvs_error__count" not in result["metrics"]
+
+
+@pytest.mark.parametrize('values,expected', [
+    ([{'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0},
+      {'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0}], (0, 0)),
+    ([{'magic__illegal_overlap__count': 2, 'design__lvs_error__count': 1},
+      {'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 3}], (2, 4)),
+    ([{'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0},
+      {'magic__illegal_overlap__count': 0}], (0, None)),
+    ([{'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0},
+      {'magic__illegal_overlap__count': True, 'design__lvs_error__count': 0}], (None, 0)),
+])
+def test_public_block_lvs_counts_require_each_native_block(tmp_path, monkeypatch, values, expected):
+    project = project_at(tmp_path)
+    doc = project / 'phase1/generated_docs/L5_ADI_SPEC.json'
+    body = json.loads(doc.read_text())
+    body['analog_blocks'].append({'name': 'second', 'type': 'ldo'})
+    doc.write_text(json.dumps(body))
+    output = tmp_path / 'output'
+    output.mkdir()
+    def dispatch(_step, _project, block, _options, _run):
+        index = 0 if block['name'] == 'unit' else 1
+        return {'native_ran': True, 'status': 'PASS', 'metrics': {
+            'librelane_lvs': {'metrics': values[index]}}}
+    monkeypatch.setattr(analog_native_flow, '_dispatch', dispatch)
+    result = analog.execute(project, output, {'step': 'analog_block_physical_verification'}, CapturedCommands(output))
+    assert (result['metrics'].get('magic__illegal_overlap__count'),
+            result['metrics'].get('design__lvs_error__count')) == expected

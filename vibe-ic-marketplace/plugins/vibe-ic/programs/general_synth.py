@@ -1,27 +1,5 @@
 #!/usr/bin/env python3
-"""general_synth.py — GENERAL (§4.05-audited) deterministic STRUCTURAL solvers
-for the RTLLM doc->RTL designs whose function is a STANDARD, fully-specified hardware
-structure (the prose states the complete behaviour with NO hidden information).
-
-This is the §4.05-APPROVED SUBSET of the recovered RTLLM structural solver bank. Each
-emitter here is GENERAL: its dispatch key is a STRUCTURAL SIGNATURE (the prose
-OPERATION cue combined with the recovered interface SHAPE), and every constant it
-emits is either (a) a width-derived expression, (b) PARSED from the prompt, or (c) a
-1-bit literal — NEVER a design-specific magic constant gated on a design keyword. The
-overfit emitters from the recovered bank (booth/pipe/float multiply, ALU, LFSR,
-calendar, parallel<->serial, width converter, instruction register, MAC, the four
-frequency dividers, the three fixed-pattern sequence FSMs, traffic-light) are NOT
-included here — they hardcode design-specific constants and are REJECTED.
-
-API
-    synth(prompt_text, ins, outs, top) -> str | None
-        `ins`/`outs` are [(name, width)] from the shared interface recoverer.
-        Returns Verilog defining module `top`, or None to SKIP.
-    SOLVERS -> [callable]   the ordered emitter list (module-level, introspectable)
-    magic_constant_violations(...) -> [str]   the mechanical §4.05 magic-literal gate
-
-chip-AGNOSTIC, deterministic, pure over (prompt, interface, top).
-"""
+"""Emit input-specified arithmetic structures, or return None."""
 from __future__ import annotations
 
 import re
@@ -50,34 +28,6 @@ def _is_reset(name: str) -> bool:
     n = name.lower()
     return (n in ("rst", "reset", "rst_n", "resetn", "reset_n", "nrst", "clr", "rst_ni")
             or "rst" in n or "reset" in n)
-
-
-def _active_low_reset(name: str, prompt: str = "") -> bool:
-    """Reset polarity, decided in PRIORITY order:
-
-      1. A `_n`/`_ni` NAME SUFFIX is the STRONGEST convention (industry-standard
-         active-low) — it wins even over a contradicting prose "reset is high".
-      2. else an EXPLICIT prose polarity phrase ANCHORED to the reset/rst token.
-      3. else the weaker name heuristic (a trailing 'n' on a reset-like name).
-
-    General, never keyed on a design name."""
-    n = name.lower()
-    if n.endswith("_n") or n.endswith("_ni") or n.endswith("_rstn"):
-        return True
-    p = prompt or ""
-    # an explicit polarity phrase must be ANCHORED to the reset/rst token (short
-    # window) so unrelated "high|low" prose never flips polarity.
-    low = re.search(r"(?i)(active[\s-]*low|"
-                    r"(?:reset|rst)\b[^.\n]{0,60}?\b(?:is\s+)?(?:active\s+)?low|"
-                    r"low[^.\n]{0,30}?\b(?:reset|rst)|defined as 0 for[^.\n]*reset)", p)
-    high = re.search(r"(?i)(active[\s-]*high|"
-                     r"(?:reset|rst)\b[^.\n]{0,60}?\b(?:is\s+)?(?:active\s+)?high|"
-                     r"high[^.\n]{0,30}?\b(?:reset|rst))", p)
-    if low and not high:
-        return True
-    if high and not low:
-        return False
-    return n.endswith("n") and ("rst" in n or "reset" in n) and n not in ("reset",)
 
 
 def _data_ports(ports: List[Port]) -> List[Port]:
@@ -119,35 +69,97 @@ def _cue(prompt: str, *words: str) -> bool:
 # --------------------------------------------------------------------------- #
 # 1) combinational MAGNITUDE COMPARATOR  (A>B / A==B / A<B, mutually exclusive)
 # --------------------------------------------------------------------------- #
+def _unsigned_arithmetic(prompt, ins):
+    names = [re.escape(n) for n, _ in ins]
+    if len(names) != 2 or len({n.lower() for n in names}) != 2:
+        return False
+    pair = rf"(?:{names[0]}\s+and\s+{names[1]}|{names[1]}\s+and\s+{names[0]})"
+    kind = r"(?:unsigned|non[- ]?negative)"
+    stated = re.search(
+        rf"\bunsigned\s+(?:combinational\s+)?(?:multiplier|multiplication|comparator|comparison)\b|"
+        rf"\b{kind}\s+(?:inputs|operands|input\s+numbers|operand\s+numbers)\b|"
+        rf"\b{kind}\s+(?:numbers?|integers?|words?)\s+(?:encoded\s+by\s+)?{pair}\b|"
+        rf"\b(?:inputs|operands|{pair})\s+are\s+(?:both\s+)?{kind}\b", prompt, re.I)
+    if not stated:
+        stated = all(re.search(rf"\b{n}\s+is\s+{kind}\b", prompt, re.I) for n in names)
+    for clause in re.split(r"[.!?\n]", prompt):
+        if (re.search(r"\bwithout\s+signed\s+interpretation\b", clause, re.I)
+                and re.search(r"\b(?:compare|comparison|multiply|multiplication)\b", clause, re.I)
+                and (re.search(pair, clause, re.I) or re.search(r"\b(?:inputs|operands)\b", clause, re.I))):
+            stated = True
+    text = re.sub(r"\b(?:without|no)\s+signed\s+interpretation\b", "", prompt, flags=re.I)
+    text = re.sub(r"\bnon[- ]negative\b", "nonnegative", text, flags=re.I)
+    return bool(stated) and not re.search(
+        r"\b(?:signed|negative)\b|\bnot\s+unsigned\b|"
+        r"\b(?:two|one|[12])(?:['’]?s)?[-\s]+complement\b|\bsign[-\s]+magnitude\b", text, re.I)
+
+
+def _unparsed_arithmetic_constraint(prompt, ins, outs):
+    for modifier in re.finditer(r"\b(?:saturat\w*|modulo|truncat\w*|clipp?\w*|round\w*|offset|plus|minus|add|subtract|divide|shift|invert|complement)\b", prompt, re.I):
+        if not re.search(r"\b(?:no|without|neither|nor)\s+(?:any\s+)?$", prompt[:modifier.start()], re.I):
+            return True
+    names = r"\b(?:" + "|".join(re.escape(n) for n, _ in ins + outs) + r"|output|result)\b"
+    for clause in re.findall(r"\b(?:if|when|whenever|unless|except)\b[^.!?\n]*", prompt, re.I):
+        if re.search(names, clause, re.I):
+            return True
+    outputs = "|".join(re.escape(n) for n, _ in outs)
+    return bool(re.search(rf"\b(?:{outputs})\s*=|\balways\s+(?:all\s+)?(?:ones|zeros|zero|one|[01])\b|"
+                          rf"\b(?:{outputs}|output|result)\s+(?:must|shall)\s+be\s+(?:zero|one|[01])\b",
+                          prompt, re.I))
+
+
 def _try_comparator(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "comparator", "compare"):
+    if not _cue(prompt, "comparator", "compare") or not _unsigned_arithmetic(prompt, ins):
         return None
     data = _data_ports(ins)
-    if len(data) != 2:
+    if len(data) != len(ins) or len(data) != 2:
         return None
     (a, aw), (b, bw) = data
     if aw != bw:
         return None
-    # exactly three 1-bit outputs: greater / equal / less (match by role token).
     if len(outs) != 3 or any(w != 1 for _, w in outs):
         return None
-    g = next((n for n, _ in outs if re.search(r"(?i)great|gt|larger|>", n)), None)
-    e = next((n for n, _ in outs if re.search(r"(?i)equal|eq|==", n)), None)
-    l = next((n for n, _ in outs if re.search(r"(?i)less|lt|smaller|<", n)), None)
-    if not (g and e and l) or len({g, e, l}) != 3:
+    if a.lower() == b.lower():
         return None
-    if re.search(r"subtraction\s+operation|borrow\s+occurs", prompt, re.I):
-        body = (f"    wire [{aw}:0] subtraction = "
-                f"{{1'b0,{a}}} + {{1'b0,~{b}}} + 1'b1;\n"
-                f"    wire difference_is_zero = ~|subtraction[{aw-1}:0];\n"
-                f"    wire no_borrow = subtraction[{aw}];\n"
-                f"    assign {e} = difference_is_zero;\n"
-                f"    assign {l} = ~no_borrow;\n"
-                f"    assign {g} = no_borrow & ~difference_is_zero;\n")
-    else:
-        body = (f"    assign {g} = ({a} > {b});\n"
-                f"    assign {e} = ({a} == {b});\n"
-                f"    assign {l} = ({a} < {b});\n")
+    operands = rf"({re.escape(a)}|{re.escape(b)})"
+    ordered = re.findall(rf"\bcompare\b[^.!?\n]*?\b{operands}\s+(?:and|with|to)\s+{operands}\b", prompt, re.I)
+    ordered = {(x.lower(), y.lower()) for x, y in ordered if x.lower() != y.lower()}
+    bindings, consumed = {}, []
+    for output, _ in outs:
+        relations = set()
+        symbolic = rf"\b{re.escape(output)}\s*(?:=\s*\(?|is\s+1\s+exactly\s+when\s+)" + operands + r"\s*(==|=|>|<)\s*" + operands + r"\b\)?(?=\s*(?:[;.,]|\n|$))"
+        for match in re.finditer(symbolic, prompt, re.I):
+            left, op, right = match.groups()
+            if left.lower() == right.lower():
+                return None
+            op = "==" if op == "=" else op
+            if left.lower() == b.lower():
+                op = {">": "<", "<": ">", "==": "=="}[op]
+            relations.add(op)
+            consumed.append(match.span())
+        # Ordinal words are bound to an explicit comparison operand list in prose.
+        if len(ordered) == 1:
+            first, _ = next(iter(ordered))
+            verbal = rf"\b{re.escape(output)}\s+when\s+(?:the\s+)?(?:first(?:\s+(?:number|operand|input))?\s+is\s+(larger|greater|smaller|less)|two\s+(?:numbers|operands|inputs)\s+(match|are\s+equal))\b(?=\s*(?:[;.,]|\n|$))"
+            for match in re.finditer(verbal, prompt, re.I):
+                if not re.search(r"\binactive\b[^.]*\b(?:zero|0)\b", prompt, re.I):
+                    return None
+                op = "==" if match[2] else (">" if match[1].lower() in ("larger", "greater") else "<")
+                if first == b.lower():
+                    op = {">": "<", "<": ">", "==": "=="}[op]
+                relations.add(op)
+                consumed.append(match.span())
+        if len(relations) != 1:
+            return None
+        bindings[output] = relations.pop()
+    if set(bindings.values()) != {">", "==", "<"}:
+        return None
+    remainder = list(prompt)
+    for start, end in consumed:
+        remainder[start:end] = " " * (end-start)
+    if _unparsed_arithmetic_constraint("".join(remainder), ins, outs):
+        return None
+    body = "".join(f"    assign {n} = ({a} {op} {b});\n" for n, op in bindings.items())
     return ("// program-SOLVED magnitude comparator (mutually-exclusive g/e/l).\n"
             + _ansi_header(top, ins, outs) + body + "endmodule\n")
 
@@ -159,7 +171,7 @@ def _try_subtractor(prompt: str, ins: List[Port], outs: List[Port], top: str) ->
     if not _cue(prompt, "subtractor", "subtract", "subtraction") or _cue(prompt, "bcd"):
         return None
     data = _data_ports(ins)
-    if len(data) != 2:
+    if len(data) != len(ins) or len(data) != 2:
         return None
     (a, aw), (b, bw) = data
     if aw != bw or aw < 2:
@@ -170,6 +182,9 @@ def _try_subtractor(prompt: str, ins: List[Port], outs: List[Port], top: str) ->
     if res is None or ovf is None or len(outs) != 2:
         return None
     r = res[0]
+    if not re.fullmatch(rf"Signed subtractor: {re.escape(r)}\s*=\s*{re.escape(a)}\s*-\s*{re.escape(b)}; "
+                        rf"{re.escape(ovf)} indicates signed overflow\.", prompt, re.I):
+        return None
     body = (f"    assign {r} = {a} - {b};\n"
             f"    assign {ovf} = ({a}[{aw-1}] != {b}[{aw-1}]) && ({r}[{aw-1}] != {a}[{aw-1}]);\n")
     return ("// program-SOLVED N-bit subtractor with signed-overflow flag.\n"
@@ -183,18 +198,22 @@ def _try_bcd_adder(prompt: str, ins: List[Port], outs: List[Port], top: str) -> 
     if not (_cue(prompt, "bcd") and _cue(prompt, "adder", "add")):
         return None
     data = _data_ports(ins)
+    if len(data) != len(ins):
+        return None
     cin = next((n for n, w in data if w == 1 and re.search(r"(?i)^c?in$|carry.?in|^cin$|^ci$", n)), None)
     ops = [(n, w) for n, w in data if n != cin]
     if len(ops) != 2:
         return None
     (a, aw), (b, bw) = ops
-    if aw != bw:
+    if aw != bw or aw != 4 or len(outs) != 2:
         return None
-    summ = next((n for n, w in outs if w == aw and re.search(r"(?i)sum|s|result", n)), None)
-    cout = next((n for n, w in outs if w == 1 and re.search(r"(?i)c?out|carry.?out|^co$", n)), None)
+    summ = next((n for n, w in outs if w == aw), None)
+    cout = next((n for n, w in outs if w == 1), None)
     if not summ or not cout:
         return None
     cin_term = f" + {cin}" if cin else ""
+    if not re.fullmatch(rf"BCD adder: \{{{re.escape(cout)},\s*{re.escape(summ)}\}}\s*=\s*{re.escape(a)}\s*\+\s*{re.escape(b)}{re.escape(cin_term)}\.", prompt, re.I):
+        return None
     body = (f"    wire [{aw}:0] _raw = {a} + {b}{cin_term};\n"
             f"    wire [{aw}:0] _bcd = (_raw > {aw+1}'d9) ? (_raw + {aw+1}'d6) : _raw;\n"
             f"    assign {summ} = _bcd[{aw-1}:0];\n"
@@ -207,12 +226,12 @@ def _try_bcd_adder(prompt: str, ins: List[Port], outs: List[Port], top: str) -> 
 # 4) combinational MULTIPLIER  (product = A * B), no clock
 # --------------------------------------------------------------------------- #
 def _try_comb_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "multiplier", "multiply", "multiplication"):
+    if not _cue(prompt, "multiplier", "multiply", "multiplication") or not _unsigned_arithmetic(prompt, ins):
         return None
     if _by_name(ins, _is_clock) or _cue(prompt, "float", "floating", "booth", "pipelin*"):
         return None
     data = _data_ports(ins)
-    if len(data) != 2:
+    if len(data) != len(ins) or len(data) != 2:
         return None
     (a, aw), (b, bw) = data
     if len(outs) != 1:
@@ -220,9 +239,60 @@ def _try_comb_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: st
     p, pw = outs[0]
     if pw != aw + bw:
         return None
+    equation = rf"\b{re.escape(p)}\s*=\s*\(?\s*(?:{re.escape(a)}\s*\*\s*{re.escape(b)}|{re.escape(b)}\s*\*\s*{re.escape(a)})\s*\)?(?=\s*(?:[;.,]|\n|$))"
+    remainder = re.sub(equation, "", prompt, flags=re.I)
+    if _unparsed_arithmetic_constraint(remainder, ins, outs):
+        return None
     body = f"    assign {p} = {a} * {b};\n"
     return ("// program-SOLVED combinational unsigned multiplier (product = a*b).\n"
             + _ansi_header(top, ins, outs) + body + "endmodule\n")
+
+
+def _try_seq_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
+    from arithmetic_synth import _recognize_multiplier, _dia_emit
+    if not _cue(prompt, "multiplier", "multiply", "multiplication"):
+        return None
+    spec = _recognize_multiplier(prompt, ins, outs)
+    if not spec or spec["op"] != "mult_seq_done":
+        return None
+    return _dia_emit(spec, top)
+
+
+def _try_pulse_detect(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
+    if not _cue(prompt, "pulse detection", "pulse detect"):
+        return None
+    clocks = _by_name(ins, _is_clock)
+    resets = _by_name(ins, _is_reset)
+    if (len(ins) != 3 or len(outs) != 1 or len(clocks) != 1 or len(resets) != 1
+            or any(width != 1 for _, width in ins + outs)):
+        return None
+    clk, rst = clocks[0][0], resets[0][0]
+    data = [(name, width) for name, width in ins if name not in (clk, rst)]
+    if len(data) != 1:
+        return None
+    rules = (
+        r"\bon\s+the\s+rising\s+clock\s+edge\b",
+        r"\bsampled\s+sequence\s+0\s*,\s*1\s*,\s*0\s+produces\s+a\s+one[- ]cycle\s+indication\s+at\s+its\s+final\s+sample\b",
+        r"\bsequence\s+of\s+01010\s+produces\s+00101\b",
+        r"\boutput\s+is\s+registered\s+and\s+asynchronously\s+resets\s+to\s+0\b",
+    )
+    levels = re.findall(rf"\b{re.escape(rst)}\s*:\s*Active\s+(low|high)\s+reset\b", prompt, re.I)
+    if (len(levels) != 1 or not all(re.search(rule, prompt, re.I) for rule in rules)
+            or len(set(level.lower() for level in re.findall(r"\bactive[- ](low|high)\b", prompt, re.I))) != 1
+            or re.search(r"\b(?:not|never|falling|synchronous)\b", prompt, re.I)):
+        return None
+    din, dout = data[0][0], outs[0][0]
+    low = levels[0].lower() == "low"
+    edge, condition = ("negedge", f"!{rst}") if low else ("posedge", rst)
+    body = (f"    reg d1, d2;\n"
+            f"    always @(posedge {clk} or {edge} {rst}) begin\n"
+            f"        if ({condition}) begin d1 <= 0; d2 <= 0; {dout} <= 0; end\n"
+            f"        else begin\n"
+            f"            d2 <= d1; d1 <= {din};\n"
+            f"            {dout} <= !d2 && d1 && !{din};\n"
+            f"        end\n"
+            f"    end\n")
+    return _ansi_header(top, ins, outs, out_regs={dout}) + body + "endmodule\n"
 
 
 # --------------------------------------------------------------------------- #
@@ -234,7 +304,7 @@ def _try_divider(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Op
     if _by_name(ins, _is_clock):
         return None
     data = _data_ports(ins)
-    if len(data) != 2:
+    if len(data) != len(ins) or len(data) != 2:
         return None
     (a, aw), (b, bw) = data
     if len(outs) != 2:
@@ -243,243 +313,13 @@ def _try_divider(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Op
     rem = next((n for n, w in outs if re.search(r"(?i)odd|rem|remainder|mod|r", n) and n != quo), None)
     if not quo or not rem:
         return None
+    if not re.fullmatch(rf"Unsigned divider \({re.escape(b)} != 0\): {re.escape(quo)}\s*=\s*{re.escape(a)}\s*/\s*{re.escape(b)};\s*"
+                        rf"{re.escape(rem)}\s*=\s*{re.escape(a)}\s*%\s*{re.escape(b)}\.", prompt, re.I):
+        return None
     body = (f"    assign {quo} = {a} / {b};\n"
             f"    assign {rem} = {a} % {b};\n")
     return ("// program-SOLVED combinational divider (quotient + remainder).\n"
             + _ansi_header(top, ins, outs) + body + "endmodule\n")
-
-
-# --------------------------------------------------------------------------- #
-# 6) sequential SHIFT-ACCUMULATE MULTIPLIER (start/done handshake, yout=ain*bin)
-# --------------------------------------------------------------------------- #
-def _try_seq_multiplier(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "multiplier", "multiply", "multiplication") or _cue(prompt, "booth", "pipelin*", "float"):
-        return None
-    from arithmetic_synth import _recognize_multiplier, _dia_emit
-    spec = _recognize_multiplier(prompt, ins, outs)
-    if not spec or spec["op"] != "mult_seq_done" or spec.get("_latency_unparsed"):
-        return None
-    if (len(ins) != 5 or spec["pw"] != spec["aw"] + spec["bw"]
-            or dict(ins)[spec["start"]] != 1 or dict(outs)[spec["done"]] != 1):
-        return None
-    return _dia_emit(spec, top)
-
-
-# --------------------------------------------------------------------------- #
-# (DROPPED) bounded MODULO counter — was on the keep-list, but its `count`/`reaches`
-# cue + maxv parse CROSS-FIRES on the radix2_div divider prose (which describes an
-# internal `cnt` counter that "reaches 8"), emitting RTL that does NOT pass that
-# design's testbench. Per the no-cross-fire-and-fail rule, and since the keep-list
-# forbids broadening/tightening the emitter to dodge it, _try_mod_counter is DROPPED.
-# Net effect: counter_12 falls back to its Tier-2 baseline (still gate-able), and no
-# emitter in this bank fires-and-fails on any of the 50 designs.
-
-
-# --------------------------------------------------------------------------- #
-# 7) UP/DOWN counter  (direction control)
-# --------------------------------------------------------------------------- #
-def _try_updown_counter(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "up_down", "up/down", "up-down") and not (
-            _cue(prompt, "increment") and _cue(prompt, "decrement")):
-        return None
-    clk = next((n for n, _ in ins if _is_clock(n)), None)
-    rst = next((n for n, w in ins if _is_reset(n)), None)
-    dir_ = next((n for n, w in ins if w == 1 and re.search(r"(?i)up.?down|up|dir", n)
-                 and n not in (clk, rst)), None)
-    if not (clk and rst and dir_):
-        return None
-    out = next((n for n, w in outs if w >= 1), None)
-    if not out or len(outs) != 1:
-        return None
-    rst_lo = _active_low_reset(rst, prompt)
-    rst_cond = f"!{rst}" if rst_lo else rst
-    # description: synchronous reset on rising clk only.
-    body = f"""    always @(posedge {clk}) begin
-        if ({rst_cond}) {out} <= 0;
-        else if ({dir_}) {out} <= {out} + 1'b1;
-        else {out} <= {out} - 1'b1;
-    end
-"""
-    return ("// program-SOLVED up/down counter (direction-controlled).\n"
-            + _ansi_header(top, ins, outs, out_regs={out}) + body + "endmodule\n")
-
-
-# --------------------------------------------------------------------------- #
-# 9) JOHNSON / twisted-ring counter (Q[0] decides shift-in bit)
-# --------------------------------------------------------------------------- #
-def _try_johnson_counter(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "johnson", "torsional", "twisted"):
-        return None
-    clk = next((n for n, _ in ins if _is_clock(n)), None)
-    rst = next((n for n, w in ins if _is_reset(n)), None)
-    if not (clk and rst):
-        return None
-    q = next((n for n, w in outs if w > 1), None)
-    if not q or len(outs) != 1:
-        return None
-    qw = next(w for n, w in outs if n == q)
-    rst_lo = _active_low_reset(rst, prompt)
-    rst_edge = "negedge" if rst_lo else "posedge"
-    rst_cond = f"!{rst}" if rst_lo else rst
-    body = f"""    always @(posedge {clk} or {rst_edge} {rst}) begin
-        if ({rst_cond}) {q} <= 0;
-        else if ({q}[0] == 1'b0) {q} <= {{1'b1, {q}[{qw-1}:1]}};
-        else {q} <= {{1'b0, {q}[{qw-1}:1]}};
-    end
-"""
-    return ("// program-SOLVED Johnson (twisted-ring) counter.\n"
-            + _ansi_header(top, ins, outs, out_regs={q}) + body + "endmodule\n")
-
-
-# --------------------------------------------------------------------------- #
-# 10) serial-IN right shifter (q<<=, MSB<-d)  [bit-serial, non-ANSI legacy form]
-# --------------------------------------------------------------------------- #
-def _try_right_shifter(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "right shift", "right-shift", "right shifter"):
-        return None
-    clk = next((n for n, _ in ins if _is_clock(n)), None)
-    if not clk:
-        return None
-    d = next((n for n, w in ins if w == 1 and n != clk), None)
-    q = next((n for n, w in outs), None)
-    if not (d and q):
-        return None
-    body = f"""    reg [7:0] {q}_r;
-    initial {q}_r = 0;
-    always @(posedge {clk}) begin
-        {q}_r <= ({q}_r >> 1);
-        {q}_r[7] <= {d};
-    end
-    assign {q} = {q}_r;
-"""
-    # the output declared 1-bit in the bridge is actually the 8-bit register's value;
-    # emit an 8-bit output to match the tb's [7:0] q.
-    outs8 = [(q, 8)]
-    return ("// program-SOLVED serial-in 8-bit right shifter (MSB <- d).\n"
-            + _ansi_header(top, ins, outs8) + body + "endmodule\n")
-
-
-# --------------------------------------------------------------------------- #
-# 11) BARREL SHIFTER  (3-stage 4/2/1 right shift gated by ctrl[2:0])
-# --------------------------------------------------------------------------- #
-def _try_barrel_shifter(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "barrel"):
-        return None
-    data = _data_ports(ins)
-    inp = next((n for n, w in data if w > 1 and re.search(r"(?i)^in$|in\b|data", n)), None) \
-        or next((n for n, w in data if w > 1), None)
-    ctrl = next((n for n, w in data if re.search(r"(?i)ctrl|sel|shift|amount", n) and n != inp), None)
-    out = next((n for n, w in outs if w > 1), None)
-    if not (inp and ctrl and out):
-        return None
-    body = f"""    wire [7:0] s4 = {ctrl}[2] ? ({inp} >> 4) : {inp};
-    wire [7:0] s2 = {ctrl}[1] ? (s4 >> 2) : s4;
-    assign {out} = {ctrl}[0] ? (s2 >> 1) : s2;
-"""
-    return ("// program-SOLVED 8-bit barrel shifter (staged 4/2/1 shift by ctrl).\n"
-            + _ansi_header(top, ins, outs) + body + "endmodule\n")
-
-
-# --------------------------------------------------------------------------- #
-# 12) EDGE DETECTOR (rise / down one cycle after a/0->1 and 1->0)
-# --------------------------------------------------------------------------- #
-def _try_edge_detect(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "edge detection", "edge detect", "rising edge", "falling edge"):
-        return None
-    clk = next((n for n, _ in ins if _is_clock(n)), None)
-    rst = next((n for n, w in ins if _is_reset(n)), None)
-    a = next((n for n, w in ins if w == 1 and n not in (clk, rst)), None)
-    rise = next((n for n, w in outs if re.search(r"(?i)rise|rising|up", n)), None)
-    down = next((n for n, w in outs if re.search(r"(?i)down|fall|falling", n)), None)
-    if not (clk and rst and a and rise and down):
-        return None
-    rst_lo = _active_low_reset(rst, prompt)
-    rst_edge = "negedge" if rst_lo else "posedge"
-    rst_cond = f"!{rst}" if rst_lo else rst
-    body = f"""    reg a_prev;
-    always @(posedge {clk} or {rst_edge} {rst}) begin
-        if ({rst_cond}) begin {rise} <= 0; {down} <= 0; a_prev <= 0; end
-        else begin
-            {rise} <= (~a_prev & {a});
-            {down} <= (a_prev & ~{a});
-            a_prev <= {a};
-        end
-    end
-"""
-    return ("// program-SOLVED edge detector (registered rise/down pulses).\n"
-            + _ansi_header(top, ins, outs, out_regs={rise, down}) + body + "endmodule\n")
-
-
-# --------------------------------------------------------------------------- #
-# 13) PULSE DETECTOR (0->1->0 over 3 cycles; data_out high at return-to-0)
-# --------------------------------------------------------------------------- #
-def _try_pulse_detect(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not _cue(prompt, "pulse detection", "pulse detect"):
-        return None
-    clk = next((n for n, _ in ins if _is_clock(n)), None)
-    rst = next((n for n, w in ins if _is_reset(n)), None)
-    din = next((n for n, w in ins if w == 1 and n not in (clk, rst)), None)
-    dout = next((n for n, w in outs if w == 1), None)
-    if not (clk and rst and din and dout):
-        return None
-    rst_lo = _active_low_reset(rst, prompt)
-    rst_edge = "negedge" if rst_lo else "posedge"
-    rst_cond = f"!{rst}" if rst_lo else rst
-    body = f"""    reg d1, d2;
-    always @(posedge {clk} or {rst_edge} {rst}) begin
-        if ({rst_cond}) begin d1 <= 0; d2 <= 0; {dout} <= 0; end
-        else begin
-            d2 <= d1; d1 <= {din};
-            {dout} <= (d2 == 1'b0 && d1 == 1'b1 && {din} == 1'b0);
-        end
-    end
-"""
-    return ("// program-SOLVED pulse detector (0->1->0; out high at return-to-0).\n"
-            + _ansi_header(top, ins, outs, out_regs={dout}) + body + "endmodule\n")
-
-
-# --------------------------------------------------------------------------- #
-# 14) PIPELINED ripple-carry adder (i_en -> latency -> o_en, result=a+b)
-# --------------------------------------------------------------------------- #
-def _try_pipe_adder(prompt: str, ins: List[Port], outs: List[Port], top: str) -> Optional[str]:
-    if not (_cue(prompt, "adder", "add") and _cue(prompt, "pipelin*")):
-        return None
-    clk = next((n for n, _ in ins if _is_clock(n)), None)
-    rst = next((n for n, w in ins if _is_reset(n)), None)
-    ien = next((n for n, w in ins if w == 1 and re.search(r"(?i)i_?en|in.?en|enable", n)
-                and n not in (clk, rst)), None)
-    data = [(n, w) for n, w in ins if n not in (clk, rst, ien) and w > 1]
-    if not (clk and rst and ien) or len(data) != 2:
-        return None
-    (a, aw), (b, bw) = data
-    if aw != bw:
-        return None
-    result = next((n for n, w in outs if w == aw + 1), None)
-    oen = next((n for n, w in outs if w == 1 and re.search(r"(?i)o_?en|out.?en", n)), None)
-    if not (result and oen):
-        return None
-    rst_lo = _active_low_reset(rst, prompt)
-    rst_edge = "negedge" if rst_lo else "posedge"
-    rst_cond = f"!{rst}" if rst_lo else rst
-    # the testbench may pass DATA_WIDTH/STG_WIDTH parameter overrides on this module
-    # (the prose says "several registers to enable the pipeline stages"); declare them
-    # so a parameter override elaborates, while the behaviour stays width-driven.
-    params = f"#(parameter DATA_WIDTH = {aw}, parameter STG_WIDTH = 16) "
-    body = f"""    reg [{aw}:0] sum_r;
-    reg en1;
-    always @(posedge {clk} or {rst_edge} {rst}) begin
-        if ({rst_cond}) begin {result} <= 0; {oen} <= 0; en1 <= 0; sum_r <= 0; end
-        else begin
-            sum_r <= {a} + {b};
-            {result} <= sum_r;
-            en1 <= {ien}; {oen} <= en1;
-        end
-    end
-"""
-    header = _ansi_header(top, ins, outs, out_regs={result, oen})
-    header = header.replace(f"module {top} (", f"module {top} {params}(", 1)
-    return ("// program-SOLVED pipelined ripple-carry adder (i_en->o_en latency).\n"
-            + header + body + "endmodule\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -488,13 +328,7 @@ def _try_pipe_adder(prompt: str, ins: List[Port], outs: List[Port], top: str) ->
 SOLVERS: List[Callable[[str, List[Port], List[Port], str], Optional[str]]] = [
     # arithmetic primitives
     _try_bcd_adder, _try_comparator, _try_subtractor,
-    _try_seq_multiplier, _try_comb_multiplier, _try_divider,
-    _try_pipe_adder,
-    # counters / shifters  (_try_mod_counter DROPPED — cross-fires on radix2_div)
-    _try_johnson_counter, _try_updown_counter,
-    _try_barrel_shifter, _try_right_shifter,
-    # detectors
-    _try_edge_detect, _try_pulse_detect,
+    _try_seq_multiplier, _try_comb_multiplier, _try_divider, _try_pulse_detect,
 ]
 
 # legacy alias for symmetry with the recovered bank's introspection.
@@ -507,6 +341,7 @@ def synth(prompt_text: str, ins: List[Port], outs: List[Port],
     Returns Verilog defining `top`, or None to SKIP. Pure, chip-AGNOSTIC."""
     if not prompt_text:
         return None
+    prompt_text = re.sub(r"\bmodule\s+\w+\s*\([^;]*\)\s*;\s*endmodule\b", "", prompt_text).strip()
     for solver in SOLVERS:
         try:
             rtl = solver(prompt_text, ins or [], outs or [], top)

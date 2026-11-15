@@ -51,13 +51,11 @@ def test_combinational_synth_fires_and_is_correct():
     assert "(~a & b)" in rtl and "(a & ~b)" in rtl
 
 
-def test_unobserved_combo_is_dont_care_zero():
-    # only a couple of rows; absent combos emit 0 (canonical reading)
+def test_unobserved_combinations_decline():
+    # Missing rows do not determine a value for the rest of the domain.
     p = _COMB_PROMPT.replace("  10ns  1  0  1\n", "").replace("  15ns  1  1  0\n", "")
     rtl = W.synth(p, "TopModule")
-    assert rtl is not None
-    assert "(~a & b)" in rtl  # the one observed 1-row
-    assert "a & ~b" not in rtl  # unobserved -> not a minterm
+    assert rtl is None
 
 
 # ── §4.05 NO-LEAK NEGATIVES: must SKIP (return None), never emit a guess ───────
@@ -118,6 +116,8 @@ This is a sequential circuit consisting of combinational logic and one bit of
 memory (i.e., one flip-flop). The output of the flip-flop has been made
 observable through the output state.
 
+Update on the rising clk edge.
+
   time  clk a   state q
   0ns   0   1   0     0
   5ns   1   1   0     0
@@ -129,6 +129,10 @@ observable through the output state.
   35ns  1   1   1     1
   40ns  0   0   1     1
   45ns  1   0   1     1
+  50ns  0   0   0     0
+  55ns  1   0   0     0
+  60ns  0   0   0     0
+  65ns  1   0   0     0
 """
 
 
@@ -199,6 +203,8 @@ This is a sequential circuit consisting of combinational logic and one bit of
 memory (i.e., one flip-flop). The output of the flip-flop has been made
 observable through the output state.
 
+Update on the rising clk edge.
+
   time  clk a   state q
   0ns   1   1   0     0
   5ns   0   1   0     0
@@ -207,6 +213,14 @@ observable through the output state.
   20ns  1   0   1     1
   25ns  0   1   1     1
   30ns  1   1   0     0
+  35ns  0   1   1     1
+  40ns  1   1   1     1
+  45ns  0   0   1     1
+  50ns  1   0   1     1
+  55ns  0   0   0     0
+  60ns  1   0   0     0
+  65ns  0   0   0     0
+  70ns  1   0   0     0
 """
 
 

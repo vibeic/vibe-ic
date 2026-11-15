@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""fsm_vector_rtl_emit.py — supplemental DETERMINISTIC Tier-1 emitters
-for the VerilogEval-HUMAN (code-complete, ICCAD-2023) tier pipeline.
+"""Supplemental emitters for explicitly supplied vector and state relations.
 
 Public API
     emit(prob) -> (kind, rtl) | (None, None)
@@ -14,7 +13,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------- #
-# interface parse (literal-width ANSI header) — the EXACT ports the harness binds
+# Interface parse for literal-width ANSI headers.
 # ---------------------------------------------------------------------------- #
 _MODULE_HEADER_RE = re.compile(
     r"\bmodule\s+(\w+)\s*(?:#\s*\(.*?\)\s*)?\((?P<ports>.*?)\)\s*;", re.S)
@@ -68,7 +67,7 @@ def _decl(p: dict, kw: str) -> str:
 
 
 # ---------------------------------------------------------------------------- #
-# emitter 1 — per-bit NEIGHBOUR-VECTOR relations (gatesv family) at EXACT widths
+# Per-bit neighbour relations at the declared ranges.
 # ---------------------------------------------------------------------------- #
 def _emit_neighbour_vector(prob: dict) -> Optional[Tuple[str, str]]:
 
@@ -77,9 +76,13 @@ def _emit_neighbour_vector(prob: dict) -> Optional[Tuple[str, str]]:
         return None
     if not ("out_both" in text and "out_any" in text and "out_different" in text):
         return None
-    # the three stated relations must be the AND-left / OR-right / XOR-left-wrap
-    # shape (general phrasing, both gatesv variants use it verbatim).
-    if "both" not in text or "any" not in text or "different" not in text:
+    neighbour = r"(?:its\s+)?neighbou?r\s+to\s+the\s+"
+    patterns = (
+        rf"out_both\s*\[i\]\s*=\s*in\s*\[i\]\s+and\s+{neighbour}left(?:\s*\(higher\s+index\))?",
+        rf"out_any\s*\[i\]\s*=\s*in\s*\[i\]\s+or\s+{neighbour}right(?:\s*\(lower\s+index\))?",
+        rf"out_different\s*\[i\]\s*=\s*in\s*\[i\]\s+xor\s+{neighbour}left\s*,?\s*wrap\s+around",
+    )
+    if not all(re.search(pattern + r"\s*(?:\.|$)", text, re.M) for pattern in patterns):
         return None
     parsed = _iface_of(prob)
     if parsed is None:
@@ -97,27 +100,60 @@ def _emit_neighbour_vector(prob: dict) -> Optional[Tuple[str, str]]:
     N = pin["hi"]  # MSB index, vector is in[N:0]
     if N < 1:
         return None
+    remaining = _MODULE_HEADER_RE.sub("", text)
+    for port in ports:
+        remaining = re.sub(
+            rf"(?m)^[ \t]*[-*][ \t]*{port['dir']}[ \t]+{re.escape(port['name'])}"
+            rf"(?:[ \t]*\([ \t]*{port['width']}[ \t]+bits?[ \t]*\))?[ \t]*$",
+            "", remaining,
+        )
+    remaining = re.sub(r"(?im)^\s*module\s+name\s*:\s*\w+\s*$", "", remaining)
+    for pattern in patterns:
+        remaining = re.sub(pattern + r"\s*(?:\.|$)", "", remaining, flags=re.M)
+    remaining = re.sub(
+        rf"out_both\s*\[{N-1}\]\s+uses\s+in\s*\[{N-1}\]\s+and\s+in\s*\[{N}\]\s*[.;]?",
+        "", remaining,
+    )
+    for output, boundary in (("out_both", N), ("out_any", 0)):
+        remaining = re.sub(
+            rf"{output}\s*\[{boundary}\]\s*(?:is\s+obvious\s+so\s+we\s+don't\s+need\s+it|(?:is\s+)?not\s+needed|don't\s+need)\s*[.;]?",
+            "", remaining,
+        )
+    if re.sub(r"\(\d+\)|\s+", "", remaining):
+        return None
     # Verify the declared output ranges are EXACTLY the stated narrower windows:
     #   out_both        : [N-1:0]   (drop MSB — in[N] has no left neighbour)
     #   out_any         : [N:1]     (drop LSB — in[0] has no right neighbour)
     #   out_different   : [N:0]     (full width, wrap-around)
-    if not (pb["hi"] == N - 1 and pb["lo"] == 0):
+    if not (pb["hi"] in (N - 1, N) and pb["lo"] == 0):
         return None
-    if not (pa["hi"] == N and pa["lo"] == 1):
+    if not (pa["hi"] == N and pa["lo"] in (0, 1)):
         return None
     if not (pd["hi"] == N and pd["lo"] == 0):
         return None
+    both = f"in[{N-1}:0] & in[{N}:1]"
+    any_bit = f"in[{N-1}:0] | in[{N}:1]"
+    for port, boundary in ((pb, N), (pa, 0)):
+        full = port["hi"] == N and port["lo"] == 0
+        if full and not re.search(
+            rf"{port['name']}\s*\[\s*{boundary}\s*\][^.\n]*"
+            r"(?:don't\s+need|do\s+not\s+need|not\s+needed)", text,
+        ):
+            return None
+    if pb["hi"] == N:
+        both = "{1'b0, (" + both + ")}"
+    if pa["lo"] == 0:
+        any_bit = "{(" + any_bit + "), 1'b0}"
     rtl = (
-        "// program-SOLVED per-bit neighbour-vector relations at EXACT interface\n"
-        "// widths (out_both drops the MSB, out_any drops the LSB); deterministic.\n"
+        "// Per-bit neighbour relations at the supplied output ranges.\n"
         f"module {name} (\n"
         f"{_decl(pin, 'input')},\n"
         f"{_decl(pb, 'output')},\n"
         f"{_decl(pa, 'output')},\n"
         f"{_decl(pd, 'output')}\n"
         ");\n"
-        f"  assign out_both = in[{N-1}:0] & in[{N}:1];\n"
-        f"  assign out_any = in[{N-1}:0] | in[{N}:1];\n"
+        f"  assign out_both = {both};\n"
+        f"  assign out_any = {any_bit};\n"
         "  assign out_different = in ^ { in[0], in[" + str(N) + ":1] };\n"
         "endmodule\n"
     )

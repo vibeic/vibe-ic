@@ -183,9 +183,7 @@ def test_wrong_reset_value_is_host_observable(pht_lit, hist_lit):
 # §4.05 NO-LEAK negatives — each removes ONE stated fact from the complete prompt.
 # --------------------------------------------------------------------------- #
 def _base_complete_synthetic():
-    """Self-contained complete gshare prompt (no dataset dependency) so the
-    negatives run even off the lab host. The prose is single-line per sentence so
-    each negative's `.replace()` of a removed fact is exact (no newline-wrap)."""
+    """Original source without explicit prediction and history-update formulas."""
     ports = (
         " - input  clk\n"
         " - input  areset\n"
@@ -215,10 +213,18 @@ def _base_complete_synthetic():
 
 
 def test_complete_synthetic_fires():
-    # sanity: the self-contained complete prompt FIRES (so each negative below
-    # isolates exactly the removed fact).
-    assert G.synth(_base_complete_synthetic(), "TopModule") is not None
+    original = _base_complete_synthetic()
+    assert G.synth(original, "TopModule") is None
+    assert G.synth(original + _EXPLICIT_PREDICTION_RULES, "TopModule") is not None
 
+
+_EXPLICIT_PREDICTION_RULES = (
+    " predict_index = history xor predict_pc[6:0]."
+    " train_index = train_history xor train_pc[6:0].\n"
+    " predict_taken = pht[predict_index][1]. predict_valid=0: outputs are unspecified.\n"
+    " train_taken=1 increments; train_taken=0 decrements.\n"
+    " predict_valid=1: history = (history << 1) | predict_taken.\n"
+    " train_valid=1 and train_mispredicted=1: history = (train_history << 1) | train_taken.\n")
 
 _BASE = _base_complete_synthetic()
 
@@ -265,6 +271,11 @@ NEGATIVES = {
 def test_no_leak_negative_skips(name):
     assert G.synth(NEGATIVES[name], "TopModule") is None, \
         f"§4.05 LEAK: {name} should SKIP (a stated fact is missing) but FIRED"
+    rules = _EXPLICIT_PREDICTION_RULES
+    if name == "no_xor_index":
+        rules = rules.replace(" predict_index = history xor predict_pc[6:0].", "")
+        rules = rules.replace(" train_index = train_history xor train_pc[6:0].\n", "")
+    assert G.synth(NEGATIVES[name] + rules, "TopModule") is None
 
 
 # --------------------------------------------------------------------------- #
@@ -291,7 +302,9 @@ def test_generality_different_width_and_reset_kind():
           .replace("7-bit global branch history register", "4-bit global branch history register")
           .replace("Reset is asynchronous active-high.", "Reset is synchronous active-low."))
     assert "synchronous active-low" in P and "asynchronous" not in P
-    rtl = G.synth(P, "TopModule")
+    assert G.synth(P, "TopModule") is None
+    complete = P + _EXPLICIT_PREDICTION_RULES.replace("[6:0]", "[3:0]")
+    rtl = G.synth(complete, "TopModule")
     assert rtl is not None
     assert "pht [0:15]" in rtl                    # 2**4 entries
     assert ", negedge areset" not in rtl and ", posedge areset" not in rtl  # synchronous

@@ -1,0 +1,13 @@
+Range | Sensors Asserted | Outputs to be Asserted
+Upper | sense[3], sense[4] | None
+Middle | sense[3] | valve
+Lower | None | valve
+The table lists the zone-controlled valve. rise_seen records the direction.
+If the previous zone was lower than the current zone, rise_seen should be asserted.
+For any downward zone change, rise_seen is deasserted, including entry to Lower.
+When zone does not change, rise_seen holds its value.
+An active-high synchronous reset places the controller in the state with
+no sensors asserted, and all two outputs asserted.
+Update on the rising clk edge.
+module LevelNeutral(input clk,input reset,input [4:3] sense,output valve,output rise_seen);
+endmodule

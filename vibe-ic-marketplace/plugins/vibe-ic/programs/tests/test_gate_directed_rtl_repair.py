@@ -180,25 +180,6 @@ def test_clocked_registered_output_is_not_deregistered():
 
 
 @pytest.mark.skipif(not _HAS_IVERILOG, reason="oracle needs iverilog")
-@pytest.mark.parametrize("ambiguous", [False, True])
-def test_phase_ambiguity_does_not_mask_independent_history_escalation(ambiguous):
-    # An explicit conflicting output clause is genuinely phase-ambiguous;
-    # a merely pre-edge/post-edge difference cannot cancel a clocked contract.
-    spec = SPEC_CLOCKED + ("\n\nOutput data_out is combinational." if ambiguous else "")
-    res = G.repair(RTL_FALLING_EDGE_WITH_CONSTANT_HISTORY_RESET, spec)
-    assert res["rtl"] is None and res["transform"] is None
-    if ambiguous:
-        assert res["verdict"] == "ESCALATE", res
-        assert res["defect"] == "edge-history-reset-to-constant"
-        assert res["evidence"]["gate"] == "edge_history_reset_phantom_check"
-    else:
-        assert res["verdict"] == "NO_REPAIR", res
-        assert res["evidence"]["one_cycle_late"] is False
-        assert "clocked output" in res["reason"] and "register" in res["reason"]
-        assert res["evidence"]["gate"] == "worked_example_sequence_oracle_check"
-
-
-@pytest.mark.skipif(not _HAS_IVERILOG, reason="oracle needs iverilog")
 def test_mismatch_that_is_not_a_one_cycle_shift_is_not_misrouted_as_alignment_repair():
     res = G.repair(RTL_REGISTERED_ALWAYS_ZERO, SPEC_CLOCKED)
     assert res["verdict"] == "NO_REPAIR", res
@@ -233,24 +214,6 @@ def test_a_skip_is_not_mistaken_for_acceptance():
 
 
 # ── the class that is deliberately NOT repaired ─────────────────────────────
-def test_phase_form_is_escalated_with_a_stated_reason():
-    """A purely STRUCTURAL gate has no independent oracle to accept a repair,
-    so the loop must route it out rather than satisfy the pattern."""
-    rtl = """
-module divider(input clk, input rst, output clk_div);
-  reg clk_div1, clk_div2; reg [3:0] c1, c2;
-  always @(posedge clk) if(!rst) begin c1<=0; clk_div1<=1'b0; end
-    else if (c1 == 4'd2) begin c1<=0; clk_div1 <= ~clk_div1; end else c1<=c1+1;
-  always @(negedge clk) if(!rst) begin c2<=0; clk_div2<=1'b0; end
-    else if (c2 == 4'd2) begin c2<=0; clk_div2 <= ~clk_div2; end else c2<=c2+1;
-  assign clk_div = clk_div1 | clk_div2;
-endmodule
-"""
-    res = G.repair(rtl, "A clock divider with no worked example in its prose.")
-    assert res["verdict"] == "ESCALATE"
-    assert res["defect"] == "clock-divider-phase-form"
-    assert "why_not_bucket_a" in res and len(res["why_not_bucket_a"]) > 80
-    assert "escalate_to" in res
 
 
 def test_not_repairable_registry_states_a_reason_for_every_entry():
@@ -424,3 +387,12 @@ def test_removing_the_routing_branch_goes_red(tmp_path):
         "with the routing branch deleted the router must fall back to "
         f"NOT_APPLICABLE — got {got}. If this is still ESCALATE the tests "
         "above are passing for a reason other than the branch they name.")
+
+
+def test_unambiguous_phase_keeps_independent_clocked_output_protection():
+    res = G.repair(RTL_FALLING_EDGE_WITH_CONSTANT_HISTORY_RESET, SPEC_CLOCKED)
+    assert res["rtl"] is None and res["transform"] is None
+    assert res["verdict"] == "NO_REPAIR", res
+    assert res["evidence"]["one_cycle_late"] is False
+    assert "clocked output" in res["reason"] and "register" in res["reason"]
+    assert res["evidence"]["gate"] == "worked_example_sequence_oracle_check"

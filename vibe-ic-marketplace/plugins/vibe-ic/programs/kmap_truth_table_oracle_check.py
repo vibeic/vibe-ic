@@ -83,6 +83,8 @@ def parse_truth_table(prompt: str, ins, outs):
             return None  # don't-care / garbage → SKIP
         if any(v not in (0, 1) for v in invals):
             continue
+        if invals in table and table[invals] != int(outval):
+            return None
         table[invals] = int(outval)
     if len(table) != 2 ** len(in_names):
         return None  # incomplete → SKIP
@@ -246,7 +248,10 @@ def parse_fsm_next_state_bit(prompt: str, ins, outs):
         s, inp, nxt = m.group(1), m.group(2), m.group(3)
         if s not in states:
             states.append(s)
-        trans.setdefault(s, {})[inp] = nxt
+        row = trans.setdefault(s, {})
+        if inp in row and row[inp] != nxt:
+            return None
+        row[inp] = nxt
     if len(states) < 2:
         return None
     # state encoding from the DECLARED code map (NOT listing order) — SKIP if ambiguous

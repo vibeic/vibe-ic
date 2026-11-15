@@ -70,8 +70,18 @@ def _previous_results(project):
     for path in paths:
         for row in (_read(path, {}) or {}).get("blocks", []):
             step, name = row.get("step"), row.get("block")
-            if step in ANALOG_STEPS and name:
+            if step in ANALOG_STEPS and step != "A05" and name:
                 previous.setdefault(step, {})[name] = row
+    current = _read(project / "steps/analog_netlist_and_sizing/result.json", {}) or {}
+    for report in current.get("reports") or []:
+        path = Path(report)
+        if not path.is_absolute():
+            path = project / path
+        if path.name != "analog_results.json":
+            continue
+        for row in (_read(path, {}) or {}).get("blocks", []):
+            if row.get("step") == "A05" and row.get("block"):
+                previous.setdefault("A05", {})[row["block"]] = row
     return previous
 
 
@@ -216,53 +226,90 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
             for corner in corners:
                 if not isinstance(corner, dict):
                     continue
-                actual = _corner_measured(corner)
-                for field in ("measurements", "meas"):
-                    actual.update(corner.get(field) or {} if isinstance(corner.get(field), dict) else {})
-                normalized = {normalize_spec_label(k, kind) or str(k).casefold(): v for k, v in actual.items()}
-                for native_key, canonical in (("vout_v", "vout"), ("sndr_db", "sndr"),
-                                               ("snr_db", "snr"), ("psrr_db", "psrr")):
-                    if native_key in actual:
-                        normalized.setdefault(canonical, actual[native_key])
-                value = normalized.get(key)
-                native_value, unit_reason = value, ""
-                units = corner.get("units") or measured.get("units") or {}
-                native_unit = units.get(key) if isinstance(units, dict) else None
-                if _number(value):
-                    value, unit_reason = _source_unit_value(value, key, spec, native_unit)
-                executed = (corner["simulator_run"] is True if "simulator_run" in corner else
-                            corner.get("executed") is True or isinstance(corner.get("execution"), dict)
-                            and corner["execution"].get("returncode") == 0)
-                status, reason = "NOT_MEASURED", "native SPICE number is missing"
-                if unit_reason:
-                    reason = unit_reason
-                if _number(value) and executed:
-                    lo, hi = spec.get("min"), spec.get("max")
-                    malformed = any(edge in spec and spec[edge] is not None and not _number(spec[edge])
-                                    for edge in ("min", "max", "target"))
-                    if malformed:
-                        reason = "original numeric spec bound is malformed"
-                    elif _number(lo) or _number(hi):
-                        status = "FAIL" if _violates(value, lo if _number(lo) else None,
-                                                     hi if _number(hi) else None) else "PASS"
-                        reason = "native SPICE number compared with original L5 bounds"
-                    elif (_number(spec.get("target")) and target.get("key") == key
-                          and target.get("target_source") == "L5" and _number(target.get("tol"))):
-                        limit["tolerance"] = target["tol"]
-                        status = _verdict({key: value}, target)
-                        reason = "native SPICE number compared with original target and native tolerance"
-                    else:
-                        reason = "original numeric bounds or target tolerance are missing"
-                elif _number(value):
-                    reason = "corner has no executed SPICE result; derived numbers are not measurements"
-                    value = None
-                checks.append({"metric": f"{name}.{label}", "block": name, "name": label,
-                               "value": value if _number(value) else None, "limit": limit,
-                               "native_value": native_value if _number(native_value) else None,
-                               "native_unit": native_unit,
-                               "unit": spec.get("unit"), "corner": corner.get("name") or corner.get("corner"),
-                               "status": status, "source": str(source), "report": str(report),
-                               "reason": reason})
+                has_attribution = "attributed_measurements" in corner
+                attributed = corner.get("attributed_measurements")
+                contexts = ([row for row in attributed if isinstance(row, dict) and
+                             row.get("name") == key] if isinstance(attributed, list) else [])
+                for context in (contexts or [None]) if has_attribution else [None]:
+                    actual = _corner_measured(corner)
+                    for field in ("measurements", "meas"):
+                        actual.update(corner.get(field) or {} if isinstance(corner.get(field), dict) else {})
+                    normalized = {normalize_spec_label(k, kind) or str(k).casefold(): v for k, v in actual.items()}
+                    for native_key, canonical in (("vout_v", "vout"), ("sndr_db", "sndr"),
+                                                   ("snr_db", "snr"), ("psrr_db", "psrr")):
+                        if native_key in actual:
+                            normalized.setdefault(canonical, actual[native_key])
+                    value = normalized.get(key)
+                    native_value, unit_reason = value, ""
+                    units = corner.get("units") or measured.get("units") or {}
+                    native_unit = units.get(key) if isinstance(units, dict) else None
+                    if has_attribution:
+                        native_value = context.get("native_value") if context else None
+                        native_unit = context.get("native_unit") if context else None
+                        value = native_value if context and context.get("status") == "PASS" else None
+                    if _number(value):
+                        value, unit_reason = _source_unit_value(value, key, spec, native_unit)
+                    if (has_attribution and context and
+                            context.get("interpretation") == "upper_bound_when_regulated" and
+                            _number(value)):
+                        regulation = [row for row in attributed if isinstance(row, dict) and
+                            row.get("label") == context.get("regulation_measurement")]
+                        output_specs = [row for row in _spec_rows(block) if
+                            normalize_spec_label(str(row.get("name") or row.get("spec") or ""), kind) == "vout"]
+                        regulated = None
+                        reg_reason = ""
+                        if (len(regulation) == len(output_specs) == 1 and
+                                _number(regulation[0].get("native_value"))):
+                            regulated, reg_reason = _source_unit_value(
+                                regulation[0].get("native_value"), "vout", output_specs[0],
+                                regulation[0].get("native_unit"))
+                        bounds = output_specs[0] if len(output_specs) == 1 else {}
+                        edges = [bounds[edge] for edge in ("min", "max") if edge in bounds]
+                        if (not _number(regulated) or reg_reason or not edges or
+                                any(not _number(edge) for edge in edges) or
+                                _violates(regulated, bounds.get("min"), bounds.get("max")) or
+                                value < 0 or _number(spec.get("min")) or
+                                not _number(spec.get("max")) or value > spec["max"]):
+                            value = None
+                            unit_reason = "upper bound or paired regulation does not establish the original L5 limit"
+                    executed = (corner["simulator_run"] is True if "simulator_run" in corner else
+                                corner.get("executed") is True or isinstance(corner.get("execution"), dict)
+                                and corner["execution"].get("returncode") == 0)
+                    status, reason = "NOT_MEASURED", "native SPICE number is missing"
+                    if has_attribution and context and context.get("status") != "PASS":
+                        reason = context.get("detail") or "source measurement context is not established"
+                    if unit_reason:
+                        reason = unit_reason
+                    if _number(value) and executed:
+                        lo, hi = spec.get("min"), spec.get("max")
+                        malformed = any(edge in spec and spec[edge] is not None and not _number(spec[edge])
+                                        for edge in ("min", "max", "target"))
+                        if malformed:
+                            reason = "original numeric spec bound is malformed"
+                        elif _number(lo) or _number(hi):
+                            status = "FAIL" if _violates(value, lo if _number(lo) else None,
+                                                         hi if _number(hi) else None) else "PASS"
+                            reason = "native SPICE number compared with original L5 bounds"
+                        elif (_number(spec.get("target")) and target.get("key") == key
+                              and target.get("target_source") == "L5" and _number(target.get("tol"))):
+                            limit["tolerance"] = target["tol"]
+                            status = _verdict({key: value}, target)
+                            reason = "native SPICE number compared with original target and native tolerance"
+                        else:
+                            reason = "original numeric bounds or target tolerance are missing"
+                    elif _number(value):
+                        reason = "corner has no executed SPICE result; derived numbers are not measurements"
+                        value = None
+                    checks.append({"metric": f"{name}.{label}", "block": name, "name": label,
+                                   "value": value if _number(value) else None, "limit": limit,
+                                   "native_value": native_value if _number(native_value) else None,
+                                   "native_unit": native_unit,
+                                   "unit": spec.get("unit"), "corner": corner.get("name") or corner.get("corner") or corner.get("style"),
+                                   "status": status, "source": str(source), "report": str(report),
+                                   "reason": reason})
+                    if context:
+                        checks[-1]["measurement"] = context.get("label")
+                        checks[-1]["study"] = (corner.get("native_measurement_study") or {}).get("pre_result")
     return checks
 
 
@@ -297,7 +344,7 @@ def _branch(name, project, directory, options, run):
 
 def execute(project, directory, tool, commands, *, state=None, config=None, route=None):
     import analog_native_flow as native
-    from analog_one_shot_runner import _effective_analog_pdk
+    from analog_one_shot_runner import _effective_analog_pdk, _pdk_contradiction
 
     project, directory = Path(project).resolve(), Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -315,6 +362,25 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
     run = command_bridge(commands, project)
     rows, reports, metrics, native_steps = [], [], {}, []
     try:
+        analog_config = _read(project / "input" / "analog_flow.json", {})
+        if not isinstance(analog_config, dict):
+            raise ValueError("input/analog_flow.json must contain an object")
+        options["config"] = analog_config
+        options["active_blocks"] = analog_config.get("active_blocks", [])
+        native_pdk = (config or {}).get("PDK")
+        if native_pdk is None or native_pdk == "":
+            selected_pdk = analog_config.get("pdk")
+        else:
+            selected_pdk = native_pdk
+        if selected_pdk is None:
+            selected_pdk = ""
+        if not isinstance(selected_pdk, str):
+            raise ValueError("analog PDK selection must be a string")
+        pdk_args = SimpleNamespace(pdk=selected_pdk)
+        contradiction = _pdk_contradiction(pdk_args, project)
+        if contradiction:
+            raise ValueError(f"PDK mismatch: requested {contradiction[0]}, declared {contradiction[1]}")
+        options["pdk"] = _effective_analog_pdk(pdk_args, project)
         blocks = declared_blocks(project)
         if step == "A19":
             checks = declared_spec_checks(project, config=config)
@@ -361,6 +427,30 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             if not population:
                 native_steps.append({"name": step, "ran": False, "exit_code": None,
                                      "status": "NOT_MEASURED", "reason": "declared analog blocks are absent"})
+            if step == "A12" and population:
+                counts = []
+                for block in population:
+                    name = block.get("name") or block.get("block")
+                    measured = metrics.get(name, {})
+                    drc = measured.get("drc", {})
+                    engine = (drc.get("native") or {}).get("engines", {}).get("KLayout.DRC", {})
+                    metric = engine.get("metric") or {}
+                    value = metric.get("value")
+                    if (measured.get("native_executed") is True and drc.get("executed") is True
+                            and metric.get("status") == "MEASURED" and type(value) is int and value >= 0):
+                        counts.append(value)
+                if len(counts) == len(population):
+                    metrics["klayout__drc_error__count"] = sum(counts)
+                for key in ("magic__illegal_overlap__count", "design__lvs_error__count"):
+                    counts = []
+                    for block in population:
+                        name = block.get("name") or block.get("block")
+                        measured = metrics.get(name, {})
+                        value = ((measured.get("librelane_lvs") or {}).get("metrics") or {}).get(key)
+                        if measured.get("native_executed") is True and type(value) is int and value >= 0:
+                            counts.append(value)
+                    if len(counts) == len(population):
+                        metrics[key] = sum(counts)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         native_steps.append({"name": step, "ran": False, "exit_code": None,
                              "status": "NOT_MEASURED", "reason": str(exc)})

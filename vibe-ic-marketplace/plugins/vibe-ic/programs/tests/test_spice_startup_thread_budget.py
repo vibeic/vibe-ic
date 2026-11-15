@@ -50,11 +50,13 @@ def test_rebudgeting_existing_run_does_not_lose_its_profile(tmp_path, monkeypatc
     assert startup.read_bytes() == PROFILE.replace(b"set num_threads = 8", b"set num_threads = 1")
 
 
-def test_missing_pdk_profile_removes_stale_run_startup(tmp_path):
+@pytest.mark.parametrize("cpus,parallelism,threads", [(1,1,1),(2,1,2),(8,3,2)])
+def test_missing_pdk_profile_replaces_stale_startup_with_thread_budget(tmp_path, monkeypatch, cpus, parallelism, threads):
     startup = tmp_path / ".spiceinit"
     startup.write_bytes(PROFILE)
-    pst._copy_ngspice_startup(tmp_path / "absent-spinit", startup)
-    assert not startup.exists()
+    monkeypatch.setattr(adapters, "container_cpus", lambda: cpus)
+    pst._copy_ngspice_startup(tmp_path / "absent-spinit", startup, parallelism)
+    assert startup.read_bytes() == f"set num_threads = {threads}\n".encode()
 
 
 def test_profile_without_thread_declaration_is_not_extended(tmp_path, monkeypatch):
@@ -64,3 +66,19 @@ def test_profile_without_thread_declaration_is_not_extended(tmp_path, monkeypatc
     monkeypatch.setattr(adapters, "container_cpus", lambda: 4)
     pst._copy_ngspice_startup(profile, startup, 3)
     assert startup.read_bytes() == data
+
+
+def test_native_ngspice_loads_missing_profile_thread_fallback(tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which('ngspice'):
+        pytest.skip('Native ngspice required')
+    startup = tmp_path / '.spiceinit'
+    pst._copy_ngspice_startup(tmp_path / 'absent-spinit', startup)
+    circuit = tmp_path / 'startup.cir'
+    circuit.write_text('startup thread control\n.control\necho NATIVE_THREADS $num_threads\nquit\n.endc\n.end\n')
+    result = subprocess.run(['ngspice', '-b', str(circuit)], cwd=tmp_path,
+                            capture_output=True, text=True)
+    (tmp_path / 'native.log').write_text(result.stdout + result.stderr)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f'NATIVE_THREADS {adapters.container_cpus()}' in result.stdout

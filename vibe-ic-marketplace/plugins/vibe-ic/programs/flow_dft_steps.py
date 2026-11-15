@@ -137,7 +137,7 @@ def replay(step, state, metric):
 
 
 class ScanTool(OpenROADStep):
-    outputs = [DesignFormat.ODB, DesignFormat.NETLIST]
+    outputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.POWERED_NETLIST]
     metric = "scan_test_protocol_integrity"
     physical = False
 
@@ -145,13 +145,53 @@ class ScanTool(OpenROADStep):
         from flow_chip_inputs import _tcl_word
 
         chain, _ = scan_intent(self.config["DESIGN_DIR"])
+        kind = self.config.meta.flow
+        if kind not in ("Chip", "Classic"):
+            raise StepException("NOT_MEASURED: native scan needs a Chip or Classic run context")
+        chip = kind == "Chip"
+        endpoints = {key: chain[key] for key in ("scan_enable", "scan_in", "scan_out")}
+        prepared = Path(self.config["DESIGN_DIR"]) / "work/flow/chip/preparation.json"
+        if chip:
+            try:
+                document = json.loads(prepared.read_text())
+            except (OSError, ValueError) as exc:
+                raise StepException("NOT_MEASURED: chip scan pad preparation is missing or unusable") from exc
+            chip_pads = document.get("pads") if isinstance(document, dict) else None
+            if not isinstance(chip_pads, dict):
+                raise StepException("NOT_MEASURED: chip scan pad mappings are missing or unusable")
+            pins = {}
+            for instance, pad in chip_pads.items():
+                if not isinstance(pad, dict):
+                    raise StepException("NOT_MEASURED: chip scan pad mapping is unusable")
+                port, pin = pad.get("port"), pad.get("core_pin")
+                if port is None or pin is None:
+                    continue
+                if not all(isinstance(value, str) and value.strip() for value in (instance, port, pin)):
+                    raise StepException("NOT_MEASURED: chip scan pad mapping is unusable")
+                pins[port] = instance + "/" + pin
+            for role, port in endpoints.items():
+                if port not in pins:
+                    raise StepException(f"NOT_MEASURED: {port} has no chip pad core pin")
+                endpoints[role] = pins[port]
         commands = ['source $::env(SCRIPTS_DIR)/openroad/common/io.tcl']
         commands += (["read_current_odb"] if self.physical else
                      ["read_pnr_libs", "read_lefs", "read_current_netlist", "scan_replace"])
-        commands += ["set_dft_config -max_chains 1 -scan_enable_name_pattern " + _tcl_word(chain["scan_enable"])
-                     + " -scan_in_name_pattern " + _tcl_word(chain["scan_in"])
-                     + " -scan_out_name_pattern " + _tcl_word(chain["scan_out"]),
-                     "report_dft_config", "report_dft_plan -verbose", "execute_dft_plan", "write_views"]
+        commands += ["set_dft_config -max_chains 1 -scan_enable_name_pattern " + _tcl_word(endpoints["scan_enable"])
+                     + " -scan_in_name_pattern " + _tcl_word(endpoints["scan_in"])
+                     + " -scan_out_name_pattern " + _tcl_word(endpoints["scan_out"])]
+        if not chip:
+            commands += ["set scan_block [ord::get_db_block]",
+                         "set scan_out_name " + _tcl_word(chain["scan_out"]),
+                         'if {[$scan_block findBTerm $scan_out_name] eq "NULL"} {',
+                         "    set scan_out_net [$scan_block findNet $scan_out_name]",
+                         '    if {$scan_out_net eq "NULL"} {',
+                         "        set scan_out_net [odb::dbNet_create $scan_block $scan_out_name]",
+                         "    }",
+                         "    set scan_out_port [odb::dbBTerm_create $scan_out_net $scan_out_name]",
+                         "    $scan_out_port setIoType OUTPUT",
+                         "    $scan_out_port setSigType SCAN",
+                         "}"]
+        commands += ["report_dft_config", "report_dft_plan -verbose", "execute_dft_plan", "write_views"]
         path = Path(self.step_dir) / "scan.tcl"
         path.write_text("\n".join(commands) + "\n")
         return str(path)
@@ -175,9 +215,31 @@ class PhysicalScan(ScanTool):
     id = "VibeIC.PhysicalScan"
     name = "Native physical scan stitching and replay"
     inputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.SDC]
-    outputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.DEF]
+    outputs = [DesignFormat.ODB, DesignFormat.NETLIST, DesignFormat.DEF, DesignFormat.POWERED_NETLIST]
     physical = True
     metric = "scan_flush_errors"
+
+
+class _ScanViews(OpenROADStep):
+    id = "VibeIC.ScanPoweredViews"
+    inputs = [DesignFormat.NETLIST, DesignFormat.ODB, DesignFormat.SDC.mkOptional()]
+    outputs = [DesignFormat.ODB, DesignFormat.POWERED_NETLIST]
+    from_netlist = False
+
+    def prepare_env(self, env, state):
+        env = super().prepare_env(env, state)
+        env.pop("_SDC_IN", None)
+        if sdc := state.get(DesignFormat.SDC):
+            env["_SDC_IN"] = str(sdc)
+        return env
+
+    def get_script_path(self):
+        commands = ['source $::env(SCRIPTS_DIR)/openroad/common/io.tcl']
+        commands += (["read_pnr_libs", "read_lefs", "read_current_netlist"]
+                     if self.from_netlist else ["read_current_odb"])
+        path = Path(self.step_dir) / "powered.tcl"
+        path.write_text("\n".join([*commands, "write_views"]) + "\n")
+        return str(path)
 
 
 @Step.factory.register()
@@ -185,7 +247,17 @@ class ScanPreservation(Step):
     id = "VibeIC.ScanPreservation"
     name = "Native post-resynthesis serial scan replay"
     inputs = [DesignFormat.NETLIST, DesignFormat.ODB]
-    outputs = []
+    outputs = [DesignFormat.POWERED_NETLIST]
 
     def run(self, state_in, **kwargs):
-        return {}, replay(self, state_in, "scan_preservation_errors")
+        metrics = replay(self, state_in, "scan_preservation_errors")
+        folder = Path(self.step_dir)
+        current = _ScanViews(self.config, state_in)
+        current.from_netlist = True
+        state = current.start(toolbox=self.toolbox, step_dir=str(folder / "current_netlist"))
+        if state.get(DesignFormat.JSON_HEADER):
+            power = Step.factory.get("Odb.SetPowerConnections")(self.config, state)
+            state = power.start(toolbox=self.toolbox, step_dir=str(folder / "power_connections"))
+        powered = _ScanViews(self.config, state).start(
+            toolbox=self.toolbox, step_dir=str(folder / "powered_view"))
+        return {DesignFormat.POWERED_NETLIST: powered[DesignFormat.POWERED_NETLIST]}, metrics

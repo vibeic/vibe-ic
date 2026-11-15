@@ -7,7 +7,7 @@ import deterministic_emit_chain as chain
 import serdes_width_synth as serdes
 
 
-def prompt(width, order):
+def unqualified_prompt(width, order):
     return f"""Implement a serial-to-parallel conversion circuit.
 Collect {width} valid serial data bits. Shift {order} first.
 Output the completed word on the next clock, whose
@@ -24,6 +24,20 @@ Output ports:
  word_data: Parallel output data ({width} bits wide).
  word_valid: Output valid.
 """
+
+
+def prompt(width, order):
+    return unqualified_prompt(width, order) + f"""
+Update on the rising clk edge. Accept a sample iff data_valid=1.
+When data_valid=0, hold receiver state.
+Reset clears all receiver state and outputs to zero.
+word_valid=1 for one cycle on the clock immediately after {width} accepted samples.
+The output-cycle ignores input.
+"""
+
+
+def test_missing_receiver_clock_valid_and_reset_facts_declines():
+    assert serdes.synth(unqualified_prompt(3, "MSB")) is None
 
 
 @pytest.mark.parametrize("width", [3, 5])

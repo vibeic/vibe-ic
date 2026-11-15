@@ -86,6 +86,21 @@ def test_source_current_load_absent_keeps_only_disclosed_legacy_resistor(tmp_pat
     assert not re.search(r"(?im)^i_load\s", text)
 
 
+def test_source_op_specs_receive_delivered_methods_without_spice_bindings(tmp_path):
+    specs = LDO_SPEC + [{"name": "Iout", "target": 0.5, "unit": "mA"}]
+    project, result = _emit(tmp_path, [block("vreg_alpha", "ldo", specs)])
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = (bdir(project, "vreg_alpha") / "tb_vreg_alpha.sp").read_text()
+    topology = read_json(bdir(project, "vreg_alpha") / "topology.json")
+    methods = topology["testbench"].get("measurements") or {}
+    assert methods.get("vout") == {"analysis": "OP", "expression": "v(vout)", "unit": "V"}
+    assert methods["iq"]["expression"] == "-i(v_vdd)-({load_current})"
+    assert "let bound_vout = v(vout)" in text
+    assert 'echo "MEAS vout="' in text
+    assert text.count('echo "MEAS vout="') == 1
+    assert "i_load vout 0 0.0005" in text
+
+
 def test_a3_refuses_a_capacitor_that_spec_binding_grows_past_the_pdk_limit():
     """A final A3 override, not the library unit, decides drawable geometry."""
     import pdk_analog_layout_minima as limits

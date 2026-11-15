@@ -126,7 +126,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
 import _path_layout as _pl
 import _atomic_artefact as _aa
 import phase1_protocol_spec_extract as _l15x
@@ -5123,14 +5123,25 @@ def _v0_3_2_is_sep_row(line: str) -> bool:
     return all(bool(c) and _V0_3_2_RE_SEP_CELL.match(c) for c in cells)
 
 
-def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[Dict[str, int]]:
+class _PinTableRoles(TypedDict, total=False):
+    name: int
+    direction: int
+    width: int
+    description: int
+    type_ref: int
+    group: int
+    package_pins: Tuple[int, ...]
+    package_grouping: bool
+
+
+def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[_PinTableRoles]:
     """Map a header row's cells to column roles. Returns a dict with at
     least `name` + `direction` indices (the two roles required for a
     port table), plus optional `width` / `description`, or None when
     the row does not look like a port table. Chip-AGNOSTIC."""
     if not cells:
         return None
-    roles: Dict[str, int] = {}
+    roles: _PinTableRoles = {}
     for i, raw in enumerate(cells):
         cell = (raw or "").strip(" *`").strip().lower()
         if not cell:
@@ -5156,6 +5167,35 @@ def _v0_3_2_classify_pin_header(cells: List[str]) -> Optional[Dict[str, int]]:
             if (raw or "").strip(" *`").strip().lower() in {"type", "data type", "datatype"}:
                 roles["type_ref"] = i
                 break
+    if {"group", "groups"}.intersection(
+            cells[roles["name"]].strip(" *`").lower().split()):
+        roles["group"] = roles["name"]
+    package_headers: List[str] = []
+    for i, raw in enumerate(cells):
+        header = " ".join(raw.strip(" *`").replace("`", "").split())
+        if re.match(r"package\b.*\bpins?\b", header, re.IGNORECASE):
+            roles["package_pins"] = (*roles.get("package_pins", ()), i)
+            package_headers.append(header)
+    if package_headers and not (
+            len(package_headers) == 1 and package_headers[0].casefold() in {"package pin", "package pins"}):
+        configurations = [
+            (match.group(1), int(match.group(2)))
+            for header in package_headers
+            if (match := re.fullmatch(
+                r"package pins? at ([a-z_][a-z0-9_]*)\s*=\s*(\d+)", header, re.IGNORECASE)) is not None
+        ]
+        fallbacks = [
+            match.group(1) for header in package_headers
+            if (match := re.fullmatch(
+                r"package pins? for other ([a-z_][a-z0-9_]*)", header, re.IGNORECASE)) is not None
+        ]
+        if not (configurations
+                and len({axis for axis, _ in configurations}) == 1
+                and len(set(configurations)) == len(configurations)
+                and len(fallbacks) == 1
+                and fallbacks[0].casefold() == (configurations[0][0] + "s").casefold()
+                and len(configurations) + len(fallbacks) == len(package_headers)):
+            roles["package_grouping"] = True
     return roles
 
 
@@ -5210,8 +5250,6 @@ def _v0_3_2_iter_gfm_pin_tables(text: str):
                 cells = _v0_3_2_split_pipe_cells(rl)
                 rows.append(cells)
                 j += 1
-                if len(rows) >= 256:
-                    break
             if roles is not None and rows:
                 yield (roles, rows, ncols)
             # Advance past the consumed block (at least past header +
@@ -5219,6 +5257,33 @@ def _v0_3_2_iter_gfm_pin_tables(text: str):
             i = max(j, i + 2)
             continue
         i += 1
+
+
+def _gfm_pin_table_row_indices(text: str) -> Set[int]:
+    lines = text.splitlines()
+    owned: Set[int] = set()
+    roles = None
+    for i, line in enumerate(lines):
+        if (i + 1 < len(lines) and _v0_3_2_is_pipe_row(line)
+                and _v0_3_2_is_sep_row(lines[i + 1])):
+            roles = _v0_3_2_classify_pin_header(_v0_3_2_split_pipe_cells(line))
+        elif not _v0_3_2_is_pipe_row(line):
+            roles = None
+        if roles is not None:
+            cells = _v0_3_2_split_pipe_cells(line)
+            direction_i = roles["direction"]
+            if direction_i < len(cells):
+                direction = cells[direction_i].strip(" *`").lower().replace("/", "")
+                if _DIR_ABBR_TO_FULL.get(direction) in {"input", "output", "inout"}:
+                    width_i = roles.get("width")
+                    if (width_i is not None and width_i < len(cells)
+                            and not roles.get("package_pins")):
+                        raw_width = cells[width_i].strip(" *`")
+                        width, _, _, symbolic = _parse_port_width(raw_width)
+                        if raw_width and width is None and symbolic is None:
+                            continue
+                    owned.add(i)
+    return owned
 
 
 # v0.3.4 — ORGANIC #491 ROUND-4. Generic table-annotation optionality
@@ -5267,6 +5332,11 @@ def _v0_3_4_sanitize_pin_name_cell(raw: str):
                 aliases.append(cand)
         return " "
     no_paren = _V0_3_4_RE_PAREN.sub(_eat, raw or "")
+    quantified = re.match(
+        r"^\s*`?([A-Za-z_][A-Za-z0-9_$]*)\[([A-Za-z_][A-Za-z0-9_$]*)\]`?"
+        r"\s*,\s*for\s+each\s+`?\2`?\s+from\b", no_paren, re.I)
+    if quantified:
+        no_paren = quantified.group(1)
     clean = no_paren.replace("`", " ").replace("*", " ").strip()
     clean = re.sub(r"\s+", " ", clean).strip()
     return clean, optional, aliases
@@ -5333,6 +5403,7 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
         type_i = roles.get("type_ref")
         width_i = roles.get("width")
         desc_i = roles.get("description")
+        package_indices = roles.get("package_pins", ())
         for cells in rows:
             if name_i >= len(cells) or dir_i >= len(cells):
                 continue
@@ -5372,6 +5443,8 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
                         w_int = int(wraw) if wraw.isdigit() else None
                     if w_int is not None:
                         width_arg = str(w_int)
+                    elif _parse_port_width(wraw)[3] is not None:
+                        width_arg = wraw
             desc_arg = None
             if desc_i is not None and desc_i < len(cells):
                 desc_arg = (cells[desc_i] or "").strip() or None
@@ -5380,15 +5453,33 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
             # ports, never collapse into one illegal name carrying a '/'. The
             # row's direction / width / description apply to each split rail.
             # A single legal name yields one rec unchanged.
-            for _split_nm in _v644_split_pair_names(name):
+            bare_name, name_bracket = _strip_name_bracket(name)
+            individual = ("group" not in roles and not roles.get("package_grouping")
+                          and re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_$]*", cells[name_i].strip(" *`")) is not None)
+            for _split_nm in _v644_split_pair_names(bare_name):
                 rec = {
-                    "name": _split_nm,
+                    "name": _split_nm + (name_bracket or ""),
                     "direction": dir_full,
                     "width": width_arg,
                     "type_ref": ((cells[type_i] or "").strip(" *`").strip()
                                  if type_i is not None and type_i < len(cells) else None),
                     "description": desc_arg,
                     "source_row": " | ".join(cells)[:120],
+                    "_width_declared": width_i is not None,
+                    "_package_pin": {
+                        "individual": individual,
+                        "declared": bool(package_indices),
+                        "single": (individual and width_i is None
+                                   and type_i is None and not row_optional
+                                   and bool(package_indices)
+                                   and all(i < len(cells) and (
+                                       cells[i].strip(" *`").isdigit()
+                                       or re.fullmatch(
+                                           r"[A-Za-z_][A-Za-z0-9_$]*\s*[+-]\s*\d+",
+                                           cells[i].strip(" *`")))
+                                           for i in package_indices)),
+                    },
                 }
                 if row_optional:
                     rec["optional"] = True
@@ -11363,11 +11454,15 @@ def _v455_interface_pins(extracted: Dict[str, str]) -> List[dict]:
                     and direction in ("input", "output", "inout"))
                 _leading_cell_toks: set = set()
                 if _is_pipe_row:
-                    for _cell in line.split("|"):
-                        if _cell.strip():
-                            _leading_cell_toks = set(
-                                _RE_BACKTICK_TOKEN.findall(_cell))
-                            break
+                    cells = _v0_3_2_split_pipe_cells(line)
+                    name_i = (table_roles or {}).get("name", 0)
+                    if name_i < len(cells):
+                        _cell = cells[name_i]
+                        clean, _, _ = _v0_3_4_sanitize_pin_name_cell(_cell)
+                        _leading_cell_toks = set(_RE_BACKTICK_TOKEN.findall(_cell))
+                        first = _RE_BACKTICK_TOKEN.search(_cell)
+                        if first and clean == _strip_name_bracket(first.group(1))[0]:
+                            _leading_cell_toks = {first.group(1)}
                 for _tm in _RE_BACKTICK_TOKEN.finditer(line):
                     tok = _tm.group(1)
                     # #627 — in ANY pipe-table row, ONLY the leading name-cell
@@ -22559,11 +22654,15 @@ def gen_l1_datasheet(project: Path,
         # debug_observability via the v1.6.241 path; this is the
         # second sink (L9 inherits from L1.pin_table).
         ev = evidence.setdefault(f"input/docs/{fname}", [])
+        _headered_pin_rows = _gfm_pin_table_row_indices(text or "")
+        _legacy_pin_text = "\n".join(
+            " " * len(line) if i in _headered_pin_rows else line
+            for i, line in enumerate((text or "").split("\n")))
         # ORGANIC #553 — pre-compute ID-column-2 zones once per file so
         # the 4COL / NCOL_SUFFIX loops can suppress width extraction from
         # tables whose second column is a position/ID field.
         _id_col2_zones = _rst_col2_id_char_ranges(text or "")
-        for m in _RE_L1_L9_RST_IFACE_4COL.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_4COL.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             # Reject column-header rows.
             if signal.lower() in {"signal", "name", "port",
@@ -22629,7 +22728,7 @@ def gen_l1_datasheet(project: Path,
         # sibling of the 4COL parser above (see _RE_L1_L9_RST_IFACE_4COL_DIR2
         # rationale). Same header-reject + dir normalisation + permissive
         # width routing; `_add_pin` score-merge dedups across both orders.
-        for m in _RE_L1_L9_RST_IFACE_4COL_DIR2.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_4COL_DIR2.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             if signal.lower() in {"signal", "name", "port",
                                   "direction", "type", "dir",
@@ -22659,7 +22758,7 @@ def gen_l1_datasheet(project: Path,
         # cells) are common in real RV `integration.rst`. Direction
         # inferred from canonical RTL suffix convention. Dedup by
         # `pin_seen` inside `_add_pin`; 4-col parser above runs first.
-        for m in _RE_L1_L9_RST_IFACE_2COL.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_2COL.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             desc = (m.group("desc") or "").strip()
             # v1.6.265 — for #123 Shape C. Split bracket suffix
@@ -22725,7 +22824,7 @@ def gen_l1_datasheet(project: Path,
         # walker requires exactly two cells; neither matches the
         # 3-col shape and silently drops the whole table.
         # Chip-AGNOSTIC: pure RST grid + RTL direction vocabulary.
-        for m in _V1_6_565_RE_L1_L9_RST_IFACE_3COL.finditer(text or ""):
+        for m in _V1_6_565_RE_L1_L9_RST_IFACE_3COL.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             sig_low = signal.lower()
             # Reject column-header rows (signal cell carries the
@@ -22778,7 +22877,7 @@ def gen_l1_datasheet(project: Path,
         # Signal cell carries Shape-C bracket suffix → recovered as
         # width via `_add_pin`. Direction inferred from canonical
         # RTL suffix. Same anti-prose guard as the 2-col path.
-        for m in _RE_L1_L9_RST_IFACE_NCOL_SUFFIX.finditer(text or ""):
+        for m in _RE_L1_L9_RST_IFACE_NCOL_SUFFIX.finditer(_legacy_pin_text):
             signal = m.group("signal").strip()
             desc = (m.group("desc") or "").strip()
             bare_sig, _bracket = _strip_name_bracket(signal)
@@ -24041,6 +24140,7 @@ def gen_l1_datasheet(project: Path,
     if isinstance(feats, list) and feats:
         content["features"] = _v1_6_582_clean_feature_list(feats)
 
+    _stgtop.measure_package_pin_widths(project, content.get("pin_table") or [])
     return _write_l_doc(project, "L1_DATASHEET", content, evidence)
 
 
@@ -48104,9 +48204,9 @@ _RE_DOC_TOP_MODULE_INTRO_PHRASE = re.compile(
 #       (`Module Name: foo`) or as one isolated identifier on the NEXT line,
 #       optionally wrapped in backticks/quotes:
 #           ### Module Name:
-#           qam16_mapper_interpolated
+#           example_datapath
 #   (2) an inline ``module `<name>` `` reference in running prose:
-#           **Specifications for module `priority_encoder_8x3` :**
+#           **Specifications for module `example_encoder` :**
 #           implement the module `spi_master` ...
 # Both are HIGH-confidence explicit-naming intent, so they rank just BELOW a
 # real `module (...) ;` declaration and ABOVE the low-confidence heading /
@@ -54514,6 +54614,20 @@ def gen_l9_integration_spec(project: Path,
                 _existing_md_names.add(_name_lc)
                 top_module_pins.append(_port_v1_6_381)
 
+    package_pin_names: Set[str] = set()
+    declared_width_names: Set[str] = set()
+    for text in extracted.values():
+        for row in _v0_3_2_emit_pins_from_gfm_tables(text):
+            name, bracket = _strip_name_bracket(row["name"])
+            package_pin = row["_package_pin"]
+            if (row["_width_declared"] or row["type_ref"] is not None
+                    or row.get("optional") or bracket or not package_pin["individual"]
+                    or (package_pin["declared"] and not package_pin["single"])):
+                declared_width_names.add(name)
+            if package_pin["single"]:
+                package_pin_names.add(name)
+    package_pin_names.difference_update(declared_width_names)
+
     # v1.6.427 — for #304 P2 ORGANIC. Implicit-1bit default for scalar
     # ports harvested from RST/AsciiDoc grid tables with no width
     # column. Pre-v1.6.427, when a row carried only
@@ -54539,6 +54653,9 @@ def gen_l9_integration_spec(project: Path,
         _w_v1_6_427 = _p_v1_6_427.get("width")
         if _w_v1_6_427 not in (None, "", "None"):
             continue
+        if (_p_v1_6_427.get("type_ref")
+                or _p_v1_6_427.get("width_symbolic")):
+            continue
         _name_v1_6_427 = _p_v1_6_427.get("name") or ""
         if not isinstance(_name_v1_6_427, str):
             continue
@@ -54556,8 +54673,9 @@ def gen_l9_integration_spec(project: Path,
             continue
         # Match the strategy prefix so suffix-tagged strategies
         # (e.g. `+width_parametric_v1_6_423`) still trigger.
-        if not any(_strat_v1_6_427.startswith(s)
-                   for s in _V1_6_427_GRID_STRATEGIES):
+        if (not any(_strat_v1_6_427.startswith(s)
+                    for s in _V1_6_427_GRID_STRATEGIES)
+                and _name_v1_6_427 not in package_pin_names):
             continue
         _p_v1_6_427["width"] = 1
         _p_v1_6_427["msb"] = 0

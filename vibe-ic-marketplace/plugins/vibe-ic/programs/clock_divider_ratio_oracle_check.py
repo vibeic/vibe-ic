@@ -1,70 +1,20 @@
 #!/usr/bin/env python3
-"""clock_divider_ratio_oracle_check.py — deterministic emit gate that MEASURES a
-clock divider / generator's produced waveform and compares it to the ratio the
-SPEC states, via a spec-derived self-testbench (no hidden TB, no golden).
+"""clock_divider_ratio_oracle_check.py — measure a clock waveform against a
+contract extracted from the supplied specification and candidate RTL.
 
-WHY (benchmark close-loop — freq_divbyeven / freq_divbyfrac false certificates):
-A frequency divider's ONLY externally-observable contract is its waveform: it
-must divide the input clock by the ratio the spec states, with the stated duty
-and reset value. Two RTLLM dividers were CERTIFIED PASS_WITH_WAIVERS by our own
-flow yet FAIL their hidden testbench — because every gate we run is STRUCTURAL
-(port names, reset spelling, self-toggle form) and NONE of them MEASURES the one
-thing the TB checks: "the spec says divide by N with ~50%% duty; does this RTL
-actually produce period N and duty ~50%%?".
+A waveform contract includes divide ratio, duty cycle and reset value where
+stated. Static port or coding-style checks do not measure period or phase.
+This program builds a self-testbench, simulates output edges and compares
+measurements with its extracted contract. Ratio, period, duty and reset requirements must be stated in the input.
+Candidate defaults are measured implementation choices, never requirements.
 
-The pre-existing `clock_divider_period_check.py` DOES check divide ratio, but only
-when an L8 doc declares ABSOLUTE source+target frequencies (the FPGA/SoC-integration
-case); for a standalone RTLLM divider whose ratio lives in the spec prose + the
-RTL's own parameter it SKIPs, and a static regex cannot even match the golden's
-`if (cnt < NUM_DIV/2 - 1)` compare form nor the double-edge fractional / free-running
-generator forms. The only representation-independent way to know the produced
-period/duty is to MEASURE it — i.e. simulate. This gate is the measurement layer;
-it complements (does not replace) the structural
-`clock_divider_phase_form_check.py` (which catches the odd two-edge-OR self-toggle
-PHASE bug — a wrong FIRST-CYCLE phase at a CORRECT period, invisible to a period
-measurement).
+Skip when a ratio is unresolved, extra driveable inputs make stimulus
+ambiguous, tools cannot run, elaboration fails or too few edges are captured.
+A completed measurement can report a ratio, duty or stated-reset mismatch.
+The checker reads the visible spec and candidate, never grading references.
 
-WHAT it does — given the spec prose + the authored RTL:
-  1. Derive from the SPEC an unambiguous expected waveform contract:
-       - "frequency divider ... by even/odd numbers ... NUM_DIV"  -> integer divide,
-         ratio = the RTL's OWN default of the spec-named divisor parameter (the RTL
-         must actually divide by the factor it declares); ~50%% duty (toggle);
-       - "fractional ... 3.5x / by 3.5"                            -> divide, ratio 3.5;
-       - "clock generator ... PERIOD"  (no clk input)             -> free-running,
-         output period == PERIOD (in time units).
-  2. Build a tiny self-TB that drives clk+reset (or, for a generator, just runs),
-     time-stamps every output edge, and lets the sim run for many output periods.
-  3. iverilog/vvp it, measure steady-state period + duty (+ reset value when the
-     spec states it), and BLOCK (rc 1) on an UNAMBIGUOUS mismatch:
-       - the output never produces a periodic waveform (stuck)            -> BLOCK
-       - measured divide ratio differs from spec by > RATIO_TOL           -> BLOCK
-       - a toggle divider's duty leaves [DUTY_LO, DUTY_HI]                -> BLOCK
-       - spec states the output's reset value and the RTL contradicts it  -> BLOCK
-
-§4.05 SAFETY — the load-bearing half is the NEGATIVE no-leak: the gate SKIPs
-(rc 0, advisory) unless it can build an UNAMBIGUOUS oracle. It never BLOCKs a
-correct design, because it SKIPs when:
-  - the spec is not clearly a divider/generator with a single derivable ratio;
-  - the divisor parameter / ratio cannot be resolved to ONE value;
-  - the module has an extra driveable input beyond clk/reset (an enable/mode the TB
-    cannot safely drive would float and mis-measure a correct design);
-  - iverilog is unavailable, the TB does not elaborate, or the sim times out
-    (a submodule-instantiating top whose children were not passed elaborates-fails
-    -> SKIP, never BLOCK);
-  - too few output edges are captured to measure a steady period.
-It BLOCKs ONLY on a clean, simulated, unambiguous contract violation, and the
-verdict is read from a TB-written FILE the DUT cannot spoof via $display.
-It is purely ADDITIVE: it can only add a BLOCK, never relax an existing check, so
-it can never turn a currently-failing design green.
-
-chip-AGNOSTIC, prompt-blind (reads only the spec the author already reads + the
-authored RTL; never the hidden testbench / golden), deterministic.
-
-CLI:
-    clock_divider_ratio_oracle_check.py --rtl <f.v> --spec <design_description.txt>
-        [--top <module>] [--json OUT]
-    rc 0 = clean / not-applicable (SKIP/PASS); rc 1 = measured contract violation.
-"""
+CLI: --rtl <file> --spec <file> [--top <module>] [--json <output>]
+Exit 0 = pass or skip; exit 1 = measured contract violation."""
 from __future__ import annotations
 
 import argparse
@@ -78,11 +28,7 @@ from typing import Dict, List, Optional, Tuple
 
 # ── measurement constants (deterministic) ───────────────────────────────────
 CLKP = 10          # driven input-clock period, time units (posedge every CLKP)
-RATIO_TOL = 0.30   # a true off-by-one integer divide (ratio N±1) or an integer
-                   # substitute for a half-integer (3 vs 3.5, diff .5) exceeds this;
-                   # a correct design measures 0 error, so this never false-fires.
-DUTY_LO, DUTY_HI = 0.30, 0.70   # a correct 50%%-toggle divider sits at 0.5 exactly;
-                                # a 1/4- or 3/4-duty bug leaves this band.
+TRACE_QUANTUM = 1e-6  # $fdisplay %0f records six decimal places
 MIN_STEADY_PERIODS = 3          # need at least this many measured periods
 MAX_RATIO = 512                 # a larger declared ratio -> SKIP (bounded sim)
 
@@ -245,11 +191,9 @@ def _resolve_divisor_param(spec: str, params: Dict[str, int]) -> Optional[str]:
         return None
     in_spec = [p for p in params if re.search(rf"\b{re.escape(p)}\b", spec)]
     pool = in_spec or list(params)
-    divlike = [p for p in pool if re.search(r"div|num|ratio|factor", p, re.I)]
+    divlike = [p for p in pool if re.search(r"div|ratio|factor", p, re.I)]
     if len(divlike) == 1:
         return divlike[0]
-    if len(pool) == 1:
-        return pool[0]
     return None
 
 
@@ -259,11 +203,6 @@ def _resolve_period_param(spec: str, params: Dict[str, int]) -> Optional[str]:
     per = [p for p in params if re.search(r"period", p, re.I)]
     if len(per) == 1:
         return per[0]
-    in_spec = [p for p in params if re.search(rf"\b{re.escape(p)}\b", spec)]
-    if len(in_spec) == 1:
-        return in_spec[0]
-    if len(params) == 1:
-        return next(iter(params))
     return None
 
 
@@ -281,13 +220,36 @@ def _spec_reset_value(spec: str, outport: str) -> Optional[int]:
     return None
 
 
+def _spec_param_defaults(spec: str) -> Dict[str, int]:
+    """Literal defaults bound to an explicitly named input parameter clause."""
+    name = r"([A-Za-z_]\w*)"
+    literal = r"((?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|\d+)"
+    end = r"(?=\s*(?:[,;)]|\.(?:\s|$)|$))"
+    default = r"default(?:\s+value)?\s*(?:(?:is|of)\s+|[:=]\s*)?" + literal + end
+    patterns = [
+        r"\b(?:parameter|localparam)\s+(?:(?:int|integer|signed|unsigned)\s+)?" + name + r"\s*=\s*" + literal + end,
+        r"\bparameter\s+" + name + r"\s+(?:(?:has|with)\s+(?:a\s+)?)?" + default,
+        r"\b" + name + r"\s+parameter\b[^.\n]{0,80}?\b" + default,
+        r"\b((?-i:[A-Z_][A-Z0-9_]*))\s*,\s*" + default,
+        r"^\s*(?:[-*]\s*)?" + name + r"\s*:\s*" + default,
+    ]
+    values: Dict[str, set] = {}
+    for pattern in patterns:
+        for match in re.finditer(pattern, spec, re.I | re.M):
+            value = _int_literal(match.group(2))
+            if value is not None:
+                values.setdefault(match.group(1), set()).add(value)
+    return {key: next(iter(v)) for key, v in values.items() if len(v) == 1}
+
+
 class Contract:
     def __init__(self, kind: str, ratio: float, duty_check: bool,
                  param: Optional[str], param_val: Optional[int],
-                 reset_val: Optional[int], note: str):
+                 reset_val: Optional[int], note: str, duty: Optional[float] = None):
         self.kind = kind            # 'divider' | 'generator'
         self.ratio = ratio          # divide ratio (input clocks) | absolute period (gen)
         self.duty_check = duty_check
+        self.duty = duty
         self.param = param
         self.param_val = param_val
         self.reset_val = reset_val
@@ -298,6 +260,8 @@ def derive_contract(spec: str, ports: Dict[str, Tuple[str, Optional[int]]],
                     params: Dict[str, int], outport: str,
                     has_clk: bool) -> Optional[Contract]:
     low = spec.lower()
+    if re.search(r"toleran|±|\+\s*/\s*-|approximately|roughly|average[^.\n]{0,40}duty|duty[^.\n]{0,40}average", low):
+        return None  # ranged/approximate contracts need an explicit supported bound
     divider_words = bool(re.search(r"frequency\s+divider|divid\w+\s+the\s+.*clock|"
                                    r"clock\s+divider|divides?\s+the\s+input\s+clock",
                                    low))
@@ -305,31 +269,27 @@ def derive_contract(spec: str, ports: Dict[str, Tuple[str, Optional[int]]],
                                       r"(?:periodic\s+)?clock|square\s*wave\s*clock",
                                       low))
 
-    # 1. free-running generator (no clk input, drives its own period)
+    duty_match = re.search(r"duty(?:[- ]cycle)?\s*(?:is|of|=|:)??\s*(\d+(?:\.\d+)?)\s*%", low)
+    duty = float(duty_match.group(1)) / 100 if duty_match else None
+    if duty is None and re.search(r"50\s*%\s*duty|equal high and low", low):
+        duty = 0.5
+    # Defaults used as requirements must occur in the supplied specification.
+    stated = _spec_param_defaults(spec)
     if generator_words and not has_clk and not divider_words:
-        pp = _resolve_period_param(spec, params)
-        if pp is None or params.get(pp, 0) <= 1 or params[pp] > MAX_RATIO:
-            return None
-        return Contract("generator", float(params[pp]), True, pp, params[pp],
-                        None, f"clock generator: output period == {pp}={params[pp]}")
-
-    # 2. divider (needs a clk input to divide)
+        pp = _resolve_period_param(spec, stated)
+        if pp is not None and 1 < stated.get(pp, 0) <= MAX_RATIO:
+            return Contract("generator", float(stated[pp]), duty is not None,
+                            pp, stated[pp], None,
+                            f"input period {pp}={stated[pp]}", duty)
     if divider_words and has_clk:
-        frac = _spec_fraction(spec)
-        if frac is not None:
-            return Contract("divider", frac, False, None, None,
+        ratio = _spec_fraction(spec) or _spec_int_divisor(spec)
+        if ratio is None:
+            pn = _resolve_divisor_param(spec, stated)
+            ratio = stated.get(pn) if pn else None
+        if ratio is not None:
+            return Contract("divider", float(ratio), duty is not None, None, None,
                             _spec_reset_value(spec, outport),
-                            f"fractional divider: ratio {frac}")
-        n = _spec_int_divisor(spec)
-        if n is not None:
-            return Contract("divider", float(n), True, None, None,
-                            _spec_reset_value(spec, outport),
-                            f"integer divider: explicit ratio {n}")
-        pn = _resolve_divisor_param(spec, params)
-        if pn is not None and 1 < params.get(pn, 0) <= MAX_RATIO:
-            return Contract("divider", float(params[pn]), True, pn, params[pn],
-                            _spec_reset_value(spec, outport),
-                            f"parameterised divider: ratio = declared {pn}={params[pn]}")
+                            f"input divide ratio {ratio}", duty)
     return None
 
 
@@ -356,14 +316,13 @@ def _build_tb(module: str, ports: Dict[str, Tuple[str, Optional[int]]],
         assert_v = "1'b0" if rst_pol == "low" else "1'b1"
         deassert_v = "1'b1" if rst_pol == "low" else "1'b0"
         resetseq = (f"    rstw = {assert_v};\n"
-                    f"    #{CLKP*2 + 3} rstw = {deassert_v};\n"
-                    f"    #2 $fdisplay(vf, \"RSTVAL %b\", outw);\n")
+                    f"    #{CLKP*2 + 3};\n"
+                    f"    $fdisplay(vf, \"RSTVAL %b\", outw);\n"
+                    f"    rstw = {deassert_v};\n    #2;\n")
+
     clkreg = "  reg clkw = 0;\n" if clk else ""
     rstreg = "  reg rstw;\n" if rst else ""
-    # NO parameter override: the expected ratio IS the RTL's own declared default
-    # (c.param_val), so instantiating with defaults gives the same target while
-    # avoiding a `#()`-override elaboration failure on a body-declared parameter
-    # (which would otherwise SKIP a checkable design).
+    # Instantiate the candidate unchanged; the expected value comes from input.
     # NO `timescale here: dut.v + tb are compiled as ONE file so a DUT-declared
     # timescale (a free-running generator's `#(PERIOD/2)` delays depend on it)
     # governs BOTH, and when the DUT declares none both use iverilog's default —
@@ -488,6 +447,16 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
         return res
     clk = _find_clk(ports)
     rst, rst_pol = _find_reset(ports)
+    if rst:
+        stated_polarities = set(re.findall(r"active[- ](low|high)\s+reset\b", spec, re.I))
+        stated_polarities.update(re.findall(
+            r"\breset\s*(?:(?:is|polarity)\s*)?[:=]?\s*active[- ](low|high)", spec, re.I))
+        stated_polarities = {value.lower() for value in stated_polarities}
+        if len(stated_polarities) > 1:
+            res["reason"] = "conflicting input reset polarity"
+            return res
+        if stated_polarities:
+            rst_pol = next(iter(stated_polarities))
     params = _param_defaults(rtl, module)
     contract = derive_contract(spec, ports, params, outport, clk is not None)
     if contract is None:
@@ -537,7 +506,16 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
         return res
 
     import statistics
-    mean_p = statistics.fmean(stats["periods"])
+    periods = stats["periods"]
+    pattern = next((p for p in range(1, len(periods) // 2 + 1)
+                    if all(abs(value - periods[i % p]) <= 2 * TRACE_QUANTUM
+                           for i, value in enumerate(periods))), None)
+    if pattern is None:
+        res.update(verdict="SKIP", reason="no repeated steady period pattern; frequency averaging unresolved")
+        return res
+    # Use complete observed repetitions, not a phase-truncated sample mean.
+    mean_p = statistics.fmean(periods[:pattern])
+    res["observed_pattern_periods"] = pattern
     measured_ratio = (mean_p / CLKP) if clk else mean_p
     mean_duty = statistics.fmean(stats["duties"]) if stats["duties"] else None
     res.update(measured_ratio=round(measured_ratio, 4),
@@ -546,11 +524,17 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
                n_periods=len(stats["periods"]))
 
     # (a) division ratio
-    if abs(measured_ratio - contract.ratio) > RATIO_TOL:
-        res.update(verdict="BLOCK", failure="ratio_mismatch",
-                   reason=(f"measured divide ratio {measured_ratio:.3f} != "
-                           f"expected ratio {contract.ratio:.3f} "
-                           f"({contract.note})"))
+    ratio_uncertainty = 2 * TRACE_QUANTUM / (CLKP if clk else 1)
+    mismatch = abs(measured_ratio - contract.ratio) > ratio_uncertainty
+    if contract.kind == "generator":
+        mismatch = any(abs(period - contract.ratio) > 2 * TRACE_QUANTUM for period in periods)
+    if mismatch:
+        reason = (f"observed period range [{min(periods):.6f}, {max(periods):.6f}] "
+                  f"differs from input period {contract.ratio}"
+                  if contract.kind == "generator" else
+                  f"measured divide ratio {measured_ratio:.6f} differs from "
+                  f"input ratio {contract.ratio} ({contract.note})")
+        res.update(verdict="BLOCK", failure="ratio_mismatch", reason=reason)
         return res
     # (b) reset value (only when the spec unambiguously states it)
     if contract.reset_val is not None and meas["rstval"] is not None \
@@ -559,22 +543,18 @@ def analyze(rtl: str, spec: str, top: Optional[str] = None) -> dict:
                    reason=(f"spec states {outport} resets to {contract.reset_val} "
                            f"but the RTL resets it to {meas['rstval']}"))
         return res
-    # (c) duty (only for toggle dividers/generators whose duty is ~50%%)
-    if contract.duty_check and mean_duty is not None \
-            and not (DUTY_LO <= mean_duty <= DUTY_HI):
-        res.update(verdict="BLOCK", failure="duty_mismatch",
-                   reason=(f"measured duty {mean_duty:.2%} is outside the "
-                           f"[{DUTY_LO:.0%},{DUTY_HI:.0%}] band a ~50% toggle "
-                           f"{contract.kind} must hold"))
-        return res
+    # %0f records six decimal places; only trace rounding is uncertain.
+    if contract.duty is not None:
+        if len(stats["duties"]) != len(periods):
+            res.update(verdict="SKIP", reason="not every observed cycle has a measurable high interval")
+            return res
+        res["measured_duty_range"] = [min(stats["duties"]), max(stats["duties"])]
+        if any(abs(duty - contract.duty) > 2 * TRACE_QUANTUM / period
+               for duty, period in zip(stats["duties"], periods)):
+            res.update(verdict="BLOCK", failure="duty_mismatch",
+                       reason=f"observed duty range {res['measured_duty_range']} differs from input {contract.duty:.2%}")
+            return res
     res["verdict"] = "PASS"
-    # "expected", not "spec" (folded in at merge). For the parameterised family
-    # the expected ratio IS the RTL's own declared default — deliberately, see
-    # the resolver note — so calling it "spec" states something the spec may not
-    # say. MEASURED: with the RTL changed to `NUM_DIV = 7` against a spec whose
-    # only stated ratio is "defaults to 5", the PASS line read "spec 7.0". The
-    # verdict was right by the rule; the sentence was not, and it is the sentence
-    # a reader reaches for when asking why a design was let through.
     res["reason"] = (f"measured ratio {measured_ratio:.3f} ~ expected "
                      f"{contract.ratio} [{contract.note}] "
                      f"(duty "

@@ -304,7 +304,7 @@ def test_noleak_genuine_module_name_case_still_flagged(tmp_path):
     """A genuine MODULE-NAME-CASE miss — the prompt did NOT declare the name
     verbatim in an RTL skeleton (only mentions the lowercase id in backticks) —
     STILL fires; the suppression is gated on a verbatim prompt declaration."""
-    prompt = "Design `findfasterclock`. | `clk` | input |\n"
+    prompt = "module findfasterclock(input clk); endmodule\n"
     rtl = "module FindFasterClock(input clk);\nendmodule\n"
     r = _run_cli(tmp_path, rtl, prompt,
                  rid="cvdp_copilot_findfasterclock_0001")

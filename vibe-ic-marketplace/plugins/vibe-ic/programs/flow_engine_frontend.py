@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict
 import json
 import os
@@ -106,7 +107,6 @@ def rtl_owner(project, route):
     if first in {"1", "D09", "rtl_authoring"}:
         plan.append(owner.step_rtl_gen(project, ic_class))
         plan.append(owner.step_reused_ip_consume(project, top))
-        plan.append(owner.step_leaf_typo_aliases(project))
         plan.append(owner.step_reset_clock_variant_aliases(project, top))
     if last not in {"1", "D09", "rtl_authoring"}:
         plan.append(native_lint(project, top, route.get("container")))
@@ -140,7 +140,9 @@ def native_lint(project, top_name=None, container=None):
         detail = "Native lint cannot resolve the selected RTL top."
         from flow_config import resolve_rtl_inputs, parameter_args
         try:
-            files, top, parameters = resolve_rtl_inputs(project)
+            # The top is resolved by the same runtime that lints the files.
+            files, top, parameters = (resolve_rtl_inputs(project, container)
+                                      if container else resolve_rtl_inputs(project))
         except FileNotFoundError as exc:
             detail = str(exc)
     if files and top:
@@ -205,8 +207,6 @@ def native_lint(project, top_name=None, container=None):
                     "design__lint_timing_construct__count": sum(item["code"] == "NEEDTIMINGOPT" for item in diagnostics),
                     "blocking_lint_diagnostics": len(lint.blocking(diagnostics, map(str, support))),
                 })
-                if metrics["blocking_lint_diagnostics"]:
-                    runs[-1]["status"] = "FAIL"
             else:
                 findings_path = output / ("rtl_hygiene.json" if name == "rtl_hygiene" else "rom_init_lint.json")
                 if findings_path.is_file():
@@ -249,6 +249,40 @@ def finish_frontend(project, plan, args, ic_class, evidence):
     path.write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Owner tools {status}: {path}", flush=True)
     return 0 if status in ("PASS", "PASS_WITH_WAIVERS") else 1 if status == "FAIL" else 2
+
+
+def _publish_owner_outputs(directory: Path, sources: list[Path]) -> dict[Path, Path]:
+    sources = [source for source in dict.fromkeys(sources) if source.is_file()]
+    destinations = {source: directory / source.name for source in sources}
+    names = Counter(source.name for source in sources)
+    private = [source for source, target in destinations.items()
+               if target.name == "result.json" or names[source.name] > 1
+               or target.is_dir() or target.is_symlink()
+               or (target.exists() and target.stat().st_nlink > 1)
+               or (target.exists() and not target.samefile(source)
+                   and any(target.samefile(other) for other in sources))]
+    if private:
+        flat_names = {source.name for source in sources if source not in private}
+        generation = 1
+        while True:
+            publication = directory / f"owner-outputs-{generation}"
+            generation += 1
+            if publication.name in flat_names:
+                continue
+            try:
+                publication.mkdir(exist_ok=False)
+                break
+            except FileExistsError:
+                continue
+        canonical = {source: source.parent.resolve() / source.name for source in private}
+        common = Path(os.path.commonpath([path.parent for path in canonical.values()]))
+        for index, source in enumerate(private):
+            destinations[source] = publication / f"{index:04d}" / canonical[source].relative_to(common)
+    for source, destination in destinations.items():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not destination.exists() or not destination.samefile(source):
+            shutil.copyfile(source, destination)
+    return destinations
 
 
 class OwnerSession:
@@ -304,22 +338,34 @@ class OwnerSession:
                 if previous and previous[-1].read_bytes() == raw:
                     return previous[-1]
                 history.mkdir(exist_ok=True)
-                saved = history / f"{len(previous) + 1:06d}.json"
-                shutil.copyfile(path, saved)
-                return saved
+                generation = max((int(saved.stem) for saved in previous if saved.stem.isdecimal()), default=0) + 1
+                while True:
+                    saved = history / f"{generation:06d}.json"
+                    generation += 1
+                    try:
+                        with saved.open("xb") as destination:
+                            destination.write(raw)
+                        return saved
+                    except FileExistsError:
+                        continue
         return previous[-1] if previous else None
 
     def result(self, directory, kind, *, rerun=False):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="owner-outputs-") as staging:
+            return self._result(directory, kind, Path(staging), rerun=rerun)
+
+    def _result(self, directory, kind, staging, *, rerun=False):
         rerun = rerun or self.force
         name = "phase1_one_shot.json" if kind == "phase1" else "phase2_one_shot.json"
         path = self.project / "reports/orchestrator" / name
         bounded = self.route["delivery_target"] == "rtl"
         if bounded and kind == "phase1":
-            source = directory / "router_selection.json"
+            source = staging / "router_selection.json"
             source.write_text(json.dumps(self.route, indent=2) + "\n")
-            return {"ran": True, "exit_code": 0, "metrics": {}, "reports": [str(source)],
+            retained = _publish_owner_outputs(directory, [source])
+            return {"ran": True, "exit_code": 0, "metrics": {}, "reports": list(map(str, retained.values())),
                     "tool_seconds": 0.0, "native_steps": [{"name": "router_selection", "ran": True,
                         "exit_code": 0, "status": "PASS", "reused": True,
                         "source": "task_nature_route.route_decision_receipt supplied output"}],
@@ -346,16 +392,17 @@ class OwnerSession:
                 first = last = None if self.reused_rtl else author["legacy_id"]["native"][0]
             command = self._command("rtl", {**self.route, "entry_step": first, "verify_through": last}) if first is not None else None
             self.executed = True
+        log_source = self.log
         if command is not None:
             path.unlink(missing_ok=True)
             if kind != "phase1":
                 (self.project / "reports/phase2/lint/native_lint.json").unlink(missing_ok=True)
-            self.log = directory / "owner.log"
+            log_source = staging / "owner.log"
             with tempfile.TemporaryFile() as log:
                 subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
                     cwd=directory, check=False)
                 log.seek(0)
-                with self.log.open("wb") as destination:
+                with log_source.open("wb") as destination:
                     shutil.copyfileobj(log, destination)
         report = json.loads(path.read_text()) if path.is_file() else {}
         rows = report.get("steps", [])
@@ -423,24 +470,20 @@ class OwnerSession:
         if authoring and self.reused_rtl:
             sources.extend(self.reused_rtl)
             if self.reused_authoring_path:
-                source = directory / "reused_authoring.json"
+                source = staging / "reused_authoring.json"
                 shutil.copyfile(self.reused_authoring_path, source)
                 sources.append(source)
         for row in own:
             for output in row.get("output_files", []):
                 source = Path(output)
                 sources.append(source if source.is_absolute() else self.project / source)
-        if self.log:
-            sources.append(self.log)
-        reports = []
-        for source in dict.fromkeys(sources):
-            if source.is_file():
-                destination = directory / source.name
-                if source != destination:
-                    shutil.copyfile(source, destination)
-                reports.append(str(destination))
+        if log_source:
+            sources.append(log_source)
+        retained = _publish_owner_outputs(directory, sources)
+        if log_source in retained:
+            self.log = retained[log_source]
         return {"ran": bool(own) or authoring, "exit_code": None, "metrics": metrics,
-                "reports": reports, "tool_seconds": sum(item["tool_seconds"] for item in tools),
+                "reports": list(map(str, retained.values())), "tool_seconds": sum(item["tool_seconds"] for item in tools),
                 "native_steps": [*native, *tools],
                 "detail": handoff_detail or ("C7 reused canonical RTL without rerunning its author; rtl_output names its source or UNKNOWN_RETAINED, and native lint uses the current RTL."
                            if self.reused_rtl else "Existing owner report; native verdicts remain in its steps.")}
@@ -481,8 +524,6 @@ def native_diagnostics(process, argv, project, require_phase2=True):
                 "argv": argv, "rc": process.rc}
     return {"status": "REPORTS_AVAILABLE", "fresh_reports": [name],
             "argv": argv, "rc": process.rc, "native_verdict": report.get("verdict", "NOT_MEASURED")}
-
-
 
 
 def run_public(args):

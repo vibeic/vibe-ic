@@ -25,7 +25,7 @@ What stays vibe-ic's (the gate), applied to the tool's result:
   native driver waveform, the same cell view/models/PVT and actual dcalc
   slew/Ceff. The expected design delay is their original bilinear sum plus
   the unchanged STA wire residual. Raw error, PDK gap and design residual
-  are all retained. Incomplete references leave the raw comparison intact;
+  are all retained. Incomplete selected references cannot produce a PASS;
 * the SPEF-MUTATION CONTROL: every `*CAP` (and `*D_NET` total) is scaled by
   ``MUTATION_FACTOR`` and the same start/end pins are re-timed and
   re-simulated. A SPICE delay that does not move is not a post-layout
@@ -89,6 +89,8 @@ import time
 import re
 import subprocess
 import sys
+from decimal import Decimal, InvalidOperation, localcontext
+from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -327,10 +329,8 @@ def model_sections(tech_dir: Path, simulator: str, *,
 
 
 def _copy_ngspice_startup(profile: Path, startup: Path, parallelism: int = 1):
-    data = profile.read_bytes() if profile.is_file() else None
+    data = profile.read_bytes() if profile.is_file() else b"set num_threads = 1\n"
     startup.unlink(missing_ok=True)
-    if data is None:
-        return
     from flow_native_adapters import container_cpus
     threads = max(1, container_cpus() // parallelism)
     data = re.sub(rb'(?im)^([ \t]*set[ \t]+num_threads[ \t]*=[ \t]*)[0-9]+(?=[ \t\r\n]|$)',
@@ -730,17 +730,57 @@ def read_waveform(path: Path, simulator: str) -> Dict[str, List[Tuple[float, flo
     `wr_vecnames`/`wr_singlescale`, or Xyce's `.print` table (`.prn`, or the
     `format=csv` file the tool's deck names). Node names are keyed lowercase
     with `v(...)` and escapes removed."""
-    raw = path.read_text(errors='replace').splitlines()
-    split = (lambda line: line.split(',')) if raw and ',' in raw[0] else str.split  # noqa: E731
-    lines = [[w.strip() for w in split(line)] for line in raw if line.split()]
-    lines = [[w for w in line if w] for line in lines]
-    head = lines[0]
-    rows = [r for r in lines[1:] if len(r) == len(head)]
-    key = lambda n: re.sub(r'^v\((.*)\)$', r'\1', n.lower()).replace('\\', '')  # noqa: E731
-    t = next(i for i, n in enumerate(head) if n.lower() == 'time')
-    skip = {t} | ({head.index('Index')} if simulator == 'xyce' and 'Index' in head else set())
-    return {key(name): [(float(r[t]), float(r[i])) for r in rows]
-            for i, name in enumerate(head) if i not in skip}
+    return _read_waveform(path, simulator)
+
+
+def _read_waveform(path: Path, simulator: str, nodes: Optional[Sequence[str]] = None
+                   ) -> Dict[str, List[Tuple[float, float]]]:
+    with path.open(errors='replace') as table:
+        first = table.readline()
+        csv = ',' in first
+        def fields(line):
+            return [value.strip() for value in line.split(',')] if csv else line.split()
+
+        def number(value):
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError('nonfinite waveform value')
+            return parsed
+
+        head = next((fields(line) for line in chain((first,), table) if line.split()), None)
+        if head is None:
+            raise IndexError('list index out of range')
+        if any(not name for name in head):
+            raise ValueError('empty waveform column name')
+        key = lambda n: re.sub(r'^v\((.*)\)$', r'\1', n.lower()).replace('\\', '')  # noqa: E731
+        t = next(i for i, name in enumerate(head) if name.lower() == 'time')
+        skip = {t} | ({head.index('Index')} if simulator == 'xyce' and 'Index' in head else set())
+        columns = [(key(name), i) for i, name in enumerate(head)
+                   if i not in skip]
+        last = dict(columns)
+        wave = {name: [] for name in last if nodes is None or name in nodes}
+        trailer = False
+        for line in table:
+            if not line.strip():
+                continue
+            if simulator == 'xyce' and line.strip() == 'End of Xyce(TM) Simulation':
+                if trailer:
+                    raise ValueError('duplicate Xyce waveform trailer')
+                trailer = True
+                continue
+            if trailer:
+                raise ValueError('data after Xyce waveform trailer')
+            row = fields(line)
+            if len(row) != len(head):
+                raise ValueError(f'waveform row has {len(row)} fields; expected {len(head)}')
+            time_ = number(row[t])
+            for i in skip - {t}:
+                number(row[i])
+            for name, i in columns:
+                value = number(row[i])
+                if name in wave and last[name] == i:
+                    wave[name].append((time_, value))
+        return wave
 
 
 def crossings(wave: List[Tuple[float, float]], level: float, edge: str) -> List[float]:
@@ -976,30 +1016,96 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     sim = _simulate(deck, arm['simulator'], arm['image'], arm['project'], arm['mounts'], step)
     log = deck.with_suffix('.log')
     log.write_text(sim.stdout + '\n' + sim.stderr)
-    argv = (['ngspice', '-b'] if arm['simulator'] == 'ngspice' else ['Xyce']) + [str(deck.with_suffix('.run.sp'))]
+    retry = getattr(sim, '_vibeic_sparse_retry', None) or {}
+    optran_retry = getattr(sim, '_vibeic_optran_retry', None) or {}
+    script = (retry or optran_retry).get('retry_script', str(deck.with_suffix('.run.sp')))
+    argv = (['ngspice', '-b'] if arm['simulator'] == 'ngspice' else ['Xyce']) + [script]
     result['executions'].append({'tool': arm['simulator'], 'rc': sim.returncode,
-                                 'argv': argv, 'script': str(deck.with_suffix('.run.sp')), 'log': str(log)})
-    got = measure(deck, arm['simulator'], parsed, hdr)
+                                 'argv': argv, 'script': script, 'log': str(log),
+                                 **({'sparse_retry': retry} if retry else {}),
+                                 **({'optran_retry': optran_retry} if optran_retry else {})})
     if sim.returncode != 0:
         got = {'status': 'NOT_MEASURED', 'reason': 'native reference simulator exited non-zero'}
+    elif _ngspice_transient_aborted(arm['simulator'], sim):
+        got = {'status': 'NOT_MEASURED', 'reason': 'native reference transient aborted'}
+    elif not getattr(sim, '_vibeic_transient_complete', False):
+        got = {'status': 'NOT_MEASURED', 'reason': 'native reference transient did not reach its stop time'}
+    else:
+        got = measure(deck, arm['simulator'], parsed, hdr, getattr(sim, '_vibeic_wave_path', None))
+    if getattr(sim, '_vibeic_wave_path', None):
+        result['waveform'] = str(sim._vibeic_wave_path)
     result.update(got, sta_ns=stages[0]['sta_delay_ns'], deck=str(deck))
     write_json(directory / 'result.json', result)
     return result
 
 
-def measure(deck: Path, simulator: str, sta: dict, header: dict) -> Dict[str, Any]:
+def _waveform_reached_stop(deck: Path, wave: Path, simulator: str) -> bool:
+    """Compare the final native table time with the deck's requested stop."""
+    try:
+        match = re.search(r'^\.tran\s+\S+\s+(\S+)', deck.read_text(errors='replace'), re.M | re.I)
+        number = re.fullmatch(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmunpf])?',
+                              match.group(1), re.I) if match else None
+        if number is None:
+            return False
+        scale = {'': '1', 't': '1e12', 'g': '1e9', 'meg': '1e6', 'k': '1e3',
+                 'm': '1e-3', 'u': '1e-6', 'n': '1e-9', 'p': '1e-12', 'f': '1e-15'}
+        stop = Decimal(number[1]) * Decimal(scale[(number[2] or '').lower()])
+        if not stop.is_finite() or stop <= 0:
+            return False
+        with wave.open(errors='replace') as stream:
+            first = stream.readline()
+            comma = ',' in first
+            split = (lambda line: [field.strip() for field in line.split(',')]) if comma else str.split
+            head = split(first)
+            time_column = next(i for i, name in enumerate(head) if name.lower() == 'time')
+            last = None
+            trailer = False
+            for line in stream:
+                if not line.strip():
+                    continue
+                if simulator == 'xyce' and line.strip() == 'End of Xyce(TM) Simulation':
+                    if trailer:
+                        return False
+                    trailer = True
+                    continue
+                if trailer:
+                    return False
+                last = split(line)
+        if last is None or len(last) != len(head):
+            return False
+        observed = Decimal(last[time_column])
+        if not observed.is_finite() or observed <= 0:
+            return False
+        # Native table text rounds the final time to its printed precision.
+        quantum = Decimal(1).scaleb(observed.as_tuple().exponent)
+        with localcontext() as context:
+            context.prec = max(50, len(observed.as_tuple().digits) + len(stop.as_tuple().digits) + 4)
+            return stop.quantize(quantum) == observed
+    except (OSError, ValueError, InvalidOperation, StopIteration, IndexError):
+        return False
+
+
+def _ngspice_transient_aborted(simulator: str, result: subprocess.CompletedProcess) -> bool:
+    return simulator == 'ngspice' and bool(re.search(
+        r'^\s*tran simulation\(s\) aborted\s*$', result.stdout + '\n' + result.stderr,
+        re.I | re.M))
+
+
+def measure(deck: Path, simulator: str, sta: dict, header: dict,
+            wave_path: Optional[Path] = None) -> Dict[str, Any]:
     """Same STA pins/edges, using OpenSTA's absolute delay-card thresholds.
 
     Native cards account for each pin's related power and ground. Their
     input-threshold basis also applies to the endpoint; the former global
     header/output-percentage approximation is not a per-pin declaration.
     """
-    wave_path = xyce_table(deck) if simulator == 'xyce' else deck.with_suffix('.wave')
+    wave_path = wave_path or (xyce_table(deck) if simulator == 'xyce' else deck.with_suffix('.wave'))
     if not wave_path.is_file():
         return {'status': 'NOT_MEASURED', 'reason': 'no waveform'}
-    wave = read_waveform(wave_path, simulator)
     start = sta.get('start_row') or sta['rows'][0]
     end = sta['rows'][-1]
+    wave = _read_waveform(wave_path, simulator,
+                          [row['pin'].lower().replace('\\', '') for row in (start, end)])
     a = wave.get(start['pin'].lower().replace('\\', ''))
     b = wave.get(end['pin'].lower().replace('\\', ''))
     if not a or not b:
@@ -1069,7 +1175,10 @@ def xyce_table(deck: Path) -> Path:
     tool's deck names (`format=csv`), else Xyce's default `<netlist>.prn`."""
     m = re.search(r'^\.print\s+tran\b[^\n]*?\bfile=(\S+)', deck.read_text(errors='replace'),
                   re.M | re.I)
-    return Path(m.group(1)) if m else deck.with_suffix('.run.sp.prn')
+    if not m:
+        return deck.with_suffix('.run.sp.prn')
+    table = Path(m.group(1))
+    return table if table.is_absolute() else deck.parent / table
 
 
 def runnable_subckts(text: str, deck_dir: Path) -> str:
@@ -1105,8 +1214,17 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
         # `v(u_core\/a/CLK)` in a control line is "no such vector").
         vectors = ' '.join('v(' + n.lower().replace('\\', '\\\\') + ')' for n in names)
         run = f'tran {step_s:.6g} {stop}' if step_s else 'run'
+        # Reserve a fresh normal output exclusively. If a prior file or alias
+        # already exists, keep it intact and use a private location instead.
+        wave = deck.with_suffix('.wave')
+        try:
+            wave.touch(exist_ok=False)
+        except FileExistsError:
+            import tempfile
+            output_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-ngspice-', dir=deck.parent))
+            wave = output_dir / 'wave.dat'
         control = (f'.control\nset wr_vecnames\nset wr_singlescale\n{run}\n'
-                   f'wrdata {deck.with_suffix(".wave")} {vectors}\nquit\n.endc\n')
+                   f'wrdata {wave} {vectors}\nquit\n.endc\n')
         # `quit`: in batch mode ngspice otherwise runs the deck's own `.tran`
         # card after the control block (MEASURED on spm: the 1e-13 card took
         # 30-57 min after the control-block transient had finished in ~1 min).
@@ -1114,11 +1232,172 @@ def _simulate(deck: Path, simulator: str, image: str, project: Path,
         # doubled backslashes above as escapes and undo them.
         runnable.write_text(re.sub(r'^\.end\s*$', lambda _m: control + '.end', text,
                                    flags=re.M))
-        return _docker(image, project, mounts, ['ngspice', '-b', str(runnable)], deck.parent)
+        result = _docker(image, project, mounts, ['ngspice', '-b', str(runnable)], deck.parent)
+        result._vibeic_wave_path = wave
+        result._vibeic_transient_complete = _waveform_reached_stop(deck, wave, simulator)
+        startup = deck.parent / '.spiceinit'
+        if startup.is_file() and (not wave.exists() or (wave.is_file() and wave.stat().st_size == 0)) and re.search(
+                r'operating point could not be simulated|transient op failed',
+                result.stdout + '\n' + result.stderr, re.I):
+            profile = startup.read_text(errors='replace')
+            number = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:meg|[tgkmunpf])?'
+            hints = set(re.findall(r'^[ \t]*\*[ \t]*(optran(?:[ \t]+' + number +
+                                   r'){6})[ \t]*(?:;[^\n]*)?$', profile, re.I | re.M))
+            if len(hints) == 1:
+                import tempfile
+                retry_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-optran-', dir=deck.parent))
+                retry_wave = retry_dir / 'wave.dat'
+                retry_text = runnable.read_text()
+                retry_text = retry_text.replace(f'wrdata {wave} ', f'wrdata {retry_wave} ', 1)
+                hint = next(iter(hints))
+                retry_text = retry_text.replace('.control\n', '.control\n' + hint + '\n', 1)
+                retry_deck = retry_dir / runnable.name
+                retry_deck.write_text(retry_text)
+                first_log = retry_dir / 'op-failed.log'
+                first_log.write_text(result.stdout + '\n' + result.stderr)
+                retried = _docker(image, project, mounts, ['ngspice', '-b', str(retry_deck)], deck.parent)
+                retried._vibeic_wave_path = retry_wave
+                retried._vibeic_transient_complete = _waveform_reached_stop(deck, retry_wave, simulator)
+                retry_log = retry_dir / 'optran.log'
+                retry_log.write_text(retried.stdout + '\n' + retried.stderr)
+                retried._vibeic_optran_retry = {'first_rc': result.returncode, 'first_log': str(first_log),
+                                               'first_script': str(runnable), 'first_wave': str(wave),
+                                               'retry_script': str(retry_deck), 'retry_log': str(retry_log),
+                                               'optran': hint}
+                result, wave, runnable = retried, retry_wave, retry_deck
+        if _ngspice_transient_aborted(simulator, result) and startup.is_file():
+            profile = startup.read_text(errors='replace')
+            sparse_profile, count = re.subn(r'(?im)^[ \t]*option[ \t]+klu[ \t]*(?:;[^\r\n]*)?$',
+                                            '* KLU disabled for isolated sparse retry', profile)
+            if count:
+                import tempfile
+                retry_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-sparse-', dir=deck.parent))
+                (retry_dir / '.spiceinit').write_text(sparse_profile)
+                # OpenSTA writes sibling subcircuits as relative includes. Resolve
+                # only existing local includes; all other paths retain their meaning.
+                def local_include(match):
+                    included = deck.parent / match.group(2)
+                    if not included.is_file():
+                        return match.group(0)
+                    return match.group(1) + str(included.resolve()) + match.group(3)
+                retry_text = re.sub(r'(?im)^(\.include[ \t]+["\'])([^"\']+)(["\'])',
+                                    local_include, runnable.read_text())
+                retry_deck = retry_dir / runnable.name
+                retry_deck.write_text(retry_text)
+                (retry_dir / 'klu.log').write_text(result.stdout + '\n' + result.stderr)
+                if wave.exists():
+                    wave.replace(retry_dir / 'klu.wave')
+                retried = _docker(image, project, mounts, ['ngspice', '-b', str(retry_deck)], retry_dir)
+                retried._vibeic_wave_path = wave
+                retried._vibeic_transient_complete = _waveform_reached_stop(deck, wave, simulator)
+                (retry_dir / 'sparse.log').write_text(retried.stdout + '\n' + retried.stderr)
+                retried._vibeic_sparse_retry = {'directory': str(retry_dir), 'first_rc': result.returncode,
+                                               'first_log': str(retry_dir / 'klu.log'),
+                                               'retry_script': str(retry_deck),
+                                               'retry_log': str(retry_dir / 'sparse.log')}
+                if getattr(result, '_vibeic_optran_retry', None):
+                    retried._vibeic_optran_retry = result._vibeic_optran_retry
+                return retried
+        return result
     if step_s:
         text = re.sub(r'^\.tran\s+\S+', f'.tran {step_s:.6g}', text, count=1, flags=re.M | re.I)
+    # Do not trust a deck's output filename as a cleanup target. A unique
+    # directory gives this invocation its own waveform without touching any
+    # prior file, including paths reached through symlinks or parent traversal.
+    import tempfile
+    output_dir = Path(tempfile.mkdtemp(prefix=deck.stem + '-xyce-', dir=deck.parent))
+    outputs = []
+    primary = []
+    def output_file(match):
+        # Join SPICE continuation lines before replacing file=, so an output
+        # path cannot hide on a continuation of the .print directive.
+        line = re.sub(r'\r?\n[ \t]*\+[ \t]*', ' ', match.group(0))
+        kind = re.match(r'(?i)^[ \t]*\.print[ \t]+(\S+)', line)
+        is_tran = kind and kind.group(1).lower() == 'tran'
+        extension = '.csv' if re.search(r'(?i)\bformat\s*=\s*csv\b', line) else '.prn'
+        output = output_dir / f'wave-{len(outputs)}{extension}'
+        outputs.append(output)
+        if is_tran and not primary:
+            primary.append(output)
+        pattern = r'(?i)\bfile\s*=\s*(?:"[^"]*"|\'[^\']*\'|\S+)'
+        line = re.sub(pattern, '', line)
+        return re.sub(r'(?i)^([ \t]*\.print[ \t]+\S+)',
+                      lambda m: m.group(1) + f' file={output}', line, count=1)
+    print_pattern = r'(?im)^[ \t]*\.print[ \t]+\S+[^\r\n]*(?:\r?\n[ \t]*\+[^\r\n]*)*'
+    text = re.sub(print_pattern, output_file, text)
+    # Xyce also executes .print directives from included netlists. Copy only
+    # includes requiring a rewrite, and resolve their descendants to absolute
+    # paths so moving the copy cannot change relative model lookup.
+    include_pattern = re.compile(
+        r'(?im)^([ \t]*\.(?:include|inc|lib)[ \t]+)("[^"]+"|\'[^\']+\'|\S+)([^\r\n]*)')
+    visited, active = {}, set()
+    def confine_includes(contents, directory, force_absolute=False):
+        changed = False
+        def rewrite(match):
+            nonlocal changed
+            directive, token, tail = match.groups()
+            # .lib section-name declares a section rather than a file.
+            if (directive.strip().lower() == '.lib' and not tail.strip()
+                    and not token.startswith(('\"', "'"))):
+                return match.group(0)
+            filename = token.strip('"\'')
+            source = Path(filename)
+            if not source.is_absolute():
+                source = directory / source
+            if not source.is_file():
+                for host, guest in mounts:
+                    try:
+                        source = Path(host) / source.relative_to(guest)
+                        break
+                    except ValueError:
+                        continue
+            source = source.resolve()
+            if source in active:
+                raise ValueError(f'cyclic Xyce include: {source}')
+            if source not in visited:
+                if not source.is_file():
+                    raise ValueError(f'cannot confine Xyce include: {source}')
+                active.add(source)
+                data = source.read_text()
+                rewritten = re.sub(print_pattern, output_file, data)
+                rewritten, nested_changed = confine_includes(rewritten, source.parent)
+                active.remove(source)
+                if rewritten != data or nested_changed:
+                    rewritten, _ = confine_includes(rewritten, source.parent, True)
+                    target = output_dir / f'include-{len(visited)}.sp'
+                    target.write_text(rewritten)
+                    visited[source] = target
+                else:
+                    visited[source] = source
+            target = visited[source]
+            if target == source and not force_absolute:
+                return match.group(0)
+            # A relocated include needs paths visible in the simulator mount.
+            visible = target
+            if target == source:
+                for host, guest in mounts:
+                    try:
+                        visible = Path(guest) / target.relative_to(Path(host).resolve())
+                        break
+                    except ValueError:
+                        continue
+            replacement = f'{directive}"{visible}"{tail}'
+            changed |= replacement != match.group(0)
+            return replacement
+        return include_pattern.sub(rewrite, contents), changed
+    try:
+        text, _ = confine_includes(text, deck.parent)
+    except (OSError, UnicodeError, ValueError) as error:
+        result = subprocess.CompletedProcess(['Xyce', str(runnable)], 1, '', str(error))
+        result._vibeic_wave_path = output_dir / 'unavailable'
+        result._vibeic_transient_complete = False
+        return result
+    wave = primary[0] if primary else output_dir / 'missing-transient-output'
     runnable.write_text(text)
-    return _docker(image, project, mounts, ['Xyce', str(runnable)], deck.parent)
+    result = _docker(image, project, mounts, ['Xyce', str(runnable)], deck.parent)
+    result._vibeic_wave_path = wave
+    result._vibeic_transient_complete = _waveform_reached_stop(deck, wave, simulator)
+    return result
 
 
 def mutate_spef(source: Path, factor: float, out: Path) -> Dict[str, Any]:
@@ -1305,15 +1584,23 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
         sim = _simulate(deck, simulator, arm['image'], arm['project'], arm['mounts'],
                         step_s=step)
         deck.with_suffix('.log').write_text(sim.stdout + '\n' + sim.stderr)
-        got = measure(deck, simulator, parsed, header)
+        if sim.returncode != 0:
+            got = {'status': 'NOT_MEASURED', 'reason': 'simulator exited non-zero'}
+        elif _ngspice_transient_aborted(simulator, sim):
+            got = {'status': 'NOT_MEASURED', 'reason': 'native transient aborted'}
+        elif not getattr(sim, '_vibeic_transient_complete', False):
+            got = {'status': 'NOT_MEASURED', 'reason': 'native transient did not reach its stop time'}
+        else:
+            got = measure(deck, simulator, parsed, header, getattr(sim, '_vibeic_wave_path', None))
+        retry = getattr(sim, '_vibeic_sparse_retry', None) or {}
+        optran_retry = getattr(sim, '_vibeic_optran_retry', None) or {}
+        script = (retry or optran_retry).get('retry_script', str(deck.with_suffix('.run.sp')))
         row.update(tran_step_ns=step * 1e9, deck_tran_step_ns=asked * 1e9,
                    simulator_execution={'tool': simulator, 'rc': sim.returncode,
                        'argv': (['ngspice', '-b'] if simulator == 'ngspice' else ['Xyce'])
-                               + [str(deck.with_suffix('.run.sp'))],
-                       'script': str(deck.with_suffix('.run.sp')),
+                               + [script],
+                       'script': script,
                        'log': str(deck.with_suffix('.log'))})
-        if sim.returncode != 0:
-            got = {'status': 'NOT_MEASURED', 'reason': 'simulator exited non-zero'}
         sta_derated_ns = parsed['path_delay_ns']
         sta_ns = sta_derated_ns / late_derate
         stages = path_stages(parsed['rows'], arm['liberty_text'])
@@ -1327,8 +1614,14 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
         row.update(startpoint=parsed['startpoint'], endpoint=parsed['endpoint'],
                    sta_ns=sta_ns, sta_derated_ns=sta_derated_ns, ocv_late_derate=late_derate,
                    stages=len(stages), sim_rc=sim.returncode, **got)
+        if getattr(sim, '_vibeic_wave_path', None):
+            row['waveform'] = str(sim._vibeic_wave_path)
         if getattr(sim, '_vibeic_lifecycle', None):
             row['lifecycle'] = sim._vibeic_lifecycle
+        if getattr(sim, '_vibeic_sparse_retry', None):
+            row['sparse_retry'] = sim._vibeic_sparse_retry
+        if optran_retry:
+            row['optran_retry'] = optran_retry
         if got.get('status') == 'MEASURED':
             err = (got['spice_ns'] - sta_ns) / sta_ns * 100.0 if sta_ns else None
             row.update(error_pct=err, abs_error_ns=abs(got['spice_ns'] - sta_ns),
@@ -1344,6 +1637,10 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
                         reference_arm, refs / str(index), source, request))
                 row['pdk_characterisation'] = characterisation
                 row.update(_scc.native_path_comparison(row))
+                references = characterisation.get('references', [])
+                if (not characterisation.get('complete')
+                        or any(ref.get('status') != 'MEASURED' for ref in references)):
+                    row.update(status='NOT_MEASURED', reason='selected native reference was not measured')
         return row
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1357,9 +1654,13 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
 def judge(arm: Dict[str, Any], mutated: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """CORRELATED only when every measured path is within its derived
     tolerance AND responds to the SPEF mutation."""
-    rows = [r for r in arm['paths'] if r.get('status') == 'MEASURED']
+    paths = arm['paths']
+    rows = [r for r in paths if r.get('status') == 'MEASURED']
+    incomplete = any(r.get('status') != 'MEASURED' for r in paths)
+    incomplete |= any(r.get('status') != 'MEASURED' for r in (mutated or {}).get('paths', []))
     if not rows:
-        return {'verdict': 'NOT_MEASURED', 'reason': 'no path was simulated'}
+        return {'verdict': 'NOT_MEASURED', 'reason': 'no path was simulated',
+                'incomplete': incomplete}
     response = []
     for row in rows:
         other = next((m for m in (mutated or {}).get('paths') or []
@@ -1385,8 +1686,11 @@ def judge(arm: Dict[str, Any], mutated: Optional[Dict[str, Any]]) -> Dict[str, A
                'MUTATION_NOT_MEASURED' if unmeasured else
                'CORRELATED' if verdicts == {'CORRELATED'} else
                'TOLERANCE_UNDERIVABLE')
+    if incomplete and verdict == 'CORRELATED':
+        verdict = 'NOT_MEASURED'
     return {'verdict': verdict, 'worst_path': worst['path'],
-            'worst_error_pct': worst.get('error_pct'), 'mutation': response}
+            'worst_error_pct': worst.get('error_pct'), 'mutation': response,
+            'incomplete': incomplete}
 
 
 def _tran_step_ns(deck: Any) -> float:
@@ -1419,6 +1723,11 @@ def step_verdict(judgments: Dict[str, Dict[str, Any]],
     * No CORRELATED arm: the measured arms' verdict (FAIL), or NOT_MEASURED.
     """
     verdicts = {s: (j or {}).get('verdict') for s, j in judgments.items()}
+    incomplete = [s for s, j in judgments.items() if (j or {}).get('incomplete')]
+    if incomplete and all(v in ('CORRELATED', 'NOT_MEASURED', 'MUTATION_NOT_MEASURED',
+                                'TOLERANCE_UNDERIVABLE', None) for v in verdicts.values()):
+        return {'verdict': 'NOT_MEASURED', 'verdict_basis': 'INCOMPLETE_SELECTED_PATHS',
+                'not_measured': sorted(incomplete)}
     correlated = sorted(s for s, v in verdicts.items() if v == 'CORRELATED')
     unmeasured = sorted(s for s, v in verdicts.items() if v in ('NOT_MEASURED', None))
     others = sorted(s for s in verdicts if s not in correlated and s not in unmeasured)
@@ -1578,13 +1887,23 @@ def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
     started = time.monotonic()
     folder = native_sta_folder(project, sta_step_dir)
     corners = sorted(setup_slack_by_corner(folder))
+    from flow_native_adapters import container_cpus
+    workers = max(1, min(CASE_PATHS, container_cpus()))
+    # A fractional CPU quota can run one process, but must not be rounded up
+    # to permit a second memory-heavy simulator at the same time.
+    try:
+        quota, period = Path('/sys/fs/cgroup/cpu.max').read_text().split()
+        if quota != 'max':
+            workers = min(workers, max(1, int(quota) // int(period)))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
     rows, sta_rc = [], 0
     for corner in corners:
         prepared = prepare_arm(project, image, folder / 'state_out.json', corner,
             pdk_root=pdk_root, pdk=pdk, out_dir=project / 'phase3/tool_arms/30/ngspice/current' / corner,
             simulator='ngspice', paths=CASE_PATHS)
         sta_rc = sta_rc or prepared['sta_rc']
-        native = simulate_arm(prepared, workers=CASE_PATHS, characterize=False)
+        native = simulate_arm(prepared, workers=workers, characterize=False)
         rows.extend({**row, 'corner': corner} for row in native['paths'])
     verdict = ('PASS' if rows and all(row.get('status') == 'MEASURED'
                and row.get('verdict') == 'CORRELATED' for row in rows) else

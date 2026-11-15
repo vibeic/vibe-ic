@@ -675,3 +675,126 @@ def test_disagreeing_branch_pulses_cannot_supply_one_cascade_update(tmp_path):
         lines[index] += ' ' + ' '.join(extra)
     path.write_text('\n'.join(lines))
     assert not capture.decode_capture(path, (1, 1, 1.2), declaration, {})['conversions']
+
+
+def _zero_pipeline_capture(tmp_path, *, fault=None):
+    """Source-declared delayed feedback; arithmetic control, never ADC evidence."""
+    path = _dump(tmp_path / 'delayed.dat')
+    declaration = _declaration()
+    declaration['order'] = 2
+    declaration['active_transfers'] = 3
+    declaration['loop_model'] = {
+        'transition': [[1., 0.], [.25, 1.]], 'input_vector': [.25, 0.],
+        'feedback_vector': [-.25, -.25], 'feedback_delay_clocks': 1,
+        'feedforward_weights': [0., 1.], 'input_feedforward': 0.,
+        'feedback_compensation': 0., 'quantizer_levels': [-1., 1.],
+        'decision_encoding': {'output_nodes': ['output'],
+                              'codes': [[[0], -1.], [[1], 1.]],
+                              'threshold_fractions': [.5]}}
+    timing = declaration['native_timing']
+    timing['initial_feedback'] = 'zero_pipeline'
+    timing['groups'][0].update(branch='input', first_update_offset_clocks=0)
+    timing['columns'] += ['v(xdut.feedback_n)', 'v(xdut.feedback_p)']
+    timing['groups'].append({'capacitor': 'feedback', 'branch': 'dac',
+        'n_gate': 'v(xdut.feedback_n)', 'p_gate': 'v(xdut.feedback_p)',
+        'first_update_offset_clocks': 1})
+    lines = path.read_text().splitlines()
+    lines[0] = lines[0].replace('time output ', 'time v(output) ')
+    lines[0] += ' v(xdut.feedback_n) v(xdut.feedback_p)'
+    for number in range(1, len(lines)):
+        fields = lines[number].split()
+        when = float(fields[0])
+        feedback = fields[4:]
+        if 2.5 <= when < 3.1:
+            feedback = ['0', '1.2']
+        if fault == 'extra_first_feedback' and 2.5 <= when < 3.1:
+            feedback = fields[4:]
+        if fault == 'missing_last_feedback' and 4.5 <= when < 5.1:
+            feedback = ['0', '1.2']
+        if fault == 'missing_first_input' and 2.5 <= when < 3.1:
+            fields[4:] = ['0', '1.2']
+        if fault == 'disjoint_phase' and 3.1 <= when < 4.1:
+            feedback = ['1.2', '0'] if when < 3.5 else ['0', '1.2']
+        lines[number] = ' '.join([*fields, *feedback])
+    path.write_text('\n'.join(lines))
+    return path, declaration
+
+
+def test_explicit_zero_pipeline_keeps_first_input_update_and_delayed_feedback(tmp_path):
+    path, declaration = _zero_pipeline_capture(tmp_path)
+    result = capture.decode_capture(path, (1, 1, 1.2), declaration, {})
+    conversion, = result['conversions']
+    assert conversion['active_update_clocks'] == conversion['clock_slots'] == 3
+    # Independent declared recurrence: input .1, decisions +,-,+, previous bit0.
+    x1 = x2 = previous = 0.
+    for decision in (1., -1., 1.):
+        x2 += .25 * (x1 - previous)
+        x1 += .25 * (.1 - previous)
+        previous = decision
+    normalizer = .25 * .25 * 3
+    assert conversion['decoded'] == pytest.approx(.1 - x2 / normalizer)
+    assert conversion['decoded'] == pytest.approx(1 / 3)
+    assert conversion['first_transfer_s'] == pytest.approx(2.55)
+    assert conversion['last_transfer_s'] == pytest.approx(4.55)
+    assert conversion['first_sample_s'] == pytest.approx(2.9)
+
+
+@pytest.mark.parametrize('fault', ['extra_first_feedback', 'missing_last_feedback',
+                                  'missing_first_input', 'disjoint_phase'])
+def test_delayed_feedback_does_not_excuse_missing_or_out_of_phase_updates(tmp_path, fault):
+    path, declaration = _zero_pipeline_capture(tmp_path, fault=fault)
+    assert not capture.decode_capture(path, (1, 1, 1.2), declaration, {})['conversions']
+
+
+@pytest.mark.parametrize('fault', ['no_policy', 'unknown_policy', 'no_offset',
+    'bool_offset', 'string_offset', 'double_offset', 'no_model', 'delay_mismatch',
+    'wrong_count', 'shared_dac', 'no_metadata'])
+def test_missing_or_inconsistent_source_authority_never_grants_a_prefix(tmp_path, fault):
+    path, declaration = _zero_pipeline_capture(tmp_path)
+    timing = declaration['native_timing']
+    if fault == 'no_policy':
+        timing.pop('initial_feedback')
+    elif fault == 'unknown_policy':
+        timing['initial_feedback'] = 'guessed'
+    elif fault == 'no_offset':
+        timing['groups'][1].pop('first_update_offset_clocks')
+    elif fault in ('bool_offset', 'string_offset', 'double_offset'):
+        timing['groups'][1]['first_update_offset_clocks'] = {
+            'bool_offset': True, 'string_offset': '1', 'double_offset': 2}[fault]
+    elif fault == 'no_model':
+        declaration.pop('loop_model')
+    elif fault == 'delay_mismatch':
+        declaration['feedback_delay_clocks'] = 0
+    elif fault == 'wrong_count':
+        declaration['active_transfers'] = 4
+    elif fault == 'shared_dac':
+        timing['groups'][1]['branch'] = 'dac_shared'
+    elif fault == 'no_metadata':
+        timing.pop('initial_feedback')
+        for group in timing['groups']:
+            group.pop('first_update_offset_clocks')
+    result = capture.decode_capture(path, (1, 1, 1.2), declaration, {})
+    assert not result['conversions']
+
+
+@pytest.mark.parametrize('delay,shared', [(0, 1), (1, 0)])
+def test_startup_offsets_bind_actual_switches_and_shared_capacitor_arrays(tmp_path, delay, shared):
+    from _analog_producer_fixture import A2, bdir, read_json, run_prog
+    from test_analog_ciff import _project
+
+    project = _project(tmp_path, 2, designed_coefficients=1, feedback_delay=delay,
+        b1=.25, b2=0., c0=1., c1=1., c2=1., k0=0.,
+        shared_input_dac=shared, ciff_dac_ratio=1.4, cs1_ff=2100.)
+    run = run_prog(A2, project)
+    assert run.returncode == 0, run.stdout + run.stderr
+    topology = read_json(bdir(project, 'mod_alpha') / 'topology.json')
+    timing = capture._transfer_timing(topology, 'xdut.nrstb')
+    assert timing['initial_feedback'] == ('zero_pipeline' if delay else 'fresh_current_decision')
+    assert any(group['branch'] == 'dac_shared' for group in timing['groups']) == bool(shared)
+    for group in timing['groups']:
+        # Shared input/DAC arrays transfer on every input update, even for D1.
+        assert group['first_update_offset_clocks'] == (delay if group['branch'] == 'dac' else 0)
+    separate = next(path for path in topology['incremental_startup']['paths'] if path['kind'] == 'dac')
+    separate['transfer_devices'][0] = 'unexecuted_switch'
+    with pytest.raises(ValueError, match='startup path differs from the actual switches'):
+        capture._transfer_timing(topology, 'xdut.nrstb')

@@ -136,7 +136,7 @@ def _pin_boot(monkeypatch, text):
 def _pin_kav(monkeypatch, text):
     monkeypatch.setattr(KAV, "is_known_answer_vector", lambda case: True)
     monkeypatch.setattr(KTB, "emit_case_oracle_from_ports",
-                        lambda case, dut, ports: (text, ""))
+                        lambda case, dut, ports, timescale=None, parameters=None: (text, ""))
 
 
 EMITTERS = [

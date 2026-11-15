@@ -1416,3 +1416,20 @@ def test_native_runtime_resolves_its_declared_pdk_tree(tmp_path, monkeypatch):
     found = contract.image_pdk_root('runtime-already-entered')
     assert contract._materialise_image_pdk(
         'runtime-already-entered', found, 'processA', 'docker') == (root, 'native')
+
+
+def test_local_same_user_runs_with_native_identity(local_image):
+    identity = f'{os.getuid()}:{os.getgid()}'
+    result = contract.run_container(['docker', 'run', '--memory', '2g', '--memory-swap', '2g',
+        '--rm', '--user', identity, '--entrypoint', sys.executable, local_image.image, '-c',
+        'import os; print(f"{os.getuid()}:{os.getgid()}")'], probe_deadline_s=3)
+    assert result.returncode == 0
+    assert result.stdout.strip() == identity
+
+
+def test_local_different_user_is_not_silently_ignored(local_image):
+    identity = f'{os.getuid() + 1}:{os.getgid()}'
+    with pytest.raises(contract.Refusal, match='LL_LOCAL_LAUNCH_UNSUPPORTED'):
+        contract.run_container(['docker', 'run', '--memory', '2g', '--memory-swap', '2g',
+            '--rm', '--user', identity, '--entrypoint', sys.executable, local_image.image, '-c',
+            'raise RuntimeError("must not run")'], probe_deadline_s=3)

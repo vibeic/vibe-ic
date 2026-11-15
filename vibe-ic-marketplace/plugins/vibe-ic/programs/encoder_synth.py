@@ -1,52 +1,5 @@
 #!/usr/bin/env python3
-"""encoder_synth.py — deterministic SOLVER for the CVDP PRIORITY-ENCODER /
-BINARY-DECODER / ONE-HOT family, covering the cases the already-shipped registry
-solvers (`encoder_decoder_synth` / `mux_synth`) do NOT.
-
-WHY a NEW solver (what the shipped ones leave on the floor):
-  * `encoder_decoder_synth.synth` emits ONLY an **LSB-first** priority encoder
-    that reports a **position** and has **no valid flag**, and it requires the
-    output width to be EXACTLY ceil(log2(N)). It SKIPs every MSB-first ("highest
-    set bit wins") encoder — which is the dominant CVDP shape (e.g. an 8-input
-    3-bit priority encoder whose prose says "priority decreases from bit 7 to
-    bit 0").
-  * Neither shipped solver emits a **binary decoder** (index -> one-hot), nor the
-    **parameterized** one-hot decoder with a stated out-of-range -> 0 rule.
-  * `mux_synth` is a multiplexer (select-one-of-N data sources) — a different
-    function; it explicitly SKIPs encoder/decoder prose.
-
-This solver therefore adds exactly the uncovered atomic functions:
-  (E) PRIORITY ENCODER, either direction — N-bit input vector -> log2(N)-bit
-      index of the highest (MSB-first) OR lowest (LSB-first) set bit, with the
-      priority DIRECTION PARSED FROM PROSE (MSB-vs-LSB), an optional valid flag
-      (emitted only when the prose states one), and a stated all-zero default.
-  (D) BINARY DECODER — a log2(M)-bit (or parameterized) index -> M-bit one-hot,
-      `out = (1 << index)`, with a stated out-of-range -> all-zeros rule. Handles
-      the parameterized form (`BINARY_WIDTH` / `OUTPUT_WIDTH`) the CVDP harness
-      instantiates at DEFAULTS (the runner passes NO parameters).
-
-§4.05 PARSE-OR-SKIP / NO-CHEAT (binding):
-  * NEVER guess the priority DIRECTION. If MSB-vs-LSB is not unambiguously stated
-    (or both/neither appear), return None.
-  * NEVER guess a mapping. A decoder whose index->output mapping is not the plain
-    `out[index]=1` one-hot (e.g. a stated address map, a granularity table, a
-    gray code) returns None.
-  * NEVER guess a width or an out-of-range default. Emit the out-of-range guard
-    ONLY when it is stated; if the select space can exceed the output width and
-    no default is stated, SKIP.
-  * The golden / reference RTL is NEVER read. We work from the prompt prose, the
-    SHARED `port_parser`-derived interface, and (for the parameterized decoder)
-    the stated parameter defaults — never any reference body.
-  * Sequential / pipelined / handshake variants (clk/rst/valid pipeline,
-    registered output) are out of scope here -> SKIP (a clocked first-bit decoder
-    with PlRegs pipeline stages is NOT this combinational function).
-
-API (mirrors the sibling solvers):
-    synth(prompt_text, top="TopModule") -> str | None    # raw prose+top
-    solve(record) -> Optional[str]                        # CVDP record (uses the
-                                                           # bridge for interface)
-chip-AGNOSTIC, pure-function, deterministic.
-"""
+"""Emit input-specified priority encoder and decoder structures, or return None."""
 from __future__ import annotations
 
 import math
@@ -93,7 +46,7 @@ def parse_priority_direction(text: str) -> Optional[bool]:
 
     MSB-first cues: "highest"/"most-significant"/"high(est) bit", or an explicit
     "priority decreases from bit N down to bit 0" / "bit 7 ... to ... bit 0".
-    LSB-first cues: "lowest"/"least-significant"/"first set bit", or "priority
+    LSB-first cues: "lowest"/"least-significant", or "priority
     decreases from bit 0 up to bit N".
     If BOTH or NEITHER are found -> None. A directional flow phrase
     ("from the highest ... to the lowest", "from bit 7 ... to bit 0") is read as
@@ -123,8 +76,6 @@ def parse_priority_direction(text: str) -> Optional[bool]:
         re.search(r"\blowest[-\s](?:priority\s+)?(?:active\s+)?(?:set\s+)?(?:input|bit|line|index)\b", t)
         or re.search(r"\blowest\s+(?:active\s+)?(?:set\s+)?bit\b", t)
         or re.search(r"\bleast[-\s]significant\b", t)
-        or re.search(r"\bfirst\s+(?:set\s+)?bit\b", t)
-        or re.search(r"\bfirst\s+(?:1|one|high|set)\b", t)
     )
     if msb and not lsb:
         return True
@@ -191,7 +142,6 @@ def _zero_default_is_zero(text: str) -> Optional[bool]:
 
 
 # --------------------------------------------------------------------------- #
-# parameter defaults (the CVDP harness instantiates the DUT at its DEFAULTS)    #
 # --------------------------------------------------------------------------- #
 def _param_default(text: str, pname: str) -> Optional[int]:
     """Parse `Default <PNAME>=<int>` / `<PNAME>=<int>` / `Default: <int>` for a
@@ -208,19 +158,16 @@ def _param_default(text: str, pname: str) -> Optional[int]:
 
 
 # --------------------------------------------------------------------------- #
-# CVDP-prose interface reader — the shared port_parser reads the bullet /      #
-# header / RTLLM forms, but CVDP states the interface in TWO more forms the     #
 # shared reader returns ([],[]) on:                                            #
 #   (1) range-BEFORE-name bullet:  `- [7:0] in: An 8-bit input vector.`        #
 #       under an `Inputs:` / `Output:` section header.                          #
 #   (2) labelled bullet with a PARAMETER-named width:                          #
 #       `**Input**: \`binary_in\` (\`BINARY_WIDTH\` bits) — ...`               #
 #       whose width is the stated default of that parameter.                   #
-# Both are GENERAL CVDP-format forms, keyed on the literal Input/Output cue,    #
 # never on a design name. A width we cannot reduce to a single integer drops    #
 # that port (=> downstream SKIP), never a guessed width.                        #
 # --------------------------------------------------------------------------- #
-def _cvdp_prose_ports(text: str) -> Tuple[List[Port], List[Port]]:
+def _prose_ports(text: str) -> Tuple[List[Port], List[Port]]:
     ins: List[Port] = []
     outs: List[Port] = []
     section = None  # 'in' | 'out' | None  (for the range-before-name bullets)
@@ -348,28 +295,13 @@ def _emit_priority_encoder(prompt: str, top: str,
     # Zero-input default MUST be stated (and zero) — unless a valid flag carries it.
     zdef = _zero_default_is_zero(prompt)
 
-    # Outputs: exactly one index output, plus optionally a 1-bit valid flag.
-    valid_name = None
-    idx_outs = []
-    for nm, w in outs:
-        if w == 1 and re.search(r"(?i)(valid|found|active|any)", nm):
-            valid_name = nm
-        else:
-            idx_outs.append((nm, w))
-    if len(idx_outs) != 1:
+    if len(outs) != 1 or zdef is not True:
         return None
-    out_name, w = idx_outs[0]
-    expected_w = max(1, math.ceil(math.log2(n)))
-    if w != expected_w:
+    out_name, w = outs[0]
+    if w != max(1, math.ceil(math.log2(n))):
         return None
-    # If there is no valid flag, the all-zero default must be a stated 0.
-    if valid_name is None and zdef is not True:
-        return None
-    if zdef is False:
-        return None
-
     return _build_priority_encoder(top, in_name, n, out_name, w,
-                                   direction_msb, valid_name)
+                                   direction_msb)
 
 
 def _emit_binary_decoder(prompt: str, top: str,
@@ -383,7 +315,6 @@ def _emit_binary_decoder(prompt: str, top: str,
 
     # Parameterized form: prose names BINARY_WIDTH / OUTPUT_WIDTH with defaults,
     # and the port_parser gave us the DEFAULT-instantiated widths. We re-emit a
-    # PARAMETERIZED module (the harness builds at defaults, passing no params).
     bw = _param_default(prompt, "BINARY_WIDTH")
     ohw = _param_default(prompt, "OUTPUT_WIDTH")
     # The out-of-range guard is stated when the prose pairs an out-of-range /
@@ -402,6 +333,8 @@ def _emit_binary_decoder(prompt: str, top: str,
         # Parameterized decoder. Defaults must agree with the parsed interface.
         if iw != bw or ow != ohw:
             # interface width disagrees with the stated default -> SKIP
+            return None
+        if ohw < (1 << bw) and not out_of_range_zero:
             return None
         return _build_param_decoder(top, in_name, out_name, bw, ohw,
                                     out_of_range_zero)
@@ -426,7 +359,7 @@ def _decl(name: str, w: int, direction: str, reg: bool = False) -> str:
     return f"    {kw} {name}" if w == 1 else f"    {kw} [{w-1}:0] {name}"
 
 
-def _build_priority_encoder(top, in_name, n, out_name, w, msb_first, valid_name):
+def _build_priority_encoder(top, in_name, n, out_name, w, msb_first):
     """Width-robust casez priority encoder. Arm ORDER encodes the direction:
     the FIRST matching casez arm wins, so listing high positions first makes the
     HIGHEST set bit win (MSB-first); listing low positions first makes the LOWEST
@@ -438,14 +371,10 @@ def _build_priority_encoder(top, in_name, n, out_name, w, msb_first, valid_name)
     ]
     port_lines = [_decl(in_name, n, "input"),
                   _decl(out_name, w, "output", reg=True)]
-    if valid_name:
-        port_lines.append(_decl(valid_name, 1, "output", reg=True))
     lines.append(",\n".join(port_lines))
     lines.append(");")
     lines.append("    always @(*) begin")
     # default arm = all-zero input -> index 0 (+ valid=0 if present).
-    if valid_name:
-        lines.append(f"        {valid_name} = 1'b1;")
     lines.append(f"        casez ({in_name})")
     order = range(n - 1, -1, -1) if msb_first else range(n)
     for k in order:
@@ -454,19 +383,12 @@ def _build_priority_encoder(top, in_name, n, out_name, w, msb_first, valid_name)
         pattern = "".join(bits)
         lines.append(f"            {n}'b{pattern}: {out_name} = {w}'d{k};")
     # all-zero input falls through to default.
-    if valid_name:
-        lines.append(f"            default   : begin {out_name} = {w}'d0; "
-                     f"{valid_name} = 1'b0; end")
-    else:
-        lines.append(f"            default   : {out_name} = {w}'d0;")
+    lines.append(f"            default   : {out_name} = {w}'d0;")
     lines += ["        endcase", "    end", "endmodule", ""]
     return "\n".join(lines)
 
 
 def _build_param_decoder(top, in_name, out_name, bw, ohw, oor_zero):
-    """Parameterized binary -> one-hot decoder, instantiated at the stated
-    defaults (the harness passes no overrides). out = (1 << in), guarded so an
-    in >= OUTPUT_WIDTH yields all-zeros when the prose states it."""
     body = (f"    assign {out_name} = ({in_name} < OUTPUT_WIDTH) ? "
             f"({{{{(OUTPUT_WIDTH-1){{1'b0}}}}, 1'b1}} << {in_name}) "
             f": {{OUTPUT_WIDTH{{1'b0}}}};") if oor_zero else \
@@ -516,15 +438,13 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         return None
     ins, outs = _pp.parse_ports(prompt_text)
     if not ins or not outs:
-        ins, outs = _cvdp_prose_ports(prompt_text)
+        ins, outs = _prose_ports(prompt_text)
     if not ins or not outs:
         return None
     return _classify_and_emit(prompt_text, top, ins, outs)
 
 
 def solve(record: dict) -> Optional[str]:
-    """CVDP-record entry: pull the interface via the shipped atomic bridge (which
-    reads the harness/skeleton/prose interface), then classify+emit. None=SKIP."""
     if not isinstance(record, dict):
         return None
     try:
@@ -549,14 +469,13 @@ def solve(record: dict) -> Optional[str]:
     # Interface resolution, best source first:
     #   (a) the shipped bridge (skeleton header / cocotb / table / prose);
     #   (b) the shared port_parser bullet/header form;
-    #   (c) the CVDP-prose forms (range-before-name / parameter-named width).
     iface = _bridge.extract_interface(record, top)
     if iface:
         ins, outs = iface
     else:
         ins, outs = _pp.parse_ports(prompt)
         if not ins or not outs:
-            ins, outs = _cvdp_prose_ports(prompt)
+            ins, outs = _prose_ports(prompt)
     if not ins or not outs:
         return None
     return _classify_and_emit(prompt, top, ins, outs)
@@ -569,7 +488,7 @@ def main(argv=None) -> int:
     import argparse
     import json
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--jsonl", help="CVDP code-generation jsonl (sweep all)")
+    ap.add_argument("--jsonl", help="Input records in JSONL (sweep all)")
     ap.add_argument("--prompt", help="a prose file to solve directly")
     ap.add_argument("--top", default="TopModule")
     ap.add_argument("--id", help="solve only this record id")

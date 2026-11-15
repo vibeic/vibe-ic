@@ -235,52 +235,21 @@ Write on the rising edge when wen. Reads are combinational.
 # =========================================================================== #
 # POSITIVE — synchronous FIFO (circular buffer, full/empty)
 # =========================================================================== #
-def test_fifo_solves_and_named_per_toplevel():
+def test_fifo_unspecified_parallel_protocol_declines():
     rec = _rec("my_fifo", _FIFO_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    assert "module my_fifo" in rtl
-    assert S.family_of(rec) == "sync_fifo"
-    # circular-buffer structure: separate wr/rd pointers + occupancy count.
-    assert "wr_ptr" in rtl and "rd_ptr" in rtl and "count" in rtl
+    assert S.solve(rec) is None
+    assert S.family_of(rec) is None
 
 
-def test_fifo_functionally_correct():
-    rtl = S.solve(_rec("my_fifo", _FIFO_PROMPT))
-    tb = """
-module tb; reg clk=0,rst,wr_en,rd_en; reg [7:0] data_in; wire [7:0] data_out;
- wire full,empty; integer i,errors=0; reg [7:0] v[0:3];
- my_fifo dut(.clk(clk),.rst(rst),.wr_en(wr_en),.rd_en(rd_en),.data_in(data_in),
-   .data_out(data_out),.full(full),.empty(empty));
- always #5 clk=~clk;
- initial begin rst=1;wr_en=0;rd_en=0;data_in=0; @(posedge clk);#1;
-  if(empty!==1)begin errors=errors+1;$display("FAIL empty-rst");end
-  @(negedge clk);rst=0;
-  for(i=0;i<4;i=i+1)begin v[i]=8'h20+i; @(negedge clk);wr_en=1;rd_en=0;data_in=v[i];@(posedge clk);end
-  @(negedge clk);wr_en=0;#1;
-  if(full!==1)begin errors=errors+1;$display("FAIL not-full");end
-  for(i=0;i<4;i=i+1)begin @(negedge clk);rd_en=1;wr_en=0;@(posedge clk);@(negedge clk);rd_en=0;#1;
-    if(data_out!==v[i])begin errors=errors+1;$display("FAIL rd[%0d] exp=%h got=%h",i,v[i],data_out);end end
-  #1; if(empty!==1)begin errors=errors+1;$display("FAIL not-empty");end
-  if(errors==0)$display("ALL_PASS");else $display("ERRORS %0d",errors); $finish; end
-endmodule
-"""
-    out = _run_iverilog(rtl, tb, "fifo")
-    assert "ALL_PASS" in out, out
 
 
 # =========================================================================== #
-# POSITIVE — synchronous LIFO/stack (real CVDP records when present)
+# LIFO protocol boundaries and legacy optional coverage
 # =========================================================================== #
-def test_lifo_solves_and_named_per_toplevel():
-    rec = _ensure_named(_dataset_record("cvdp_copilot_sync_lifo_0001"), "sync_lifo") or \
-        _rec("sync_lifo", _LIFO_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    top = S._toplevel(rec)
-    assert f"module {top}" in rtl
-    assert S.family_of(rec) == "lifo_stack"
-    assert "mem" in rtl and "sp" in rtl  # stack array + stack pointer
+def test_lifo_unspecified_protocol_declines_with_named_module():
+    rec = _rec("sync_lifo", _LIFO_PROMPT)
+    assert S._toplevel(rec) == "sync_lifo"
+    assert S.solve(rec) is None
 
 
 def _lifo_func_tb(top, depth, clk, rst, push, pop):
@@ -321,16 +290,11 @@ endmodule
 """
 
 
-def test_lifo_functionally_correct_sync_lifo():
-    rec = _ensure_named(_dataset_record("cvdp_copilot_sync_lifo_0001"), "sync_lifo") or \
-        _rec("sync_lifo", _LIFO_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    top = S._toplevel(rec)
-    # sync_lifo ports: clock/reset/write_en/read_en, DEPTH = 2^ADDR_WIDTH = 8.
-    tb = _lifo_func_tb(top, 8, "clock", "reset", "write_en", "read_en")
-    out = _run_iverilog(rtl, tb, "synclifo")
-    assert "ALL_PASS" in out, out
+def test_lifo_unspecified_protocol_reaches_existing_record_fallback():
+    import spec_artifact_registry as registry
+    rec = _rec("sync_lifo", _LIFO_PROMPT)
+    assert S.solve(rec) is None
+    assert registry.generate_from_record(rec) is None
 
 
 def test_lifo_functionally_correct_filo():
@@ -369,43 +333,9 @@ def _mem_indices(rtl):
         i = k + 1
 
 
-def test_lifo_top_of_stack_index_decrements_before_it_truncates():
-    """A FULL stack holds `sp == DEPTH == 1<<AW`, whose low AW bits are all ZERO, so
-    `mem[sp[AW-1:0] - 1'b1]` reaches the top entry only if that subtraction wraps
-    inside AW bits. An array index is a SELF-DETERMINED expression, so how wide it is
-    evaluated is the simulator's call: Icarus 11 evaluates it wider, computes -1, and
-    the first pop off a full stack reads `mem[-1]` as X (#1415) — Icarus 13/14 wrap
-    and pass. Assert the emit subtracts at sp's OWN [AW:0] width and narrows AFTER,
-    so the index means one thing on every simulator.
-
-    Runs WITHOUT a simulator deliberately. `test_lifo_functionally_correct_sync_lifo`
-    catches the same defect, but it SKIPs wherever iverilog is absent and passes
-    wherever iverilog is new enough — between the two, the regression had nowhere it
-    was reliably visible, which is how it survived.
-    """
-    rec = _ensure_named(_dataset_record("cvdp_copilot_sync_lifo_0001"), "sync_lifo") or \
-        _rec("sync_lifo", _LIFO_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-
-    # The top-of-stack address is a NARROWING net driven by a decrement of the
-    # full-width sp: in an assignment the context width spans the LHS and sp's
-    # [AW:0], so `DEPTH-1` is computed before the narrowing, not after.
-    m = re.search(r"wire\s*\[\s*AW\s*-\s*1\s*:\s*0\s*\]\s*(\w+)\s*=\s*sp\s*-\s*1(?:'b1)?\s*;",
-                  rtl)
-    assert m, ("the LIFO emit has no narrowing full-width top-of-stack decrement "
-               f"(`wire [AW-1:0] <name> = sp - 1'b1;`):\n{rtl}")
-    top_idx = m.group(1)
-
-    # `mem` may be addressed only by the PUSH index — sp itself, and push is gated
-    # on !full so sp <= DEPTH-1 and the narrowing is lossless — or by that net.
-    # Anything else (notably `sp[AW-1:0] - 1'b1`) truncates before it adjusts.
-    idxs = set(_mem_indices(rtl))
-    assert idxs <= {"sp[AW-1:0]", top_idx}, (
-        f"LIFO addresses mem with {sorted(idxs - {'sp[AW-1:0]', top_idx})}, which "
-        f"truncates sp before adjusting it; use `{top_idx}`\n{rtl}")
-    assert top_idx in idxs, (
-        f"`{top_idx}` is declared but mem is never addressed with it\n{rtl}")
+def test_lifo_unspecified_protocol_has_no_claimed_family():
+    rec = _rec("sync_lifo", _LIFO_PROMPT)
+    assert S.family_of(rec) is None
 
 
 # =========================================================================== #
@@ -474,35 +404,12 @@ endmodule
 # =========================================================================== #
 # POSITIVE — register file (2-read / 1-write, combinational read)
 # =========================================================================== #
-def test_regfile_solves():
+def test_regfile_unspecified_collision_protocol_declines():
     rec = _rec("my_rf", _RF_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    assert "module my_rf" in rtl
-    assert S.family_of(rec) == "register_file"
-    assert "assign rdata1 = rf[raddr1]" in rtl
-    assert "assign rdata2 = rf[raddr2]" in rtl
+    assert S.solve(rec) is None
+    assert S.family_of(rec) is None
 
 
-def test_regfile_functionally_correct():
-    rtl = S.solve(_rec("my_rf", _RF_PROMPT))
-    tb = """
-module tb; reg clk=0,rst,wen; reg [2:0] waddr,raddr1,raddr2; reg [7:0] wdata;
- wire [7:0] rdata1,rdata2; integer i,errors=0;
- my_rf dut(.clk(clk),.rst(rst),.wen(wen),.waddr(waddr),.wdata(wdata),
-   .raddr1(raddr1),.raddr2(raddr2),.rdata1(rdata1),.rdata2(rdata2));
- always #5 clk=~clk;
- initial begin rst=1;wen=0;waddr=0;wdata=0;raddr1=0;raddr2=0;@(posedge clk);@(negedge clk);rst=0;
-  for(i=0;i<8;i=i+1)begin @(negedge clk);wen=1;waddr=i;wdata=8'h70+i;@(posedge clk);end
-  @(negedge clk);wen=0;
-  for(i=0;i<8;i=i+1)begin raddr1=i;raddr2=7-i;#1;
-    if(rdata1!==(8'h70+i))begin errors=errors+1;$display("FAIL rd1[%0d] got=%h",i,rdata1);end
-    if(rdata2!==(8'h70+(7-i)))begin errors=errors+1;$display("FAIL rd2[%0d] got=%h",i,rdata2);end end
-  if(errors==0)$display("ALL_PASS");else $display("ERRORS %0d",errors); $finish; end
-endmodule
-"""
-    out = _run_iverilog(rtl, tb, "rf")
-    assert "ALL_PASS" in out, out
 
 
 # =========================================================================== #
@@ -647,14 +554,13 @@ def test_skip_non_member_design():
 # NO-LEAK — the solver never reads the golden/reference RTL body
 # =========================================================================== #
 def test_never_reads_golden_rtl_body():
-    rec = _rec("my_fifo", _FIFO_PROMPT)
-    rec["output"]["context"]["rtl/my_fifo.sv"] = (
-        "module my_fifo; assign data_out = 8'hAB; endmodule")
-    rec["output"]["response"] = "module my_fifo; assign full = 1'hC; endmodule"
+    rec = _rec("my_rom", _ROM_PROMPT)
+    rec["output"]["context"]["rtl/my_rom.sv"] = "module my_rom; assign data_out = 8'hAB; endmodule"
+    rec["output"]["response"] = "module my_rom; assign data_out = 8'hAB; endmodule"
     rtl = S.solve(rec)
     assert rtl is not None
-    assert "8'hAB" not in rtl and "1'hC" not in rtl
-    assert "wr_ptr" in rtl  # the real parsed circular buffer, not planted logic
+    assert "8'hAB" not in rtl
+    assert "8'hA1" in rtl
 
 
 # =========================================================================== #
@@ -662,14 +568,15 @@ def test_never_reads_golden_rtl_body():
 # =========================================================================== #
 @pytest.mark.parametrize("top", ["FOO_999", "zztop", "my_block", "WIDGET"])
 def test_chip_agnostic_module_named_per_toplevel(top):
-    rtl = S.solve(_rec(top, _FIFO_PROMPT))
+    rtl = S.solve(_rec(top, _ROM_PROMPT))
     assert rtl is not None
     assert f"module {top}" in rtl
+    assert S.family_of(_rec(top, _ROM_PROMPT)) == "rom"
 
 
 def test_chip_agnostic_solves_independent_of_design_name():
-    a = S.solve(_rec("alpha", _LIFO_PROMPT))
-    b = S.solve(_rec("omega_block", _LIFO_PROMPT))
+    a = S.solve(_rec("alpha", _ROM_PROMPT))
+    b = S.solve(_rec("omega_block", _ROM_PROMPT))
     assert a and b
     assert a.replace("alpha", "X") == b.replace("omega_block", "X")
 

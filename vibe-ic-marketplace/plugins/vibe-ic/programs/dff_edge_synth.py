@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""dff_edge_synth.py — deterministic SOLVER for the D-flip-flop / edge-detect /
-edge-capture family.
-
-A spec/prompt for a *simple clocked register* (NOT an FSM table — that is
-ff_truth_table_synth / full_moore_fsm_synth) is, when its structure is fully and
-unambiguously stated, mechanically synthesizable. This solver reads the prompt,
-EMITS the exact RTL deterministically, or returns None (SKIP) on ANY ambiguity.
-It keys on the STATED STRUCTURE — width, clock edge polarity, reset polarity +
-sync-vs-async + reset value, enable / byte-enable, and what "detect"/"capture"
-means — never on the problem name.
-
-Families it solves (each proven host-0-mismatch on its VerilogEval-Human target):
-
-§4.05 NO-LEAK: a wrong sample is strictly worse than a SKIP, so this SKIPs on ANY
-ambiguity — unknown width, unstated/contradictory edge polarity, unclear reset
-behaviour, capture-vs-detect ambiguity, unstated enable semantics, or any prompt
-structure outside the proven envelope (FSM tables, counters, shift registers,
-LFSRs, arithmetic, multi-output combos, …) returns None and the author's sample
-is left untouched.
-
-API:  synth(prompt_text, top="TopModule") -> str | None
-"""
+"""Emit input-specified clocked register structures, or return None."""
 from __future__ import annotations
 
 import os
@@ -95,37 +74,14 @@ def _detect_reset(prompt: str, ins) -> object:
         return None
 
     rst, _ = cand
-    rl = rst.lower()
     low = prompt.lower()
 
-    # ---- polarity ---------------------------------------------------------- #
-    active_high: Optional[bool] = None
-    # explicit prose first
-    if re.search(r"active[\s-]*low", low):
-        active_high = False
-    elif re.search(r"active[\s-]*high", low):
-        active_high = True
-    # name convention: trailing n / _n / starts arst-n etc => active low
-    if active_high is None:
-        if rl.endswith("n") and rl not in ("reset",):   # resetn / rst_n / arstn
-            active_high = False
-    if active_high is None:
-        # bare reset name, no polarity word -> assume active-high (industry default
-        # for an un-suffixed reset). Both VE refs (ar, areset) do exactly this.
-        active_high = True
-
-    # ---- sync vs async ----------------------------------------------------- #
-    is_async: Optional[bool] = None
-    if re.search(r"asynchronous|async\b|\basync", low):
-        is_async = True
-    elif re.search(r"synchronous|\bsync\b", low):
-        is_async = False
-    if is_async is None:
-        # name convention: a / areset / ar / arst => async
-        if rl in ("areset", "ar", "arst", "arstn", "async_reset") or rl.startswith("areset"):
-            is_async = True
-        else:
-            is_async = False   # plain reset/rst/resetn default synchronous
+    active_low = bool(re.search(r"active[\s-]*low", low))
+    active_high = bool(re.search(r"active[\s-]*high", low))
+    is_async = bool(re.search(r"\basynchronous\b|\basync\b", low))
+    is_sync = bool(re.search(r"\bsynchronous\b|\bsync\b", low))
+    if active_low == active_high or is_async == is_sync:
+        return _AMBIG
 
     # ---- reset value ------------------------------------------------------- #
     rval: Optional[int] = 0
@@ -149,9 +105,7 @@ def _detect_reset(prompt: str, ins) -> object:
     elif mdec:
         rval = int(mdec.group(1))
     else:
-        if re.search(r"reset(?:\s+\w+){0,4}?\s+to\s+(?!0\b|zero\b|0x|\d)", prompt, re.I):
-            return _AMBIG
-        rval = 0
+        return _AMBIG
 
     return (rst, active_high, is_async, rval)
 
@@ -220,28 +174,30 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         if re.search(pat, low):
             return None
 
-    if re.search(r"dual[\s-]*edge", low) or (
-            re.search(r"both\s+edges?\s+of\s+the\s+clock", low) and
-            re.search(r"flip[\s-]*flop", low)):
-        # must be 1 data in + 1 out, equal width, no reset, single d->q
+    if re.search(r"dual[\s-]*edge", low):
         din = _find(ins, "d")
-        if din is None or len(outs) != 1:
+        if (clk_info[1] != 1 or len(ins) != 2 or len(outs) != 1
+                or din is None or din[1] != outs[0][1]
+                or not re.search(r"flip[\s-]*flop", low)
+                or not re.search(r"both\s+edges?\s+of\s+the\s+clock", low)
+                or not re.search(r"\bno\s+reset\b", low)
+                or _detect_reset(prompt_text, ins) is not None):
             return None
-        d, dw = din
-        qn, qw = outs[0]
-        if dw != qw:
-            return None
-        w = qw
-        body = (
-            f"  reg {_decl(w)}qp;\n"
-            f"  reg {_decl(w)}qn;\n\n"
-            f"  always @(posedge {clk})\n"
-            f"    qp <= {d};\n\n"
-            f"  always @(negedge {clk})\n"
-            f"    qn <= {d};\n\n"
-            f"  always @(*)\n"
-            f"    {qn} = {clk} ? qp : qn;\n"
-        )
+        d, width = din
+        q = outs[0][0]
+        used = {name for name, _ in ins + outs}
+        samples = []
+        for name in ("sample_pos", "sample_neg"):
+            while name in used:
+                name += "_"
+            used.add(name)
+            samples.append(name)
+        pos, neg = samples
+        body = (f"  reg {_decl(width)}{pos};\n"
+                f"  reg {_decl(width)}{neg};\n\n"
+                f"  always @(posedge {clk})\n    {pos} <= {d};\n\n"
+                f"  always @(negedge {clk})\n    {neg} <= {d};\n\n"
+                f"  always @(*)\n    {q} = {clk} ? {pos} : {neg};\n")
         return _emit_header(top, ins, outs) + "\n" + body + "\nendmodule\n"
 
     # =========================================================================
@@ -254,7 +210,6 @@ def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
         return _synth_edge(prompt_text, top, ins, outs, clk, is_capture)
 
     # =========================================================================
-    # 3) PLAIN / RESET / ENABLE / BYTE-ENABLE / XOR-FEEDBACK D FLIP-FLOP
     # =========================================================================
     if re.search(r"flip[\s-]*flop|\bdff\b|d\s+flop|register", low):
         return _synth_dff(prompt_text, top, ins, outs, clk)
@@ -277,17 +232,9 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
     if dw != ow:
         return None
 
-    # clock edge: edge-detect/capture logic is positive-edge in every VE case.
-    # The VE-human twin states "triggered on the positive edge of the clock"; the
-    # VE-v2 twin states the cross-cycle behaviour ("the cycle after", "1 in one clock
-    # cycle to 0 the next") WITHOUT naming the edge. Cross-cycle sampling on a single
-    # clock is positive-edge by universal convention (and every VE reference uses
-    # posedge), so an UNSTATED edge defaults to posedge here. An explicit "negative
-    # edge"/negedge still SKIPs (outside the proven envelope), so we never silently
-    # emit the wrong polarity when the prompt does name it.
     edge = _clock_edge(prompt_text)
     if edge is None:
-        edge = "posedge"   # unstated edge on a clocked edge-detect/capture -> posedge
+        return None
     if edge != "posedge":
         return None   # negedge edge-detect not in proven envelope -> SKIP
 
@@ -340,8 +287,8 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
         if not isinstance(r, tuple):
             return None   # capture must name a reset -> else SKIP
         rst, ah, is_async, rval = r
-        if is_async:
-            return None   # VE capture is synchronous-reset only -> SKIP async
+        if is_async or rval != 0:
+            return None
         cond = rst if ah else f"!{rst}"
         body.append(f"\n  always @({edge} {clk}) begin\n")
         body.append(f"    d_last <= {din};\n")
@@ -367,31 +314,15 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 def _synth_dff(prompt_text, top, ins, outs, clk) -> Optional[str]:
     low = prompt_text.lower()
+    if re.search(r"\binitial|power.up", low):
+        return None
     if len(outs) != 1:
         return None
     oname, ow = outs[0]
 
-    # ---- clock edge ---- #
-    # A plain clocked D-flip-flop / register whose prompt does not NAME the edge
-    # is positive-edge by universal HDL convention (every VE reference register
-    # uses posedge; "Create a single D flip-flop." / "a simple D flip flop with
-    # active high synchronous reset" state no edge). This mirrors the identical
-    # unstated-edge -> posedge default already applied in the edge-detect/capture
-    # branch (_synth_edge). An EXPLICIT negedge is still honored below (the emit
-    # uses `edge`), so a prompt that DOES name the polarity is never overridden.
-    #
-    # `_clock_edge` returns None for TWO distinct reasons: (a) the edge is UNSTATED
-    # (safe to default posedge) and (b) the prose is CONTRADICTORY — names BOTH
-    # positive and negative edge (genuinely ambiguous -> MUST SKIP, never guess).
-    # Only case (a) may default; case (b) still returns None here.
     edge = _clock_edge(prompt_text)
     if edge is None:
-        _low = prompt_text.lower()
-        _pos = bool(re.search(r"positive\s+edge|posedge", _low))
-        _neg = bool(re.search(r"negative\s+edge|negedge", _low))
-        if _pos and _neg:
-            return None        # contradictory edge -> §4.05 no-leak SKIP
-        edge = "posedge"       # unstated edge on a clocked register -> posedge
+        return None
 
     # ---- reset ---- #
     r = _detect_reset(prompt_text, ins)
@@ -403,10 +334,6 @@ def _synth_dff(prompt_text, top, ins, outs, clk) -> Optional[str]:
     # ---- enumerate non-clk, non-reset inputs ---- #
     other = [(n, w) for n, w in ins if n != clk and (rst_name is None or n != rst_name)]
 
-    be = _find(ins, "byteena", "byte_enable", "byteen", "be")
-    if be is not None and re.search(r"byte[\s-]*enable|byteena", low):
-        return _synth_byteena(prompt_text, top, ins, outs, clk, edge, reset, be)
-
     if re.search(r"\bxor\b", low) and ow == 1 and reset is None:
         # need exactly one 1-bit data input that is the non-feedback XOR operand
         d1 = [(n, w) for n, w in other if w == 1]
@@ -414,8 +341,7 @@ def _synth_dff(prompt_text, top, ins, outs, clk) -> Optional[str]:
                 r"xor.*output|output.*xor|takes?\s+as\s+input.*output|"
                 r"along\s+with\s+the\s+output", low):
             dn = d1[0][0]
-            body = (f"  initial\n    {oname} = 1'b0;\n\n"
-                    f"  always @({edge} {clk})\n"
+            body = (f"  always @({edge} {clk})\n"
                     f"    {oname} <= {dn} ^ {oname};\n")
             return _emit_header(top, ins, outs) + "\n" + body + "\nendmodule\n"
         return None
@@ -451,13 +377,8 @@ def _synth_dff(prompt_text, top, ins, outs, clk) -> Optional[str]:
 
     # ---- emit ---- #
     if reset is None:
-        # reset-less DFF: the VE reference power-up-initializes the register to 0
-        # (`initial q = 8'h0`), and the testbench compares ref-vs-dut from the
-        # power-up sample — so a dut with NO initial mismatches at t0. Mirror the
-        # reference's `initial q = 0` to guarantee a 0-mismatch register.
         sens = f"{edge} {clk}"
-        body = (f"  initial\n    {oname} = {_zero(ow)};\n\n"
-                f"  always @({sens})\n    {oname} <= {dn};\n")
+        body = (f"  always @({sens})\n    {oname} <= {dn};\n")
         return _emit_header(top, ins, outs) + "\n" + body + "\nendmodule\n"
 
     rst, ah, is_async, rval = reset
@@ -479,43 +400,6 @@ def _synth_dff(prompt_text, top, ins, outs, clk) -> Optional[str]:
     return _emit_header(top, ins, outs) + "\n" + body + "\nendmodule\n"
 
 
-def _synth_byteena(prompt_text, top, ins, outs, clk, edge, reset, be) -> Optional[str]:
-    low = prompt_text.lower()
-    oname, ow = outs[0]
-    d = _find(ins, "d")
-    if d is None:
-        return None
-    dn, dw = d
-    ben, bew = be
-    if dw != ow:
-        return None
-    # number of enable bits * 8 must equal the data width (byte = 8 bits)
-    if bew * 8 != ow:
-        return None
-    # prose must confirm byteena[k] controls byte k (we trust the byte mapping:
-    # bit i controls d[i*8 +: 8], the universal Altera byteena convention)
-    body = []
-    body.append(f"  always @({edge} {clk}) begin\n")
-    if reset is not None:
-        rst, ah, is_async, rval = reset
-        if is_async:
-            return None   # byteena async reset not in proven envelope
-        cond = rst if ah else f"!{rst}"
-        body.append(f"    if ({cond})\n")
-        body.append(f"      {oname} <= {_zero(ow)};\n")
-        body.append(f"    else begin\n")
-        ind = "      "
-    else:
-        ind = "    "
-    for i in range(bew):
-        hi = i * 8 + 7
-        lo = i * 8
-        body.append(f"{ind}if ({ben}[{i}])\n")
-        body.append(f"{ind}  {oname}[{hi}:{lo}] <= {dn}[{hi}:{lo}];\n")
-    if reset is not None:
-        body.append("    end\n")
-    body.append("  end\n")
-    return _emit_header(top, ins, outs) + "\n" + "".join(body) + "\nendmodule\n"
 
 
 # --------------------------------------------------------------------------- #
