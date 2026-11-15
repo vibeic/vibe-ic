@@ -2204,7 +2204,7 @@ def run(project: Path, pdk_root: str, full_lef: bool, pinonly: bool,
                         ok, why = reader_site.open(host_tmp)
                         if not ok:
                             raise RuntimeError(f"native Liberty workspace unavailable: {why}")
-                        ok, why = reader_site.put(path, "view.lib")
+                        ok, why = reader_site.put(path.resolve(), "view.lib")
                         if not ok:
                             raise RuntimeError(f"native Liberty input could not be staged: {why}")
                         query = '''import json,sys
