@@ -2781,54 +2781,54 @@
           "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
         ],
         "steps": [
-          "Vibeic.RCXBeforeRepair",
-          "Vibeic.PostRouteSizing",
-          "OpenROAD.DetailedPlacement",
-          "OpenROAD.GlobalRouting",
-          "OpenROAD.RepairDesignPostGRT",
-          "OpenROAD.ResizerTimingPostGRT",
-          "OpenROAD.DetailedRouting",
-          "OpenROAD.FillInsertion",
-          "OpenROAD.RCX",
+         "Vibeic.RCXBeforeRepair",
+         "Vibeic.PostRouteSizing",
+         "OpenROAD.DetailedPlacement",
+         "OpenROAD.GlobalRouting",
+         "OpenROAD.RepairDesignPostGRT",
+         "OpenROAD.ResizerTimingPostGRT",
+         "OpenROAD.DetailedRouting",
+         "OpenROAD.FillInsertion",
+         "OpenROAD.RCX",
+         "Vibeic.RoutedDesignRuleRepair",
+         "Vibeic.GlobalRoutingAfterRuleRepair",
+         "Vibeic.DetailedRoutingAfterRuleRepair",
+         "Vibeic.FillInsertionAfterRuleRepair",
+         "Vibeic.RCXAfterRuleRepair",
+         "OpenROAD.STAPostPNR"
+        ],
+        "skip_when_unchanged": [
+         {
+          "metric": "vibeic__postroute__changed",
+          "steps": [
+           "OpenROAD.DetailedPlacement",
+           "OpenROAD.GlobalRouting",
+           "OpenROAD.RepairDesignPostGRT",
+           "OpenROAD.ResizerTimingPostGRT",
+           "OpenROAD.DetailedRouting",
+           "OpenROAD.FillInsertion",
+           "OpenROAD.RCX"
+          ]
+         },
+         {
+          "metric": "vibeic__postroute__design_rules_changed",
+          "steps": [
+           "Vibeic.GlobalRoutingAfterRuleRepair",
+           "Vibeic.DetailedRoutingAfterRuleRepair",
+           "Vibeic.FillInsertionAfterRuleRepair",
+           "Vibeic.RCXAfterRuleRepair"
+          ]
+         }
+        ],
+        "repeat_while_changed": {
+         "metric": "vibeic__postroute__design_rules_changed",
+         "steps": [
           "Vibeic.RoutedDesignRuleRepair",
           "Vibeic.GlobalRoutingAfterRuleRepair",
           "Vibeic.DetailedRoutingAfterRuleRepair",
           "Vibeic.FillInsertionAfterRuleRepair",
-          "Vibeic.RCXAfterRuleRepair",
-          "OpenROAD.STAPostPNR"
-        ],
-        "skip_when_unchanged": [
-          {
-            "metric": "vibeic__postroute__changed",
-            "steps": [
-              "OpenROAD.DetailedPlacement",
-              "OpenROAD.GlobalRouting",
-              "OpenROAD.RepairDesignPostGRT",
-              "OpenROAD.ResizerTimingPostGRT",
-              "OpenROAD.DetailedRouting",
-              "OpenROAD.FillInsertion",
-              "OpenROAD.RCX"
-            ]
-          },
-          {
-            "metric": "vibeic__postroute__design_rules_changed",
-            "steps": [
-              "Vibeic.GlobalRoutingAfterRuleRepair",
-              "Vibeic.DetailedRoutingAfterRuleRepair",
-              "Vibeic.FillInsertionAfterRuleRepair",
-              "Vibeic.RCXAfterRuleRepair"
-            ]
-          }
-        ],
-        "repeat_while_changed": {
-          "metric": "vibeic__postroute__design_rules_changed",
-          "steps": [
-            "Vibeic.RoutedDesignRuleRepair",
-            "Vibeic.GlobalRoutingAfterRuleRepair",
-            "Vibeic.DetailedRoutingAfterRuleRepair",
-            "Vibeic.FillInsertionAfterRuleRepair",
-            "Vibeic.RCXAfterRuleRepair"
-          ]
+          "Vibeic.RCXAfterRuleRepair"
+         ]
         },
         "restore_input_on_failure": true
       },
@@ -3405,6 +3405,16 @@
             "metric": "sdd_graded_fault_coverage"
           },
           "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
+        },
+        {
+          "metric": "diagnostic_sdd_model",
+          "native_metrics": [
+            "sdd_slack_weighted_coverage_pct",
+            "margin_ns",
+            "sdd_model_scope"
+          ],
+          "when": "requires_sdd",
+          "reason": "The default 10% delay model is diagnostic only. A document coverage target can be compared only after its declared defect model was measured."
         }
       ]
     },

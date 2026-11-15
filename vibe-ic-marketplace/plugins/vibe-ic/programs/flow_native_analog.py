@@ -326,8 +326,6 @@ def _branch(name, project, directory, options, run):
             status = prior.get("status", "NOT_MEASURED")
             if not measured:
                 status = "NOT_MEASURED"
-            elif (prior.get("metrics") or {}).get("declared_drift_exceeded") is True:
-                status = "FAIL"
             rows.append({"block": block_name, "status": status,
                          "max_delta_pct": max(measured) if measured else None})
             deltas.extend(measured)

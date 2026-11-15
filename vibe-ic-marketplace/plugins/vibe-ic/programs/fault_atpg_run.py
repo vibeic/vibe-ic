@@ -1686,7 +1686,7 @@ def build_transition_report(supported: bool,
 
     chip-AGNOSTIC."""
     if supported and measured_pct is not None:
-        ge = measured_pct >= transition_target
+        ge = measured_pct >= transition_target if transition_target is not None else None
         return {
             "fault_model": "transition",
             "supported": True,
@@ -2613,7 +2613,7 @@ def main(argv: list[str] | None = None) -> int:
     coverage.add_argument("--min-coverage", type=float, default=STUCK_AT_TARGET_DEFAULT,
                           help="Document-declared stuck-at target; overrides Fault's generation stop (-m).")
     coverage.add_argument("--observe-only", action="store_true",
-                          help="Report coverage without an acceptance target; use Fault's default generation stop.")
+                          help="Report coverage without an acceptance target; use Fault's default generation stop of 80%%.")
     p.add_argument("--transition-target", type=float, default=TRANSITION_TARGET_DEFAULT,
                    help="Document-declared transition coverage target; otherwise report coverage only.")
     p.add_argument("--no-transition", action="store_true",

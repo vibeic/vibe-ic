@@ -2024,7 +2024,7 @@ DC_OP_RAIL_MARGIN_FRACTION = 0.25
 
 
 def pdk_rail_screen(sp_text: str, tb_text: str = "") -> dict:
-    """Read device-specific breakdown limits; never apply VDS to a whole node.
+    """Report device breakdown minima without treating them as operating maxima.
 
     The specification values are breakdown minima at stated test conditions,
     not operating ratings. This screen does not measure full device SOA.
@@ -2059,8 +2059,8 @@ def pdk_rail_screen(sp_text: str, tb_text: str = "") -> dict:
         devices.append({**limit, 'instance': fields[0],
             'metric': 'vds_' + re.sub(r'[^a-z0-9_]', '_', fields[0].lower()),
             'positive': node(positive), 'negative': node(negative)})
-    return {'devices': devices, 'kind': 'device VDS breakdown defect screen; not full SOA',
-            'missing_document_targets': [] if devices else ['PDK device electrical limits']}
+    return {'devices': devices, 'kind': 'device VDS breakdown observations; not an operating maximum or full SOA',
+            'missing_document_targets': ['applicable device maximum VDS/SOA limits']}
 
 
 def pdk_rail_measurements(sp_text: str, tb_text: str) -> str:
@@ -2115,17 +2115,7 @@ def dc_op_rail_excursions(log_text: str, supply_v: Optional[float], *, values=No
             ((m.group(1), m.group(2)) for raw in (log_text or "").splitlines()
              if (m := _OP_ROW_RE.match(raw))))
     rows = list(rows)
-    native_values = {str(name).lower(): float(value) for name, value in rows}
-    native_values["0"] = 0.0
-    covered = {r[k] for r in (device_limits or []) for k in ("positive", "negative")}
-    for r in device_limits or []:
-        if all(r[k] in native_values for k in ("positive", "negative")):
-            vds = native_values[r["positive"]] - native_values[r["negative"]]
-            if vds > r["breakdown_min_v"]:
-                worst[r["metric"]] = vds
     for name, value in rows:
-        if name.lower() in covered:
-            continue
         if "#branch" in name or name.lower() in ("temp", "tnom"):
             continue
         # INTERNAL TO THE BLOCK, which is what the invariant is about. A node
@@ -2224,9 +2214,8 @@ def tran_rail_report(log_text: str, supply_v: Optional[float],
                 "nodes_measured": [], "nodes_not_measured": sorted(req)}
     margin = abs(float(supply_v)) * TRAN_RAIL_MARGIN_FRACTION
     hi, lo = float(supply_v) + margin, -margin
-    per_device = {r["metric"]: r["breakdown_min_v"] for r in device_limits or []}
-    covered = {r[k].removeprefix(_TB_DUT_INSTANCE + ".") for r in device_limits or [] for k in ("positive", "negative")}
-    req = [n for n in req if n not in covered]
+    diagnostic_devices = {r["metric"] for r in device_limits or []}
+    device_observations = {}
     answered: Dict[str, None] = {}
     worst: Dict[str, float] = {}
     for raw in (log_text or "").splitlines():
@@ -2238,17 +2227,20 @@ def tran_rail_report(log_text: str, supply_v: Optional[float],
             v = float(m.group(3))
         except ValueError:
             continue
-        if node in covered:
-            continue
         answered.setdefault(node, None)
-        outside = v > per_device[node] if node in per_device else v > hi or v < lo
+        if node in diagnostic_devices:
+            device_observations[node] = v
+            continue
+        outside = v > hi or v < lo
         if outside:
             # `max` and `min` of the same node are two rows; keep the one that
             # is further outside, so the node is reported once with its worst.
             if abs(v) > abs(worst.get(node, 0.0)):
                 worst[node] = v
     return {
-        "invariant": "CHECKED",
+        "invariant": "NOT_MEASURED_INCOMPLETE" if set(req) - set(answered) else "CHECKED",
+        "device_observations": device_observations,
+        "missing_document_targets": ["applicable device maximum VDS/SOA limits"] if diagnostic_devices else [],
         "excursions": sorted(worst.items(), key=lambda kv: -abs(kv[1])),
         "nodes_measured": sorted(answered),
         "nodes_not_measured": sorted(set(req) - set(answered)),
@@ -2603,6 +2595,7 @@ def verify_with_ngspice(container: str, block: str, sp_text: str,
                                 rail_meas_nodes_requested(tb_text), device_limits=rail_spec['devices'])
         tran_fields = {
             "rail_defect_screen_bound": rail_spec,
+            "device_vds_observations": tran.get("device_observations", {}),
             "tran_rail_excursions": tran["excursions"],
             "tran_rail_invariant": tran["invariant"],
             "tran_rail_nodes_measured": len(tran["nodes_measured"]),

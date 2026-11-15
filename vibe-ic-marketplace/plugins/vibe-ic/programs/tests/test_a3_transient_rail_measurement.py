@@ -403,7 +403,7 @@ def test_a_card_the_simulator_refused_is_NOT_a_node_that_came_back_clean():
                           "vector as 'v(xdut.nn2)'",
                           " meas tran railx_max_nn2 max v(xdut.nn2) failed!"]),
                     _SUPPLY, ["nn1", "nn2"])
-    assert got["invariant"] == "CHECKED"
+    assert got["invariant"] == "NOT_MEASURED_INCOMPLETE"
     assert got["nodes_measured"] == ["nn1"]
     assert got["nodes_not_measured"] == ["nn2"], got
 
