@@ -22,6 +22,7 @@ from typing import Any
 import vibeic_temp
 
 from flow_engine_timing import timing_summary
+from flow_engine_evidence import evidence_summary, milestone_readiness
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -926,7 +927,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
               "ai_review": "PENDING",
               "review_skills": review_skills(row["name"]),
               "wall_seconds": elapsed,
-              "tool_kind": kind}
+              "tool_kind": kind,
+              **({"reused_from": tool.get("from", "selected prior results")}
+                 if kind in {"native_report", "aggregate"} else {})}
     if not native.ran:
         result.update(ai_seconds=0.0, ai_review="NO_NATIVE_RESULT")
     elif kind == "native_report":
@@ -1066,6 +1069,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                       for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))},
                    }
         summary.update(timing_summary(summary))
+        summary["evidence_summary"] = evidence_summary(summary, table)
+        summary["milestone_readiness"] = milestone_readiness(summary, table, predicate)
         write_json(project / "reports/flow_engine.json", summary)
         return summary
 
@@ -1203,6 +1208,9 @@ def refresh_report(project: Path) -> dict:
                   **{key: sum(row["status"] == value for row in rows)
                      for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))})
     report.update(timing_summary(report))
+    table = read_json(TABLE)
+    report["evidence_summary"] = evidence_summary(report, table)
+    report["milestone_readiness"] = milestone_readiness(report, table, predicate)
     report["missing_document_targets"] = {row["name"]: row["missing_document_targets"]
         for row in rows if row.get("missing_document_targets")}
     report["slowest_steps"] = [row["name"] for row in sorted(rows, key=lambda row: row.get("tool_seconds", 0), reverse=True)[:5]]
