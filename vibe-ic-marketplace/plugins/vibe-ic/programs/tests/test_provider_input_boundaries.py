@@ -56,3 +56,25 @@ def test_malformed_finishing_config_cannot_select_default_packaging(native_provi
     result = precheck.execute(project, gds=gds, config=config, directory=tmp_path / 'row')
     assert result['verdict'] == 'NOT_MEASURED'
     assert not record.exists()
+
+
+@pytest.mark.parametrize('raw', ['{', json.dumps({'die_finishing': []})])
+def test_invalid_selected_finishing_source_is_not_a_bare_default(native_provider, tmp_path, raw):
+    project, profile, gds, record, config = native_provider
+    value = json.loads(profile.read_text())
+    value['technical_target'].pop('packaging')
+    profile.write_text(json.dumps(value))
+    bridge = project / 'input/pdk/bridge/signoff_config.json'
+    bridge.parent.mkdir(parents=True)
+    bridge.write_text(raw)
+    result = precheck.execute(project, gds=gds, config=config, directory=tmp_path/'row')
+    assert result['verdict'] == 'NOT_MEASURED', result
+    assert not record.exists()
+
+def test_explicit_cob_uses_existing_packaging_whitespace_semantics(native_provider, tmp_path):
+    project, profile, gds, record, config = native_provider
+    value = json.loads(profile.read_text())
+    value['technical_target']['packaging'] = ' CoB '
+    profile.write_text(json.dumps(value))
+    precheck.execute(project, gds=gds, config=config, directory=tmp_path/'row')
+    assert '--cob' in json.loads(record.read_text())['argv']
