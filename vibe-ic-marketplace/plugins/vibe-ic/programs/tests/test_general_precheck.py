@@ -990,7 +990,7 @@ def _deep_outside_layout(tmp_path, depth):
     return project, layout
 
 
-@pytest.mark.parametrize('depth', [8, 80])
+@pytest.mark.parametrize('depth', [8, 80, 1100])
 def test_outside_frame_counts_geometry_through_the_whole_hierarchy(tmp_path, depth):
     _, layout = _deep_outside_layout(tmp_path, depth)
     result = GEOM.outside_frame(layout, 'chip', (0, 0, 100000, 80000), {'pdk_seal'})
@@ -999,7 +999,7 @@ def test_outside_frame_counts_geometry_through_the_whole_hierarchy(tmp_path, dep
     assert result['rest_bbox'] == (10000, 10000, 121000, 70000)
 
 
-@pytest.mark.parametrize('depth', [8, 80])
+@pytest.mark.parametrize('depth', [8, 80, 1100])
 def test_seal_frame_rejects_deep_outside_geometry_with_complete_extent(tmp_path, depth):
     project, layout = _deep_outside_layout(tmp_path, depth)
     extent = {'examined_top_cell': 'chip', 'dbu_um': 0.001,
