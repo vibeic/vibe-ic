@@ -60,11 +60,30 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             view = view.get((config or {}).get('DEFAULT_CORNER'))
         if view is None:
             missing.append(name)
-    if missing:
-        return ToolResult(detail="Missing native release inputs: " + ', '.join(missing)).__dict__
     chain = NativeChain(project, route)
     chain.state, chain.config = state, config or {}
+    exported = None
+    if missing == ['lef']:
+        from librelane.steps import Step
+        from librelane.config import Config
+        from librelane.common import Toolbox
+        output = directory / 'release_views'
+        started = time.perf_counter()
+        step = Step.factory.get('Magic.WriteLEF')(Config(config), state)
+        state = step.start(toolbox=Toolbox(str(output / 'tmp')), step_dir=str(output))
+        chain.state = state
+        exported = ToolResult(ran=True, exit_code=0,
+            tool_seconds=time.perf_counter() - started,
+            reports=[str(path) for path in output.rglob('*') if path.is_file()],
+            native_steps=[{'name': 'Magic.WriteLEF', 'ran': True, 'exit_code': 0, 'status': 'PASS'}])
+        missing = []
+    if missing:
+        return ToolResult(detail="Missing native release inputs: " + ', '.join(missing)).__dict__
     result = chain.snapshot(directory, tool)
+    if exported is not None:
+        result.native_steps[:0] = exported.native_steps
+        result.tool_seconds += exported.tool_seconds
+        result.reports[:0] = exported.reports
     destination = project / tool['destination']
     started = time.perf_counter()
     code = main([str(project), '--gds', str(destination / (config['DESIGN_NAME'] + tool['formats']['gds'])), '--top', config['DESIGN_NAME'],

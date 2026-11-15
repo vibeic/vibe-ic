@@ -59,12 +59,20 @@ def test_design_release_exports_missing_lef_with_native_step(tmp_path, monkeypat
     state = State(state, overrides={DesignFormat.LEF: None})
     calls = []
 
-    def export(chain, directory, tool):
-        calls.extend(tool['steps'])
-        chain.state = State(chain.state, overrides={DesignFormat.LEF: lef})
-        return engine.ToolResult(ran=True, exit_code=0)
+    from librelane.steps import Step
+    native_get = Step.factory.get
 
-    monkeypatch.setattr(engine.NativeChain, 'execute', export)
+    class Export:
+        def __init__(self, config, state_in):
+            from librelane.config import Config
+            assert isinstance(config, Config)
+            self.state = state_in
+
+        def start(self, **kwargs):
+            calls.append('Magic.WriteLEF')
+            return State(self.state, overrides={DesignFormat.LEF: lef})
+
+    monkeypatch.setattr(Step.factory, 'get', lambda name: Export if name == 'Magic.WriteLEF' else native_get(name))
     row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'design_release')
     config = {'DESIGN_NAME': name, 'DEFAULT_CORNER': 'nominal', 'PDK': 'sky130A', 'LIB': {}}
     result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
