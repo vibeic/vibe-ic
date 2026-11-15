@@ -33,3 +33,34 @@ def test_host_reads_staged_libraries_in_one_native_batch(tmp_path, monkeypatch):
         (files[0], "native_family_a"), (files[1], "native_family_b")]
     assert len(calls) == 1
     assert files[0] in calls[0][-1] and files[1] in calls[0][-1]
+
+
+def test_host_l21_producer_recovers_independent_liberty_supplies(tmp_path):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    import json
+    import subprocess
+    from test_issue785_absence_is_not_non_applicability import (
+        MACRO_LIB, UNTYPED_LEF, _project)
+
+    project = _project(tmp_path / "host project", lef=UNTYPED_LEF, lib=MACRO_LIB)
+    report = tmp_path / "producer.json"
+    command = [sys.executable, str(Path(phase1.__file__).with_name(
+        "l21_macro_supply_rail_synth.py")), str(project), "--apply", "--json", str(report)]
+    result = subprocess.run(command, capture_output=True, text=True)
+    (tmp_path / "command.json").write_text(json.dumps(command, indent=2))
+    (tmp_path / "stdout.log").write_text(result.stdout)
+    (tmp_path / "stderr.log").write_text(result.stderr)
+    (tmp_path / "exit.txt").write_text(str(result.returncode) + "\n")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "rail SUPPLY_HI_A" in result.stdout and "rail SUPPLY_LO_A" in result.stdout, (
+        result.stdout + result.stderr)
+    produced = json.loads(report.read_text())
+    assert produced["untyped_abstracts_recovered"] == {
+        "NEUTRAL_BLOCK_A": {"SUPPLY_HI_A": "POWER", "SUPPLY_LO_A": "GROUND"}}
+    assert produced["untyped_abstracts_unresolved"] == []
+    intent = json.loads((project / "phase1/generated_docs/L21_POWER_INTENT.json").read_text())
+    domains = intent["fields"]["power_domains"]
+    assert {d.get("power_net") for d in domains} - {None} == {"SUPPLY_HI_A"}
+    assert {d.get("ground_net") for d in domains} - {None} == {"SUPPLY_LO_A"}
