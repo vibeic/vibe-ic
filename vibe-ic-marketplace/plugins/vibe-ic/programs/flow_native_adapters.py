@@ -446,11 +446,10 @@ def simulation(project, directory, tool, commands):
 
     def invoke(argv, cwd):
         nonlocal coverage_run
-        from flow_config import design_parameters, parameterized_command
+        from flow_config import design_parameters
         flag = {"verilator": "--top-module", "iverilog": "-s"}.get(Path(argv[0]).name)
         binding = (design_parameters(project, top=str(argv[argv.index(flag) + 1]))
                    if flag in argv else parameters)
-        argv = parameterized_command(argv, binding)
         if argv[0] == "verilator":
             if failures is None:
                 argv[1:1] = ["--dump-tree-json", "--dumpi-tree-json", "3"]
