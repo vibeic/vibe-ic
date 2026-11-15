@@ -1180,6 +1180,8 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
         a, b = left["tag"].strip(), right["tag"].strip()
         return not a or not b or a == b
 
+    bound = set()
+
     def bind(command):
         selected = command_top(command)
         if selected is None and command["command"] == "read_slang":
@@ -1199,6 +1201,10 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
         if any(other["command"] == "read_slang" and shares_scope(command, other)
                for other in commands):
             return command[0]
+        scope = (command["tag"].strip(), selected)
+        if scope in bound:
+            return command[0]
+        bound.add(scope)
         binding = "".join(f"{command['tag']}chparam -set {name} {value} {selected}\n"
                           for name, value in parameters.items())
         return binding + command[0]

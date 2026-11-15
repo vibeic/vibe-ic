@@ -723,9 +723,7 @@ def formal(project, directory, tool, commands):
         _ensure_expert_observers_bound(native_source, source.parent,
                                       harness_text=model_text)
         body = native_source.read_text()
-        if runtime_parameters or (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file():
-            body = bind_sby_parameters(body,
-                lambda top: design_parameters(project, top=top), native=runtime_parameters)
+        bind_parameters = runtime_parameters or (project / "phase1/generated_docs/L8_RTL_CONSTANTS.json").is_file()
         body = expand_sby(body)
         if "$global_clock" in model_text and not re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+", body):
             body = body.replace("[options]\n", "[options]\nmulticlock on\n", 1)
@@ -746,8 +744,23 @@ def formal(project, directory, tool, commands):
             key = f"{deck_name}:{task}"
             required.append(key)
             output = directory / f"proof_{index + 1}_{task_index + 1}"
+            task_source = native_source
+            task_args = [task] if task else []
+            if bind_parameters:
+                resolved = commands.run(["sby", "--dumpcfg", native_source, *task_args], cwd=source.parent)
+                if resolved is None or resolved.returncode:
+                    result = commands.result(reports=reports, detail="SymbiYosys could not resolve its task input.")
+                    result["native_steps"] = [{"name": "SymbiYosys.Input", "ran": resolved is not None,
+                        "exit_code": resolved.returncode if resolved is not None else None,
+                        "status": "NOT_MEASURED"}]
+                    return result
+                task_source = directory / f"native_input_{index + 1}_{task_index + 1}.sby"
+                task_source.write_text(bind_sby_parameters(resolved.stdout,
+                    lambda top: design_parameters(project, top=top), native=runtime_parameters))
+                reports.append(task_source)
+                task_args = []
             first_read = len(commands.records)
-            completed = commands.run(["sby", "-f", "-d", output, native_source, *([task] if task else [])], cwd=source.parent)
+            completed = commands.run(["sby", "-f", "-d", output, task_source, *task_args], cwd=source.parent)
             if completed is None:
                 return commands.result(reports=reports, detail="SymbiYosys is unavailable.")
             config = output / "config.sby"
