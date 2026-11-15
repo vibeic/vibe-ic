@@ -11,8 +11,8 @@ turn accelerates aging and can push Tj past its rated maximum.
 This gate is a FIRST-ORDER power-density screen (honestly labeled — NOT a
 full self-heating thermal solve):
 
-    PASS iff  power_density (W/mm²)  <  limit
-              AND (Tj < Tj_max        when a reported Tj is available)
+    Compare power density and reported Tj only with supplied acceptance bounds.
+    Without supplied bounds, retain the measurements as observations.
 
 power_density = total_power_W / die_area_mm²
 
@@ -31,16 +31,16 @@ Junction temperature (optional, gated only when available):
     or "Tj = <n> C" text).
   The --theta-ja and --ambient options remain accepted for compatibility;
   they do not supply a measured junction temperature.
-  When a Tj is available it is gated against Tj_max (default 125 °C).
+  Only a supplied Tj_max is an acceptance limit. Without it, reported Tj is an observation.
 
 Honest-verdict rules (NO vacuous pass on absence):
   * power report absent / unreadable                      → SKIP (rc 3)
-  * power report present but no total power extractable    → SKIP (rc 3)
+  * unavailable required measurement, with no measured violation → SKIP (rc 3)
       (e.g. a power_report_gen fallback with "not_computed" — the open
        PDK could not compute power; SKIP, never fabricate a density)
-  * die area absent (no --die-area, no DEF, no floorplan)  → SKIP (rc 3)
+  * no die area means no power density; reported Tj remains available
   * explicit --tj-max but no reported Tj                 → SKIP (rc 3)
-  * die area degenerate / non-positive                     → SKIP (rc 3)
+  * degenerate die area means no power density; retain other measurements
   * power_density  >=  limit                               → FAIL (rc 1)
       (names the hotspot metric: power density)
   * Tj  >=  Tj_max  (when a Tj is available)               → FAIL (rc 1)
@@ -84,13 +84,9 @@ import _declared_die as _dd                                     # noqa: E402
 
 _VERSION = "1.0.0"
 
-# Default first-order air-cooled-package screen limit. Power density is
-# strongly package/cooling dependent; 1.0 W/mm² is a permissive default that
-# never FAILs a design a stricter house rule would also pass (mirrors the
-# ir_drop_budget_check permissive-default doctrine). Override per package.
-_DEFAULT_LIMIT_W_PER_MM2 = 1.0
-# Default commercial-grade junction-temperature ceiling.
-_DEFAULT_TJ_MAX_C = 125.0
+# Acceptance bounds come from supplied design/package requirements.
+_DEFAULT_LIMIT_W_PER_MM2 = None
+_DEFAULT_TJ_MAX_C = None
 
 # --- power (Watts) JSON keys ---
 _TOTAL_W_KEYS = ("total_power_w", "total_power", "power_w", "p_total_w",
@@ -133,6 +129,8 @@ _UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)", re.IGNORECASE)
 
 
 def _num(v: Any) -> Optional[float]:
+    if isinstance(v, bool):
+        return None
     try:
         f = float(v)
     except (TypeError, ValueError):
@@ -175,8 +173,8 @@ def _power_from_json(data: Any) -> Tuple[Optional[float], str]:
         leak = _first_key(scope, _LEAK_W_KEYS)
         if leak is None:
             leak = _first_key(scope, _LEAK_MW_KEYS, 1e-3)
-        if dyn is not None or leak is not None:
-            return (dyn or 0.0) + (leak or 0.0), "dynamic_plus_leakage_sum"
+        if dyn is not None and leak is not None:
+            return dyn + leak, "dynamic_plus_leakage_sum"
     return None, "no_power_key"
 
 
@@ -318,7 +316,7 @@ def _discover_die_source(path: Path) -> Optional[Path]:
 
 def evaluate(power_path: Path, die_source: Optional[Path],
              area_mm2: Optional[float], area_um2: Optional[float],
-             limit_w_per_mm2: float, tj_max_c: float,
+             limit_w_per_mm2: Optional[float], tj_max_c: Optional[float],
              theta_ja: Optional[float], ambient_c: Optional[float],
              project: Optional[Path] = None,
              require_reported_tj: bool = False,
@@ -356,40 +354,17 @@ def evaluate(power_path: Path, die_source: Optional[Path],
 
     total_w, p_prov = (_power_from_json(data) if data is not None
                        else _power_from_text(raw))
-    if total_w is None or total_w <= 0:
-        # A power_report_gen fallback carrying "not_computed" lands here.
-        reason = ("power_not_computed"
-                  if (data is None and _NOT_COMPUTED_RE.search(raw))
-                  else "no_total_power_value")
-        rep["verdict"] = "SKIP"
-        rep["skip_reason"] = reason
-        rep["findings"].append({
-            "severity": "SKIP", "rule": "NO_TOTAL_POWER",
-            "message": ("no positive total-power value in the power report "
-                        f"({p_prov}); the open PDK could not compute power — "
-                        "SKIP, never fabricate a density")})
-        return "SKIP", rep
-
-    # (2) die area.
     die_mm2, a_prov = _resolve_die_area_mm2(die_source, area_mm2, area_um2,
-                                            project=project)
-    if die_mm2 is None:
-        rep["verdict"] = "SKIP"
-        rep["skip_reason"] = "no_die_area"
-        rep["findings"].append({
-            "severity": "SKIP", "rule": "NO_DIE_AREA",
-            "message": (f"no die area available ({a_prov}); supply "
-                        "--die-area-mm2 / --die-area-um2 or a DEF/floorplan")})
-        return "SKIP", rep
-    if die_mm2 <= 0:
-        rep["verdict"] = "SKIP"
-        rep["skip_reason"] = "degenerate_die_area"
-        rep["findings"].append({
-            "severity": "SKIP", "rule": "DEGENERATE_DIE_AREA",
-            "message": f"die area {die_mm2} mm² is non-positive ({a_prov})"})
-        return "SKIP", rep
-
-    power_density = total_w / die_mm2
+                                         project=project)
+    density_reason = None
+    if total_w is None or total_w < 0:
+        density_reason = ("power_not_computed" if data is None and _NOT_COMPUTED_RE.search(raw)
+                          else "no_total_power_value")
+    elif die_mm2 is None:
+        density_reason = "no_die_area"
+    elif die_mm2 <= 0:
+        density_reason = "degenerate_die_area"
+    power_density = None if density_reason else total_w / die_mm2
 
     # Junction temperature belongs to the supplied native report.
     tj_c = _tj_from(data, raw)
@@ -398,21 +373,21 @@ def evaluate(power_path: Path, die_source: Optional[Path],
     rep["measured"] = {
         "total_power_w": total_w,
         "power_provenance": p_prov,
-        "die_area_mm2": round(die_mm2, 6),
+        "die_area_mm2": round(die_mm2, 6) if die_mm2 is not None else None,
         "die_area_provenance": a_prov,
-        "power_density_w_per_mm2": round(power_density, 6),
+        "power_density_w_per_mm2": round(power_density, 6) if power_density is not None else None,
         "tj_c": tj_c,
         "tj_provenance": tj_prov,
     }
 
-    # (4) verdict — power density is the primary gate; Tj gates when available.
+    # Available measurements decide their supplied bounds independently.
     fails: List[str] = []
-    if power_density >= limit_w_per_mm2:
+    if limit_w_per_mm2 is not None and power_density is not None and power_density >= limit_w_per_mm2:
         fails.append(
-            f"HOTSPOT power density {power_density:.4f} W/mm² >= limit "
+            f"power density {power_density:.4f} W/mm² >= limit "
             f"{limit_w_per_mm2:.4f} W/mm² (total {total_w:.4g} W over "
             f"{die_mm2:.4g} mm²)")
-    if tj_c is not None and tj_c >= tj_max_c:
+    if tj_max_c is not None and tj_c is not None and tj_c >= tj_max_c:
         fails.append(f"junction temperature Tj {tj_c:.2f} °C >= Tj_max "
                      f"{tj_max_c:.2f} °C ({tj_prov})")
 
@@ -423,21 +398,35 @@ def evaluate(power_path: Path, die_source: Optional[Path],
                                     "rule": "THERMAL_OVER_LIMIT", "message": msg})
         return "FAIL", rep
 
-    if require_reported_tj and tj_c is None:
+    temperature_required = require_reported_tj or tj_max_c is not None
+    if ((limit_w_per_mm2 is not None and power_density is None)
+            or temperature_required and tj_c is None
+            or power_density is None and tj_c is None):
         rep["verdict"] = "SKIP"
-        rep["skip_reason"] = "junction_temperature_not_reported"
+        rep["skip_reason"] = ("junction_temperature_not_reported" if temperature_required and tj_c is None
+                              else density_reason)
         rep["findings"].append({
-            "severity": "SKIP", "rule": "JUNCTION_TEMPERATURE_NOT_MEASURED",
-            "message": "An explicit Tj limit requires a reported junction temperature; the power-density measurement is retained."})
+            "severity": "SKIP", "rule": "THERMAL_MEASUREMENT_NOT_AVAILABLE",
+            "message": "A required thermal measurement is unavailable; all available measured values are retained."})
         return "SKIP", rep
 
     rep["verdict"] = "PASS"
-    tj_note = (f", Tj {tj_c:.2f} °C < {tj_max_c:.2f} °C" if tj_c is not None
-               else " (junction temperature not measured; power-density screen only)")
+    messages = []
+    if power_density is not None:
+        messages.append(f"power density {power_density:.4f} W/mm²" +
+                        (f" < supplied limit {limit_w_per_mm2:.4f} W/mm²" if limit_w_per_mm2 is not None
+                         else " observed; no supplied acceptance bound"))
+    else:
+        messages.append("power density not measured: " + str(density_reason))
+    if tj_c is not None:
+        messages.append(f"Tj {tj_c:.2f} °C" +
+                        (f" < supplied limit {tj_max_c:.2f} °C" if tj_max_c is not None
+                         else " observed; no supplied acceptance bound"))
+    else:
+        messages.append("junction temperature not measured; power-density screen only")
     rep["findings"].append({
-        "severity": "INFO", "rule": "THERMAL_WITHIN_LIMIT",
-        "message": (f"power density {power_density:.4f} W/mm² < limit "
-                    f"{limit_w_per_mm2:.4f} W/mm²{tj_note}")})
+        "severity": "INFO", "rule": "THERMAL_OBSERVATIONS" if limit_w_per_mm2 is None
+            and tj_max_c is None else "THERMAL_WITHIN_LIMIT", "message": "; ".join(messages)})
     return "PASS", rep
 
 
@@ -460,10 +449,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="die area in µm² (overrides --die-source)")
     ap.add_argument("--limit-w-per-mm2", type=float,
                     default=_DEFAULT_LIMIT_W_PER_MM2,
-                    help=f"power-density limit W/mm² (default "
-                         f"{_DEFAULT_LIMIT_W_PER_MM2}; package-dependent)")
+                    help="supplied power-density limit W/mm²; otherwise report an observation")
     ap.add_argument("--tj-max", type=float, default=None,
-                    help=f"junction-temp ceiling °C; an explicit target requires a reported Tj (legacy reported-Tj default {_DEFAULT_TJ_MAX_C})")
+                    help="supplied junction-temperature ceiling °C; requires a reported Tj")
     ap.add_argument("--theta-ja", type=float, default=None,
                     help="compatibility option; no junction-temperature estimate is emitted")
     ap.add_argument("--ambient", type=float, default=None,
@@ -471,7 +459,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--json", default=None, help="JSON report output path")
     args = ap.parse_args(argv)
 
-    if args.limit_w_per_mm2 <= 0:
+    if args.limit_w_per_mm2 is not None and args.limit_w_per_mm2 <= 0:
         print("ERROR: --limit-w-per-mm2 must be positive", file=sys.stderr)
         return 2
 
@@ -511,7 +499,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     verdict, rep = evaluate(
         power_path, die_source, args.die_area_mm2, args.die_area_um2,
-        args.limit_w_per_mm2, args.tj_max if args.tj_max is not None else _DEFAULT_TJ_MAX_C,
+        args.limit_w_per_mm2, args.tj_max,
         args.theta_ja, args.ambient,
         project=(in_path if in_path.is_dir() else None),
         require_reported_tj=args.tj_max is not None)
