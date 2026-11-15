@@ -131,7 +131,7 @@ def test_native_missing_report_is_not_a_pass(tmp_path, monkeypatch):
 
 def test_other_pdk_is_not_claimed_as_gf180_latchup(tmp_path, monkeypatch):
     step, state, _, _ = native_case(tmp_path, monkeypatch, {"verdict": "PASS", "violations": 0})
-    step.config["PDK"] = "sky130A"
+    step.config["PDK"] = "unsupported_pdk"
     with pytest.raises(StepException, match="GF180"):
         checks.LatchupRules.run(step, state)
 

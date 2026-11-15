@@ -6,6 +6,7 @@ from pathlib import Path
 
 from librelane.state import DesignFormat
 from librelane.steps import Step, StepError, StepException
+from librelane.steps.magic import DRC as MagicDRC
 
 
 def timing_folder(state):
@@ -153,10 +154,56 @@ class PercGeometry(Step):
         return {}, metrics
 
 
+def sky130_latchup_rules(step, state):
+    import xml.etree.ElementTree as ET
+    from flow_native_adapters import Commands
+    from _klayout_launch import find_engine
+    from analog_a6_librelane_drc import lyrdb_rules
+
+    engine = find_engine("perc_latchup", "sky130_latchup.py")
+    if engine is None:
+        raise StepException("NOT_MEASURED: the SKY130 native KLayout latch-up engine is unavailable")
+    root = Path(step.step_dir).resolve()
+    magic = MagicDRC(step.config.copy(MAGIC_DRC_USE_GDS=True), state)
+    checked = magic.start(toolbox=step.toolbox, step_dir=str(root / "magic"))
+    if type(checked.metrics.get("magic__drc_error__count")) is not int:
+        raise StepException("NOT_MEASURED: native Magic DRC left no measurement")
+    try:
+        measured = lyrdb_rules(root / "magic/reports/drc.magic.lyrdb")
+    except (OSError, ET.ParseError) as exc:
+        raise StepException(f"NOT_MEASURED: native Magic DRC left no readable report: {exc}") from exc
+    magic_errors = sum(measured["violations"].get(rule, 0) for rule in ("LU.2", "LU.2.1", "LU.3"))
+    report = root / "sky130_latchup.json"
+    report.unlink(missing_ok=True)
+    completed(Commands(root).run(["env", f"PL_GDS={state[DesignFormat.GDS]}",
+        f"PL_CELL={step.config['DESIGN_NAME']}", f"PL_OUT={report}",
+        f"PL_RVE={root / 'sky130_latchup.lyrdb'}", "klayout", "-b", "-r", engine]), "KLayout latch-up")
+    try:
+        measured = json.loads(report.read_text())
+    except (OSError, ValueError) as exc:
+        raise StepException(f"NOT_MEASURED: SKY130 KLayout left no readable native report: {exc}") from exc
+    if not isinstance(measured, dict):
+        raise StepException("NOT_MEASURED: SKY130 latch-up native report is not an object")
+    rules = measured.get("rules") or {}
+    if not isinstance(rules, dict) or any(not isinstance(row, dict) for row in rules.values()):
+        raise StepException("NOT_MEASURED: SKY130 latch-up native rule counts are missing")
+    rows = [rules.get(rule, {}) for rule in ("chipint.1", "chipint.2")]
+    values = [row.get(field) for row in rows for field in ("checked", "violations")]
+    count = measured.get("violations")
+    if (measured.get("verdict") not in {"PASS", "FAIL"} or measured.get("errors")
+            or type(count) is not int or count < 0
+            or any(type(value) is not int or value < 0 for value in values)
+            or sum(row["violations"] for row in rows) != count
+            or (measured["verdict"] == "PASS") != (count == 0)):
+        raise StepException(f"NOT_MEASURED: SKY130 latch-up did not complete: {measured}")
+    return {}, {"final_perc_latchup_errors": magic_errors + count}
+
+
 @Step.factory.register()
 class LatchupRules(Step):
     id = "VibeIC.LatchupRules"
     name = "Native PDK latch-up and IO rules"
+    config_vars = MagicDRC.config_vars
     inputs = [DesignFormat.GDS, DesignFormat.SPICE, DesignFormat.NETLIST]
     outputs = []
 
@@ -166,6 +213,8 @@ class LatchupRules(Step):
         from _klayout_launch import find_engine
         from pdk_family_identity import canonical_entry
 
+        if self.config["PDK"] == "sky130A":
+            return sky130_latchup_rules(self, state_in)
         if not self.config["PDK"].startswith("gf180mcu"):
             raise StepException("NOT_MEASURED: the native latch-up profile currently implements GF180 DRM LU/IO rules")
         engine = find_engine("perc_latchup", "gf180_latchup.py")
