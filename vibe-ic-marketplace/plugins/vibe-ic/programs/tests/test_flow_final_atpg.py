@@ -200,6 +200,6 @@ def test_stuck_at_leaves_transition_generation_to_its_native_owner(tmp_path):
     report = (tmp_path / "phase2/stage2/dft/atpg_coverage.rpt").read_text()
     assert "Transition     : SKIPPED (--no-transition)" in report
     assert "ENGINE-LIMITED" not in report
-    assert native["transition"] is None
+    assert "transition" not in native
     assert not (tmp_path / "phase2/stage2/dft/transition_atpg_plan.md").exists()
     assert transition.read_bytes() == native_record
