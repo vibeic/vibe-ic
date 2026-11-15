@@ -1176,7 +1176,7 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
             "--run-tag", "native", "--threads", str(container_cpus()), "--workers", "1"]
     if config.get("DESIGN_NAME"):
         argv += ["--top", str(config["DESIGN_NAME"])]
-    if packaging and packaging.casefold() == "cob":
+    if packaging and packaging.strip().casefold() == "cob":
         argv.append("--cob")
     if target.get("assigned_id") is not None:
         argv += ["--id", str(target["assigned_id"])]

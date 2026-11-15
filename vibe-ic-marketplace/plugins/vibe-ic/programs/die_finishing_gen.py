@@ -306,24 +306,20 @@ def _bridge(project: Path) -> Dict[str, Any]:
     """The project's declared seal-ring config, or {}."""
     bridge = project / _BRIDGE_CFG
     if bridge.is_file():
-        try:
-            document = json.loads(bridge.read_text())
-        except (ValueError, OSError):
-            declared = None
-        else:
-            if not isinstance(document, dict):
-                raise ValueError(f"{bridge}: finishing configuration must be an object")
-            declared = document.get(_BRIDGE_KEY)
-        if isinstance(declared, dict):
+        document = json.loads(bridge.read_text())
+        if not isinstance(document, dict):
+            raise ValueError(f"{bridge}: finishing configuration must be an object")
+        declared = document.get(_BRIDGE_KEY)
+        if declared is not None:
+            if not isinstance(declared, dict):
+                raise ValueError(f"{bridge}: {_BRIDGE_KEY} must be an object")
             return declared
     found = _first(project, _CFG_GLOBS)
     if found:
-        try:
-            got = json.loads(found.read_text())
-        except (ValueError, OSError):
-            return {}
-        if isinstance(got, dict):
-            return got
+        got = json.loads(found.read_text())
+        if not isinstance(got, dict):
+            raise ValueError(f"{found}: finishing configuration must be an object")
+        return got
     return {}
 
 
