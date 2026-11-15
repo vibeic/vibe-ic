@@ -605,6 +605,15 @@ def _parse_openlane_config(rel: str, text: str) -> Optional[Dict[str, Any]]:
                     _ci_get(cfg, "FP_CORE_UTIL"), rel)
                 facts["fp_core_util_line"] = _json_key_line(
                     text, "FP_CORE_UTIL")
+            declarations = []
+            for key in _DRV_FANOUT_KEYS:
+                value = _positive_int(_ci_get(cfg, key))
+                if value is not None:
+                    declarations.append({"kind": "flow_setting", "token": key,
+                        "value": value, "scope": None, "source": rel,
+                        "line": _json_key_line(text, key)})
+            if declarations:
+                facts["constraint_declarations"] = declarations
             dft = _ci_get(cfg, "FP_DEF_TEMPLATE")
             if isinstance(dft, str) and dft.strip():
                 facts["def_template"] = _strip_dir_macro(dft)
@@ -637,7 +646,7 @@ def _parse_openlane_config(rel: str, text: str) -> Optional[Dict[str, Any]]:
     # Only meaningful if it carried at least one floorplan fact.
     if any(k in facts for k in
            ("die_wxh", "fp_sizing", "fp_core_util", "def_template",
-            "pin_order_cfg")):
+            "pin_order_cfg", "constraint_declarations")):
         return facts
     return None
 
@@ -804,6 +813,10 @@ def extract_floorplan_contract(project: Path,
             "source": facts["source"],
             "line": facts["fp_core_util_line"],
         }]
+
+    for facts in configs:
+        if top_module and facts.get("design_name") == top_module:
+            result["constraint_declarations"].extend(facts.get("constraint_declarations", []))
 
     # --- discovered fixed-floorplan aux files (pin order + power sources) ---
     have_pin_hint = any(h["kind"] == "pin_order" for h in hints)
