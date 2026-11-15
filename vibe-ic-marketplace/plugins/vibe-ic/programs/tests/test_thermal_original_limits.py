@@ -110,3 +110,94 @@ def test_legacy_ladder_does_not_drop_document_target(tmp_path):
     result=ladder.check_tier_thermal(tmp_path)
     assert result.verdict=='FAIL'
     assert result.details['original_limit_checks'][0]['max']==90
+
+
+def test_document_and_pdk_limits_both_decide(tmp_path):
+    declared(tmp_path,'L1',tj_max_c=90)
+    declared(tmp_path,'L19',pdk_target='gf180mcuD')
+    status,result=run(tmp_path,tj_c=100,total_power_w=.1)
+    assert status=='FAIL'
+    assert len(result['original_limit_checks'])==2
+    assert {c['status'] for c in result['original_limit_checks']}=={'PASS','FAIL'}
+
+
+def test_selected_pdk_is_not_an_alternate_document_target(tmp_path):
+    declared(tmp_path,'L19',pdk_target='gf180mcuD')
+    p=write(tmp_path/'native.json',{'tj_c':130})
+    status,result=thermal.evaluate(p,None,None,None,None,None,None,None,project=tmp_path,pdk='other')
+    assert status=='PASS'
+    assert not result['original_limit_checks']
+
+
+def test_lower_junction_edge_and_no_default_burnin_allowance(tmp_path):
+    p=write(tmp_path/'native.json',{'tj_c':-41})
+    assert thermal.main([str(p),'--pdk','gf180mcuD'])==1
+
+
+@pytest.mark.parametrize('value', [float('nan'),float('inf'),True])
+def test_invalid_measurement_cannot_satisfy_original_limit(tmp_path,value):
+    declared(tmp_path,'L1',tj_max_c=90)
+    assert run(tmp_path,total_power_w=.1,tj_c=value)[0]=='SKIP'
+
+
+def test_null_l25_skeleton_and_informational_targets_do_not_gate(tmp_path):
+    declared(tmp_path,'L25',temp_range={'min_c':None,'max_c':None})
+    declared(tmp_path,'L1',tj_max_c={'max':90,'informational':True})
+    status,result=run(tmp_path,total_power_w=.1,tj_c=100)
+    assert status=='PASS'
+    assert result['original_limit_checks']==[]
+
+
+def test_l1_flat_target_and_exclusive_edge(tmp_path):
+    write(tmp_path/'phase1/generated_docs/L1_TEST.json',{'tj_max_c':{'max':90,'max_exclusive':True}})
+    assert run(tmp_path,tj_c=90)[0]=='FAIL'
+
+
+def test_cli_argument_does_not_replace_stricter_document_limit(tmp_path,capsys):
+    declared(tmp_path,'L1',tj_max_c=90)
+    p=write(tmp_path/'native.json',{'tj_c':100})
+    assert thermal.main([str(p),'--project',str(tmp_path),'--tj-max','150'])==1
+
+
+def test_a16_keeps_project_and_selected_pdk_authority(tmp_path):
+    import analog_native_physical as physical
+    declared(tmp_path,'L1',tj_max_c=90)
+    write(tmp_path/'native.json',{'total_power_w':.1,'tj_c':100})
+    result=physical._reliability(tmp_path,'unit','','','gf180mcuD',{
+        'thermal':{'report':'native.json','arguments':{'pdk':'other'}}})
+    row=result['metrics']['thermal']
+    assert row['status']=='FAIL'
+    assert len(row['result']['original_limit_checks'])==2
+    assert result['status']=='FAIL'
+
+
+def test_absent_report_keeps_cited_unmeasured_target(tmp_path,capsys):
+    declared(tmp_path,'L1',tj_max_c=90)
+    assert thermal.main([str(tmp_path)])==3
+    report=json.loads(capsys.readouterr().out)
+    assert report['original_limit_checks'][0]['status']=='NOT_MEASURED'
+    assert report['original_limit_checks'][0]['max']==90
+
+
+def test_invalid_total_power_does_not_satisfy_package_limit(tmp_path):
+    declared(tmp_path,'L1',package_info={'max_power_w':.2})
+    assert run(tmp_path,total_power_w=-.1,tj_c=80)[0]=='SKIP'
+
+
+def test_datasheet_operating_range_capital_c(tmp_path):
+    declared(tmp_path,'L1',operating_temperature_range_C=[-20,70])
+    assert run(tmp_path,operating_temperature_c=71,total_power_w=.1)[0]=='FAIL'
+
+
+def test_synthesized_protocol_temperature_is_not_a_datasheet_authority(tmp_path):
+    declared(tmp_path,'L5',operating_temperature_range_C=[-40,85])
+    declared(tmp_path,'L9',operating_temperature_range_C=[-40,85])
+    assert run(tmp_path,operating_temperature_c=100,total_power_w=.1)[1]['original_limit_checks']==[]
+
+
+def test_partial_envelope_does_not_hide_an_original_flat_target(tmp_path):
+    write(tmp_path/'phase1/generated_docs/L1_TEST.json',{
+        'tj_max_c':90,'fields':{'package_info':{'max_power_w':.2}}})
+    status,result=run(tmp_path,tj_c=100,total_power_w=.1)
+    assert status=='FAIL'
+    assert len(result['original_limit_checks'])==2

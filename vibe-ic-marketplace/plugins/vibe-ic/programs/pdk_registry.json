@@ -420,6 +420,18 @@
     },
     {
       "name": "gf180mcuD",
+      "thermal_limits": [{
+        "metric": "tj_c",
+        "min": -40,
+        "max": 125,
+        "kind": "circuit_operating_temperature_range",
+        "source": {
+          "url": "https://github.com/google/gf180mcu-pdk/blob/de3240d7529a6970437ac3344820aaae7839f215/docs/physical_verification/design_manual/drm_14_1.rst",
+          "commit": "de3240d7529a6970437ac3344820aaae7839f215",
+          "section": "14.1.1 Temperature Limits",
+          "scope": "PDK circuit operating range, not a package absolute maximum or the separate 150 C burn-in limit"
+        }
+      }],
       "bond_pad_opening": {
         "name": "Pad",
         "gds": [37, 0],
