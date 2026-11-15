@@ -1453,7 +1453,8 @@ def gls(project, directory, tool, commands, *, state, config):
                     reports.append(compressed)
                     if tool.get("dump_activity"):
                         row["activity"] = {"vcd": str(compressed), "scope": "flow_sdf_tb/dut",
-                                           "dut_module": top, "tb": str(bench), "corner": str(corner)}
+                                           "dut_module": top, "tb": str(bench), "corner": str(corner),
+                                           "sdc": str(sdc) if sdc else None}
                     if "clock_observation" in row:
                         row["clock_observation"]["trace"] = str(compressed)
                 summary = parse_junit(work / "results.xml")
@@ -1731,7 +1732,8 @@ def gls(project, directory, tool, commands, *, state, config):
                         reports.append(compressed)
                         if tool.get("dump_activity"):
                             row["activity"] = {"vcd": str(compressed), "scope": f"{module[1]}/{instance}",
-                                               "dut_module": top, "tb": str(bench), "corner": str(corner)}
+                                               "dut_module": top, "tb": str(bench), "corner": str(corner),
+                                               "sdc": str(sdc) if sdc else None}
                         if observe_clock_trace:
                             row["clock_observation"]["trace"] = str(compressed)
                 return completed, unmeasured, failures, passed, total

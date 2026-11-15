@@ -1,0 +1,142 @@
+"""Prepare native OpenSTA window-power commands for PSM instance currents.
+
+The power model stays OpenSTA's Liberty model. These are sampled power estimates
+from gate-level VCD activity, not transistor current waveforms.
+"""
+from decimal import Decimal
+from pathlib import Path
+import json
+import math
+import re
+
+from ate_pattern_gen import vcd_header, vcd_changes
+
+
+def previous_gls_activity(project, corner):
+    """Use the first native SDF-replayed workload at the requested corner."""
+    if project is None:
+        return None
+    result = Path(project) / "steps/candidate_gate_level_simulation/result.json"
+    if not result.is_file():
+        return None
+    for row in json.loads(result.read_text()).get("native_steps", []):
+        if row.get("name") == "Icarus.GLS" and row.get("status") == "PASS" and row.get("corner") == corner:
+            activity = row.get("activity")
+            if activity and activity.get("status") == "PASS" and activity.get("scope_verified"):
+                return Path(activity["vcd"]).with_name("activity.json")
+    return None
+
+
+def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination):
+    """Return Tcl for an already linked, constrained, parasitic-annotated design.
+
+    `steps` is the native PSM steps-per-period setting. The entire VCD interval
+    is sampled. Window boundaries use integer VCD ticks as OpenSTA requires.
+    """
+    from librelane.common import TclUtils
+
+    vcd, destination = Path(vcd), Path(destination)
+    timescale, names = vcd_header(vcd, scope)
+    match = re.fullmatch(r"(\d+)\s*(s|ms|us|ns|ps|fs)", timescale)
+    if not match or not names:
+        raise ValueError("VCD needs a native timescale and the declared DUT scope")
+    unit = {"s": "1", "ms": "1e-3", "us": "1e-6", "ns": "1e-9",
+            "ps": "1e-12", "fs": "1e-15"}[match[2]]
+    tick_s = Decimal(match[1]) * Decimal(unit)
+    last = None
+    timestamps = set()
+    for last, _ in vcd_changes(vcd, set()):
+        timestamps.add(last)
+    if last is None or last <= 0:
+        raise ValueError("VCD has no positive simulation duration")
+    if not math.isfinite(float(voltage)) or voltage <= 0 or period_ns <= 0 or steps <= 0:
+        raise ValueError("Native supply voltage, clock period and steps must be positive")
+    interval_ticks = Decimal(str(period_ns)) * Decimal("1e-9") / steps / tick_s
+    count = math.ceil(Decimal(last) / interval_ticks)
+    if count > last:
+        raise ValueError("VCD resolution cannot represent the requested native PSM time step")
+    boundaries = [round(Decimal(last) * index / count) for index in range(count + 1)]
+    # OpenSTA includes both filter endpoints; shared cuts must carry no event.
+    for index in range(1, count):
+        boundary = boundaries[index]
+        while boundary in timestamps and boundary < boundaries[index + 1]:
+            boundary += 1
+        if boundary >= boundaries[index + 1]:
+            raise ValueError("VCD resolution leaves no event-free boundary for native inclusive power windows")
+        boundaries[index] = boundary
+    windows = " ".join(f"{begin} {end}" for begin, end in zip(boundaries, boundaries[1:]))
+    quote = TclUtils.escape
+    script = f"""
+read_vcd -scope {quote(scope)} {quote(str(vcd))}
+report_activity_annotation -report_annotated
+set profile_instances {{}}
+set scene [sta::cmd_scene]
+set ::env(_VIBEIC_ACTIVITY_PERIOD) [sta::time_sta_ui [expr {{{last} * {tick_s}}}]]
+set native_dt [expr {{[sta::time_ui_sta $::env(_VIBEIC_ACTIVITY_PERIOD)] / {count}}}]
+set native_end [expr {{{count} * $native_dt}}]
+set currents [open {quote(str(destination / 'instance-current.txt'))} w]
+puts $currents "# instance begin_seconds end_seconds amperes; native OpenSTA window power / supply voltage"
+foreach inst [sta::network_leaf_instances] {{
+    set name [get_full_name $inst]
+    set power [lindex [sta::instance_power $inst $scene] 3]
+    set outputs [get_pins -of_objects [get_cells $name] -filter {{direction == output || direction == inout}}]
+    if {{$power != 0.0 || [llength $outputs]}} {{
+        set db_inst [[ord::get_db_block] findInst $name]
+        set pg_only [expr {{$db_inst ne "NULL"}}]
+        if {{$pg_only}} {{
+            foreach terminal [$db_inst getITerms] {{
+                if {{[[$terminal getMTerm] getSigType] ni {{POWER GROUND}}}} {{
+                    set pg_only 0
+                    break
+                }}
+            }}
+        }}
+        if {{$pg_only}} {{
+            # No signal terminal can change this cell's Liberty power within the trace.
+            puts $currents [format "%s 0 %.17g %.17g" $name $native_end [expr {{$power / {voltage}}}]]
+            dict set energy $name [expr {{$power * $native_end}}]
+            continue
+        }}
+        lappend profile_instances $inst
+        dict set energy $name 0.0
+    }}
+}}
+set pending {{}}
+set index 0
+foreach {{begin end}} {{{windows}}} {{
+    read_vcd -scope {quote(scope)} -begin_time $begin -end_time $end {quote(str(vcd))}
+    set begin_s [expr {{$index * $native_dt}}]
+    set end_s [expr {{($index + 1) * $native_dt}}]
+    set raw_dt [expr {{($end - $begin) * {tick_s}}}]
+    foreach inst $profile_instances {{
+        set name [get_full_name $inst]
+        set watts [lindex [sta::instance_power $inst $scene] 3]
+        set joules [expr {{$watts * $raw_dt}}]
+        set sampled_watts [expr {{$joules / $native_dt}}]
+        if {{[dict exists $pending $name]}} {{
+            lassign [dict get $pending $name] start previous
+            if {{$sampled_watts != $previous}} {{
+                puts $currents [format "%s %.17g %.17g %.17g" $name $start $begin_s [expr {{$previous / {voltage}}}]]
+                dict set pending $name [list $begin_s $sampled_watts]
+            }}
+        }} else {{
+            dict set pending $name [list $begin_s $sampled_watts]
+        }}
+        dict set energy $name [expr {{[dict get $energy $name] + $joules}}]
+    }}
+    incr index
+}}
+dict for {{name window}} $pending {{
+    lassign $window start watts
+    puts $currents [format "%s %.17g %.17g %.17g" $name $start $end_s [expr {{$watts / {voltage}}}]]
+}}
+close $currents
+set means [open {quote(str(destination / 'mean-power.tcl'))} w]
+dict for {{name joules}} $energy {{
+    puts $means [list set_pdnsim_inst_power -inst $name -power [expr {{$joules / $native_end}}]]
+}}
+close $means
+"""
+    return script, {"duration_s": str(last * tick_s), "windows": count,
+                    "steps_per_period": steps, "clock_period_ns": period_ns, "scope": scope,
+                    "model": "OpenSTA Liberty power per VCD time window"}
