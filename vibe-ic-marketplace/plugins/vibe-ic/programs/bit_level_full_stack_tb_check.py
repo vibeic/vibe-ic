@@ -769,6 +769,10 @@ def check(project: Path, rtl_dir: Path, sim_dir: Path, top: str | None,
         return {"pass": False, "findings": findings, **info}
     info["tb_candidates"] = [str(t) for t in tbs]
 
+    tbs = [p for p in tbs if p.resolve().is_relative_to(project.resolve())]
+    if not tbs:
+        return {"pass": False, "rule": "TB_FILE_PRESENT",
+                "error": "No current-project verification source", **info}
     tb_path = tbs[0]
     info["tb_path"] = str(tb_path)
 

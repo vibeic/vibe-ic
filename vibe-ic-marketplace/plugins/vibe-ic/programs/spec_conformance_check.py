@@ -63,7 +63,7 @@ Findings:
                                    `{x[a:0], x[W-1:b]}` zero-fill-free self-wrap,
                                    `{x,x}>>k` doubled-vector shift, or a
                                    modulo/mask index wrap `x[(i+/-k) % W]` /
-                                   `x[(i+/-k) & (W-1)]` — the RTLLM barrel_shifter
+                                   `x[(i+/-k) & (W-1)]` — the a barrel shifter
                                    generate form). A genuine rotate-only spec
                                    disarms it (§4.05).
     waveform-peak-hold-dropped   : spec describes a triangle/ramp/sawtooth
@@ -240,7 +240,7 @@ def _mealy_outputs(body: str, ports: List[Port]) -> List[tuple]:
 # ---------------------------------------------------------------------------
 # WARN: pipelined arithmetic module hardcodes its data width instead of
 # parameterizing it (ORGANIC-20260528-pipelined-adder-canonical-params).
-# RTLLM-style pipelined adder/multiplier benchmarks canonically parameterize
+# standalone RTL-style pipelined adder/multiplier benchmarks canonically parameterize
 # DATA_WIDTH (+ a stage width); the TB then instantiates `#(.DATA_WIDTH(N))`.
 # A from-scratch RTL that hardcodes the width fails TB elaboration. This is
 # advisory: a hardcoded width is functionally valid, only a portability nit.
@@ -252,7 +252,7 @@ def _pipelined_width_not_parameterized(spec_text: str, rtl_body: str,
     declaring any module parameter; else None.
 
     Conservative / corpus-clean:
-      • The canonical RTLLM construction — '<N>-bit pipelined <arith>' or
+      • The supported construction — '<N>-bit pipelined <arith>' or
         'pipelined <N>-bit <arith>' — must appear as ONE tight phrase. Requiring
         co-location (not just the three tokens scattered across a multi-KB
         protocol datasheet) is what keeps a JTAG/USB/SD spec that merely happens
@@ -619,13 +619,13 @@ _SHIFT_OR_ROTATE_RE = __import__('re').compile(
 #       ("MSB shifted OUT … LSB filled with zero" is a logical shift).
 #   (3) _LOGICAL_FILL_VETO_RE — an explicit zero-fill / constant-fill / feedback-
 #       load statement PROVES a logical shift, so it VETOES the widened disarm
-#       (the genuine ring_counter / parallel2serial wraps carry no such fill).
+#       (input-declared ring-counter and serializer wraps carry no such fill).
 # ORGANIC-20260618 round-3 (Step-2.7): reduced to the ring-counter token ONLY.
 # The round-2 "wrap(s) around to a BIT" branch still false-disarmed a LOGICAL
 # shifter feeding a "circular BUFFER" whose POINTER "wraps around to bit 0", and
 # a bare cyclic/circular token hit unrelated prose. A genuine rotate is caught
 # either by `_ROTATE_INTENT_RE` (rotate / circular-shift / wrap-around) or, for
-# the ring_counter design, by this ring-counter token; parallel2serial is caught
+# a ring counter, by its operation token; a parallel-to-serial converter is caught
 # by `_MSB_TO_LSB_WRAP_RE`. For a bug-catching EMIT-BLOCK the §4.05 fail-safe is
 # to STAY ARMED when ambiguous, so the vocabulary is kept tight.
 _CYCLIC_WRAP_RE = __import__('re').compile(
@@ -728,8 +728,8 @@ def _spec_describes_plain_shifter(spec_text: str) -> bool:
     cyclic-shift / cyclic / rotational / ring-counter intent, OR the structural
     MSB↔LSB wrap signature (`_spec_describes_rotate_or_cyclic`), normally disarms
     the rule — a genuine rotate/cyclic design must emit unblocked. (ORGANIC-
-    20260618 widened the vocabulary so the CORRECT ring_counter /
-    parallel2serial specs — which describe a cyclic / MSB↔LSB-wrap operation in
+    20260618 widened the vocabulary so a ring counter /
+    parallel-to-serial specifications — which describe a cyclic / MSB↔LSB-wrap operation in
     words other than "circular shift" — DISARM instead of false-blocking.)
 
     EXCEPTION (ORGANIC-20260618): a spec that OFFERS BOTH operations in a
@@ -911,8 +911,8 @@ def _rtl_rotate_signatures(rtl_body: str) -> List[str]:
     #     word — the defining behaviour of a ROTATE. A logical shift never wraps
     #     the index: it uses a shift operator, a zero-fill concat, or a guarded
     #     `i+k < W ? x[i+k] : 1'b0`. So a bit-select whose index is reduced modulo
-    #     (or masked to) the width is an unambiguous rotate wrap — the RTLLM
-    #     barrel_shifter `in[(i+4)%8]` generate form, which idioms (1)-(3) [OR-of-
+    #     (or masked to) the width is an unambiguous rotate wrap — the standalone RTL
+    #     barrel-shift `in[(i+4)%8]` generate form, which idioms (1)-(3) [OR-of-
     #     opposite-shifts / concat partition / doubled-vector] all miss because it
     #     is neither a shift-operator OR nor a concat. ZERO-FALSE-FIRE: requires an
     #     OFFSET index `(<expr> +/- <expr>)` reduced by `% <int>` or `& (<int>-1)`

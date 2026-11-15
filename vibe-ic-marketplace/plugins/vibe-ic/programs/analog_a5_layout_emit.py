@@ -302,14 +302,21 @@ def _parse_width_prl_rules(configuration: str, source: str) -> dict:
         stem, key = "mn_" + suffix, "Mn_" + suffix
         required = [
             rf"{stem}_value\s*=\s*drc_rules\['{key}'\]\.to_f",
-            rf"{stem}_width\s*=\s*drc_rules\['{key}_w'\]\.to_f\s*/\s*2\b",
             rf"{stem}_length\s*=\s*drc_rules\['{key}_cr'\]\.to_f",
-            rf"{stem}_l1\s*=\s*met_lay\.sized\(-1\s*\*\s*{stem}_width\.um\)\.sized\({stem}_width\.um\)",
         ]
+        width = rf"{stem}_width\s*=\s*drc_rules\['{key}_w'\]\.to_f"
+        width_forms = (
+            (width + r"\s*/\s*2\b",
+             rf"{stem}_l1\s*=\s*met_lay\.sized\(-1\s*\*\s*{stem}_width\.um\)\.sized\({stem}_width\.um\)"),
+            (width,
+             rf"{stem}_l1\s*=\s*met_lay\.sized\(-0\.5\s*\*\s*{stem}_width\.um\)\.sized\(0\.5\s*\*\s*{stem}_width\.um\)"),
+        )
         predicate = statements(
             rf"({stem}_l\s*=\s*)?met_lay\.sep\({stem}_l1,\s*{stem}_value\.um,\s*projection_limits\({stem}_length\.um\s*\+\s*0\.001\.um,\s*nil\)\)")
         if (any(len(statements(pattern)) != 1 for pattern in required)
-                or len(predicate) != 1):
+                or len(predicate) != 1
+                or not any(all(len(statements(pattern)) == 1 for pattern in form)
+                           for form in width_forms)):
             raise ValueError("unsupported native width/parallel predicate: " + key)
         required_writes = any(
             len(re.findall(r"(?m)^[ \t]*" + stem + ending + assignments,
@@ -569,7 +576,7 @@ def read_pdk(stage: Stage, pdk_root: str, family: str,
     # TECH_LEFS. NOT fatal: without it the pins cannot be derived, and the
     # record says so (`pins_basis`) instead of this emitter guessing a layer.
     lp = tech_lef
-    if not lp:
+    if not lp and pdk_root:
         lp = _resolved_tech_lef(stage, pdk_root, family)
     if lp:
         rc, out, _ = stage.sh(f"cat {shlex.quote(lp)}", timeout=120)
@@ -577,8 +584,8 @@ def read_pdk(stage: Stage, pdk_root: str, family: str,
             facts.tech_lef = tech_lef_layers(out)
             facts.sources["tech_lef"] = lp
             facts.tech_lef_sha256 = hashlib.sha256(out.encode()).hexdigest()
-    cp = _resolved_tech_lef(stage, pdk_root, family,
-                            asset_key="cell_lef_glob")
+    cp = (_resolved_tech_lef(stage, pdk_root, family,
+                             asset_key="cell_lef_glob") if pdk_root else None)
     if cp:
         rc, text, _ = stage.sh(f"cat {shlex.quote(cp)}", timeout=120)
         if rc == 0 and text:
@@ -726,9 +733,16 @@ def parse_cell(text: str, layers: Optional["_lim.LayerIdentity"] = None
         return max(levels) if levels else 1
 
     labels = []
-    for lab in _gl.parse_rlabels(text):
+    port_numbers = []
+    for match in _gl._RLABEL_RE.finditer(text):
+        following = text[match.end():].splitlines()
+        port = re.fullmatch(r"\s*port\s+(\d+)(?:\s+.*)?", following[1]) if len(following) > 1 else None
+        port_numbers.append(int(port.group(1)) if port else None)
+    for lab, port in zip(_gl.parse_rlabels(text), port_numbers):
         lab = dict(lab)
         lab["level"] = metal_level_at(lab["x"], lab["y"])
+        if port is not None:
+            lab["port"] = port
         labels.append(lab)
 
     xs, ys = [], []
@@ -1129,6 +1143,14 @@ def terminal_map(dev: dict, cell: dict
                 out.setdefault(net, []).extend(hits)
             else:
                 unmapped.append(f"{letter}->{net}")
+        return out, ring, unmapped
+
+    if dev.get("class") == "diode":
+        ports = {l.get("port") for l in labels}
+        if len(labels) != len(nets) or ports != set(range(1, len(nets) + 1)):
+            return out, ring, [f"?->{net}" for net in nets]
+        for lab in labels:
+            out.setdefault(nets[lab["port"] - 1], []).append(lab)
         return out, ring, unmapped
 
     ring_labels = [l for l in labels if ring and l["layer"] == ring]
@@ -4445,6 +4467,10 @@ def pin_spec_for(ports: Sequence[str], rails: Optional[dict],
                        else "signal"),
                "width_lam": geo.wire.get(level, 1), "cuts": 1,
                "em": {"result": "NOT_MEASURED", "reason": i_src}}
+        if is_rail:
+            rec["width_lam"] = max(rec["width_lam"],
+                                  2 * geo.enc_half.get(level - 1, 0),
+                                  2 * geo.enc_half.get(level, 0))
         if i_ma is not None:
             # THE EM RULE: the tech LEF's own `DCCURRENTDENSITY AVERAGE` —
             # mA per um of width for a routing layer, mA per cut for a cut
@@ -5680,7 +5706,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--block", action="append", default=[])
     ap.add_argument("--container", default="")
     ap.add_argument("--magicrc")
-    ap.add_argument("--pdk-root", default="/foss/pdks")
+    ap.add_argument("--pdk-root")
     ap.add_argument("--family", default="ihp-sg13g2")
     ap.add_argument("--gencell-tcl")
     ap.add_argument("--drc-tech")
@@ -5727,8 +5753,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "there is nothing for A5 to draw")
         return _finish(out, args, RC_OK)
 
-    magicrc = args.magicrc or (
-        f"{args.pdk_root}/{args.family}/libs.tech/magic/{args.family}.magicrc")
     host_tmp = Path(tempfile.mkdtemp(prefix="a5_layout_emit."))
     stage = Stage(args.container, host_tmp)
     opened, why = stage.open()
@@ -5752,6 +5776,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"fabricated layout.mag is worse than none.")
             return _finish(out, args, RC_ENV_UNAVAILABLE)
 
+        if not args.pdk_root:
+            rc_root, root, _ = stage.sh('printf "%s" "${PDK_ROOT:-}"', timeout=120)
+            args.pdk_root = root.strip() if rc_root == 0 else ""
+            if not args.pdk_root and not all((args.magicrc, args.gencell_tcl,
+                                             args.drc_tech, args.magic_tech)):
+                out["result"] = "ENV_UNAVAILABLE"
+                out["tool"] = "pdk"
+                out["reason"] = "ENV_UNAVAILABLE: selected runtime declares no PDK_ROOT"
+                return _finish(out, args, RC_ENV_UNAVAILABLE)
+        magicrc = args.magicrc or (
+            f"{args.pdk_root}/{args.family}/libs.tech/magic/{args.family}.magicrc")
         facts, why = read_pdk(stage, args.pdk_root, args.family,
                               args.gencell_tcl, args.drc_tech,
                               args.magic_tech, args.tech_lef)

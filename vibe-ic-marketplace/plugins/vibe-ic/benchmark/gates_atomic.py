@@ -1,68 +1,17 @@
 #!/usr/bin/env python3
-"""gates_atomic.py — Shape C per-problem gates for atomic-micro-problem benchmarks.
+"""gates_atomic.py — run the native gates for atomic RTL projects.
 
-This is the parameterized version of the gates.py used in the 2026-05-28
-VerilogEval-v2 + VerilogEval-Human runs (see
-benchmark_external/verilogeval_v2/run_fresh_v0125/gates.py for the canonical
-ancestor). Per open-benchmark-methodology skill § 2 Shape C: lightweight
-gates-based harness for atomic micro-problems (≥100 of them) where the full
-runner per problem is overhead-dominated.
+The author supplies spec.yaml and sample.sv. The driver runs Phase 1,
+spec consistency, syntax compilation, interface/behavior conformance and
+RTL hygiene before exporting a sample. Structural checks compare the
+candidate to the supplied input, including output style, declared ports,
+port ranges and nonempty output interfaces.
 
-The agent authors `spec.yaml` + `sample.sv` in `<workdir>/<prob>/`; this driver
-runs the deterministic pipeline + gates and copies the scoreable sample on PASS.
-
-Hard gates (must pass to emit the sample):
-  1. phase1_engine run-all, then the canonical Phase-1 runner for signed D1
-  2. spec_self_consistency_check --spec <prompt>                  (PROGRAM, pre-RTL lint)
-  3. iverilog -g2012 syntax compile of sample.sv                  (PROGRAM)
-  4. spec_conformance_check --rtl-dir . --spec <prompt> --top <M> (PROGRAM, ports/widths/reset)
-  5a. ENFORCED: rtl_hygiene_lint --fix <sample>                    (PROGRAM — power-up determinism)
-  5b. rtl_hygiene_lint --severity WARN <sample>                    (PROGRAM)
-
-The 5a `--fix` enforcement is the v0.1.24 lesson (see memory
-[[verilogeval-v0125-fresh-three-benchmark-run]]): reset-less registered outputs
-get `initial = 0` inserted before emit, so the blind path can never leak a
-power-up-X sample regardless of what the AI authoring step did.
-
-EMIT-BLOCKING STRUCTURAL RULES (ORGANIC-20260605-shapec-existing-guards-nonblocking):
-beyond the two hard gates above, an allow-listed set of HIGH-CONFIDENCE
-structural rules now BLOCKS emit when they fire — the v0.2.39 clean-room run
-proved single-shot functional fails corresponded exactly to rules the plugin
-already implements but only logged informationally:
-  * spec_conformance_check:  onebased-port-range        (1-based indexing declared
-                              zero-based — every bit off by one)
-  * spec_conformance_check:  fsm-output-style-mismatch  (spec declares Moore, RTL
-                              output is combinationally input-dependent)
-  * spec_conformance_check:  port-missing               (authored module omits a
-                              spec-declared port — legal standalone, fails the
-                              hidden TB port bind; v0.2.43)
-  * spec_conformance_check:  zero-output-ports          (module has NO output/inout
-                              ports — vacuous sink from a mis-read interface;
-                              v0.2.43)
-On a block the author must FIX sample.sv and re-run this gate (the must-resolve
-surface); the sample is not emitted while a blocking finding stands.
-
-CORPUS-SWEEP HONESTY (the backlog's own promotion precondition): the sweep over
-all 305 prior-PASSING samples of both 156-problem atomic suites initially found
-14 false-positive blocks, so the rules were TIGHTENED first (boundary-condition
-index references excluded from onebased; state-as-input modules + next-state-like
-outputs excluded from the Moore check) until the sweep came back ZERO. The
-backlog's third candidate, rtl_hygiene_lint's vector-self-shift-fold, was NOT
-promoted: the sweep showed correct passing solutions legitimately use the exact
-idiom it flags (in & {1'b0, in[W-1:1]} boundary-AND), so it stays informational
-WARN — promoting it would have blocked correct designs.
-
-Usage (called per-problem by the agent during a Shape C run):
-    python3 gates_atomic.py --prob <Prob> --workdir <run>/work --dataset <ds> \\
-                            --bench <bench>                         # registry lookup
-    # or for benchmarks not in the registry yet:
-    python3 gates_atomic.py --prob <Prob> --workdir <run>/work --dataset <ds> \\
-                            --prompt-suffix _prompt.txt --top-module TopModule
-
-The driver writes <workdir>/<prob>/gates.json with each step's verdict.
-Exit 0 iff phase1_run_all + iverilog_compile pass (the two hard gates).
-On hard-PASS the scoreable artifact lands at <workdir>/../samples/<prob>_sample01.sv.
-"""
+The legacy hygiene --fix stage also inserts zero initializers into some
+reset-less registers. This is a transformation, not proof that the input
+requires zero at startup. Startup semantics must come from the design input.
+Native tool failures remain failures; absent measurements remain unmeasured.
+The driver records the native reports and exported artifact paths."""
 from __future__ import annotations
 import argparse, json, os, subprocess, sys
 from pathlib import Path
@@ -313,60 +262,10 @@ def main():
         except Exception:
             pass
 
-    # ORGANIC-20260605: allow-listed HIGH-CONFIDENCE structural rules are
-    # EMIT-BLOCKING. The v0.2.39 clean-room run shipped 3 single-shot fails the
-    # plugin's own rules had already flagged — they fired as WARN inside an
-    # overall-PASS verdict, and this harness recorded the roll-up verdict only.
-    # Parse the per-finding JSON (deterministic) instead of the roll-up.
-    #
-    # v0.2.43 additions (same corpus-sweep precondition — ZERO false fires
-    # over all 312 emitted passing samples of the v0.2.42 two-track campaign):
-    #  * port-missing (ORGANIC-20260605-port-missing-not-emit-blocking):
-    #    the checker already emitted this ERROR for a dropped
-    #    declared-but-unused port; the standalone compile passes, so the
-    #    defect surfaced ONLY at hidden-TB scoring. Block it here instead.
-    #  * zero-output-ports (ORGANIC-20260605-zero-output-module-not-emit-
-    #    blocking): a module with no output/inout ports is a vacuous sink no
-    #    testbench can observe — deterministic signature of a mis-read
-    #    interface (prompt direction typo). NEW rule in
-    #    spec_conformance_check; structural, spec-typo-proof.
-    #
-    # v0.2.50 addition (same corpus-sweep precondition — ZERO false fires
-    # over every emitted passing sample of the audited two-track campaigns):
-    #  * msbfirst-direction-mismatch (ORGANIC-20260605-msbfirst-direction-
-    #    conformance-rule): prompt says MSB-first serial load but the RTL
-    #    inserts the new bit at the MSB end of a parallel-consumed register
-    #    (`vec <= {bit, vec[W-1:1]}`) — the word assembles bit-REVERSED.
-    #    Lesson→program promotion: the prose lesson got 31/32 agents right;
-    #    the residual wrong form is this exact structural signature.
-    #
-    # v0.2.53 addition (same corpus-sweep precondition):
-    #  * moore-output-reset-gated (ORGANIC-20260606-moore-output-reset-
-    #    gated-rule): spec ties an N-cycle assertion window to RESET itself
-    #    ("whenever ... reset, assert <sig> for N cycles") but the RTL ANDs
-    #    that output with the negated reset — held/re-asserted reset eats
-    #    assertion cycles. Lesson→program promotion (third in the series).
-    # v1.0.93 addition (ORGANIC-20260617 — program-first escalation of the
-    # prose "MANDATORY pre-emit self-TB" discriminators; #718/#733/#741/#776):
-    #  * shift-implemented-as-rotate: spec describes a SHIFTER (not explicitly
-    #    rotate-only) but the RTL is an unambiguous barrel-ROTATE wrap. The
-    #    "shifts or rotates is NOT rotate-only → logical shift" lesson + the
-    #    mandatory all-ones>>max self-TB were prose-only; a fresh author read
-    #    them, cited them, then overrode them. Mechanized as a deterministic
-    #    emit-assert (high-precision rotate signature only; §4.05 disarmed by an
-    #    explicit rotate/circular spec). ZERO false fires over the audited set.
-    #  * waveform-peak-hold-dropped: spec requires a triangle/ramp peak-HOLD but
-    #    the RTL drops it (immediate direction toggle at the extreme, no
-    #    hold/dwell state). Same prose-override signature; disarmed by an
-    #    explicit no-hold / plain-sawtooth spec. Conservative (any hold state →
-    #    silent; under-firing permitted over a false block).
-    # #791 addition (continuous-assign one-hot FSM dropped self-loop):
-    #  * fsm-onehot-missing-transition: spec discloses an arrow-form transition
-    #    table but the RTL's one-hot continuous-assign next-state equation for a
-    #    destination state OMITS a disclosed in-edge (incl self-loop). Exactly
-    #    the Prob150_review2015_fsmonehot dropped-Count-self-loop defect that
-    #    SKIPped the case-driven check and shipped PASS. Zero-false-fire: fires
-    #    only on a disclosed table + parseable one-hot assigns; SKIPs otherwise.
+    # Read individual conformance findings rather than only the roll-up verdict.
+    # The selected emit-blocking rules cover input-declared ports, output style,
+    # ranges, combinational structure and disclosed FSM transitions. Unsupported
+    # or ambiguous contracts must not acquire an invented functional requirement.
     blocking: list = []
     # ORGANIC #688 — harness-exact self-verify BLOCKs (standalone `-s <top>`
     # codegen / verilator lint) are emit-blocking: the scorer rejects the same
@@ -383,21 +282,10 @@ def main():
         except Exception:
             pass
 
-    # 4b. PROMPT-DISCLOSED COMBINATIONAL ORACLE self-check (ORGANIC #716 —
-    # Prob122_kmap4). A prompt that hands a FULLY-SPECIFIED K-map / truth table
-    # IS a complete functional oracle, blind. No prior step simulated the RTL
-    # against it, so a K-map misread (Prob122_kmap4 author dropped `c`:
-    # `out=a^b^d` vs the K-map's `a^b^c^d`) compiled clean, passed every
-    # structural rule, emitted, then failed the hidden TB 121/232.
-    # kmap_truth_table_oracle_check parses a HIGH-CONFIDENCE complete oracle
-    # (clean truth table OR standard Gray K-map, scalar 1-bit axes, single 1-bit
-    # output, NO don't-cares) and simulates all 2^N combos; rc=1 = care-cell
-    # mismatch → emit-BLOCK. §4.05: it SKIPs (rc=0, non-blocking) on ANY
-    # ambiguity — don't-cares (a minimized correct design may legally drop a
-    # variable — Prob125_kmap3/Prob116), multi-bit bus axes (Prob113/Prob116),
-    # non-Gray column order, mux-selector transforms (Prob093). The
-    # reconstructed oracle was validated 16/16 against the dataset golden for
-    # Prob122_kmap4 + Prob057_kmap2, so a BLOCK is always a genuine bug.
+    # Derive an exhaustive combinational check from a complete input table.
+    # Resolve scalar axes and Gray ordering explicitly. Skip unsupported axes,
+    # don't-cares, selector transforms or ambiguous tables; compare care cells
+    # without consulting a grading reference.
     ktt_json = wd / "kmap_oracle_findings.json"
     rc, out = run([sys.executable, str(PROGRAMS / "kmap_truth_table_oracle_check.py"),
                    "--prompt", str(prompt), "--rtl", str(sample),
@@ -426,7 +314,7 @@ def main():
         except Exception:
             pass
 
-    # 4c. WAVEFORM-TABLE conformance (v1.1.41 §4.2 — Prob098_circuit7 / the
+    # 4c. WAVEFORM-TABLE conformance (v1.1.41 §4.2 — design / the
     # sequential-waveform misread class). When a prompt embeds a literal
     # `time [clk] <inputs...> <output>` simulation table, the authored RTL must
     # reproduce its OUTPUT column. The classic miss is reading the TB's first-edge
@@ -570,7 +458,7 @@ def main():
             "verdict": "BLOCK", "findings": blocking,
             "note": ("EMIT BLOCKED — fix sample.sv per each finding above and "
                      "re-run this gate. These allow-listed structural rules "
-                     "are high-confidence bug shapes the hidden TB will catch "
+                     "report the input-derived/native findings listed here "
                      "(ORGANIC-20260605-shapec-existing-guards-nonblocking).")}
 
     hard_ok = (steps["phase1_run_all"]["verdict"] == "PASS"

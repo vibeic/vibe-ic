@@ -28,7 +28,7 @@ lever) WITHOUT ever guessing or reading a golden:
       so the port is recovered with width=None — PRESENT but width-unknown. The
       gate then enforces port PRESENCE + direction and NEVER a literal width
       (§4.05: a parameterized port must never be false-rejected for not matching
-      a literal). e.g. fixed_point_adder / fixed_point_substractor.
+      a literal). e.g. a fixed-point arithmetic block.
 
 §4.05 / GENERAL:
   * Keys ONLY on the literal header words (Input/Output, with or without "ports")

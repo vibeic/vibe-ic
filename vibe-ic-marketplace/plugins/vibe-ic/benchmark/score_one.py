@@ -151,45 +151,18 @@ def score_one(design_id: str, draft: Path, dataset: Path, bench: Path,
             score_dataset.write_text(one_line + "\n")
         else:
             score_dataset = dataset
-        # A REUSED PREFIX MAKES THE SCORER REPLAY THE PREVIOUS DRAFT'S VERDICT.
-        # `run_benchmark.py` will not re-run over an existing `--prefix` tree; it
-        # leaves the earlier `raw_result.json` and `reports/*.txt` exactly where
-        # they were, and `parse_result` below then reads THAT. The failure is
-        # silent and it is not merely a wasted iteration — it reports the wrong
-        # answer. Measured on `cvdp_copilot_binary_to_gray_0001`: score the
-        # correct draft into a fresh workdir (PASS), then score a deliberately
-        # WRONG one (`gray_out[i] = ~(b[i+1]^b[i])`) into the SAME workdir and it
-        # still says PASS; the identical wrong draft into a fresh workdir says
-        # FAIL. So a broken design can be certified correct.
-        #
-        # Four independent convergence agents hit this during a 302-design CVDP
-        # campaign, each losing an iteration to a verdict that described a draft
-        # they had already replaced, and several "cannot determine the root
-        # cause, no log" triage notes were this bug rather than missing evidence.
-        #
-        # Clearing the prefix — not the whole workdir — keeps `--workdir` usable
-        # as a stable place to look at the batch and the response the caller
-        # staged, while guaranteeing the verdict describes THIS draft.
+        # A reused output prefix can leave stale raw_result.json and reports in
+        # place. Allocate a fresh prefix for each invocation so parse_result reads
+        # this invocation's tool results rather than an earlier candidate's files.
         score_prefix = wd / "score"
         if score_prefix.exists():
             shutil.rmtree(score_prefix, ignore_errors=True)
         env = dict(os.environ)
         env["OSS_SIM_IMAGE"] = sim_image
-        # THE OFFICIAL HARNESS TAKES **TWO** IMAGES, AND SETTING ONE IS NOT A
-        # PARTIAL RUN — IT IS A WRONG VERDICT. An area-opt / cid007 problem
-        # scores its `*_synth` subtest in a SECOND container named by
-        # `OSS_PNR_IMAGE`; unset, the harness falls back to the gated
-        # `nvidia/cvdp-sim:v1.0.0`, the pull is denied, and the subtest is
-        # recorded as a FAILURE OF THE DESIGN. Measured on 302 authored CVDP
-        # completions: 6 designs whose functional half was clean
-        # (`TESTS=n PASS=n FAIL=0`) were scored FAIL on a `*_synth.txt` whose
-        # entire body is `ERROR: pull access denied`. Control/variant on
-        # `cvdp_copilot_generic_nbit_counter_0039`, same draft: unset -> FAIL,
-        # set -> PASS. All six flip to PASS with this line.
-        #
-        # `eda_image_preflight.py` was written for exactly this (#714) and
-        # nothing called it. Default the synth image to the sim image the
-        # caller already proved they have; an explicit env still wins.
+        # Simulation and synthesis may use separate container-image settings.
+        # An unavailable synthesis image is an environment failure, not evidence
+        # about RTL behavior. Default the synthesis image to the caller's selected
+        # simulation image when no explicit synthesis image was supplied.
         env.setdefault("OSS_PNR_IMAGE", sim_image)
 
         # ...AND "the sim image the caller already proved they have" is an

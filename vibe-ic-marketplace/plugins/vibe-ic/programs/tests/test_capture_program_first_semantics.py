@@ -1,7 +1,6 @@
-"""Post-blind-run capture regressions for reusable Program First emitters.
+"""Source-complete public consumers and native archived-RTL qualification.
 
-These fixtures encode only prompt-visible contracts.  They do not import the
-RTLLM dataset, golden RTL, hidden testbenches, or scorer output.
+Archived fixtures retain their existing bytes and do not count as generation.
 """
 
 from __future__ import annotations
@@ -34,17 +33,57 @@ import canonical_primitive_synth as canonical  # noqa: E402
 import counter_advanced_synth as counters  # noqa: E402
 import lfsr_synth as lfsr  # noqa: E402
 import memory_array_synth as memory  # noqa: E402
+import deterministic_emit_chain as chain  # noqa: E402
+from test_public_arithmetic_and_clock_contracts import fixed_prompt, odd_prompt  # noqa: E402
+
+
+def _archived_rtl(shape):
+    with pytest.raises(KeyError):
+        canonical.emit_rtl(shape)
+    return (PROGRAMS / "tests/fixtures/canonical_metadata_rtl" / f"{shape}.sv").read_text()
+
+
+def _odd_rtl():
+    prompt = odd_prompt("pre", default=5, module="freq_divbyodd")
+    kind, rtl, rejected = chain.try_emit_ex(prompt, top="freq_divbyodd")
+    assert kind == "counter_advanced" and rtl, rejected
+    return rtl
+
+
+def _pulse_rtl():
+    prompt = """Module name:
+    pulse_detect
+Implement pulse detection on the rising clock edge. The sampled sequence
+0,1,0 produces a one-cycle indication at its final sample. A sequence of
+01010 produces 00101. The output is registered and asynchronously resets to 0.
+Input ports:
+    clk: Clock signal.
+    rst_n: Active low reset.
+    data_in: One-bit input.
+Output ports:
+    data_out: One-bit pulse indication.
+"""
+    kind, rtl, rejected = chain.try_emit_ex(prompt, top="pulse_detect")
+    assert kind == "general_synth" and rtl, rejected
+    return rtl
+
+
+def _complete_fixed_rtl():
+    prompt = fixed_prompt().replace("signed_unit", "fixed_point_adder")
+    kind, rtl, rejected = chain.try_emit_ex(prompt, top="fixed_point_adder")
+    assert rtl, rejected
+    return rtl
 
 
 def test_captured_templates_preserve_prompt_visible_architecture():
-    odd = canonical.emit_rtl("odd_clock_divider")
+    odd = _archived_rtl("odd_clock_divider")
     assert "clk_div1 <= 1'b1" in odd
     assert "clk_div1 <= (cnt1 < (NUM_DIV / 2))" in odd
     assert "clk_div2 <= (cnt2 < (NUM_DIV / 2))" in odd
     assert "cnt1 + 32'd1) <" not in odd
     assert "cnt2 + 32'd1) <" not in odd
 
-    pulse = canonical.emit_rtl("pulse_detect_0to1to0")
+    pulse = _archived_rtl("pulse_detect_0to1to0")
     assert "output reg data_out" in pulse
     assert "reg [1:0] state" in pulse
     assert "localparam ST_EMPTY" in pulse
@@ -52,26 +91,26 @@ def test_captured_templates_preserve_prompt_visible_architecture():
     assert "state <= data_in ? ST_ZERO_ONE : ST_ZERO" in pulse
     assert "assign data_out" not in pulse
 
-    serial = canonical.emit_rtl("serial_to_parallel_8")
+    serial = _archived_rtl("serial_to_parallel_8")
     assert "output_pending" in serial
     assert "else if (output_pending)" in serial
     assert "if (din_valid)" in serial
 
-    fifo = canonical.emit_rtl("async_gray_fifo")
+    fifo = _archived_rtl("async_gray_fifo")
     assert "wptr      <= bin2gray(waddr_bin + wen)" in fifo
     assert "rptr      <= bin2gray(raddr_bin + ren)" in fifo
 
-    pipe = canonical.emit_rtl("pipelined_unsigned_multiplier_8")
+    pipe = _archived_rtl("pipelined_unsigned_multiplier_8")
     assert "assign mul_en_out = mul_en_out_reg[2]" in pipe
     assert "assign mul_out = mul_en_out ? mul_out_reg : 'd0" in pipe
     assert "output reg              mul_en_out" not in pipe
 
-    barrel = canonical.emit_rtl("barrel_shifter_right_8")
+    barrel = _archived_rtl("barrel_shifter_right_8")
     assert "module mux2X1" in barrel
     assert barrel.count("mux2X1 u_shift_") == 3
     assert "for (i = 0; i < 8; i = i + 1)" in barrel
 
-    traffic = canonical.emit_rtl("traffic_light_fsm")
+    traffic = _archived_rtl("traffic_light_fsm")
     assert traffic.count("if (cnt == 8'd3)") == 3
     assert "pass_request && green && cnt > 8'd10" in traffic
 
@@ -170,10 +209,10 @@ the result takes the sign of the larger absolute value.
 def test_fixed_point_adder_operation_is_bound_to_the_declared_purpose():
     """An adder's opposite-sign branch says 'subtracted'; that does not make
     the top-level task a subtractor."""
-    spec = arithmetic.recognize(_FIXED_POINT_ADD_PROMPT)
-    assert spec is not None and spec["op"] == "fixed_add"
-    rtl = arithmetic.synth(_FIXED_POINT_ADD_PROMPT, "fixed_point_adder")
-    assert rtl is not None
+    assert arithmetic.recognize(_FIXED_POINT_ADD_PROMPT) is None
+    assert arithmetic.synth(_FIXED_POINT_ADD_PROMPT, "fixed_point_adder") is None
+    assert chain.try_emit_ex(_FIXED_POINT_ADD_PROMPT, top="fixed_point_adder")[1] is None
+    rtl = _complete_fixed_rtl()
     assert "res[N-2:0] = a[N-2:0] + b[N-2:0]" in rtl
     assert "res[N-2:0] = a[N-2:0] - b[N-2:0]" in rtl
 
@@ -181,7 +220,8 @@ def test_fixed_point_adder_operation_is_bound_to_the_declared_purpose():
 @pytest.mark.skipif(not _HAVE_TOOLS,
                     reason="Icarus Verilog is required")
 def test_fixed_point_adder_capture_passes_prompt_derived_sign_cases(tmp_path):
-    rtl = arithmetic.synth(_FIXED_POINT_ADD_PROMPT, "fixed_point_adder")
+    assert arithmetic.synth(_FIXED_POINT_ADD_PROMPT, "fixed_point_adder") is None
+    rtl = _complete_fixed_rtl()
     dut = tmp_path / "fixed_point_adder.sv"
     tb = tmp_path / "tb.sv"
     simv = tmp_path / "simv"
@@ -213,17 +253,18 @@ endmodule
 
 
 def test_contract_capture_preserves_parameters_and_reset_timing():
-    ram = memory._try_ram(
+    ram_description = (
         "Dual-port RAM. WIDTH = 6; DEPTH = 8. Register array. "
-        "Synchronous posedge read_data register with second always block.",
-        "generic_ram",
-        [("clk", 1), ("rst_n", 1), ("write_en", 1), ("write_addr", 3),
-         ("write_data", 6), ("read_en", 1), ("read_addr", 3)],
-        [("read_data", 6)])
-    assert "parameter WIDTH = 6" in ram and "parameter DEPTH = 8" in ram
-    assert "[$clog2(DEPTH)-1:0]" in ram and "RAM [0:DEPTH-1]" in ram
+        "Synchronous posedge read_data register with second always block.")
+    ram_ports = """module generic_ram (
+input clk, rst_n, write_en, input [2:0] write_addr, input [5:0] write_data,
+input read_en, input [2:0] read_addr, output [5:0] read_data);
+endmodule
+"""
+    assert memory.synth(ram_description + ram_ports, "generic_ram") is None
+    assert chain.try_emit_ex(ram_description + ram_ports, top="generic_ram")[1] is None
 
-    lfsr_rtl = lfsr._dia_lfsr(
+    lfsr_prompt = (
         """A 4-bit Linear Feedback Shift Register (LFSR).
 Input ports:
  clk: clock
@@ -233,7 +274,10 @@ Output ports:
 The feedback XORs out[3] and out[2], then is inverted. The register is shifted
 left and inserts feedback at the LSB. On the rising edge of clk, if rst is high,
 initialize the register to zero.
-""", "generic_lfsr")
+""")
+    kind, lfsr_rtl, rejected = chain.try_emit_ex(lfsr_prompt, top="generic_lfsr")
+    assert lfsr_rtl and kind == "galois_lfsr", rejected
+    assert lfsr_rtl == lfsr.synth(lfsr_prompt, "generic_lfsr")
     assert "always @(posedge clk)" in lfsr_rtl
     assert "or posedge rst" not in lfsr_rtl
 
@@ -337,7 +381,7 @@ endmodule
                     reason="Icarus Verilog is required")
 def test_pulse_output_is_clocked_and_matches_disclosed_trace(tmp_path):
     rtl = tmp_path / "pulse_detect.v"
-    rtl.write_text(canonical.emit_rtl("pulse_detect_0to1to0"))
+    rtl.write_text(_archived_rtl("pulse_detect_0to1to0"))
     tb = tmp_path / "tb.v"
     tb.write_text(r"""
 module tb;
@@ -377,7 +421,7 @@ endmodule
                     reason="Icarus Verilog is required")
 def test_odd_divider_current_state_decode_preserves_first_half_phase(tmp_path):
     rtl = tmp_path / "freq_divbyodd.v"
-    rtl.write_text(canonical.emit_rtl("odd_clock_divider"))
+    rtl.write_text(_odd_rtl())
     tb = tmp_path / "tb.v"
     tb.write_text(r"""
 module tb;
@@ -424,7 +468,7 @@ endmodule
                     reason="Icarus Verilog is required")
 def test_fifo_gray_pointer_tracks_each_accepted_access_at_the_boundary(tmp_path):
     rtl = tmp_path / "asyn_fifo.v"
-    rtl.write_text(canonical.emit_rtl("async_gray_fifo"))
+    rtl.write_text(_archived_rtl("async_gray_fifo"))
     tb = tmp_path / "tb.v"
     tb.write_text(r"""
 module tb;
@@ -485,7 +529,11 @@ endmodule
 ])
 def test_captured_template_elaborates(shape, tmp_path):
     rtl = tmp_path / f"{shape}.v"
-    rtl.write_text(canonical.emit_rtl(shape))
+    with pytest.raises(KeyError):
+        canonical.emit_rtl(shape)
+    text = (_odd_rtl() if shape == "odd_clock_divider" else
+            _pulse_rtl() if shape == "pulse_detect_0to1to0" else _archived_rtl(shape))
+    rtl.write_text(text)
     out = tmp_path / "simv"
     comp = progress.run([shutil.which("iverilog"), "-g2012", "-o", str(out),
                          str(rtl)], capture_output=True, text=True)

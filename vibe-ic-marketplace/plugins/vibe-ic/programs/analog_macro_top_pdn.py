@@ -56,7 +56,17 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
     grounds = [n for n, kind in intent["rails"].items() if kind == "GROUND"]
     # Only supply ports in the declared pad order have external pad bands.
     external = [n for n in intent["rails"] if any(p["port"] == n for p in intent["pads"])]
+    unbanded = [n for n in external if not any(
+        p["port"] == n and block.findInst(p["name"]).findITerm(p["terminal"]).getMTerm().getSigType()
+        in ("POWER", "GROUND") for p in intent["pads"])]
     secondary = [n for n in intent["rails"] if n not in (powers[0], grounds[0])]
+    tech = db.getTech()
+    v_layer, h_layer = tech.findLayer(vertical), tech.findLayer(horizontal)
+    lower_layers = [layer for layer in tech.getLayers()
+                    if 0 < layer.getRoutingLevel() < v_layer.getRoutingLevel()
+                    and layer.getDirection() == v_layer.getDirection()]
+    lower = max(lower_layers, key=lambda layer: layer.getRoutingLevel(), default=None)
+    ring_vertical = lower.getName() if unbanded and lower is not None else vertical
     lines = [prefix, f"set_voltage_domain -name Core -power {{{powers[0]}}} -ground {{{grounds[0]}}} "
              + "-secondary_power {" + " ".join(secondary) + "}",
              f"define_pdn_grid -name a18_grid -starts_with POWER -pins {{{vertical} {horizontal}}}"]
@@ -66,15 +76,21 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                      + "-nets {" + " ".join(intent["rails"]) + "} -extend_to_core_ring")
     width_v, width_h = float(config["PDN_CORE_RING_VWIDTH"]), float(config["PDN_CORE_RING_HWIDTH"])
     if external:
-        lines.append(f"add_pdn_ring -grid a18_grid -layers {{{vertical} {horizontal}}} "
+        lines.append(f"add_pdn_ring -grid a18_grid -layers {{{ring_vertical} {horizontal}}} "
                      f"-widths {{{width_v} {width_h}}} "
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
-                     f"-core_offsets {{{config['PDN_CORE_RING_VOFFSET']} {config['PDN_CORE_RING_HOFFSET']}}} "
-                     + "-nets {" + " ".join(external) + "} -connect_to_pads")
+                     f"-{'pad_offsets' if unbanded else 'core_offsets'} "
+                     f"{{{config['PDN_CORE_RING_VOFFSET']} {config['PDN_CORE_RING_HOFFSET']}}} "
+                     + "-nets {" + " ".join(unbanded or external) + "} -connect_to_pads")
     # Ring positions follow actual placed pad PG bands, rather than a uniform
     # distance from the core. Corners are opaque; their internal PG connection
     # remains part of the verified pad cells.
     for net in external:
+        supply_pads = [p for p in intent["pads"] if p["port"] == net
+                       and block.findInst(p["name"]).findITerm(p["terminal"]).getMTerm().getSigType()
+                       in ("POWER", "GROUND")]
+        if not supply_pads:
+            continue
         centers = {}
         for pad in intent["pads"]:
             inst = block.findInst(pad["name"])
@@ -98,12 +114,73 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
                      + "-core_offsets {" + " ".join(map(str, offsets)) + "} -nets {" + net + "}")
     # A pad/macro PG pin can be on a lower routing layer than the mesh.
+    pad_access = []
+    mesh_level = min(v_layer.getRoutingLevel(), h_layer.getRoutingLevel())
+    for inst in block.getInsts():
+        if not inst.getMaster().isPad() or inst.getName() in intent["core_instances"]:
+            continue
+        if any(layer.getRoutingLevel() < mesh_level
+               and max(rect.xMin(), core[0]) < min(rect.xMax(), core[2])
+               and max(rect.yMin(), core[1]) < min(rect.yMax(), core[3])
+               for term in inst.getITerms() if term.getMTerm().getSigType() in ("POWER", "GROUND")
+               for layer, rect in geometries(term)):
+            pad_access.append(inst.getName())
     pin_layers = {l.getName() for inst in block.getInsts() for t in inst.getITerms()
                   if t.getNet() and t.getNet().getName() in intent["rails"] for l, _ in geometries(t)}
+    pin_layers.update(layer.getName() for name in pad_access
+                      for term in block.findInst(name).getITerms()
+                      if term.getMTerm().getSigType() in ("POWER", "GROUND")
+                      for layer, _ in geometries(term))
     pairs = {tuple(sorted((a, b), key=lambda n: db.getTech().findLayer(n).getRoutingLevel()))
-             for a in pin_layers | {vertical, horizontal} for b in (vertical, horizontal) if a != b}
-    for a, b in sorted(pairs):
-        lines.append(f"add_pdn_connect -grid a18_grid -layers {{{a} {b}}}")
+             for a in pin_layers | {vertical, horizontal, ring_vertical}
+             for b in {vertical, horizontal, ring_vertical} if a != b}
+    normal, access = [], []
+    for name in intent["core_instances"]:
+        inst = block.findInst(name)
+        parallel = any(layer.getName() == vertical and rect.dx() > rect.dy()
+                       for term in inst.getITerms()
+                       if term.getNet() and term.getNet().getName() in intent["rails"]
+                       for layer, rect in geometries(term))
+        (access if lower is not None and parallel else normal).append(name)
+    grids = ["a18_grid"]
+    if access:
+        widths = [float(config["PDN_VWIDTH"]), h_layer.getWidth()/units]
+        length = max(block.getCoreArea().dx(), block.getCoreArea().dy())
+        spacings = []
+        for layer, width in zip((lower, h_layer), widths):
+            w = round(width*units)
+            spacing = max([layer.getSpacing(w, length), layer.findTwSpacing(w, w, length)]
+                          + [rule.getSpacing(w, length) for rule in layer.getTechLayerSpacingTablePrlRules()
+                             if not rule.isWrongDirection()])
+            spacings.append(spacing/units)
+        access_pairs = pairs | {tuple(sorted((lower.getName(), name),
+                                key=lambda n: tech.findLayer(n).getRoutingLevel()))
+                                for name in pin_layers | {vertical, horizontal} if name != lower.getName()}
+        for index, name in enumerate(access):
+            grid = f"a18_access_{index}"
+            inst = block.findInst(name)
+            nets = {term.getNet().getName() for term in inst.getITerms() if term.getNet()}
+            ordered = [net for kind in ("POWER", "GROUND") for net, role in intent["rails"].items()
+                       if role == kind and net in nets]
+            lines.append(f"define_pdn_grid -macro -name {grid} -instances {{{name}}} -grid_over_boundary -halo {{0}} -starts_with POWER")
+            lines.append(f"add_pdn_ring -grid {grid} -layers {{{lower.getName()} {horizontal}}} "
+                         + "-widths {" + " ".join(map(str, widths)) + "} -spacings {"
+                         + " ".join(map(str, spacings)) + "} -core_offsets {"
+                         + str(config["PDN_CORE_RING_VSPACING"]) + " " + str(config["PDN_CORE_RING_VSPACING"])
+                         + "} -nets {" + " ".join(ordered) + "}")
+            for a, b in sorted(access_pairs):
+                lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
+    if normal:
+        lines.append("define_pdn_grid -macro -name a18_macros -instances {"
+                     + " ".join(normal) + "} -grid_over_boundary -halo {0}")
+        grids.append("a18_macros")
+    if pad_access:
+        lines.append("define_pdn_grid -macro -name a18_pad_access -instances {"
+                     + " ".join(pad_access) + "} -grid_over_pg_pins -halo {0}")
+        grids.append("a18_pad_access")
+    for grid in grids:
+        for a, b in sorted(pairs):
+            lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
     Path(destination).write_text("\n".join(lines)+"\n")
 
 
@@ -252,7 +329,9 @@ def connect_pad_ties(db, intent, config):
             pg = [(l,r) for t in inst.getITerms() if t != term and t.getNet() == net
                   and t.getMTerm().getSigType() in ("POWER","GROUND")
                   for l,r in geometries(t) if l == target_layer]
-            if not pg or source_layer.getRoutingLevel()>target_layer.getRoutingLevel():
+            if not pg:
+                continue
+            if source_layer.getRoutingLevel()>target_layer.getRoutingLevel():
                 raise Refusal("A18_PAD_TIE_ACCESS_ABSENT", f"{pad['name']}/{term.getMTerm().getName()}")
             x, y = (rect.xMin()+rect.xMax())//2, (rect.yMin()+rect.yMax())//2
             _, target = min(pg, key=lambda t:abs((t[1].xMin()+t[1].xMax())//2-x)+abs((t[1].yMin()+t[1].yMax())//2-y))
@@ -297,7 +376,6 @@ def finish(odb_path, intent, config, directory):
             bp = odb.dbBPin.create(bt); bp.setPlacementStatus("FIRM")
             odb.dbBox.create(bp,layer,*box(rect))
             odb.dbSBox.create(sw,layer,*box(rect),"STRIPE")
-    connect_macro_edges(db, intent, config)
     connect_pad_ties(db,intent,config)
     odb.write_db(db,str(odb_path))
     odb.write_def(block,str(Path(odb_path).with_suffix(".def")))

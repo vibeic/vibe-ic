@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""nextstate_misc_synth.py — deterministic SOLVER for the remaining mechanically-
-complete VerilogEval shapes the existing FSM / K-map family still SKIPs.
-
-WHY (spec->RTL extraction completeness, bucket-② -> bucket-①):
-Three VerilogEval-class prompts hand the designer a COMPLETE, blind, mechanical
-oracle, yet the existing solvers all return None (registry.generate == None) and
-the §4.2 absorption chain falls through to the AI floor. They are NOT genuine AI
-problems — every output is a FREE FORMULA the moment the table + encoding are read:
-
-§4.05 NO-LEAK — the public `synth` returns None on ANY ambiguity:
-  - S1 fires only when there is exactly ONE multi-bit input that the prompt CALLS a
-    one-hot state vector, exactly ONE 1-bit FSM input, every output named `Y<k>`
-    with a stated `Y<k> = y[k]` (or positional `corresponding to y[a] and y[b]`)
-    mapping whose index count == #outputs, a COMPLETE arrow table (every state has
-    BOTH input arcs), and a clean one-hot bijection over exactly the states. The
-    `Y<k>->bit` map is taken from the PROMPT (per-output or positional), never the
-    digit in the name — a contradictory / partial map SKIPs.
-  - S2 fires only on a tabular present|next0,next1|output table with a 1-bit
-    `Y0` output stated as `Y[0] of the next state`, a 1-bit Moore output, a
-    single multi-bit binary state input + single 1-bit input; otherwise SKIP.
-  - S3 fires only when the prose discloses an explicit ON-set AND OFF-set (numeric
-    minterm lists) over the scalar inputs with a stated MSB-first mapping, two
-    1-bit outputs whose names mention SOP and POS, and the minimised cover
-    host-verifies; otherwise SKIP. Don't-cares are optional. No K-map grid is
-    required (prose sets only).
-
-chip-AGNOSTIC, prompt-blind, deterministic. Read kmap_truth_table_oracle_check.py
-(parse_fsm_next_state_bit / _parse_state_encoding) and fsm_prose_synth.py first —
-this module is the NON-OVERLAPPING complement (S1 = many named Y<k> outputs vs that
-parser's single y[N]; S2 = binary present-state combinational decode + Moore output;
-S3 = prose-set don't-care SOP/POS with no grid).
-
-API:
-    synth(prompt_text, top="TopModule") -> str | None"""
+"""Combinational next-state logic from explicitly bound encodings and tables."""
 from __future__ import annotations
 
 import argparse
@@ -96,20 +63,6 @@ def _parse_onehot_encoding(prompt: str, states):
     names_seg = re.split(r"\brespectively\b", m.group(2), flags=re.I)[0]
     names = [t for t in re.split(r"[,\s]+", names_seg.strip())
              if re.fullmatch(r"[A-Za-z_]\w*", t)]
-    # ellipsis in the names list (e.g. `A, B,..., F`) → expand to the table order
-    # IF the explicit codes already number exactly the states (count-pinned).
-    if len(codes) == len(states):
-        # the explicit code list is complete; bind to the table's state order, but
-        # ONLY when the prompt's name list is consistent (its first + last present).
-        if names and names[0] in states and names[-1] in states:
-            cmap = {}
-            for s, c in zip(states, codes):
-                code = int(c, 2)
-                if code <= 0 or (code & (code - 1)) != 0:
-                    return None
-                cmap[s] = code
-            if len(set(cmap.values())) == len(states):
-                return cmap
     # explicit 1:1 name<->code list (no ellipsis)
     if len(codes) == len(names) == len(states) and set(names) == set(states):
         cmap = {}
@@ -181,15 +134,7 @@ def _parse_named_bit_map(prompt: str, out_names, state_bus: str):
             mapping[nm] = int(m.group(1))
     if len(mapping) == len(out_names) and len(set(mapping.values())) == len(out_names):
         return mapping
-    # (b) positional: collect the ordered `<bus>[k]` indices in a single
-    #     "corresponding to signal y[a] and y[b]" clause; zip to interface order.
-    mpos = re.search(
-        rf"corresponding to\s+signals?\s+((?:{bus}\s*\[\s*\d+\s*\][\s,andor]*)+)",
-        prompt, re.I)
-    if mpos:
-        idxs = [int(x) for x in re.findall(rf"{bus}\s*\[\s*(\d+)\s*\]", mpos.group(1))]
-        if len(idxs) == len(out_names) and len(set(idxs)) == len(out_names):
-            return {nm: k for nm, k in zip(out_names, idxs)}
+
     return None
 
 
@@ -214,8 +159,6 @@ def _synth_named_onehot_nextstate(prompt: str, ins, outs, top: str):
     # every output must be 1-bit and named `Y<k>` (the next-state-bit naming).
     out_names = [n for n, w in outs]
     if any(w != 1 for _, w in outs):
-        return None
-    if not all(re.fullmatch(r"Y\d+", n) for n in out_names):
         return None
     parsed = _parse_arrow_table(prompt)
     if parsed is None:
@@ -319,8 +262,6 @@ def _synth_binary_nextstate_moore(prompt: str, ins, outs, top: str):
         return None
     # the next-state-bit output is one bit of the tabulated NEXT STATE. Two stated
     # forms pin which bit it is — both load-bearing facts the TB compares:
-    #   (a) VE-human prose clause: `<name> is Y[<k>] of the next state`.
-    #   (b) VE-v2 terse form: the table header NAMES the next-state vector explicitly
     #       as `Next state Y[hi:0]`, the prose asks to `implement the logic functions
     #       Y[<k>] ...`, and the output is named `Y<k>`. Then `Y<k>` is bit k of that
     #       next state. We require the explicit `Next state Y[...]` header so we never
@@ -335,19 +276,6 @@ def _synth_binary_nextstate_moore(prompt: str, ins, outs, top: str):
             if nsb is not None:
                 return None  # >1 next-state-bit clauses -> ambiguous -> SKIP
             nsb = (nm, int(m.group(1)))
-    if nsb is None:
-        # (b) VE-v2: table header explicitly labels the next-state column `Next state
-        #     Y[hi:0]`; the `Y<k>`-named output is then bit k of that next state.
-        header_names_Y = re.search(r"next\s+state\s+Y\s*\[\s*\d+\s*:\s*\d+\s*\]",
-                                    prompt, re.I)
-        if header_names_Y:
-            for nm, _ in out_specs:
-                mk = re.fullmatch(r"Y(\d+)", nm)
-                if not mk:
-                    continue
-                if nsb is not None:
-                    return None  # >1 Y<k> next-state-bit outputs -> ambiguous -> SKIP
-                nsb = (nm, int(mk.group(1)))
     if nsb is None:
         return None
     nsb_name, nsb_bit = nsb
@@ -567,9 +495,7 @@ def _synth_dontcare_sop_pos(prompt: str, ins, outs, top: str):
 def _verify_msb_first(prompt: str, in_names) -> bool:
     """Confirm the prompt's worked example pins the input order as MSB-first over the
     declared input names (e.g. "7 corresponds to a,b,c,d being set to 0,1,1,1")."""
-    # whitespace-insensitive around every word so a LINE WRAP between tokens (the VE-v2
     # twin wraps "corresponds\nto a,b,c,d being\nset to ...") parses the same as the
-    # one-line VE-human form. `\s+` (not a literal space) spans the newline.
     m = re.search(
         r"(\d+)\s+corresponds?\s+to\s+" + r"\s*,\s*".join(re.escape(x) for x in in_names)
         + r"\s+being\s+set\s+to\s+((?:[01]\s*,\s*){%d}[01])" % (len(in_names) - 1),
@@ -602,7 +528,6 @@ def _pos_correct(cover, on, off, n) -> bool:
 
 
 # ===========================================================================
-# public synth + optional host-verify for S3
 # ===========================================================================
 def synth(prompt_text: str, top: str = "TopModule"):
     """Emit RTL for the first matching shape (S1, S2, S3), else None (SKIP).
@@ -622,8 +547,6 @@ def synth(prompt_text: str, top: str = "TopModule"):
         if rtl:
             return rtl
     # S2: binary present-state decode + Moore output. Fires when the prompt either
-    # states a `... of the next state` bit clause (VE-human) OR labels the table's
-    # next-state column explicitly as `Next state Y[hi:0]` (VE-v2 terse form); the
     # solver itself resolves which bit each `Y<k>` output is and SKIPs on ambiguity.
     if re.search(r"next\s+state", prompt_text, re.I) and (
             re.search(r"of\s+the\s+next\s+state", prompt_text, re.I)

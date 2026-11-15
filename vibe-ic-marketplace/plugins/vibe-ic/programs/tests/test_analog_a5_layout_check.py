@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import pytest
 from pathlib import Path
 
 PROG = (Path(__file__).resolve().parent.parent / "analog_a5_layout_check.py")
@@ -752,16 +753,48 @@ def test_documented_die_bounds_actual_gds_and_rejects_long_row(tmp_path):
     assert 'A5_LAYOUT_EXCEEDS_DOCUMENTED_DIE' in {f['rule'] for f in findings}
     gds.write_bytes(build_gds(1000, 1300.001))
     assert gate.die_fit(project, 'cell')['status'] == 'FAIL'
-    # A small footprint still fails if its actual coordinates leave the die.
     gds.write_bytes(build_gds(1000, 900, origin_um=(-1, 0)))
-    assert gate.die_fit(project, 'cell')['status'] == 'FAIL'
+    assert gate.die_fit(project, 'cell')['status'] == 'PASS'
     gds.write_bytes(build_gds(1000, 900, origin_um=(301, 0)))
-    assert gate.die_fit(project, 'cell')['status'] == 'FAIL'
+    assert gate.die_fit(project, 'cell')['status'] == 'PASS'
+
+
+def test_preserved_core_dimensions_bound_actual_block_footprint(tmp_path):
+    import analog_a5_layout_check as gate
+    from test_analog_lef_gds_outline_check import build_gds
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'constraints': {
+        'implementation_constraints': [{'source': 'input/docs/constraints.md',
+            'heading': 'Floorplan',
+            'evidence': '| Core die (no seal ring) | 1300 × 1300 µm |'}]}}))
+    _block_list(tmp_path, ['cell'])
+    _layout_full(tmp_path, 'cell')
+    gds = tmp_path / 'phase3/analog/cell/cell.gds'
+    gds.write_bytes(build_gds(1032.96, 2097.01))
+    fit = gate.die_fit(tmp_path, 'cell')
+    assert fit['status'] == 'FAIL'
+    assert fit['bounds']['core']['size_um'] == [1300, 1300]
+    gds.write_bytes(build_gds(1000, 900, origin_um=(-50, 300)))
+    assert gate.die_fit(tmp_path, 'cell')['status'] == 'PASS'
+
+
+def test_producer_wxh_die_dimensions_are_consumed(tmp_path):
+    import analog_a5_layout_check as gate
+    from test_analog_lef_gds_outline_check import build_gds
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps(
+        {'fields': {'die_area_budget_um': '1300x1300'}}))
+    _block_list(tmp_path, ['cell'])
+    _layout_full(tmp_path, 'cell')
+    (tmp_path / 'phase3/analog/cell/cell.gds').write_bytes(build_gds(1000, 900))
+    assert gate.die_fit(tmp_path, 'cell')['status'] == 'PASS'
 
 
 def test_die_size_conflict_and_nonfinite_dimensions_are_not_accepted(tmp_path):
     import pytest
-    import analog_a5_layout_check as gate
+    from floorplan_contract import documented_block_bounds
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
     l19 = docs / 'L19_CONSTRAINTS_PDK.json'
@@ -769,11 +802,11 @@ def test_die_size_conflict_and_nonfinite_dimensions_are_not_accepted(tmp_path):
     l19.write_text(json.dumps({'fields': {'die_area_budget_um': [1300, 1300]}}))
     l1.write_text(json.dumps({'tapeout_metadata': {'die_size_um': [2000, 2000]}}))
     with pytest.raises(ValueError, match='conflicting'):
-        gate.documented_die_size(tmp_path)
+        documented_block_bounds(tmp_path)
     l1.unlink()
     l19.write_text(json.dumps({'fields': {'die_area_budget_um': [float('inf'), 1300]}}))
     with pytest.raises(ValueError, match='invalid'):
-        gate.documented_die_size(tmp_path)
+        documented_block_bounds(tmp_path)
 
 
 def test_existing_a5_consumer_cannot_accept_a_layout_larger_than_source_die(tmp_path):
@@ -793,3 +826,39 @@ def test_existing_a5_consumer_cannot_accept_a_layout_larger_than_source_die(tmp_
     gds.write_bytes(build_gds(1000, 900))
     status, _, _ = gate._check_block(tmp_path, 'cell')
     assert status == 'PASS'
+
+
+@pytest.mark.parametrize('evidence', [
+    '| Constraint | Value | Applies to |\n| Core size | 128 x 128 um | Memory macro only |',
+    'Core dimensions are 128 x 128 um (memory macro only).',
+    'Core dimensions are 128 x 128 um (memory\nmacro only).',
+    'Core dimensions must be 128 x 128 um.\nThis core constraint is\nobsolete.',
+])
+def test_local_macro_bound_does_not_reject_unrelated_actual_block(tmp_path, evidence):
+    import analog_a5_layout_check as gate
+    from test_analog_lef_gds_outline_check import build_gds
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({
+        'fields': {'die_area_budget_um': [2000, 2000]},
+        'constraints': {'implementation_constraints': [{'heading': 'Floorplan', 'evidence': evidence}]}}))
+    gds = tmp_path / 'phase3/analog/cell/cell.gds'
+    gds.parent.mkdir(parents=True)
+    gds.write_bytes(build_gds(600, 500))
+    assert gate.die_fit(tmp_path, 'cell')['status'] == 'PASS'
+
+
+@pytest.mark.parametrize('predicate', ['not obsolete', 'not\nobsolete'])
+def test_negated_withdrawal_preserves_actual_gds_core_bound(tmp_path, predicate):
+    import analog_a5_layout_check as gate
+    from test_analog_lef_gds_outline_check import build_gds
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    evidence = 'Core dimensions must be 128 x 128 um. This core constraint is ' + predicate + '.'
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({
+        'fields': {'die_area_budget_um': [2000, 2000]},
+        'constraints': {'implementation_constraints': [{'heading': 'Floorplan', 'evidence': evidence}]}}))
+    gds = tmp_path / 'phase3/analog/cell/cell.gds'
+    gds.parent.mkdir(parents=True)
+    gds.write_bytes(build_gds(600, 500))
+    assert gate.die_fit(tmp_path, 'cell')['status'] == 'FAIL'

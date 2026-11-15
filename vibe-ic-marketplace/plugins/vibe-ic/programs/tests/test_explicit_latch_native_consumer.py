@@ -47,7 +47,9 @@ def subject(tmp_path, shape='single'):
     project = tmp_path / 'project'
     path = project / 'input/phase1_prompt.md'
     path.parent.mkdir(parents=True)
-    prompt = PROMPT if shape == 'single' else WAVE_PROMPT
+    prompt = (PROMPT + 'ena is active-high. When ena is high, q follows d; '
+              'otherwise q holds its value. There is no reset.\n'
+              if shape == 'single' else WAVE_PROMPT)
     path.write_text(prompt)
     rtl = project / 'phase2/stage1/rtl/storage_unit.sv'
     rtl.parent.mkdir(parents=True)
@@ -94,6 +96,7 @@ def test_unintended_latch_is_still_rejected(tmp_path):
 @pytest.mark.skipif(not shutil.which('iverilog') or not shutil.which('vvp'),
                     reason='native Icarus required')
 def test_generated_storage_tracks_and_holds_in_both_states(tmp_path):
+    assert emitter.synth(PROMPT, 'storage_unit') is None
     _, rtl = subject(tmp_path)
     tb = tmp_path / 'check.sv'
     tb.write_text('''module check;

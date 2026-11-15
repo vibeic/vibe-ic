@@ -1,54 +1,5 @@
 #!/usr/bin/env python3
-"""waveform_ext_synth.py — DETERMINISTIC waveform → RTL synthesizer, COMPLEMENT
-to ``waveform_truth_table_synth.py`` (v1.1.76 completeness wave-2 absorption).
-
-WHAT THIS ADDS (and why the SIBLING solver SKIPs it)
-----------------------------------------------------
-``waveform_truth_table_synth.py`` is the canonical waveform synth. It fires only
-inside two narrow proven-faithful envelopes and SKIPs the rest:
-
-ENVELOPES (PROVEN-FAITHFUL ONLY — §4.05 no-leak: SKIP on ANY ambiguity)
------------------------------------------------------------------------
-Path 1 — COMBINATIONAL-BY-CONSISTENCY. Fires ONLY when ALL hold (else None):
-  * NO sequential idiom anywhere in the prompt (flip-flop / sequential / clocked /
-    posedge / register / FSM / "edge of the clock" …);
-  * the embedded ``time …`` table has NO clock-like column;
-  * the table is parsed IN FULL (no silent truncation);
-  * every NON-time column is a declared 1-bit module port; every declared port
-    appears as a column (no port silently dropped, no internal column);
-  * table values are pure 0/1/x;
-  * ≥1 output; SELF-CONSISTENT (no input combo maps to two different non-x outputs).
-  The sibling's combinational path owns the cases where the word "combinational"
-  IS present, so this path DEFERS to it: if the word is present, return None and
-  let the sibling win (no double-fire, no tie-stealing).
-
-Path 2 — SINGLE-POSEDGE-FF, single-bit registered output. Fires ONLY when ALL hold:
-  * a sequential idiom IS present AND no ``negedge`` (posedge-only);
-  * the sibling's ``_FF_OBSERVABLE`` phrase is ABSENT (so the sibling SKIPs — no
-    overlap; if present, return None and let the sibling win);
-  * the table is parsed IN FULL;
-  * exactly one clock-like column, a genuine 0→1 edge actually occurs;
-  * exactly one declared 1-bit OUTPUT port; all other body columns are declared
-    1-bit INPUT ports; no internal column; every declared port is a column;
-  * values pure 0/1/x;
-  * the registered next-state map (sampled across consecutive posedges) is
-    SELF-CONSISTENT, AND has a consistent reading as a function of the INPUTS
-    ALONE (state-independent). A state-DEPENDENT next-state (counter / toggle that
-    needs the current output) is NOT host-faithful from a single-bit observable
-    here without more structure ⇒ SKIP (the sibling's observable-FF path or the
-    counter case, both out of THIS envelope).
-
-Every fire is HOST-SCORED authoritatively (iverilog -g2012 + vvp, 0 mismatches)
-during development; the envelope only emits readings that scored clean.
-
-USAGE
------
-    python3 waveform_ext_synth.py --prompt <prompt.txt> --top TopModule [--out f.sv]
-
-EXIT CODES
-----------
-    0  synthesized + emitted
-    2  SKIP — outside the proven-faithful envelope (no emit; not an error)"""
+"""Complete waveform relations outside the canonical waveform grammar."""
 from __future__ import annotations
 
 import argparse
@@ -67,13 +18,9 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import waveform_table_conformance_check as _wtc  # noqa: E402
 import waveform_truth_table_synth as _wts  # noqa: E402
+from _reset_input_semantics import event_declarations
 
 CLOCK_NAMES = _wtc.CLOCK_NAMES
-
-# Names that are clearly NOT a clock even though they are 1-bit control inputs;
-# used only to keep the combinational path from misclassifying. (Not needed for
-# correctness — the clock-NAME test below is authoritative — but documents intent.)
-
 
 def _has_seq_idiom(prompt: str) -> bool:
     """True if the prompt requests ANY sequential/clocked behaviour. Reuses the
@@ -188,7 +135,7 @@ def _synth_combinational_byconsistency(prompt: str, top: str = "TopModule") -> O
     # A clean combinational spec must OBSERVE at least one usable (non-x) minterm
     # for each output; an all-x output column carries no function -> SKIP.
     for o in out_cols:
-        if not seen[o]:
+        if len(seen[o]) != (1 << len(in_cols)):
             return None
     return _emit_combinational(top, body, ports, in_cols, out_cols, out_one)
 
@@ -242,6 +189,8 @@ def _synth_posedge_1ff(prompt: str, top: str = "TopModule") -> Optional[str]:
     if len(clk_cols) != 1:
         return None
     clk = clk_cols[0]
+    if {row["edge"] for row in event_declarations(prompt, clock_name=clk) if row["name"] == clk} != {"posedge"}:
+        return None
     # Every body column must be a declared port; every declared port a column.
     if any(c not in ports for c in body):
         return None
@@ -299,7 +248,7 @@ def _synth_posedge_1ff(prompt: str, top: str = "TopModule") -> Optional[str]:
         if prev is None and ov == "1":
             ns_ones.append(combo)
         used += 1
-    if used == 0 or not ns_seen:
+    if used == 0 or len(ns_seen) != (1 << len(in_cols)):
         return None  # no usable registered transition observed -> SKIP
 
     in_orig = [ports[c][2] for c in in_cols]

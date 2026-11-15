@@ -774,30 +774,13 @@ def _generic_headroom(metric_red: Optional[float], generic_red: Optional[float],
 def _generic_meets_target(metric_red: Optional[float],
                           generic_red: Optional[float],
                           threshold_pct: float) -> bool:
-    """True iff the GENERIC (technology-INDEPENDENT) reduction for a metric MEETS
-    the stated threshold while the MAPPED reduction (sub-threshold but NON-
-    NEGATIVE) did not — i.e. the design DID reach the area target on the
-    tech-independent count, and the only reason the MAPPED count fell short is
-    that a SHARED, irreducible combinational floor (introduced by techmap /
-    abc -g cmos2) dilutes the post-map percentage.
-
-    THE BUG THIS FIXES (ORGANIC #769 / R6C12, cvdp_copilot_image_rotate_0015):
-    the MAPPED count is NOT the ground-truth area metric. The CVDP reference
-    scorer (harness synth.tcl) ends at ``synth -top; clean`` with NO techmap/
-    ``abc -g cmos2`` and measures the GENERIC ``stat`` cell count; its .env
-    carries ``CELLS=<orig_generic>`` + ``PERCENT_CELLS=<thr>``. So a metric whose
-    GENERIC reduction clears the bar HAS MET the target the scorer enforces —
-    even when the MAPPED reduction is below it because a fixed permutation/mux
-    network or other shared combinational mass survives techmap unreduced.
-    Treating that as 'generic headroom → BLOCK' is exactly inverted: the generic
-    count that the gate would block on is the count the scorer PASSES.
-
-    NO-LEAK: the MAPPED reduction must be NON-NEGATIVE — a design whose MAPPED
-    count GREW is a real post-map regression and is NEVER excused here (it is
-    classified 'grew' upstream and stays a BLOCK). And the GENERIC reduction must
-    itself MEET the threshold — a lazy/shallow/do-nothing submission has a
-    sub-threshold GENERIC reduction (the do-nothing copy has 0%), so it does NOT
-    satisfy here and remains blockable. PURE — no I/O."""
+    """Return whether generic reduction meets the stated threshold while a
+    nonnegative mapped reduction does not. Generic and mapped cell counts use
+    different representations; optimization can leave a shared mapped floor
+    that changes the reduction percentage. This predicate uses generic count
+    as its metric. A mapped count increase or a generic count below threshold
+    is not accepted by this path. Metric selection must come from the declared
+    engineering target, not an observation about a grading reference."""
     if metric_red is None or generic_red is None:
         return False
     return metric_red >= 0.0 and generic_red >= threshold_pct

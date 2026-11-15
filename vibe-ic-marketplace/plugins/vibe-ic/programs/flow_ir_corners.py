@@ -6,7 +6,7 @@ import math
 import os
 from pathlib import Path
 
-from librelane.common import GenericDictEncoder, Toolbox
+from librelane.common import GenericDictEncoder, Toolbox, TclUtils
 from librelane.flows import Flow
 from librelane.state import State
 from librelane.steps import Step, StepException
@@ -15,12 +15,64 @@ from librelane.steps.openroad import IRDropReport
 from librelane_plugins.librelane_plugin_vibeic.ir_drop import TransientIR
 
 
+def chip_pad_locations(step, state_in, root):
+    project = step.config.get("DESIGN_DIR")
+    if project is None:
+        return {}
+    chip = Path(project) / "work/flow/chip"
+    producer, preparation = chip / "config.json", chip / "preparation.json"
+    if not producer.is_file() or not preparation.is_file():
+        return {}
+    if json.loads(producer.read_text()).get("DESIGN_NAME") != step.config["DESIGN_NAME"]:
+        return {}
+    nets = set()
+    for supply in ("VDD", "GND"):
+        configured = step.config.get(f"{supply}_NETS")
+        nets.update(configured if configured is not None else [step.config[f"{supply}_PIN"]])
+    existing = step.config.get("VSRC_LOC_FILES") or {}
+    pads = [(pad["grid_net"], pad["port"])
+            for pad in json.loads(preparation.read_text())["pads"].values()
+            if pad.get("is_supply_pad") and pad.get("grid_net") in nets
+            and pad["grid_net"] not in existing]
+    if not pads:
+        return {}
+    script, log = root / "pad_sources.tcl", root / "pad_sources.log"
+    ports = " ".join(f"{index} {TclUtils.escape(port)}" for index, (_, port) in enumerate(pads))
+    script.write_text(f"read_db {TclUtils.escape(str(state_in['odb']))}\n"
+                      "set block [ord::get_db_block]\n"
+                      f"if {{![string equal [$block getName] {TclUtils.escape(step.config['DESIGN_NAME'])}]}} {{exit}}\n"
+                      "set units [$block getDbUnitsPerMicron]\n"
+                      f"foreach {{index port}} {{{ports}}} {{\n" + '''
+    set terminal [$block findBTerm $port]
+    foreach pin [$terminal getBPins] {
+        foreach box [$pin getBoxes] {
+            puts [format "PAD_SOURCE %s %.9g %.9g %.9g" $index \
+                [expr {([$box xMin]+[$box xMax])/2.0/$units}] \
+                [expr {([$box yMin]+[$box yMax])/2.0/$units}] \
+                [expr {min([$box xMax]-[$box xMin],[$box yMax]-[$box yMin])/double($units)}]]
+        }
+    }
+}
+''')
+    step.run_subprocess(["openroad", "-exit", str(script)], log_to=log)
+    locations = {}
+    for line in log.read_text().splitlines():
+        if line.startswith("PAD_SOURCE "):
+            _, index, *coordinates = line.split()
+            locations.setdefault(pads[int(index)][0], []).append(tuple(map(float, coordinates)))
+    return locations
+
+
 def every_corner(step, report_class, state_in, kwargs):
     """Run one native step at every STA corner on the same State."""
     corners = list(step.config["STA_CORNERS"])
     if not corners:
         raise StepException("NOT_MEASURED: STA_CORNERS names no corner")
     root = Path(step.step_dir).resolve()
+    locations = chip_pad_locations(step, state_in, root)
+    grounds = step.config.get("GND_NETS")
+    if grounds is None:
+        grounds = [step.config.get("GND_PIN")]
     rows = {}
     for corner in corners:
         config = step.config.copy(DEFAULT_CORNER=corner)
@@ -28,6 +80,16 @@ def every_corner(step, report_class, state_in, kwargs):
         voltage = step.toolbox.get_lib_voltage(str(libraries[0])) if libraries else None
         if voltage is None or not math.isfinite(float(voltage)) or voltage <= 0:
             raise StepException(f"NOT_MEASURED: supply voltage is missing for {corner}")
+        destination = root / corner
+        destination.mkdir(parents=True, exist_ok=True)
+        if locations:
+            sources = dict(config.get("VSRC_LOC_FILES") or {})
+            for index, (net, boxes) in enumerate(locations.items()):
+                source = destination / f"pad_source_{index}.csv"
+                potential = 0 if net in grounds else voltage
+                source.write_text("".join(f"{x},{y},{size},{potential}\n" for x, y, size in boxes))
+                sources[net] = str(source)
+            config = config.copy(VSRC_LOC_FILES=sources)
         emitted = {}
 
         class Observed(report_class):
@@ -37,8 +99,6 @@ def every_corner(step, report_class, state_in, kwargs):
                 return views, updates
 
         native = Observed(config, state_in)
-        destination = root / corner
-        destination.mkdir(parents=True, exist_ok=True)
         working_directory = Path.cwd()
         try:
             os.chdir(destination)

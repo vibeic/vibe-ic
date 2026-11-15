@@ -318,9 +318,30 @@ def test_the_one_shared_chain_reaches_the_generator():
     assert "module TopModule (" in rtl
 
 
-def test_it_is_last_so_it_can_shadow_no_narrower_emitter():
+@_NEEDS_SIMULATOR
+def test_complete_mapping_survives_a_coarser_adapter_cue(tmp_path):
     import deterministic_emit_chain as C                # noqa: PLC0415
-    assert C.which_emitters()[-1] == "bit_mapping_synth"
+    prompt = ("A barrel-style data adapter. " + CONDITIONAL.replace("active", "sel")
+              + "\n- input sample (12 bits)\n- input sel\n- input flip\n"
+                "- input extend\n- output result (20 bits)\n")
+    result = C.try_emit_ex(prompt, "", "TopModule")
+    assert_program_chain_candidate(result, prompt)
+    tb = """module vibeic_ai_challenge_tb;
+reg [11:0] sample; reg sel,flip,extend; wire [19:0] result;
+reg [19:0] expected; integer n,c;
+TopModule d(.sample(sample),.sel(sel),.flip(flip),.extend(extend),.result(result));
+initial begin
+for(n=0;n<4096;n=n+1) for(c=0;c<8;c=c+1) begin
+sample=n; {sel,flip,extend}=c; #1;
+expected={8'b0,sample}; expected[11]=sample[11]^(sel&flip);
+if(extend) expected[19:12]={8{expected[11]}};
+if(result!==expected) $fatal(1,"mapping violated");
+end
+$display("MAPPING_CHECKED"); $finish; end
+endmodule
+"""
+    rc, out = _run(tmp_path, result[1], tb)
+    assert rc == 0 and "MAPPING_CHECKED" in out, out[-800:]
 
 
 @pytest.mark.parametrize("prompt", [

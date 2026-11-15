@@ -690,6 +690,8 @@ def find_reusable_testbench(project: Path, top: str) -> Optional[Dict[str, objec
         return (0 if "oracle" in name else 1 if "reference" in name else 2,
                 name)
     for path in sorted(set(candidates), key=_rank):
+        if not path.resolve().is_relative_to(project.resolve()):
+            continue
         try:
             text = strip_comments(path.read_text(errors="replace"))
         except OSError:
@@ -1839,7 +1841,7 @@ CHIP_TOP_RECORD_REL = "reports/phase3/io_pad_chip_top.json"
 _INSTANCE_STMT_RE = re.compile(
     r"^\s*([A-Za-z_][\w$]*)\s+(\\\S+|[A-Za-z_][\w$]*)\s*\((.*?)\)\s*;",
     re.MULTILINE | re.DOTALL)
-_CONN_RE = re.compile(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([^()]*?)\s*\)")
+_CONN_RE = re.compile(r"\.\s*(\\\S+|[A-Za-z_][\w$]*)\s*\(\s*([^()]*?)\s*\)")
 _NET_BIT_RE = re.compile(r"^\\?([A-Za-z_][\w$]*)\s*(?:\[\s*(\d+)\s*\])?$")
 
 
@@ -1849,7 +1851,7 @@ def _instances(text: str) -> Dict[str, Tuple[str, Dict[str, str]]]:
     for m in _INSTANCE_STMT_RE.finditer(text or ""):
         if m.group(1) in _VERILOG_NON_CELL_WORDS:
             continue
-        out[m.group(2).lstrip("\\")] = (m.group(1), dict(_CONN_RE.findall(m.group(3))))
+        out[m.group(2).lstrip("\\")] = (m.group(1), {p.lstrip("\\"): e for p, e in _CONN_RE.findall(m.group(3))})
     return out
 
 
@@ -1862,23 +1864,11 @@ def _net_bit(expr: str) -> Optional[Tuple[str, Optional[int]]]:
 
 def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
                          ) -> Dict[str, object]:
-    """Bind a case's core, or the producer's declared core when `top` is None.
+    """Bind the authored interface to the routed chip's declared port map.
 
-    Native wrappers use their config, preparation and written Verilog under
-    work/flow/chip. The core is the unique authored RTL master instantiated
-    there; unused modules in the RTL source set do not choose the adopted core.
-
-    F21, MEASURED on spm x gf180mcuD (run23): every L10 case instantiates the
-    core `spm`; the routed netlist defines only the padded `chip_top`, so the
-    direct arm died `Unknown module type: spm` on all five cases and recorded
-    NOT_EXECUTED with 0 delays. A chip top is not found by guessing: the
-    chip-top producer RECORDS it (`CHIP_TOP_RECORD_REL`) -- the chip-top
-    module, the core it wraps, the Verilog it wrote and, per pad, the pad's
-    chip-side terminal and core-side pin. The binding is read from there:
-    each core port is traced through the net it is wired to in that Verilog,
-    the pad on that net, to the chip-top port on the pad's terminal. Any link
-    that does not trace refuses (ValueError, named); a same-named port is not
-    evidence of anything."""
+    The native chip producer preserves port names. Older or renamed producers
+    may provide an explicit port_map; pad connectivity is the simulator's job.
+    """
     if top and re.search(r"(?m)^\s*module\s+" + re.escape(top) + r"\b", netlist_text or ""):
         return {"dut_module": top, "rebound": False, "port_map": None,
                 "source": "the routed netlist defines the DUT's own module"}
@@ -1903,7 +1893,8 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
             rec = {"chip_top_module": config.get("DESIGN_NAME"),
                    "core_module": cores.pop(),
                    "chip_top_verilog": "work/flow/chip/wrapper.v",
-                   "pad_instances": prepared["pads"]}
+                   "port_map": prepared.get("port_map") or {port["name"]: port["name"]
+                       for port in prepared.get("ports", [])}}
         else:
             rec = json.loads(rec_path.read_text(errors="replace"))
     except (OSError, ValueError, KeyError) as exc:
@@ -1924,52 +1915,25 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
         raise ValueError(f"ROUTED_TOP_IS_NOT_THE_DECLARED_CHIP_TOP: the routed "
                          f"netlist's top is {routed[0] if routed else None!r}, "
                          f"the record declares `{chip}`")
-    vpath = project / str(rec["chip_top_verilog"])
-    try:
-        vtext = strip_comments(vpath.read_text(errors="replace"))
-    except OSError as exc:
-        raise ValueError(f"NO_DECLARED_CHIP_TOP: {vpath} ({exc})")
-    body = re.search(r"(?ms)^\s*module\s+" + re.escape(chip) + r"\b(.*?)\bendmodule\b",
-                     vtext)
-    if body is None:
-        raise ValueError(f"NO_DECLARED_CHIP_TOP: {vpath} defines no `{chip}`")
-    insts = _instances(body.group(1))
-    cores = [name for name, (master, _) in insts.items() if master == top]
-    if len(cores) != 1:
-        raise ValueError(f"CORE_INSTANCE_NOT_UNIQUE: `{chip}` in {vpath} "
-                         f"instantiates `{top}` {len(cores)} time(s)")
-    through: Dict[Tuple[str, Optional[int]], Tuple[str, Optional[int]]] = {}
-    for name, pad in (rec.get("pad_instances") or {}).items():
-        if not isinstance(pad, dict) or not pad.get("core_pin"):
-            continue                      # a supply pad carries no core signal
-        conns = insts.get(name, ("", {}))[1]
-        inner = _net_bit(conns.get(str(pad["core_pin"]), ""))
-        outer = _net_bit(conns.get(str(pad.get("terminal")), ""))
-        if inner is None or outer is None:
-            raise ValueError(f"PAD_NOT_TRACEABLE: `{name}` in {vpath} does not "
-                             f"wire {pad.get('core_pin')} and {pad.get('terminal')}")
-        through[inner] = outer
-    port_map: Dict[str, str] = {}
-    for port, expr in insts[cores[0]][1].items():
-        net = _net_bit(expr)
-        if net is None:
-            raise ValueError(f"CORE_PORT_NOT_TRACEABLE: .{port}({expr})")
-        hits = {k: v for k, v in through.items()
-                if k[0] == net[0] and (net[1] is None or k[1] == net[1])}
-        if not hits:
-            if net[1] is None and net[0] in routed[1]:
-                port_map[port] = net[0]   # wired to the chip port itself
-                continue
-            raise ValueError(f"CORE_PORT_NOT_TRACEABLE: core port {port} is on "
-                             f"net {expr}, which no declared pad and no chip "
-                             f"port carries")
-        outers = {v[0] for v in hits.values()}
-        if len(outers) != 1 or any(k[1] != v[1] for k, v in hits.items()):
-            raise ValueError(f"CORE_PORT_SPLIT: core port {port} reaches "
-                             f"{sorted(outers)} bit-inconsistently")
-        port_map[port] = outers.pop()
+    declared_map = prepared.get("port_map") if native_prepared else rec.get("port_map")
+    port_map = rec.get("port_map")
+    if not isinstance(port_map, dict) or not port_map:
+        # Both shipped producers preserve authored port names. A historical
+        # renamed wrapper needs its producer's explicit map; never recover one
+        # by inspecting individual pad connections.
+        wrapper = project / str(rec["chip_top_verilog"])
+        try:
+            instances = [ports for master, ports in _instances(
+                strip_comments(wrapper.read_text())).values() if master == top]
+        except OSError as exc:
+            raise ValueError(f"NO_DECLARED_CHIP_TOP: {wrapper} ({exc})") from exc
+        if len(instances) != 1:
+            raise ValueError(f"NO_DECLARED_PORT_MAP: {rec_path} does not declare core-to-chip ports")
+        port_map = {port: port for port in instances[0]}
     absent = sorted(set(port_map.values()) - set(routed[1]))
     if absent:
+        if not declared_map:
+            raise ValueError("state predates port_map; re-run chip preparation")
         raise ValueError(f"CHIP_PORT_NOT_ROUTED: {absent} are not ports of the "
                          f"routed `{chip}`")
     binding = {"dut_module": chip, "rebound": True, "from": top,
@@ -1978,6 +1942,20 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
         binding["input_ports"] = {port_map[port["name"]]: port["width"]
                                   for port in prepared.get("ports", [])
                                   if port["direction"] == "input" and port["name"] in port_map}
+    else:
+        from _specrtl_common import parse_rtl_ports
+        _, chip_ports = parse_rtl_ports(netlist_text, chip)
+        binding["input_ports"] = {port.name: port.width for port in chip_ports
+                                  if port.direction == "input"}
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    _, document = load_l_doc(project, "L20")
+    fields = l_doc_fields(document) if isinstance(document, dict) else {}
+    mode = fields.get("test_mode")
+    values = mode.get("functional_values") if isinstance(mode, dict) else None
+    binding["functional_values"] = {
+        port_map.get(port, port): value for port, value in
+        (values.items() if isinstance(values, dict) else [])
+        if type(value) is int and value in (0, 1)}
     return binding
 
 
@@ -2007,11 +1985,33 @@ def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
         raise ValueError(f"the testbench connects {sorted(connected)}; the "
                          f"declared chip top carries {sorted(port_map)}")
     conns = _NAMED_CONN_RE.sub(lambda m: "." + port_map[m.group(1)] + "(", conns)
-    text = (tb_text[:inst.start()] + inst.group(1) + str(declared["dut_module"])
+    # Keep every chip input net present for SDF interconnect annotation. Only
+    # an explicitly documented functional mode gives an otherwise unmapped pin
+    # a value; all other inputs remain electrically undriven.
+    chip_connected = {port_map[p] for p in connected}
+    declarations, undriven = [], []
+    for port, width in (declared.get("input_ports") or {}).items():
+        if port in chip_connected:
+            continue
+        values = declared.get("functional_values") or {}
+        if port in values:
+            signal = f"{width}'b{values[port]:0{width}b}"
+        else:
+            index = len(undriven)
+            signal = f"flow_unmapped_{index}"
+            while re.search(r"\b" + signal + r"\b", tb_text + "\n".join(declarations)):
+                index += 1
+                signal = f"flow_unmapped_{index}"
+            declarations.append(f"wire {f'[{width - 1}:0] ' if width > 1 else ''}{signal};")
+            undriven.append(port)
+        conns = conns.rstrip()[:-1].rstrip() + f", .{port}({signal}))"
+    prefix = ("\n".join(declarations) + "\n") if declarations else ""
+    text = (tb_text[:inst.start()] + prefix + inst.group(1) + str(declared["dut_module"])
             + inst.group(2) + conns + tb_text[end:])
     return text, {"dut_module": declared["dut_module"], "rebound": True,
                   "from": dut_module, "source": declared.get("source"),
-                  "ports": {p: port_map[p] for p in sorted(connected)}}
+                  "ports": {p: port_map[p] for p in sorted(connected)},
+                  "undriven_inputs": undriven}
 
 
 def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
@@ -2123,12 +2123,13 @@ def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, s
 
 
 def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
-                              sdc_text: str) -> Tuple[str, dict]:
+                              sdc_text: str, *, producer_text: str = "",
+                              port_ranges=None) -> Tuple[str, dict]:
     """Observe existing clocked output captures at their SDC output deadline.
 
     An RTL bench's `@(posedge clk); #1 word = output;` can sample a physical
     chip before its propagated clock even reaches the core. Bind that existing
-    observation to T - output_delay - uncertainty, without changing transactions,
+    observation to its SDC capturing edge minus output delay, without changing transactions,
     expected values, timeouts or the declared clock period. No cell delay changes.
     """
     ts = _TB_TIMESCALE_RE.search(tb_text)
@@ -2137,42 +2138,84 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
     if ts is None or inst is None:
         return tb_text, {}
     unit = float(ts[1]) * _UNIT_S[ts[2]]
-    connections = dict(_CONN_RE.findall(inst[3]))
-    # The native write_sdc emits each constrained scalar/vector bit explicitly.
-    delays = {}
-    for line in sdc_text.splitlines():
-        delay = re.match(r"\s*set_output_delay\s+([0-9.eE+-]+)\s+", line)
-        ports = re.search(r"\[get_ports\s+\{([^}]+)\}\]", line)
-        if delay and ports:
-            for port in ports[1].split():
-                delays.setdefault(re.sub(r"\[\d+\]$", "", port), set()).add(float(delay[1]))
-    uncertainties = [float(m[1]) for m in re.finditer(
-        r"(?m)^\s*set_clock_uncertainty\s+([0-9.eE+-]+)\s+", sdc_text)]
-    # Leave unsupported multi-clock/nonuniform constraints to the existing bench.
-    if len(clocks['clocks_s']) != 1 or len(set(uncertainties)) != 1:
+    connections = {p.lstrip("\\"): e for p, e in _CONN_RE.findall(inst[3])}
+    import sdc_constraints
+    if len(clocks['clocks_s']) != 1:
         return tb_text, {}
     clock_port, period = next(iter(clocks['clocks_s'].items()))
     clock = connections.get(clock_port)
     if not clock:
         return tb_text, {}
-    edits, observations = [], {}
-    for port, values in delays.items():
-        signal = connections.get(port)
-        if len(values) != 1 or not signal or not re.fullmatch(r"[A-Za-z_][\w$]*", signal):
+    edits, observations, deadlines = [], {}, {}
+    for port, signal in connections.items():
+        if not re.fullmatch(r"[A-Za-z_][\w$]*", signal):
             continue
-        deadline = (period - (next(iter(values)) + uncertainties[0]) * clocks['unit_s']) / unit
-        if deadline <= 0:
-            continue
+        schedule = sdc_constraints.bench_output_deadline(
+            sdc_text, port, clock_port, period / 1e-9)
+        bit_offsets = schedule.get('bit_sample_offsets_ns')
         pattern = re.compile(r"(@\(\s*posedge\s+" + re.escape(clock) +
             r"\s*\)\s*;\s*#)([0-9.]+)(\s+[A-Za-z_][\w$]*\s*=\s*" +
             re.escape(signal) + r"\s*;)")
+        if bit_offsets:
+            if len(set(bit_offsets.values())) == 1:
+                deadlines[signal] = f'{next(iter(bit_offsets.values())) * 1e-9 / unit:.9g}'
+            for match in pattern.finditer(tb_text):
+                target = re.match(r'\s*([A-Za-z_][\w$]*)\s*=', match[3])[1]
+                sampled, index = 'flow_captured_output', 0
+                while any(re.search(r'\b' + sampled + suffix + r'\b', tb_text) for suffix in ('', '_bit')):
+                    index += 1
+                    sampled = f'flow_captured_output_{index}'
+                iterator = sampled + '_bit'
+                ranges = port_ranges() if callable(port_ranges) else port_ranges
+                info = ranges.get(port) if isinstance(ranges, dict) else None
+                if not isinstance(info, dict) or not isinstance(info.get('bits'), list) or not info['bits']:
+                    raise ValueError(f'Native Yosys port range is unavailable for {port}.')
+                low, width, ascending = int(info.get('offset', 0)), len(info['bits']), bool(info.get('upto', 0))
+                right = low + width - 1 if ascending else low
+                descending = 0 if ascending else 1
+                def mapped(bit):
+                    return (f'($right({signal}) + ({bit} - {right}) * '
+                            f'(($left({signal}) >= $right({signal})) == {descending} ? 1 : -1))')
+                branches = [f'begin #{offset * 1e-9 / unit:.9g} {sampled}[{mapped(bit)}] = {signal}[{mapped(bit)}]; end'
+                            for bit, offset in bit_offsets.items()]
+                # Native bounds include unconstrained bits without a second HDL
+                # width parser. Each such bit keeps the SDC fallback deadline.
+                fallback = schedule['fallback_sample_offset_ns'] * 1e-9 / unit
+                unmatched = ' && '.join(f'{iterator} != {mapped(bit)}' for bit in bit_offsets)
+                branches.append(f'begin if ($bits({signal}) > {len(bit_offsets)}) begin #{fallback:.9g} '
+                    f'for (integer {iterator} = $low({signal}); '
+                    f'{iterator} <= $high({signal}); {iterator} = {iterator} + 1) '
+                    f'if ({unmatched}) {sampled}[{iterator}] = {signal}[{iterator}]; end end')
+                # Commit the original whole-word assignment once: native
+                # truncation, signedness and packed-range ordering stay intact.
+                # The conditional preserves source signedness and four-state values.
+                replacement = (match[1][:-1] + f'begin reg signed [$left({signal}):$right({signal})] {sampled}; '
+                    + 'fork ' + ' '.join(branches) + f" join {target} = (1'b1 ? {sampled} : {signal}); end")
+                edits.append((match.start(), match.end(), replacement))
+                observations[port] = {'bit_sample_offsets_ns': bit_offsets, 'bench_default': match[2],
+                                      'basis': schedule['basis']}
+            continue
+        deadline = schedule['sample_offset_ns'] * 1e-9 / unit
+        value = f"{deadline:.9f}".rstrip('0').rstrip('.')
+        deadlines[signal] = value
         for match in pattern.finditer(tb_text):
-            value = f"{deadline:.9f}".rstrip('0').rstrip('.')
             edits.append((match.start(2), match.end(2), value))
             observations[port] = {'sample_offset': value, 'bench_default': match[2],
-                                  'basis': 'SDC T - output_delay - clock_uncertainty'}
+                                  'basis': schedule['basis']}
     for a, b, value in sorted(edits, reverse=True):
         tb_text = tb_text[:a] + value + tb_text[b:]
+    if producer_text:
+        from reset_invariant_oracle_tb_gen import (
+            bind_gls_glitch_observations, bind_gls_retention_observations,
+        )
+        tb_text, reset_samples = bind_gls_glitch_observations(
+            tb_text, producer_text, clock, deadlines)
+        observations.update(reset_samples)
+        tb_text, retention_samples = bind_gls_retention_observations(
+            tb_text, producer_text, clock, deadlines, period / unit / 2,
+            {connections[port]: value for port, value in
+             bench_input_delays(tb_text, clocks, sdc_text).items() if port in connections})
+        observations.update(retention_samples)
     return tb_text, observations
 
 
@@ -2368,7 +2411,7 @@ def bind_bench_clock(tb_text: str, dut_instance: str, declared: Dict[str, object
                      + r"\s*\(", tb_text)
     if inst is None:
         raise ValueError(f"no DUT instance `{dut_instance}` in the bench")
-    conns = {p: e.strip() for p, e in _CONN_RE.findall(
+    conns = {p.lstrip("\\"): e.strip() for p, e in _CONN_RE.findall(
         tb_text[inst.end():tb_text.find(";", inst.end())])}
     # Scan real statements, preserving offsets for the original-text edits.
     # A legal always may follow another statement on the same source line.
@@ -2830,94 +2873,13 @@ def library_cell_ports(directory: Path, libraries: List[Path], commands, *, mode
 def _postlayout_output_deadline(project: Path, plan: dict, declared: dict,
                                 netlist: Path, sdc: Path, sdfs: List[Path],
                                 *, sta_step_dir: Optional[Path] = None) -> dict:
-    """The current STA output's required time, not an inferred settling bound.
-
-    A common bench observes no later than the earliest declared scene's
-    interface deadline. The selected STA reports own the timed views and SDFs;
-    a missing scene or another output/clock cannot supply this authority.
-    """
-    from decimal import Decimal, ROUND_FLOOR
-    import librelane_signoff as signoff
-    import librelane_contract as contract
+    """Reuse the generated RTL bench's SDC external receiver deadline."""
     import sdc_constraints
-    try:
-        if sta_step_dir is None:
-            arm = signoff.step23_tool_arm(project, artefacts=('max.rpt',))
-            if not arm or not arm['corners']:
-                raise ValueError('no current native STA scenes')
-            folder = Path(arm['folder'])
-            corners = arm['corners']
-            basis = signoff.tool_arm_basis(arm)
-        else:
-            # The normal native caller already selected this STAPostPNR State.
-            # Consume its actual scenes; do not synthesize a legacy receipt.
-            folder = Path(sta_step_dir).resolve(strict=True)
-        state = json.loads((folder / 'state_out.json').read_text())
-        for view in ('nl', 'sdc'):
-            state[view] = str(contract.project_path(project, state[view]))
-        state['sdf'] = {corner: str(contract.project_path(project, path))
-                        for corner, path in state.get('sdf', {}).items()}
-        if (Path(state['nl']).resolve() != netlist.resolve() or
-                Path(state['sdc']).resolve() != sdc.resolve() or
-                {Path(f).resolve() for f in state['sdf'].values()} !=
-                {f.resolve() for f in sdfs}):
-            raise ValueError('GLS and STA do not use the same timed views')
-        if not state['sdf']:
-            raise ValueError('no current native STA scenes')
-        corners = {}
-        for name, sdf in state['sdf'].items():
-            scene = folder / name
-            if (scene.parent != folder or Path(sdf).resolve(strict=True).parent != scene):
-                raise ValueError('SDF is outside its native STA scene')
-            report = scene / 'max.rpt'
-            corners[name] = {'files': {'max.rpt': {'text': report.read_text()}}}
-        basis = {'producer': 'librelane:OpenROAD.STAPostPNR',
-                 'state': str(folder / 'state_out.json'),
-                 'corners': {name: {'max.rpt': str(folder / name / 'max.rpt')}
-                             for name in corners}}
-        clocks = declared_sdc_clocks(sdc, [f.read_text() for f in sdfs])
-        port_map = declared.get('port_map') or {}
-        port = port_map.get(plan['spec']['serial_out'], plan['spec']['serial_out'])
-        clock_port = port_map.get(plan['spec']['clk'], plan['spec']['clk'])
-        named = [c for c in sdc_constraints.create_clocks_in_text(sdc.read_text())
-                 if c['port_name'] == clock_port]
-        if len(named) != 1 or not named[0]['name']:
-            raise ValueError('selected output needs one named SDC clock')
-        clock = named[0]['name']
-        unit_ns = Decimal(str(clocks['unit_s'])) / Decimal('1e-9')
-        period = Decimal(str(clocks['clocks_s'][clock_port])) / Decimal('1e-9')
-        # The clock reader expresses seconds as binary floats. Compare its
-        # value at the emitter's existing 1 ps precision, not float repr bytes.
-        period = (period * 1000).to_integral_value() / 1000
-        if period != Decimal(str(plan['observation']['clock_period_ns'])):
-            raise ValueError('INPUT and current STA clock periods disagree')
-        deadlines = {}
-        for name, row in corners.items():
-            if sta_step_dir is None and row['scope_gaps']:
-                raise ValueError(f'{name}: incomplete native STA scope')
-            values = []
-            for block in re.split(r'(?m)^Startpoint: ', row['files']['max.rpt']['text'])[1:]:
-                endpoint = re.search(r'(?m)^Endpoint: (\S+) \(output port clocked by ([^)]+)\)', block)
-                if not endpoint or endpoint.group(1) != port:
-                    continue
-                required = set(re.findall(r'(?m)^\s*([+-]?[\d.]+)\s+data required time\s*$', block))
-                group = re.search(r'(?m)^Path Group: (\S+)\s*$', block)
-                kind = re.search(r'(?m)^Path Type: (\S+)\s*$', block)
-                if (endpoint.group(2) != clock or not group or group.group(1) != clock or
-                        not kind or kind.group(1) != 'max' or len(required) != 1):
-                    raise ValueError(f'{name}: selected output deadline is ambiguous')
-                values.append(Decimal(required.pop()) * unit_ns)
-            if not values or any(not v.is_finite() or not 0 < v < period for v in values):
-                raise ValueError(f'{name}: selected output has no single-cycle deadline')
-            deadlines[name] = str(min(values))
-        sample = (min(Decimal(v) for v in deadlines.values()) * 1000).to_integral_value(
-            rounding=ROUND_FLOOR) / 1000
-        if sample <= 0:
-            raise ValueError('no representable positive deadline at 1 ps resolution')
-        return {'sample_offset_ns': float(sample), 'output': port, 'clock': clock,
-                'required_time_ns': deadlines, 'basis': basis}
-    except (OSError, KeyError, TypeError, ValueError, ArithmeticError, contract.Refusal) as exc:
-        raise ValueError(f'POSTLAYOUT_OBSERVATION_UNMEASURED: {exc}') from exc
+    ports = declared.get('port_map') or {}
+    spec = plan['spec']
+    return sdc_constraints.bench_output_deadline(
+        sdc.read_text(), ports.get(spec['serial_out'], spec['serial_out']),
+        ports.get(spec['clk'], spec['clk']), plan['observation']['clock_period_ns'])
 
 
 def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
@@ -2936,8 +2898,12 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
     import arith_oracle_tb_gen as arith
     if not declared.get('rebound') or arith._scenario_header(Path(case['path'])) is None:
         return str(case['text']), None
-    record = json.loads((project / CHIP_TOP_RECORD_REL).read_text())
-    wrapper = project / str(record['chip_top_verilog'])
+    record_path = project / CHIP_TOP_RECORD_REL
+    if record_path.is_file():
+        record = json.loads(record_path.read_text())
+        wrapper = project / str(record['chip_top_verilog'])
+    else:
+        wrapper = project / 'work/flow/chip/wrapper.v'
     plan = json.loads(json.dumps(existing_plan if existing_plan is not None
                                  else arith._scenario_header(Path(case['path']))))
     plan['observation']['top'] = declared['dut_module']
@@ -2946,8 +2912,13 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
         plan['observation'][field] = (declared.get('port_map') or {}).get(name, name)
     deadline = _postlayout_output_deadline(project, plan, declared, netlist, sdc, sdfs,
                                            sta_step_dir=sta_step_dir)
+    clocks = declared_sdc_clocks(sdc, [path.read_text() for path in sdfs])
+    arrivals = bench_input_delays('`timescale 1ns/1ps', clocks, sdc.read_text())
+    logical_ports = {chip: core for core, chip in (declared.get('port_map') or {}).items()}
     plan['observation'] = {**plan['observation'],
                            'sample_offset_ns': deadline['sample_offset_ns'],
+                           'input_delays_ns': {logical_ports.get(port, port): float(delay)
+                                               for port, delay in arrivals.items()},
                            'postlayout_deadline': deadline}
     if plan.get('reset_observation'):
         cores = [name for name, (master, _) in _instances(strip_comments(wrapper.read_text())).items()

@@ -1,41 +1,15 @@
 #!/usr/bin/env python3
-r"""spec_selftb_coverage_detect.py — PROGRAM-FIRST self-TB coverage advisory.
+"""spec_selftb_coverage_detect.py — advisory coverage slices from visible input.
 
-GENERAL CORE (benchmark-AGNOSTIC). A whole class of CVDP failures is NOT a wrong
-interface or a dropped requirement — the interface is right and the requirement
-IS in the chain, but the AUTHOR'S OWN self-verification testbench never exercised
-the behavior slice the hidden TB checks, so a functionally-buggy design "passed"
-self-check and shipped. The COVERAGE_GAP residuals:
+A self-testbench can compile while missing required behavior. Read the input's
+signal roles and behavioral clauses to suggest coverage for repeated requests,
+request release, elapsed-time state changes, interrupt acknowledgement and
+nonempty algorithm data. Administrative words alone cannot select a protocol.
+This program reads the prompt only and emits advisory items for AI backup;
+it does not establish any behavior from a grading testbench.
 
-  * signed_adder / vending_machine — a request/ready or handshake FSM whose
-    self-TB drove one transaction and sampled the output on the WRONG phase
-    (a terminal state that never re-arms only shows up under BACK-TO-BACK
-    stimulus + external-checker sampling: drive, DEASSERT, check the pulse on the
-    FOLLOWING clock).
-  * axil_precision_counter — an AXI-Lite register peripheral whose self-TB poked
-    a register but never ADVANCED SIM TIME, so a running counter/elapsed that is
-    wrong-by-time read back "correct" at t=0.
-  * interrupt_controller — an IRQ controller whose author conflated registered
-    pending state, the currently-selected identity, and the active identity
-    that a later ack retires; its self-TB also missed held-request suppression,
-    ack/new-request coincidence, recovery-tail timing, and the N=1 width case.
-  * binary_search_tree_sorting — a "complete the partial FSM/algorithm" task
-    whose self-TB used degenerate (empty/reset) stimulus and asserted only a
-    done flag, never the real data result on a populated structure.
-
-This detector reads the prompt (the design INPUT), classifies which of those
-verification-relevant SHAPES the design has, and injects the matching self-TB
-coverage slices as an ADVISORY requirement into the AI-backup hand-off — so the
-author's close-loop self-check exercises the slice BEFORE emit. It is advisory
-(never a gate/strip), but its directives must follow the input's signal roles;
-unrelated administrative words cannot select a protocol. Reads ONLY the prompt.
-
-Usage:
-    from spec_selftb_coverage_detect import detect_selftb_coverage
-    r = detect_selftb_coverage(prompt)     # -> dict
-
-    python3 spec_selftb_coverage_detect.py --prompt @file.md   # CLI, JSON out
-"""
+API: detect_selftb_coverage(prompt) -> dict.
+CLI: --prompt @file.md prints JSON."""
 from __future__ import annotations
 
 import json

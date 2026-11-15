@@ -4,11 +4,8 @@
 A family of design docs / datasheets / L-doc prompts state a One-Time-Programmable
 (OTP) / fuse facet EXPLICITLY: a set of NAMED fuse fields/registers (each with a
 bit width, an offset/address, or a table row) and a programmability LOCK (a
-write-once / lock bit / "program once" / irreversible mention). The hidden scoring
-testbench exercises exactly those fuse-field reads and lock behaviors, so a
-verification FAILURE on an OTP design is — per the spec-coverage doctrine — almost
-always one of OUR OWN extraction gaps (a stated fuse field we never read out / a
-stated lock we never covered), not an unfixable floor.
+write-once / lock bit / "program once" / irreversible mention). Preserve these explicit
+fields and lock behaviors for input-derived implementation and verification.
 
 This program does the DETERMINISTIC, chip-AGNOSTIC, PROGRAM-FIRST half of that
 job: given a prompt, it extracts the STRUCTURAL OTP skeleton —

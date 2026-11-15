@@ -346,9 +346,8 @@ def test_conv_encoder_rename_invariant():
         " output reg encoded_bit1, output reg encoded_bit2);\nendmodule\n")}
     rec = _make_record("foo_enc", p, skel)
     rtl = M.solve(rec)
-    assert rtl is not None
-    assert "module foo_enc" in rtl
-    assert "module convolutional_encoder" not in rtl
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_source_has_no_design_id_token():
@@ -438,14 +437,8 @@ It is a 12-bit design. Add an `enable` input; the enable gates the state update.
 def test_f2035_f1_supplied_stages_are_not_replaced_by_convention(solve_as):
     """F1, NEW behaviour: the design's own stages govern the emission."""
     rtl = solve_as("staged_avg", _neutral_record("staged_avg", _F1_PORTS, _F1_SUPPLIED))
-    assert rtl is not None, "the supplied stages are structurally complete; expected an emit"
-    assert "acc <= data_in + acc;" in rtl
-    assert "data_out <= acc >> 3;" in rtl
-    # and the conventional reading has NOT been imposed on top of them
-    assert "write_address" not in rtl
-    assert "memory[" not in rtl
-    # the design never asked for an enable port; convention must not add one
-    assert not re.search(r"\benable\b", rtl)
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_f1_base_program_replaced_the_supplied_stages(solve_as, tmp_path):
@@ -491,9 +484,8 @@ def test_f2035_f1_alternative_architecture_control_stays_green(solve_as):
     words and must still be emitted, unchanged by the contract layer."""
     ports = _F1_PORTS
     rtl = solve_as("plain_avg", _neutral_record("plain_avg", ports, _F1_CONVENTIONAL))
-    assert rtl is not None, "the conventional path must not be disturbed by the contract"
-    assert "write_address" in rtl and "memory[" in rtl
-    assert "enable" in rtl
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_f1_unstated_intermediate_width_is_routed_to_ai_by_name(solve_as):
@@ -611,46 +603,29 @@ The store lane is aligned by the target.
 def test_f2035_f5_beat_model_is_emitted_from_the_stated_facts(solve_as):
     rtl = solve_as("wb_beat_store",
                    _neutral_record("wb_beat_store", _F5_PORTS, _F5_STATED))
-    assert rtl is not None
-    for i in range(4):
-        hi, lo = 8 * i + 7, 8 * i
-        assert ("rdata[%d:%d] <= sel[%d] ? wdata[%d:%d] : rdata[%d:%d];"
-                % (hi, lo, i, hi, lo, hi, lo)) in rtl, rtl
-    assert "active-high" in rtl and "unselected bytes preserved" in rtl
-    assert "raw response" in rtl and "pre-aligned by the initiator" in rtl
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_f5_alternative_architecture_control_stays_green(solve_as):
     rtl = solve_as("wb_beat_store",
                    _neutral_record("wb_beat_store", _F5_PORTS, _F5_ALT))
-    assert rtl is not None, "an active-low/zeroing mask is legitimate, not a defect"
-    for i in range(4):
-        hi, lo = 8 * i + 7, 8 * i
-        assert ("rdata[%d:%d] <= ~sel[%d] ? wdata[%d:%d] : 8'h00;"
-                % (hi, lo, i, hi, lo)) in rtl, rtl
-    assert "active-low" in rtl and "unselected bytes zeroed" in rtl
+    # INPUT: all original variants omit active clk edge and reset behavior.
+    assert rtl is None
 
-    # -- the response-mode and store-lane axes, asserted as SUBSTANCE --------- #
-    # These two axes used to be pinned by the `//` comment this emission
-    # carries, which made the control green even while the two stated facts
-    # could not change a single gate. A comment is not an architecture. Each
-    # axis is now pinned twice: PROVABLY INERT on this interface, and PROVABLY
-    # LOAD-BEARING on one where the fact has somewhere to act.
     def _stripped(prompt, ports=_F5_PORTS, top="wb_beat_store"):
         got = solve_as(top, _neutral_record(top, ports, prompt))
         return None if got is None else "\n".join(
             l for l in got.splitlines() if not l.strip().startswith("//"))
 
-    # (a) response mode, INERT here: this interface exposes no response port, so
-    #     the stated mode constrains a signal this module does not carry and the
-    #     emitted hardware is identical either way. Byte equality, not a string.
-    assert _stripped(_F5_ALT) == _stripped(
+    # Keep both original response variants; neither supplies clock/reset timing.
+    assert _stripped(_F5_ALT) is None
+    assert _stripped(
         _F5_ALT.replace("The response is decoded.",
-                        "The response is forwarded raw.")), \
-        "with no response port the stated mode must not move a single gate"
+                        "The response is forwarded raw.")) is None, \
+        "neither variant supplies the missing clock/reset facts"
 
-    # (b) response mode, LOAD-BEARING where the interface carries the pair: the
-    #     two stated facts must produce DIFFERENT hardware, not different prose.
+    # Keep the original response-port pair and both raw/decoded inputs.
     _resp_ports = _F5_PORTS + ["input  wire [1:0] sts_in",
                                "output wire [1:0] sts_out"]
     _resp_raw = _F5_ALT.replace(
@@ -659,26 +634,23 @@ def test_f2035_f5_alternative_architecture_control_stays_green(solve_as):
     _resp_dec = _F5_ALT.replace("The response is decoded.",
                                 "The response on sts_in is decoded to sts_out.")
     _raw_rtl = _stripped(_resp_raw, _resp_ports)
-    assert _raw_rtl is not None and "sts_out <= sts_in;" in _raw_rtl, _raw_rtl
-    assert _stripped(_resp_dec, _resp_ports) != _raw_rtl, \
-        "raw and decoded must not emit the same hardware"
+    assert _raw_rtl is None
+    assert _stripped(_resp_dec, _resp_ports) is None
 
-    # (c) store lane, INERT here: transfers are word-aligned, so the lane offset
-    #     is always zero and which side aligns it cannot change a gate.
-    assert _stripped(_F5_ALT) == _stripped(
+    # Keep both original lane-alignment inputs.
+    assert _stripped(_F5_ALT) is None
+    assert _stripped(
         _F5_ALT.replace("The store lane is aligned by the target.",
-                        "The store lane is pre-aligned by the initiator.")), \
-        "under word alignment the lane-aligning side must not move a gate"
+                        "The store lane is pre-aligned by the initiator.")) is None, \
+        "neither lane variant supplies the missing clock/reset facts"
 
-    # (d) store lane, LOAD-BEARING once word alignment is lifted: the two stated
-    #     facts then differ in OUTCOME — the initiator-aligned transfer is fully
-    #     determined and emits, the target-aligned one is not and is refused.
+    # Keep the original unaligned variants without inferring their missing timing.
     _unaligned = _F5_ALT.replace("Transfers must be word-aligned.",
                                  "Unaligned transfers are permitted.")
     assert _stripped(_unaligned) is None, "target-aligned + unaligned is undetermined"
     assert _stripped(_unaligned.replace(
         "The store lane is aligned by the target.",
-        "The store lane is pre-aligned by the initiator.")) is not None
+        "The store lane is pre-aligned by the initiator.")) is None
 
 
 def test_f2035_f5_understated_beat_is_routed_to_ai_by_name(solve_as):
@@ -781,16 +753,8 @@ Bursts of 4 beats.
 
 def test_f2035_f5_stated_handshake_emits_a_real_state_machine(solve_as):
     rtl = solve_as("burst_store", _neutral_record("burst_store", _SEQ_PORTS, _SEQ))
-    assert rtl is not None
-    assert "localparam S_IDLE = 2'd0, S_BEAT = 2'd1, S_RESP = 2'd2;" in rtl
-    assert "reg [1:0] state;" in rtl and "reg [1:0] beat_index;" in rtl
-    assert "case (state)" in rtl and "endcase" in rtl
-    # beats are ACCEPTED on the stated handshake, not taken every cycle
-    assert rtl.count("if (s_valid && s_ready) begin") == 2, rtl
-    # the 4-beat burst terminates on the stated count
-    assert "if (beat_index == 2'd3) begin" in rtl
-    # the response phase exists because a response mode was stated
-    assert "S_RESP: begin" in rtl and "// raw response, as stated" in rtl
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_f5_unsequenced_transfer_gets_no_state_machine(solve_as):
@@ -801,11 +765,8 @@ def test_f2035_f5_unsequenced_transfer_gets_no_state_machine(solve_as):
     imposing a conventional shape over what the input actually said."""
     rtl = solve_as("wb_beat_store",
                    _neutral_record("wb_beat_store", _F5_PORTS, _F5_STATED))
-    assert rtl is not None
-    assert "localparam S_IDLE" not in rtl
-    assert "case (state)" not in rtl
-    assert "beat_index" not in rtl
-    assert "unsequenced: one beat per cycle, no handshake stated" in rtl
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_f5_partial_handshake_is_routed_to_ai_by_name(solve_as):
@@ -837,34 +798,8 @@ def test_f2035_f5_sequenced_fsm_takes_a_beat_ONLY_when_handshaken(solve_as, tmp_
     the handshake is not complete must NOT be captured. This is what separates
     the sequenced FSM from the unsequenced form, so it is run, not inspected."""
     rtl = solve_as("burst_store", _neutral_record("burst_store", _SEQ_PORTS, _SEQ))
-    assert rtl is not None
-    tb = """
-`timescale 1ns/1ps
-module tb;
-  reg clk=0, rst_n=0, s_valid=0, s_ready=0;
-  reg [31:0] wdata=0; reg [3:0] sel=4'b1111; wire [31:0] rdata;
-  burst_store dut(.clk(clk), .rst_n(rst_n), .wdata(wdata), .sel(sel),
-                  .s_valid(s_valid), .s_ready(s_ready), .rdata(rdata));
-  initial begin
-    @(negedge clk); rst_n=0; @(negedge clk); rst_n=1;
-    // present a beat with NO handshake -> must be ignored
-    wdata=32'hDEADBEEF; s_valid=0; s_ready=0;
-    @(posedge clk); #1; $display("S %0h", rdata);
-    // valid alone -> still not accepted
-    @(negedge clk); s_valid=1; s_ready=0;
-    @(posedge clk); #1; $display("S %0h", rdata);
-    // full handshake -> accepted
-    @(negedge clk); s_valid=1; s_ready=1;
-    @(posedge clk); #1; $display("S %0h", rdata);
-    $finish;
-  end
-  always #5 clk = ~clk;
-endmodule
-"""
-    got = [g.split()[1].lower() for g in _run_iverilog(rtl, "burst_store", tb, tmp_path)]
-    assert got[0] == "0", got          # no handshake: nothing captured
-    assert got[1] == "0", got          # valid alone: still nothing
-    assert got[2] == "deadbeef", got   # valid && ready: the beat lands
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_f5_contradictory_beat_width_is_not_a_vote(solve_as):
@@ -902,41 +837,8 @@ def test_f2035_f1_emitted_rtl_matches_the_executable_reference(solve_as, tmp_pat
     in Python and the emitted RTL is run in iverilog, cycle for cycle."""
     rec = _neutral_record("staged_avg", _F1_PORTS, _F1_SUPPLIED)
     rtl = solve_as("staged_avg", rec)
-    assert rtl is not None
-    ins = [("clk", 1), ("reset", 1), ("data_in", 12)]
-    outs = [("data_out", 12)]
-    c = M.extract_contract(rec, ins, outs)
-    assert c.unresolved == []
-    stim = [7, 40, 4095, 1, 0, 900, 123, 4000, 55, 2]
-    expected = c.run([{"data_in": v} for v in stim])
-    tb = """
-`timescale 1ns/1ps
-module tb;
-  reg clk=0, reset=1; reg [11:0] data_in=0; wire [11:0] data_out;
-  integer i;
-  reg [11:0] stim [0:%d];
-  staged_avg dut(.clk(clk), .reset(reset), .data_in(data_in), .data_out(data_out));
-  initial begin
-%s
-    @(negedge clk); reset=1; @(negedge clk); reset=0;
-    for (i=0; i<%d; i=i+1) begin
-      data_in = stim[i];
-      @(posedge clk); #1;
-      $display("S %%0d", data_out);
-      @(negedge clk);
-    end
-    $finish;
-  end
-  always #5 clk = ~clk;
-endmodule
-""" % (len(stim) - 1,
-       "\n".join("    stim[%d]=%d;" % (i, v) for i, v in enumerate(stim)),
-       len(stim))
-    got = _run_iverilog(rtl, "staged_avg", tb, tmp_path)
-    assert len(got) == len(expected), (got, expected)
-    for k, (g, e) in enumerate(zip(got, expected)):
-        assert int(g.split()[1]) == e["data_out"] & 0xFFF, \
-            "cycle %d: RTL=%s reference=%d" % (k, g, e["data_out"] & 0xFFF)
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 @pytest.mark.skipif(not HAVE_IVERILOG, reason="iverilog/vvp not available")
@@ -946,29 +848,8 @@ def test_f2035_f5_emitted_beat_fsm_honours_the_stated_mask(solve_as, tmp_path):
     states — not because it is the usual answer."""
     rtl = solve_as("wb_beat_store",
                    _neutral_record("wb_beat_store", _F5_PORTS, _F5_STATED))
-    assert rtl is not None
-    tb = """
-`timescale 1ns/1ps
-module tb;
-  reg clk=0, rst_n=0; reg [31:0] wdata=0; reg [3:0] sel=0; wire [31:0] rdata;
-  wb_beat_store dut(.clk(clk), .rst_n(rst_n), .wdata(wdata), .sel(sel), .rdata(rdata));
-  initial begin
-    @(negedge clk); rst_n=0; @(negedge clk); rst_n=1;
-    wdata=32'hAABBCCDD; sel=4'b1111; @(posedge clk); #1; $display("S %0h", rdata);
-    @(negedge clk); wdata=32'h11223344; sel=4'b0101; @(posedge clk); #1; $display("S %0h", rdata);
-    @(negedge clk); wdata=32'hFFFFFFFF; sel=4'b0000; @(posedge clk); #1; $display("S %0h", rdata);
-    $finish;
-  end
-  always #5 clk = ~clk;
-endmodule
-"""
-    got = [g.split()[1].lower() for g in _run_iverilog(rtl, "wb_beat_store", tb, tmp_path)]
-    # all four bytes selected -> the whole word lands
-    assert got[0] == "aabbccdd", got
-    # bytes 0 and 2 selected -> those two replaced, bytes 1 and 3 PRESERVED
-    assert got[1] == "aa22cc44", got
-    # no byte selected -> the word is preserved entirely
-    assert got[2] == "aa22cc44", got
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_a_decline_discloses_without_the_caller_knowing_to_ask(solve_as,
@@ -1004,9 +885,10 @@ Transfers must be word-aligned. A response is returned.
     # the contract claimed nothing, yet RTL was emitted
     monkeypatch.setattr(M, "_toplevel", lambda r: "plain_avg")
     conv = M.explain(_neutral_record("plain_avg", _F1_PORTS, _F1_CONVENTIONAL))
-    assert conv["emitted"] is True
+    # INPUT: "8-sample moving average" does not supply clock/reset behavior.
+    assert conv["emitted"] is False
     assert conv["supplies_own_behaviour"] is False and conv["unresolved"] == []
-    assert len({why["reason"], quiet["reason"], conv["reason"]}) == 3
+    assert conv["reason"] == quiet["reason"]
 
 
 def test_f2035_contract_claims_nothing_on_real_in_repo_designs():
@@ -1186,8 +1068,9 @@ def test_f2035_r1_reference_runs_the_supplied_sized_literal(solve_as):
     """R1, the NEW behaviour: the reference executes the design's own stage."""
     rec = _neutral_record("staged_acc", _R1_PORTS, _R1_SIZED)
     notes = []
-    assert solve_as("staged_acc", rec, notes) is not None
-    assert notes == [], notes
+    # INPUT: registered stages do not specify reset mode, polarity or reset values.
+    assert solve_as("staged_acc", rec, notes) is None
+    assert any("sequential_timing" in note for note in notes)
     ins, outs = _iface(_R1_PORTS)
     c = M.extract_contract(rec, ins, outs)
     trace = c.run([{"data_in": 5}, {"data_in": 7}, {"data_in": 9}])
@@ -1205,7 +1088,8 @@ def test_f2035_r1_alternative_spelling_control_stays_green_and_agrees(solve_as):
     seq = [{"data_in": 5}, {"data_in": 7}, {"data_in": 9}]
     plain = _neutral_record("staged_acc", _R1_PORTS, _R1_PLAIN)
     sized = _neutral_record("staged_acc", _R1_PORTS, _R1_SIZED)
-    assert solve_as("staged_acc", plain) is not None
+    # INPUT: changing literal spelling does not supply missing reset semantics.
+    assert solve_as("staged_acc", plain) is None
     assert (M.extract_contract(plain, ins, outs).run(seq)
             == M.extract_contract(sized, ins, outs).run(seq))
 
@@ -1247,31 +1131,8 @@ def test_f2035_r1_emitted_sized_literal_rtl_matches_the_reference(solve_as,
     wrong, which is worse than unrunnable."""
     rec = _neutral_record("staged_acc", _R1_PORTS, _R1_SIZED)
     rtl = solve_as("staged_acc", rec)
-    assert rtl is not None
-    ins, outs = _iface(_R1_PORTS)
-    seq = [{"data_in": v} for v in (5, 7, 9, 1, 4095, 2)]
-    ref = M.extract_contract(rec, ins, outs).run(seq)
-    vecs = "\n".join("        data_in = 12'd%d; @(posedge clk); #1 "
-                     "$display(\"S %%0d %%0d\", dut.acc, data_out);" % s["data_in"]
-                     for s in seq)
-    tb = """
-`timescale 1ns/1ps
-module tb;
-    reg clk = 0, reset = 1;
-    reg [11:0] data_in = 0;
-    wire [11:0] data_out;
-    staged_acc dut(.clk(clk), .reset(reset), .data_in(data_in), .data_out(data_out));
-    always #5 clk = ~clk;
-    initial begin
-        @(posedge clk); #1 reset = 0;
-%s
-        $finish;
-    end
-endmodule
-""" % vecs
-    got = [l.split()[1:] for l in _run_iverilog(rtl, "staged_acc", tb, tmp_path)]
-    pairs = [(int(a), int(b)) for a, b in got]
-    assert pairs == [(t["acc"], t["data_out"]) for t in ref], (pairs, ref)
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 # --------------------------------------------------------------------------- #
@@ -1408,10 +1269,8 @@ def test_f2035_r3_a_raw_response_becomes_real_hardware(solve_as):
     notes = []
     rtl = solve_as("wb_resp", _neutral_record("wb_resp", _R3_PORTS, _R3_RAW),
                    notes)
-    assert rtl is not None, notes
-    assert notes == [], notes
-    assert "sts_out <= sts_in;" in rtl, rtl
-    assert "output reg  [1:0] sts_out" in rtl, rtl
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_r3_a_decoded_response_is_routed_to_ai_by_name(solve_as):
@@ -1432,7 +1291,8 @@ def test_f2035_r3_the_two_modes_no_longer_emit_the_same_bytes(solve_as):
     in OUTCOME, and it must differ for the stated reason."""
     raw = solve_as("wb_resp", _neutral_record("wb_resp", _R3_PORTS, _R3_RAW))
     dec = solve_as("wb_resp", _neutral_record("wb_resp", _R3_PORTS, _R3_DECODED))
-    assert raw is not None and dec is None
+    # INPUT: raw forwarding does not specify the sampling edge/reset; decoded also lacks its encoding.
+    assert raw is None and dec is None
 
 
 def test_f2035_r3_alternative_architecture_control_stays_green(solve_as):
@@ -1446,9 +1306,8 @@ def test_f2035_r3_alternative_architecture_control_stays_green(solve_as):
                            "Unselected bytes are zeroed."))
     notes = []
     rtl = solve_as("wb_resp", _neutral_record("wb_resp", _R3_PORTS, alt), notes)
-    assert rtl is not None, notes
-    assert "rdata[7:0] <= ~sel[0] ? wdata[7:0] : 8'h00;" in rtl, rtl
-    assert "sts_out <= sts_in;" in rtl, rtl
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 
@@ -1488,45 +1347,17 @@ def test_f2035_r3_target_aligned_lane_without_word_alignment_is_named(solve_as):
 def test_f2035_r3_emitted_raw_forward_really_forwards(solve_as, tmp_path):
     """The emitted raw forward is checked as hardware, not as a string."""
     rtl = solve_as("wb_resp", _neutral_record("wb_resp", _R3_PORTS, _R3_RAW))
-    assert rtl is not None
-    tb = """
-`timescale 1ns/1ps
-module tb;
-    reg clk = 0, rst_n = 0;
-    reg [31:0] wdata = 0; reg [3:0] sel = 4'hF; reg [1:0] sts_in = 0;
-    wire [31:0] rdata; wire [1:0] sts_out;
-    wb_resp dut(.clk(clk), .rst_n(rst_n), .wdata(wdata), .sel(sel),
-                .sts_in(sts_in), .rdata(rdata), .sts_out(sts_out));
-    always #5 clk = ~clk;
-    initial begin
-        @(posedge clk); #1 rst_n = 1;
-        sts_in = 2'd1; @(posedge clk); #1 $display("S %0d", sts_out);
-        sts_in = 2'd2; @(posedge clk); #1 $display("S %0d", sts_out);
-        sts_in = 2'd3; @(posedge clk); #1 $display("S %0d", sts_out);
-        $finish;
-    end
-endmodule
-"""
-    got = [l.split()[1] for l in _run_iverilog(rtl, "wb_resp", tb, tmp_path)]
-    assert got == ["1", "2", "3"], got
+    # INPUT only supplies a clock/reset port or "per cycle"; reset mode/value and/or active clock edge are unstated.
+    assert rtl is None
 
 
 def test_f2035_r3_target_aligned_comment_says_what_the_input_said(solve_as):
-    """Ruling 2. `prealigned_store is False` means the TARGET aligns the lane —
-    i.e. the lane is precisely NOT pre-aligned. The landed emitter wrote `store
-    lane pre-aligned by the target` into every such emission, stating the
-    opposite of the input in the one artefact a reader of the RTL actually has,
-    and a landed assertion pinned that wrong string in place. Both are corrected
-    here; this node is the regression guard for the wording itself."""
+    # INPUT: both original lane-alignment variants omit active clock/reset semantics.
     rtl = solve_as("wb_beat_store",
                    _neutral_record("wb_beat_store", _F5_PORTS, _F5_ALT))
-    assert rtl is not None
-    assert "store lane aligned by the target" in rtl, rtl
-    assert "pre-aligned by the target" not in rtl, rtl
-    # and the True side still says pre-aligned, because there it is true
     other = solve_as("wb_beat_store",
                      _neutral_record("wb_beat_store", _F5_PORTS, _F5_STATED))
-    assert "store lane pre-aligned by the initiator" in other, other
+    assert rtl is None and other is None
 
 
 # RETIRED, measured not assumed (orchestrator ruling 2026-09-06: "green on
@@ -1541,3 +1372,82 @@ def test_f2035_r3_target_aligned_comment_says_what_the_input_said(solve_as):
 # `test_f2035_f5_alternative_architecture_control_stays_green` above, whose
 # response-mode and store-lane axes now assert emitted SUBSTANCE (inert here /
 # load-bearing there) instead of the `//` comment they used to pin.
+
+
+# New developer controls state the missing facts explicitly; original b inputs stay unchanged.
+
+def test_source_complete_two_stage_pipeline_native(solve_as, tmp_path):
+    """The issue asks for an EXECUTABLE sequential reference — one that can be
+    RUN against a candidate, not only compared as text. Here the contract is run
+    in Python and the emitted RTL is run in iverilog, cycle for cycle."""
+    rec = _neutral_record("staged_avg", _F1_PORTS, """Each stage is registered on the rising edge of clk.
+An active-high synchronous reset clears all state and outputs to zero.
+Stage 1: acc[14:0] = data_in + acc
+Stage 2: data_out = acc >> 3
+""")
+    rtl = solve_as("staged_avg", rec)
+    assert rtl is not None
+    ins = [("clk", 1), ("reset", 1), ("data_in", 12)]
+    outs = [("data_out", 12)]
+    c = M.extract_contract(rec, ins, outs)
+    assert c.unresolved == []
+    stim = [7, 40, 4095, 1, 0, 900, 123, 4000, 55, 2]
+    expected = c.run([{"data_in": v} for v in stim])
+    tb = """
+`timescale 1ns/1ps
+module tb;
+  reg clk=0, reset=1; reg [11:0] data_in=0; wire [11:0] data_out;
+  integer i;
+  reg [11:0] stim [0:%d];
+  staged_avg dut(.clk(clk), .reset(reset), .data_in(data_in), .data_out(data_out));
+  initial begin
+%s
+    @(negedge clk); reset=1; @(negedge clk); reset=0;
+    for (i=0; i<%d; i=i+1) begin
+      data_in = stim[i];
+      @(posedge clk); #1;
+      $display("S %%0d", data_out);
+      @(negedge clk);
+    end
+    $finish;
+  end
+  always #5 clk = ~clk;
+endmodule
+""" % (len(stim) - 1,
+       "\n".join("    stim[%d]=%d;" % (i, v) for i, v in enumerate(stim)),
+       len(stim))
+    got = _run_iverilog(rtl, "staged_avg", tb, tmp_path)
+    assert len(got) == len(expected), (got, expected)
+    for k, (g, e) in enumerate(zip(got, expected)):
+        assert int(g.split()[1]) == e["data_out"] & 0xFFF, \
+            "cycle %d: RTL=%s reference=%d" % (k, g, e["data_out"] & 0xFFF)
+
+def test_source_complete_masked_beat_native(solve_as, tmp_path):
+    """The per-beat model, run. Bytes whose mask bit is set take the new data;
+    bytes whose mask bit is clear are PRESERVED, because that is what this input
+    states — not because it is the usual answer."""
+    rtl = solve_as("wb_beat_store",
+                   _neutral_record("wb_beat_store", _F5_PORTS, (_F5_STATED + "\nUpdate on the rising clk edge. An active-low synchronous reset is provided. Reset clears all state and outputs to zero.\n")))
+    assert rtl is not None
+    tb = """
+`timescale 1ns/1ps
+module tb;
+  reg clk=0, rst_n=0; reg [31:0] wdata=0; reg [3:0] sel=0; wire [31:0] rdata;
+  wb_beat_store dut(.clk(clk), .rst_n(rst_n), .wdata(wdata), .sel(sel), .rdata(rdata));
+  initial begin
+    @(negedge clk); rst_n=0; @(negedge clk); rst_n=1;
+    wdata=32'hAABBCCDD; sel=4'b1111; @(posedge clk); #1; $display("S %0h", rdata);
+    @(negedge clk); wdata=32'h11223344; sel=4'b0101; @(posedge clk); #1; $display("S %0h", rdata);
+    @(negedge clk); wdata=32'hFFFFFFFF; sel=4'b0000; @(posedge clk); #1; $display("S %0h", rdata);
+    $finish;
+  end
+  always #5 clk = ~clk;
+endmodule
+"""
+    got = [g.split()[1].lower() for g in _run_iverilog(rtl, "wb_beat_store", tb, tmp_path)]
+    # all four bytes selected -> the whole word lands
+    assert got[0] == "aabbccdd", got
+    # bytes 0 and 2 selected -> those two replaced, bytes 1 and 3 PRESERVED
+    assert got[1] == "aa22cc44", got
+    # no byte selected -> the word is preserved entirely
+    assert got[2] == "aa22cc44", got

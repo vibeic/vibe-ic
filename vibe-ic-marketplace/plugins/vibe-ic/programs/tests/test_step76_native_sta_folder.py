@@ -247,6 +247,8 @@ def test_native_reader_refuses_unmeasured_setup_corner(tmp_path, value):
 
 def test_native_case_runs_without_requalifying_the_tool(tmp_path, monkeypatch):
     project, folder, _ = native_project(tmp_path)
+    import flow_native_adapters
+    monkeypatch.setattr(flow_native_adapters, 'container_cpus', lambda: 8)
     monkeypatch.setattr(PST, 'prepare_arm', lambda *a, **kw: {'prepared': 'native inputs'})
     seen = []
     def simulate(arm, **kwargs):
@@ -259,3 +261,63 @@ def test_native_case_runs_without_requalifying_the_tool(tmp_path, monkeypatch):
     assert 'slow_scene' in result['corners']
     assert seen == [{'workers': 3, 'characterize': False}] * len(result['corners'])
     assert (project / 'reports/phase3/spice_correlation.json').is_file()
+
+
+def test_single_cpu_runs_all_native_paths_without_overlapping(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import threading
+    import time
+
+    if not shutil.which('ngspice'):
+        pytest.skip('Native ngspice is required')
+    project, folder, _ = native_project(tmp_path)
+    import flow_native_adapters
+    monkeypatch.setattr(flow_native_adapters, 'container_cpus', lambda: 1)
+    monkeypatch.setattr(PST, 'transient_step_s', lambda *_: (1e-11, 1e-11))
+    monkeypatch.setattr(PST, 'path_stages', lambda *_: [])
+    gate = threading.Lock()
+    active = peak = calls = 0
+
+    def native(_image, _project, _mounts, argv, cwd):
+        nonlocal active, peak, calls
+        with gate:
+            active += 1
+            calls += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(.1)  # ensure overlapping invocations are observable
+            return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+        finally:
+            with gate:
+                active -= 1
+
+    monkeypatch.setattr(PST, '_docker', native)
+    def prepare(_project, _image, _state, corner, **kwargs):
+        assert kwargs['paths'] == 3
+        directory = tmp_path / 'cases' / corner
+        directory.mkdir(parents=True, exist_ok=True)
+        prepared = []
+        for index in range(1, 4):
+            deck = directory / f'path_{index}.sp_1.sp'
+            deck.write_text('Native CPU budget\nVin in 0 PULSE(0 1 1n 100p 100p 2n 10n)\n'
+                            'R1 in out 1000\nC1 out 0 100f\n'
+                            '.tran 10p 10n\n.print tran v(in) v(out)\n.end\n')
+            (directory / f'path_{index}.measure.sp_1.sp').write_text(
+                '.measure tran stage1_in_delay_out\n'
+                '+trig v(in) val=0.5 RISE=last\n+targ v(out) val=0.5 RISE=last\n')
+            sta = {'startpoint': 'in', 'endpoint': 'out', 'path_delay_ns': .1,
+                   'start_row': {'pin': 'in', 'tr': '^'},
+                   'rows': [{'pin': 'out', 'tr': '^'}], 'endpoint_transition': 'rise'}
+            prepared.append({'path': index, 'parsed': sta, 'deck': deck, 'wps_fail': [], 'dcalc': {}})
+        return {'simulator': 'ngspice', 'header': {}, 'image': 'native',
+                'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'liberty_text': '',
+                'ocv_late_derate': 1.0, 'prepared': prepared}
+
+    monkeypatch.setattr(PST, 'prepare_arm', prepare)
+    result = PST.run_case_correlation(project, BF.IMAGE, project / 'fixture_pdk',
+                                       'neutral', sta_step_dir=folder)
+    assert len(result['paths']) == 3 * len(result['corners'])
+    assert all(path['status'] == 'MEASURED' for path in result['paths'])
+    assert calls == len(result['paths'])
+    assert peak == 1

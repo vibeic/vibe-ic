@@ -1,0 +1,5 @@
+{
+  "input": {
+    "prompt": "Design a module named response_store.\nModule name: response_store\nDesign a single-port synchronous RAM named response_store.\nThe RAM has a depth of 4 words, each word 8 bits wide. It has no reset port.\nAt each posedge clk, when we=1, write data_in into the selected addr.\nThe synchronous read uses read-before-write semantics, including a simultaneous write to the same address.\nThe read responds at the same rising edge that samples the address.\nPrecisely, sampled_word[j] is the word at addr sampled just before edge j, before any write at that edge.\nAfter edge j, data_out equals sampled_word[j].\nBefore a location is written its value is unspecified.\n\n## Inputs\n- clk (1 bit)\n- we (1 bit)\n- addr (2 bits)\n- data_in (8 bits)\n## Outputs\n- data_out (8 bits)\n"
+  }
+}

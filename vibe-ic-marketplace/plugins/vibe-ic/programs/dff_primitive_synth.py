@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""dff_primitive_synth.py — DETERMINISTIC emitter for the canonical single-bit
-D-FLIP-FLOP primitive (optionally with an active-high SYNCHRONOUS reset).
-
-A recurring atomic spec form is the textbook D flip-flop:
-
-    "The module should implement a single D flip-flop."
-    "The module should implement a simple D flip flop with active high
-     synchronous reset (reset output to 0)."
-
-i.e. a clocked register `q <= d` (with `q <= 0` when a synchronous reset is
-asserted). This solver emits ONLY that structural primitive and SKIPs (returns
-None, §4.05) on any deviation, so it can never emit a wrong machine. The emit is
-VERIFIED against the official testbench by the caller: this module is a member
-of `deterministic_emit_chain.EMITTERS`, and `try_emit(..., verify=<oracle>)`
-DISCARDS an emit the oracle refuses and moves to the next emitter, so a
-convention mismatch can never be banked. (The named caller used to be
-`verilogeval_tier_pipeline --verify`; that pipeline is deleted and the chain is
-where the rule lives now.)
-
-Public API
-    synth(text, top="TopModule") -> str|None    # registry generator shape
-"""
+"""Emit input-specified single-bit register structures, or return None."""
 from __future__ import annotations
 
 import re
@@ -112,31 +91,9 @@ def synth(text: str, top: str = "TopModule") -> Optional[str]:
         if p.name.lower() not in accounted:
             return None
 
-    if reset_name:
-        body = (f"  always @(posedge {clk}) begin\n"
-                f"    if ({reset_name})\n"
-                f"      q <= 1'b0;\n"
-                f"    else\n"
-                f"      q <= d;\n"
-                f"  end\n")
-        rst_decl = f"  input {reset_name},\n"
-        head = "// program-SOLVED D-FF primitive (active-high synchronous reset-to-0)."
-    else:
-        body = (f"  always @(posedge {clk})\n"
-                f"    q <= d;\n")
-        rst_decl = ""
-        head = "// program-SOLVED D-FF primitive (q <= d on posedge clk)."
+    from dff_edge_synth import synth as emit_register
+    return emit_register(text, top)
 
-    return (
-        f"{head}\n"
-        f"module {top} (\n"
-        f"  input {clk},\n"
-        f"  input d,\n"
-        f"{rst_decl}"
-        f"  output reg q\n"
-        f");\n"
-        f"{body}"
-        f"endmodule\n")
 
 
 def main(argv=None) -> int:

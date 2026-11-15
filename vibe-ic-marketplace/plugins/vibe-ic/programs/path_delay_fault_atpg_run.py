@@ -92,6 +92,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -301,8 +302,8 @@ def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
     L.append("  output ok;")
     for b, _, _ in pairs:
         L.append(f"  wire {_cid(b)}_f1d, {_cid(b)}_g2d;")
-    for n, _ in prim_out:
-        L.append(f"  wire {n}_f1, {n}_g2;")
+    for n, r in prim_out:
+        L.append(f"  wire {r + ' ' if r else ''}{n}_f1, {n}_g2;")
 
     def instance(iname, q_of, dsuf, posuf):
         c = [f".{n}({n})" for n, _ in prim_in]
@@ -429,14 +430,9 @@ def _run_opensta_paths(project: Path, sta_netlist: str, sdc: str, spef: str,
     `sta_liberties`, when given, are the cell libraries LibreLane's
     STAPostPNR read for the graded corner; they replace `liberty` for timing
     only."""
-    read_libs = []
-    extra = []
-    for lib in (sta_liberties or [liberty]):
-        liberty_ctr, lib_mount = _tdf._resolve_liberty_mount(project, lib)
-        read_libs.append(f"read_liberty {liberty_ctr}\n")
-        if lib_mount and lib_mount not in extra:
-            extra.append(lib_mount)
-    extra = extra or None
+    resolved, mounts = _tdf._resolve_liberties(project, sta_liberties or liberty, pdk_dir)
+    read_libs = [f"read_liberty {path}\n" for path in resolved]
+    extra = mounts or None
     rpt_rel = "phase2/stage2/dft/pdf/sta_paths.rpt"
     (project / rpt_rel).parent.mkdir(parents=True, exist_ok=True)
     tcl_rel = "phase2/stage2/dft/pdf/_pdf_sta.tcl"
@@ -478,7 +474,10 @@ def _parse_period_ns(project: Path, sdc: str) -> float | None:
 
 
 def _build_pdf_batch(flat_rel: str, miters_rel: str, specs: list,
-                     prim_in_names: list[str], select_solver: str = "") -> str:
+                     prim_in_names: list[str], select_solver: str = "", *,
+                     model_directory: str | None = None,
+                     show_signals: list[str] | None = None,
+                     capture_controls: dict[str, int] | None = None) -> str:
     """One Yosys script that solves every (path, variant) miter in a single
     process via design -save/-load. Each entry: reload base, select the miter
     module, flatten, mark, `sat -prove ok 0` with the primary inputs -show'd so
@@ -490,16 +489,19 @@ def _build_pdf_batch(flat_rel: str, miters_rel: str, specs: list,
     large LOC miters here (and DT3/SDD reuses these verdicts verbatim, so this
     fix covers DT2 AND DT3). `-select-solver` is EMPTY → built-in engine
     (unchanged) on an image without the backend. chip/PDK/vendor-AGNOSTIC."""
-    show = " ".join(f"-show {n}" for n in prim_in_names)
+    show = " ".join(f"-show {n}" for n in (show_signals or prim_in_names))
+    controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
     sel = f"-select-solver {select_solver} " if select_solver else ""
     L = [f"read_verilog /work/{flat_rel} /work/{miters_rel}", "design -save base"]
     for idx, variant, mod in specs:
+        export = (f" -dump_json /work/{model_directory}/{idx}.json"
+                  if model_directory and variant == "nr" else "")
         L += [
             "design -load base",
             f"hierarchy -top {mod}",
             "flatten",
             f"log VIBEICPDF {idx} {variant}",
-            f"sat -prove ok 0 {sel}{show}".rstrip(),
+            f"sat -prove ok 0 {sel}{controls} {show}{export}".rstrip(),
         ]
     return "\n".join(L) + "\n"
 
@@ -543,9 +545,10 @@ def _timing_inputs_present(project: Path, sta_netlist: str, sdc: str,
 def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
                  sta_netlist: str, sdc: str, spef: str, liberty: str,
                  top: str, clock: str, dff_cells: str | None, k: int,
-                 floor: float, timing_fraction: float, pdk_dir: Path | None,
+                 floor: float | None, timing_fraction: float, pdk_dir: Path | None,
                  timeout: int = 1800,
-                 timing_source: dict | None = None) -> tuple[int, dict]:
+                 timing_source: dict | None = None,
+                 capture_controls: dict[str, int] | None = None) -> tuple[int, dict]:
     """Full PDF ATPG producer. Returns (exit_code, report_dict).
 
     `timing_source` is `librelane_contract.post_pnr_timing_inputs`'s answer
@@ -580,8 +583,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
 
     # 0. AUTHORITATIVE FLOP IDENTIFICATION (shared with DT1) — the design's own
     # Liberty says which cells hold state; their names do not.
+    logic_libraries = (timing_source or {}).get("liberties") or liberty
     lib_text, lib_source = _tdf._liberty_structure_text(
-        project, liberty, pdk_dir, timeout=min(timeout, 120))
+        project, logic_libraries, pdk_dir, timeout=min(timeout, 120))
     lib_seq = _tdf._far.liberty_sequential_cells(lib_text) if lib_text else set()
     base["liberty_source"] = lib_source
     base["liberty_sequential_cells_declared"] = len(lib_seq)
@@ -598,16 +602,11 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     if (project / flat_rel).exists() and (project / flat_rel).stat().st_size > 0:
         base["gate_levelise"] = f"reused existing flat core: {flat_rel}"
     else:
-        liberty_ctr, lib_mount = _tdf._resolve_liberty_mount(project, liberty)
-        # The corner libraries STAPostPNR read also model the netlist's pad
-        # cells; without them a padded top cannot be levelised.
-        if (timing_source or {}).get("liberties"):
-            liberty_ctr = list(timing_source["liberties"])
-            lib_mount = None
+        resolved, mounts = _tdf._resolve_liberties(project, logic_libraries, pdk_dir)
+        liberty_ctr = resolved[0] if len(resolved) == 1 else list(resolved)
         ok, msg = _tdf._gate_levelise(
             project, cut_rel, liberty_ctr, top, flat_rel, pdk_dir,
-            timeout=min(timeout, 300),
-            extra_mounts=([lib_mount] if lib_mount else None))
+            timeout=min(timeout, 300), extra_mounts=mounts or None)
         base["gate_levelise"] = msg
         if not ok:
             base.update({"verdict": "ERROR", "status": "ERROR", "reasons": [msg]})
@@ -731,16 +730,27 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
 
     (project / miters_rel).write_text("\n".join(miters))
     base["sat_solver"] = "native default"
-    batch = _build_pdf_batch(flat_rel, miters_rel, specs, prim_in_names)
+    model_directory = _tdf._native_model_directory(project, pdf_dir)
+    model_ports = _tdf._loc_model_ports(prim_in, prim_out, pairs)
+    model_ports["capture_controls"] = dict(capture_controls or {})
+    batch = _build_pdf_batch(flat_rel, miters_rel, specs, prim_in_names,
+                             model_directory=model_directory,
+                             show_signals=_tdf._loc_model_signals(model_ports),
+                             capture_controls=capture_controls)
     batch = _tdf._local_script(project, batch, pdk_dir)
     batch_rel = "phase2/stage2/dft/pdf/_pdf_batch.ys"
     (project / batch_rel).write_text(batch)
     ec, out, err = _tdf._run_in_docker(
-        project, f"yosys /work/{batch_rel}", timeout=timeout, pdk_dir=pdk_dir)
+        project, "yosys " + shlex.quote(f"/work/{batch_rel}"), timeout=timeout, pdk_dir=pdk_dir)
     log = out + "\n" + err
-    (pdf_dir / "sat_run.log").write_text(log[-300000:])
+    (pdf_dir / "sat_run.log").write_text(log)
 
     verdicts, examples = _parse_pdf_batch_log(log, specs, prim_in_names)
+    model_ports.update(_tdf._native_model_files(project, [
+        {"idx": str(idx), "variant": "nr", "path": f"{model_directory}/{idx}.json"}
+        for idx, variant, _ in specs
+        if variant == "nr" and verdicts.get((str(idx), variant)) == "DET"]))
+    base["native_two_pattern_models"] = model_ports
     if ec:
         base.update({"verdict": "ERROR", "status": "ERROR",
                      "reasons": [f"PDF SAT failed (yosys exit {ec})",
@@ -768,7 +778,8 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     cov = pdf_coverage_math(path_records, period_ns, timing_fraction)
     base.update(cov)
     sens_cov = cov["pdf_sensitised_coverage_pct"]
-    ge_floor = (sens_cov is not None and sens_cov >= floor)
+    ge_floor = None if floor is None else (sens_cov is not None and sens_cov >= floor)
+    status = "NOT_MEASURED" if floor is None and sens_cov is None else "FAIL" if ge_floor is False else "PASS"
     base.update({
         "ge_floor": ge_floor,
         "path_records": path_records,
@@ -783,9 +794,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
                 round(selected[0]["arrival"] / period_ns, 4)
                 if period_ns else None),
         }),
-        "verdict": "PASS" if ge_floor else "FAIL",
-        "status": "PASS" if ge_floor else "FAIL",
-        "reasons": ([] if ge_floor else [
+        "verdict": status,
+        "status": status,
+        "reasons": ([] if ge_floor is not False else [
             f"PDF sensitised coverage {sens_cov}% < floor {floor}% "
             f"(sensitised {cov['sensitised_paths']}/{cov['testable_paths']} "
             f"testable; {cov['graded_paths']} graded top-K; robust "
@@ -793,7 +804,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
             f"excluded; aborted {cov['aborted_paths']} counted as "
             "non-covered)"]),
     })
-    return (0 if ge_floor else 1), base
+    return (2 if status == "NOT_MEASURED" else 1 if status == "FAIL" else 0), base
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -825,12 +836,17 @@ def main(argv: list[str] | None = None) -> int:
                         "netlist's name/first module when omitted)")
     p.add_argument("--dff-cells", default=None,
                    help="Flop cells for `fault cut` (auto-detected if omitted)")
+    p.add_argument("--capture-control", action="append", type=_tdf._capture_control, default=[],
+                   help="Fix a documented capture-mode input as NAME=0 or NAME=1; may be repeated.")
     p.add_argument("--k", type=int, default=DEFAULT_K,
                    help=f"Number of longest paths to grade (DISCLOSED; default "
                         f"{DEFAULT_K}; <=0 = all LOC-launchable)")
-    p.add_argument("--floor", type=float, default=PDF_FLOOR_DEFAULT,
+    coverage = p.add_mutually_exclusive_group()
+    coverage.add_argument("--floor", type=float, default=PDF_FLOOR_DEFAULT,
                    help=f"PDF sensitised-coverage floor %% over the top-K "
                         f"(chosen, DISCLOSED; default {PDF_FLOOR_DEFAULT:.0f})")
+    coverage.add_argument("--observe-only", action="store_true",
+                          help="Report measured coverage without an acceptance target.")
     p.add_argument("--timing-fraction", type=float,
                    default=TIMING_FRACTION_DEFAULT,
                    help=f"Min arrival/period for an at-speed-meaningful path "
@@ -923,9 +939,10 @@ def main(argv: list[str] | None = None) -> int:
         project, netlist_rel=args.netlist, cut_rel=args.cut_netlist,
         flat_rel=args.flat_core, sta_netlist=args.sta_netlist, sdc=args.sdc,
         spef=args.spef, liberty=args.liberty, top=args.top, clock=args.clock,
-        dff_cells=args.dff_cells, k=args.k, floor=args.floor,
+        dff_cells=args.dff_cells, k=args.k, floor=None if args.observe_only else args.floor,
         timing_fraction=args.timing_fraction, pdk_dir=pdk_dir,
-        timeout=args.timeout, timing_source=timing_source)
+        timeout=args.timeout, timing_source=timing_source,
+        capture_controls=dict(args.capture_control))
 
     if args.json:
         json_path = Path(args.json)

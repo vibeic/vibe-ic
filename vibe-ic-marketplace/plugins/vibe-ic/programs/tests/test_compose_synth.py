@@ -293,3 +293,65 @@ endmodule
     assert cp.returncode == 0, f"iverilog compile failed: {cp.stderr}"
     rp = subprocess.run(["vvp", str(vf)], capture_output=True, text=True)
     assert "ALL_PASS" in rp.stdout, f"functional FAIL: {rp.stdout}"
+
+
+@pytest.mark.parametrize('top,width,count,active_low', [
+    ('delta_sum', 5, 2, True), ('quartz_sum', 7, 4, False),
+])
+@pytest.mark.parametrize('latency', [2, 3, 4, None, 'conflict'])
+def test_source_latency_capability_and_native_two_cycle_contract(
+        tmp_path, top, width, count, active_low, latency):
+    """Only input fields are supplied; accepting edge is explicitly cycle one."""
+    sentence = ('The module introduces a total latency of two clock cycles: one\n'
+                'cycle for registering the input data, and another for registering the output sum.')
+    timing = ('' if latency is None else
+              'The total latency of 2 clock cycles conflicts with latency of 3 clock cycles.'
+              if latency == 'conflict' else
+              f'The total latency of {latency} clock cycles includes the accepting edge as cycle 1.')
+    prompt = (_CASCADE_PROMPT.replace('cascaded_adder', top)
+              .replace('default = 16', f'default = {width}')
+              .replace('default = 4', f'default = {count}')
+              .replace(sentence, timing))
+    if not active_low:
+        prompt = prompt.replace('rst_n', 'rst').replace('active-low', 'active-high').replace('When low', 'When high')
+    record = {'input': {'prompt': prompt, 'context': {}}}
+    rtl = C.solve(record)
+    if latency != 2:
+        assert rtl is None, f'unsupported source latency={latency}: emitter returned RTL instead of author handoff'
+        return
+    assert rtl is not None
+    assert shutil.which('iverilog') and shutil.which('vvp'), 'native Icarus required'
+    reset = 'rst_n' if active_low else 'rst'
+    asserted, released = (0, 1) if active_low else (1, 0)
+    total_width = width * count
+    out_width = width + (count - 1).bit_length()
+    maximum = (1 << width) - 1
+    packed = sum(maximum << (i * width) for i in range(count))
+    tb = f'''module tb;
+      reg clk=0, reset={asserted}, i_valid=0;
+      reg [{total_width-1}:0] i_data=0;
+      wire o_valid; wire [{out_width-1}:0] o_data;
+      {top} dut(.clk(clk), .{reset}(reset), .i_valid(i_valid),
+                .i_data(i_data), .o_valid(o_valid), .o_data(o_data));
+      initial begin
+        #2; clk=1; #1;
+        if(o_valid !== 0 || o_data !== 0) $fatal(1,"RESET_MISMATCH");
+        clk=0; reset={released}; i_valid=1; i_data={total_width}'d{packed};
+        #4; clk=1; #1;
+        if(o_valid !== 0) $fatal(1,"LATENCY_MISMATCH cycle=1");
+        #4; clk=0; i_valid=0;
+        #4; clk=1; #1;
+        if(o_valid !== 1 || o_data !== {out_width}'d{maximum*count})
+          $fatal(1,"LATENCY_OR_SUM_MISMATCH cycle=2");
+        #4; clk=0; #4; clk=1; #1;
+        if(o_valid !== 0) $fatal(1,"VALID_PULSE_MISMATCH");
+        $display("INPUT_CONTRACT_PASS observed_cycle=2"); $finish;
+      end
+    endmodule'''
+    source, executable = tmp_path / 'input_contract.sv', tmp_path / 'input_contract.vvp'
+    source.write_text(rtl + '\n' + tb)
+    build = subprocess.run(['iverilog', '-g2012', '-s', 'tb', '-o', str(executable), str(source)], capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr
+    result = subprocess.run(['vvp', str(executable)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'INPUT_CONTRACT_PASS observed_cycle=2' in result.stdout

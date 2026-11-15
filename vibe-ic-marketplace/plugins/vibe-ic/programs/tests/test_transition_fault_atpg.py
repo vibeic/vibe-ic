@@ -61,12 +61,42 @@ def test_parse_cut_ports_classifies_primary_and_pseudo():
 
 
 def test_enumerate_fault_sites_scalar_internal_only():
-    sites = tdf.enumerate_fault_sites(CUT)
+    native_module = {
+        "ports": {"clk": {"bits": [2]}, "p": {"bits": [3]}, "_392_": {"bits": [4]}},
+        "cells": {"driver": {"port_directions": {"Y": "output"}, "connections": {"Y": [5, 6]}}},
+        "netnames": {"_000_": {"bits": [5]}, "_001_": {"bits": [6]},
+                     "busnet": {"bits": [5, 6, 7, 8]}},
+    }
+    sites = tdf.enumerate_fault_sites(CUT, native_module)
     raw = {s.lstrip("\\") for s in sites}
     assert "_000_" in raw and "_001_" in raw
     assert "busnet" not in raw          # buses excluded
     assert "p" not in raw and "clk" not in raw  # ports excluded
     assert "_392_" not in raw           # pseudo-PI port excluded
+
+
+def test_fault_site_inventory_never_drops_an_unmapped_scalar_wire():
+    module = {"ports": {},
+              "cells": {"gate": {"port_directions": {"Y": "output"}, "connections": {"Y": [2]}}},
+              "netnames": {"known": {"bits": [2]}}}
+    with pytest.raises(tdf._FaultSiteError, match="missing"):
+        tdf.enumerate_fault_sites("wire known;\nwire missing;\n", module)
+
+
+def test_fault_site_inventory_requires_native_output_direction():
+    module = {"ports": {},
+              "cells": {"gate": {"port_directions": {}, "connections": {"Y": [2]}}},
+              "netnames": {"known": {"bits": [2]}}}
+    with pytest.raises(tdf._FaultSiteError, match="direction"):
+        tdf.enumerate_fault_sites("wire known;\n", module)
+
+
+def test_fault_site_native_bit_is_not_a_boolean():
+    module = {"ports": {},
+              "cells": {"gate": {"port_directions": {"Y": "output"}, "connections": {"Y": [False]}}},
+              "netnames": {"known": {"bits": [False]}}}
+    with pytest.raises(tdf._FaultSiteError, match="Invalid native bits"):
+        tdf.enumerate_fault_sites("wire known;\n", module)
 
 
 def test_combinational_design_has_no_pairs():
@@ -224,7 +254,8 @@ def test_parse_batch_log_setup_absent():
 def test_build_batch_script_flattens_once_and_injects_on_flat_net():
     faults = [("_14803_", "STR", "1'b0", "1'b0"),
               ("_21044_", "STF", "1'b1", "1'b1")]
-    s = tdf._build_batch_script("flat.v", "miter.v", "core", faults, ["clk"])
+    batch = tdf._build_batch_script("flat.v", "miter.v", "core", faults, ["clk"])
+    s = batch.script
     # The faulty copy + hierarchy + flatten + snapshot happen EXACTLY ONCE.
     assert s.count("copy core core_f") == 1
     assert s.count("\nflatten\n") == 1
@@ -233,9 +264,9 @@ def test_build_batch_script_flattens_once_and_injects_on_flat_net():
     # Per fault: reload the flat snapshot + inject on the FLAT faulty-instance
     # net `fb.<net>` (NOT a per-fault copy/hierarchy/flatten).
     assert s.count("design -load baseflat") == 2
-    assert "connect -nomap -set fb._14803_ 1'b0" in s
-    assert "connect -nomap -set fb._21044_ 1'b1" in s
-    assert "sat -prove trig 0 -set f1._14803_ 1'b0" in s
+    assert list(batch.selection_files.values()) == ["miter/fb._14803_\n", "miter/fb._21044_\n"]
+    assert s.count("cutpoint @__vibeic_tdf_site") == 2
+    assert "sat -prove trig 0 -set fb._14803_ 1'b0 -set f1._14803_ 1'b0" in s
     assert "-timeout" not in s
     # the OLD per-fault re-flatten idiom is gone.
     assert "cd core_f" not in s

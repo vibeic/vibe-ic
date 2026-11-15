@@ -84,6 +84,72 @@ def _ordinary_opening_layer(project, profile, report):
         raise ValueError('declared opening purpose disagrees with selected PDK layer table')
     return {'name': purpose['name'], 'layer_properties': properties}, volume
 
+def _native_measure(project, gds, top, profile_path):
+    import shutil
+    import subprocess
+    import sys
+    import _container_exec as cex
+    import librelane_contract as native
+    import vibeic_temp
+    from die_finishing_gen import PROVIDER_TARGET_REL
+
+    project, gds = Path(project).resolve(), Path(gds).resolve()
+    plugin = Path(__file__).resolve().parent.parent
+    container = os.environ.get('EDA_CONTAINER') or os.environ.get('VIBEIC_EDA_CONTAINER')
+    with vibeic_temp.TemporaryDirectory(prefix='bond_edge_native_') as folder:
+        folder = Path(folder)
+        staged = folder / 'vibe-ic'
+        shutil.copytree(plugin, staged, symlinks=True)
+        output = folder / 'result.json'
+        code = ("import json,sys; from pathlib import Path; "
+                "sys.path.insert(0,sys.argv[1]); from provider_bond_pad_edge import measure; "
+                "result=measure(sys.argv[2],sys.argv[3],top=sys.argv[4],"
+                "profile_path=sys.argv[5] or None); "
+                "Path(sys.argv[6]).write_text(json.dumps(result))")
+        command = ['python3', '-c', code, str(staged / 'programs'), str(project),
+                   str(gds), str(top or ''), str(profile_path or ''), str(output)]
+        if container:
+            result = subprocess.run(cex.docker_exec_argv(container, *command),
+                                    capture_output=True, text=True)
+        else:
+            image = native.resolve_image(project, record=False)
+            network, command = native.native_tool_command(image, command)
+            mounts = {project, gds}
+            profile = Path(profile_path) if profile_path else project / PROVIDER_TARGET_REL
+            if not profile.is_absolute():
+                profile = project / profile
+            if profile.exists():
+                mounts.add(profile.resolve())
+                try:
+                    data = json.loads(profile.read_text())
+                    rule = data.get('bond_pad_edge_distance') or {}
+                    paths = [data.get('pdk_root'), (rule.get('opening_layer') or {}).get('layer_properties'),
+                             *(rule.get('io_lefs') or [])]
+                    for path in paths:
+                        if path:
+                            path = Path(path)
+                            path = path if path.is_absolute() else project / path
+                            if path.exists():
+                                mounts.add(path.resolve())
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
+            root = os.environ.get('PDK_ROOT')
+            if root and Path(root).exists():
+                mounts.add(Path(root).resolve())
+            argv = ['docker', 'run', *vibeic_temp.docker_mounts(), '--rm', '--network', network]
+            for path in sorted(mounts):
+                argv += ['-v', f'{path}:{path}:ro']
+            result = native.run_container([*argv, '--entrypoint', command[0], image, *command[1:]],
+                                          supervised=True)
+        if result.stdout:
+            sys.stderr.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        if result.returncode or not output.is_file():
+            raise OSError(f'native bond measurement failed: {result.stderr or result.stdout}')
+        return json.loads(output.read_text())
+
+
 def measure(project, gds, *, top='', profile_path=None):
     from die_finishing_gen import PROVIDER_TARGET_REL, _release_file
     import _pad_ring as pads
@@ -105,6 +171,16 @@ def measure(project, gds, *, top='', profile_path=None):
                         and math.isfinite(v) for v in values))
 
     try:
+        import _container_exec as cex
+        selected = os.environ.get('EDA_CONTAINER') or os.environ.get('VIBEIC_EDA_CONTAINER')
+        try:
+            import odb  # noqa: F401
+        except ImportError:
+            missing_odb = True
+        else:
+            missing_odb = False
+        if missing_odb or (selected and not cex.no_container_route()):
+            return _native_measure(project, gds, top, profile_path)
         report['input'] = _release_file(gds)
         authority = local(profile_path or PROVIDER_TARGET_REL)
         report['profile'] = _release_file(authority)
@@ -153,9 +229,23 @@ def measure(project, gds, *, top='', profile_path=None):
             lefs = pads.discover_io_lefs(profile.get('pdk_root'), profile.get('pdk'))
         masters, sources = set(), []
         for lef in lefs:
+            import ctypes
+            import sys
             sources.append(_release_file(lef))
-            masters.update(name for name, cls in pads.parse_lef_macro_classes(
-                Path(lef).read_text()).items() if cls.split()[0] == 'PAD')
+            sys.stdout.flush()
+            saved_stdout = os.dup(1)
+            try:
+                os.dup2(2, 1)
+                with pads.lef_database([lef]) as database:
+                    masters.update(master.getName() for library in database.getLibs()
+                                   for master in library.getMasters() if master.isPad())
+            finally:
+                try:
+                    sys.stdout.flush()
+                    ctypes.CDLL(None).fflush(None)
+                finally:
+                    os.dup2(saved_stdout, 1)
+                    os.close(saved_stdout)
         if not masters:
             raise ValueError('no PDK CLASS PAD masters resolved')
         report['master_sources'] = sources

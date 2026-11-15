@@ -68,8 +68,9 @@ def test_refused_postroute_candidate_retains_every_incoming_view(tmp_path, monke
 @pytest.mark.parametrize("grt_repair", [False, True])
 @pytest.mark.parametrize("changed", [None, 0, 1])
 @pytest.mark.parametrize("rules_changed", [0, 1, 2, 9])
+@pytest.mark.parametrize("round_limit", [None, 3])
 def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
-        tmp_path, monkeypatch, grt_repair, changed, rules_changed):
+        tmp_path, monkeypatch, grt_repair, changed, rules_changed, round_limit):
     events = []
 
     class State(dict):
@@ -119,6 +120,7 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
     class RuleRepair(NativeStep):
         def run(self, state):
             events.append('rule_repair')
+            assert events.count('rule_repair') <= rules_changed + 1
             edits = events.count('rule_repair') <= rules_changed
             return ({'odb': 'rules-repaired-nets-reopened'} if edits else {},
                     {'vibeic__postroute__design_rules_changed': int(edits)})
@@ -180,15 +182,16 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
     monkeypatch.setattr(chain, 'prepare', lambda **kwargs: None)
     row = next(row for row in engine.read_json(engine.TABLE)['steps']
                if row['name'] == 'post_route_timing_repair')
+    if round_limit is not None:
+        row['tool']['repeat_while_changed']['rounds'] = round_limit
     result = chain.execute(tmp_path / 'step', row['tool'])
     assert result.exit_code == 0
     assert engine.evaluate(result, []) == 'PASS'
     # The closing design-rule pass always measures the final route; only its
     # own edits reopen routing, and timing reads whichever extraction is last.
-    # Its reroute can load another net, so it repeats until it edits nothing,
-    # three rounds at most.
+    # Its reroute can load another net, so an uncapped caller waits for no edit.
     reroute = ['rule_global_route', 'rule_detail_route', 'rule_fill', 'rule_extract']
-    rounds = min(rules_changed + 1, 3)
+    rounds = rules_changed + 1 if round_limit is None else min(rules_changed + 1, round_limit)
     closing = [event for number in range(1, rounds + 1)
                for event in ['rule_repair', *(reroute if number <= rules_changed else [])]] + ['timing']
     assert events == (['extract_before', 'repair'] if changed == 0 else
@@ -202,6 +205,123 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
     repaired = [step for step in result.native_steps if step['name'] in {
         'OpenROAD.RepairDesignPostGRT', 'OpenROAD.ResizerTimingPostGRT'}]
     assert all(step['ran'] == (grt_repair and changed != 0) for step in repaired)
+
+
+@pytest.mark.parametrize("outcome", ["native-failure", "refused", "file-missing",
+                                    "missing-class", "disabled", "no-flag", "no-flag-first"])
+def test_uncapped_closing_repeat_uses_only_current_native_edits(tmp_path, monkeypatch, outcome):
+    metric = 'vibeic__postroute__design_rules_changed'
+    row = next(row for row in engine.read_json(engine.TABLE)['steps']
+               if row['name'] == 'post_route_timing_repair')
+    tool = row['tool']
+    tool['repeat_while_changed'].pop('rounds', None)
+    group = tool['repeat_while_changed']['steps']
+    repair = group[0]
+    timing = 'OpenROAD.STAPostPNR'
+    tool['steps'] = ['Test.Seed', 'Test.DisabledPrefix', 'Test.UnchangedPrefix', *group, timing]
+    tool['skip_when_unchanged'].append({'metric': 'prefix_changed', 'steps': ['Test.UnchangedPrefix']})
+    calls = []
+    extractions = []
+    config = {'RUN_REPAIR': True, 'RUN_DISABLED_PREFIX': False}
+
+    class State(dict):
+        def __init__(self, values, overrides=None, metrics=None):
+            super().__init__({**values, **(overrides or {})})
+            self.metrics = {} if metrics is None else metrics
+
+        def dumps(self):
+            return json.dumps({**self, 'metrics': self.metrics})
+
+    class NativeFailure(Exception):
+        pass
+
+    class Refused(Exception):
+        pass
+
+    incoming = State({'odb': 'original.odb', 'spef': 'original.spef', 'nl': 'original.v'},
+                     metrics={metric: 1})
+
+    def native_step(name):
+        class NativeStep:
+            inputs = ['odb']
+            outputs = ['odb'] if name == repair else []
+
+            def __init__(self, config, state):
+                self.state = state
+
+            def start(self, **kwargs):
+                views, metrics = self.run(self.state)
+                return State({**self.state, **views}, metrics={**self.state.metrics, **metrics})
+
+            def run(self, state):
+                if name == 'Test.Seed':
+                    return {}, {metric: 1, 'prefix_changed': 0}
+                assert name not in ['Test.DisabledPrefix', 'Test.UnchangedPrefix']
+                if name == repair:
+                    calls.append(state['odb'])
+                    assert len(calls) <= (1 if outcome == 'no-flag-first' else 2), 'stale edit flag repeated repair'
+                    if outcome == 'no-flag-first':
+                        return {}, {}
+                    if len(calls) == 1:
+                        return {'odb': 'repaired.odb'}, {metric: 1}
+                    if outcome == 'native-failure':
+                        raise NativeFailure('native repair failed')
+                    if outcome == 'refused':
+                        raise Refused('native input refused')
+                    if outcome == 'file-missing':
+                        raise FileNotFoundError('original native input missing')
+                    assert outcome == 'no-flag'
+                    return {}, {}
+                if name == group[-1]:
+                    extractions.append(state['odb'])
+                    assert len(extractions) <= 2, 'stale edit flag repeated rerouting'
+                    if outcome == 'missing-class':
+                        registry.pop(repair, None)
+                    if outcome == 'disabled':
+                        config['RUN_REPAIR'] = False
+                    return {'spef': 'repaired.spef'}, {}
+                return {}, {}
+
+        return NativeStep
+
+    registry = {name: native_step(name) for name in tool['steps']}
+    steps = ModuleType('librelane.steps')
+    steps.Step = SimpleNamespace(factory=SimpleNamespace(get=registry.get))
+    steps.StepError = NativeFailure
+    steps.StepException = Refused
+    monkeypatch.setitem(sys.modules, 'librelane.steps', steps)
+    monkeypatch.setattr(engine.importlib, 'import_module', lambda name: None)
+    chain = engine.NativeChain(tmp_path, {'delivery_target': 'ip_hardmacro'})
+    chain.config = config
+    chain.owner = SimpleNamespace(config=config, gating_config_vars={
+        repair: ['RUN_REPAIR'], 'Test.DisabledPrefix': ['RUN_DISABLED_PREFIX']})
+    chain.state = incoming
+    monkeypatch.setattr(chain, 'prepare', lambda **kwargs: None)
+    result = chain.execute(tmp_path / 'repeat', tool)
+    repair_calls = [call for call in result.native_steps if call['name'] == repair]
+    prefix = {call['name']: call for call in result.native_steps if call['name'].startswith('Test.')}
+    assert prefix['Test.DisabledPrefix']['native_config_disabled'] is True
+    assert prefix['Test.UnchangedPrefix']['native_no_change'] is True
+    assert len(repair_calls) == (1 if outcome == 'no-flag-first' else 2)
+    if outcome in ['native-failure', 'refused', 'file-missing', 'missing-class']:
+        assert dict(chain.state) == dict(incoming)
+        assert chain.state.metrics == incoming.metrics
+        saved = json.loads((tmp_path / 'repeat/state_out.json').read_text())
+        assert saved == {**incoming, 'metrics': incoming.metrics}
+        if outcome == 'native-failure':
+            assert repair_calls[-1]['exit_code'] == result.exit_code == 1
+        else:
+            assert repair_calls[-1]['ran'] is False
+            assert repair_calls[-1]['exit_code'] is None
+    elif outcome == 'disabled':
+        assert repair_calls[-1]['native_config_disabled'] is True
+        assert chain.state['odb'] == 'repaired.odb'
+        assert chain.state['spef'] == 'repaired.spef'
+        assert result.metrics.get(metric) != 1
+    else:
+        assert result.metrics.get(metric) != 1
+        assert chain.state.metrics[metric] == 1
+        assert chain.state['odb'] == ('original.odb' if outcome == 'no-flag-first' else 'repaired.odb')
 
 
 def test_routed_sizing_sizes_weak_drivers_left_by_routed_repair_design():

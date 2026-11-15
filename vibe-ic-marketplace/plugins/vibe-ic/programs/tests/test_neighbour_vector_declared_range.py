@@ -16,14 +16,16 @@ This pins the declared-range-preserving emit for BOTH twins.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 _PROGRAMS = Path(__file__).resolve().parents[1]
 if str(_PROGRAMS) not in sys.path:
     sys.path.insert(0, str(_PROGRAMS))
 
-import comb_advanced_synth as cav  # noqa: E402
+import deterministic_emit_chain as chain  # noqa: E402
 
 _BODY = (
     "(1) out_both[i] = in[i] and its neighbour to the LEFT (higher index). "
@@ -63,21 +65,70 @@ def _decl(rtl, name):
 def test_boundary_omitted_twin_declares_offset_ranges():
     ins = [("in", 100)]
     outs = [("out_both", 99), ("out_any", 99), ("out_different", 100)]
-    rtl = cav._neighbour_vector(_header_twin(), ins, outs, "TopModule")
+    _, rtl = chain.try_emit(_header_twin(), top="TopModule")
     assert rtl is not None
     assert _decl(rtl, "out_both") == (98, 0)        # [98:0], not [99:0]
     assert _decl(rtl, "out_any") == (99, 1)         # [99:1], not [99:0]
     assert _decl(rtl, "out_different") == (99, 0)
     # out_any body must NOT prepend the boundary 0 (it would land at bit 1)
-    assert "1'b0 }" not in rtl.split("out_any")[1].split(";")[0]
+    assignment = re.search(r"assign\s+out_any\s*=\s*([^;]+)", rtl)
+    assert assignment and "1'b0" not in assignment.group(1)
 
 
 def test_full_width_twin_keeps_full_range_and_boundary():
     ins = [("in", 100)]
     outs = [("out_both", 100), ("out_any", 100), ("out_different", 100)]
-    rtl = cav._neighbour_vector(_bullet_twin(), ins, outs, "TopModule")
+    _, rtl = chain.try_emit(_bullet_twin(), top="TopModule")
     assert rtl is not None
     assert _decl(rtl, "out_both") == (99, 0)
     assert _decl(rtl, "out_any") == (99, 0)
     # full-width keeps the boundary 0 bits
     assert "1'b0" in rtl
+
+
+def test_negated_neighbor_rule_is_not_plain_and():
+    source = _bullet_twin().replace("and its neighbour", "and NOT its neighbour")
+    assert chain.try_emit(source, top="TopModule") == (None, None)
+
+
+def test_inverse_of_neighbor_and_is_not_plain_and():
+    source = _bullet_twin().replace(
+        "out_both[i] = in[i] and its neighbour to the LEFT (higher index).",
+        "out_both[i] is the inverse of (in[i] and its neighbour to the LEFT (higher index)).")
+    assert chain.try_emit(source, top="TopModule") == (None, None)
+
+
+@pytest.mark.parametrize("clause", [
+    "All values of out_both must be inverted after the above computation.",
+    "Then complement all the results.",
+    "\n- output out_both must be inverted after the above computation.",
+])
+def test_unconsumed_output_modifiers_decline(clause):
+    assert chain.try_emit(_bullet_twin() + clause, top="TopModule") == (None, None)
+
+
+@pytest.mark.parametrize("omitted", [False, True])
+def test_source_neighbor_relations_exhaustive_small_domain(tmp_path, omitted):
+    source = (_header_twin() if omitted else _bullet_twin())
+    source = source.replace("99", "3").replace("98", "2").replace("100", "4")
+    _, rtl = chain.try_emit(source, top="TopModule")
+    assert rtl is not None
+    design, bench, simulation = (tmp_path / name for name in ("dut.sv", "tb.sv", "sim"))
+    design.write_text(rtl)
+    both_range, any_range = ("[2:0]", "[3:1]") if omitted else ("[3:0]", "[3:0]")
+    observed_any = "(out_any << 1)" if omitted else "out_any"
+    bench.write_text(f"""module check;
+reg [3:0] in; wire {both_range} out_both; wire {any_range} out_any;
+wire [3:0] out_different; integer value;
+TopModule dut(.*);
+initial begin for(value=0;value<16;value=value+1) begin
+in=value; #1;
+if((out_both & 7)!==((value & (value>>1)) & 7)) $fatal(1,"AND-left");
+if(({observed_any} & 14)!==((value | (value<<1)) & 14)) $fatal(1,"OR-right");
+if(out_different!==(in ^ {{in[0],in[3:1]}})) $fatal(1,"XOR-left-wrap");
+end $display("NEIGHBOR_SOURCE_PASS=16"); $finish; end endmodule
+""")
+    subprocess.run(["iverilog", "-g2012", "-s", "check", "-o", str(simulation),
+                    str(design), str(bench)], check=True, capture_output=True, text=True)
+    run = subprocess.run(["vvp", str(simulation)], check=True, capture_output=True, text=True)
+    assert "NEIGHBOR_SOURCE_PASS=16" in run.stdout

@@ -136,6 +136,10 @@ def _port_text(port: Dict[str, Any]) -> str:
         ("type", "signal_type", "kind", "class", "description", "desc", "note"))
 
 
+def _has_digital_role(port: Dict[str, Any]) -> bool:
+    return bool(_DIGITAL_WORD_RE.search(re.sub(r"[_-]+", " ", _port_text(port))))
+
+
 def _is_analog_name(name: str, ptext: str) -> bool:
     n = name.strip()
     if _ANALOG_SUPPLY_RE.match(n) or _ANALOG_SIGNAL_RE.match(n):
@@ -181,10 +185,15 @@ def classify_port(port: Any) -> str:
         return "analog_or_bitstream_output"
 
     # input / inout / unknown → could be a digital source.
+    digital_role = _has_digital_role(port)
+    if str(port.get("signal_type", "")).lower() in {"power", "ground"} and not digital_role:
+        return "analog_supply_inout"
     if _is_clock_name(name):
         return "digital_clk_input"
     if _is_reset_name(name):
         return "digital_rst_input"
+    if digital_role:
+        return "digital_data_input"
     if _is_analog_name(name, ptext):
         return "analog_supply_inout" if dirn == "inout" else "analog_input"
     # Unrecognised input → fail-safe: treat as a DIGITAL data input (keep RTL).
@@ -226,7 +235,25 @@ def read_l9_top_ports(project: Path) -> Optional[List[Any]]:
             continue
         tp = d.get("top_ports")
         if isinstance(tp, list):
-            return tp
+            try:
+                intent = json.loads((cand.parent / "L21_POWER_INTENT.json").read_text())
+            except (OSError, ValueError):
+                return tp
+            payload = intent.get("fields", intent) if isinstance(intent, dict) else {}
+            domains = payload.get("power_domains", []) if isinstance(payload, dict) else []
+            if not isinstance(domains, list):
+                return tp
+            roles = {net.casefold(): role for domain in domains if isinstance(domain, dict)
+                     for field, role in (("power_net", "power"), ("ground_net", "ground"))
+                     if isinstance(net := domain.get(field), str) and net.strip()}
+            ports = []
+            for port in tp:
+                if isinstance(port, dict) and not _has_digital_role(port):
+                    role = roles.get(str(port.get("name", "")).casefold())
+                    if role and not port.get("signal_type"):
+                        port = {**port, "signal_type": role}
+                ports.append(port)
+            return ports
     return None
 
 
@@ -265,6 +292,15 @@ def digital_datapath_absent(project: Path) -> Tuple[bool, str, Dict[str, Any]]:
         return (False, "no L9 top_ports to classify (cannot assert all-analog)",
                 {"digital_datapath_absent": False, "n_ports": 0})
     ev = classify_top_ports(ports)
+    import digital_rtl_subject_census as _census
+    content = _census.digital_content_census(project)
+    if content["present"]:
+        return (False, "declared digital subject: " + ", ".join(content["present"]) + " — keep spec-to-rtl",
+                {**ev, "digital_datapath_absent": False, "content_census": content})
+    if content["unreadable"]:
+        return (False, "NOT_MEASURED: behavior declarations are unreadable ("
+                + ", ".join(content["unreadable"]) + ") — keep spec-to-rtl",
+                {**ev, "digital_datapath_absent": False, "content_census": content})
     if ev["digital_datapath_absent"]:
         return (True,
                 "all-analog top interface: no digital clock/reset/data INPUT "

@@ -41,6 +41,175 @@ def _write(p: Path, text: str) -> None:
     p.write_text(text)
 
 
+def _block_bounds_docs(project, evidence, **l19):
+    l19.setdefault('constraints', {})['implementation_constraints'] = [
+        {'source': 'input/docs/constraints.md', 'heading': 'Floorplan', 'evidence': text}
+        for text in evidence]
+    _write(project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json', json.dumps(l19))
+
+
+@pytest.mark.parametrize('label', ['Core die (no seal ring)', 'Core size', 'Die (core, no seal ring)'])
+@pytest.mark.parametrize('value', ['1300 × 900 µm', '1.3 x .9 mm', '1300 x 900 μm', '1300x900 microns'])
+def test_block_bounds_read_preserved_core_roles_and_units(tmp_path, label, value):
+    text = f'| {label} | {value} |'
+    _block_bounds_docs(tmp_path, [text, text])
+    bounds = FPC.documented_block_bounds(tmp_path)
+    assert bounds['core']['size_um'] == [1300, 900]
+    assert bounds['core']['rectangle_um'] is None
+    assert bounds['die'] is None
+    assert all(source['source'] == 'input/docs/constraints.md'
+               for source in bounds['core']['sources'])
+
+
+@pytest.mark.parametrize('text', [
+    '| Pad ring | 1300x900 um |', '| Seal ring | 1300x900 um |',
+    '| Macro core | 1300x900 um |', '| Core size | ~1300x900 um |',
+    '| Core target | 1300x900 um |', '| Core size | 1300x900 |',
+    '| Core size | 1300x900 um^2 |', 'Historical core size was 1300x900 um.',
+    'No core size of 1300x900 um applies here.',
+    '## Historical\n| Core size | 1300x900 um |',
+    '## Example\n### Floorplan\n| Core size | 1300x900 um |',
+])
+def test_block_bounds_do_not_promote_other_or_unknown_dimensions(tmp_path, text):
+    _block_bounds_docs(tmp_path, [text])
+    assert FPC.documented_block_bounds(tmp_path) == {'core': None, 'die': None}
+
+
+def test_block_bounds_keep_core_and_outer_die_separate_and_preserve_rectangles(tmp_path):
+    _block_bounds_docs(tmp_path, ['| Core die | 1300x900 um |\n| With seal ring | ~1480x1080 um |'],
+        fields={'die_area_budget_um': '1500x1100'},
+        constraints={'tapeout_geometry': {'core_area_um': [10, 20, 1310, 920],
+                                         'die_area_um': [0, 0, 1500, 1100]}})
+    bounds = FPC.documented_block_bounds(tmp_path)
+    assert bounds['core']['size_um'] == [1300, 900]
+    assert bounds['core']['rectangle_um'] == [10, 20, 1310, 920]
+    assert bounds['die']['size_um'] == [1500, 1100]
+    assert bounds['die']['rectangle_um'] == [0, 0, 1500, 1100]
+
+
+@pytest.mark.parametrize('value', [[1300, 900], '1300x900', '1.3x.9 mm'])
+def test_block_bounds_accept_existing_outer_die_shapes(tmp_path, value):
+    _block_bounds_docs(tmp_path, [], fields={'die_area_budget_um': value})
+    assert FPC.documented_block_bounds(tmp_path)['die']['size_um'] == [1300, 900]
+
+
+@pytest.mark.parametrize('value', [[True, 900], [0, 900], [-1, 900], [float('nan'), 900],
+                                  [float('inf'), 900], [1, 2, 3], {}, 'auto'])
+def test_block_bounds_reject_invalid_structured_dimensions(tmp_path, value):
+    _block_bounds_docs(tmp_path, [], fields={'die_area_budget_um': value})
+    with pytest.raises(FPC.FloorplanContractRefusal, match='invalid'):
+        FPC.documented_block_bounds(tmp_path)
+
+
+def test_block_bounds_refuse_same_role_disagreement(tmp_path):
+    _block_bounds_docs(tmp_path, ['| Core size | 1300x900 um |', '| Core size | 1400x900 um |'])
+    with pytest.raises(FPC.FloorplanContractRefusal, match='conflicting'):
+        FPC.documented_block_bounds(tmp_path)
+
+
+def test_block_bounds_refuse_structured_and_preserved_disagreement(tmp_path):
+    _block_bounds_docs(tmp_path, ['| Core size | 1300x900 um |'],
+        constraints={'tapeout_geometry': {'core_area_um': [0, 0, 1400, 900]}})
+    with pytest.raises(FPC.FloorplanContractRefusal, match='conflicting'):
+        FPC.documented_block_bounds(tmp_path)
+
+
+def test_block_bounds_read_a_labelled_prose_constraint_without_an_origin(tmp_path):
+    _block_bounds_docs(tmp_path, ['Core dimensions are 1.3 x .9 mm.'])
+    bound = FPC.documented_block_bounds(tmp_path)['core']
+    assert bound['size_um'] == [1300, 900]
+    assert bound['rectangle_um'] is None
+
+
+@pytest.mark.parametrize('text', [
+    'Core dimensions must be 1300 x 1300 um; clock target is 1 MHz.',
+    'Core dimensions must be 1300 x 1300 um; outer die is approximately 3000 x 3000 um.',
+    'Core dimensions must be 1300 x 1300 um; baseline clock is 1 MHz.',
+    'Clock target is 1 MHz; core dimensions must be 1300 x 1300 um.',
+    '| Core size | 1300 x 1300 um | Clock target is 1 MHz |',
+    '| Core size | 1300 x 1300 um | Clock is approximately 1 MHz |',
+    '| Core size | 1300 x 1300 um (with seal ring approximately 3000 x 3000 um) |',
+])
+def test_block_bounds_keep_core_qualifiers_in_their_own_statement(tmp_path, text):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [3000, 3000]})
+    bounds = FPC.documented_block_bounds(tmp_path)
+    assert bounds['core'] is not None
+    assert bounds['core']['size_um'] == [1300, 1300]
+    assert bounds['die']['size_um'] == [3000, 3000]
+
+
+@pytest.mark.parametrize('text', [
+    '| Memory core block dimensions | 1300 x 1300 um |',
+    '| Core unit-cell dimensions | 1300 x 1300 um |',
+    'The memory core block must be 1300 x 1300 um.',
+    '| Core macro dimensions | 1300 x 1300 um |',
+    '| Core (memory block) dimensions | 1300 x 1300 um |',
+    'CPU core dimensions are 1300 x 1300 um.',
+])
+def test_block_bounds_do_not_promote_component_core_names_to_global_core(tmp_path, text):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [3000, 3000]})
+    bounds = FPC.documented_block_bounds(tmp_path)
+    assert bounds['core'] is None
+    assert bounds['die']['size_um'] == [3000, 3000]
+
+
+@pytest.mark.parametrize('text', [
+    '| Core size | approximately 1300 x 1300 um |',
+    '| Core size | 1300 x 1300 um (approximately) |',
+    '| Core size | 1300 x 1300 um (target) |',
+    '| Core size | 1300 x 1300 um | approximate |',
+    '| Core size | 1300 x 1300 um | Core is approximate |',
+    '| Core size | 1300 x 1300 um | Historical core size |',
+    'Historical core dimensions were 1300 x 1300 um; clock is 1 MHz.',
+    'No core size of 1300 x 1300 um applies here; clock is 1 MHz.',
+])
+def test_block_bounds_keep_qualifiers_that_apply_to_the_core_value(tmp_path, text):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [3000, 3000]})
+    assert FPC.documented_block_bounds(tmp_path)['core'] is None
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('Core dimensions must be 1300 x 1300 um.', [1300, 1300]),
+    ('Core dimensions must be 1300 x 1300 um; no clock output is required.', [1300, 1300]),
+    ('Core dimensions must be 1300 x 1300 um; debug pins are not required.', [1300, 1300]),
+    ('Core dimensions must be 1300 x 1300 um. The clock period is not fixed.', [1300, 1300]),
+    ('No clock output is required; core dimensions must be 1300 x 1300 um.', [1300, 1300]),
+    ('| Core size | 1300 x 1300 um | No external clock is required |', [1300, 1300]),
+    ('| Core size | 1300 x 1300 um | Debug pins are not required |', [1300, 1300]),
+    ('Core dimensions of 1300 x 1300 um are not required.', None),
+    ('Core dimensions are 1300 x 1300 um. This core size is no longer required.', None),
+    ('Core dimensions must be 1300 x 1300 um; die dimensions are not fixed.', [1300, 1300]),
+    ('Core dimensions must be 1300 x 1300 um and the clock target is 1 MHz.', [1300, 1300]),
+    ('Core dimensions must be 1300 x 1300 um, and the clock target is 1 MHz.', [1300, 1300]),
+])
+def test_block_bounds_keep_polarity_with_the_geometry_owner(tmp_path, text, expected):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [3000, 3000]})
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core is not None else None) == expected
+
+
+@pytest.mark.parametrize('heading, text, expected', [
+    ('Floorplan', '| Core dimensions | 1300 x 1300 um |', [1300, 1300]),
+    ('Memory macro floorplan', '| Core dimensions | 1300 x 1300 um |', None),
+    ('Unit-cell geometry', '| Core dimensions | 1300 x 1300 um |', None),
+    ('Floorplan', '## Memory macro\n| Core dimensions | 1300 x 1300 um |', None),
+    ('Floorplan', '## SRAM module\n### Geometry\nCore dimensions are 1300 x 1300 um.', None),
+    ('Floorplan', '## Memory macro\n### Floorplan\n| Core dimensions | 1300 x 1300 um |', None),
+    ('Floorplan', '## Chip floorplan\n| Core size | 3000 x 3000 um |\n'
+     '## Memory macro\n| Core dimensions | 1300 x 1300 um |', [3000, 3000]),
+    ('Floorplan', '## Memory macro\n| Core dimensions | 1300 x 1300 um |\n'
+     '## Chip floorplan\n| Core size | 3000 x 3000 um |', [3000, 3000]),
+])
+def test_block_bounds_preserve_record_and_markdown_namespaces(tmp_path, heading, text, expected):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [3000, 3000]})
+    path = tmp_path / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json'
+    doc = json.loads(path.read_text())
+    doc['constraints']['implementation_constraints'][0]['heading'] = heading
+    path.write_text(json.dumps(doc))
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core is not None else None) == expected
+
+
 def _openlane_config(design: str, die, sizing="absolute",
                      def_template=None, pin_order=None) -> str:
     cfg = {
@@ -680,3 +849,113 @@ def test_a_denied_TABLE_row_does_not_veto_the_row_beneath(tmp_path):
     assert _fp("| setting | value |\n|---|---|\n"
                "| FP_SIZING absolute | no longer used |\n"
                "| FP_SIZING relative | the target |\n", tmp_path) == ["relative"]
+
+
+@pytest.mark.parametrize('text', [
+    '| Constraint | Value | Applies to |\n| Core size | 128 x 128 um | Memory macro only |',
+    'Core dimensions are 128 x 128 um (memory macro only).',
+])
+def test_local_scope_attached_to_dimension_does_not_become_project_core(tmp_path, text):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
+    assert FPC.documented_block_bounds(tmp_path)['core'] is None
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('Core dimensions must be 100 x 80 um. This core constraint is obsolete.', None),
+    ('Core dimensions must be 100 x 80 um. This core constraint is not applicable.', None),
+    ('Core dimensions must be 100 x 80 um. The clock setting is obsolete.', [100, 80]),
+    ('Core dimensions are 128 x 128 um (entire chip).', [128, 128]),
+    ('Core dimensions are 128 x 128 um; memory macro size is 50 x 50 um.', [128, 128]),
+])
+def test_same_geometry_constraint_withdrawal_keeps_its_owner(tmp_path, text, expected):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core else None) == expected
+
+
+@pytest.mark.parametrize('tail,expected', [
+    ('This core constraint is obsolete.', None),
+    ('The core constraint is not applicable.', None),
+    ('The clock constraint is obsolete.', [100, 80]),
+])
+def test_wrapped_following_statement_keeps_its_geometry_owner(tmp_path, tail, expected):
+    _block_bounds_docs(tmp_path, ['Core dimensions must be 100 x 80 um.\n' + tail],
+                       fields={'die_area_budget_um': [2000, 2000]})
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core else None) == expected
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('Core dimensions are 128 x 128 um (memory\nmacro only).', None),
+    ('Core dimensions are 128 x 128 um.\nThis core constraint is\nobsolete.', None),
+    ('Core dimensions are 128 x 128 um.\nThe clock constraint is\nobsolete.', [128, 128]),
+    ('Core dimensions are 128 x 128 um.\n\nThis core constraint is obsolete.', [128, 128]),
+    ('| Core size | 128 x 128 um | entire chip |\n| Clock | obsolete |', [128, 128]),
+])
+def test_wrapped_bound_scope_stays_within_its_prose_or_table_record(tmp_path, text, expected):
+    _block_bounds_docs(tmp_path, [text], fields={'die_area_budget_um': [2000, 2000]})
+    core = FPC.documented_block_bounds(tmp_path)['core']
+    assert (core['size_um'] if core else None) == expected
+
+
+@pytest.mark.parametrize('statement', [
+    'This core constraint is not obsolete.',
+    'This core constraint is not\nobsolete.',
+    'This core constraint is not historical.',
+    'This core constraint is no longer obsolete.',
+])
+def test_negated_noncurrent_predicate_keeps_current_core(tmp_path, statement):
+    _block_bounds_docs(tmp_path, ['Core dimensions must be 128 x 128 um. ' + statement],
+                       fields={'die_area_budget_um': [2000, 2000]})
+    assert FPC.documented_block_bounds(tmp_path)['core']['size_um'] == [128, 128]
+
+
+@pytest.mark.parametrize('supplied', [True, False], ids=['supplied-limit', 'effective-default-only'])
+def test_original_native_fanout_reaches_existing_l19_consumer(tmp_path, supplied):
+    from flow_config import declared_fanout_checks
+
+    l19 = _seed_l19(tmp_path)
+    _write(tmp_path / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json',
+           json.dumps({'fields': {'top_module': 'compute_tile'}}))
+    if supplied:
+        _write(tmp_path / 'input/docs/supplied_constraints/config.json',
+               json.dumps({'DESIGN_NAME': 'compute_tile', 'MAX_FANOUT_CONSTRAINT': 17}))
+    _write(tmp_path / 'work/flow/native_overrides.json',
+           json.dumps({'MAX_FANOUT_CONSTRAINT': 17}))
+    P1._post_emit_floorplan_contract(tmp_path)
+    checks = declared_fanout_checks(tmp_path, config={'PDK': 'sky130A', 'MAX_FANOUT_CONSTRAINT': 17})
+    assert [item['declared_max_fanout'] for item in checks] == ([17] if supplied else [])
+    if supplied:
+        declarations = json.loads(l19.read_text())['fields']['constraint_declarations']
+        assert any(item['source'] == 'input/docs/supplied_constraints/config.json'
+                   and item['token'] == 'MAX_FANOUT_CONSTRAINT'
+                   for item in declarations)
+
+
+def test_child_config_cannot_declare_its_parents_fanout(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    _seed_l19(tmp_path)
+    _write(tmp_path / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json',
+           json.dumps({'fields': {'top_module': 'parent_wrapper'}}))
+    _write(tmp_path / 'input/design_src/child/config.json',
+           json.dumps({'DESIGN_NAME': 'compute_tile', 'MAX_FANOUT_CONSTRAINT': 17}))
+    P1._post_emit_floorplan_contract(tmp_path)
+    assert declared_fanout_checks(tmp_path, config={'PDK': 'sky130A'}) == []
+
+
+def test_same_fanout_in_prose_and_supplied_config_is_corroboration(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    l19 = _seed_l19(tmp_path)
+    doc = json.loads(l19.read_text())
+    doc['fields']['constraint_declarations'] = [{
+        'kind': 'flow_setting', 'token': 'MAX_FANOUT_CONSTRAINT',
+        'value': 17, 'scope': None, 'source': 'input/docs/constraints.md', 'line': 3}]
+    _write(l19, json.dumps(doc))
+    _write(tmp_path / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json',
+           json.dumps({'fields': {'top_module': 'compute_tile'}}))
+    _write(tmp_path / 'input/docs/supplied_constraints/config.json',
+           json.dumps({'DESIGN_NAME': 'compute_tile', 'MAX_FANOUT_CONSTRAINT': 17}))
+    P1._post_emit_floorplan_contract(tmp_path)
+    assert [item['declared_max_fanout'] for item in declared_fanout_checks(tmp_path)] == [17]

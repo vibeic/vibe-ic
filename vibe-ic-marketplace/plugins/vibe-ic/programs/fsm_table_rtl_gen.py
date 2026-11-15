@@ -3,13 +3,9 @@
 
 since v0.1.6.
 
-Phase-2 "program writes the RTL" enhancement, driven by the VerilogEval-v2 run:
-many problems hand the design an EXPLICIT state-transition table (e.g. Prob100
-fsm3comb: "A | A,B | 0 / B | C,B | 0 / ..."), for which the RTL is mechanically
-derivable — yet Phase 2 had no deterministic generator and fell back to a blind
-LLM shot. This closes that gap: given a structured FSM contract (states, encoding,
-transition table, per-state/Mealy outputs), it emits correct, synthesizable
-Verilog deterministically — no LLM, no don't-care guessing.
+Given a structured FSM contract with states, encoding, transitions and
+outputs, emit synthesizable Verilog. Sequential variants also require
+clock and reset fields. The table supplies the behavior.
 
 Three kinds:
   - moore_comb : combinational next-state + Moore output logic only (the

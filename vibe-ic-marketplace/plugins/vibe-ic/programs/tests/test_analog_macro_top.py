@@ -1,6 +1,8 @@
 """A18 behavioral controls through the existing native dispatch (also on main)."""
 import json
 from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
@@ -71,6 +73,70 @@ def declaration(root):
         "schema": "vibe-ic/tapeout_declaration/1", "answers": answers,
         "answer_provenance": {k: {"answered_by": "owner", "citation": "synthetic owner declaration"} for k in answers}})
     return l9
+
+
+@pytest.mark.parametrize("chain", [False, True])
+def test_explicit_output_alias_reaches_native_verilog_and_spice(tmp_path, chain):
+    import analog_macro_top_gen as producer
+    l9 = declaration(tmp_path)
+    l9["ties"] = {"serial": "result"}
+    if chain:
+        l9["ports"].append({"name": "mirror", "direction": "output"})
+        l9["pad_instances"].append({"name": "bond_mirror", "master": "bond_cell",
+                                    "terminal": "BOND",
+                                    "connections": {"BOND": "mirror", "CORE": "mirror"}})
+        l9["ties"]["mirror"] = "serial"
+        path = tmp_path / "input/submission_template/tapeout_declaration.json"
+        doc = json.loads(path.read_text())
+        doc["answers"]["pad_signal_map"]["bond_mirror"] = "mirror"
+        doc["answers"]["pad_order_by_side"]["south"].append("bond_mirror")
+        put(tmp_path, path.relative_to(tmp_path), doc)
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    result = producer.generate(tmp_path)
+    flat = Path(result["netlist"]).read_text()
+    spice = Path(result["spice"]).read_text()
+    for name in (["serial", "mirror"] if chain else ["serial"]):
+        assert f"bond_{name} (.BOND({name}), .CORE(core__result))" in flat
+        assert f"Xbond_{name} core__result {name} bond_cell" in spice
+    compiler, runtime = shutil.which("iverilog"), shutil.which("vvp")
+    assert compiler and runtime, "native Verilog tools required for alias behavior"
+    mirror = ", .mirror(mirror)" if chain else ""
+    checks = " || mirror !== result" if chain else ""
+    bench = put(tmp_path, "alias_tb.v", """
+module stage_alpha(input A, output Y, inout VP, VG); assign Y=A; endmodule
+module stage_beta(input A, output Y, inout VP, VG); assign Y=A; endmodule
+module ref_decap(inout TOP, VSS); endmodule
+module tb;
+reg sample; wire result, serial, mirror;
+neutral_core dut(.sample(sample),.result(result),.serial(serial)""" + mirror + """);
+initial begin
+sample=0; #1; if(result !== 0 || serial !== result""" + checks + """) $fatal;
+sample=1; #1; if(result !== 1 || serial !== result""" + checks + """) $fatal;
+$display("NATIVE_ALIAS_PASS"); $finish;
+end
+endmodule
+""")
+    binary = tmp_path / "alias.vvp"
+    subprocess.run([compiler, "-g2012", "-s", "tb", "-o", str(binary),
+                    str(tmp_path / "phase3/analog_top/chip_top.v"), str(bench)],
+                   check=True, capture_output=True, text=True)
+    simulated = subprocess.run([runtime, str(binary)], check=True, capture_output=True, text=True)
+    assert "NATIVE_ALIAS_PASS" in simulated.stdout
+
+
+@pytest.mark.parametrize("ties", [
+    {"serial": "serial"}, {"serial": "result", "result": "serial"},
+    {"serial": "absent"}, {"sample": "result"}, {"serial": None},
+    {"serial": []}, {"serial": True},
+])
+def test_invalid_output_alias_refuses_before_netlist(tmp_path, ties):
+    import analog_macro_top_gen as producer
+    l9 = declaration(tmp_path)
+    l9["ties"] = ties
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(producer.Refusal, match="A18_TIE_INVALID"):
+        producer.generate(tmp_path)
+    assert not (tmp_path / "phase3/analog_top/chip_top.v").exists()
 
 
 def dispatch(root, *, status="PASS", tamper=False):
@@ -613,6 +679,16 @@ def test_native_macro_escape_still_refuses_pin_below_minwidth(tmp_path,block_via
 @pytest.mark.parametrize("rail_name", ["regulated", "unnamed_supply"])
 @pytest.mark.parametrize("missing_side", [None, "west"])
 def test_internal_regulator_rail_needs_straps_not_external_pad_bands(tmp_path, rail_name, missing_side):
+    regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output=False)
+
+
+@pytest.mark.parametrize("rail_name", ["regulated", "unnamed_supply"])
+@pytest.mark.parametrize("missing_side", [None, "west"])
+def test_regulator_output_signal_pad_does_not_require_pg_band(tmp_path, rail_name, missing_side):
+    regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output=True)
+
+
+def regulator_pad_scene(tmp_path, rail_name, missing_side, expose_output):
     """Reviewer counterexample: an internal regulator output feeds a macro PG pin."""
     import analog_macro_top_pdn as pdn
     from librelane_contract import Refusal
@@ -634,6 +710,7 @@ END VIA12
         ("pad_cell", "PAD", {"VP": "POWER", "VG": "GROUND"}),
         ("regulator_cell", "BLOCK", {"IN": "POWER", "OUT": "POWER", "VG": "GROUND"}),
         ("load_cell", "BLOCK", {"VP": "POWER", "VG": "GROUND"}),
+        ("output_pad", "PAD", {"OBSERVE": "SIGNAL"}),
     ]:
         lef += f'MACRO {master}\n CLASS {kind} ; ORIGIN 0 0 ; SIZE 10 BY 10 ;\n'
         for i, (pin, use) in enumerate(pins.items()):
@@ -674,6 +751,9 @@ END VIA12
                       {"IN": "external_supply", "OUT": rail_name, "VG": "external_return"})
     load = place("load", "load_cell", 500, 500, {"VP": rail_name, "VG": "external_return"})
     assert regulator.findITerm("OUT").getNet() == load.findITerm("VP").getNet()
+    if expose_output:
+        place("output_pad", "output_pad", 750, 89, {"OBSERVE": rail_name})
+        pads.append({"name": "output_pad", "side": "south", "port": rail_name, "terminal": "OBSERVE"})
     source = tmp_path / "input.odb"
     odb.write_db(db, str(source))
     config = {"PDN_VERTICAL_LAYER": "M2", "PDN_HORIZONTAL_LAYER": "M1"}
@@ -690,10 +770,19 @@ END VIA12
         return
     pdn.prepare_recipe(source, config, intent, "", recipe)
     lines = recipe.read_text().splitlines()
+    macro_grids = [line for line in lines if line.startswith("define_pdn_grid -macro")]
+    assert len(macro_grids) == 1
+    assert "regulator load" in macro_grids[0]
+    assert any(line.startswith("add_pdn_connect -grid a18_macros ") for line in lines)
     stripes = [line for line in lines if line.startswith("add_pdn_stripe")]
     rings = [line for line in lines if line.startswith("add_pdn_ring")]
     assert len(stripes) == 2 and all(rail_name in line for line in stripes)
-    assert len(rings) == 3 and all(rail_name not in line for line in rings)
+    assert len(rings) == 3
+    assert all(rail_name not in line for line in rings[1:])
+    assert (rail_name in rings[0]) == expose_output
+    if expose_output:
+        assert "external_supply" not in rings[0], "this rail already has its own pad-band ring"
+        assert "external_return" not in rings[0], "this rail already has its own pad-band ring"
     assert all(rail in "\n".join(rings) for rail in ("external_supply", "external_return"))
     import shutil
     import subprocess
@@ -712,6 +801,13 @@ END VIA12
     shapes = [shape for wire in internal.getSWires() for shape in wire.getWires()]
     assert any(not shape.isVia() for shape in shapes), "internal rail has no native straps"
     assert any(shape.isVia() for shape in shapes), "internal rail straps are not joined"
+    if expose_output:
+        native_rings = [shape for shape in shapes if not shape.isVia()
+                        and shape.getWireShapeType() == "RING"]
+        assert native_rings
+        assert min(shape.yMin() for shape in native_rings) >= 99000, (
+            "The unbanded supply ring crosses the output pad body instead of its core-facing side")
+
 
 
 def test_generator_keeps_regulator_output_internal_in_pdn_intent(tmp_path):

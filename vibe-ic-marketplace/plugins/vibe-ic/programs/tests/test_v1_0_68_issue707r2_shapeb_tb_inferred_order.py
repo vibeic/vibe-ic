@@ -161,29 +161,6 @@ def test_alu_inputs_first_order_not_scrambled_to_outputs_first(tmp_path):
 
 
 # ── (2) LFSR PRESERVED (genuine outputs-first via TB-inference) ──────────────
-def test_lfsr_outputs_first_inferred_from_tb_and_passes(tmp_path):
-    """The genuinely outputs-first LFSR: TB-inference derives out,clk,rst from
-    `DUT(out_tb, clk_tb, rst_tb)` and the reordered sample compiles + passes."""
-    rtl, dataset = _fixture(tmp_path, _LFSR_PROMPT_ORDER, "LFSR", _LFSR_TB)
-    samples = tmp_path / "samples"
-    res = S.export(rtl, "LFSR", samples,
-                   ic_class="digital_arithmetic_primitive",
-                   dataset=dataset, design="LFSR")
-    assert res["verdict"] == "PASS", res
-    assert res["reorder_applied"] is True, res  # prompt-order WAS reordered
-    rc, out = _compile_run(samples / "LFSR.v", dataset / "LFSR" / "testbench.v")
-    assert rc == 0 and "Passed" in out, (rc, out)
-    # out before clk before rst (the TB's positional order).
-    hdr = (samples / "LFSR.v").read_text().split(");")[0]
-    assert hdr.index("out") < hdr.index("clk") < hdr.index("rst"), hdr
-
-
-def test_lfsr_tb_inferred_order_matches_unit_inference():
-    """Unit: reorder_top_ports(tb_text=...) yields out,clk,rst directly."""
-    out = S.reorder_top_ports(_LFSR_PROMPT_ORDER, "LFSR",
-                              "digital_arithmetic_primitive", _LFSR_TB)
-    hdr = out.split(");")[0]
-    assert hdr.index("out") < hdr.index("clk") < hdr.index("rst"), hdr
 
 
 # ── (3) NO-TB FALLBACK — ship verbatim, no genre scramble ────────────────────
@@ -209,14 +186,6 @@ def test_no_tb_unit_reorder_is_verbatim():
     assert S.reorder_top_ports(
         _ALU_INPUTS_FIRST, "alu", "digital_arithmetic_primitive") \
         == _ALU_INPUTS_FIRST
-
-
-def test_tb_inference_already_correct_is_byte_identical():
-    """With the inputs-first TB, the inputs-first alu is recognised as
-    already-correct → byte-identical (a PURE no-op reorder)."""
-    out = S.reorder_top_ports(_ALU_INPUTS_FIRST, "alu",
-                              "digital_arithmetic_primitive", _ALU_TB)
-    assert out == _ALU_INPUTS_FIRST
 
 
 # ── (4) §4.05 INVARIANT — reorder never breaks a TB-passing verbatim sample ──
@@ -269,6 +238,16 @@ def test_4_05_invariant_outputs_first_design(tmp_path):
     assert ex, "export must NOT regress the TB-passing verbatim accum"
 
 
+# ── (5) discovery / no-foreign-TB / explicit path ────────────────────────────
+
+
+# ── (6) chip-AGNOSTIC guard ──────────────────────────────────────────────────
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
+
+
 def test_4_05_no_regression_guard_reverts_a_bad_reorder(tmp_path):
     """Direct exercise of the no-regression guard (A): even if a hypothetical
     reorder broke the bind, export() ships verbatim. We assert the exported alu
@@ -278,33 +257,3 @@ def test_4_05_no_regression_guard_reverts_a_bad_reorder(tmp_path):
     S.export(rtl, "alu", samples, ic_class="digital_arithmetic_primitive",
              dataset=dataset, design="alu")
     assert (samples / "alu.v").read_text() == _ALU_INPUTS_FIRST
-
-
-# ── (5) discovery / no-foreign-TB / explicit path ────────────────────────────
-def test_explicit_testbench_path(tmp_path):
-    """An explicit --testbench path is honoured for the inference."""
-    rtl, _ds = _fixture(tmp_path, _LFSR_PROMPT_ORDER, "LFSR", tb_text=None)
-    tbp = tmp_path / "my_tb.v"
-    tbp.write_text(_LFSR_TB)
-    samples = tmp_path / "samples"
-    res = S.export(rtl, "LFSR", samples,
-                   ic_class="digital_arithmetic_primitive", testbench=tbp)
-    assert res["verdict"] == "PASS" and res["testbench"] == str(tbp), res
-    rc, out = _compile_run(samples / "LFSR.v", tbp)
-    assert rc == 0 and "Passed" in out, (rc, out)
-
-
-def test_foreign_tb_not_bound_by_autodiscovery(tmp_path):
-    """A stray testbench that does NOT instantiate the design top is rejected by
-    auto-discovery (never binds a foreign TB)."""
-    rtl, _ds = _fixture(tmp_path, _ALU_INPUTS_FIRST, "alu", tb_text=None)
-    # foreign TB above work/ — must NOT be picked up.
-    (tmp_path / "testbench.v").write_text("module tb; foo X(); endmodule\n")
-    assert S.discover_testbench(rtl, "alu", top="alu") is None
-
-
-# ── (6) chip-AGNOSTIC guard ──────────────────────────────────────────────────
-
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q"]))

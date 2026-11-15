@@ -848,3 +848,67 @@ def test_during_reset_scope_drives_real_scenario_author(tmp_path, scope, accepte
     import l10_coverage_goal_classify as goals
     verdict = goals.measure_scenario_goal(case, 100.0, [case], {'available': False, 'rows': {}})
     assert verdict['verdict'] == 'NOT_MEASURED'
+
+
+@pytest.mark.parametrize('inserted', [False, True])
+@pytest.mark.parametrize('functional_level', [0, 1])
+def test_documented_scan_interface_keeps_functional_scenarios_executable(
+        tmp_path, inserted, functional_level):
+    root = tmp_path / 'scan_datapath'
+    cases = _declared_scenario_project(root)
+    docs = root / 'phase1/generated_docs'
+    path = docs / 'L9_INTEGRATION_SPEC.json'
+    l9 = json.loads(path.read_text())
+    l9['top_ports'] += [{'name': name, 'direction': direction, 'width': 1}
+        for name, direction in [('test_sel', 'input'), ('test_di', 'input'), ('test_do', 'output')]]
+    path.write_text(json.dumps(l9))
+    (docs / 'L20_DFT_SCAN_TOPOLOGY.json').write_text(json.dumps({
+        'scan_chains': [{'scan_enable': 'test_sel', 'scan_in': 'test_di', 'scan_out': 'test_do'}],
+        'test_mode': {'functional_values': {'test_sel': functional_level}}}))
+    rtl = root / 'phase2/stage1/rtl/neutral_serial.v'
+    if inserted:
+        source = rtl.read_text().replace('output reg p);',
+            'output reg p,input test_sel,test_di,output test_do);\nassign test_do=0;')
+        source = source.replace('p<=(x[idx] & y);',
+            f"p<=(test_sel == 1'b{functional_level}) ? (x[idx] & y) : ~(x[idx] & y);")
+        rtl.write_text(source)
+    request = {}
+    plan = aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[0], request=request)
+    assert plan is not None, request
+    text = aotg.emit_arithmetic_scenario_module('functional_case', plan)
+    if inserted:
+        assert f"test_sel=1'b{functional_level};" in text
+        assert '.test_di(test_di)' in text
+    else:
+        assert '.test_sel(' not in text and '.test_di(' not in text and '.test_do(' not in text
+    if shutil.which('iverilog'):
+        actual = _scenario_icarus_execution(root, cases)
+        assert all(row['verdict'] == 'PASS' for row in actual.values()), actual
+
+
+def test_scan_functional_scenarios_still_defer_unknown_controls_or_missing_level(tmp_path):
+    root = tmp_path / 'unknown_datapath'
+    cases = _declared_scenario_project(root)
+    path = root / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    l9 = json.loads(path.read_text())
+    l9['top_ports'].append({'name': 'unmodeled_control', 'direction': 'input', 'width': 1})
+    path.write_text(json.dumps(l9))
+    request = {}
+    assert aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[0], request=request) is None
+    assert request['unsupported_requirements'] == ['unmodeled input roles']
+    (path.parent / 'L20_DFT_SCAN_TOPOLOGY.json').write_text(json.dumps({
+        'scan_chains': [{'scan_enable':'unmodeled_control','scan_in':'test_di','scan_out':'test_do'}]}))
+    request = {}
+    assert aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[0], request=request) is None
+
+
+def test_non_dft_scenario_bytes_match_main(tmp_path):
+    root = tmp_path / 'plain_datapath'
+    cases = _declared_scenario_project(root)
+    plan = aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[0])
+    plan = json.loads(json.dumps(plan).replace(str(root), '<project>'))
+    generated = aotg.emit_arithmetic_scenario_module('non_dft_case', plan)
+    # Main 344785519f output; only the temporary execution root is normalized.
+    main_bytes = (Path(__file__).parent / 'fixtures/non_dft_arithmetic_scenario.v').read_bytes()
+    assert [line.rstrip(b' \t') for line in generated.encode().split(b'\n')] == [
+        line.rstrip(b' \t') for line in main_bytes.split(b'\n')]

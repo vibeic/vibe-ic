@@ -455,6 +455,21 @@ and retain the original reset model, engines and bounds. Preserve an explicit
 request/acknowledgement completion cover in the scoped model and measure it at
 the same bound; conditional-enable covers alone do not establish completion.
 
+## Captured rule — use a known witness step for bounded cover existence
+
+Read the input contract before changing cover search order. If it requires a
+witness within the declared bound, an existing native trace can supply a step
+for SBY cover's `skip` option. Keep the same prepared model, every cover target,
+free inputs, clocks, assumptions, engine, depth, and timeout. Native `skip N`
+omits earlier cover queries while retaining initialization and every transition
+in the prefix. It does not shorten the trace or start the design in a new state.
+
+Accept only the native PASS that reaches every required cover within the
+original limits. Missing earlier queries cannot establish unreachability or the
+earliest response time. Keep the original query order when the contract requires
+those results. Do not apply this choice to prove or BMC tasks, change a safety
+obligation, or promote component cover witnesses to a complete row verdict.
+
 ## Captured rule — prove sampling identities as additional assertions
 
 A temporal monitor can store a comparison and its operands in distinct native
@@ -592,3 +607,61 @@ legal concurrency, values and response delays. Report every assumption and
 native free-input count, and reach explicit post-reset request and response
 covers. A missing vendor formal header is an input dependency to restore
 from the pinned source; a dummy assertion header is not a formal substitute.
+
+## Captured rule — ship the security decks with the documents and partition a large deck
+
+Verification collateral is design input. A design that owns security property decks
+ships them under `input/verification/formal/security/` (decks for the implemented
+netlist: `implemented_security/`); the security step reads them from there together
+with any deck in the project's own formal folder. A shipped deck names its sources
+relative to its own folder (SymbiYosys is started there), so it carries no path of
+the machine it was written on.
+
+Decks in different input or project folders may share a filename. Run each actual
+path through the native adapter and retain its separate task and proof directory.
+When basenames collide, use the project-relative deck path in task labels and
+property references. A wrapper naming collision must not prevent measurement.
+
+When one task over every assertion does not reach a final status, partition instead
+of waiting on it:
+
+- Tasks by block or hierarchy, not by trial per assertion. Make the last block the
+  complement of the named ones (`select -set keep t:$check t:$assert %u <named
+  blocks> %d`), so the union is the full list by construction; check it on the
+  tool's own per-task assertion counts.
+- Statements that need helpers go in scoped tasks with those helpers as assertions;
+  exclude them from the block tasks by an asserted count (`select -assert-count N`),
+  so a renamed statement stops the read instead of leaving the partition silently.
+- A bmc task over a set whose prove task passes adds nothing. A whole-deck task that
+  cannot prove the helper-dependent statements only spends its run budget.
+- `timeout` is a run budget: a task that stops at it has not been measured yet, so
+  rerun it with a budget that lets the tool finish. Report each task's wall time.
+- The cover run uses the task's depth. A scenario that needs more cycles (a handshake
+  across two clocks, a reseed before a first advance) gets the depth it needs, stated
+  beside the result. A cover that only a fault can reach stays unreached in a model
+  without fault injection: report it with that reason, never drop it.
+  Put fault-only checks and their dependent enable covers in a separate task
+  permitting the specified fault. Free only the fault inputs or native cut points
+  that model it; retain the other input construction, clocks, resets and DUT logic.
+  Check the native task lists: their union must retain every original assertion
+  and explicit cover. Keep assumptions required by the specified interface
+  contract. Remove an assumption the contract does not require when the original
+  checks still prove, without adding replacement host state. Report assumptions
+  and remaining construction limits.
+- Keep each explicit cover in one task and remove it from the others, or every task
+  repeats the same cover run.
+
+## Captured rule — prove software read redaction at the actual interface
+
+When the input declares storage unreadable by software, bind its read-data
+property to the actual software-visible response. A register-leaf miter does not
+establish the containing interface or behavior outside its host assumptions.
+Use native constant-data or noninterference proofs with the documented address,
+error and reset scope. Reach accepted-request and response conditions for the
+protected regions.
+Report unmeasured interfaces and internal-state secrecy separately.
+
+A native cover model can prune data that its cover predicates do not use.
+Cite the unbounded proof for redaction and the covers for transaction feasibility;
+never infer a concrete payload from unknown waveform bits. Keep assumptions and
+configuration explicit, and do not transfer results between different RTL profiles.

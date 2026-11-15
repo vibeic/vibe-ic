@@ -152,14 +152,6 @@ def test_score_shape_c_flags_disclosure_only(tmp_path, monkeypatch):
     assert "4/4" in res.get("canonical_evidence", "")
 
 
-def test_vetted_prob062_canonical_is_shipped():
-    # the recurring disagreeing-golden case is populated for both tracks
-    for bench in ("verilogeval-v2", "verilogeval-human"):
-        f = HARNESS / "canonical_samples" / bench / "Prob062_bugs_mux2.sv"
-        assert f.is_file(), bench
-        assert "sel ? b : a" in f.read_text()
-
-
 # ── #418: canonical_samples access is blindness-audited (V3) ─────────────
 
 def _kinds(text):

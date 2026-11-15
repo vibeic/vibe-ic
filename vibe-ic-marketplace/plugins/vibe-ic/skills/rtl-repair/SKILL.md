@@ -5,6 +5,19 @@ description: Automatically fix lint violations, synthesis errors, and simulation
 
 # RTL Repair
 
+## Register value convention
+
+Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
+before writing, repairing or reviewing RTL. A value stated in the original input
+wins. If the input is silent, use a recognized circuit-class convention from
+the table when one applies; otherwise use zero, including internal state. Use a
+reset assignment when the register has a reset, otherwise an `initial` assignment. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark defaults and conventions visibly in RTL comments and list
+register, value, mechanism and convention/source in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table defines the input/convention/zero
+precedence. Never derive values from a testbench, scorer, reference
+answer or score. The scorer must not modify candidates.
+
 Close the Generate-Compile-Feedback-Repair loop for RTL. Takes a broken module plus a log (lint, synthesis, or simulation) and produces a corrected module, with a diff and a reasoning trace.
 
 ## When to use
@@ -188,3 +201,16 @@ completion. Preserve the original failing challenge and check consecutive
 transactions, payload retention during completion, and the stated reset mode.
 If the source supplies only simultaneous input/clock transitions without a
 sampling rule, retain that ambiguity instead of inventing a universal delay.
+
+## Smallest fix of the original problem (Charter C10, owner 2026-11-14)
+
+Owner: "fixing PR/issue 不要越搞越複雜，用最小的方式、最小的改動去修正原來的問題." Before a fix, state the
+original problem in one sentence; keep main's existing path and change only what that problem needs. Review asks
+only: is the original problem fixed, is anything worse than main, and is the fix general and no-cheating? A defect found in behaviour main already has
+is a separate known gap, written down, never folded into the same PR. After about two SEND BACKs, or when a PR keeps
+adding new mechanism (parsers, analyses, inventories, readers) to answer counterexamples, stop and restart from main
+as the smallest fix of the original problem.
+A smallest fix enters the plugin or a skill only if it is also general and no-cheating (owner 2026-11-14):
+it holds for any design meeting the same condition, names no benchmark, problem, design or testbench, and takes
+nothing from a testbench, reference answer, scorer or score. A design-specific fix belongs in that design, not in
+the product.

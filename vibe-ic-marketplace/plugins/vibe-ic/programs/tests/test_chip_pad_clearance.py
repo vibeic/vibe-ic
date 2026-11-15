@@ -67,7 +67,8 @@ def test_explicit_die_is_preserved_or_rejected_without_growth(pair, extent):
     assert native["DIE_AREA"] == [0, 0, extent, extent]
 
 
-def test_native_source_derived_gpio_gap_passes_original_drc_and_checker(tmp_path):
+@pytest.mark.parametrize("supply_seams", [False, True])
+def test_native_source_derived_gpio_gap_passes_original_drc_and_checker(tmp_path, supply_seams):
     pytest.importorskip("librelane")
     from flow_config import create_native_flow, native_defaults
     from librelane.common import Path as NativePath, Toolbox
@@ -89,17 +90,18 @@ def test_native_source_derived_gpio_gap_passes_original_drc_and_checker(tmp_path
     library = chip._library(native)
     pad, _, _ = chip.electrical._select_master("input", library["classes"],
         library["sizes"], library["prefix"], library["terminals"])
-    chosen = {name: {"master": pad} for name in ("left", "right")}
-    ordered = {"N": ["left", "right"], "E": [], "S": [], "W": []}
+    masters = ([pad] + [library["prefix"] + name for name in (
+        "vccd_lvc_clamped_pad", "vssd_lvc_clamped_pad",
+        "vddio_hvc_clamped_pad", "vssio_hvc_clamped_pad")]
+        if supply_seams else [pad, pad])
+    chosen = {f"pad_{index}": {"master": master} for index, master in enumerate(masters)}
+    ordered = {"N": list(chosen), "E": [], "S": [], "W": []}
     die, _, geometry = chip._floorplan(native, chosen, ordered, library, 1, None)
-    width = library["sizes"][pad][0]
+    widths = [library["sizes"][master][0] for master in masters]
     available = round((die[2] - die[0] - 2 * (geometry["corner_um"]
                                             + geometry["edge_spacing_um"])) * 1000)
-    gap, _ = chip.pads.side_spacing(round(2 * width * 1000), 2, available, 1000, units=1000)
+    gap, _ = chip.pads.side_spacing(round(sum(widths) * 1000), len(masters), available, 1000, units=1000)
     gap /= 1000
-    spacer = next((name for name in native["PAD_FILLERS"]
-                   if library["sizes"][name][0] == gap), None)
-    assert not gap or spacer is not None
     import klayout.db as db
 
     library_layout = db.Layout()
@@ -110,17 +112,29 @@ def test_native_source_derived_gpio_gap_passes_original_drc_and_checker(tmp_path
         library_layout.read(str(path), options)
     layout = db.Layout()
     layout.dbu = library_layout.dbu
-    pad_cell = layout.create_cell(pad)
-    pad_cell.copy_tree(library_layout.cell(pad))
     top = layout.create_cell("pad_seam")
-    for x in (width, 2 * width + gap):
-        top.insert(db.CellInstArray(pad_cell.cell_index(),
-            db.Trans(2, True, round(x / layout.dbu), 0)))
-    if gap:
-        spacer_cell = layout.create_cell(spacer)
-        spacer_cell.copy_tree(library_layout.cell(spacer))
-        top.insert(db.CellInstArray(spacer_cell.cell_index(),
-            db.Trans(2, True, round((width + gap) / layout.dbu), 0)))
+
+    def place(master, position):
+        cell = layout.cell(master)
+        if cell is None:
+            cell = layout.create_cell(master)
+            cell.copy_tree(library_layout.cell(master))
+        top.insert(db.CellInstArray(cell.cell_index(), db.Trans(2, True, position, 0)))
+
+    cursor = 0
+    fillers = sorted(native["PAD_FILLERS"], key=lambda name: library["sizes"][name][0], reverse=True)
+    for index, (master, width) in enumerate(zip(masters, widths)):
+        if index:
+            remaining = round(gap / layout.dbu)
+            for filler in fillers:
+                size = round(library["sizes"][filler][0] / layout.dbu)
+                while remaining >= size:
+                    cursor += size
+                    place(filler, cursor)
+                    remaining -= size
+            assert remaining == 0
+        cursor += round(width / layout.dbu)
+        place(master, cursor)
     layout.write(str(tmp_path / "seam.gds"))
     state = State({DesignFormat.GDS: NativePath(str(tmp_path / "seam.gds"))})
     toolbox = Toolbox(str(tmp_path / "tools"))

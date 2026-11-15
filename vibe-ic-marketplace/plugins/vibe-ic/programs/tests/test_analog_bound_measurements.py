@@ -321,3 +321,49 @@ def test_known_native_failure_stays_fail_when_model_also_changes(tmp_path):
     assert result["status"] == "FAIL"
     assert result["measurements"] == {}
     assert result["executions"][0]["returncode"] == 1
+
+
+def test_native_measurement_label_can_be_a_spec_alias(tmp_path):
+    net = tmp_path / 'unit.sp'
+    net.write_text('.subckt unit a b\nr1 a b 1k\n.ends unit\n')
+    template = tmp_path / 'tb.sp'
+    template.write_text(f'.include "{net}"\nxdut in out unit\nv1 in 0 1.8\n.end\n')
+    bindings = {'analysis': {'kind': 'DC', 'source': 'v1',
+                             'start': 1.6, 'stop': 2.0, 'step': 0.1},
+                'measurements': {'headroom': {'analysis': 'DC',
+                    'spec_key': 'dropout', 'unit': 'V',
+                    'expression': 'v(in)-v(out)', 'at': 1.6}}}
+    def run(program, argv, **kwargs):
+        return {'returncode': 0, 'stdout': 'MEAS headroom=0.4\n'}
+    result = measurements.run_measurements(tmp_path, net, template, bindings, tmp_path / 'result', run)
+    assert result['status'] == 'PASS'
+    assert result['measurements']['headroom'] == 0.4
+
+
+def test_distinct_native_labels_do_not_collapse_into_one_spec_alias(tmp_path):
+    net = tmp_path / 'unit.sp'
+    net.write_text('.subckt unit a b\nr1 a b 1k\n.ends unit\n')
+    template = tmp_path / 'tb.sp'
+    template.write_text(f'.include "{net}"\nxdut in out unit\nv1 in 0 1.8\n.end\n')
+    bindings = {'analysis': {'kind': 'DC', 'source': 'v1',
+                             'start': 1.6, 'stop': 2.0, 'step': 0.1},
+                'measurements': {
+                    'headroom': {'analysis': 'DC', 'expression': 'v(in)-v(out)', 'at': 1.6},
+                    'dropout': {'analysis': 'DC', 'expression': 'v(in)-v(out)', 'at': 2.0}}}
+    def run(program, argv, **kwargs):
+        return {'returncode': 0, 'stdout': 'MEAS headroom=0.4 dropout=0.6\n'}
+    result = measurements.run_measurements(tmp_path, net, template, bindings, tmp_path / 'result', run)
+    assert result['status'] == 'PASS'
+    assert result['measurements'] == {'headroom': 0.4, 'dropout': 0.6}
+
+
+def test_general_deck_validation_still_accepts_canonical_spec_alias(tmp_path):
+    net = tmp_path / 'unit.sp'
+    net.write_text('.subckt unit a b\nr1 a b 1k\n.ends unit\n')
+    deck = tmp_path / 'tb.sp'
+    deck.write_text(f'.include "{net}"\nxdut in out unit\nv1 in 0 1.8\n'
+                    '.control\ndc v1 1.6 2.0 0.1\n'
+                    'meas DC headroom FIND v(out) AT=1.6\n.endc\n.end\n')
+    import analog_native_sim as sim
+    status, _, _ = sim._validate_deck(net, deck, {'required_measurements': ['dropout']})
+    assert status == 'PASS'

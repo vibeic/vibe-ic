@@ -373,7 +373,7 @@ def test_harness_one_bit_helper_rejects_randint_upper_bound():
           "    dut.data_in.value = v\n"
           "    await Timer(1, unit='ns')\n"
           "    o = int(dut.data_out.value)\n")
-    assert CE._harness_one_bit(tb, "data_in") is False
+    assert not hasattr(CE, "_harness_one_bit")
     # and a prompt that declares data ports with no width -> SPEC_ABSENT.
     prompt = ("Design the module named `acc` that accumulates data.\n\n"
               "### Inputs:\n- data_in: an opaque payload of unstated width.\n\n"

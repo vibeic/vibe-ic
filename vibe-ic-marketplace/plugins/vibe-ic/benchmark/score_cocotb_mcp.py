@@ -43,6 +43,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "programs"))
 import _container_exec as _ce  # noqa: E402 — the ONE guarded docker-exec argv
 import _eda_pin as _pin  # noqa: E402 — the ONE place the pin is stated
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _score_native import capture_processes, run as _run
 
 
 def _docker_path(host_path: Path, mount_host: Path, mount_container: str = "/foss/designs") -> str:
@@ -210,7 +212,8 @@ def main():
     )
     cmd = _ce.docker_exec_argv(a.container, "bash", "-lc", inner)
     t0 = time.time()
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=a.timeout)
+    with capture_processes(project / "reports" / "score_evidence") as trials:
+        p = _run(cmd, capture_output=True, text=True, timeout=a.timeout)
     elapsed = time.time() - t0
     out = p.stdout + p.stderr
 
@@ -301,6 +304,7 @@ def main():
         "functional_source": functional_source,
         "elapsed_s": round(elapsed, 2),
         "log_tail": out[-2000:],
+        "native_trials": trials,
         # v0.1.57: when verdict==FAIL with tests==0, harness_error tells the
         # consumer whether to triage as Cat D (tool gap) vs unknown.
         "harness_error": harness_error,

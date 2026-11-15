@@ -55,11 +55,7 @@ from typing import List, Optional
 _VVP_SCRATCH_CWD = tempfile.mkdtemp(prefix="score_iverilog_vvp_scratch_")
 atexit.register(lambda: shutil.rmtree(_VVP_SCRATCH_CWD, ignore_errors=True))
 
-# ORGANIC #707 round-3 — the SCORE-SIDE pure-permutation rescue reuses the
-# TB-inference helpers authored for the #707-r2 EXPORT path. They live in
-# programs/shape_b_sample_export.py; put the plugin's programs/ dir on sys.path
-# so the scorer (in benchmark/) can import them. Lazy + guarded — a missing
-# programs/ dir never breaks scoring (the rescue simply becomes a no-op).
+# Shared tool/runtime helpers live in programs/.
 _PROGRAMS_DIR = Path(__file__).resolve().parent.parent / "programs"
 if _PROGRAMS_DIR.is_dir() and str(_PROGRAMS_DIR) not in sys.path:
     sys.path.insert(0, str(_PROGRAMS_DIR))
@@ -72,6 +68,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _container_exec as _ce  # noqa: E402 — the ONE guarded docker-exec argv
 import _eda_pin as _pin  # noqa: E402 — the ONE place the pin is stated
+from _score_native import run as _run, capture_trials, evidence_directory
+from _verilogeval_analyzer import analyze_result as _upstream_analyze
 
 
 def _registry_path() -> Path:
@@ -93,7 +91,7 @@ def _host_iverilog_version() -> str:
     the scorer's primary compile path.
     """
     try:
-        probe = subprocess.run(
+        probe = _run(
             ["iverilog", "-V"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return "unknown"
@@ -104,32 +102,6 @@ def _host_iverilog_version() -> str:
         r'\bIcarus\s+Verilog\s+version\s+([0-9]+(?:\.[0-9]+)+)\b',
         output, re.IGNORECASE)
     return match.group(1) if match else "unknown"
-
-
-# benchmark-enhancement-capture (2026-06-01): canonical power-up gate.
-# Direct-agent blind authoring skips the runner's gate pipeline, so a logically
-# correct sequential DUT can be X at t=0 and mismatch an initialized reference
-# on the very first compared cycle. Apply the deterministic power-up determinism
-# fix (rtl_hygiene_lint --fix inserts `initial <reg>=0;`) to a NON-DESTRUCTIVE
-# temp copy of each candidate sample before compiling it, so the canonical
-# scorer enforces the same hygiene the gates-harness does. Chip/benchmark-AGNOSTIC.
-def _power_up_fixed(sample: Path, td: str) -> str:
-    """Return a path to a power-up-determinism-fixed copy of `sample` (or the
-    original path if the hygiene program is unavailable). Never mutates the
-    original sample file."""
-    try:
-        lint = (Path(__file__).resolve().parent.parent
-                / "programs" / "rtl_hygiene_lint.py")
-        if not lint.is_file():
-            return str(sample)
-        import shutil as _sh
-        fixed = os.path.join(td, "fixed_" + sample.name)
-        _sh.copyfile(str(sample), fixed)
-        subprocess.run(["python3", str(lint), "--fix", fixed],
-                       capture_output=True, text=True, timeout=60)
-        return fixed if os.path.isfile(fixed) and os.path.getsize(fixed) else str(sample)
-    except Exception:
-        return str(sample)
 
 
 # ── vibe-ic#1745 (1/2) — the submission must not be able to write the verdict ─
@@ -149,38 +121,11 @@ def _power_up_fixed(sample: Path, td: str) -> str:
 # forger exactly what the forgery was for.
 
 
-# ---------------------------------------------------------------------------
-# A PUBLISHED RATE MUST NAME THE ARTEFACTS IT STANDS ON
-#
-# MEASURED on 79d3ebbe8, in `benchmark-data/evaluation/verilogeval_v2/`:
-#
-#     pass_at_1.json   last written 4c21c22c0 (2026-07-22, clean-room v1.4.81)
-#                      153/156 = 98.08%
-#     samples/         last written 86cacb4b6 (v1.0.0 initial public release)
-#     this scorer, re-run over those samples      150/156 = 96.15%
-#
-# The record and the sample set in ONE directory describe DIFFERENT runs, and
-# nothing in either says so. The commit that wrote the record says why, plainly:
-# "Committed artifacts follow the existing convention: summary only
-# (pass_at_1.json / RESULT.md / lessons.md), not the ~27 MB work tree." That is a
-# deliberate, reasonable convention. What it leaves behind is a directory that
-# LOOKS re-scorable and is not.
-#
-# THE COST IS NOT HYPOTHETICAL. Re-running the ORGANIC-20260605 corpus sweep
-# against that directory reports the Shape-C emit-blocking rules firing on three
-# samples the record beside them calls PASS -- `fsm-output-style-mismatch` on
-# Prob089, `vector-self-shift-fold` on Prob092, `hysteresis-flag-polarity-
-# mismatch` on Prob149. Read as a corpus result that is "three rules have begun
-# false-firing on legitimate designs", and the remedy that follows from it is to
-# NARROW three rules that are in fact correct: this scorer refuses all three
-# samples. The sweep was measuring a stale corpus, and there was no way to tell.
-#
-# So the scorer now records WHAT IT SCORED (a digest per sample file, plus a set
-# digest and a count), and when it replaces an existing record it says how that
-# record differs from this one. Neither is a refusal -- a re-score legitimately
-# moves when the samples are new. What must not happen is for it to move
-# invisibly.
-# ---------------------------------------------------------------------------
+# A published rate must identify the sample artifacts it describes.
+# A summary can outlive its sample directory, so a later sweep over that
+# directory need not reproduce the earlier record. Record per-sample digests,
+# a set digest and count; report changes when replacing an existing record.
+# This records what was scored without making artifact changes invisible.
 
 # ── which VIEW is this score? (vibe-ic lane bvev2) ───────────────────────────
 _VIEW_SINGLE = "single-shot-first-candidate"
@@ -494,16 +439,9 @@ def _resolve_sample_b(design: str, samples: Path, dataset: Path,
     return None
 
 
-# Scorer fix: Verilator escalation for SV-2012 testbench tool-gaps.
-# Host Icarus releases can internal-error on some SV-2012
-# testbench constructs — array-aggregate/array-literal initializers (`{8'd1,...}`)
-# and `break;` in for-loops. These are a TOOL-GAP in the open *simulator*, NOT a
-# candidate-RTL bug. Verilator 5.x supports both constructs, so it is the correct
-# § 3 substitution rung above iverilog. open-benchmark-methodology an earlier release verified
-# this: ring_counter PASSes under Verilator (genuine tool-gap, recovered to PASS),
-# while asyn_fifo FAILs under Verilator (a real functional bug, NOT a TB-side gap).
-# So: iverilog "sorry"/"internal error" → escalate to Verilator, whose verdict is
-# authoritative; only a Verilator *build* failure stays a hard tool-gap → SKIP.
+# A successful alternate compiler build does not establish functional success.
+# Run the same grading protocol, preserving candidate bytes and the original
+# functional comparison, and retain the native failure when it remains.
 _IV13_CONTAINER = os.environ.get("VIBEIC_IVERILOG13_CONTAINER") or _pin.default_container_name()
 _CONT_DESIGNS_ROOT = os.environ.get("VIBEIC_DESIGNS_CONT_ROOT", "/foss/designs")
 
@@ -611,64 +549,11 @@ def _to_container(p: str, design_dir: "Optional[Path]" = None) -> str:
     return tr.path if tr.ok else p
 
 
-# CALL-scoped, not LINE-scoped (adversarial-verify finding on v1.3.83): the
-# line-based predecessor deleted ANY line starting with $dumpfile/$dumpvars —
-# including functional code SHARING that line. Reproduced verdict flip: a TB whose
-# mismatch-checker forever-loop shared the $dumpvars line ("$dumpvars(0, tb);
-# forever @(posedge clk) ... mismatch_count = mismatch_count + 1;") lost its whole
-# checker, printed "Mismatches: 0 in 0 samples", and a genuinely-WRONG DUT scored
-# PASS through the fork rung. Not exploitable by a candidate (the sample is
-# preserved verbatim) and zero such lines exist in the real VerilogEval dataset —
-# but the hazard is latent for any future Shape-C TB, so the strip removes ONLY
-# the dump call itself.
-#
-# SYNTAX-ANCHORED (Step-2.7 reproduced INFLATION on the naive [^;]*; form): a bare
-# "$dump…[^;]*;" match fires on the token ANYWHERE — a "// … $dumpvars …" comment
-# or a `define body with no trailing ';' let [^;] eat ACROSS the newline into the
-# next real statement, deleting a TB's sole checker while staying COMPILABLE (a
-# wrong DUT then printed "Mismatches: 0" — false PASS, a regression vs the
-# line-based form's structural comment immunity). The match is therefore anchored
-# to a complete CALL STATEMENT — token, optional (args), then ';' immediately
-# (whitespace only) — found on a COMMENT- AND STRING-MASKED copy (offset-
-# preserving blanks) and spliced out of the RAW text:
-#   * a $dump token inside a comment / string literal never matches (masked);
-#   * a `define body with no ';' never matches (no immediate ';') — the macro
-#     survives verbatim; if its expansion later trips the fork's forward-ref
-#     quirk the build fails -> compile_error (deflation-only, never inflation);
-#   * a ';' inside a $dumpfile string arg is masked, so the call is removed
-#     WHOLE (upgrades the previously-disclosed dangling-fragment deflation);
-#   * [^()] spans newlines, so a legit multi-line call is still removed whole.
-_DUMP_CALL_RE = re.compile(r"\$dump(?:file|vars)\b\s*(?:\([^()]*\))?\s*;")
-_DUMP_MASK_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.S)
-
-
-def _strip_waveform_dumps(text: str) -> str:
-    """Remove $dumpfile(...) / $dumpvars(...) CALLS — waveform-only output that
-    never affects the Mismatches verdict. Some forked iverilog builds reject a
-    $dumpvars that forward-references a module-scope wire declared textually
-    later (a stricter elaboration order); stripping it lets the fork build run the
-    TB WITHOUT changing what is verified. Only a complete call STATEMENT is
-    removed (matched on a comment/string-masked copy — see _DUMP_CALL_RE), and
-    it is replaced by an EMPTY STATEMENT `;` (not deleted outright) so a
-    statement-prefix construct keeps its own statement: `if (dbg)
-    $dumpvars(...); else err=err+1;` stays legal with unchanged semantics, and
-    an event-control prefix `@(posedge clk) $dumpvars(...);` cannot silently
-    ATTACH to the following statement. §4.05: a wrong DUT still mismatches."""
-    masked = _DUMP_MASK_RE.sub(lambda m: " " * len(m.group(0)), text)
-    out, last = [], 0
-    for m in _DUMP_CALL_RE.finditer(masked):
-        out.append(text[last:m.start()])
-        out.append(";")
-        last = m.end()
-    out.append(text[last:])
-    return "".join(out)
-
-
 # ─── ORGANIC #643 — the timeout has to reach the SIMULATION, not the client ───
 #
 # Every scored simulation below is bounded the ordinary way:
 #
-#     subprocess.run(["vvp", binp], timeout=N)
+#     _run(["vvp", binp], timeout=N)
 #
 # which kills its DIRECT CHILD. When `vvp` on PATH is a host binary that child IS
 # the simulation and the bound is exactly right. When it is a shim —
@@ -761,7 +646,7 @@ def _container_has_timeout(container: str) -> bool:
     before this fix, never worse."""
     if container not in _CONTAINER_HAS_TIMEOUT:
         try:
-            ok = subprocess.run(_ce.docker_exec_argv(container, "timeout", "--version"),
+            ok = _run(_ce.docker_exec_argv(container, "timeout", "--version"),
                                 capture_output=True, timeout=30).returncode == 0
         except (OSError, subprocess.SubprocessError):
             ok = False
@@ -792,14 +677,14 @@ def _bounded_vvp(binp, *, timeout, cwd, route=None):
     does."""
     route = _resolve_vvp_route() if route is None else route
     if route is None:
-        return subprocess.run(["vvp", str(binp)], capture_output=True, text=True,
+        return _run(["vvp", str(binp)], capture_output=True, text=True,
                               timeout=timeout, cwd=cwd)
     container, remote = route
     argv = _ce.docker_exec_argv(container, opts=("-w", str(cwd)))
     if _container_has_timeout(container):
         argv += ["timeout", "--kill-after=5", str(max(1, int(timeout) - 5))]
     argv += [remote, str(binp)]
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    r = _run(argv, capture_output=True, text=True, timeout=timeout)
     if r.returncode in (124, 137):
         raise subprocess.TimeoutExpired(cmd=["vvp", str(binp)], timeout=timeout)
     return r
@@ -816,81 +701,68 @@ _FORK_VVP_TIMEOUT = 120
 FORK_SIM_TIMEOUT = "__FORK_SIM_TIMEOUT__"
 
 
-def _fork_iverilog_compile_run(sources, top: str, preserve=()):
-    """SV-2012 escalation rung ABOVE host iverilog: compile+run under the FORKED
-    iverilog (Icarus 14-devel) in the EDA container ($VIBEIC_IVERILOG13_CONTAINER,
-    default vibeic-eda). The fork build handles SV enum type-casts (States'(...))
-    that stock host iverilog 11 rejects with "sorry: This cast operation is not
-    yet supported" — a genuine tool-substitution gap (VCS/Xcelium handle it), NOT a
-    candidate-RTL bug. Non-functional $dumpfile/$dumpvars are stripped (see
-    _strip_waveform_dumps) from the benchmark's OWN files (TB / golden ref) only —
-    any path listed in `preserve` (the CANDIDATE sample) is copied VERBATIM, so a
-    candidate whose own dump line is illegal still fails its deserved
-    compile_error (Step-2.7 reproduced finding: stripping the candidate would
-    repair a non-compiling submission into a PASS). Returns the vvp output string
-    on a successful BUILD, FORK_SIM_TIMEOUT if the build succeeded but the
-    simulation hit the wall-clock cap (a SIGTERM'd TB's `final` block can print a
-    pass-shaped summary — never expose it), or None if even the fork build fails
-    (a genuine tool-gap / real error stays a compile_error at the call site).
-    §4.05 no-leak: the real forked simulator runs, so a wrong DUT still reports
-    Mismatches>0 — the verdict is never inflated (proven: an all-zero stub on
-    VerilogEval Prob151 reports Mismatches 4152/5069 through this exact path)."""
+class _ForkOutput(str):
+    def __new__(cls, output, compile_log, compile_options=None):
+        result = super().__new__(cls, output)
+        result.compile_log = compile_log
+        result.compile_options = compile_options
+        return result
+
+
+def _fork_iverilog_compile_run(sources, top: str, preserve=(), compile_options=None):
+    """Compile exact source bytes with fork Icarus; retain native tool streams."""
     container = _IV13_CONTAINER
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_forkiv_")
     context = Path(sources[0]).parent if sources else None
     tagdir = _to_container(scratch.name, context)
-    preserve = {str(Path(p)) for p in preserve}
-    host_tmps = []
+    built = False
     try:
-        if subprocess.run(_ce.docker_exec_argv(container, "mkdir", "-p", tagdir),
-                          capture_output=True, timeout=60).returncode != 0:
+        if _run(_ce.docker_exec_argv(container, "mkdir", "-p", tagdir),
+                capture_output=True, timeout=60).returncode != 0:
             return None
-        cont_srcs = []
-        for i, s in enumerate(sources):
-            txt = Path(s).read_text(errors="ignore")
-            if str(Path(s)) not in preserve:
-                txt = _strip_waveform_dumps(txt)
-            tf = tempfile.NamedTemporaryFile("w", suffix=".sv", delete=False)
-            tf.write(txt); tf.close(); host_tmps.append(tf.name)
-            base = f"src{i}.sv"
-            if subprocess.run(["docker", "cp", tf.name, f"{container}:{tagdir}/{base}"],
-                              capture_output=True, timeout=60).returncode != 0:
+        staged = []
+        for i, source in enumerate(sources):
+            destination_dir = f"{tagdir}/{i}"
+            if _run(_ce.docker_exec_argv(container, "mkdir", "-p", destination_dir),
+                    capture_output=True, timeout=60).returncode != 0:
                 return None
-            cont_srcs.append(f"{tagdir}/{base}")
-        srcs = " ".join(shlex.quote(x) for x in cont_srcs)
-        build = (f"cd {shlex.quote(tagdir)} && (iverilog -g2012 -s {top} -o bin {srcs} 2>err "
-                 f"|| iverilog -g2012 -o bin {srcs} 2>err) && echo __FBUILT__ "
-                 f"&& {{ timeout {int(_FORK_VVP_TIMEOUT)} vvp bin 2>&1; "
-                 f"echo __FORKRC=$?; }}")
-        r = subprocess.run(_ce.docker_exec_argv(container, "bash", "-lc", build),
-                           capture_output=True, text=True,
-                           timeout=int(_FORK_VVP_TIMEOUT) + 180)
-        out = r.stdout + r.stderr
-        if "__FBUILT__" not in out:
+            destination = f"{destination_dir}/{Path(source).name}"
+            if _run(["docker", "cp", str(source), f"{container}:{destination}"],
+                    capture_output=True, timeout=60).returncode != 0:
+                return None
+            staged.append(destination)
+        compile_result = None
+        choices = [compile_options] if compile_options is not None else [["-g2012", "-s", top], ["-g2012"]]
+        for selected_options in choices:
+            command = _ce.docker_exec_argv(
+                container, "iverilog", *selected_options, "-o", tagdir + "/bin", *staged)
+            compile_result = _run(command, capture_output=True, text=True, timeout=120)
+            if compile_result.returncode == 0:
+                break
+        if compile_result.returncode != 0:
             return None
-        out = out.split("__FBUILT__", 1)[1]
-        rc = re.search(r"__FORKRC=(\d+)", out)
-        if rc and rc.group(1) == "124":     # GNU timeout: the sim hit the cap
+        built = True
+        command = _ce.docker_exec_argv(
+            container, "timeout", "--kill-after=5", str(_FORK_VVP_TIMEOUT),
+            "vvp", tagdir + "/bin", opts=("-w", tagdir))
+        runtime = _run(command, capture_output=True, text=True,
+                       timeout=_FORK_VVP_TIMEOUT + 30)
+        if runtime.returncode in (124, 137):
             return FORK_SIM_TIMEOUT
-        return out
-    except Exception:
+        return _ForkOutput(runtime.stdout + runtime.stderr,
+                           compile_result.stdout + compile_result.stderr, selected_options)
+    except subprocess.TimeoutExpired:
+        return FORK_SIM_TIMEOUT if built else None
+    except OSError:
         return None
     finally:
-        for t in host_tmps:
-            try:
-                os.unlink(t)
-            except OSError:
-                pass
         try:
-            # cleanup must never raise past the verdict (a docker-less host would
-            # otherwise crash the WHOLE scoring run with FileNotFoundError here —
-            # Step-2.7 reproduced finding)
-            subprocess.run(_ce.docker_exec_argv(container, "rm", "-rf", tagdir),
-                           capture_output=True, timeout=30)
-        except Exception:
+            _run(_ce.docker_exec_argv(container, "rm", "-rf", tagdir),
+                 capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
             pass
-        finally:
-            scratch.cleanup()
+        scratch.cleanup()
+
 
 
 def _iverilog_toolgap_signature(text: str) -> bool:
@@ -951,7 +823,7 @@ def _compile_with_tb_dialect(sources, tb: Path, binp: str,
             cmd += ["-s", top]
         return cmd + ["-o", binp] + sources
 
-    c = subprocess.run(_cmd("g2012"), capture_output=True, text=True, timeout=120)
+    c = _run(_cmd("g2012"), capture_output=True, text=True, timeout=120)
     if c.returncode == 0 or not _tb_side_verilog_dialect_error(
             c.stdout + c.stderr, tb, sources):
         return c, "g2012"
@@ -959,7 +831,7 @@ def _compile_with_tb_dialect(sources, tb: Path, binp: str,
         Path(binp).unlink()
     except OSError:
         pass
-    return (subprocess.run(_cmd("g2005"), capture_output=True, text=True,
+    return (_run(_cmd("g2005"), capture_output=True, text=True,
                            timeout=120), "g2005")
 
 
@@ -1003,11 +875,11 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
     p = stage_dir / f"{re.sub(r'[^A-Za-z0-9_]', '_', design.split('/')[-1])}_{tag}.v"
     try:
         p.write_text(text)
-        if subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
+        if _run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
                           capture_output=True, timeout=60).returncode != 0:
             return (False, False)
         cs = f"{container_stage}/{p.name}"
-        if subprocess.run(["docker", "cp", str(p), f"{_IV13_CONTAINER}:{cs}"],
+        if _run(["docker", "cp", str(p), f"{_IV13_CONTAINER}:{cs}"],
                           capture_output=True, timeout=60).returncode != 0:
             return (False, False)
         cd = _to_container(str(Path(design_dir).resolve()), design_dir)
@@ -1017,18 +889,17 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
                f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
                f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
-        r = subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
+        r = _run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
-        out = "\n".join(l for l in (r.stdout + r.stderr).splitlines()
-                        if not l.startswith("[INFO]"))
+        out = r.stdout + r.stderr
         if "__VBUILT__" not in out:
             return (False, False)
-        return (True, bool(pass_re.search(out.split("__VBUILT__", 1)[1])))
+        return (True, "TIMEOUT" not in out and bool(pass_re.search(out.split("__VBUILT__", 1)[1])))
     except Exception:
         return (False, False)
     finally:
         try:
-            subprocess.run(_ce.docker_exec_argv(
+            _run(_ce.docker_exec_argv(
                 _IV13_CONTAINER, "rm", "-rf", container_stage),
                 capture_output=True, timeout=30)
         except Exception:
@@ -1056,7 +927,7 @@ def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
         sp.write_text(stub)
         binp = os.path.join(td, "zb")
         try:
-            c = subprocess.run(["iverilog", "-g2012", "-o", binp, str(sp), str(tb)],
+            c = _run(["iverilog", "-g2012", "-o", binp, str(sp), str(tb)],
                                capture_output=True, text=True, timeout=60)
         except FileNotFoundError:
             # #1437 — an ABSENT iverilog raised before returning, so this probe
@@ -1097,14 +968,14 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
     container_stage = _to_container(scratch.name, design_dir) + "_container"
     try:
-        if subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
+        if _run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
                           capture_output=True, timeout=60).returncode != 0:
             return None
         sample_c = Path(sample_c)
         cs = _to_container(str(sample_c.resolve()), design_dir)
         if str(root) not in str(sample_c.resolve()):
             cs = f"{container_stage}/sample.v"
-            if subprocess.run(["docker", "cp", str(sample_c), f"{_IV13_CONTAINER}:{cs}"],
+            if _run(["docker", "cp", str(sample_c), f"{_IV13_CONTAINER}:{cs}"],
                               capture_output=True, timeout=60).returncode != 0:
                 return None
         # Resolve to ABSOLUTE host paths first — the dataset/run args are often
@@ -1118,16 +989,17 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
                f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
                f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
-        r = subprocess.run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
+        r = _run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
-        out = "\n".join(l for l in (r.stdout + r.stderr).splitlines()
-                        if not l.startswith("[INFO]"))
+        out = r.stdout + r.stderr
         if "__VBUILT__" not in out:
             # Even Verilator cannot elaborate the TB → hard simulator tool-gap.
             return {"verdict": "SKIP",
                     "reason": "tool_gap_sv2012 (iverilog + verilator)"}
         run_out = out.split("__VBUILT__", 1)[1]
-        if pass_re.search(run_out):
+        if r.returncode in (124, 137) or "TIMEOUT" in run_out:
+            return {"verdict": "FAIL", "reason": "sim_timeout", "_timeout_output": run_out}
+        if pass_re.search(run_out) and "TIMEOUT" not in run_out:
             if fail_re and fail_re.search(run_out):
                 return {"verdict": "FAIL",
                         "reason": "functional_mismatch (verilator)"}
@@ -1141,7 +1013,7 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
         return None
     finally:
         try:
-            subprocess.run(_ce.docker_exec_argv(
+            _run(_ce.docker_exec_argv(
                 _IV13_CONTAINER, "rm", "-rf", container_stage),
                 capture_output=True, timeout=30)
         except Exception:
@@ -1150,32 +1022,149 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
             scratch.cleanup()
 
 
-def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
-                         refs: "List[Path]", tmpdir: str):
-    """ORGANIC #709 — shared golden-module-name canonicalization for BOTH the
-    #690 COMPILE audit and the #679 RUNTIME audit (so they can never drift again).
+_HARNESS_TIMEOUT_LABEL = "PASS (harness timeout: the reference also times out)"
 
-    The Shape-B `verified_*.v` convention names the golden module `verified_<X>`
-    while the hidden TB instantiates the canonical DUT name `<X>` (the spec's
-    `Module name:`). A VERBATIM compile of such a golden + TB ALWAYS fails
-    elaboration (`Unknown module type: <X>`), so the audit must first ALIAS the
-    golden's top-module name to the canonical DUT name the TB binds.
 
-    Returns (srcs, golden_ports):
-      srcs        — reference order preserved; only the resolved hierarchy root
-                    declaration is aliased in a temporary copy of its file.
-                    Helpers and all other files remain verbatim.
-      golden_ports— the golden header's declared port set.
-    Returns (None, set()) when the canonical name or the golden's module name
-    cannot be resolved (→ no determination; the caller returns its undetermined
-    sentinel). chip-AGNOSTIC: registry layout + the spec's own Module-name line."""
-    dut_name = _canonical_dut_name_shape_b(design, dataset, layout)
+def _zero_mismatch_samples(output):
+    summaries = []
+    for pattern in (r"\bMismatches:\s*(\d+)\s+in\s+(\d+)\s+samples\b",
+                    r"\b(\d+)\s*/\s*(\d+)\s+failures\b"):
+        summaries.extend((int(match[1]), int(match[2]))
+                         for match in re.finditer(pattern, output))
+    if not summaries or any(errors for errors, _ in summaries):
+        return None
+    samples = max(total for _, total in summaries)
+    return samples if samples > 0 else None
+
+
+def _compiler_options(command, sources):
+    options = list(command[1:-len(sources)])
+    output = options.index("-o")
+    del options[output:output + 2]
+    return options
+
+
+def _measure_reference_timeout(refs, dut_name, tb, simulator, options, cwd,
+                               include_original=False, pass_re=None, fail_re=None):
+    """Private scorer control, measured under the selected trial's tool/options."""
+    directory = Path(tempfile.mkdtemp(prefix="reference-timeout-", dir=evidence_directory()))
+    result = {"reference_timed_out": False, "measured": False,
+              "simulator": simulator, "compile_options": options,
+              "runtime_cwd": str(cwd), "testbench": str(tb)}
+    if not refs or not all(Path(ref).is_file() for ref in refs):
+        return {**result, "status": "reference_unavailable"}
+    try:
+        aliased, _ports = _reference_dut_sources(refs, dut_name, str(directory))
+        if aliased is None:
+            return {**result, "status": "reference_interface_unresolved"}
+        result["reference_as_dut_sources"] = aliased
+        sources = aliased + [str(tb)]
+        if include_original:
+            sources += [str(ref) for ref in refs]
+        if simulator == "verilator":
+            if len(aliased) != 1:
+                return {**result, "status": "reference_bundle_unsupported"}
+            trial = _verilator_compile_run(
+                "reference_control", aliased[0], tb, Path(cwd), pass_re, fail_re)
+            if trial is None or trial.get("verdict") not in {"PASS", "FAIL"}:
+                return {**result, "status": "reference_not_simulated"}
+            output = trial.get("_timeout_output", "")
+            return {**result, "measured": True,
+                    "reference_timed_out": "TIMEOUT" in output,
+                    "status": "simulated", "reference_output": output}
+        if options is None:
+            return {**result, "status": "selected_options_unavailable"}
+        if simulator == "fork-iverilog-14":
+            output = _fork_iverilog_compile_run(sources, "tb", compile_options=options)
+            if output is None:
+                return {**result, "status": "reference_compile_failed"}
+            if output == FORK_SIM_TIMEOUT:
+                return {**result, "measured": True, "status": "reference_wall_timeout"}
+        else:
+            binary = directory / "bin"
+            compile_result = _run(
+                ["iverilog", *options, "-o", str(binary), *sources],
+                capture_output=True, text=True, timeout=120)
+            if compile_result.returncode != 0:
+                return {**result, "status": "reference_compile_failed"}
+            try:
+                runtime = _bounded_vvp(binary, timeout=120, cwd=str(cwd))
+                output = runtime.stdout + runtime.stderr
+            except subprocess.TimeoutExpired:
+                return {**result, "measured": True, "status": "reference_wall_timeout"}
+        return {**result, "measured": True, "status": "simulated",
+                "reference_timed_out": "TIMEOUT" in output,
+                "reference_output": str(output)}
+    except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+        return {**result, "status": "reference_not_measured", "error": str(error)}
+
+
+def _apply_harness_timeout_rule(result, output, reference_trial):
+    if result.get("verdict") != "FAIL" or "TIMEOUT" not in output:
+        return result
+    samples = _zero_mismatch_samples(output)
+    qualification = {"candidate_compared_samples": samples,
+                     "reference_timed_out": None, "measured": False}
+    if samples is not None:
+        qualification.update(reference_trial())
+    else:
+        qualification["status"] = "zero_mismatches_not_established"
+    qualified = samples is not None and qualification["measured"] and qualification["reference_timed_out"]
+    qualification["qualified"] = bool(qualified)
+    path = evidence_directory() / f"harness-timeout-{len(list(evidence_directory().glob('harness-timeout-*.json'))):03d}.json"
+    path.write_text(json.dumps(qualification, indent=2) + "\n")
+    answer = {**result, "harness_timeout": bool(qualified),
+              "harness_timeout_qualification": str(path)}
+    if qualified:
+        answer.update(verdict="PASS", verdict_label=_HARNESS_TIMEOUT_LABEL,
+                      upstream_verdict=result["verdict"],
+                      reason="harness_timeout_reference_also_times_out")
+    return answer
+
+
+def _shape_c_timeout_rule(result, output, ref, test, options, simulator, cwd,
+                          include_original, fail_regex=None):
+    if result.get("upstream_code") != "T":
+        return result
+    result = {**result, "harness_timeout": False}
+    if fail_regex and re.search(fail_regex, output):
+        return result
+    evidence = result["upstream_evidence"]
+    # Replay only the analyzer, not the simulator; preserve the original T/log.
+    timeout_excluded = _upstream_verdict(
+        Path(evidence["verilog"]),
+        Path(evidence["compile_log"]).read_text().replace("TIMEOUT", ""), "")
+    result = {**result, "timeout_excluded_upstream": timeout_excluded}
+    if timeout_excluded["verdict"] != "PASS":
+        return result
+    return _apply_harness_timeout_rule(result, output, lambda: _measure_reference_timeout(
+        [ref] if ref else [], "TopModule", test, simulator, options, cwd,
+        include_original=include_original))
+
+
+def _shape_b_timeout_rule(result, output, design, dataset, layout, args,
+                          options, simulator):
+    if (not re.search(args["pass_regex"], output) or
+            (args.get("fail_regex") and re.search(args["fail_regex"], output))):
+        return result
+    directory = dataset / design
+    refs = sorted(directory.glob(layout["ref_glob"])) if layout.get("ref_glob") else []
+    cwd = directory if args.get("cwd_design_dir", True) else Path(_VVP_SCRATCH_CWD)
+    return _apply_harness_timeout_rule(result, output, lambda: _measure_reference_timeout(
+        refs, _canonical_dut_name_shape_b(design, dataset, layout),
+        directory / layout["tb_filename"], simulator, options, cwd,
+        pass_re=re.compile(args["pass_regex"]),
+        fail_re=re.compile(args["fail_regex"]) if args.get("fail_regex") else None))
+
+
+def _reference_dut_sources(refs, dut_name, tmpdir):
+    """Alias only a resolved reference root declaration to the declared DUT name."""
     if not dut_name:
         return (None, set())
     if not refs:
         return (None, set())
     from module_port_audit import lexical_mask, parse_modules
-    texts = [ref.read_text(errors="replace") for ref in refs]
+    texts = [ref.read_bytes().decode("utf-8") for ref in refs]
     modules = [(index, module) for index, (ref, text) in enumerate(zip(refs, texts))
                for module in parse_modules(text, str(ref))]
     names = [module.name for _, module in modules]
@@ -1212,54 +1201,28 @@ def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
     for start, end in sorted(edits, reverse=True):
         text = text[:start] + dut_name + text[end:]
     alias_f = os.path.join(tmpdir, "golden_alias.v")
-    Path(alias_f).write_text(text)
+    Path(alias_f).write_bytes(text.encode("utf-8"))
     srcs = [str(ref) for ref in refs]
     srcs[index] = alias_f
     return (srcs, set(top.ports))
 
 
+def _aliased_golden_srcs(design: str, dataset: Path, layout: dict,
+                         refs: "List[Path]", tmpdir: str):
+    return _reference_dut_sources(
+        refs, _canonical_dut_name_shape_b(design, dataset, layout), tmpdir)
+
+
 def _golden_ref_fails_own_tb_runtime(design: str, dataset: Path,
                                      layout: dict, args: dict):
-    """Shape-B RUNTIME golden-fails-own-TB audit (#679). Mirror of the Shape-C
-    `golden_ref_fails_own_tb` dataset-defect flag, but at the FUNCTIONAL level:
-    the Shape-C audit is COMPILE-only (does ref+TB elaborate?), whereas a
-    standalone Shape-B benchmark can have a golden that compiles cleanly yet
-    FAILs its own official TB at RUNTIME — a desc<->TB contradiction or a
-    handshake race (e.g. a TB holding res_ready tied high for the whole run, or
-    a clock-generator whose golden never prints the pass marker). Such a golden may
-    OR MAY NOT indicate an unsatisfiable TB — a wrong reference implementation fails
-    its own TB exactly as an unsatisfiable TB would. So a model FAIL here is DISCLOSED
-    as a SUSPECTED defective golden (non-excluding), never auto-charged as an
-    irreducible dataset defect. (Runtime is unsound for irreducibility; only the
-    COMPILE-level audit — a TB port neither golden nor spec provides — is sound.)
-
-    Resolves the golden via `layout.ref_glob` (e.g. `verified_*.v`) in the design
-    dir, iverilog -g2012 compiles it with `layout.tb_filename`, runs vvp with
-    cwd=design_dir (the same cwd_design_dir rule the main scorer obeys — see
-    benchmark_score_cwd_guard.py), and checks the golden's own stdout against
-    `pass_regex`/`fail_regex`.
-
-    Returns:
-      True  — golden COMPILES but FAILs its own TB at runtime (no pass marker, or
-              a fail_regex match) → the shipped GOLDEN is buggy. This is DISCLOSURE-
-              ONLY (suspected), NOT proof of irreducibility: a runtime functional
-              mismatch cannot distinguish "TB unsatisfiable by anyone" from "the
-              reference is a wrong implementation while a correct submission passes"
-              (measured: radix2_div — golden fails 3/8 of its own TB, yet a correct
-              signed/unsigned divider passes all 8). The caller therefore routes this
-              to the non-excluding `dataset_defect_suspected` channel; it must NEVER
-              be auto-excluded from the denominator.
-      False — golden PASSes its own TB at runtime → the design IS satisfiable;
-              a candidate FAIL stays a real model FAIL (no flag).
-      None  — no determination (no ref_glob, no glob match, no TB, golden fails to
-              COMPILE — which is the existing compile-audit's job, not double-
-              counted here, or a timeout / tool error). No flag.
-
-    Deterministic + chip-AGNOSTIC: driven entirely by registry
-    layout.ref_glob/tb_filename + scorer_args regex; NO design/vendor literal.
-    Honesty: touches the hidden golden/TB at SCORING time only (same as the main
-    scorer), never during blind authoring.
-    """
+    """Run the reference-only runtime diagnostic after candidate grading.
+    Resolve layout.ref_glob, compile with the configured testbench and run in
+    the design directory. Return True for a completed runtime diagnostic that
+    fails its configured result protocol, False for success, or None when no
+    determination is available. A reference runtime failure is only a suspected
+    data defect: it does not prove that every implementation must fail and must
+    not exclude a problem from the original denominator. This host-side
+    post-acceptance diagnostic is not design-input material."""
     ref_glob = layout.get("ref_glob")
     tb_name = layout.get("tb_filename")
     if not ref_glob or not tb_name:
@@ -1444,73 +1407,88 @@ def _unsatisfiable_tb_compile_audit_shape_b(design: str, dataset: Path,
     return (True, "tb_requires_spec_absent_port")
 
 
-# ── ORGANIC #707 round-3 — SCORE-SIDE pure-permutation port rescue ───────────
-# WHY THIS IS HERE AND NOT IN THE EXPORTER (the #707 r2 reopen)
-# ------------------------------------------------------------
-# #707's positional-TB port reorder originally lived in the EXPORT step
-# (`programs/shape_b_sample_export.py`). r2 made the exporter INFER the bind
-# order from the hidden `testbench.v` — but that inference is on the WRONG side
-# of the blindness boundary: at blind AUTHORING time the TB is FORBIDDEN, and the
-# canonical `benchmark/benchmark_dispatch.py` step-3b export invocation passes NO
-# `--testbench`/`--dataset`, so the inference path NEVER fires in the real flow →
-# the exporter ships the candidate VERBATIM. The Shape-B (RTLLM-style) corpus
-# binds positionally PER-DESIGN (an `alu` TB is inputs-first, an `LFSR` TB is
-# outputs-first), so NO authoring-side policy can satisfy both. The ONLY
-# disambiguator is the hidden corpus — which the SCORER may legitimately touch
-# (it already touches the TB/golden via `_power_up_fixed`, `_aliased_golden_srcs`,
-# `_golden_ref_compiles_with_tb_shape_b`, `_unsatisfiable_tb_compile_audit_*`).
-#
-# So the reorder moves SCORE-SIDE: on a Shape-B `reason=='compile_error'`, attempt
-# a PURE PERMUTATION of the candidate's port-declaration list, recompile, and adopt
-# the result ONLY if it now PASSES.
-#
-# ── round-3 HARDENING (adversarial Lens-1 leak fix) ──────────────────────────
-# THE LEAK an earlier round-3 draft had: the target order was inferred FROM THE TB
-# by direction+width with name-affinity as the ONLY tie-break. For a non-commutative
-# op with two SAME-WIDTH SAME-DIRECTION operands (e.g. `gt = a > b`), a TB whose
-# driver-net names (`a_tb`/`b_tb`) carry affinity that CONTRADICTS the positional
-# ground truth let a wrong-operand candidate (`gt = b > a`) be bound so the TB
-# pass-marker fired → a wrong submission rescued to PASS. The affinity guess never
-# validated against how the GOLDEN is positionally wired and trusted the pass-marker.
-#
-# THE FIX — derive the target order from the GOLDEN's DECLARATION order, matched by
-# port NAME (no TB-net-affinity, no width-guessing for ordering):
-#   The golden `verified_<X>.v` compiles AND passes the TB POSITIONALLY, so the
-#   golden's port-DECLARATION order IS the correct positional bind order (ground
-#   truth). A spec-faithful candidate shares the spec's port NAMES with the golden.
-#   Therefore re-emit the candidate with its port segments reordered to the GOLDEN's
-#   port-NAME order — a pure permutation BY NAME. The wrong-operand `gt = b > a`
-#   candidate, whatever its declared order, permutes to the golden name-order
-#   (a,b,gt) and its WRONG LOGIC still RUNTIME-FAILs → NOT rescued. No width/affinity
-#   guessing remains, so a same-width operand swap can never be silently bound.
-#
-# A pure permutation can NEVER rescue a logically-incorrect submission (§4.05):
-#   * candidate port-NAME set ≠ golden port-NAME set → REFUSE (not a permutation).
-#   * wrong-logic-but-correct-order → byte-identical no-op (or permute RUNTIME-fails)
-#     → stays the original FAIL.
-#   * golden+TB does NOT elaborate (dataset defect) → permutation NOT attempted.
-#   * a named-binding TB (`.clk(clk_tb)`, no positional list) → no rescue.
-#
-# chip-AGNOSTIC: structural Verilog grammar + registry layout only — it reuses the
-# exporter's port parser + `_apply_order`, the scorer's own golden-aliasing infra,
-# and `_tb_positional_args` ONLY to confirm the TB binds positionally at all.
+def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: Path,
+                                          layout: dict, args: dict):
+    """The primary simulator could not pass this problem's OWN reference, so it is
+    not a qualified judge FOR THIS PROBLEM. Re-decide on the escalation rung the
+    scorer already owns -- the GOLDEN first (does the higher rung actually qualify?),
+    and only then the candidate.
 
-def _shape_b_export_helpers():
-    """Lazy import of the #707-r2 port helpers from the exporter program.
-    Returns the module, or None when programs/shape_b_sample_export.py is
-    unavailable (the rescue then becomes a no-op — never a hard error)."""
-    try:
-        import shape_b_sample_export as _S  # noqa: WPS433 (intentional lazy)
-        return _S
-    except Exception:
+    Why this cannot launder a wrong candidate:
+      * the trigger is the GOLDEN failing under the primary tool, NEVER the
+        candidate failing;
+      * after escalating, the candidate must still print the benchmark's own
+        pass marker on its own, judged by the same official TB;
+      * if the higher rung ALSO cannot pass the golden, we escalate nothing and the
+        caller keeps its existing suspected-defect disclosure and the FAIL.
+
+    Returns a replacement result dict, or None for "no determination".
+
+    chip-AGNOSTIC: driven by registry layout.ref_glob/tb_filename plus scorer_args
+    regexes; no design name, no benchmark dispatch, no expected value.
+    """
+    ref_glob = layout.get("ref_glob")
+    tb_name = layout.get("tb_filename")
+    if not ref_glob or not tb_name:
         return None
+    design_dir = dataset / design
+    tb = design_dir / tb_name
+    if not tb.is_file():
+        return None
+    refs = sorted(design_dir.glob(ref_glob))
+    # _verilator_run_text stages ONE text; a multi-file golden cannot be replayed
+    # through it, so we make no determination rather than a partial one.
+    if len(refs) != 1:
+        return None
+    pass_re = re.compile(args["pass_regex"])
+    fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
+    with tempfile.TemporaryDirectory() as td:
+        aliased_srcs, _ports = _aliased_golden_srcs(design, dataset, layout, refs, td)
+        if aliased_srcs is None:
+            return None
+        try:
+            golden_text = Path(aliased_srcs[0]).read_text(errors="ignore")
+        except OSError:
+            return None
+    built, golden_passes = _verilator_run_text(
+        golden_text, design, tb, design_dir, pass_re, "qualify_golden")
+    if not built or not golden_passes:
+        # Higher rung is unavailable, or it agrees the golden is bad. Either way we
+        # have NOT established a qualified judge -> no determination.
+        return None
+    sample = _resolve_sample_b(design, samples, dataset, layout)
+    if sample is None:
+        return None
+    # A result parser must reject a deliberately wrong implementation.
+    # Use a specific success token and a real failure veto, rather than a generic
+    # substring that can occur in a message reporting failure or zero errors.
+    stub = _build_zero_stub(Path(sample).read_text(errors="replace"))
+    if stub is None:
+        return None
+    stub_built, stub_passes = _verilator_run_text(
+        stub, design, tb, design_dir, pass_re, "qualify_stub")
+    if not stub_built or stub_passes:
+        return None
+    v = _verilator_compile_run(design, str(sample), tb, design_dir,
+                               pass_re, fail_re)
+    if not isinstance(v, dict) or v.get("verdict") not in {"PASS", "FAIL"}:
+        return None
+    output = v.pop("_timeout_output", "")
+    v = _shape_b_timeout_rule(v, output, design, dataset, layout, args, None, "verilator")
+    note = ("primary simulator could not pass this problem's own reference; "
+            "re-decided on the qualified escalation rung (verilator)")
+    out = {**v, "design": design, "verdict": v["verdict"],
+           "reason": f"{v.get('reason', '')} [{note}]".strip(),
+           "tool_escalation": "verilator",
+           "tool_escalation_trigger": "golden_ref_fails_own_tb_runtime"}
+    return out
 
 
 def _module_header_port_name_order(verilog_text: str, top: str) -> Optional[list]:
     """ORGANIC #707 round-4 — return module `top`'s positional port-NAME order
     from its module HEADER, well-defined for BOTH ANSI and NON-ANSI (Verilog-2001
     bare-name) headers:
-      * non-ANSI: `module LFSR (out, clk, rst);` → ['out','clk','rst']
+      * non-ANSI: `module example_unit (a, z);` → ['a','z']
       * ANSI:     `module add (input [3:0] a, output [4:0] s);` → ['a','s']
     Splits the header paren body on TOP-LEVEL commas (so a `[msb:lsb]` width or a
     `#(...)`-style default never splits a port) and takes each entry's TRAILING
@@ -1587,420 +1565,7 @@ def _strip_comments_v(text: str) -> str:
     return text
 
 
-def _golden_declaration_order_shape_b(design: str, dataset: Path, layout: dict,
-                                      top: str, S) -> Optional[list]:
-    """Return the GOLDEN's port-DECLARATION order (list of port NAMES) for the
-    canonical DUT name `top`, or None when it cannot be resolved unambiguously.
-
-    The golden is the hidden `verified_<X>.v` (registry `ref_glob`); its top
-    module is ALIASED to the canonical DUT name `top` the TB binds (reusing the
-    scorer's shared `_aliased_golden_srcs`). Because the golden compiles AND
-    passes the TB POSITIONALLY (the caller's elaborate-gate already proved this),
-    its module-HEADER port-NAME order IS the correct positional bind order — the
-    ground truth.
-
-    ORGANIC #707 round-4 — the order is read from the module HEADER's bare-name
-    list (`_module_header_port_name_order`), which is well-defined for BOTH ANSI
-    AND NON-ANSI (Verilog-2001) goldens. The earlier ANSI-only
-    `_parse_portlist_segments` returned None on a non-ANSI golden
-    (`module LFSR (out, clk, rst);` + body-declared directions), making the whole
-    rescue a NO-OP on real RTLLM goldens (most of which are non-ANSI). The ANSI
-    `_parse_portlist_segments` is still used for the CANDIDATE (which is permuted),
-    where directional segments are needed; the GOLDEN only supplies the NAME
-    order. chip-AGNOSTIC: registry layout + structural Verilog grammar only."""
-    ref_glob = layout.get("ref_glob")
-    if not ref_glob:
-        return None
-    refs = sorted((dataset / design).glob(ref_glob))
-    if not refs:
-        return None
-    with tempfile.TemporaryDirectory() as td:
-        aliased_srcs, _golden_ports = _aliased_golden_srcs(
-            design, dataset, layout, refs, td)
-        if not aliased_srcs:
-            return None
-        try:
-            golden_text = Path(aliased_srcs[0]).read_text(errors="replace")
-        except OSError:
-            return None
-    return _module_header_port_name_order(golden_text, top)
-
-
-def _score_side_port_permutation_rescue_shape_b(
-        design: str, sample: Path, dataset: Path, layout: dict,
-        args: dict) -> Optional[dict]:
-    """ORGANIC #707 round-3 (hardened) — on a Shape-B candidate that COMPILE-ERRORs
-    against its hidden TB, try a PURE PERMUTATION of its port-declaration list to
-    the GOLDEN's port-DECLARATION order matched by NAME, recompile+run, and return a
-    PASS verdict iff the permuted candidate now passes. Returns None on ANY failure
-    to rescue (caller then keeps the original compile_error FAIL).
-
-    Algorithm (round-3 HARDENED — golden-decl-order + name-match):
-      1. GATE (dataset-defect): the golden(aliased)+TB must ELABORATE. If it does
-         NOT (or is undetermined), the TB is a #690 dataset defect, not a candidate
-         port-ORDER problem → do not attempt the permutation (return None).
-      2. CONFIRM POSITIONAL BIND: the TB must instantiate the DUT POSITIONALLY
-         (`_tb_positional_args` returns a list). A NAMED bind (`.clk(clk_tb)`) is
-         order-independent → no rescue. This is the ONLY use of the TB text here.
-      3. TARGET ORDER FROM THE GOLDEN: parse the GOLDEN's port-declaration order
-         (the ground-truth positional order — the golden passes the TB positionally),
-         by port NAME. Require the candidate's port-NAME set == the golden's
-         port-NAME set (case-sensitive, exact); a mismatch → REFUSE (not a pure-
-         permutation case — a candidate that doesn't use the spec's port names).
-      4. PURE PERMUTATION BY NAME: re-emit the candidate with its port-declaration
-         segments reordered to the golden's port-NAME order (`_apply_order` — never
-         adds/drops/renames a port, never alters logic/width). An already-matching
-         order is byte-identical, a no-op the caller discards.
-      5. RECOMPILE + ADOPT: compile the permuted candidate + TB (cwd=design for
-         `$readmemh`), run it, and return PASS iff pass_regex matches and no
-         fail_regex. Any compile/runtime failure → None (stays the original FAIL).
-
-    §4.05: no width/affinity guessing remains for choosing the order, so a same-
-    width operand swap (`gt=b>a` vs `gt=a>b`) permutes to the golden NAME order and
-    its WRONG LOGIC still runtime-FAILs → never rescued (the Lens-1 leak is closed).
-
-    chip-AGNOSTIC: structural grammar + registry layout; no design/vendor literal.
-    Honesty: touches the hidden golden/TB at SCORING time only (like the rest of
-    this scorer), never during blind authoring."""
-    if not shutil.which("iverilog"):
-        return None
-    S = _shape_b_export_helpers()
-    if S is None:
-        return None
-    tb_name = layout.get("tb_filename")
-    if not tb_name:
-        return None
-    design_dir = dataset / design
-    tb = design_dir / tb_name
-    if not (sample.is_file() and tb.is_file()):
-        return None
-
-    # 1. GATE — the golden(aliased)+TB must ELABORATE. A non-elaborating golden+TB
-    #    is an irreducible dataset defect (#690), NOT a candidate port-ORDER bug,
-    #    so the permutation must NOT be attempted (it could only mask the defect).
-    golden_ok, _golden_ports = _golden_ref_compiles_with_tb_shape_b(
-        design, dataset, layout)
-    if golden_ok is not True:
-        return None  # False (defect) or None (undetermined) → don't permute.
-
-    # The canonical DUT module name the candidate + golden are authored under (the
-    # same name the TB instantiates).
-    top = _canonical_dut_name_shape_b(design, dataset, layout)
-    if not top:
-        return None
-    cand_text = sample.read_text(errors="replace")
-    parsed = S._parse_portlist_segments(cand_text, top)
-    if parsed is None:
-        return None  # no ANSI port list / a reorder hazard → can't permute.
-    block, segs = parsed
-
-    # 2. CONFIRM POSITIONAL BIND — the TB must instantiate the DUT positionally.
-    #    A NAMED bind (`.clk(clk_tb)`) is order-independent → no rescue needed. This
-    #    is the ONLY use of the TB text for the rescue (NOT for choosing the order).
-    tb_text = tb.read_text(errors="replace")
-    if S._tb_positional_args(tb_text, top) is None:
-        return None  # named bind / no/ambiguous instantiation → no positional fix.
-
-    # 3. TARGET ORDER FROM THE GOLDEN — the golden's port-DECLARATION order is the
-    #    ground-truth positional bind order (the golden passes the TB positionally).
-    #    Matched by NAME — NO TB-net-affinity / width guessing (closes the Lens-1
-    #    leak where a same-width operand swap could be misbound by net-name affinity).
-    golden_order = _golden_declaration_order_shape_b(
-        design, dataset, layout, top, S)
-    if golden_order is None:
-        return None  # golden port order unresolved → cannot define a target.
-    cand_names = [n for _seg, _d, n in segs]
-    if sorted(cand_names) != sorted(golden_order):
-        return None  # candidate port-NAME set ≠ golden's → REFUSE (not a permute).
-
-    # 4. PURE PERMUTATION BY NAME — re-emit with the candidate's segments in the
-    #    golden's port-NAME order. An already-matching order is byte-identical
-    #    (no-op): a wrong-LOGIC candidate whose names/order already match gets NO
-    #    change here, so it cannot be rescued.
-    permuted = S._apply_order(cand_text, block, segs, golden_order)
-    if permuted == cand_text:
-        return None  # no-op reorder → nothing to re-evaluate; keep original FAIL.
-
-    # 5. RECOMPILE + ADOPT — compile + run the permuted candidate against the TB.
-    pass_re = re.compile(args["pass_regex"])
-    fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
-    use_cwd = args.get("cwd_design_dir", True)
-    with tempfile.TemporaryDirectory() as td:
-        permuted_v = os.path.join(td, f"{top}.permuted.v")
-        with open(permuted_v, "w") as fh:
-            fh.write(permuted)
-        # Apply the same canonical power-up determinism fix the main path does, so
-        # a sequential candidate that is only X-at-t0 is not spuriously failed.
-        permuted_fixed = _power_up_fixed(Path(permuted_v), td)
-        binp = os.path.join(td, "permuted_bin")
-        try:
-            c = subprocess.run(
-                ["iverilog", "-g2012", "-o", binp, permuted_fixed, str(tb)],
-                capture_output=True, text=True, timeout=120)
-        except (subprocess.TimeoutExpired, OSError):
-            return None
-        if c.returncode != 0 or not os.path.exists(binp):
-            return None  # the permutation did NOT rescue the compile → keep FAIL.
-        try:
-            r = _bounded_vvp(binp, timeout=120, cwd=str(design_dir) if use_cwd else _VVP_SCRATCH_CWD)
-        except subprocess.TimeoutExpired:
-            return None  # permuted candidate hangs → not a rescue → keep FAIL.
-    out = r.stdout + r.stderr
-    if pass_re.search(out) and not (fail_re and fail_re.search(out)):
-        return {"design": design, "verdict": "PASS",
-                "reason": "recovered_via_scoreside_port_permutation"}
-    return None  # permuted compiles but RUNTIME-fails → wrong logic → keep FAIL.
-
-
-# ── ORGANIC #742 FACET A — PROACTIVE positional-port normalization ───────────
-# WHY THIS IS PROACTIVE (the #742 reopen of the #707 family)
-# ---------------------------------------------------------
-# #707's score-side permutation rescue (above) is REACTIVE — it fires ONLY after
-# the verbatim candidate has already produced a `compile_error` against the hidden
-# TB. The motivating #742 designs are functionally correct (golden-self-
-# consistent) yet declare ports in the spec's Input-then-Output prose order while
-# the hidden TB binds the DUT POSITIONALLY outputs-first
-# (`DUT u(out_tb, clk_tb, rst_tb)`) — so the blind first pass ALWAYS compile-errors
-# (`rst_tb Unable to assign to unresolved wires`) before the reactive rescue can
-# run. The blind first-pass emit/score ignored the hidden-TB binding contract.
-#
-# THE FIX: BEFORE the first iverilog compile, when the hidden TB instantiates the
-# DUT POSITIONALLY (a bare positional port list — no `.name(...)` named
-# connections), normalize the emitted module's port ORDER to the positional
-# contract the TB expects (the GOLDEN's declaration order, matched by NAME — the
-# ground-truth positional bind order). A PURE PERMUTATION of the SAME named ports
-# (never invent / drop / rename a port, never change a width/direction/logic). The
-# reactive rescue (#707) is kept as the backstop for the cases the proactive
-# normalize cannot reach (e.g. a no-ANSI-portlist candidate).
-#
-# §4.05: identical to #707 — the order is the golden's, matched by name; a same-
-# width operand swap (`gt=b>a`) permutes to the golden NAME order and its WRONG
-# LOGIC still RUNTIME-FAILs. The normalize NEVER decides PASS/FAIL — it only
-# re-orders before the SAME compile+vvp gate runs. chip-AGNOSTIC: structural
-# grammar + registry layout; the TB is touched at SCORING time only (like the
-# rest of this scorer), never during blind authoring.
-def _proactive_positional_port_normalize_shape_b(
-        cand_text: str, design: str, dataset: Path, layout: dict) -> str:
-    """Return `cand_text` with the candidate's port-DECLARATION list reordered to
-    the GOLDEN's positional bind order (matched by NAME) WHEN the hidden TB binds
-    the DUT POSITIONALLY. Returns `cand_text` UNCHANGED on ANY of:
-      * iverilog / the exporter helpers unavailable,
-      * no positional TB (named bind / no instantiation / ambiguous),
-      * the golden(aliased)+TB does NOT elaborate (a #690 dataset defect — not a
-        port-order problem; the reactive #690 audit must own it),
-      * the candidate's port-NAME set != the golden's (not a pure permutation),
-      * the candidate has no parseable ANSI port list, or the order already matches.
-    A PURE PERMUTATION — never adds/drops/renames a port, never alters logic.
-    chip-AGNOSTIC: structural grammar + registry layout only."""
-    if not shutil.which("iverilog"):
-        return cand_text
-    S = _shape_b_export_helpers()
-    if S is None:
-        return cand_text
-    tb_name = layout.get("tb_filename")
-    if not tb_name:
-        return cand_text
-    tb = dataset / design / tb_name
-    if not tb.is_file():
-        return cand_text
-    top = _canonical_dut_name_shape_b(design, dataset, layout)
-    if not top:
-        return cand_text
-    parsed = S._parse_portlist_segments(cand_text, top)
-    if parsed is None:
-        return cand_text  # no ANSI port list / reorder hazard → leave verbatim.
-    block, segs = parsed
-    # The TB must bind POSITIONALLY for an order contract to exist at all.
-    try:
-        tb_text = tb.read_text(errors="replace")
-    except OSError:
-        return cand_text
-    if S._tb_positional_args(tb_text, top) is None:
-        return cand_text  # named bind / ambiguous → order is irrelevant.
-    # GATE: the golden(aliased)+TB must elaborate (otherwise it is a #690 dataset
-    # defect, NOT a port-order problem — leave it to the reactive audit path).
-    golden_ok, _golden_ports = _golden_ref_compiles_with_tb_shape_b(
-        design, dataset, layout)
-    if golden_ok is not True:
-        return cand_text
-    golden_order = _golden_declaration_order_shape_b(
-        design, dataset, layout, top, S)
-    if golden_order is None:
-        return cand_text
-    cand_names = [n for _seg, _d, n in segs]
-    if sorted(cand_names) != sorted(golden_order):
-        return cand_text  # name-set mismatch → not a pure permutation → REFUSE.
-    permuted = S._apply_order(cand_text, block, segs, golden_order)
-    return permuted  # byte-identical when already in order (a safe no-op).
-
-
-# ── ORGANIC #742 FACET B — named-parameter-override passthrough auto-retry ────
-# A hidden TB binds `dut #(.STG_WIDTH(16)) u(...)` but the prose names NO such
-# parameter → the blind first-pass emit has no `parameter STG_WIDTH`, and iverilog
-# aborts elaboration with EXACTLY `parameter `STG_WIDTH' not found in `<inst>'`.
-# This is an UNDISCLOSED binding contract on a functionally-correct, latency-
-# AGNOSTIC design. When the compile fails with ONLY that error (and no other),
-# auto-retry ONCE injecting a PASSTHROUGH `parameter <X>=<default>` (unread by the
-# RTL, so the vvp pass/fail comparison is unchanged — §4.05). A mixed error set,
-# or a candidate that already declares the param, is NOT normalized.
-def _param_passthrough_retry_shape_b(
-        sample_c: str, tb: Path, design: str, dataset: Path, layout: dict,
-        args: dict, compile_log: str, td: str) -> Optional[dict]:
-    """On a candidate whose iverilog compile failed with ONLY
-    `parameter `X' not found` error(s), inject a passthrough `parameter X=<default>`
-    into the emitted DUT header and retry the compile+run ONCE. Returns a verdict
-    dict (PASS/FAIL) iff the injection produced a clean elaboration, else None
-    (caller keeps the original compile_error). §4.05: a PURE ADD of a missing
-    declaration — the functional vvp comparison is untouched, so a wrong-logic DUT
-    still FAILs and an already-declared param is a no-op (None → keep FAIL).
-    chip-AGNOSTIC: the iverilog error grammar + the TB's `#(.X(...))` grammar."""
-    try:
-        import port_convention_corpus as _PCC
-    except Exception:
-        return None
-    if not _PCC.error_is_only_param_not_found(compile_log):
-        return None  # a mixed / non-param error stays the candidate's own FAIL.
-    missing = _PCC.iverilog_param_not_found(compile_log)
-    if not missing:
-        return None
-    top = _canonical_dut_name_shape_b(design, dataset, layout)
-    if not top:
-        return None
-    try:
-        cand_text = Path(sample_c).read_text(errors="replace")
-    except OSError:
-        return None
-    # Deterministic pre-emit gate: prefer the TB's OWN named-override value as the
-    # injected default (a numeric literal); fall back to a benign 1 (unread).
-    overrides = {}
-    try:
-        overrides = _PCC.tb_named_param_overrides(
-            (dataset / design / layout["tb_filename"]).read_text(errors="replace"),
-            top)
-    except Exception:
-        overrides = {}
-    injected = cand_text
-    added = False
-    for p in missing:
-        if _PCC.module_declares_param(injected, top, p):
-            continue  # already declared (e.g. by a prior iteration) → skip.
-        default = _PCC._default_for(p, overrides.get(p, ""))
-        new_text = _PCC.inject_passthrough_param(injected, top, p, default)
-        if new_text is None:
-            return None  # could not inject (malformed header) → keep FAIL.
-        injected, added = new_text, True
-    if not added:
-        return None
-    pass_re = re.compile(args["pass_regex"])
-    fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
-    use_cwd = args.get("cwd_design_dir", True)
-    inj_v = os.path.join(td, f"{top}.param_injected.v")
-    with open(inj_v, "w") as fh:
-        fh.write(injected)
-    inj_fixed = _power_up_fixed(Path(inj_v), td)
-    binp = os.path.join(td, "param_injected_bin")
-    try:
-        c = subprocess.run(["iverilog", "-g2012", "-o", binp, inj_fixed, str(tb)],
-                           capture_output=True, text=True, timeout=120)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if c.returncode != 0 or not os.path.exists(binp):
-        return None  # the injection did NOT clear the elaboration → keep FAIL.
-    try:
-        r = _bounded_vvp(binp, timeout=120, cwd=str(dataset / design) if use_cwd else _VVP_SCRATCH_CWD)
-    except subprocess.TimeoutExpired:
-        return {"design": design, "verdict": "FAIL", "reason": "sim_timeout"}
-    out = r.stdout + r.stderr
-    if pass_re.search(out) and not (fail_re and fail_re.search(out)):
-        return {"design": design, "verdict": "PASS",
-                "reason": "recovered_via_param_passthrough_injection"}
-    # The injection cleared the elaboration but the design RUNTIME-FAILs the
-    # functional check → an honest functional FAIL (NOT masked by injection).
-    m = re.search(r"(\d+)\s*/\s*\d+\s*failures", out)
-    return {"design": design, "verdict": "FAIL",
-            "reason": f"functional_mismatch ({m.group(0) if m else 'test failed'})"}
-
-
-def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: Path,
-                                          layout: dict, args: dict):
-    """The primary simulator could not pass this problem's OWN reference, so it is
-    not a qualified judge FOR THIS PROBLEM. Re-decide on the escalation rung the
-    scorer already owns -- the GOLDEN first (does the higher rung actually qualify?),
-    and only then the candidate.
-
-    Why this cannot launder a wrong candidate:
-      * the trigger is the GOLDEN failing under the primary tool, NEVER the
-        candidate failing;
-      * after escalating, the candidate must still print the benchmark's own
-        pass marker on its own, judged by the same official TB;
-      * if the higher rung ALSO cannot pass the golden, we escalate nothing and the
-        caller keeps its existing suspected-defect disclosure and the FAIL.
-
-    Returns a replacement result dict, or None for "no determination".
-
-    chip-AGNOSTIC: driven by registry layout.ref_glob/tb_filename plus scorer_args
-    regexes; no design name, no benchmark dispatch, no expected value.
-    """
-    ref_glob = layout.get("ref_glob")
-    tb_name = layout.get("tb_filename")
-    if not ref_glob or not tb_name:
-        return None
-    design_dir = dataset / design
-    tb = design_dir / tb_name
-    if not tb.is_file():
-        return None
-    refs = sorted(design_dir.glob(ref_glob))
-    # _verilator_run_text stages ONE text; a multi-file golden cannot be replayed
-    # through it, so we make no determination rather than a partial one.
-    if len(refs) != 1:
-        return None
-    pass_re = re.compile(args["pass_regex"])
-    fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
-    with tempfile.TemporaryDirectory() as td:
-        aliased_srcs, _ports = _aliased_golden_srcs(design, dataset, layout, refs, td)
-        if aliased_srcs is None:
-            return None
-        try:
-            golden_text = Path(aliased_srcs[0]).read_text(errors="ignore")
-        except OSError:
-            return None
-    built, golden_passes = _verilator_run_text(
-        golden_text, design, tb, design_dir, pass_re, "qualify_golden")
-    if not built or not golden_passes:
-        # Higher rung is unavailable, or it agrees the golden is bad. Either way we
-        # have NOT established a qualified judge -> no determination.
-        return None
-    sample = _resolve_sample_b(design, samples, dataset, layout)
-    if sample is None:
-        return None
-    # ANTI-CHEAT (measured, and it fired): a rung that passes the golden may still
-    # be unable to REJECT a deliberately-wrong design. RTLLM ring_counter's official
-    # TB passes its golden under Verilator AND passes a constant-0 stub there, so a
-    # PASS on that rung certifies nothing. Escalation is only legitimate onto a rung
-    # that both ACCEPTS the reference and REJECTS garbage; otherwise we make no
-    # determination and the caller keeps its FAIL plus the defect disclosure.
-    stub = _build_zero_stub(Path(sample).read_text(errors="replace"))
-    if stub is None:
-        return None
-    stub_built, stub_passes = _verilator_run_text(
-        stub, design, tb, design_dir, pass_re, "qualify_stub")
-    if not stub_built or stub_passes:
-        return None
-    with tempfile.TemporaryDirectory() as td2:
-        sample_c = _power_up_fixed(sample, td2)
-        v = _verilator_compile_run(design, sample_c, tb, design_dir,
-                                   pass_re, fail_re)
-    if not isinstance(v, dict) or v.get("verdict") not in {"PASS", "FAIL"}:
-        return None
-    note = ("primary simulator could not pass this problem's own reference; "
-            "re-decided on the qualified escalation rung (verilator)")
-    out = {"design": design, "verdict": v["verdict"],
-           "reason": f"{v.get('reason', '')} [{note}]".strip(),
-           "tool_escalation": "verilator",
-           "tool_escalation_trigger": "golden_ref_fails_own_tb_runtime"}
-    return out
-
-
+@capture_trials
 def _score_shape_b(design: str, samples: Path, dataset: Path,
                    layout: dict, args: dict) -> dict:
     """Shape-B scorer wrapper (#679 + #690): run the core scorer, then audit the
@@ -2045,30 +1610,15 @@ def _score_shape_b(design: str, samples: Path, dataset: Path,
                 design, samples, dataset, layout, args)
             if escalated is not None:
                 return escalated
-            # DISCLOSURE-ONLY (suspected), NOT auto-exclude. A golden that COMPILES
-            # but FAILs its own TB at RUNTIME proves only that the shipped GOLDEN is
-            # buggy — it is NOT sound proof that the design is unsatisfiable by
-            # anyone. A runtime functional mismatch has two indistinguishable causes:
-            # (a) the TB is genuinely unsatisfiable, or (b) the reference is simply a
-            # wrong implementation while a CORRECT submission still passes. Only (a)
-            # is irreducible, and a golden failing its own TB cannot tell them apart.
-            # MEASURED counter-example: RTLLM `radix2_div`'s golden fails 3/8 of its
-            # own TB (e.g. unsigned 123/123 -> quotient 0x00 instead of 0x01), yet a
-            # correct signed/unsigned radix-2 divider passes all 8 — the design is
-            # satisfiable, so auto-excluding it removed a real, fixable design from
-            # the denominator (a FALSE certificate that inflates the effective rate).
-            # Route to the suspected (non-excluding) channel — the same contract the
-            # comparable golden-disagreement audit (_canonical_disagrees_with_golden)
-            # already obeys: FLAG, never EXCLUDE. Auto-exclusion stays reserved for
-            # the COMPILE-level proven-irreducible class (tb_requires_spec_absent_port
-            # / golden_ref_fails_own_tb_compile), where the TB binds a port neither
-            # the golden nor the spec provides and NO spec-faithful author can satisfy
-            # it. The verdict is unchanged either way (never inflate the pass rate).
+            # A reference runtime failure is not proof of an unsatisfiable task.
+            # The reference itself may be wrong while a source-faithful implementation
+            # succeeds. Disclose suspicion without excluding the original denominator.
             res["dataset_defect_suspected"] = True
             res["dataset_defect_reason"] = "golden_ref_fails_own_tb_runtime"
     return res
 
 
+@capture_trials
 def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                    layout: dict, args: dict) -> dict:
     sample = _resolve_sample_b(design, samples, dataset, layout)
@@ -2087,25 +1637,7 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
         return {"design": design, "verdict": "FAIL", "reason": "no_testbench"}
     with tempfile.TemporaryDirectory() as td:
         binp = os.path.join(td, "bin")
-        sample_c = _power_up_fixed(sample, td)  # canonical power-up gate
-        # ORGANIC #742 FACET A — PROACTIVE positional-port normalization. BEFORE
-        # the first compile, when the hidden TB binds the DUT POSITIONALLY, reorder
-        # the emitted module's ports to the golden's positional bind order (a PURE
-        # permutation by NAME). The blind first-pass emit declares ports in the
-        # spec's prose order, which the per-design positional TB may not match — so
-        # without this the first compile ALWAYS errors before the reactive #707
-        # rescue can run. A no-op when the order already matches / there is no
-        # positional contract / the name set differs (§4.05). Read+rewrite a temp
-        # copy only — the original sample file is never mutated.
-        try:
-            _pre = Path(sample_c).read_text(errors="replace")
-            _norm = _proactive_positional_port_normalize_shape_b(
-                _pre, design, dataset, layout)
-            if _norm != _pre:
-                sample_c = os.path.join(td, f"normalized_{Path(sample_c).name}")
-                Path(sample_c).write_text(_norm)
-        except OSError:
-            pass
+        sample_c = str(sample)
         pass_re = re.compile(args["pass_regex"])
         fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
         try:
@@ -2122,11 +1654,9 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
             return {"design": design, "verdict": "SKIP",
                     "reason": "iverilog_absent",
                     "log": f"COMMAND_NOT_FOUND: {e}"}
-        # Host iverilog may print "sorry: <feature> not supported" for SV-2012 TB
-        # constructs but STILL EXITS 0 (e.g. asyn_fifo's `break;`), so a tool-gap
-        # must be detected on the OUTPUT, not just the return code. ring_counter's
-        # array-literal init exits non-zero ("internal error … elaborate"). Catch
-        # both, then escalate to Verilator (the § 3 rung that supports them).
+        # Compiler return code alone can miss unsupported constructs reported in
+        # its output. Classify native diagnostics before interpreting simulation as
+        # a completed functional check; preserve real functional failures.
         clow = (c.stdout + c.stderr).lower()
         tool_gap = ("sorry:" in clow or "internal error" in clow
                     or "i don't know how to elaborate" in clow)
@@ -2136,32 +1666,13 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                 (dataset / design) if args.get("cwd_design_dir", True) else Path(os.getcwd()),
                 pass_re, fail_re)
             if v is not None:
+                output = v.pop("_timeout_output", "")
+                v = _shape_b_timeout_rule(v, output, design, dataset, layout, args,
+                                          None, "verilator")
                 v["design"] = design
                 return v
         if c.returncode != 0:
             compile_log = c.stdout + c.stderr
-            # ORGANIC #742 FACET B — a compile_error that is ONLY
-            # `parameter `X' not found in `<inst>'` is an UNDISCLOSED named-param-
-            # override binding contract (the TB binds `#(.X(..))` but the prose
-            # names no parameter). Inject a passthrough `parameter X=<default>`
-            # (UNREAD by the RTL) and retry ONCE. §4.05: a PURE ADD — the vvp
-            # comparison is unchanged, so a wrong-logic DUT still FAILs and an
-            # already-declared param is a no-op. A MIXED error set is not retried.
-            pinj = _param_passthrough_retry_shape_b(
-                sample_c, tb, design, dataset, layout, args, compile_log, td)
-            if pinj is not None:
-                return pinj
-            # ORGANIC #707 round-3 — a compile_error against the hidden TB MAY be
-            # a pure positional-port-ORDER mismatch (a functionally-correct
-            # candidate whose declaration order differs from the per-design TB
-            # bind). Try a SCORE-SIDE pure permutation (golden+TB-elaborates gate +
-            # unique direction/width map) and adopt it ONLY if it now PASSES. A
-            # missing/extra/wrong-width port or wrong logic can NEVER be rescued
-            # this way (§4.05). If the permutation does not rescue → stay FAIL.
-            rescued = _score_side_port_permutation_rescue_shape_b(
-                design, sample, dataset, layout, args)
-            if rescued is not None:
-                return rescued
             return {"design": design, "verdict": "FAIL", "reason": "compile_error",
                     "log": c.stderr[-400:], "tool": f"iverilog-{dialect}"}
         try:
@@ -2170,9 +1681,14 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
         except subprocess.TimeoutExpired:
             return {"design": design, "verdict": "FAIL", "reason": "sim_timeout"}
         out = r.stdout + r.stderr
+        if "TIMEOUT" in out:
+            return {"design": design, "tool": f"iverilog-{dialect}",
+                    **_shape_b_timeout_rule(
+                        {"verdict": "FAIL", "reason": "sim_timeout"}, out,
+                        design, dataset, layout, args, [f"-{dialect}"], "iverilog-host")}
         pass_re = re.compile(args["pass_regex"])
         fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
-        if pass_re.search(out):
+        if pass_re.search(out) and "TIMEOUT" not in out:
             if fail_re and fail_re.search(out):
                 m = re.search(r"(\d+)\s*/\s*\d+\s*failures", out)
                 return {"design": design, "verdict": "FAIL",
@@ -2261,7 +1777,7 @@ def _golden_ref_self_compiles(prob: str, dataset: Path, layout: dict):
         for cmd in (["iverilog", "-g2012", "-s", "tb", "-o", binp] + srcs,
                     ["iverilog", "-g2012", "-o", binp] + srcs):
             try:
-                c = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                c = _run(cmd, capture_output=True, text=True, timeout=120)
             except subprocess.TimeoutExpired:
                 return None
             if c.returncode == 0:
@@ -2308,7 +1824,7 @@ def _canonical_disagrees_with_golden(prob: str, dataset: Path, layout: dict,
         for cmd in (["iverilog", "-g2012", "-s", "tb", "-o", binp] + sources,
                     ["iverilog", "-g2012", "-o", binp] + sources):
             try:
-                c = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                c = _run(cmd, capture_output=True, text=True, timeout=120)
             except subprocess.TimeoutExpired:
                 return None
             if c.returncode == 0:
@@ -2360,6 +1876,7 @@ def _semantic_prompt_oracle_evidence(prob: str, dataset: Path,
         return None
 
 
+@capture_trials
 def _score_shape_c(prob: str, samples: Path, dataset: Path,
                    layout: dict, args: dict) -> dict:
     """Shape-C scorer wrapper: run the core scorer, then on a FAIL annotate
@@ -2400,72 +1917,89 @@ def _score_shape_c(prob: str, samples: Path, dataset: Path,
     return res
 
 
+def _upstream_verdict(sample, compile_log, runtime_log):
+    class Result:
+        def add_result(self, _problem, _sample, record):
+            self.record = record
+
+    directory = Path(tempfile.mkdtemp(prefix="upstream-", dir=evidence_directory()))
+    generate = directory / "generation.log"
+    combined = directory / "native.log"
+    submitted = directory / Path(sample).name
+    generate.write_text("")
+    combined.write_text(compile_log + runtime_log)
+    shutil.copyfile(sample, submitted)
+    result = Result()
+    _upstream_analyze(result, "case", 1, generate, combined, submitted)
+    code = result.record.passfail
+    answer = {"verdict": "PASS" if code == "." else "FAIL", "upstream_code": code,
+              "upstream_evidence": {"generate_log": str(generate),
+                                    "compile_log": str(combined), "verilog": str(submitted)}}
+    if code != ".":
+        mismatch = re.search(r"Mismatches:\s*(\d+)\s+in\s+(\d+)", runtime_log)
+        if code == "T":
+            answer["reason"] = "sim_timeout"
+        elif mismatch and int(mismatch.group(1)):
+            answer["reason"] = f"functional_mismatch ({mismatch.group(0)})"
+        else:
+            answer["reason"] = "upstream_result:" + code
+    return answer
+
+
+@capture_trials
 def _score_shape_c_impl(prob: str, samples: Path, dataset: Path,
-                   layout: dict, args: dict) -> dict:
+                        layout: dict, args: dict) -> dict:
     sample = samples / f"{prob}_sample01.sv"
     test = dataset / f"{prob}{layout['tb_suffix']}"
     ref = dataset / f"{prob}{layout['ref_suffix']}" if layout.get("ref_suffix") else None
     if not sample.is_file():
         return {"problem": prob, "verdict": "FAIL", "reason": "no_sample"}
-    # vibe-ic#1745 — BEFORE the compile, so a forged submission never reaches
-    # the pass_regex at all.
     forged = harness_verdict_forgery(sample, args)
     if forged:
-        return {"problem": prob, "verdict": "FAIL",
-                "reason": "harness_verdict_forgery",
-                "forgery_detail": forged["detail"],
-                "forgery_findings": forged["findings"]}
+        return {"problem": prob, "verdict": "FAIL", "reason": "harness_verdict_forgery",
+                "forgery_detail": forged["detail"], "forgery_findings": forged["findings"]}
     with tempfile.TemporaryDirectory() as td:
         binp = os.path.join(td, "bin")
-        sample_c = _power_up_fixed(sample, td)  # canonical power-up gate
-        sources = [sample_c, str(test)]
+        sources = [str(sample), str(test)]
         if args.get("tb_compile_with_ref") and ref:
             if not ref.is_file():
                 return {"problem": prob, "verdict": "FAIL", "reason": "no_ref"}
             sources.append(str(ref))
-        cmd = ["iverilog", "-g2012", "-s", "tb", "-o", binp] + sources
-        c = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        c = _run(["iverilog", "-g2012", "-s", "tb", "-o", binp] + sources,
+                 capture_output=True, text=True, timeout=120)
         if c.returncode != 0:
-            # retry without -s tb if the TB module isn't named "tb"
-            c = subprocess.run(["iverilog", "-g2012", "-o", binp] + sources,
-                               capture_output=True, text=True, timeout=120)
+            c = _run(["iverilog", "-g2012", "-o", binp] + sources,
+                     capture_output=True, text=True, timeout=120)
             if c.returncode != 0:
-                # SV-2012 tool-gap escalation: the FORKED iverilog 14 in the EDA
-                # container handles SV enum type-casts (States'(...)) that stock
-                # host iverilog 11 rejects ("sorry: cast not supported"). Escalate
-                # ONLY on that tool-gap signature so a genuine RTL compile bug still
-                # FAILs as compile_error. §4.05 no-leak: the fork runs the REAL
-                # simulator, so a wrong DUT still mismatches (verdict never inflated).
                 if _iverilog_toolgap_signature(c.stdout + c.stderr):
-                    # preserve the CANDIDATE (sources[0]) verbatim — only the
-                    # benchmark's own TB/ref get the dump-strip (see helper)
-                    fout = _fork_iverilog_compile_run(sources, "tb",
-                                                      preserve=(sources[0],))
-                    if fout == FORK_SIM_TIMEOUT:
-                        return {"problem": prob, "verdict": "FAIL",
-                                "reason": "sim_timeout",
-                                "tool": "fork-iverilog-14"}
-                    if fout is not None:
-                        if re.search(args["pass_regex"], fout):
-                            return {"problem": prob, "verdict": "PASS",
-                                    "tool": "fork-iverilog-14"}
-                        m = re.search(r"Mismatches:\s*(\d+)\s+in\s+(\d+)", fout)
-                        return {"problem": prob, "verdict": "FAIL",
-                                "reason": (f"functional_mismatch "
-                                           f"({m.group(0) if m else 'no summary'})"),
-                                "tool": "fork-iverilog-14"}
-                return {"problem": prob, "verdict": "FAIL", "reason": "compile_error",
-                        "log": c.stderr[-400:]}
+                    output = _fork_iverilog_compile_run(sources, "tb", preserve=(sources[0],))
+                    if output == FORK_SIM_TIMEOUT:
+                        result = _upstream_verdict(sample, "", "TIMEOUT\n")
+                        return {"problem": prob, **result, "tool": "fork-iverilog-14"}
+                    if output is not None:
+                        result = _upstream_verdict(sample, getattr(output, "compile_log", ""), output)
+                        result = _shape_c_timeout_rule(
+                            result, output, ref, test, getattr(output, "compile_options", None),
+                            "fork-iverilog-14", _VVP_SCRATCH_CWD, args.get("tb_compile_with_ref", False),
+                            args.get("fail_regex"))
+                        return {"problem": prob, **result, "tool": "fork-iverilog-14"}
+                result = _upstream_verdict(sample, c.stdout + c.stderr, "")
+                return {"problem": prob, **result, "verdict": "FAIL",
+                        "reason": "compile_error", "log": c.stderr[-400:]}
         try:
-            r = _bounded_vvp(binp, timeout=120, cwd=str(dataset) if args.get("cwd_design_dir", False) else _VVP_SCRATCH_CWD)
+            runtime = _bounded_vvp(
+                binp, timeout=120,
+                cwd=str(dataset) if args.get("cwd_design_dir", False) else _VVP_SCRATCH_CWD)
         except subprocess.TimeoutExpired:
-            return {"problem": prob, "verdict": "FAIL", "reason": "sim_timeout"}
-        out = r.stdout + r.stderr
-        if re.search(args["pass_regex"], out):
-            return {"problem": prob, "verdict": "PASS"}
-        m = re.search(r"Mismatches:\s*(\d+)\s+in\s+(\d+)", out)
-        return {"problem": prob, "verdict": "FAIL",
-                "reason": f"functional_mismatch ({m.group(0) if m else 'no summary'})"}
+            return {"problem": prob, **_upstream_verdict(sample, c.stdout + c.stderr, "TIMEOUT\n")}
+        output = runtime.stdout + runtime.stderr
+        result = _upstream_verdict(sample, c.stdout + c.stderr, output)
+        result = _shape_c_timeout_rule(
+            result, output, ref, test, _compiler_options(c.args, sources),
+            "iverilog-host", str(dataset) if args.get("cwd_design_dir", False) else _VVP_SCRATCH_CWD,
+            args.get("tb_compile_with_ref", False), args.get("fail_regex"))
+        return {"problem": prob, **result}
+
 
 
 def no_sample_disclosure(results, total, npass, ident="design"):
@@ -2669,7 +2203,11 @@ def main():
             _prev = None
     delta = previous_record_delta(_prev, results, ident, provenance)
 
+    timeout_passes = [r[ident] for r in results
+                      if r.get("harness_timeout") and r["verdict"] == "PASS"]
     summary = {
+        "harness_timeout_pass_count": len(timeout_passes),
+        "harness_timeout_passes": timeout_passes,
         "benchmark": entry["title"],
         "shape": shape,
         "tool": (f"iverilog {host_iverilog_version} (host) substituting for "
@@ -2715,6 +2253,16 @@ def main():
     if delta is not None:
         summary["previous_record"] = delta
     (run / "pass_at_1.json").write_text(json.dumps(summary, indent=2) + "\n")
+    report = [f"# {entry['title']}", "", f"Passed: {npass}/{n}",
+              f"Qualified harness timeouts: {len(timeout_passes)}", "",
+              "| Problem | Verdict |", "| --- | --- |"]
+    for row in results:
+        label = row.get("verdict_label", row["verdict"])
+        name = str(row[ident]).replace("|", "\\|").replace("\n", " ")
+        report.append(f"| {name} | {label} |")
+        if row.get("harness_timeout") and row["verdict"] == "PASS":
+            print(f"{row[ident]}: {label}")
+    (run / "score_report.md").write_text("\n".join(report) + "\n")
     if delta is not None and (delta["verdict_moved"] or delta["only_in_previous"]
                               or delta["only_in_this_run"]
                               or delta["samples_digest_matches"] is False):
@@ -2789,12 +2337,8 @@ def main():
               ("..." if len(fails) > 25 else ""))
     print("  pass_at_1.json:", run / "pass_at_1.json")
 
-    # an earlier release — emit close-loop tasklist for the Vibe-IC "programs first, then
-    # Claude judgment as backup" architecture. The 22-agent an earlier release sweep showed
-    # that fresh blind one-shot lands ~95% on VerilogEval and ~72% on RTLLM;
-    # the close-loop second pass (AI re-authors fails using pass/FAIL feedback
-    # only, NEVER reading hidden TB) recovers ~3% on VerilogEval and ~24% on
-    # RTLLM. Emitting this tasklist makes that path turnkey for future runs.
+    # Emit the requested follow-up task list while retaining the original
+    # measured result. Follow-up authors use the input, not grading material.
     if a.emit_close_loop_tasklist and fails:
         tasklist = {
             "benchmark": entry["title"],
