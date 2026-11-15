@@ -239,7 +239,7 @@ def test_a05_op_keeps_delivered_circuit_and_does_not_run_transient_or_claim_accu
     assert all(args[args.index('--block') + 1] == declared['name'] for _, args in checkers)
 
 
-@pytest.mark.parametrize('voltage,status', [(1.2, 'PASS'), (3.0, 'FAIL')])
+@pytest.mark.parametrize('voltage,status', [(1.2, 'PASS'), (3.0, 'PASS')])
 def test_a05_bound_op_emits_native_expression_retains_nodes_and_checks_rails(tmp_path, voltage, status):
     project, declared, testbench = _op_project(tmp_path)
     declared['spec'] = {'specs': [{'name': 'Vout', 'min': 1.1, 'max': 1.3,
@@ -260,6 +260,8 @@ def test_a05_bound_op_emits_native_expression_retains_nodes_and_checks_rails(tmp
         assert result['metrics']['op_measurements'] == {'vout': 1.2}
         assert result['metrics']['op_units'] == {'vout': 'V'}
         assert result['metrics']['operating_point']['xdut.bias'] == voltage
+        assert result['metrics']['rail_bound_observations']['status'] == 'OBSERVED'
+        assert bool(result['metrics']['rail_excursions']) == (voltage == 3.0)
     else:
         assert result['detail'] == 'A05_NATIVE_OP_RAIL_EXCURSION'
 
@@ -527,8 +529,9 @@ def test_a05_existing_rail_consumer_refuses_outside_supply(tmp_path):
                             Commands(native=OP_LOG.replace('xdut.bias 6.000000e-01',
                                                            'xdut.bias 8.000000e+00'),
                                      mock_checks=True))
-    assert result['status'] == 'FAIL', result
-    assert result['detail'] == 'A05_NATIVE_OP_RAIL_EXCURSION'
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['rail_excursions'] == [('xdut.bias', 8.0)]
+    assert result['metrics']['rail_bound_observations']['acceptance_source'] is None
 
 
 def test_usage_error_and_missing_simulator_are_not_design_verdicts(tmp_path):

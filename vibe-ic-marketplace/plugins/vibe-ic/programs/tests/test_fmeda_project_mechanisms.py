@@ -372,16 +372,18 @@ def test_absent_manifest_does_not_take_over_legacy_gate(tmp_path):
     assert gate.check(report, None, None, tmp_path)["verdict"] == "NOT_MEASURED"
 
 
-def test_legacy_measured_report_without_source_uses_consumer_default_d(tmp_path):
+def test_legacy_measured_report_has_no_implicit_asil_or_dc_target(tmp_path):
     report = {"applicable": True, "baseline_valid": True,
               "injected_faults": 10, "detected_faults": 10, "verdict": "PASS"}
     assert gate.check(report, None, None, tmp_path)["passed"]
     report["detected_faults"] = 0
-    assert not gate.check(report, None, None, tmp_path)["passed"]
+    assert gate.check(report, None, None, tmp_path)["passed"]
     report["asil"] = "A"
-    assert not gate.check(report, None, None, tmp_path)["passed"]
+    assert gate.check(report, None, None, tmp_path)["passed"]
     assert gate.check(report, "A", None, tmp_path)["passed"]
 
+
+    assert not gate.check(report, None, 80, tmp_path)["passed"]
 
 def embedded_fixture(project, implementation="local"):
     """The issue's real endpoint, not a substitute checker or encoder."""

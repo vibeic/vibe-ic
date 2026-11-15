@@ -35,7 +35,7 @@ def project(root, child_config=True, hardening=True):
 
 
 @pytest.mark.parametrize("failure,preexisting", [
-    (False, "none"), (False, "report"), (False, "overrides"),
+    (False, "none"), (False, "report"), (False, "overrides"), (False, "native-sizing"),
     (True, "overrides"), ("crash", "none"), ("metric", "none"),
 ])
 def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypatch, failure, preexisting):
@@ -56,6 +56,14 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
             path.write_text("old native output\n")
             views[kind] = {"*": [str(path)]} if kind in {"lib", "spef"} else [str(path)]
         (tmp_path / "work/flow/native_overrides.json").write_text(json.dumps({"MACROS": {"compute_tile": views}}))
+
+    if preexisting == "native-sizing":
+        options = {"VIBEIC_PRR_LIMIT_SIZING_AREA": 1, "VIBEIC_PRR_LIMIT_SIZING_LEAKAGE": 1,
+                   "VIBEIC_PRR_MAX_UTIL_PCT": 90, "VIBEIC_PRR_RECOVER_POWER_PCT": 50}
+        for path in (tmp_path / "work/flow/native_overrides.json",
+                     tmp_path / "work/flow/children/compute_tile/work/flow/native_overrides.json"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(options))
 
     native_run = adapters.Commands.run
 
@@ -98,7 +106,7 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         route={"delivery_target": "ip_hardmacro", "entry_step": "D1", "verify_through": "37.5ip"},
         from_name="macro_logical_and_timing_views", to_name="macro_logical_and_timing_views")
     row = report["steps"][0]
-    assert row["status"] == ("FAIL" if failure else "PASS")
+    assert row["status"] == ("FAIL" if failure else "PASS"), row.get("detail")
     assert len(calls) == 1 and "--route" in calls[0] and "ip" in calls[0]
     assert "37.5ip" in calls[0] and "compute_tile" in calls[0]
     assert {p.relative_to(tmp_path / "input"): p.read_bytes()
@@ -110,6 +118,8 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         assert "MACROS" not in engine.read_json(tmp_path / "work/flow/native_overrides.json")
     else:
         config = engine.read_json(tmp_path / "work/flow/native_overrides.json")
+        if preexisting == "native-sizing":
+            assert {key: config[key] for key in options} == options
         macro = config["MACROS"]["compute_tile"]
         old_gds = Path(macro["gds"][0])
         assert old_gds.is_file() and not old_gds.is_symlink()
@@ -363,3 +373,15 @@ def test_equivalence_defines_the_physical_only_cells_inside_a_macro_netlist(tmp_
     stubs = macro_physical_cell_stubs(tmp_path, [netlist], classes, [liberty])
     assert stubs.read_text() == "module tap_1 (); endmodule\n"
     assert macro_physical_cell_stubs(tmp_path, [], classes, [liberty]) is None
+
+
+def test_unknown_native_option_is_not_removed_to_prepare_views(tmp_path):
+    project(tmp_path)
+    overrides = tmp_path / "work/flow/native_overrides.json"
+    overrides.parent.mkdir(parents=True)
+    overrides.write_text(json.dumps({"NOT_A_NATIVE_CONFIGURATION_VARIABLE": True}))
+    result = adapters.execute(tmp_path, tmp_path / "step", {"adapter": "macro_views"},
+                              {"delivery_target": "ip_hardmacro"})
+    assert engine.evaluate(engine.ToolResult(**result), []) == "NOT_MEASURED"
+    assert "NOT_A_NATIVE_CONFIGURATION_VARIABLE" in result["detail"]
+    assert engine.read_json(overrides)["NOT_A_NATIVE_CONFIGURATION_VARIABLE"] is True

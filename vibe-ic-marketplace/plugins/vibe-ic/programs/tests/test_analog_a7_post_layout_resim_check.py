@@ -217,7 +217,7 @@ def test_delta_too_big_fails(tmp_path: Path) -> None:
              "delta_pct": -16.7},
         ],
     })
-    r = _run(tmp_path)
+    r = _run(tmp_path, "--max-delta-pct", "10")
     assert r.returncode == 1
     rpt = json.loads((tmp_path / "report.json").read_text())
     assert any("A7_POSTSIM_DELTA_TOO_BIG" in f["rule"]

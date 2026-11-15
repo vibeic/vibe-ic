@@ -82,7 +82,7 @@ def write_json(path: Path, value: Any) -> None:
 def predicate(expression: str, features: dict) -> bool:
     def visit(node):
         if isinstance(node, ast.Name):
-            return features[node.id]
+            return True if node.id == "always" else features[node.id]
         if isinstance(node, ast.Constant) and type(node.value) is bool:
             return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
@@ -195,7 +195,13 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         if name not in explicit and not features.get(name):
             sources[name] = "No positive declaration in " + path + "#/" + prefix + ",".join(fields)
         for field in fields:
-            if name not in explicit and present(payload.get(field)):
+            value = payload.get(field)
+            if name == "requires_spares" and field == "eco_readiness" and isinstance(value, dict):
+                from _ppa.feasibility import eco_requirement_state, ECO_NOT_REQUIRED, ECO_NOT_DECLARED
+                state, _, _ = eco_requirement_state(value)
+                if state in {ECO_NOT_REQUIRED, ECO_NOT_DECLARED}:
+                    continue
+            if name not in explicit and present(value):
                 features[name] = True
                 sources[name] = path + "#/" + prefix + field
 
@@ -217,6 +223,9 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
             "isolation_cells", "level_shifters")
     observe("requires_scan", "L20", "scan_required", "scan_chains")
+    for layer in layers:
+        observe("requires_spares", layer, "eco_readiness", "eco_ready", "spare_cells_required")
+        observe("requires_spice", layer, "post_layout_spice_required", "postlayout_spice_required")
     observe("requires_dft", "L20", "dft_present", "scan_chains", "bist_mbist", "jtag_tap", "test_compression")
     if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "PLANNED_UNMEASURED":
         observe("requires_dft", "L20", "dft_intent_status")
@@ -274,6 +283,20 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                 if features[key] != default["value"]:
                     sources[key] = "Native tool default: " + json.dumps(default.get("source", {}))
                 features[key] = default["value"]
+    # Safety applies to a declared ASIL, never a default ASIL D. A generic
+    # safety flag or an empty/unknown target is not an ASIL declaration.
+    declared_asil = [(payload.get(key), path + "#/" + prefix + key)
+                     for payload, path, prefix in layers.values()
+                     for key in ("asil", "asil_target", "safety_asil")
+                     if str(payload.get(key, "")).strip().upper() in {"A", "B", "C", "D"}]
+    features["requires_functional_safety"] = bool(declared_asil)
+    sources["requires_functional_safety"] = (declared_asil[0][1] if declared_asil else
+                                            "No design-declared ASIL")
+    # A shippable chip includes its pad ring. Extracted false flags cannot
+    # remove the delivery's ESD/latch-up obligation when no deck exists.
+    if features["ic"]:
+        features["requires_perc"] = True
+        sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
     return features
 
 
@@ -616,6 +639,7 @@ def choose_tool(tool: dict, features: dict) -> dict:
 def document_value(project: Path | None, reference: dict) -> Any:
     if project is None:
         return None
+    found = []
     for location in reference.get("paths", []):
         filename, _, pointer = location.partition("#")
         for path in sorted(project.glob(filename)):
@@ -625,9 +649,12 @@ def document_value(project: Path | None, reference: dict) -> Any:
                     value = value[int(key)] if isinstance(value, list) else value[key]
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
-            return value
+            if value not in (None, {}, []):
+                if reference.get("metric") == "coverage_targets":
+                    found.append(value)
+                else:
+                    return value
     if reference.get("metric"):
-        found = []
         def visit(value):
             if isinstance(value, dict):
                 if reference["metric"] in value and value[reference["metric"]] is not None:
@@ -639,6 +666,22 @@ def document_value(project: Path | None, reference: dict) -> Any:
                     visit(child)
         for path in sorted((project / "phase1/generated_docs").glob("L*.json")):
             visit(read_json(path))
+        if found and reference["metric"] == "coverage_targets" and all(isinstance(value, dict) for value in found):
+            merged = {}
+            for targets in found:
+                for key, value in targets.items():
+                    key = f"coverage_{key}_pct" if key in {"line", "toggle", "branch", "fsm_state", "fsm_transition"} else key
+                    if value is None or (isinstance(value, dict) and {"min", "max"}.intersection(value)
+                                         and all(value.get(edge) is None for edge in ("min", "max"))):
+                        continue
+                    if key not in merged:
+                        merged[key] = value
+                    elif merged[key] != value:
+                        prior = merged[key]
+                        choices = prior.get("conflicting_bounds", [prior]) if isinstance(prior, dict) else [prior]
+                        if value not in choices:
+                            merged[key] = {"conflicting_bounds": [*choices, value]}
+            return merged
         if found:
             return found[0] if all(value == found[0] for value in found) else {"conflicting_bounds": found}
     return None
@@ -661,6 +704,10 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
             if specs:
                 observed.extend({**check, **item} for item in specs)
                 continue
+            observed.append({**check, "value": metrics, "limit": None,
+                "status": "OBSERVED", "missing_document_targets": [check["metric"]],
+                "reason": "No document acceptance bounds; native measurements are retained."})
+            continue
         limit = check.get("limit")
         if check.get("limit_config"):
             limit = config.get(check["limit_config"])
@@ -694,7 +741,8 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                     missing = [item for item in required if item not in observed_set]
                     status, limit = ("FAIL" if missing else "PASS"), required
                     value = {"observed": observed_set, "missing": missing}
-            elif check.get("operator") == "within_declared_bounds":
+            elif (check.get("operator") == "within_declared_bounds"
+                  or isinstance(limit, dict) and {"min", "max"}.intersection(limit)):
                 if isinstance(limit, dict) and isinstance(value, (int, float, Decimal)) and math.isfinite(value):
                     lower, upper = limit.get("min"), limit.get("max")
                     bounds = [bound for bound in (lower, upper) if bound is not None]
@@ -736,13 +784,33 @@ def report_observations(row, directory, native, config, features, project):
         limit = config.get(item["limit_config"]) if item.get("limit_config") else item.get("limit")
         if limit is None:
             limit = document_value(project, item.get("declared_limit_from", {}))
+        if item["metric"] == "coverage_targets" and isinstance(limit, dict):
+            limit = {f"coverage_{key}_pct" if key in {"line", "toggle", "branch", "fsm_state", "fsm_transition"} else key: value
+                     for key, value in limit.items()}
+        if isinstance(limit, dict):
+            if {"min", "max"}.intersection(limit):
+                if all(limit.get(edge) is None for edge in ("min", "max")):
+                    limit = None
+            else:
+                limit = {key: value for key, value in limit.items() if value is not None
+                         and not (isinstance(value, dict) and {"min", "max"}.intersection(value)
+                                  and all(value.get(edge) is None for edge in ("min", "max")))}
+        names = item.get("native_metrics", [])
+        missing = ([name for name in names if name not in limit]
+                   if isinstance(limit, dict) and not {"min", "max"}.intersection(limit)
+                   and len(names) > 1 else names if limit is None and item.get("declared_limit_from") else [])
         observations.append({**item, "values": values, "limit": limit,
+                             "missing_document_targets": missing,
                              "status": "OBSERVED" if values else "NOT_MEASURED"})
         if limit is not None:
             if len(item.get("native_metrics", [])) == 1:
                 checks.append({**item, "metric": item["native_metrics"][0], "limit": limit})
             elif isinstance(limit, dict) and not {"min", "max"}.intersection(limit):
-                checks.extend({**item, "metric": key, "limit": value} for key, value in limit.items())
+                checks.extend({**item, "metric": key, "limit": bound}
+                              for key, value in limit.items()
+                              for bound in ((value.get("conflicting_bounds") or [value])
+                                            if item["metric"] == "coverage_targets" and isinstance(value, dict)
+                                            else [value]))
             else:
                 checks.append({**item, "limit": limit})
     return observations, checks
@@ -814,6 +882,10 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         from flow_native_adapters import declared_electrical_checks
         checks = [*checks, *declared_electrical_checks(project)]
     observed = measure(checks, native.metrics, config, features, project)
+    # Declared analog nominal values without a tolerance are measurements,
+    # not missing measurements and not acceptance limits.
+    observations.extend(item for item in observed if item["status"] == "OBSERVED")
+    observed = [item for item in observed if item["status"] != "OBSERVED"]
     if features.get("ic") and any(
             item.get("name", "").startswith("OpenROAD.STA") for item in native.native_steps):
         from sdc_environment import _design_input_transition
@@ -829,11 +901,21 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         # A tool the kernel killed at our memory limit measured nothing.
         status = "NOT_MEASURED"
         native.detail = (native.detail + " " + stopped).strip()
+    def missing_targets(value):
+        if isinstance(value, dict):
+            yield from value.get("missing_document_targets", [])
+            for key, child in value.items():
+                if key != "missing_document_targets":
+                    yield from missing_targets(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from missing_targets(child)
     result = {"name": row["name"], "title": row["title"], "status": status,
               "tool_ran": native.ran,
               "tool_exit_code": native.exit_code, "metrics": observed,
               "native_metrics": native.metrics, "native_steps": native.native_steps,
               "observations": observations,
+              "missing_document_targets": sorted(set(missing_targets([observations, native.metrics]))),
               "reports": native.reports, "detail": native.detail,
               "tool_seconds": native.tool_seconds,
               "program_seconds": max(0, elapsed - native.tool_seconds),
@@ -975,6 +1057,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                        "feature_sources": {node.id: feature_sources[node.id] for node in ast.walk(ast.parse(row["when"], mode="eval")) if isinstance(node, ast.Name)},
                        "reason": row.get("applicability_reason")} for row in table["steps"] if row["name"] not in selected_names],
                    "run": len(rows), "steps": rows,
+                   "missing_document_targets": {row["name"]: row["missing_document_targets"]
+                       for row in rows if row.get("missing_document_targets")},
                    **{key: sum(item["status"] == value for item in rows)
                       for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))},
                    }
@@ -1116,6 +1200,8 @@ def refresh_report(project: Path) -> dict:
                   **{key: sum(row["status"] == value for row in rows)
                      for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))})
     report.update(timing_summary(report))
+    report["missing_document_targets"] = {row["name"]: row["missing_document_targets"]
+        for row in rows if row.get("missing_document_targets")}
     report["slowest_steps"] = [row["name"] for row in sorted(rows, key=lambda row: row.get("tool_seconds", 0), reverse=True)[:5]]
     write_json(path, report)
     return report

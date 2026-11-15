@@ -129,7 +129,7 @@ BLOCKING_TIER_VERDICTS = ("FAIL", "WAIVED_PENDING", "INCOMPLETE", "WARN")
 # permissive, DISCLOSED generic default — never a foundry number — so a gate
 # never FAILs a design a stricter house rule would also pass, and a PASS is a
 # real margin. Callers/PDKs override per package/foundry.
-_DYNAMIC_IR_BUDGET_PCT = 10.0        # transient droop budget as % of Vdd
+_DYNAMIC_IR_BUDGET_PCT = None        # transient droop budget as % of Vdd
 _METAL_DENSITY_MIN = 0.30            # generic per-layer CMP density window
 _METAL_DENSITY_MAX = 0.70
 _THERMAL_LIMIT_W_PER_MM2 = 1.0       # first-order air-cooled package screen
@@ -1126,6 +1126,11 @@ def check_tier_dynamic_ir(project_dir: Path,
             "T_DYN_IR", "Dynamic (transient) IR-drop", "NOT_RUN",
             notes="no dynamic/transient IR report — §4.05: absent → SKIP, "
                   "never the static ir_drop report as a dynamic sign-off")
+    if budget_pct is None:
+        from flow_engine import document_value
+        budget_pct = document_value(project_dir, {"metric": "ir__drop__dynamic__worst__pct"})
+        if isinstance(budget_pct, dict):
+            budget_pct = budget_pct.get("max")
     res = dic.check(rpt, vdd, budget_pct)
     v = res.get("verdict")
     ladder = {"PASS": "PASS", "FAIL": "FAIL", "TOOL_ERROR": "FAIL",

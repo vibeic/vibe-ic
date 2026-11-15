@@ -232,6 +232,8 @@ def grade(deck_text: str, dump_text: str, column: int = 1) -> Dict[str, Any]:
     expected, edet = declared_density(deck_text)
     measured, mdet = measured_density(deck_text, dump_text, column)
     row: Dict[str, Any] = {"producer": PRODUCER,
+                           "check": "delta-sigma input-tracking / degenerate-half-density defect",
+                           "acceptance_scope": "loop defect only; not accuracy, gain, offset or ENOB tolerance",
                            "density_expected": expected,
                            "density_measured": measured}
     row.update({k: v for k, v in edet.items() if k != "reason"})

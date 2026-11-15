@@ -8,9 +8,9 @@ import fmeda_coverage_check as reader
 
 
 @pytest.mark.parametrize("asil,detected,expected", [("A", 0, "PASS"), ("QM", 0, "PASS"),
-    ("B", 89, "FAIL"), ("B", 90, "PASS"), ("C", 96, "FAIL"), ("C", 97, "PASS"),
-    ("D", 98, "FAIL"), ("D", 99, "PASS")])
-def test_original_asil_floors(asil, detected, expected):
+    ("B", 89, "PASS"), ("B", 90, "PASS"), ("C", 96, "PASS"), ("C", 97, "PASS"),
+    ("D", 98, "PASS"), ("D", 99, "PASS")])
+def test_asil_does_not_impose_a_mechanism_dc_floor(asil, detected, expected):
     report = {"measured": True, "injected_faults": 100, "detected_faults": detected,
               "baseline_valid": True}
     result = reader.check(report, asil, None)

@@ -90,7 +90,7 @@ def _run_and_emit(caller_argv):
     if final or expects_primary or (primary.is_file() and steps.get("24") != "direct"):
         binding = emc.validate_primary_ir(project)
         if final:
-            # #62b: use the native checker verdict, not the writer's budget.
+            # Consume the native result and any declared budget.
             rc = (0 if binding["verdict"] == "PASS" else 1) if binding["valid"] else 2
             if "--json" in argv:
                 path = Path(argv[argv.index("--json") + 1])

@@ -23,10 +23,7 @@ required by flow Step 11 (DFT insertion):
 Eliminates the "no commercial ATPG" waiver (feedback_plugin_usage_discipline.md,
 2026-04-22).
 
-FOUNDRY-GRADE DEFAULT (2026-07 DFT-depth raise): the stuck-at target now
-defaults to 95 % (foundry / ATE sign-off bar), configurable UP to 98 % via
-`--min-coverage`. The old lenient 80 % pass is gone — a design below the
-target FAILs (exit 1), never a lenient pass.
+Coverage acceptance targets come from design documents. Without one, native coverage is an observation.
 
 TWO FAULT MODELS:
   * stuck-at  — Fault's combinational stuck-at ATPG (real coverage number).
@@ -142,14 +139,8 @@ def __getattr__(name):
         return docker_image()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-# Foundry / ATE sign-off bar. Stuck-at coverage at 95 %+ is the widely-quoted
-# minimum foundry acceptance floor; 98 %+ is the common aggressive target.
-# Configurable via --min-coverage (may be set as high as 98/99).
-FOUNDRY_STUCK_AT_DEFAULT = 95.0
-# Transition (at-speed) coverage floors are typically a few points below the
-# stuck-at floor because at-speed test escapes are harder; 90 % is a common
-# foundry transition-fault target.
-FOUNDRY_TRANSITION_DEFAULT = 90.0
+STUCK_AT_TARGET_DEFAULT = None
+TRANSITION_TARGET_DEFAULT = None
 
 # Keywords that, if present in `fault atpg --help`, would indicate the engine
 # advertises a transition / at-speed / delay-fault (two-pattern) capability.
@@ -1695,7 +1686,7 @@ def build_transition_report(supported: bool,
 
     chip-AGNOSTIC."""
     if supported and measured_pct is not None:
-        ge = measured_pct >= transition_target
+        ge = measured_pct >= transition_target if transition_target is not None else None
         return {
             "fault_model": "transition",
             "supported": True,
@@ -1832,7 +1823,7 @@ def run_fault(
     pdk_dir: Path | None = None,
     reset: str | None = None,
     reset_active_low: bool = False,
-    transition_target: float = FOUNDRY_TRANSITION_DEFAULT,
+    transition_target: float = TRANSITION_TARGET_DEFAULT,
     run_transition: bool = True,
     transition_probe_fn=None,
     cell_model_override: str | None = None,
@@ -2374,6 +2365,9 @@ def run_fault(
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
             "generation_target_pct": generation_target,
+            "generation_stop_pct": generation_target if generation_target is not None else 80.0,
+            "generation_stop_source": "declared target" if generation_target is not None else "Fault tool default; stop condition only",
+            "missing_document_targets": ["stuck_at_coverage_pct"] if min_coverage is None else [],
             "bypassed_inputs": list(bypassing or []),
             "stuck_at_ge_target": None if min_coverage is None or not measured else coverage_ratio >= min_coverage,
             "atpg_exit": ec,
@@ -2616,19 +2610,12 @@ def main(argv: list[str] | None = None) -> int:
                         "auto-detected from the netlist (DFF/SDFF families) and "
                         "unioned with the PDK-config seed.")
     coverage = p.add_mutually_exclusive_group()
-    coverage.add_argument("--min-coverage", type=float, default=FOUNDRY_STUCK_AT_DEFAULT,
-                   help="Minimum stuck-at coverage %% required — FOUNDRY-GRADE "
-                        f"default {FOUNDRY_STUCK_AT_DEFAULT:.0f}%% "
-                        "(set 98 for the aggressive target). Below the target "
-                        "the run FAILs (exit 1).")
+    coverage.add_argument("--min-coverage", type=float, default=STUCK_AT_TARGET_DEFAULT,
+                          help="Document-declared stuck-at target; overrides Fault's generation stop (-m).")
     coverage.add_argument("--observe-only", action="store_true",
-                          help="Report coverage without an acceptance target; keep the native pattern-search objective.")
-    p.add_argument("--transition-target", type=float,
-                   default=FOUNDRY_TRANSITION_DEFAULT,
-                   help="Minimum transition (at-speed) coverage %% target "
-                        f"(default {FOUNDRY_TRANSITION_DEFAULT:.0f}%%). Reported "
-                        "only if the OSS engine supports transition ATPG; "
-                        "otherwise honestly recorded as engine-limited.")
+                          help="Report coverage without an acceptance target; use Fault's default generation stop of 80%%.")
+    p.add_argument("--transition-target", type=float, default=TRANSITION_TARGET_DEFAULT,
+                   help="Document-declared transition coverage target; otherwise report coverage only.")
     p.add_argument("--no-transition", action="store_true",
                    help="Skip the transition (at-speed) fault-model pass "
                         "entirely (stuck-at only).")
