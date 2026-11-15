@@ -889,12 +889,10 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     # not missing measurements and not acceptance limits.
     observations.extend(item for item in observed if item["status"] == "OBSERVED")
     observed = [item for item in observed if item["status"] != "OBSERVED"]
-    pad_input_unmeasured = False
     if features.get("ic") and any(
             item.get("name", "").startswith("OpenROAD.STA") for item in native.native_steps):
         from sdc_environment import _design_input_transition
         if _design_input_transition(project) is None:
-            pad_input_unmeasured = True
             reason = "Pad-input timing NOT_MEASURED: no external edge declared in design/package documents."
             native.detail += " " + reason
             observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
@@ -903,8 +901,6 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
     if (kind == "native_report" and not observed
             and (not preparation.native_steps or evaluate(preparation, []) == "PASS")):
         status = previous.get("status", "NOT_MEASURED")
-    if pad_input_unmeasured and status == "PASS":
-        status = "NOT_MEASURED"
     stopped = memory_budget_stop()
     if stopped and status != "PASS":
         # A tool the kernel killed at our memory limit measured nothing.

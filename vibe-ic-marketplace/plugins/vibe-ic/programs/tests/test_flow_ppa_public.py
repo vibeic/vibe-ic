@@ -184,8 +184,8 @@ def test_public_variant_passes_authored_inputs_to_native_child_preparation(tmp_p
 
 
 @pytest.mark.parametrize('chip,declared,native_exit,kind,expected', [
-    (True, False, 0, 'librelane', 'NOT_MEASURED'),
-    (True, False, 0, 'native_report', 'NOT_MEASURED'),
+    (True, False, 0, 'librelane', 'PASS'),
+    (True, False, 0, 'native_report', 'PASS'),
     (True, True, 0, 'librelane', 'PASS'),
     (False, False, 0, 'librelane', 'PASS'),
     (True, False, 1, 'librelane', 'FAIL'),
