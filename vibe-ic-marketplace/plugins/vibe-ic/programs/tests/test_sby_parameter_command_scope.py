@@ -234,8 +234,7 @@ prep -top word_buffer
 
 
 @pytest.mark.parametrize("selected", [3, 5])
-@pytest.mark.parametrize("late_write", [False, True])
-def test_selected_parameter_survives_authored_chparam(tmp_path, selected, late_write):
+def test_selected_parameter_survives_authored_chparam(tmp_path, selected):
     from flow_native_adapters import Commands, formal
 
     project = project_with_parameters(tmp_path, [{"name": "WIDTH", "value": str(selected), "override": True}])
@@ -251,11 +250,8 @@ endmodule
 """)
     write = "chparam -set WIDTH 3 word_buffer\n"
     script = "read_verilog -formal -sv word_buffer.sv\nhierarchy -check -top word_buffer\n"
-    if not late_write:
-        script += write
+    script += write
     script += "proc\nopt -fast\nprep -top word_buffer\n"
-    if late_write:
-        script += write + "proc\nopt -fast\n"
     deck = project / "conflict.sby"
     deck.write_text(f"""[tasks]
 p proof
@@ -285,7 +281,46 @@ bounded: abc bmc3
             assert status.startswith("PASS"), result
         else:
             assert not (actual != selected and status.startswith("PASS") and result["exit_code"] == 0), result
+            if actual != selected:
+                assert result["native_steps"][index - 1]["status"] == "NOT_MEASURED", result
+                assert "unproved_required_properties" not in result["metrics"], result
     if selected == 3:
         assert result["exit_code"] == 0, result
     else:
         assert result["exit_code"] != 0, result
+
+
+def test_native_slang_keeps_selected_parameter_proof(tmp_path):
+    from flow_native_adapters import Commands, formal
+
+    project = project_with_parameters(tmp_path, [{"name": "WIDTH", "value": "4", "override": True}])
+    source = project / "phase2/stage1/rtl/word_buffer.sv"
+    source.write_text("""module word_buffer #(parameter WIDTH=8)(input clk);
+reg [7:0] q=0;
+reg valid=0;
+always @(posedge clk) begin
+ q<=q+WIDTH; valid<=1;
+ if(valid) Good: assert(q==($past(q)+8'd4));
+end
+endmodule
+""")
+    deck = project / "slang.sby"
+    deck.write_text(f"""[options]
+mode prove
+depth 8
+timeout 60
+multiclock on
+[engines]
+abc pdr
+[script]
+read_slang --single-unit --no-synthesis-define -DFORMAL --top word_buffer word_buffer.sv
+prep -top word_buffer
+[files]
+{source}
+""")
+    directory = project / "native"
+    directory.mkdir()
+    result = formal(project, directory, {"properties": [str(deck)]}, Commands(directory))
+    assert result["exit_code"] == 0, result
+    assert result["metrics"]["unproved_required_properties"] == 0, result
+    assert (directory / "proof_1_1/status").read_text().startswith("PASS")

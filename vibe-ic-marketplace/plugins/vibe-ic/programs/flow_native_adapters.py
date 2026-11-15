@@ -595,7 +595,7 @@ def formal(project, directory, tool, commands):
 
     authored = {}
     from flow_config import design_parameters, native_parameters
-    from formal_property_run import bind_sby_parameters, rebind_sby_project_paths
+    from formal_property_run import bind_sby_parameters, rebind_sby_project_paths, sby_parameter_binding
     declared_top = _resolve_top([], tool.get("top"), project)
     runtime_file = project / "work/flow/native_overrides.json"
     runtime_parameters = native_parameters(json.loads(runtime_file.read_text()) if runtime_file.is_file() else {})
@@ -627,6 +627,7 @@ def formal(project, directory, tool, commands):
     statuses, covers, reports, required, observed, native_steps, scope, proof_scopes = [], [], [], [], [], [], [], []
     frontend_failures = set()
     unmodeled_inputs = set()
+    task_parameters, binding_gaps = {}, {}
 
     def cover_model(output, key, options, *, inspect_only=False):
         model, cells = output / "model/design.il", output / "model/cover_inputs.json"
@@ -634,13 +635,22 @@ def formal(project, directory, tool, commands):
             native_steps.append({"name": key + ".Cover.Input", "ran": False,
                 "exit_code": None, "status": "NOT_MEASURED", "detail": "The native formal model is absent."})
             return None
+        parameter_view = output / "model/parameter_values.il"
+        parameter_command = (f"write_rtlil -readable {_word(parameter_view)}; "
+                             if task_parameters else "")
         compiled = commands.run(["yosys", "-Q", "-T", "-p",
-            f"read_rtlil {_word(model)}; write_json {_word(cells)}"])
+            f"read_rtlil {_word(model)}; {parameter_command}write_json {_word(cells)}"])
         reports.append(cells)
         if compiled is None or compiled.returncode or not cells.is_file():
             native_steps.append({"name": key + ".Cover.Input", "ran": compiled is not None,
                 "exit_code": compiled.returncode if compiled is not None else None, "status": "NOT_MEASURED"})
             return None
+        if task_parameters:
+            binding = sby_parameter_binding(output, task_parameters)
+            reports.extend([parameter_view, *map(Path, binding["references"])])
+            if not binding["matched"]:
+                binding_gaps[key] = binding
+                return None
         conditional, assertions, explicit, subjects = [], 0, 0, set()
         modules = json.loads(cells.read_text())["modules"]
         missing = []
@@ -747,6 +757,13 @@ def formal(project, directory, tool, commands):
             output = directory / f"proof_{index + 1}_{task_index + 1}"
             task_source = native_source
             task_args = [task] if task else []
+            task_parameters = {}
+
+            def selected_parameters(top):
+                parameters = design_parameters(project, top=top)
+                if parameters:
+                    task_parameters[top] = parameters
+                return parameters
             if bind_parameters:
                 resolved = commands.run(["sby", "--dumpcfg", native_source, *task_args], cwd=source.parent)
                 if resolved is None or resolved.returncode:
@@ -757,7 +774,7 @@ def formal(project, directory, tool, commands):
                     return result
                 task_source = directory / f"native_input_{index + 1}_{task_index + 1}.sby"
                 task_source.write_text(bind_sby_parameters(resolved.stdout,
-                    lambda top: design_parameters(project, top=top), native=runtime_parameters))
+                    selected_parameters, native=runtime_parameters, capture_parameters=True))
                 reports.append(task_source)
                 task_args = []
             first_read = len(commands.records)
@@ -861,6 +878,12 @@ def formal(project, directory, tool, commands):
                     row["status"] = status
                     row["detail"] = ("The native model lacks declared free inputs." if key in unmodeled_inputs
                                      else "The native formal model's cover targets could not be read.")
+                if key in binding_gaps:
+                    row["unqualified_native_status"] = word[0] if word else ""
+                    row["parameter_binding"] = binding_gaps[key]
+                    status = row["status"] = "NOT_MEASURED"
+                    row["detail"] = "The native proof model does not retain the selected parameter values."
+                    scope.append(row["detail"])
                 if mode == "prove":
                     statuses.append(status)
             elif mode == "cover":
@@ -869,6 +892,11 @@ def formal(project, directory, tool, commands):
                     status = "NOT_MEASURED"
                     row["status"] = status
                     row["detail"] = "The native model lacks declared free inputs."
+                if key in binding_gaps:
+                    row["unqualified_native_status"] = word[0] if word else ""
+                    row["parameter_binding"] = binding_gaps[key]
+                    status = row["status"] = "NOT_MEASURED"
+                    row["detail"] = "The native proof model does not retain the selected parameter values."
                 covers.append(status)
             if status in {"PASS", "FAIL"}:
                 observed.append(key)
@@ -895,6 +923,8 @@ def formal(project, directory, tool, commands):
     result["exit_code"] = next((r["exit_code"] for i, r in enumerate(commands.records)
                                 if i not in frontend_failures and r["exit_code"]),
                                0 if commands.records else None)
+    if binding_gaps and not result["exit_code"]:
+        result["exit_code"] = 2
     result["native_steps"] = native_steps
     return result
 

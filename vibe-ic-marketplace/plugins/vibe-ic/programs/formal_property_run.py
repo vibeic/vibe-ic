@@ -1158,7 +1158,8 @@ def rebind_sby_project_paths(body: str, project: Path) -> str:
 
 
 def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str, str]],
-                        *, native: Optional[dict[str, str]] = None) -> str:
+                        *, native: Optional[dict[str, str]] = None,
+                        capture_parameters: bool = False) -> str:
     """Bind constants at the native command's selected top and task scope."""
     from flow_config import parameter_args
 
@@ -1181,6 +1182,15 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
         return not a or not b or a == b
 
     bound = set()
+    snapshot_count = 0
+
+    def snapshot(command):
+        nonlocal snapshot_count
+        if not capture_parameters:
+            return ""
+        snapshot_count += 1
+        return (f"{command['tag']}write_rtlil -readable "
+                f"../model/selected_parameters_{snapshot_count}.il\n")
 
     def bind(command):
         if command["command"] == "read_verilog":
@@ -1200,7 +1210,8 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
             return command[0]
         if command["command"] == "read_slang":
             return (command["tag"] + "read_slang "
-                    + " ".join(parameter_args(parameters, "slang")) + command["args"])
+                    + " ".join(parameter_args(parameters, "slang")) + command["args"]
+                    + ("\n" + snapshot(command) if capture_parameters else ""))
         if any(other["command"] == "read_slang" and shares_scope(command, other)
                for other in commands):
             return command[0]
@@ -1210,11 +1221,45 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
         bound.add(scope)
         binding = "".join(f"{command['tag']}chparam -set {name} {value} {selected}\n"
                           for name, value in parameters.items())
-        return binding + command[0]
+        return binding + snapshot(command) + command[0]
 
     if native and not any(command_top(command) for command in commands):
         raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
     return before + marker + pattern.sub(bind, script) + separator + after
+
+
+
+def sby_parameter_binding(output: Path, requested: dict[str, dict[str, str]]) -> dict:
+    """Compare selected and final parameter facts emitted by native Yosys."""
+    def read(path):
+        modules, current = {}, None
+        for line in path.read_text().splitlines():
+            if line.startswith("module "):
+                current = line.split()[1].removeprefix("\\")
+                modules[current] = {}
+            elif line == "end":
+                current = None
+            elif current is not None:
+                match = re.fullmatch(r"  parameter (?:(signed|real) )?(\S+) (.*)", line)
+                if match:
+                    modules[current][match[2].removeprefix("\\")] = (match[1] or "", match[3])
+        return modules
+
+    model = output / "model/parameter_values.il"
+    references = sorted((output / "model").glob("selected_parameters_*.il"),
+                        key=lambda path: int(path.stem.rsplit("_", 1)[1]))
+    expected = {}
+    for path in references:
+        modules = read(path)
+        for top, parameters in requested.items():
+            if top in modules and all(name in modules[top] for name in parameters):
+                expected[top] = {name: modules[top][name] for name in parameters}
+    actual = read(model) if model.is_file() else {}
+    observed = {top: {name: actual.get(top, {}).get(name) for name in parameters}
+                for top, parameters in requested.items()}
+    return {"matched": bool(expected) and set(expected) == set(requested) and expected == observed,
+            "expected": expected, "observed": observed, "model": str(model),
+            "references": list(map(str, references))}
 
 
 def emit_invariant_sby(rtl_files: List[str], harness_file: str, top: str,
