@@ -1,0 +1,182 @@
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+import _submission_template as submission
+import die_finishing_gen as finishing
+import flow_chip_inputs as chip
+import flow_config
+import flow_engine as engine
+import flow_native_adapters as adapters
+from test_flow_chip_inputs import inputs, _write
+
+
+def slots(root, shapes):
+    for name, die, core in shapes:
+        _write(root / (name + '.yaml'), json.dumps({'DIE_AREA': die, 'CORE_AREA': core}))
+    return submission.discover_slots(root)[0]
+
+
+def profile(project, **target):
+    return _write(project / finishing.PROVIDER_TARGET_REL, json.dumps({
+        'provider': 'wafer.space', 'technical_target': {'packaging': 'bare_die', **target}}))
+
+
+@pytest.fixture
+def choices(tmp_path):
+    return slots(tmp_path / 'slots', [
+        ('large', [0, 0, 120, 120], [22, 22, 98, 98]),
+        ('small', [0, 0, 60, 60], [22, 22, 38, 38]),
+        ('fit', [0, 0, 100, 100], [22, 22, 78, 78]),
+        ('core_too_small', [0, 0, 90, 100], [22, 22, 23, 23])])
+
+
+def test_recommendation_reuses_native_rules_and_measures_once(inputs, choices, monkeypatch, tmp_path):
+    project, config, native, ports, _ = inputs
+    profile(project)
+    original = copy.deepcopy(native)
+    calls = []
+    measure = chip._native_core
+    def measured(*args):
+        calls.append(args)
+        return measure(*args)
+    monkeypatch.setattr(chip, '_native_core', measured)
+    result = chip.recommend_provider_slot(project, config, choices, tmp_path / 'measure')
+    assert result['selected_slot'] == 'fit'
+    assert result['mapped_cell_area_um2'] == 40
+    assert result['pad_count'] == 9
+    assert len(calls) == 1
+    assert native == original
+    candidates = {row['slot']: row for row in result['candidates']}
+    assert set(candidates) == {'small', 'core_too_small', 'fit', 'large'}
+    assert candidates['small']['fits'] is False
+    assert 'pad ring' in candidates['small']['reason']
+    assert candidates['core_too_small']['fits'] is False
+    assert 'mapped core area' in candidates['core_too_small']['reason']
+    assert candidates['fit']['fits'] is True
+    assert candidates['large']['fits'] is True
+    assert 'smaller' in candidates['large']['reason']
+    assert [row['slot'] for row in result['candidates']] == ['small', 'core_too_small', 'fit', 'large']
+
+
+def test_missing_native_facts_do_not_recommend_a_larger_slot(inputs, choices, monkeypatch, tmp_path):
+    project, config, *_ = inputs
+    def missing(*args):
+        raise FileNotFoundError('Missing native mapped core area')
+    monkeypatch.setattr(chip, '_native_core', missing)
+    result = chip.recommend_provider_slot(project, config, choices, tmp_path / 'measure')
+    assert result['selected_slot'] is None
+    assert result['status'] == 'NOT_MEASURED'
+    assert all(row['fits'] is None and 'Missing native' in row['reason'] for row in result['candidates'])
+
+
+def test_unknown_smaller_candidate_prevents_a_minimum_claim(inputs, choices, monkeypatch, tmp_path):
+    project, config, *_ = inputs
+    original = chip._floorplan
+    def fit(native, *args, **kwargs):
+        if native['DIE_AREA'][2] == 60:
+            raise FileNotFoundError('Unreadable candidate PDK data')
+        return original(native, *args, **kwargs)
+    monkeypatch.setattr(chip, '_floorplan', fit)
+    result = chip.recommend_provider_slot(project, config, choices, tmp_path / 'measure')
+    assert result['selected_slot'] is None
+    assert result['candidates'][0]['fits'] is None
+    assert any(row['fits'] is True for row in result['candidates'])
+
+
+def test_aliases_and_equal_area_have_one_stable_choice(inputs, tmp_path):
+    project, config, *_ = inputs
+    profile(project)
+    root = tmp_path / 'original'
+    records = slots(root, [
+        ('slot_z', [0, 0, 100, 100], [22, 22, 78, 78]),
+        ('a', [0, 0, 100, 100], [22, 22, 78, 78])])
+    (root / 'z.yaml').symlink_to('slot_z.yaml')
+    records = submission.discover_slots(root)[0]
+    result = chip.recommend_provider_slot(project, config, records, tmp_path / 'measure')
+    assert result['selected_slot'] == 'a'
+    assert [row['slot'] for row in result['candidates']] == ['a', 'z']
+
+
+@pytest.fixture
+def auto_project(tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    source = profile(project)
+    root = tmp_path / 'template'
+    slots(root, [('small', [0, 0, 60, 60], [22, 22, 38, 38]),
+                 ('fit', [0, 0, 100, 100], [22, 22, 78, 78])])
+    answers = _write(project / 'input/step_0_5ic_answers.json', json.dumps({
+        'operator_template': {'path': str(root)}}))
+    monkeypatch.setattr(flow_config, 'build_config', lambda *args, **kwargs: {'PDK': 'fixture'})
+    return project, source, answers, root
+
+
+def observed_choice(*args, **kwargs):
+    records = args[2]
+    return {'status': 'RECOMMENDED', 'selected_slot': 'fit', 'pad_count': 9,
+            'mapped_cell_area_um2': 40, 'native_steps': [], 'tool_seconds': 0,
+            'candidates': [{'slot': row['slot'], 'fits': row['slot'] == 'fit',
+                            'reason': 'existing native fit result'} for row in records]}
+
+
+def declarations(project):
+    return adapters.execute(project, project / 'step2', {'adapter': 'physical_declarations'},
+                            {'delivery_target': 'shippable_gds', 'pdk': 'fixture'})
+
+
+def test_step2_publishes_recommendation_without_owner_area_authority(auto_project, monkeypatch):
+    project, source, answers, _ = auto_project
+    original = [source.read_bytes(), answers.read_bytes()]
+    monkeypatch.setattr(chip, 'recommend_provider_slot', observed_choice, raising=False)
+    result = declarations(project)
+    assert result['ran'] and result['exit_code'] == 0
+    report = json.loads((project / submission.REPORT_REL).read_text())
+    assert report['ingest']['declared_slot'] == 'fit'
+    assert report['recommendation']['selected_slot'] == 'fit'
+    assert chip._selected_slot(project)['slot'] == 'fit'
+    target = finishing.provider_target(project)['technical_target']
+    assert target['slot'] == 'fit'
+    assert target['dimensions_um'] == [100, 100]
+    assert [source.read_bytes(), answers.read_bytes()] == original
+    scratch = project / 'step2/declarations.json'
+    if scratch.is_file():
+        assert not json.loads(scratch.read_text()).get('operator_template', {}).get('slot')
+    declaration = json.loads((project / 'input/submission_template/tapeout_declaration.json').read_text())
+    assert not declaration.get('operator_template', {}).get('slot')
+
+
+def test_unmeasured_recommendation_stays_unmeasured(auto_project, monkeypatch):
+    project, *_ = auto_project
+    def unavailable(*args, **kwargs):
+        value = observed_choice(*args, **kwargs)
+        value.update(status='NOT_MEASURED', selected_slot=None, reason='No native area')
+        return value
+    monkeypatch.setattr(chip, 'recommend_provider_slot', unavailable, raising=False)
+    result = declarations(project)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
+    report = json.loads((project / submission.REPORT_REL).read_text())
+    assert report['recommendation']['selected_slot'] is None
+    assert 'No native area' in report['recommendation']['reason']
+
+
+@pytest.mark.parametrize('where', ['profile', 'answers', 'ldoc'])
+def test_explicit_slot_bypasses_recommendation(auto_project, monkeypatch, where):
+    project, source, answers, root = auto_project
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Explicit owner selection must bypass recommendation')
+    monkeypatch.setattr(chip, 'recommend_provider_slot', unexpected, raising=False)
+    if where == 'profile':
+        value = json.loads(source.read_text());value['technical_target']['slot'] = 'small'
+        source.write_text(json.dumps(value))
+    elif where == 'answers':
+        value = json.loads(answers.read_text());value['operator_template']['slot'] = 'small'
+        answers.write_text(json.dumps(value))
+    else:
+        answers.unlink()
+        _write(project / 'phase1/generated_docs/L9_PHYSICAL.json', json.dumps({'fields': {
+            'operator_template': {'path': str(root), 'slot': 'small'}}}))
+    result = declarations(project)
+    assert result['exit_code'] == 0
+    assert finishing.provider_target(project)['technical_target']['dimensions_um'] == [60, 60]
