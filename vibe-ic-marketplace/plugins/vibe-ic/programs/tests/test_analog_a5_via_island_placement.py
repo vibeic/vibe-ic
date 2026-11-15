@@ -662,6 +662,10 @@ mn_f_length = drc_rules['Mn_f_cr'].to_f
 mn_f_l1 = met_lay.sized(-1 * mn_f_width.um).sized(mn_f_width.um)
 mn_f_l = met_lay.sep(mn_f_l1, mn_f_value.um, projection_limits(mn_f_length.um + 0.001.um, nil))
 """
+NATIVE_FULL_WIDTH_PRL_DECK = (PUBLIC_WIDTH_PRL_DECK
+    .replace(".to_f / 2", ".to_f")
+    .replace(".sized(-1 * ", ".sized(-0.5 * ")
+    .replace(".sized(mn_", ".sized(0.5 * mn_"))
 
 
 def _width_prl_geo():
@@ -673,6 +677,43 @@ def _width_prl_geo():
          "width_gt_um": 10.0, "parallel_gt_um": 10.0},
     ]}
     return A5E.Geo(rules, 0.21, 100, 0.30, 0.15)
+
+
+@pytest.mark.parametrize("source", [PUBLIC_WIDTH_PRL_DECK, NATIVE_FULL_WIDTH_PRL_DECK],
+                         ids=["half-width-unit-scale", "full-width-half-scale"])
+@pytest.mark.parametrize("mine,other,expected", [
+    ((0, 0, 60, 200), (82, 0, 142, 200), False),
+    ((0, 0, 60, 200), (84, 0, 144, 200), True),
+    ((0, 0, 39, 200), (61, 0, 100, 200), True),
+    ((0, 0, 60, 100), (82, 0, 142, 100), True),
+    ((0, 0, 1100, 2000), (1159, 0, 2259, 2000), False),
+    ((0, 0, 1100, 2000), (1160, 0, 2260, 2000), True),
+    ((0, 0, 1000, 2000), (1024, 0, 2024, 2000), True),
+    ((0, 0, 1100, 1000), (1124, 0, 2224, 1000), True),
+])
+def test_native_width_forms_keep_declared_spacing_boundaries(source, mine, other, expected):
+    rules = A5L.deck_rules(SURROUND_TECH)
+    rules["metal_width_spacing_um"] = A5E._parse_width_prl_rules(
+        PUBLIC_WIDTH_PRL_CONFIG, source)
+    geo = A5E.Geo(rules, 0.21, 100, 0.30, 0.15)
+    sites = A5E.Sites([{"net": "other", "layer": "metal3", "box": other}], geo)
+    assert sites.clear(mine, ["metal3"], None, "mine") is expected
+
+
+@pytest.mark.parametrize("suffix", ["e", "f"])
+@pytest.mark.parametrize("half_width", [True, False])
+def test_native_width_scale_must_match_its_declaration(suffix, half_width):
+    source = PUBLIC_WIDTH_PRL_DECK
+    if half_width:
+        source = source.replace(f"sized(-1 * mn_{suffix}_width.um)",
+                                f"sized(-0.5 * mn_{suffix}_width.um)")
+        source = source.replace(f"sized(mn_{suffix}_width.um)",
+                                f"sized(0.5 * mn_{suffix}_width.um)")
+    else:
+        source = source.replace(f"mn_{suffix}_width = drc_rules['Mn_{suffix}_w'].to_f / 2",
+                                f"mn_{suffix}_width = drc_rules['Mn_{suffix}_w'].to_f")
+    with pytest.raises(ValueError, match="unsupported native width/parallel predicate"):
+        A5E._parse_width_prl_rules(PUBLIC_WIDTH_PRL_CONFIG, source)
 
 
 def test_k_width_prl_rules_reach_the_existing_site_clearance_consumer():
@@ -702,9 +743,11 @@ def test_k_width_prl_rules_reach_the_existing_site_clearance_consumer():
                            (51, 0, 81, 2000)) == 21
 
 
-def test_k_public_authority_is_parsed_and_changed_predicates_are_refused():
+@pytest.mark.parametrize("source", [PUBLIC_WIDTH_PRL_DECK, NATIVE_FULL_WIDTH_PRL_DECK],
+                         ids=["half-width-unit-scale", "full-width-half-scale"])
+def test_k_public_authority_is_parsed_and_changed_predicates_are_refused(source):
     rules = A5E._parse_width_prl_rules(
-        PUBLIC_WIDTH_PRL_CONFIG, PUBLIC_WIDTH_PRL_DECK)
+        PUBLIC_WIDTH_PRL_CONFIG, source)
     assert sorted(rules) == [2, 3, 4, 5]
     assert rules[3][0] == {
         "source_rule": "Mn_e", "spacing_um": 0.24,
@@ -713,20 +756,22 @@ def test_k_public_authority_is_parsed_and_changed_predicates_are_refused():
     with pytest.raises(ValueError, match="unsupported native width/parallel predicate"):
         A5E._parse_width_prl_rules(
             PUBLIC_WIDTH_PRL_CONFIG,
-            PUBLIC_WIDTH_PRL_DECK.replace("projection_limits", "changed_predicate"))
+            source.replace("projection_limits", "changed_predicate"))
     with pytest.raises(ValueError, match="absent or invalid"):
         A5E._parse_width_prl_rules(json.dumps({"drc_rules": {}}),
-                                  PUBLIC_WIDTH_PRL_DECK)
+                                  source)
 
 
-def test_l_public_result_binding_is_single_definition():
+@pytest.mark.parametrize("source", [PUBLIC_WIDTH_PRL_DECK, NATIVE_FULL_WIDTH_PRL_DECK],
+                         ids=["half-width-unit-scale", "full-width-half-scale"])
+def test_l_public_result_binding_is_single_definition(source):
     rules = A5E._parse_width_prl_rules(
-        PUBLIC_WIDTH_PRL_CONFIG, PUBLIC_WIDTH_PRL_DECK)
+        PUBLIC_WIDTH_PRL_CONFIG, source)
     assert rules[3][0] == {
         "source_rule": "Mn_e", "spacing_um": 0.24,
         "width_gt_um": 0.39, "parallel_gt_um": 1.0,
     }
-    changed = PUBLIC_WIDTH_PRL_DECK + "\nmn_e_l = met_lay\n"
+    changed = source + "\nmn_e_l = met_lay\n"
     accepted, observed = True, None
     try:
         observed = A5E._parse_width_prl_rules(PUBLIC_WIDTH_PRL_CONFIG, changed)

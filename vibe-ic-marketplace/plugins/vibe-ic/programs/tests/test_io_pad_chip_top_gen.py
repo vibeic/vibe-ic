@@ -867,13 +867,13 @@ def test_invalid_or_missing_scan_plan_still_refuses(tmp_path, defect):
     assert not (proj / "phase3/stage3/pnr/chip_top_io.v").exists()
 
 
-def test_bussed_pad_connection_is_one_ordered_verilog_connection():
+def test_bussed_pad_connection_is_one_ordered_verilog_connection(tmp_path):
     """A PDK-declared `[2:0]` port is emitted MSB to LSB, never as an
     illegal named bit-select. The emitted fragment is parsed separately by
     the pinned-image acceptance run."""
-    ports = PAD.io_bus_ports([
-        "module neutral_pad(input [2:0] DM); endmodule\n"
-    ])
+    model = tmp_path / "pad.v"
+    model.write_text("module neutral_pad(input [2:0] DM); endmodule\n")
+    ports = PAD.io_bus_ports([model])
     got = PAD._named_connections(
         "u_pad", "neutral_pad",
         [("DM[0]", "x"), ("DM[1]", "y"), ("DM[2]", "z")], ports)
@@ -899,10 +899,11 @@ def test_emitted_bussed_pad_verilog_parses_in_the_pinned_eda_image(tmp_path):
               "module core(); endmodule\n" + wrapper)
     dut = tmp_path / "chip.v"
     dut.write_text(source)
-    image = os.environ.get("VIBEIC_EDA_IMAGE", "ghcr.io/vibeic/vibeic-eda:0.3.84")
+    from _eda_pin import image_reference
+    image = os.environ.get("VIBEIC_EDA_IMAGE") or image_reference()
     run = subprocess.run(
         ["docker", "run", "--rm", "--memory=1g", "-v",
-         f"{tmp_path}:/work:ro", image, "--skip", "/foss/tools/bin/iverilog", "-g2012",
+         f"{tmp_path}:/work:ro", image, "iverilog", "-g2012", "-o", "/dev/null",
          "-s", "chip", "/work/chip.v"], capture_output=True, text=True,
         timeout=120)
     assert run.returncode == 0, run.stdout + run.stderr
@@ -922,12 +923,12 @@ def test_bussed_pad_connection_refuses_when_the_pdk_cannot_prove_it(
     assert exc.value.rule == rule
 
 
-def test_conflicting_pdk_bus_declarations_refuse_instead_of_taking_file_order():
+def test_conflicting_pdk_bus_declarations_refuse_instead_of_taking_file_order(tmp_path):
+    first, second = tmp_path / "first.v", tmp_path / "second.v"
+    first.write_text("module neutral_pad(input [2:0] DM); endmodule\n")
+    second.write_text("module neutral_pad(input [0:2] DM); endmodule\n")
     with pytest.raises(PAD.Refusal) as exc:
-        PAD.io_bus_ports([
-            "module neutral_pad(input [2:0] DM); endmodule\n",
-            "module neutral_pad(input [0:2] DM); endmodule\n",
-        ])
+        PAD.io_bus_ports([first, second])
     assert exc.value.rule == "PAD_BUS_DECLARATION_CONFLICT"
 
 
@@ -971,3 +972,129 @@ def test_unresolved_declared_pad_master_is_refused(tmp_path, rows):
     res = _run(GEN, proj, _pdk(tmp_path / "pdk"))
     assert res.returncode == 1
     assert _record(proj)["rule"] == "DECLARED_PAD_MASTER_UNRESOLVED"
+
+
+def test_native_cli_keeps_project_writable_when_it_is_the_pdk_root(tmp_path):
+    project = _project(tmp_path)
+    _digital_gpio_pdk(project)
+    result = _run(GEN, project, project, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y'))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_native_cli_reads_technology_lef_outside_the_project(tmp_path):
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology' / 'test.lef'
+    tech.parent.mkdir()
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y',
+        '--tech-lef', str(tech)))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_native_cli_uses_selected_container_for_its_tech_lef(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    tech = os.environ.get('VIBEIC_TEST_CONTAINER_TECH_LEF')
+    if not container or not tech:
+        pytest.skip('requires selected EDA container and its image-only tech LEF')
+    assert not Path(tech).exists()
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_selected_container_wins_when_host_has_open_db(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    tech = os.environ.get('VIBEIC_TEST_CONTAINER_TECH_LEF')
+    if not container or not tech:
+        pytest.skip('requires selected EDA container and its image-only tech LEF')
+    fake_host = tmp_path / 'host-python'
+    fake_host.mkdir()
+    (fake_host / 'odb.py').write_text('raise RuntimeError("host odb was used")\n')
+    monkeypatch.setenv('PYTHONPATH', str(fake_host))
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_selected_container_resolves_relative_technology_lef(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    if not container:
+        pytest.skip('requires selected EDA container with the project mounted')
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology.lef'
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    working = tmp_path / 'working'
+    working.mkdir()
+    relative_tech = os.path.relpath(tech, working)
+    result = subprocess.run([
+        sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
+        '--pdk', 'testpdk', '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', relative_tech],
+        cwd=working, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+@pytest.mark.parametrize('config_mode', ['none', 'absolute', 'relative'])
+@pytest.mark.parametrize('relative_tech', [False, True])
+def test_selected_container_reads_inputs_from_unmounted_cwd(tmp_path, monkeypatch, config_mode, relative_tech):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    working = os.environ.get('VIBEIC_TEST_UNMOUNTED_CWD')
+    if not container or not working:
+        pytest.skip('requires selected container without the host working directory')
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology.lef'
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    config_args = []
+    if config_mode != 'none':
+        config = tmp_path / 'config.json'
+        config.write_text(json.dumps({'PAD_LEFS': [os.path.relpath(tech, working)]})
+                          if config_mode == 'relative' else '{}')
+        config_args = ['--native-config', str(config)]
+    result = subprocess.run([
+        sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
+        '--pdk', 'testpdk', '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef',
+        os.path.relpath(tech, working) if relative_tech else str(tech),
+        *config_args], cwd=working, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_native_cli_reads_configured_pad_model_outside_the_project(tmp_path):
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    source = pdk / 'testpdk/libs.ref/sky130_ef_io/verilog/gpio.v'
+    external = tmp_path / 'external' / 'gpio.v'
+    external.parent.mkdir()
+    source.rename(external)
+    config = tmp_path / 'native.json'
+    config.write_text(json.dumps({'PDK': 'testpdk', 'STD_CELL_LIBRARY': 'test_cells',
+                                  'PAD_VERILOG_MODELS': [str(external)]}))
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y',
+        '--native-config', str(config)))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'

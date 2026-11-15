@@ -10,10 +10,12 @@ Guards:
 import subprocess
 import sys
 from pathlib import Path
+import pytest
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parent.parent
 PROG = PLUGIN / "benchmark" / "emit_author_context.py"
+CONVENTION = "flow/rtl_conventions.json#register_initial_value"
 
 
 def _run(prompt: str, out_dir: Path):
@@ -55,3 +57,38 @@ def test_source_reads_only_the_prompt():
     body = src.split('"""', 2)[-1]
     for oracle in ("_test.sv", "_ref.sv", "testbench.v", "verified_", "golden"):
         assert oracle not in body, f"code must not reference oracle token {oracle!r}"
+
+
+def test_blind_context_delivers_register_convention(tmp_path):
+    result = _run("Implement the interface and behavior in the supplied input.", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert CONVENTION in result.stdout
+    assert (tmp_path / "author_tools/flow/rtl_conventions.json").read_bytes() == (
+        PLUGIN / "flow/rtl_conventions.json").read_bytes()
+
+
+def test_staged_author_skill_contains_register_convention(tmp_path):
+    import design_one_shot_runner as runner
+    _, extras = runner._stage_fallback_skill(tmp_path, "spec-to-rtl")
+    assert CONVENTION in Path(extras["fallback_skill_path"]).read_text()
+
+
+def test_actual_backup_and_reviewer_guidance_contains_register_convention(tmp_path):
+    import benchmark_dispatch as dispatch
+    import test_benchmark_program_first_ai_review as fixture
+    run, review = fixture._canonical_task(tmp_path)
+    assert CONVENTION in review["rtl_conventions"]
+    backup = dispatch._make_ai_backup_task(
+        review["id"], Path(review["project"]), ["spec-to-rtl"], "neutral", "needs author",
+        "neutral", tmp_path / "unused", run)
+    assert CONVENTION in backup["rtl_conventions"]
+
+
+@pytest.mark.parametrize("relative", [
+    "agents/ic-expert-agent.md",
+    *[f"skills/{name}/SKILL.md" for name in
+      ("spec-to-rtl", "rtl-repair", "rtl-review", "catalog-glue-author", "phase2-rtl-verify")],
+    *[f"benchmark/blind_instructions_shape_{shape}.md" for shape in ("b", "c", "d", "cvdp")],
+])
+def test_actor_guidance_contains_register_convention(relative):
+    assert CONVENTION in (PLUGIN / relative).read_text()

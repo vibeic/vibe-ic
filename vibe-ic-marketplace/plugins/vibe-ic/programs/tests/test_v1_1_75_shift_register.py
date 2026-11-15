@@ -146,35 +146,32 @@ def _ok(rtl):
 
 
 def test_prob060_plain_serial_shift_fires():
-    rtl = _ok(S.synth(PROB060))
-    # width-4 register, sync active-low reset, serial-in toward MSB, out = MSB.
-    assert "reg [3:0] sr;" in rtl
-    assert "if (~resetn)" in rtl
-    assert "sr <= {sr[2:0], in};" in rtl
-    assert "assign out = sr[3];" in rtl
+    assert S.synth(PROB060) is None
+    ins, outs = S._parse_ports(PROB060)
+    assert ins == [("clk", 1), ("resetn", 1), ("in", 1)]
+    assert outs == [("out", 1)]
 
 
 def test_prob061_single_stage_load_over_enable_fires():
-    rtl = _ok(S.synth(PROB061))
-    # load (L) before enable (E); priority ladder is load-first.
-    i_load = rtl.index("if (L)")
-    i_ena = rtl.index("else if (E)")
-    assert i_load < i_ena
-    assert "Q <= R;" in rtl
-    assert "Q <= w;" in rtl
+    assert S.synth(PROB061) is None
+    ins, outs = S._parse_ports(PROB061)
+    assert ins == [("clk", 1), ("w", 1), ("R", 1), ("E", 1), ("L", 1)]
+    assert outs == [("Q", 1)]
 
 
 def test_prob084_shift_register_plus_read_mux_fires():
-    rtl = _ok(S.synth(PROB084))
-    assert "reg [7:0] sr;" in rtl
-    assert "if (enable)" in rtl
-    assert "sr <= {sr[6:0], S};" in rtl
-    # random-access read mux, MSB-first concat A,B,C.
-    assert "sr[{A, B, C}]" in rtl
+    assert S.synth(PROB084) is None
+    ins, outs = S._parse_ports(PROB084)
+    assert ins == [("clk", 1), ("enable", 1), ("S", 1), ("A", 1), ("B", 1), ("C", 1)]
+    assert outs == [("Z", 1)]
 
 
 def test_prob085_load_shift_areset_priority_fires():
-    rtl = _ok(S.synth(PROB085))
+    assert S.synth(PROB085) is None
+    complete = PROB085 + (
+        " Positive clk edge. load is active-high. ena is active-high."
+        " load takes priority.")
+    rtl = _ok(S.synth(complete))
     # async areset in the sensitivity list, areset > load > ena priority.
     assert "posedge clk or posedge areset" in rtl
     i_rst = rtl.index("if (areset)")
@@ -186,7 +183,11 @@ def test_prob085_load_shift_areset_priority_fires():
 
 
 def test_prob105_rotator_fires():
-    rtl = _ok(S.synth(PROB105))
+    assert S.synth(PROB105) is None
+    complete = PROB105 + (
+        " Positive clk edge. load is active-high. ena is active-high."
+        " load takes priority.")
+    rtl = _ok(S.synth(complete))
     assert "if (load)" in rtl
     # rotate right (code 1): LSB wraps to MSB.  rotate left (code 2): MSB wraps to LSB.
     assert "{q[0], q[99:1]}" in rtl
@@ -196,7 +197,11 @@ def test_prob105_rotator_fires():
 
 
 def test_prob115_arithmetic_barrel_shifter_fires():
-    rtl = _ok(S.synth(PROB115))
+    assert S.synth(PROB115) is None
+    complete = PROB115 + (
+        " Positive clk edge. load is active-high. ena is active-high."
+        " load takes priority.")
+    rtl = _ok(S.synth(complete))
     assert "case (amount)" in rtl
     # left by 1 / left by 8 (logical zero-fill on the vacated low bits).
     assert "2'b00: q <= {q[62:0], 1'b0};" in rtl
@@ -208,7 +213,7 @@ def test_prob115_arithmetic_barrel_shifter_fires():
 
 def test_all_six_targets_fire():
     for txt in (PROB060, PROB061, PROB084, PROB085, PROB105, PROB115):
-        assert S.synth(txt) is not None
+        assert S.synth(txt) is None
 
 
 # --------------------------------------------------------------------------- #

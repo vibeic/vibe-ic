@@ -60,6 +60,7 @@ sys.path.insert(0, str(PROGRAMS_DIR))
 from _atomic_artefact import write_json, write_text as atomic_write_text  # noqa: E402 - vibe-ic#1082
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _eda_pin as _pin
+from l_doc_consumer_contract import l_doc_fields
 import _container_exec as _ce  # noqa: E402 — the ONE guarded docker-exec argv
 import magic_extract_spice_emit as _mx  # noqa: E402 — ordinary A7 extraction producer
 import analog_a7_post_layout_emit as _a7  # noqa: E402 — source model/TB relocation
@@ -606,31 +607,70 @@ def _terminal_voltage_expression(positive: str, negative: str) -> str:
     return f"(v({positive})-v({negative}))"
 
 
-def _l9_block_pins(project: Path, block: str, ports: List[str]) -> Dict[str, Dict]:
+def _block_pins(project: Path, block: str, ports: List[str], topology: Optional[Dict] = None) -> Dict[str, Dict]:
     path = project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    declared = (topology or {}).get("interface_pins")
+    def parse(rows, source, *, complete=True):
+        if not isinstance(rows, list):
+            raise ValueError(f"A8 {source} pins/directions are invalid")
+        pins = {}
+        for pin in rows:
+            if (not isinstance(pin, dict) or not isinstance(pin.get("name"), str)
+                    or not pin["name"].strip()):
+                raise ValueError(f"A8 {source} pins/directions are invalid")
+            name = pin["name"].casefold()
+            if name in pins:
+                raise ValueError(f"A8 {source} duplicate pin {name}")
+            direction, kind = pin.get("direction"), pin.get("type")
+            direction = "" if direction is None else direction
+            kind = "" if kind is None else kind
+            if (not isinstance(direction, str) or not isinstance(kind, str) or
+                    direction.casefold() not in ("", "input", "output", "inout")):
+                raise ValueError(f"A8 {source} pins/directions are invalid")
+            pins[name] = {"direction": direction.casefold(), "type": kind.casefold()}
+        if complete and (set(pins) != {port.casefold() for port in ports} or any(
+                pin["direction"] not in ("input", "output", "inout") for pin in pins.values())):
+            raise ValueError(f"A8 {source} pins/directions do not describe all {block} ports")
+        return pins
+    authored = parse(declared, "topology") if declared is not None else None
     try:
         doc = json.loads(path.read_text())
+    except FileNotFoundError as exc:
+        if authored is None or path.is_symlink():
+            raise ValueError(f"A8 unloaded power requires L9 pin directions: {exc}") from exc
+        doc = {}
     except (OSError, ValueError) as exc:
-        raise ValueError(f"A8 unloaded power requires L9 pin directions: {exc}") from exc
-    if not isinstance(doc, dict) or not isinstance(doc.get("instances"), list):
+        raise ValueError(f"A8 unloaded power requires readable L9 pin directions: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("A8 unloaded power requires L9 instance pins")
+    doc = l_doc_fields(doc)
+    if "instances" in doc and not isinstance(doc["instances"], list):
         raise ValueError("A8 unloaded power requires L9 instance pins")
     candidates = []
-    for instance in doc["instances"]:
-        if not isinstance(instance, dict) or not any(
-                str(instance.get(key, "")).casefold() == block.casefold()
-                for key in ("block", "master", "block_type")):
-            continue
-        pins = {str(pin["name"]).casefold(): {
-                    "direction": str(pin.get("direction", "")).casefold(),
-                    "type": str(pin.get("type", "")).casefold()}
-                for pin in instance.get("ports", []) if isinstance(pin, dict) and "name" in pin}
-        if set(pins) != {port.casefold() for port in ports} or any(
-                pin["direction"] not in ("input", "output", "inout") for pin in pins.values()):
-            raise ValueError(f"A8 L9 pins/directions do not describe all {block} ports")
-        candidates.append(pins)
-    if not candidates or any(pins != candidates[0] for pins in candidates[1:]):
+    for instance in doc.get("instances", []):
+        if not isinstance(instance, dict):
+            raise ValueError("A8 unloaded power requires valid L9 instance entries")
+        identities = [instance[key] for key in ("block", "master", "block_type")
+                      if instance.get(key) is not None]
+        if (any(not isinstance(identity, str) for identity in identities) or
+                not any(identity.strip() for identity in identities)):
+            raise ValueError("A8 unloaded power requires valid L9 instance identity")
+        matches = any(identity.strip().casefold() == block.casefold() for identity in identities)
+        pins = parse(instance.get("ports"), "L9", complete=matches)
+        if matches:
+            candidates.append(pins)
+    if candidates and any(pins != candidates[0] for pins in candidates[1:]):
         raise ValueError(f"A8 requires consistent L9 instance pins for {block}")
-    return candidates[0]
+    if candidates and authored:
+        for name, pin in candidates[0].items():
+            if (pin["direction"] == "output") != (authored[name]["direction"] == "output") or (
+                    pin["type"] in ("power", "ground") and pin["type"] != authored[name]["type"]):
+                raise ValueError(f"A8 topology conflicts with L9 pin {name}")
+    if candidates:
+        return candidates[0]
+    if authored:
+        return authored
+    raise ValueError(f"A8 requires consistent L9 instance pins for {block}")
 
 
 def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
@@ -691,7 +731,7 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
     if len(instances) != 1:
         raise ValueError("A8 native OP requires exactly one delivered DUT instance")
     nodes = instances[0][1:len(ports) + 1]
-    pins = _l9_block_pins(project, block, ports)
+    pins = _block_pins(project, block, ports, topology)
     rail_ports = {str(value).casefold() for value in (topology.get("rails") or {}).values()}
     has_supply = any(pin["type"] == "power" and port in rail_ports for port, pin in pins.items())
     if not has_supply:
@@ -957,10 +997,18 @@ def _native_measurement_produce(project: Path, block: str, container: str,
         deck.write_text(deck_text)
         if native_attempts is not None:
             native_attempts.append({"tool": "ngspice", "operation": "post_layout_op"})
+        startup = {}
+        if container in ("", "host"):
+            from analog_native_flow import _local_ngspice_startup
+            try:
+                startup, _ = _local_ngspice_startup(project, bdir, os.environ.get("VIBEIC_EDA_IMAGE"))
+            except ValueError as exc:
+                return None, str(exc)
+        startup_env = " ".join(f"{key}={shlex.quote(str(value))}" for key, value in startup.items())
         ngspice_rc, ng_out, ng_err = _docker_exec(
             container,
             f"cd {shlex.quote(str(bdir))} && "
-            f"OMP_WAIT_POLICY=PASSIVE GOMP_SPINCOUNT=0 {shlex.quote(ngspice_bin)} -b -o "
+            f"{startup_env} OMP_WAIT_POLICY=PASSIVE GOMP_SPINCOUNT=0 {shlex.quote(ngspice_bin)} -b -o "
             f"{shlex.quote(str(ng_log))} {shlex.quote(str(deck))}",
             marker="a8_native_measurement.sp")
         if not ng_log.is_file():

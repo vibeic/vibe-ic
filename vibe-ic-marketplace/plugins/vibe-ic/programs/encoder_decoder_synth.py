@@ -1,49 +1,5 @@
 #!/usr/bin/env python3
-"""encoder_decoder_synth.py — deterministic SOLVER for the PRIORITY-ENCODER family.
-
-A priority-encoder prompt that states its structure unambiguously is fully
-determined, blind: the width N of the one input vector, the direction in which
-priority is resolved (which set bit "wins"), and the value emitted when the
-input vector is all-zero. This solver reads the stated interface (via the SHARED
-port_parser) plus the prose that fixes those three facts, and EMITS correct
-synthesizable RTL, or returns None (SKIP) on ANY ambiguity. It never guesses an
-unstated direction or an unstated zero-input default.
-
-The recognized STRUCTURE (keyed on stated behavior, NOT on port names):
-
-  * exactly ONE multi-bit input vector `in` of width N, and exactly ONE output
-    `pos` of width W; the output reports the bit POSITION of the winning set
-    bit. W must be exactly the minimum width that holds the largest position
-    index N-1 (i.e. W == ceil(log2(N))) — otherwise the stated interface and
-    the stated behavior disagree and we SKIP.
-
-  * ZERO-INPUT DEFAULT must be explicitly stated (e.g. "report zero if the
-    input has no bits set", "if none of the input bits are high, output zero").
-    Priority-encoder convention is NOT universal (some designs add a separate
-    `valid` flag, some emit all-ones); an UNSTATED zero default => SKIP.
-
-The emitted RTL is the canonical width-robust casez priority encoder:
-
-    casez (in)
-      default     : pos = 0;          // all-zero input -> stated default (0)
-      N'b...zzz1  : pos = 0;          // LSB set         -> position 0
-      N'b...zz1z  : pos = 1;
-      ...
-      N'b1zz...zz : pos = N-1;        // MSB set         -> position N-1
-    endcase
-
-§4.05 NO-LEAK — SKIP (return None) unless EVERY one of these is unambiguous:
-  * the prose actually describes a priority encoder / "position of the first
-    set bit" (a bare "encoder"/"select"/"decoder" token does NOT qualify);
-  * exactly one multi-bit input vector and exactly one output, no clock / reset
-    / enable / valid / handshake ports (a pure combinational encoder has none);
-  * a definite input width N >= 2 and an output width W == ceil(log2(N));
-  * direction is stated AND is LSB-first (MSB-first or unstated => SKIP);
-  * the all-zero-input default value is stated AND is zero (any other / unstated
-    default => SKIP — including the "report a valid flag instead" variant).
-
-API: synth(prompt_text, top="TopModule") -> str | None
-"""
+"""Emit input-specified priority encoder structures, or return None."""
 from __future__ import annotations
 
 import math
@@ -73,7 +29,7 @@ def _is_priority_encoder_prose(text: str) -> bool:
     # "priority encoder" — still a priority encoder if it asks for the position
     # of the first/first-set bit in a vector.
     if re.search(
-        r"\bposition\s+of\s+the\s+(?:first|lowest|least[-\s]significant)\b.{0,40}\bbit\b",
+        r"\bposition\s+of\s+the\s+(?:lowest|least[-\s]significant)\b.{0,40}\bbit\b",
         t,
     ) and re.search(r"\bbit\b.{0,30}\b(?:that\s+is\s+)?(?:1|one|high|set)\b", t):
         return True
@@ -103,9 +59,8 @@ def _direction_is_lsb_first(text: str):
     t = text.lower()
     lsb = bool(
         re.search(
-            r"\b(?:first|lowest|least[-\s]significant)\b.{0,40}\bbit\b", t
+            r"\b(?:lowest|least[-\s]significant)\b.{0,40}\bbit\b", t
         )
-        or re.search(r"\bfirst\s+(?:1|one|high|set)\b", t)
         or re.search(r"\bleast[-\s]significant\b", t)
     )
     msb = bool(

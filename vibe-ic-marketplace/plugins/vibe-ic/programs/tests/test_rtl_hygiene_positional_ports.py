@@ -475,6 +475,48 @@ endmodule
     assert _undriven(source) == []
 
 
+@pytest.mark.parametrize('connection, expected', [
+    ('u_leaf(source, result)', 0),
+    ('u_leaf(.data_i(source), .data_o(result))', 0),
+    ('u_leaf(source, )', 1),
+])
+def test_native_lint_checks_positional_top_output(tmp_path, connection, expected):
+    assert shutil.which('yosys'), 'native driver qualification requires Yosys'
+    source = ANSI + f'''
+module top(input [7:0] source, output [7:0] result);
+    leaf #(.W(8)) {connection};
+endmodule
+'''
+    path = tmp_path / 'fixture.sv'
+    path.write_text(source)
+    report = tmp_path / 'findings.json'
+    run = subprocess.run([sys.executable, str(PROGRAMS / 'rtl_hygiene_lint.py'),
+        str(path), '--top', 'top', '--severity', 'ERROR', '--json', str(report)],
+        capture_output=True, text=True)
+    assert run.returncode == expected, run.stdout + run.stderr
+    assert path.read_text() == source
+    if expected:
+        assert json.loads(report.read_text())
+
+
+def test_native_lint_does_not_accept_partly_driven_top_output(tmp_path):
+    assert shutil.which('yosys'), 'native driver qualification requires Yosys'
+    source = ANSI + '''
+module top(input [7:0] source, output [15:0] result);
+    leaf #(.W(8)) u_leaf(source, result[7:0]);
+endmodule
+'''
+    path = tmp_path / 'partial.sv'
+    path.write_text(source)
+    report = tmp_path / 'findings.json'
+    run = subprocess.run([sys.executable, str(PROGRAMS / 'rtl_hygiene_lint.py'),
+        str(path), '--top', 'top', '--severity', 'ERROR', '--json', str(report)],
+        capture_output=True, text=True)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert json.loads(report.read_text())
+    assert path.read_text() == source
+
+
 def test_non_ansi_header_order_beats_declaration_order():
     source = """
 module leaf(data_i, data_o);

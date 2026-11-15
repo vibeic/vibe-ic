@@ -1,0 +1,5 @@
+A 7-bit Galois LFSR shifts right on the positive edge of clk.
+Its taps are at bit positions 7 and 4. Equivalently, the XOR mask is 7'h48: shift q right by one, then XOR the mask when old q[0] is one.
+The synchronous active-high reset resets the output to 1.
+module feedback_unit(input clk,input reset,output [6:0] q);
+endmodule

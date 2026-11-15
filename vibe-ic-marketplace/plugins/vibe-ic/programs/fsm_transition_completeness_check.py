@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
 """fsm_transition_completeness_check.py — v0.3.21 (ORGANIC #522).
 
-Deterministic STRUCTURAL check of an FSM's next-state logic. Closes the
-deterministically-checkable half of the recurring "FSM transition-logic
-mismatch" class the field agent observed across benchmark clean-room rounds
-1-3 (Prob133/150/155/135). The existing `spec_conformance_check` only validates
-FSM OUTPUT STYLE (Moore/Mealy); it never checks that the next-state logic is
-structurally sound. The ic-expert prose lessons about FSM transitions proved
-unreliable (a fresh author re-makes the same class of error every round — the
-same prose-is-not-enough lesson #517/#518 forced into programs).
+Check the structure of FSM next-state logic against supplied declarations.
 
 WHAT IS DETERMINISTICALLY CHECKABLE (and what is NOT)
 ----------------------------------------------------
@@ -18,9 +11,7 @@ WRONG but still-reachable target, an extra pass-through state that merely adds a
 cycle of latency). Those are NOT structurally detectable and stay a self-TB /
 judgment responsibility — this program does NOT claim them.
 
-The ONE structural defect that is BOTH always-a-bug AND zero-false-positive on
-the real-RTL corpus (validated: chacha / aes / sha256 / ibex / modexp / poly1305
-all pass clean):
+A structurally detectable defect is:
   * INFERRED LATCH — a next-state `case` arm for a declared state does NOT assign
     the next-state variable, the case has no assigning `default`, and the
     next-state variable is not pre-assigned → it latches for that state
@@ -32,8 +23,7 @@ transition table — these stay a self-TB / judgment responsibility):
   * a counter that counts on current- vs next-state (off-by-one);
   * an edge wired to the WRONG but still-reachable target;
   * an extra pass-through state that merely adds a cycle of latency;
-  * a dead/unreachable state — the structural "unreachable" signal fired ~19% on
-    the known-good corpus, so it is intentionally omitted.
+  * a dead/unreachable state needs the intended transition contract to judge.
 
 CONSERVATIVE / PRECISE BY DESIGN: the state set is derived from the FSM `case`'s
 own case-item labels that are DECLARED constants (NOT every UPPER_SNAKE constant
@@ -266,7 +256,7 @@ def _split_case_arms(case_body: str) -> List[Tuple[str, str]]:
     # lines up assigns `next_state` perfectly well. A ternary naming two states
     # is the ordinary way to write a conditional transition, so the false
     # positive fires on CORRECT FSMs, and it is BLOCKING: on the CVDP corpus it
-    # cost `cvdp_copilot_alphablending_0003` its emit.
+    # cost `alpha-blending datapath` its emit.
     #
     # A `:` closes the nearest unmatched `?` at the same begin/end depth; only a
     # `:` with no `?` outstanding can open a case arm. Tracked per depth so a
@@ -454,33 +444,12 @@ def check_text(text: str) -> Tuple[List[Finding], str]:
     return (findings, "CHECKED")
 
 
-# --------------------------------------------------------------------------- #
-# ONE-HOT CONTINUOUS-ASSIGN next-state completeness (ORGANIC #791)             #
-# --------------------------------------------------------------------------- #
-# The case-driven analyser above is BLIND to a one-hot FSM authored as pure
-# continuous-assigns (no `case`): such a design has no state `localparam` case
-# items, so parse_states() returns [] and check_text() SKIPs (-no-state-
-# declarations). VerilogEval Prob150_review2015_fsmonehot is exactly this shape
-# — and a fresh author dropped a SPEC-DISCLOSED self-loop in-edge
-# (`Count --done_counting=0--> Count`) from the `Count_next` equation, so the
-# functionally-wrong sample shipped hard_gates_pass=true (hidden-TB mismatches
-# on every cycle exercising that transition). The "enumerate every in-edge incl
-# self-loops" rule lived only as ic-expert PROSE — unenforced.
-#
-# This check needs the SPEC's disclosed transition table (the in-edges live in
-# the prompt, not the RTL), so it takes BOTH the RTL and the spec text. It is
-# scoped TIGHT to be zero-false-fire (§4.05 NO-FALSE-FIRE):
-#   * It fires ONLY when the spec discloses an arrow-form transition table
-#     (`<src> ... --<cond>--> <dst>` rows, requiring a `--label-->` arrow — a
-#     bare prose `A --> B` does NOT match) AND the RTL has parseable one-hot
-#     next-state assigns (`assign <Dst>_next = ...` / `assign next_state[<i>] =
-#     ...`) for the disclosed destinations.
-#   * A CORRECT one-hot FSM (every disclosed in-edge present) is NOT flagged.
-#   * A design with NO disclosed transition table stays SKIP (no false fire).
-#   * A destination with no parseable next-state assign is UNDER-flagged (the
-#     edge is skipped) rather than guessed — a miss is acceptable, a false flag
-#     on a correct FSM is not.
-# chip-AGNOSTIC: pure structure — no chip / state / opcode literal.
+# One-hot continuous-assign next-state completeness.
+# A case-only analyzer cannot inspect a next-state equation with no case
+# statement. Read the input's disclosed transition table and check the
+# candidate equation against each incoming edge, including self-loops.
+# Limit evaluation to the supported one-hot equation grammar. Without a
+# complete interpretable transition contract, skip rather than invent edges.
 
 # A disclosed in-edge row: `<src> (<output>) --<input_cond>--> <dst>` — the
 # `--label-->` arrow form. Anchored so the RHS is an identifier-only end-of-line
@@ -645,57 +614,24 @@ def check_onehot_continuous_assign(
                 f"next-state equation for {dst!r} omits the {src!r} source term "
                 f"(e.g. `{_vec}[{src}]`"
                 + (f"/`{_vec}[{src_idx}]`" if src_idx is not None else "")
-                + "). The hidden TB exercising that transition will mismatch — "
-                "enumerate EVERY disclosed in-edge (incl self-loops) into the "
-                "destination's one-hot next-state OR."))
+                + "). Include every incoming edge disclosed by the input, "
+                "including self-loops, in the destination's one-hot "
+                "next-state equation."))
     if not checked_any:
         return ([], "SKIP-no-matched-destination")
     return (findings, "CHECKED-ONEHOT")
 
 
-# --------------------------------------------------------------------------- #
-# SINGLE-1-BIT-INPUT MOORE TRANSITION-FUNCTION CONFORMANCE (#810)              #
-# --------------------------------------------------------------------------- #
-# The #791 extension above checks one-hot CONTINUOUS-ASSIGN edge PRESENCE. It
-# is BLIND to the most common FSM shape — a `case (state)`-or-inline Moore
-# machine that drives a NEXT-state via a ternary (`next = in ? X : Y`). A fresh
-# author can wire such an FSM with the RIGHT edge SET but the WRONG per-input
-# mapping (e.g. a state-INDEPENDENT `state <= in ? B : A` for a table whose
-# transitions are state-DEPENDENT) — the hidden TB then mismatches on every
-# cycle that exercises the wrong arm, yet every structural lint passes. The
-# header above (lines 13-45) deliberately left this to a behavioural TB BECAUSE
-# the wrong-but-reachable target "is not structurally separable from a correct
-# design WITHOUT the spec's intended transition table". The arrow-grammar
-# prompt SUPPLIES that intended table — so with `--spec` we CAN evaluate it.
-#
-# Measured class (VerilogEval iccad2023): Prob107_fsm1s + Prob109_fsm1 round-17
-# samples ship a state-INDEPENDENT next-state that contradicts the prompt's
-# state-DEPENDENT table (118/230 and 79/228 hidden-TB mismatches) while every
-# structural gate passes. This check catches them by EVALUATING the RTL's
-# next-state ternary for in in {0,1} per state and comparing to the table.
-#
-# §4.05 NO-FALSE-BLOCK — scoped TIGHT to the ONE shape that is unambiguously
-# checkable, SKIP everything else (a miss is acceptable, a false flag is not):
-#   * PROMPT must parse as a single-1-bit-input FULL Moore table: every state
-#     has BOTH in=0 and in=1 edges, conditions are bare `0`/`1` OR a single
-#     `NAME=0/1` (NOT two inputs `j`/`k`, NOT multi-input `r1=0,r2=1`, NOT a
-#     Mealy edge-output `--x=0 (z=0)-->`, NOT `(always go to next cycle)`), and
-#     no contradictory rows. Two-input (Prob110/111), Mealy (Prob088), arbiter
-#     (Prob148) and one-hot-equation (Prob091/099/135/143/150) prompts SKIP.
-#   * RTL must be the case/inline Moore shape: a registered state, declared
-#     state localparams matching the prompt names, and EVERY prompt state's
-#     next-state given by a `cond ? X : Y` ternary whose X/Y resolve to declared
-#     states. A comparison-cond (`(in==1'b1)?`), if/else-if arm, begin/end arm,
-#     or any unresolved RHS → SKIP that whole design (never a false fire).
-#   * The branch variable must be a declared 1-bit module INPUT (guards against
-#     mis-reading a derived signal as the input).
-#   * The OUTPUT mismatch is INFO-only (never blocks): on the real corpus it
-#     never fired and only adds false-block surface (output encoding can be
-#     legitimately inverted by state-name), so only the NEXT-state mismatch is
-#     an ERROR.
-# NO-CHEAT: reads ONLY the prompt (the legitimate spec the author was given) +
-# the candidate RTL — never the hidden TB / _ref.sv.
-# chip-AGNOSTIC: pure Verilog/arrow-grammar structure, no chip/state literal.
+# Registered Moore next-state equations must depend on the current state
+# as the input's transition table requires. Evaluate each supported ternary
+# for input 0 and 1 in every declared state and compare with the parsed table.
+# Only a complete, noncontradictory single-bit-input Moore table is supported.
+# Skip multi-input, Mealy, arbiter and equation-only contracts here. The RTL
+# must have a registered state, matching declared state constants and fully
+# resolvable ternary targets. The branch variable must be a one-bit input.
+# Output mismatches remain informational because output encoding needs its
+# own input-derived interpretation. Only visible input and candidate RTL
+# are used.
 
 # Prompt arrow row, capturing the optional per-state output and the edge:
 #   `STATE (out) --cond--> NEXT`  or  `STATE --cond--> NEXT`
@@ -935,10 +871,9 @@ def check_single_input_moore(rtl_text: str, spec_text: str
                 "fsm-prompt-transition-mismatch", "ERROR", s,
                 f"prompt discloses {s!r} --{v}--> {want!r} but the RTL "
                 f"next-state for state {s!r} on in={v} evaluates to {got!r}. "
-                "The hidden TB exercising that (state,input) will mismatch — "
-                "wire EACH (state,input) edge from the disclosed transition "
-                "table; a state-INDEPENDENT next-state cannot implement a "
-                "state-DEPENDENT table."))
+                "Implement each (state,input) edge from the input's disclosed "
+                "transition table; preserve its dependence on the current "
+                "state."))
 
     # OUTPUT conformance — INFO only (never blocks): match `out = (state==NAME)`
     out_one = set()

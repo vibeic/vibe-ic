@@ -49,15 +49,13 @@ def test_plain_dff8_fires_with_initial_zero():
 
 
 def test_unstated_edge_plain_dff_defaults_posedge():
-    # A plain clocked D-FF whose prompt does NOT name the edge is posedge by
-    # universal HDL convention (VE-Human Prob031 "Create a single D flip-flop.";
-    # Prob048 "a simple D flip flop with active high synchronous reset" — neither
-    # states the edge). This is the corrected policy: unstated edge SOLVES as
-    # posedge (was over-conservatively SKIP, which regressed Prob031/048).
-    rtl = M.synth(
+    original = (
         " - input clk\n - input d\n - output q\n"
         "The module should implement a D flip-flop.")
-    assert rtl is not None, "unstated-edge plain DFF must solve as posedge"
+    assert M.synth(original) is None
+    complete = original + " Triggered on the positive edge of clk. There is no reset."
+    rtl = M.synth(complete)
+    assert rtl is not None
     assert "always @(posedge clk)" in rtl
     assert "q <= d;" in rtl
 
@@ -168,6 +166,9 @@ def test_dual_edge_flip_flop_passes_lint_and_samples_both_edges(tmp_path, width)
     )
     rtl = M.synth(prompt, top="EdgeSampler")
     assert rtl is not None
+    import deterministic_emit_chain as chain
+    kind, public_rtl, rejected = chain.try_emit_ex(prompt, top="EdgeSampler")
+    assert kind and public_rtl == rtl, rejected
     design = tmp_path / "EdgeSampler.sv"
     design.write_text(rtl)
     lint = subprocess.run(

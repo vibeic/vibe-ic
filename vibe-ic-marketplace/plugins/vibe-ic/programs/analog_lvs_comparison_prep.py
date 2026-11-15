@@ -45,11 +45,12 @@ reported as two `MatchWithWarning` devices and three mismatched nets.
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from magic_gencell_layout_lib import grid_snap_spice_params  # noqa: E402
@@ -211,8 +212,74 @@ def topology_instance_letters(text: str, block: str, topology: dict) -> Dict[str
     return out
 
 
+
+def native_mos_widths(text: str, run_magic: Callable[[str], str]) -> Dict[int, str]:
+    """Read finger totals from the PDK converter and Magic's own box snapping.
+
+    Only explicit ng arrays with scalar w/l and no second finger dimension are
+    answered. Unknown conversion paths retain the existing comparison behavior.
+    One native process handles all supported cards in the block.
+    """
+    commands = ["drc off", "box 0um 0um 1um 1um",
+                "set units [lindex [box values] 2]"]
+    candidates = set()
+    numeric = r"[+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[uU]?"
+    for index, line in enumerate(text.splitlines()):
+        if not re.match(r"(?i)^\s*m\S+\s", line):
+            continue
+        parts = _split_call(" ".join(line.split()[1:]))
+        if parts is None:
+            continue
+        nets, model, tokens = parts
+        params = dict(token.lower().split("=", 1) for token in tokens if "=" in token)
+        ng = params.get("ng", "1")
+        if (len(nets) != 4 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", model)
+                or not ng.isdigit() or int(ng) <= 1
+                or params.get("nf", "1") != "1"
+                or any(not re.fullmatch(numeric, params.get(key, "")) for key in ("w", "l"))):
+            continue
+        # SPICE without a suffix is metres. Let the PDK convert units too.
+        candidates.add(index)
+        commands.extend([
+            "catch {",
+            "set converters {}",
+            "foreach ns [namespace children ::] {",
+            f"  lappend converters {{*}}[info procs ${{ns}}::{model}_convert]",
+            "}",
+            "if {[llength $converters] != 1} {error {no unique PDK converter}}",
+            f"set parameters [[lindex $converters 0] [list w {params['w']} l {params['l']} ng {ng}]]",
+            "set w [dict get $parameters w]",
+            "set hw [::tcl::mathop::/ $w 2.0]",
+            "box 0um 0um 0um 0um",
+            "box grow n ${hw}um",
+            "box grow s ${hw}um",
+            "set coords [box values]",
+            f"puts \"LVS_MOS_WIDTH {index} [expr ([lindex $coords 3]-[lindex $coords 1])*{ng}] $units\"",
+            "}",
+        ])
+    if not candidates:
+        return {}
+    commands.extend(["puts LVS_MOS_WIDTH_DONE", "quit -noprompt"])
+    try:
+        output = run_magic("\n".join(commands) + "\n")
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    if "LVS_MOS_WIDTH_DONE" not in output.splitlines():
+        return {}
+    widths = {}
+    for row in output.splitlines():
+        match = re.fullmatch(r"LVS_MOS_WIDTH (\d+) (\d+) (\d+)", row)
+        if match is None:
+            continue
+        index, total, units = map(int, match.groups())
+        if index in candidates and total > 0 and units > 0:
+            widths[index] = format(Decimal(total) / Decimal(units), "f") + "u"
+    return widths
+
+
 def prepare_source_netlist(text: str, block: str, grid_um: float = 0.01,
-                           topology: Optional[dict] = None
+                           topology: Optional[dict] = None,
+                           magic_runner: Optional[Callable[[str], str]] = None
                            ) -> Tuple[str, Dict[str, int]]:
     """The comparison-side copy of a block's source netlist.
 
@@ -225,11 +292,19 @@ def prepare_source_netlist(text: str, block: str, grid_um: float = 0.01,
     letters = model_element_letters(role_models(text))
     instances = topology_instance_letters(text, block, topology) if not letters and topology is not None else {}
     text, n_dev = device_calls_to_elements(text, letters, instances, block)
-    text = "\n".join(grid_snap_spice_params(l, grid_um)
-                     for l in text.splitlines()) + "\n"
+    widths = native_mos_widths(text, magic_runner) if magic_runner else {}
+    lines = []
+    for index, line in enumerate(text.splitlines()):
+        line = grid_snap_spice_params(line, grid_um)
+        if index in widths:
+            line = re.sub(r"(?i)(\bw=)\S+", lambda m: m[1] + widths[index], line)
+        lines.append(line)
+    text = "\n".join(lines) + "\n"
     stats = {"model_libraries_dropped": n_lib,
                   "device_calls_rewritten": n_dev,
                   "models_mapped": len(letters)}
+    if magic_runner is not None:
+        stats["native_mos_widths"] = len(widths)
     if instances:
         stats["topology_instances_mapped"] = len(instances)
     return text, stats

@@ -306,13 +306,15 @@ def test_stale_wrapper_provenance_refuses_ambiguous_or_unproved_inputs(
     assert declaration_path.read_bytes() == before
     history_after = sorted(history_root.rglob("*")) if history_root.exists() else []
     assert history_after == history_before
-    if mutation == "no_stale":
+    if mutation in ("no_stale", "malformed_choice"):
         assert calls, "an already-current declaration remains for the ordinary consumer"
     else:
         assert calls == [], "unproved provenance must refuse before simulator dispatch"
     assert result["verdict"] == "NOT_MEASURED"
     if mutation == "no_stale":
         assert result["observation_provenance_refresh"]["state"] == "CURRENT"
+    elif mutation == "malformed_choice":
+        assert result["observation_provenance_refresh"]["state"] == "RESOLVED"
     elif mutation not in ("non_wrote",):
         refresh = result.get("observation_provenance_refresh") or {}
         assert refresh.get("state") == "REFUSED", (mutation, result)
@@ -329,9 +331,11 @@ def test_direct_core_scenario_schedule_and_strict_comparators_stay_unchanged(tmp
         path = project / entry['tb']
         plan = aog._scenario_header(path)
         text = path.read_text()
-        assert 'always #5 clk=~clk;' in text and '@(posedge clk); #1;' in text
+        assert 'always #5 clk=~clk;' in text and '#9.999;' in text
+        assert plan['observation']['sample_offset_ns'] == 9.999
         assert plan['framing']['settled_latency'] == 1 and 'L=1;' in text
-        assert 'p !== gv[v][k-L]' in text and 'if(k>=L)' in text
+        assert 'p !== expected_bit' in text and 'if(bit_index>=L)' in text
+        assert 'observe_product(k,gv[v][k-L])' in text
         assert 'clear_state(1)' in text and 'held_value=p' in text
         assert "p !== 1'b0 && p !== 1'b1" in text
         assert plan['comparisons'] == 8 * plan['transactions'] > 0
@@ -1603,7 +1607,7 @@ def test_declared_timing_native_fullstack_and_consumer(tmp_path, key):
         assert entry['run_rc'] == 0 and entry['build_rc'] == 0
         assert _fsf().instance_count(tb.read_text(), top) == 1
         assert plan['observation']['clock_period_ns'] == period
-        assert plan['observation']['sample_offset_ns'] == cd + od + 0.75
+        assert plan['observation']['sample_offset_ns'] == period - .001
         assert plan['framing']['settled_latency'] == latency
         assert len(plan['pairs']) == (9 if entry['name'] == 'operand_limits' else
                                      16 if entry['name'] == 'transaction_sequence' else 20)
@@ -1642,6 +1646,14 @@ def test_declared_timing_native_bad_design_stays_blocking(tmp_path, mode):
 @pytest.mark.parametrize('refusal', ['missing', 'stale_model', 'wrong_clock', 'outside_cycle', 'before_settle'])
 def test_declared_timing_unsupported_contract_refuses_before_native(tmp_path, refusal):
     root = _timed_fixture(tmp_path, 'wrapped8_delayed', refusal=refusal)
+    if refusal in ('outside_cycle', 'before_settle'):
+        # Empirical sample/settle metadata no longer supplies timing authority.
+        result, rc, consumed = _timed_native(root)
+        assert result['verdict'] == consumed['verdict'] == 'PASS' and rc == 0
+        for case in result['cases']:
+            plan = aog._scenario_header(root / case['tb'])
+            assert plan['observation']['sample_offset_ns'] == 17.999
+        return
     calls = []
     def forbidden(*args):
         calls.append(args)
@@ -1745,7 +1757,7 @@ def test_issue3132_random_uses_the_declared_fixed_schedule(tmp_path, key):
     width, wrapped, period, cd, od, renamed, rearm, latency = _TIMED_CONFIGS[key]
     assert plan['framing']['settled_latency'] == latency == 1
     assert plan['observation']['clock_period_ns'] == period == 18
-    assert plan['observation']['sample_offset_ns'] == cd + od + 0.75
+    assert plan['observation']['sample_offset_ns'] == period - .001
     assert not any(token in text for token in ('MAXOFF', '_boff', '_drive_capture(1)'))
     log = (root / entry['run_log']).read_text()
     assert 'ORACLE_TB_DONE pass=10000/10000' in log
@@ -1775,6 +1787,9 @@ def test_issue3132_random_genuine_native_negative_controls(tmp_path, mode):
 def test_issue3132_random_requires_current_supported_observation(tmp_path, refusal):
     root = _random_contract_input(tmp_path, refusal=refusal)
     result, rc, consumed = _timed_native(root)
+    if refusal == 'before_settle':
+        _random_assert_native_result(root, result, rc, consumed, 'PASS')
+        return
     assert result['verdict'] == consumed['verdict'] == 'NOT_MEASURED' and rc == 2, (result, consumed)
     assert result['counts']['executed'] == 0
     assert json.loads((root / 'native_handles.json').read_text()) == []

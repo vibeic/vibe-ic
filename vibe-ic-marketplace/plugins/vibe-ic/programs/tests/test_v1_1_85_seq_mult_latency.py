@@ -70,12 +70,7 @@ raises the done flag once the multiplication has completed.
 
 
 def test_near_miss_seq_multiplier_no_cycle_skips():
-    spec = A.recognize(_SEQ_NO_CYCLE)
-    # the shape is recognized as a start/done sequential multiplier ...
-    assert spec is not None and spec["op"] == "mult_seq_done"
-    # ... but the completion cycle is NOT stated -> flagged unparsed -> SKIP.
-    assert spec.get("raise_at") is None
-    assert spec.get("_latency_unparsed") is True
+    assert A.recognize(_SEQ_NO_CYCLE) is None
     assert A.synth(_SEQ_NO_CYCLE, "seqmul_unstated") is None
 
 
@@ -96,10 +91,7 @@ Output ports:
     result: 65-bit output representing the sum of adda and addb.
     o_en: Output enable signal.
 """
-    spec = A.recognize(pipe)
-    assert spec is not None and spec["op"] == "adder_pipe"
-    assert spec.get("stages") is None
-    assert spec.get("_latency_unparsed") is True
+    assert A.recognize(pipe) is None
     assert A.synth(pipe, "adder_pipe_unstated") is None
 
 

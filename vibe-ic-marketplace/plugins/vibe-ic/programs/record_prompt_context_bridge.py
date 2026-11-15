@@ -58,7 +58,7 @@ test-case-table hex-column width. (The removed harness-derived cocotb source and
 The harness-reading helpers below (`_harness_files` / `_cocotb_*` / `_env_*`) are
 retained ONLY for the §3.9 EXTRACTION_GAP DIAGNOSTIC consumed by
 `cvdp_complete_extract` (post-hoc: compare our prompt-extraction against what the
-hidden TB drives, to find OUR extractor gaps) — they are NEVER called on the
+grading testbench drives, to find OUR extractor gaps) — they are NEVER called on the
 solve/emit path.
 
 API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
@@ -544,7 +544,7 @@ def _prose_ports(prompt: str) -> Tuple[List[Port], List[Port]]:
     # was not cosmetic: a reader can recognise a text PARTIALLY, `parse_ports`
     # documents "bullet form wins", so a partial reading REPLACED a complete one
     # rather than adding to it. Six CVDP records were classified COMPLETE on an
-    # interface the bridge had deleted most of — `thermostat_0001` came through
+    # interface the bridge had deleted most of — `thermostat` came through
     # carrying a single output. MEASURED over the 302-record corpus, this call
     # site: 226 COMPLETE before the chain, 233 after, 0 records lost.
     try:

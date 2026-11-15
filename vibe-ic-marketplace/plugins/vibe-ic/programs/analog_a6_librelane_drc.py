@@ -181,6 +181,10 @@ class _Arm:
                                               pdk_root=self.pdk_root)
             resolved = json.loads(cfg.read_text())
             resolved.setdefault("meta", {})["step"] = step
+            if step == "KLayout.DRC":
+                defines = dict(resolved.get("KLAYOUT_DRC_DEFINES") or {})
+                defines.pop("no_recommended", None)
+                resolved["KLAYOUT_DRC_DEFINES"] = defines
             self.configs[step] = resolved
         return dict(self.configs[step])
 

@@ -48,6 +48,7 @@ import fnmatch
 import json
 import math
 import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -223,6 +224,208 @@ def die_dimensions_are_outer(text: str, start: int, end: int) -> bool:
     return True
 
 
+_BOUND_NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+_BOUND_WXH_RE = re.compile(
+    rf"(?P<w>{_BOUND_NUMBER})\s*[x×]\s*(?P<h>{_BOUND_NUMBER})"
+    r"\s*(?P<unit>um|[µμ]m|mm|microns?)?\b(?!\s*(?:\^2|²))", re.I)
+_NONCURRENT_BOUND_RE = re.compile(r"historical|obsolete|example|comparison", re.I)
+_NONEXACT_BOUND_RE = re.compile(
+    r'[~≈]|\b(?:approx\w*|about|roughly|estimat\w*|target|baseline)\b', re.I)
+_GLOBAL_BOUND_OWNER_RE = re.compile(
+    r"(?:the\s+)?(?P<owner>(?:(?:chip|ic|global)\s+)?core(?:\s+die)?|(?:outer\s+)?die)"
+    r"(?:\s+(?:size|area|dimensions))?"
+    r"(?:\s+(?:(?:must|shall)\s+be|is|are|measures?|of))?\s*[:=]?\s*", re.I)
+_LOCAL_BOUND_NAMESPACE_RE = re.compile(
+    r'\b(?:macro|module|submodule|block|instance|(?:unit|standard)[ -]?cell)\b', re.I)
+_BOUND_PREDICATE_WORDS_RE = re.compile(
+    r'\b(?:this|that|the|is|are|was|were|must|shall|be|does|do|has|have|it|'
+    r'longer|required|fixed|specified|defined|stated|known|applicable|applies|apply|'
+    r'here|now|meaning|size|area|dimensions|value|constraints?)\b', re.I)
+
+
+def _bound_size(value, rectangle=False):
+    rect = _die_area_rect_from_value(value) if rectangle else None
+    if rectangle:
+        size = [rect[2] - rect[0], rect[3] - rect[1]] if rect else None
+    elif isinstance(value, list) and len(value) == 2:
+        size = value if all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                            for v in value) else None
+    else:
+        match = _BOUND_WXH_RE.fullmatch(value.strip()) if isinstance(value, str) else None
+        scale = Decimal(1000 if match and (match['unit'] or '').lower() == 'mm' else 1)
+        size = [float(Decimal(match[k]) * scale) for k in ('w', 'h')] if match else None
+    if size is None or any(not math.isfinite(v) or v <= 0 for v in size):
+        raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT',
+                                       'invalid documented block dimensions')
+    return list(map(float, size)), rect
+
+
+def _bound_namespace(heading, inherited='unknown', root=False):
+    heading = heading.strip() if isinstance(heading, str) else ''
+    if inherited == 'inactive' or _NONCURRENT_BOUND_RE.search(heading):
+        return 'inactive'
+    if _LOCAL_BOUND_NAMESPACE_RE.search(heading):
+        return 'local'
+    if re.match(r'(?:(?:whole|global)\s+)?(?:chip|die|ic|project|global)\b', heading, re.I):
+        return 'project'
+    if root and re.fullmatch(r'L(?:9|19)\b.*|(?:physical\s+)?(?:constraints|floorplan|geometry|layout)', heading, re.I):
+        return 'project'
+    return inherited
+
+
+def _owned_bound_modifier(text, role):
+    text = re.sub(r'[*`_()\[\]{}]', ' ', text)
+    # Negating a withdrawn/approximate label makes it current, not withdrawn.
+    text = re.sub(r"\b(?:not|never|no\s+longer)\s+(?:(?:an?|the)\s+)?"
+                  r"(?:historical|obsolete|example|comparison|approx\w*|"
+                  r"estimated|target|baseline)\b", " ", text, flags=re.I)
+    if not (_NONCURRENT_BOUND_RE.search(text) or _NONEXACT_BOUND_RE.search(text)
+            or _DIE_NEGATION_RE.search(text)):
+        return False
+    rest = _DIE_NEGATION_RE.sub('', _NONCURRENT_BOUND_RE.sub('', _NONEXACT_BOUND_RE.sub('', text)))
+    rest = _BOUND_PREDICATE_WORDS_RE.sub('', rest).strip(' \t:.,-=')
+    owner = _GLOBAL_BOUND_OWNER_RE.fullmatch(rest)
+    return not rest or bool(owner and ('core' in owner['owner'].lower().split()) == (role == 'core'))
+
+
+def _local_bound_scope(text):
+    """Recognize a directly attached component scope, not another assertion."""
+    text = re.sub(r"[*`_()\[\]{}]", " ", text).strip(" \t:.,-=")
+    return bool(re.fullmatch(
+        r"(?:(?:only|for|within|of|applies\s+to|the|this|a|an)\s+)*"
+        r"(?:[A-Za-z0-9_-]+\s+){0,4}(?:macro|module|submodule|block|instance|"
+        r"(?:unit|standard)[ -]?cell)(?:\s+only)?", text, re.I))
+
+
+def _bound_role(line, start, end, namespace):
+    if namespace != 'project':
+        return None
+    if '|' in line:
+        label = next((cell for cell in re.finditer(r'[^|]+', line) if cell[0].strip()), None)
+        lo, hi = line.rfind('|', 0, start) + 1, line.find('|', end)
+        hi = len(line) if hi < 0 else hi
+        if label is None or lo not in (label.start(), label.end() + 1):
+            return None
+        lead = label[0] + ' ' if lo != label.start() else ''
+        prefix, suffix = lead + line[lo:start], line[end:hi]
+        notes = line[hi + 1:].split('|')
+    else:
+        masked = _BRACKETED_RE.sub(lambda match: ' ' * len(match[0]), line[:start])
+        lo = max([0] + [match.end() for match in re.finditer(r'[.;,]\s+|\band\s+', masked, re.I)])
+        prefix, suffix, notes = line[lo:start], line[end:], []
+    if _NONCURRENT_BOUND_RE.search(prefix) or _NONEXACT_BOUND_RE.search(prefix):
+        return None
+    owner = re.sub(r'[*`]|__', '', prefix).strip(' \t:-=')
+    owner = re.sub(r'\bdie\s*\(\s*core(?:\s*,\s*(?:no|without|excluding|not including)\s+'
+                   r'(?:the\s+)?seal\s+ring)?\s*\)', 'core die', owner, flags=re.I)
+    owner = re.sub(r'\(\s*(?:no|without|excluding|not including)\s+(?:the\s+)?seal\s+ring\s*\)',
+                   '', owner, flags=re.I)
+    matched = _GLOBAL_BOUND_OWNER_RE.fullmatch(owner.strip())
+    if matched is None:
+        return None
+    role = 'core' if 'core' in matched['owner'].lower().split() else 'die'
+    suffix = _BRACKETED_RE.sub(lambda match: ' ' if re.match(
+        r'\(\s*(?:with|including)\s+(?:the\s+)?(?:seal|pad)\s+ring\b', match[0], re.I)
+        else match[0], suffix)
+    modifiers = re.split(r'[.;,]\s*|\band\s+', suffix, flags=re.I) + notes
+    if any(_local_bound_scope(fragment) or _owned_bound_modifier(fragment, role)
+           for fragment in modifiers):
+        return None
+    if role == 'core':
+        return role
+    value_scope = prefix + line[start:end]
+    return 'die' if die_dimensions_are_outer(value_scope, len(prefix), len(value_scope)) else None
+
+
+def _bound_evidence_lines(evidence):
+    """Join wrapped prose within a record, keeping tables and headings separate."""
+    pending = []
+    for line in evidence.splitlines():
+        stripped = line.strip()
+        separate = not stripped or '|' in line or re.match(r'^#{1,6}\s', stripped)
+        bullet = re.match(r'^(?:[-*+]\s+|\d+[.)]\s+)', stripped)
+        if (separate or bullet) and pending:
+            yield ' '.join(pending)
+            pending = []
+        if separate:
+            if stripped:
+                yield line
+        else:
+            pending.append(stripped)
+    if pending:
+        yield ' '.join(pending)
+
+
+def documented_block_bounds(project: Path) -> dict:
+    bounds = {'core': None, 'die': None}
+
+    def object_value(value):
+        if value is not None and not isinstance(value, dict):
+            raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT', 'invalid constraint object')
+        return value or {}
+
+    def add(role, value, source, rectangle=False):
+        size, rect = _bound_size(value, rectangle)
+        prior = bounds[role]
+        if prior and (size != prior['size_um'] or rect is not None
+                      and prior['rectangle_um'] is not None and rect != prior['rectangle_um']):
+            raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT',
+                                           f'conflicting documented {role} dimensions')
+        if prior is None:
+            prior = bounds[role] = {'size_um': size, 'rectangle_um': rect, 'sources': []}
+        elif rect is not None:
+            prior['rectangle_um'] = rect
+        if source not in prior['sources']:
+            prior['sources'].append(source)
+
+    documents = {}
+    for stem in ('L19_CONSTRAINTS_PDK', 'L1_DATASHEET'):
+        path = Path(project) / 'phase1/generated_docs' / (stem + '.json')
+        doc = json.loads(path.read_text()) if path.is_file() else {}
+        if not isinstance(doc, dict):
+            raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT', 'invalid constraint document')
+        documents[stem] = doc
+        key = 'die_area_budget_um' if stem.startswith('L19') else 'die_size_um'
+        for container in ('fields', 'tapeout_metadata') if stem.startswith('L1') else ('fields',):
+            value = object_value(doc.get(container)).get(key)
+            if value is not None:
+                add('die', value, {'path': str(path.relative_to(project)), 'field': container + '.' + key})
+    l19 = documents['L19_CONSTRAINTS_PDK']
+    constraints = object_value(l19.get('constraints'))
+    geometry = object_value(constraints.get('tapeout_geometry'))
+    for role in ('core', 'die'):
+        if geometry.get(role + '_area_um') is not None:
+            add(role, geometry[role + '_area_um'], {'path': 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json',
+                'field': 'constraints.tapeout_geometry.' + role + '_area_um'}, rectangle=True)
+    records = constraints.get('implementation_constraints') or []
+    if not isinstance(records, list):
+        raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT', 'invalid implementation constraints')
+    for index, record in enumerate(records):
+        if not isinstance(record, dict) or not isinstance(record.get('evidence'), str):
+            raise FloorplanContractRefusal('L19_CONSTRAINT_AUTHORITY_CONFLICT', 'invalid constraint evidence')
+        record_namespace = _bound_namespace(record.get('heading'), root=True)
+        headings = []
+        lines = _bound_evidence_lines(record['evidence'])
+        for line in lines:
+            heading = re.match(r'^\s*(#{1,6})\s+(.+)', line)
+            if heading:
+                level = len(heading[1])
+                while headings and headings[-1][0] >= level:
+                    headings.pop()
+                inherited = headings[-1][1] if headings else record_namespace
+                headings.append((level, _bound_namespace(heading[2], inherited)))
+            namespace = headings[-1][1] if headings else record_namespace
+            for match in _BOUND_WXH_RE.finditer(line):
+                role = _bound_role(line, match.start(), match.end(), namespace)
+                if role is None or match['unit'] is None:
+                    continue
+                source = {'path': 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json',
+                          'field': f'constraints.implementation_constraints[{index}].evidence',
+                          'source': record.get('source'), 'heading': record.get('heading'), 'quote': line.strip()}
+                add(role, match.group(), source)
+    return bounds
+
+
 _FP_SIZING_PROSE_RE = re.compile(
     r"FP_SIZING\b[\s:=|`'\")(]{0,6}(absolute|relative)", re.IGNORECASE)
 
@@ -231,8 +434,6 @@ _TEXT_SUFFIXES = {"", ".md", ".txt", ".rst", ".json", ".tcl", ".cfg",
                   ".yaml", ".yml", ".sdc"}
 _SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".pdf", ".gds", ".zip", ".gz",
                   ".def", ".lef", ".v", ".sv", ".vh", ".lib", ".spef"}
-_MAX_FILES = 400
-_MAX_BYTES_PER_FILE = 400_000
 
 # §4.05 (TIGHT / no-oracle-read): a fixed-floorplan contract is a DESIGN
 # statement (design_src config + spec docs). NEVER derive it from a golden /
@@ -326,7 +527,7 @@ def _die_area_rect_from_value(value: Any) -> Optional[List[float]]:
 
 def _iter_input_files(project: Path) -> List[Tuple[str, Path, str]]:
     """Yield (rel_path, abs_path, text) for scannable design-input files under
-    the canonical input roots. Capped (large-doc doctrine)."""
+    the canonical input roots."""
     out: List[Tuple[str, Path, str]] = []
     seen = set()
     roots = [
@@ -334,13 +535,10 @@ def _iter_input_files(project: Path) -> List[Tuple[str, Path, str]]:
         project / "phase1" / "input_doc",
         project / "input_doc",
     ]
-    n = 0
     for base in roots:
         if not base.is_dir():
             continue
         for f in sorted(base.rglob("*")):
-            if n >= _MAX_FILES:
-                break
             if not f.is_file():
                 continue
             # §4.05 — skip any golden / oracle / reference-flow / solution tree.
@@ -368,11 +566,10 @@ def _iter_input_files(project: Path) -> List[Tuple[str, Path, str]]:
                 continue
             seen.add(rp)
             try:
-                text = f.read_text(errors="replace")[:_MAX_BYTES_PER_FILE]
+                text = f.read_text(errors="replace")
             except OSError:
                 continue
             out.append((_rel(project, f), f, text))
-            n += 1
     return out
 
 
@@ -448,10 +645,9 @@ def _parse_openlane_config(rel: str, text: str) -> Optional[Dict[str, Any]]:
 def _looks_like_openlane_config(name: str, text: str) -> bool:
     if name.lower() in ("config.json", "config.tcl"):
         return True
-    head = text[:4000]
-    return ("FP_SIZING" in head or "DIE_AREA" in head) and (
-        "DESIGN_NAME" in head or "VERILOG_FILES" in head
-        or "::env(" in head)
+    return ("FP_SIZING" in text or "DIE_AREA" in text) and (
+        "DESIGN_NAME" in text or "VERILOG_FILES" in text
+        or "::env(" in text)
 
 
 def _exact_config_rectangle(configs: List[Dict[str, Any]]) -> Optional[List[float]]:

@@ -99,48 +99,38 @@ def test_positives_fire_and_hostscore():
 # --------------------------------------------------------------------------- #
 def test_bcd_counter_emits_ripple_and_enable():
     p = _HDR + (" - input  clk\n - input  reset\n - output ena (3 bits)\n"
-                " - output q   (16 bits)\n\n"
-                "Implement a 4-digit BCD counter. Each decimal digit is encoded "
-                "using 4 bits. For digits [3:1], also output an enable signal "
-                "indicating when each upper digit should be incremented. Include a "
-                "synchronous active-high reset.\n")
-    rtl = CA.synth(p)
-    assert rtl is not None
-    assert "output [2:0] ena" in rtl or "output [2:0]ena" in rtl
-    assert "assign ena = enable[3:1];" in rtl
-    assert "q[i*4 +: 4] == 9" in rtl
-    assert "if (reset)" in rtl
+                    " - output q   (16 bits)\n\n"
+                    "Implement a 4-digit BCD counter. Each decimal digit is encoded "
+                    "using 4 bits. For digits [3:1], also output an enable signal "
+                    "indicating when each upper digit should be incremented. Include a "
+                    "synchronous active-high reset.\n")
+    # INPUT names reset timing/polarity, but no clock edge or reset value for q.
+    _, outputs = CA._parse_ports(p)
+    assert ("ena", 3) in outputs and ("q", 16) in outputs
+    assert CA.synth(p) is None
 
 
 def test_saturating_emits_clamp_and_async_reset():
+    # INPUT never states the active clk edge; reset edge is a different fact.
     p = _HDR + (" - input  clk\n - input  areset\n - input  train_valid\n"
-                " - input  train_taken\n - output state (2 bits)\n\n"
-                "Implement a two-bit saturating counter. The counter increments "
-                "(up to a maximum of 3) when train_valid = 1 and train_taken = 1. "
-                "It decrements (down to a minimum of 0) when train_valid = 1 and "
-                "train_taken = 0. areset is a positive edge triggered asynchronous "
-                "reset that resets the counter to 2'b01.\n")
-    rtl = CA.synth(p)
-    assert rtl is not None
-    assert "posedge clk, posedge areset" in rtl   # async reset
-    assert "state <= 1;" in rtl                    # weak value
-    assert "state < 3 && train_taken" in rtl       # clamp at max
-    assert "state > 0 && !train_taken" in rtl      # clamp at min
+                    " - input  train_taken\n - output state (2 bits)\n\n"
+                    "Implement a two-bit saturating counter. The counter increments "
+                    "(up to a maximum of 3) when train_valid = 1 and train_taken = 1. "
+                    "It decrements (down to a minimum of 0) when train_valid = 1 and "
+                    "train_taken = 0. areset is a positive edge triggered asynchronous "
+                    "reset that resets the counter to 2'b01.\n")
+    assert CA.synth(p) is None
 
 
 def test_timer_emits_load_decrement_tc():
+    # INPUT never states the active clk edge; reset edge is a different fact.
     p = _HDR + (" - input  clk\n - input  load\n - input  data (10 bits)\n"
-                " - output tc\n\n"
-                "Implement a timer that counts down. If load = 1, load the internal "
-                "counter with the 10-bit data. If load = 0, the counter decrements "
-                "by 1. tc (terminal count) indicates the counter has reached 0. Once "
-                "the counter reaches 0 it stays 0 until loaded again.\n")
-    rtl = CA.synth(p)
-    assert rtl is not None
-    assert "if (load)" in rtl
-    assert "count_value <= data;" in rtl
-    assert "count_value <= count_value - 1;" in rtl
-    assert "assign tc = (count_value == 0);" in rtl
+                    " - output tc\n\n"
+                    "Implement a timer that counts down. If load = 1, load the internal "
+                    "counter with the 10-bit data. If load = 0, the counter decrements "
+                    "by 1. tc (terminal count) indicates the counter has reached 0. Once "
+                    "the counter reaches 0 it stays 0 until loaded again.\n")
+    assert CA.synth(p) is None
 
 
 def test_clock_emits_pm_toggle_and_sync_reset():

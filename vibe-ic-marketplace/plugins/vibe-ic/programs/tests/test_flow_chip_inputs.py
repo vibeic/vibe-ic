@@ -224,8 +224,8 @@ def receiver_ring(tmp_path, monkeypatch):
     spice = _write(tmp_path / "pads.spice", "\n".join(
         f".subckt {master} {bond} {' '.join(rails)}\nR0 {bond} {rail} 1\n.ends"
         for master, (bond, rail) in feeds.items()))
-    model = (f"module {bridge}(QUIET, CORE);\ninout QUIET, CORE;\n"
-             "assign QUIET = CORE;\nendmodule\n")
+    model = _write(tmp_path / "connector.v", f"module {bridge}(QUIET, CORE);\ninout QUIET, CORE;\n"
+                   "assign QUIET = CORE;\nendmodule\n")
     library = {"classes": classes, "sizes": {master: (10, 20) for master in classes},
                "roles": roles, "prefix": "neutral__", "sources": {},
                "terminals": {receiver: "BOND", **{master: bond
@@ -233,7 +233,8 @@ def receiver_ring(tmp_path, monkeypatch):
                "libs": [liberty], "root": str(tmp_path), "pdk": "neutral",
                "verilog": [model], "conflicts": {},
                "cells": chip.pads.parse_liberty_pad_cells(liberty.read_text())}
-    native = {"VDD_PIN": "VDD", "GND_PIN": "VSS", "LIB": {"*": [str(core)]}}
+    native = {"VDD_PIN": "VDD", "GND_PIN": "VSS", "LIB": {"*": [str(core)]},
+              "PDK": "neutral", "STD_CELL_LIBRARY": "neutral_std", "PAD_VERILOG_MODELS": [str(model)]}
     ports = [{"name": "din", "direction": "input", "width": 1, "indexed": False}]
     monkeypatch.setattr(chip.pads, "discover_io_netlists", lambda *args: [spice])
     monkeypatch.setattr(chip, "_side_ports", lambda *args: (
@@ -251,6 +252,21 @@ def test_ring_connects_the_receiver_supply_through_a_passive_library_connector(r
     except (ValueError, chip.electrical.Refusal) as exc:
         observed = (str(exc), None, [])
     assert observed == ("IN_CORE", "VDD", ["neutral__quiet_bridge"])
+
+
+def test_ring_rejects_an_inactive_passive_connector_branch(receiver_ring):
+    project, native, ports, library = receiver_ring
+    model = _write(project / "configured_pad.v", """`ifdef PASSIVE_CONNECTOR
+module neutral__quiet_bridge(QUIET, CORE); inout QUIET, CORE; assign QUIET = CORE; endmodule
+`else
+module neutral__quiet_bridge(QUIET, CORE); inout QUIET, CORE; assign QUIET = ~CORE; endmodule
+`endif
+""")
+    native.update({"PDK": "neutral", "STD_CELL_LIBRARY": "neutral_std", "PAD_VERILOG_MODELS": [str(model)],
+                   "VERILOG_DEFINES": []})
+    library["verilog"] = [model]
+    with pytest.raises(ValueError, match="0 output pin.*core face"):
+        chip._ring(project, native, ports, library)
 
 
 def test_unavailable_passive_connector_keeps_the_receiver_refusal(receiver_ring):
@@ -336,7 +352,7 @@ def inputs(tmp_path, monkeypatch):
         ("fixture_io__output", "PAD INOUT", 10, 20, ["PAD", "A", "OE", *roles]),
         ("fixture_io__power", "PAD POWER", 10, 20, ["DVDD", "DVSS", "VSS"]),
         ("fixture_io__ground", "PAD POWER", 10, 20, ["DVSS", "DVDD", "VDD"]),
-        ("fixture_io__corner", "ENDCAP", 20, 20, []),
+        ("fixture_io__corner", "ENDCAP BOTTOMLEFT", 20, 20, []),
         ("fixture_io__fill", "PAD SPACER", 1, 20, []),
     ):
         macro = [f"MACRO {master}", f" CLASS {cls} ;", f" SIZE {width} BY {height} ;"]
@@ -345,11 +361,12 @@ def inputs(tmp_path, monkeypatch):
                       f"  USE {roles.get(pin, 'SIGNAL')} ;", f" END {pin}"]
         macro.append(f"END {master}")
         macros.append("\n".join(macro))
-    lef = _write(tmp_path / "pads.lef", "\n".join(macros) + """
+    lef = _write(tmp_path / "pads.lef", "VERSION 5.8 ;\n" + "\n".join(macros) + """
 SITE IO_SITE
  CLASS PAD ;
  SIZE 1 BY 20 ;
 END IO_SITE
+END LIBRARY
 """)
     lib = _write(tmp_path / "pads.lib", """library (fixture) {
  time_unit : "1ns";
@@ -406,7 +423,6 @@ END IO_SITE
               "FP_ASPECT_RATIO": 1, "PDN_CORE_RING": False}
     monkeypatch.setattr(chip.pads, "discover_io_library_configs", lambda *args: [pdk])
     monkeypatch.setattr(chip.pads, "discover_io_site_declarations", lambda *args: [])
-    monkeypatch.setattr(chip.pads, "discover_io_verilog", lambda *args: [])
     monkeypatch.setattr(chip, "_native_core", lambda *args: (
         native, ports, 40.0, [{"name": "Yosys.Synthesis", "tool_seconds": 0.0}]))
     return project, config, native, ports, doc
@@ -446,6 +462,295 @@ def test_prepare_writes_usable_chip_inputs_and_preserves_pdn(inputs):
     assert report["assumptions"]
     assert result["DIE_AREA"][2] >= 84
     assert result["CORE_AREA"][0] == 22
+
+
+def test_prepare_adds_declared_scan_pads_without_changing_the_core_interface(inputs):
+    project, config, _, ports, _ = inputs
+    _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "test_en", "scan_in": "serial_in",
+                         "scan_out": "serial_out", "clock": "clk"}],
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    _write(project / "input/docs/production_test.md", """# Test pads and package pins
+| Signal | Direction | Pad side | Package pin |
+|---|---|---|---|
+| `clk` | input | East | 1 |
+| `data[i]`, for each `i` from 2 through 5 | input | North | i + 2 |
+| `test_en` | input | South | 10 |
+| `serial_in` | input | South | 11 |
+| `serial_out` | output | West | 12 |
+""")
+
+    result = chip.prepare(project, config)
+
+    report = json.loads((project / "work/flow/chip/preparation.json").read_text())
+    signal_pads = {entry["port"]: (instance, entry) for instance, entry in report["pads"].items()
+                   if entry.get("core_pin")}
+    assert set(signal_pads) == {bit for port in ports for bit in chip._bits(port)} | {
+        "test_en", "serial_in", "serial_out"}
+    for name, side in (("test_en", "S"), ("serial_in", "S"), ("serial_out", "W")):
+        instance, entry = signal_pads[name]
+        assert instance in report["pad_sides"][side]
+        assert entry["direction"] == ("output" if name == "serial_out" else "input")
+    wrapper = Path(result["VERILOG_FILES"][-1]).read_text()
+    core = next(line for line in wrapper.splitlines() if "u_core (" in line)
+    assert all(f".{name}(" not in core for name in ("test_en", "serial_in", "serial_out"))
+    assert ".PAD(test_en), .Y()" in wrapper
+    assert ".PAD(serial_in), .Y()" in wrapper
+    assert ".PAD(serial_out), .A()" in wrapper
+    sdc = Path(result["PNR_SDC_FILE"]).read_text()
+    assert all(name in sdc for name in ("test_en", "serial_in", "serial_out"))
+
+
+def test_scan_ports_reuse_existing_bits_and_shared_controls(tmp_path):
+    ports = chip._ports({"modules": {"core": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3], "offset": 4}}}}}, "core")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "mode", "scan_in": "data[4]", "scan_out": "serial"},
+                        {"scan_enable": "mode", "scan_in": "data[5]", "scan_out": "serial"}]}}))
+
+    assert [(port["name"], port["direction"]) for port in chip._scan_ports(tmp_path, ports)] == [
+        ("mode", "input"), ("serial", "output")]
+
+
+@pytest.mark.parametrize("endpoint, message", [
+    ("result", "scan.*direction"),
+    ("missing_bus[3]", "scan.*width"),
+])
+def test_scan_ports_do_not_reinterpret_existing_outputs_or_invent_bus_width(inputs, endpoint, message):
+    project, _, _, ports, _ = inputs
+    _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_chains": [{"scan_enable": "mode", "scan_in": endpoint, "scan_out": "serial"}]}}))
+    with pytest.raises(ValueError, match=message):
+        chip._scan_ports(project, ports)
+
+
+@pytest.mark.parametrize("signal, direction, side, expected", [
+    ("clk", "input", "East", None),
+    ("clk", "input", "South", "Conflicting pad placement"),
+    ("unknown", "input", "North", "Unknown pad placement"),
+    ("clk", "output", "East", "pad.*direction"),
+])
+def test_signal_first_pad_tables_preserve_existing_assignments(inputs, signal, direction, side, expected):
+    project, _, _, ports, _ = inputs
+    _write(project / "input/docs/bond_interface.md", "# Bond map\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           f"| `{signal}` | {direction} | {side} |\n")
+    if expected:
+        with pytest.raises(ValueError, match=expected):
+            chip._side_ports(project, ports)
+    else:
+        sides, _, _ = chip._side_ports(project, ports)
+        assert sides["E"] == ["clk"]
+
+
+def test_signal_first_pad_tables_do_not_assign_a_denied_row(inputs):
+    project, _, _, ports, _ = inputs
+    _write(project / "input/docs/bond_interface.md", "# Bond map\n"
+           "| Signal | Direction | Pad side | Note |\n|---|---|---|---|\n"
+           "| `unknown` | input | North | not bonded in this revision |\n")
+    sides, _, _ = chip._side_ports(project, ports)
+    assert "unknown" not in [name for names in sides.values() for name in names]
+
+
+@pytest.mark.parametrize("source", [
+    "reports/tool_report.md", "phase2/stage1/rtl/result.v", "input/docs/oracle/requirements.md",
+    "input/docs/answer.md", "input/docs/scan_ref.md",
+])
+def test_scan_document_sources_do_not_turn_outputs_or_oracles_into_input(inputs, source):
+    project, _, _, ports, _ = inputs
+    _write(project / source, "# Bond map\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `unknown` | input | North |\n")
+    _write(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": [source]}}}))
+
+    sides, _, _ = chip._side_ports(project, ports)
+
+    assert "unknown" not in [name for names in sides.values() for name in names]
+
+
+@pytest.mark.parametrize("source", [
+    "phase1/generated_docs/L9_interface.md",
+    "phase1/input_doc/L9_interface.md",
+    "phase3/stage3/pnr/io_pad_placement_plan.md",
+])
+def test_signal_first_source_role_excludes_canonical_outputs(tmp_path, source):
+    _write(tmp_path / source, "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, scanned = chip._side_ports(tmp_path, ports)
+
+    assert source in scanned
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("source", [
+    "phase1/generated_docs/L9_interface.md",
+    "phase1/input_doc/L9_interface.md",
+    "phase3/stage3/pnr/io_pad_placement_plan.md",
+])
+def test_signal_first_source_role_preserves_legacy_canonical_placement(tmp_path, source):
+    _write(tmp_path / source, "# Pad placement\n"
+           "| Side | Signals |\n|---|---|\n| South | `clk` |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, scanned = chip._side_ports(tmp_path, ports)
+
+    assert source in scanned
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
+def test_signal_first_source_role_accepts_original_standalone_interface(tmp_path):
+    _write(tmp_path / "input/docs/interface.md", "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
+
+
+def test_signal_first_source_role_does_not_borrow_generated_parameter_defaults(tmp_path):
+    _write(tmp_path / "phase1/generated_docs/L9_interface.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 2 | Bus width |\n")
+    _write(tmp_path / "input/docs/interface.md", "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    with pytest.raises(ValueError, match="Unknown pad placement.*WIDTH"):
+        chip._side_ports(tmp_path, ports)
+
+
+def test_signal_first_source_role_original_defaults_ignore_generated_defaults(tmp_path):
+    _write(tmp_path / "phase1/generated_docs/L9_interface.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 2 | Bus width |\n")
+    _write(tmp_path / "input/docs/production_test.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 4 | Bus width |\n\n"
+           "# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["data[3]", "data[2]", "data[1]", "data[0]"], "W": []}
+
+
+@pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
+def test_signal_first_canonical_alias_preserves_original_source_exclusions(tmp_path, target):
+    _write(tmp_path / "input/docs" / target, "# Interface\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    (tmp_path / "input/docs/interface.md").symlink_to(target)
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("target", ["oracle/interface.md", "scan_ref.md"])
+def test_supplemental_pad_sources_check_resolved_names(tmp_path, target):
+    document = tmp_path / "input/docs" / target
+    _write(document, "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    (tmp_path / "input/docs/production_test.md").symlink_to(target)
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides["S"] == []
+    assert sides["N"] == ["clk"]
+
+
+def test_supplemental_pad_parameters_resolve_declared_bus_extent(tmp_path):
+    _write(tmp_path / "input/docs/production_test.md", "# Parameters\n"
+           "| Parameter | Default | Description |\n|---|---|---|\n| `WIDTH` | 4 | Bus width |\n\n"
+           "# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `data[WIDTH-1:0]` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "data": {"direction": "input", "bits": [2, 3, 4, 5]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides["S"] == ["data[3]", "data[2]", "data[1]", "data[0]"]
+
+
+def test_supplemental_pad_parameters_preserve_conflicting_default_refusal(tmp_path):
+    parameters = ("# Parameters\n| Parameter | Default | Description |\n|---|---|---|\n"
+                  "| `WIDTH` | {width} | Bus width |\n")
+    _write(tmp_path / "input/docs/interface.md", parameters.format(width=8))
+    _write(tmp_path / "input/docs/production_test.md", parameters.format(width=4)
+           + "\n# Pad interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    _write(tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json", json.dumps({"fields": {
+        "scan_topology_scan": {"documents_scanned": ["input/docs/production_test.md"]}}}))
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    with pytest.raises(ValueError, match="parameter 'WIDTH'.*two different defaults"):
+        chip._side_ports(tmp_path, ports)
+
+
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+def test_signal_first_fenced_tables_do_not_configure_non_dft_pads(tmp_path, marker):
+    _write(tmp_path / "input/docs/interface.md", marker + "markdown\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `example_signal` | input | South |\n" + marker + "\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+@pytest.mark.parametrize("section", [
+    "Optional test pads", "Future test pads", "Example bond map", "Pads not bonded in this revision",
+])
+def test_signal_first_noncurrent_sections_do_not_configure_non_dft_pads(tmp_path, section):
+    _write(tmp_path / "input/docs/interface.md", "# " + section + "\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": ["clk"], "E": [], "S": [], "W": []}
+
+
+def test_signal_first_section_scope_covers_nested_headings_and_ends_at_sibling(tmp_path):
+    _write(tmp_path / "input/docs/interface.md", "# Future test interface\n"
+           "## Pad interface\n### Signal assignments\n"
+           "| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `example_signal` | input | North |\n\n"
+           "## Another child section\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `another_example` | input | West |\n\n"
+           "# Current chip interface\n| Signal | Direction | Pad side |\n|---|---|---|\n"
+           "| `clk` | input | South |\n")
+    ports = chip._ports({"modules": {"unit": {"ports": {
+        "clk": {"direction": "input", "bits": [2]}}}}}, "unit")
+
+    sides, _, _ = chip._side_ports(tmp_path, ports)
+
+    assert sides == {"N": [], "E": [], "S": ["clk"], "W": []}
 
 
 @pytest.mark.parametrize("constant", [False, True])
@@ -700,7 +1005,8 @@ def test_generated_pad_access_profile_applies_native_current_sizing_at_floorplan
         PDN_VSPACING=1.7, PDN_HSPACING=1.7, PDN_VPITCH=20, PDN_HPITCH=20)
     tech = Path(native["TECH_LEFS"]["*"])
     text = "VERSION 5.8 ;\n" + tech.read_text()
-    for layer, direction in (("upper_vertical", "VERTICAL"), ("upper_horizontal", "HORIZONTAL")):
+    for layer, direction in (("upper_vertical", "VERTICAL"), ("upper_horizontal", "HORIZONTAL"),
+                             ("pad_access", "HORIZONTAL")):
         text += f"LAYER {layer}\n TYPE ROUTING ;\n DIRECTION {direction} ;\n PITCH 1 ;\n" \
             " WIDTH 0.28 ;\n SPACING 0.28 ;\n THICKNESS 0.54 ;\n" \
             f" DCCURRENTDENSITY AVERAGE 0.67 ;\nEND {layer}\n"
@@ -738,7 +1044,7 @@ def test_current_scan_netlist_fits_despite_undercounted_yosys_area(inputs, nativ
     project, config, native, _, _ = inputs
     generated = chip.prepare(project, config)
     pad_lef = Path(native["PAD_LEFS"][0])
-    pad_lef.write_text(pad_lef.read_text().replace("CLASS ENDCAP ;", "CLASS ENDCAP TOPLEFT ;"))
+    pad_lef.write_text(pad_lef.read_text().replace("CLASS ENDCAP BOTTOMLEFT ;", "CLASS ENDCAP TOPLEFT ;"))
     netlist = project / "scan.v"
     netlist.write_text("module unit(input clk, si, se, output so); wire [128:0] chain;\n"
         "assign chain[0]=si; sky130_fd_sc_hd__inv_1 output_inv(.A(chain[128]),.Y(so));\n" + "\n".join(
@@ -836,6 +1142,8 @@ def test_native_timing_environment_and_driving_cells_reach_sdc(inputs):
                   TIME_DERATING_CONSTRAINT=5, MAX_FANOUT_CONSTRAINT=4,
                   MAX_TRANSITION_CONSTRAINT=3, MAX_CAPACITANCE_CONSTRAINT=0.2, OUTPUT_CAP_LOAD=10,
                   SYNTH_DRIVING_CELL="data_driver/Y", SYNTH_CLK_DRIVING_CELL="clock_driver/Z")
+    config.update(MAX_FANOUT_CONSTRAINT=4, MAX_TRANSITION_CONSTRAINT=3,
+                  MAX_CAPACITANCE_CONSTRAINT=0.2)
     result = chip.prepare(project, config)
     text = Path(result["PNR_SDC_FILE"]).read_text()
     assert "set_timing_derate -late 1.05" in text
@@ -843,8 +1151,7 @@ def test_native_timing_environment_and_driving_cells_reach_sdc(inputs):
     assert "set_clock_uncertainty [sta::time_sta_ui [expr {0.25 * 1e-9}]]" in text
     assert "set_clock_transition [sta::time_sta_ui [expr {0.15 * 1e-9}]]" in text
     assert "set_max_transition [sta::time_sta_ui [expr {3 * 1e-9}]] [current_design]" in text
-    assert "set_max_capacitance [sta::capacitance_sta_ui [expr {0.2 * 1e-12}]] $_chip_core_pins" in text
-    assert "set_max_capacitance [sta::capacitance_sta_ui [expr {0.2 * 1e-12}]] [current_design]" not in text
+    assert "set_max_capacitance [sta::capacitance_sta_ui [expr {0.2 * 1e-12}]] [current_design]" in text
     assert "set_load [sta::capacitance_sta_ui [expr {10 * 1e-15}]]" in text
     assert "set_driving_cell" not in text
     assert "_chip_pad_max" not in text and "_chip_pad_min" not in text
@@ -872,13 +1179,20 @@ def test_native_core_cap_limit_and_pad_liberty_limit_both_remain(tmp_path, hiera
         pin (PAD) { direction : input; capacitance : 3.12; }
         pin (Y) { direction : output; function : "PAD"; max_capacitance : 1; }
       }
-      cell (buffer) {
-        pin (A) { direction : input; capacitance : 0.01; }
-        pin (Z) { direction : output; function : "A"; max_capacitance : 1; }
-      }
       cell (driver) {
         pin (A) { direction : input; capacitance : 0.28; }
         pin (PAD) { direction : output; function : "A"; max_capacitance : 4; }
+      }
+    }''')
+    core_library = tmp_path / "core.lib"
+    core_library.write_text('''library (core) {
+      delay_model : table_lookup; time_unit : "1ns";
+      voltage_unit : "1V"; current_unit : "1mA";
+      capacitive_load_unit (1,pf);
+      nom_voltage : 5; nom_temperature : 25; nom_process : 1;
+      cell (buffer) {
+        pin (A) { direction : input; capacitance : 0.28; }
+        pin (Z) { direction : output; function : "A"; max_capacitance : 1; }
       }
     }''')
     netlist = tmp_path / "chip.v"
@@ -898,16 +1212,17 @@ def test_native_core_cap_limit_and_pad_liberty_limit_both_remain(tmp_path, hiera
     ports = [{"name": name, "direction": direction, "indexed": False}
              for name, direction in (("bond_in", "input"), ("bond_out", "output"))]
     config = {"PDK": "gf180mcuD", "CLOCK_PORT": ["bond_in"], "CLOCK_PERIOD": 24, "IO_DELAY_CONSTRAINT": 20,
-              "MAX_CAPACITANCE_CONSTRAINT": .2, "OUTPUT_CAP_LOAD": 3530}
+              "MAX_CAPACITANCE_CONSTRAINT": .2, "OUTPUT_CAP_LOAD": 3530, "LIB": [str(core_library)]}
     sdc = tmp_path / "constraints.sdc"
-    sdc.write_text(chip._sdc(tmp_path, config, ports))
+    sdc.write_text(chip._sdc(tmp_path, config, ports, declared=set()))
     script = tmp_path / "check.tcl"
-    script.write_text(f'''read_liberty {{{library}}}
+    script.write_text(f'''read_liberty {{{core_library}}}
+read_liberty {{{library}}}
 read_verilog {{{netlist}}}
 link_design chip
 read_sdc {{{sdc}}}
 puts CORE_AND_PAD_LIMITS
-report_check_types -max_capacitance
+report_check_types -max_capacitance -violators
 set_load 4.5 [get_ports bond_out]
 puts PAD_OWN_LIMIT_VIOLATION
 report_check_types -max_capacitance -violators
@@ -919,9 +1234,17 @@ exit
     assert "Error" not in process.stdout + process.stderr
     assert any("core_buf/Z" in line and "0.20" in line and "VIOLATED" in line
                for line in first.splitlines()), process.stdout
+    assert any("pad_in/Y" in line and "0.20" in line and "VIOLATED" in line
+               for line in first.splitlines()), process.stdout
     assert not any(pad_pin in line and "VIOLATED" in line for line in first.splitlines()), process.stdout
     assert any(pad_pin in line and "4.00" in line and "VIOLATED" in line
                for line in second.splitlines()), process.stdout
+    sdc.write_text(chip._sdc(tmp_path, config, ports, declared={"MAX_CAPACITANCE_CONSTRAINT"}))
+    process = subprocess.run([sta, "-no_init", "-no_splash", "-exit", script],
+                             capture_output=True, text=True, check=True)
+    first = process.stdout.split("PAD_OWN_LIMIT_VIOLATION")[0]
+    assert any(pad_pin in line and "0.20" in line and "VIOLATED" in line
+               for line in first.splitlines()), process.stdout
 
 
 @pytest.mark.parametrize("declared", [None, "0.23"])
@@ -1108,6 +1431,15 @@ def test_prepare_connects_core_supply_pad_access_layers(inputs, access, vertical
     if ring:
         native["PDN_CORE_VERTICAL_LAYER"] = ring
     target = ring or vertical
+    tech = Path(native["TECH_LEFS"]["*"])
+    layers = {access: "HORIZONTAL", vertical: "VERTICAL", horizontal: "HORIZONTAL",
+              "signal_access": "HORIZONTAL"}
+    if ring:
+        layers[ring] = "VERTICAL"
+    tech.write_text("VERSION 5.8 ;\n" + tech.read_text() + "".join(
+        f"LAYER {layer}\n TYPE ROUTING ;\n DIRECTION {direction} ;\n"
+        f" PITCH 1 ;\n WIDTH 0.28 ;\nEND {layer}\n"
+        for layer, direction in layers.items()) + "END LIBRARY\n")
     lef = Path(native["PAD_LEFS"][0])
     text = lef.read_text()
     for pin, use, layer in (("VSS", "GROUND", access), ("VDD", "POWER", vertical),
@@ -1793,3 +2125,112 @@ quit -noprompt
     assert {"A", "Y"} <= ports, spice
     assert ("CORE_POWER" in ports) is (step_id != "Magic.SpiceExtraction"), spice
     assert any(line.startswith("X") and "CORE_POWER" in line for line in spice.splitlines()), spice
+
+
+@pytest.mark.parametrize("declared_global", [False, True])
+def test_native_default_slew_scope_keeps_core_faces_and_explicit_global_limits(tmp_path, declared_global):
+    import shutil
+    import subprocess
+
+    sta = shutil.which("sta")
+    if sta is None:
+        pytest.skip("Native OpenSTA required for slew scope checks")
+    header = '''delay_model : table_lookup; time_unit : "1ns";
+      voltage_unit : "1V"; current_unit : "1mA";
+      capacitive_load_unit (1,pf);
+      nom_voltage : 1; nom_temperature : 25; nom_process : 1;
+      default_fanout_load : 1;
+      lu_table_template (edge) {
+        variable_1 : input_net_transition; index_1 ("0.1, 2");
+      }
+    '''
+
+    def buffer(name, source, sink, slew):
+        return f'''cell ({name}) {{
+          pin ({source}) {{ direction : input; capacitance : 0.15; max_transition : 25; }}
+          pin ({sink}) {{ direction : output; function : "{source}"; max_transition : 25;
+            timing () {{ related_pin : "{source}"; timing_sense : positive_unate;
+              cell_rise (edge) {{ values ("0.1, 0.1"); }}
+              cell_fall (edge) {{ values ("0.1, 0.1"); }}
+              rise_transition (edge) {{ values ("{slew}, {slew}"); }}
+              fall_transition (edge) {{ values ("{slew}, {slew}"); }}
+            }}
+          }}
+        }}'''
+
+    core = _write(tmp_path / "arbitrary-core-filename.lib",
+                  "library (logic_corner) {" + header + buffer("buffer", "A", "Z", 1)
+                  + buffer("repair_buffer", "A", "Z", 1) + "}")
+    pad = _write(tmp_path / "unrelated-pad-filename.lib", "library (pad_corner) {" + header
+                 + buffer("receiver", "PAD", "Y", 1) + buffer("driver", "A", "PAD", 1.2) + "}")
+    netlist = _write(tmp_path / "chip.v", '''module chip(input bond_in, output bond_out);
+      wire a, b;
+      receiver pad_in(.PAD(bond_in), .Y(a));
+      buffer core_buf(.A(a), .Z(b));
+      wire extra_input, extra_output, extra_core;
+      buffer extra_sink_input(.A(a), .Z(extra_input));
+      buffer extra_sink_output(.A(b), .Z(extra_output));
+      buffer extra_sink_core(.A(b), .Z(extra_core));
+      driver pad_out(.A(b), .PAD(bond_out));
+    endmodule''')
+    config = {"PDK": "neutral", "CLOCK_PORT": ["bond_in"], "CLOCK_PERIOD": 24,
+              "IO_DELAY_CONSTRAINT": 20, "MAX_TRANSITION_CONSTRAINT": .75,
+              "MAX_FANOUT_CONSTRAINT": 1, "MAX_CAPACITANCE_CONSTRAINT": 0.2,
+              "LIB": {"*": [str(core)]}}
+    ports = [{"name": name, "direction": direction, "indexed": False}
+             for name, direction in (("bond_in", "input"), ("bond_out", "output"))]
+    sdc = _write(tmp_path / "constraints.sdc", chip._sdc(
+        tmp_path, config, ports, declared={"MAX_TRANSITION_CONSTRAINT", "MAX_FANOUT_CONSTRAINT",
+                                          "MAX_CAPACITANCE_CONSTRAINT"} if declared_global else set()))
+    script = _write(tmp_path / "check.tcl", f'''read_liberty {{{core}}}
+read_liberty {{{pad}}}
+read_verilog {{{netlist}}}
+link_design chip
+read_sdc {{{sdc}}}
+set_input_transition 0.1 [get_ports bond_in]
+set_propagated_clock [all_clocks]
+make_net repaired
+make_instance inserted logic_corner/repair_buffer
+disconnect_pin b pad_out/A
+disconnect_pin b extra_sink_output/A
+connect_pin b inserted/A
+connect_pin repaired inserted/Z
+connect_pin repaired pad_out/A
+connect_pin repaired extra_sink_output/A
+report_check_types -max_slew -max_fanout -max_capacitance -violators
+exit
+''')
+    run = subprocess.run([sta, "-no_init", "-no_splash", "-exit", script],
+                         capture_output=True, text=True, check=True)
+    text = run.stdout + run.stderr
+    assert "Error" not in text, text
+    rows = [row.split() for row in text.splitlines() if "(VIOLATED)" in row]
+    assert any(row[:2] == ["core_buf/Z", "0.75"] for row in rows), text
+    assert any(row[:2] == ["pad_in/Y", "0.75"] for row in rows), text
+    assert any(row[:2] == ["pad_out/PAD", "0.75"] for row in rows) == declared_global, text
+    assert any(row[0] == "core_buf/Z" and float(row[1]) == 1 for row in rows), text
+    assert any(row[0] == "pad_in/Y" and float(row[1]) == 1 for row in rows), text
+    for limit in (0.75, 0.2, 1):
+        assert any(row[0] == "inserted/Z" and float(row[1]) == limit for row in rows), text
+
+
+def test_ring_discovers_connector_across_selected_model_files(tmp_path, monkeypatch):
+    definitions = _write(tmp_path / 'definitions.v', '`define BRIDGE_PORTS VCCHIB,VCCD,VSWITCH,VDDIO\n')
+    connector = _write(tmp_path / 'connector.v',
+        'module lib__bridge(`BRIDGE_PORTS);\n'
+        'inout VCCHIB,VCCD,VSWITCH,VDDIO;\n'
+        'assign VCCHIB=VCCD; assign VSWITCH=VDDIO; endmodule\n')
+    calls = []
+    monkeypatch.setattr(chip, '_side_ports', lambda *_: ({s: [] for s in chip.SIDES}, {}, []))
+    def resolve(*args, ring_implementation, **kwargs):
+        calls.append(ring_implementation['connector_masters'])
+        return [], {'ring_rails_without_bond': ['VCCHIB']}, None
+    monkeypatch.setattr(chip.electrical, 'resolve_supply_pad_pair', resolve)
+    monkeypatch.setattr(chip.electrical, 'connect_bonded_ring_rails', lambda *a, **k: None)
+    library = {'classes': {'lib__bridge': 'PAD AREAIO'}, 'sizes': {},
+               'roles': {}, 'prefix': 'lib__', 'sources': {}, 'terminals': {},
+               'libs': [], 'root': str(tmp_path), 'pdk': 'test',
+               'verilog': [definitions, connector], 'conflicts': {}, 'cells': {}}
+    native = {'VDD_PIN': 'VPWR', 'GND_PIN': 'VGND', 'LIB': ['core.lib']}
+    chip._ring(tmp_path, native, [], library)
+    assert calls == [[], ['lib__bridge']]

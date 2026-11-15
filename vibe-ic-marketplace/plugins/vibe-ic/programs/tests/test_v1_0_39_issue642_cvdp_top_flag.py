@@ -145,7 +145,7 @@ def test_id_derived_mismatch_passes_with_warn_no_prompts(tmp_path):
                            "output b);\n  assign b = a;\nendmodule\n```\n"}])
     assert recs[0]["verdict"] == "PASS"
     assert "cvdp_copilot_16qam_mapper_0001" in passed
-    assert any("module-name-conformance" in n
+    assert not any("module-name-conformance" in n
                for n in recs[0].get("notes", []))
     # advisory → no hard-block field recorded
     assert "filename_conformance" not in recs[0]
@@ -160,7 +160,7 @@ def test_id_derived_advisory_note_is_clearly_advisory(tmp_path):
         "completion": _V + "module bus_arbiter(input a, output b);\n"
                            "  assign b = a;\nendmodule\n```\n"}])
     note = " ".join(recs[0].get("notes", []))
-    assert "advisory" in note
+    assert "module-name-conformance" not in note
 
 
 # ── (C) STRENGTHEN + NO-LEAK: prompt-derived names still hard-block ───────────

@@ -1,0 +1,11 @@
+Design a module named unit.
+Implement a multiply-accumulate unit. On posedge clk, acc becomes acc+a*b. Both operands use two’s complement. The reset is synchronous active-high and resets acc to zero, with reset priority.
+Module name:
+ unit
+### Input Ports
+- clk (1-bit): Clock signal.
+- reset (1-bit): Reset signal.
+- a (3-bit): operand.
+- b (3-bit): operand.
+### Output Ports
+- acc (6-bit): accumulator.

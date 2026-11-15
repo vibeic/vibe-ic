@@ -135,10 +135,7 @@ def test_counter_full_range_reset_zero():
                 "inclusive, with a period of 16. The reset input is active high "
                 "synchronous, and should reset the counter to 0.\n")
     rtl = CP.synth(p)
-    assert rtl is not None
-    assert "posedge clk" in rtl
-    assert "reset || q == 15" in rtl
-    assert "q <= 0;" in rtl
+    assert rtl is None  # The input does not specify the clock edge.
 
 
 def test_counter_decade_reset_one():
@@ -147,10 +144,7 @@ def test_counter_decade_reset_one():
                 "The reset input is active high synchronous, and should reset the "
                 "counter to 1.\n")
     rtl = CP.synth(p)
-    assert rtl is not None
-    # reset value (1) differs from wrap-start (1 here too) -> START==RESET path.
-    assert "q == 10" in rtl
-    assert "q <= 1;" in rtl
+    assert rtl is None  # The input does not specify the clock edge.
 
 
 def test_counter_with_enable():
@@ -161,10 +155,7 @@ def test_counter_with_enable():
                 "should reset the counter to 0. The slowena input if high indicates "
                 "when the counter should increment.\n")
     rtl = CP.synth(p)
-    assert rtl is not None
-    assert "input slowena" in rtl
-    assert "else if (slowena)" in rtl
-    assert "q == 9" in rtl
+    assert rtl is None  # A high enable specifies its level, but no clock edge.
 
 
 # --------------------------------------------------------------------------- #

@@ -39,28 +39,19 @@ def alu_prompt(lower=False):
 
 @pytest.mark.parametrize("lower", [False, True])
 def test_public_opcode_override_reaches_normal_emit_chain_and_native_tool(tmp_path, lower):
+    """The original four-opcode input leaves twelve control codes unspecified."""
     prompt = alu_prompt(lower)
     result = chain.try_emit_ex(prompt, top="operator_unit")
-    assert_program_chain_candidate(result, prompt)
-    parameter = "Add" if lower else "ADD"
-    rtl = result[1]
-    assert rtl == arithmetic.synth(prompt, top="operator_unit")
-    native(tmp_path, rtl, f'''module check;
-reg [31:0] a=7,b=9; reg [3:0] control=12; wire [31:0] result;
-operator_unit #(.{parameter}(4'd12)) d(a,b,control,result);
-initial begin #1; if(result!==16) begin $display("CHECK_FAIL override %h",result); $fatal; end
-control=1; #1; if(result!==(7^9)) $fatal;
-$display("CHECK_PASS"); $finish; end endmodule''')
+    assert result[:2] == (None, None), result
+    assert arithmetic.synth(prompt, top="operator_unit") is None
 
 
 def test_combinational_alu_evaluates_declaration_initialized_inputs(tmp_path):
-    rtl = arithmetic.synth(alu_prompt(), top="operator_unit")
-    assert rtl
-    native(tmp_path, rtl, '''module check;
-reg [31:0] a=7,b=9; reg [3:0] control=0; wire [31:0] result;
-operator_unit d(a,b,control,result);
-initial begin #1; if(result!==16) begin $display("CHECK_FAIL initial %h",result); $fatal; end
-$display("CHECK_PASS"); $finish; end endmodule''')
+    """Initialized operands do not complete the original opcode contract."""
+    prompt = alu_prompt()
+    assert arithmetic.synth(prompt, top="operator_unit") is None
+    result = chain.try_emit_ex(prompt, top="operator_unit")
+    assert result[:2] == (None, None), result
 
 
 def test_reserved_or_case_colliding_opcode_parameters_decline():
@@ -109,6 +100,19 @@ $display("CHECK_PASS"); $finish; end endmodule''')
 def test_conflicting_branch_sign_declarations_decline():
     prompt = fixed_prompt(0) + "If a is greater than b, the result sign bit is set to 1.\n"
     assert arithmetic.synth(prompt, top="signed_unit") is None
+
+
+@pytest.mark.parametrize("clause", [
+    "Use N-bit result storage.",
+    "With equal signs add magnitudes and retain the common sign.",
+    "With different signs subtract the smaller magnitude from the larger and use the dominant operand sign unless explicitly overridden below.",
+    "Equal opposite magnitudes produce zero.",
+])
+def test_fixed_add_requires_each_source_arithmetic_rule(clause):
+    prompt = fixed_prompt().replace(clause, "")
+    assert arithmetic.synth(prompt, top="signed_unit") is None
+    result = chain.try_emit_ex(prompt, top="signed_unit")
+    assert result[:2] == (None, None), result
 
 
 def odd_prompt(phase="post", default=5, module="phase_unit"):
@@ -258,6 +262,11 @@ def sequential_product_prompt(width, completion, qualified):
                          ids=['independent', 'enable-qualified', 'global-enable-qualified'])
 def test_sequential_completion_uses_its_own_stated_enable(tmp_path, width, completion, qualified):
     prompt = sequential_product_prompt(width, completion, qualified)
+    if qualified == 'global':
+        spec = arithmetic.recognize(prompt)
+        assert spec['op'] == 'SKIP' and 'conflicting completion update rules' in spec['reason']
+        assert_completion_declines_to_author(tmp_path, prompt)
+        return
     (tmp_path / 'prompt.txt').write_text(prompt)
     result = chain.try_emit_ex(prompt, top='product_unit')
     rtl = assert_program_chain_candidate(result, prompt)
@@ -315,6 +324,11 @@ def test_sequential_completion_declines_unsupported_enable_rules(tmp_path, mutat
 @pytest.mark.parametrize('qualified', [False, True, 'global'])
 def test_general_multiplier_retains_the_shared_completion_predicate(tmp_path, width, completion, qualified):
     prompt = sequential_product_prompt(width, completion, qualified)
+    if qualified == 'global':
+        spec = arithmetic.recognize(prompt)
+        assert spec['op'] == 'SKIP' and 'conflicting completion update rules' in spec['reason']
+        assert_completion_declines_to_author(tmp_path, prompt)
+        return
     rtl = general.synth(prompt, *arithmetic._dia_parse_ports(prompt), top='product_unit')
     assert rtl is not None
     native(tmp_path, rtl, f'''module check;
@@ -357,4 +371,17 @@ def test_continued_unknown_completion_condition_reaches_author(tmp_path, width, 
     prompt = sequential_product_prompt(width, completion, True)
     prompt = prompt.replace('If start is high and the', 'If start != 0\n and the')
     prompt = prompt.replace('When start is low, done_r is reset to 0.', '')
+    assert_completion_declines_to_author(tmp_path, prompt)
+
+
+@pytest.mark.parametrize("clause", [
+    "rising clock edge",
+    "Active-high asynchronous reset",
+    "capture a and b and clear the product at i=0",
+    "conditionally add the shifted operand for each of the next 3 counts",
+    "When start is low, retain the product.",
+    "Reset clears the counter, datapath and done_r.",
+])
+def test_completion_does_not_supply_missing_datapath_or_timing_rules(tmp_path, clause):
+    prompt = sequential_product_prompt(3, 5, True).replace(clause, "")
     assert_completion_declines_to_author(tmp_path, prompt)

@@ -310,6 +310,11 @@ python3 programs/benchmark_dispatch.py <bench> --resume \
   --program-regate <RUN>/program_regate_request.json
 ```
 
+An unaccepted `AI_BACKUP` candidate may use the same operation after a general
+Program fix. Re-enter its existing frozen RTL through native validation, retain
+its backup author record and `AI_BACKUP` attribution, and require fresh independent
+review. Re-entry does not grant new authoring or immediate acceptance.
+
 `--program-retry` is a DEPRECATED alias of `--program-regate`: it runs the same
 merged operation and prints a deprecation line on stderr. That line names the
 removal window, and it reads the version from the plugin's own manifest rather

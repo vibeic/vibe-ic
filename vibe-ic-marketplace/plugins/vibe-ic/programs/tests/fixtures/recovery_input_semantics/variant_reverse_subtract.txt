@@ -1,0 +1,9 @@
+Design a module named unit.
+Implement a combinational unsigned subtractor. result = b - a, retaining the low four bits.
+Module name:
+ unit
+Input ports:
+ a[3:0]: operand.
+ b[3:0]: operand.
+Output ports:
+ result[3:0]: difference.

@@ -585,14 +585,39 @@ def _klayout_lvs_runset_runner(deck: str, gds: str, netlist: str, block: str,
                                  f"port list — nothing to bind pins to")}
     cmp_sp = work / f"{block}_lvs_source.spice"
     topology_path = Path(netlist).parent / "topology.json"
+
+    def magic_runner(script_text: str) -> str:
+        from analog_a7_post_layout_emit import layout_tech
+        from analog_a8_hardmacro_emit import magicrc_for
+        tech = layout_tech(Path(netlist).parent).stem
+        if container == "host":
+            root = os.environ.get("PDK_ROOT", "")
+        else:
+            rc, root, _ = _docker_exec_raw(container, 'printf "%s" "${PDK_ROOT:-}"')
+            if rc != 0:
+                raise RuntimeError("selected runtime did not answer PDK_ROOT")
+        magicrc = magicrc_for(root.strip(), "" if container == "host" else container, tech)
+        script_path = work / f"{block}_mos_widths.tcl"
+        script_path.write_text(script_text)
+        rc, out, err = _docker_exec(
+            container, marker=_to_container_path(container, str(script_path)),
+            cmd=f"magic -dnull -noconsole -rcfile {shlex.quote(magicrc)} "
+                f"{shlex.quote(_to_container_path(container, str(script_path)))}")
+        (work / f"{block}_mos_widths.log").write_text(out + err)
+        if rc != 0:
+            raise RuntimeError(f"native MOS width batch exited {rc}")
+        return out
+
     try:
         topology_bytes = (topology_path.read_bytes()
                           if not _prep.role_models(src_text) and topology_path.is_file() else None)
         if topology_bytes is None:
-            prepared, stats = _prep.prepare_source_netlist(src_text, block)
+            prepared, stats = _prep.prepare_source_netlist(src_text, block,
+                                                          magic_runner=magic_runner)
         else:
             prepared, stats = _prep.prepare_source_netlist(src_text, block,
-                                                           topology=json.loads(topology_bytes))
+                                                           topology=json.loads(topology_bytes),
+                                                           magic_runner=magic_runner)
     except (ValueError, TypeError) as exc:
         return None, {"reason": f"comparison topology unavailable: {exc}"}
     if topology_bytes is not None:

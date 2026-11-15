@@ -319,7 +319,7 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
                     "native_inputs": {"delivered_netlist": {'path': str(delivered_netlist.resolve())}}}
     deck.write_text(emit_deck(text, bindings, capture_path))
     status, detail, required = sim._validate_deck(netlist, deck,
-        {"required_measurements": list(bindings.get("measurements", {}))})
+        {"required_measurements": list(bindings.get("measurements", {})), "raw_measurement_labels": True})
     # A native .meas name alone does not establish that its vector is native:
     # e.g. AVG of ``let bound_x=1.2`` is still a fabricated DUT value. Reuse
     # the existing OP expression classifier for every explicit analysis kind.
@@ -328,7 +328,7 @@ def run_measurements(project: Path, netlist: Path, template: Path, bindings: dic
         controls, _ = generator.measurement_commands(name,
             {"analysis": "OP", "expression": binding.get("expression")})
         expression_controls.extend(controls)
-    bound_names = set(sim._measurement_names("\n".join(expression_controls)))
+    bound_names = set(sim._measurement_names("\n".join(expression_controls), raw_labels=True))
     unbound = sorted(set(required) - bound_names)
     if status == "PASS" and unbound:
         status, detail = "NOT_MEASURED", "measurements lack native expressions: " + ", ".join(unbound)

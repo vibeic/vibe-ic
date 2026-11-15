@@ -1,0 +1,9 @@
+Design a module named unit.
+Implement a combinational multiplier. Both operands use two’s complement; product is the exact full product.
+Module name:
+ unit
+Input ports:
+ a[2:0]: operand.
+ b[2:0]: operand.
+Output ports:
+ product[5:0]: full product.

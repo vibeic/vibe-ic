@@ -43,7 +43,9 @@ VOLTS = {"VCCD": 1.8, "VCCHIB": 1.8, "VDDA": 3.3, "VDDIO": 3.3,
 
 
 def _lef(macros: dict) -> str:
-    out = []
+    out = ['VERSION 5.8 ;', 'UNITS\n DATABASE MICRONS 1000 ;\nEND UNITS',
+           'LAYER m5\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n'
+           ' PITCH 1 ;\n WIDTH 0.5 ;\n SPACING 0.5 ;\nEND m5']
     for name, pins in macros.items():
         out.append(f"MACRO {name}\n  CLASS PAD POWER ;\n  SIZE 75 BY 200 ;")
         for pin, use in pins.items():
@@ -75,9 +77,23 @@ def _liberty(volts: dict, cells: dict, nom=None) -> str:
 
 
 def _inputs(lef_text: str):
-    classes = PR.parse_lef_macro_classes(lef_text)
-    sizes = PR.parse_lef_macros(lef_text)
-    roles = PR.parse_lef_pin_roles(lef_text)
+    from vibeic_temp import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="supply-pad-lef-") as directory:
+        lef = Path(directory) / "supply.lef"
+        lef.write_text(lef_text)
+        with PR.lef_database([lef]) as database:
+            units = database.getTech().getDbUnitsPerMicron()
+            masters = [master for library in database.getLibs()
+                       for master in library.getMasters()]
+            classes = {master.getName(): master.getType().replace('_', ' ')
+                       for master in masters}
+            sizes = {master.getName(): (master.getWidth() / units,
+                                       master.getHeight() / units)
+                     for master in masters}
+            roles = {master.getName(): {
+                pin.getName(): (pin.getIoType(), pin.getSigType())
+                for pin in master.getMTerms()} for master in masters}
     return classes, sizes, roles
 
 
@@ -410,10 +426,14 @@ def _resolve_implemented_ring(*, quiet_resistor=True, edit=None):
     if edit:
         choices, model = edit(choices, model)
     classes, sizes, roles = _inputs(lef)
-    return G.resolve_supply_pad_pair(
-        classes, sizes, roles, "lib__", "VPWR", "VGND", {}, SKY_TERMINALS,
-        liberty_texts=[lib], netlist_texts=[spice], core_liberty_text=SKY_CORE,
-        ring_implementation=choices, verilog_texts=[model])
+    import vibeic_temp
+    with vibeic_temp.TemporaryDirectory(prefix="pad_connector_") as folder:
+        path = Path(folder) / "connector.v"
+        path.write_text(model)
+        return G.resolve_supply_pad_pair(
+            classes, sizes, roles, "lib__", "VPWR", "VGND", {}, SKY_TERMINALS,
+            liberty_texts=[lib], netlist_texts=[spice], core_liberty_text=SKY_CORE,
+            ring_implementation=choices, verilog_models=[path])
 
 
 def test_implementation_masters_do_not_replace_the_pdk_core_pair():
@@ -555,3 +575,20 @@ def test_resistive_bond_and_core_rail_keep_distinct_electrical_nets():
             fed = entry['derivation']['fed_rail']
             assert f'.{bond}({entry["port"]})' in wrapper
             assert f'.{fed}({entry["grid_net"]})' in wrapper
+
+
+@pytest.mark.parametrize('shared_header', [False, True])
+def test_selected_connector_models_share_preprocessor_context(tmp_path, shared_header):
+    lef, liberty, spice, model, choices = _implemented_ring()
+    definitions = tmp_path / 'definitions.v'
+    connector = tmp_path / 'connector.v'
+    definitions.write_text('`define BRIDGE_PORTS VCCHIB,VCCD,VSWITCH,VDDIO\n')
+    connector.write_text(model.replace('VCCHIB,VCCD,VSWITCH,VDDIO)', '`BRIDGE_PORTS)')
+                         if shared_header else model)
+    classes, sizes, roles = _inputs(lef)
+    _, plan, _ = G.resolve_supply_pad_pair(
+        classes, sizes, roles, 'lib__', 'VPWR', 'VGND', {}, SKY_TERMINALS,
+        liberty_texts=[liberty], netlist_texts=[spice], core_liberty_text=SKY_CORE,
+        ring_implementation=choices, verilog_models=[definitions, connector])
+    assert plan['ring_rail_bond_paths']['VCCHIB']['connector_master'] == 'lib__bridge'
+    assert plan['ring_rail_bond_paths']['VSWITCH']['connector_master'] == 'lib__bridge'

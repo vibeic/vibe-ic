@@ -1,0 +1,10 @@
+Design a module named unit.
+Keep the running maximum of unsigned data_in. On posedge clk, peak becomes the larger of peak and data_in. The reset is synchronous active-high and resets peak to zero, with reset priority.
+Module name:
+ unit
+### Input Ports
+- clk (1-bit): Clock signal.
+- reset (1-bit): Reset signal.
+- data_in (3-bit): data.
+### Output Ports
+- peak (3-bit): maximum.

@@ -89,3 +89,15 @@ register bindings and Phase 1 PASS (4.566 s). Limits and waivers are unchanged.
 `pwm4-table-parser-outcomes-unit-i0476-oai` passed 35 tests, including command
 header variants, address/offset/non-English register headers, and a genuinely
 missing register that remains ABSENT_FROM_L4.
+
+## Captured rule — An unresolved symbolic width is not a scalar declaration
+
+When the input explicitly gives a symbolic width, a failed numeric parse does
+not establish width 1. Retain the symbolic or unresolved cardinality until the
+current input or a source-bound native measurement of the complete declared port
+resolves it.
+Check width, msb and lsb in L1 and every L9 consumer projection against that same
+source. Inspect the owning table even when it has no package-position column;
+a correction for package tables does not establish that this other path is sound.
+Report an unsupported scalar fallback as a source-meaning finding rather than
+inventing numeric geometry or treating an unknown width as a measured scalar.
