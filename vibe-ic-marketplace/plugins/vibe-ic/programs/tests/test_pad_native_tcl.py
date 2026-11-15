@@ -52,3 +52,44 @@ def test_failed_native_config_cannot_adopt_its_partial_assignments(tmp_path):
     config.write_text('set ::env(PAD_CORNER) "partial"\nerror "model absent"\n')
     with pytest.raises(pads.AssignmentError, match='model absent'):
         pads.PdkDeclarations([config])
+
+
+def test_assignment_cli_uses_the_native_tcl_runtime_when_host_lacks_it(tmp_path, monkeypatch):
+    import importlib.util
+    import json
+    import pytest
+    if importlib.util.find_spec('tkinter') is not None:
+        pytest.skip('requires host without the native Tcl Python binding')
+    import pad_assignment_gen
+    import test_io_pad_chip_top_gen as fixtures
+    project = fixtures._project(tmp_path)
+    root = tmp_path / 'pdk'
+    cfg = root / 'testpdk' / 'libs.tech' / 'native' / 'fixture_io' / 'config.tcl'
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('set ::env(PAD_SITE_NAME) "native_site"\n')
+    report = project / 'report.json'
+    pad_assignment_gen.main([str(project), '--pdk-root', str(root), '--pdk', 'testpdk', '--json', str(report)])
+    result = json.loads(report.read_text())
+    assert str(cfg) in result['provenance']['PAD_SITE_NAME']
+
+
+def test_explicit_pad_library_selector_reaches_native_discovery(tmp_path):
+    flow = tmp_path / 'pdk' / 'proc' / 'libs.tech' / 'native'
+    first = flow / 'first_io' / 'config.tcl'
+    selected = flow / 'selected_io' / 'config.tcl'
+    first.parent.mkdir(parents=True)
+    selected.parent.mkdir()
+    first.write_text('set ::env(PAD_CORNER) first\n')
+    selected.write_text('set ::env(PAD_CORNER) selected\n')
+    (flow / 'config.tcl').write_text(
+        'if {![info exists ::env(PAD_CELL_LIBRARY)]} {set ::env(PAD_CELL_LIBRARY) first_io}\n')
+    found = pads.discover_io_library_configs(
+        str(tmp_path / 'pdk'), 'proc', context={'PAD_CELL_LIBRARY': 'selected_io'})
+    assert found == [selected]
+
+
+def test_project_outputs_are_not_reported_as_pdk_declarations(tmp_path):
+    config = tmp_path / 'config.tcl'
+    config.write_text('# no PDK declarations\n')
+    result = pads.pad_config(config, {'PAD_CORNER': 'project_value'})
+    assert 'PAD_CORNER' not in result['values']
