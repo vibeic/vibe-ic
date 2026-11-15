@@ -338,6 +338,8 @@ def consume(project: Path | None, report: dict, asil, min_dc):
     if asil and asil not in fi.ASIL_LEVELS:
         return {"gate": "fmeda_coverage_check", "passed": False, "verdict": "FAIL",
                 "reason": f"Unknown ASIL: {asil}"}
+    if min_dc is None and project is not None and (project / MANIFEST).is_file():
+        min_dc = load_json(project / MANIFEST).get("min_dc")
     floor = fi.asil_floor(asil, min_dc)
     rows = report.get("mechanisms") or [report]
     measured = report.get("measured", True) and all(

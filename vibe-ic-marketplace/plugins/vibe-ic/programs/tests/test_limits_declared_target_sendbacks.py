@@ -75,15 +75,16 @@ def stuck_at_project(project, targets):
     path.write_text(json.dumps({'coverage_pct': 80, 'atpg_exit': 0}))
 
 
-@pytest.mark.parametrize('targets,expected', [([98], 1), ([70], 0), ([70, 90], 1), ([], 0)])
+@pytest.mark.parametrize('targets,expected', [([98], 1), ([70], 0), ([70, 90], 1), ([98, None], 1), ([70, None], 2), ([], 0)])
 def test_standalone_atpg_uses_the_flows_l22_targets(tmp_path, targets, expected):
     import flow_atpg
     stuck_at_project(tmp_path, targets)
     checks = flow_atpg.declared_stuck_at_checks(tmp_path)
     if targets:
-        assert {c['limit']['min'] for c in checks} == set(targets)
+        assert {c['limit']['min'] for c in checks if isinstance(c['limit'], dict)} == {target for target in targets if target is not None}
     result = subprocess.run([sys.executable, str(PROGRAMS / 'dft_atpg_coverage_check.py'), str(tmp_path)],
                             capture_output=True, text=True)
+    json.loads(result.stdout)
     assert result.returncode == expected, result.stdout + result.stderr
 
 
@@ -95,6 +96,7 @@ def test_standalone_atpg_keeps_conflicting_literal_minima(tmp_path, value, expec
     (tmp_path / 'reports/phase2/dft/coverage.json').write_text(json.dumps({'coverage_pct': value, 'atpg_exit': 0}))
     result = subprocess.run([sys.executable, str(PROGRAMS / 'dft_atpg_coverage_check.py'), str(tmp_path)],
                             capture_output=True, text=True)
+    json.loads(result.stdout)
     assert result.returncode == expected, result.stdout + result.stderr
 
 
@@ -102,6 +104,7 @@ def test_unresolved_l22_target_is_not_treated_as_no_target(tmp_path):
     stuck_at_project(tmp_path, [None])
     result = subprocess.run([sys.executable, str(PROGRAMS / 'dft_atpg_coverage_check.py'), str(tmp_path)],
                             capture_output=True, text=True)
+    json.loads(result.stdout)
     assert result.returncode == 2, result.stdout + result.stderr
     assert json.loads(result.stdout)['verdict'] == 'NOT_MEASURED'
 
@@ -111,6 +114,7 @@ def test_native_atpg_error_still_fails_with_unresolved_target(tmp_path):
     (tmp_path / 'reports/phase2/dft/coverage.json').write_text(json.dumps({'coverage_pct': 80, 'atpg_exit': 17}))
     result = subprocess.run([sys.executable, str(PROGRAMS / 'dft_atpg_coverage_check.py'), str(tmp_path)],
                             capture_output=True, text=True)
+    json.loads(result.stdout)
     assert result.returncode == 1, result.stdout + result.stderr
 
 
@@ -126,6 +130,7 @@ def test_fmeda_consumer_keeps_manifest_target_without_an_asil_default(tmp_path, 
     result = subprocess.run([sys.executable, str(PROGRAMS / 'fmeda_coverage_check.py'), str(tmp_path)],
                             capture_output=True, text=True)
     assert result.returncode == expected, result.stdout + result.stderr
+    assert ('[PASS]' if expected == 0 else '[FAIL]') in result.stdout
 
 
 @pytest.mark.parametrize('partial', ['absent', 'stopped'])
@@ -153,3 +158,24 @@ def test_a7_partial_population_handles_absent_limit_and_keeps_declared_failures(
     record = json.loads((project / 'phase3/analog/blk/a7_post_layout.json').read_text())
     assert record['result'] == ('REFUSED' if expected == 1 else 'NOT_MEASURED')
     assert record['compared_specs_count'] == 1
+
+
+def test_fmeda_native_failure_is_preserved_with_a_manifest_target(tmp_path):
+    import fmeda_coverage_check as reader
+    manifest = tmp_path / 'phase2/stage1/fmeda_mechanisms.json'
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({'min_dc': 40}))
+    report = {'measured': False, 'verdict': 'FAIL', 'reason': 'native hierarchy exit 1'}
+    assert reader.check(report, None, None, tmp_path)['verdict'] == 'FAIL'
+
+
+@pytest.mark.parametrize('target,expected', [(98, 'FAIL'), (None, 'NOT_MEASURED')])
+def test_existing_transition_signoff_caller_keeps_l22_limit_or_unresolved_obligation(tmp_path, target, expected):
+    import dft_signoff_check as reader
+    document(tmp_path, 'L22_VERIFICATION_PLAN.json', {'coverage_goals': [{
+        'name': 'Transition fault coverage', 'target_pct': target, 'signoff_gate': True}]})
+    report = tmp_path / 'reports/phase2/dft/coverage.json'
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({'coverage_pct': 80, 'atpg_exit': 0, 'transition': {
+        'supported': True, 'engine_limited': False, 'coverage_pct': 80}}))
+    assert reader.audit(tmp_path)['transition']['status'] == expected

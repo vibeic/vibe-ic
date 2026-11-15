@@ -628,10 +628,26 @@ def audit(project: Path,
         except Exception:
             rpt_text = None
 
-    if foundry_floor is None:
-        from flow_atpg import coverage_target
-        foundry_floor = coverage_target(project, "final_test_pattern_coverage")
     result = evaluate(coverage_json, rpt_text, foundry_floor=foundry_floor)
+    if foundry_floor is None:
+        from flow_atpg import _standalone_coverage_checks
+        from flow_engine import measure
+        metric = "final_test_pattern_coverage"
+        checks = _standalone_coverage_checks(project, metric)
+        observed = measure(checks, {metric: result["measured_coverage_pct"]}, {}, {"always": True}, project)
+        result["declared_checks"] = observed
+        targets = [c["limit"]["min"] for c in observed
+                   if isinstance(c.get("limit"), dict) and isinstance(c["limit"].get("min"), (int, float))]
+        if targets:
+            foundry_floor = max(targets)
+            result = evaluate(coverage_json, rpt_text, foundry_floor=foundry_floor)
+            result["declared_checks"] = observed
+        if any(c["status"] == "FAIL" for c in observed):
+            result.update(verdict="FAIL", status="FAIL")
+            result["reasons"].append("Native coverage violates a declared document target")
+        elif any(c["status"] == "NOT_MEASURED" for c in observed) and result["verdict"] != "FAIL":
+            result.update(verdict="NOT_MEASURED", status="NOT_MEASURED")
+            result["reasons"].append("Declared coverage target or its measurement is unresolved")
     # Surface a JSON-parse note as a leading reason if applicable.
     if base.get("reasons_prefix"):
         result["reasons"] = base.pop("reasons_prefix") + result.get("reasons", [])

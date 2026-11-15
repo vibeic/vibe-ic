@@ -616,6 +616,7 @@ def choose_tool(tool: dict, features: dict) -> dict:
 def document_value(project: Path | None, reference: dict) -> Any:
     if project is None:
         return None
+    found = []
     for location in reference.get("paths", []):
         filename, _, pointer = location.partition("#")
         for path in sorted(project.glob(filename)):
@@ -626,9 +627,11 @@ def document_value(project: Path | None, reference: dict) -> Any:
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
             if value not in (None, {}, []):
-                return value
+                if reference.get("metric") == "coverage_targets":
+                    found.append(value)
+                else:
+                    return value
     if reference.get("metric"):
-        found = []
         def visit(value):
             if isinstance(value, dict):
                 if reference["metric"] in value and value[reference["metric"]] is not None:
@@ -640,6 +643,22 @@ def document_value(project: Path | None, reference: dict) -> Any:
                     visit(child)
         for path in sorted((project / "phase1/generated_docs").glob("L*.json")):
             visit(read_json(path))
+        if found and reference["metric"] == "coverage_targets" and all(isinstance(value, dict) for value in found):
+            merged = {}
+            for targets in found:
+                for key, value in targets.items():
+                    key = f"coverage_{key}_pct" if key in {"line", "toggle", "branch", "fsm_state", "fsm_transition"} else key
+                    if value is None or (isinstance(value, dict) and {"min", "max"}.intersection(value)
+                                         and all(value.get(edge) is None for edge in ("min", "max"))):
+                        continue
+                    if key not in merged:
+                        merged[key] = value
+                    elif merged[key] != value:
+                        prior = merged[key]
+                        choices = prior.get("conflicting_bounds", [prior]) if isinstance(prior, dict) else [prior]
+                        if value not in choices:
+                            merged[key] = {"conflicting_bounds": [*choices, value]}
+            return merged
         if found:
             return found[0] if all(value == found[0] for value in found) else {"conflicting_bounds": found}
     return None
@@ -764,7 +783,11 @@ def report_observations(row, directory, native, config, features, project):
             if len(item.get("native_metrics", [])) == 1:
                 checks.append({**item, "metric": item["native_metrics"][0], "limit": limit})
             elif isinstance(limit, dict) and not {"min", "max"}.intersection(limit):
-                checks.extend({**item, "metric": key, "limit": value} for key, value in limit.items())
+                checks.extend({**item, "metric": key, "limit": bound}
+                              for key, value in limit.items()
+                              for bound in ((value.get("conflicting_bounds") or [value])
+                                            if item["metric"] == "coverage_targets" and isinstance(value, dict)
+                                            else [value]))
             else:
                 checks.append({**item, "limit": limit})
     return observations, checks

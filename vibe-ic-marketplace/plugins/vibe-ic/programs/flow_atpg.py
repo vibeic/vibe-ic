@@ -101,13 +101,30 @@ def declared_stuck_at_checks(project, *, config=None, metrics=None):
     return _declared_coverage_checks(project, "final_test_pattern_coverage")
 
 
-def coverage_target(project, metric):
-    """Read the document target for standalone DFT checkers."""
+def _standalone_coverage_checks(project, metric):
     from flow_engine import document_value
+    checks = _declared_coverage_checks(project, metric)
     value = document_value(project, {"metric": metric})
-    if isinstance(value, dict):
-        value = value.get("min")
-    return value if _coverage_number(value) else None
+    if value is not None:
+        bounds = value.get("conflicting_bounds", [value]) if isinstance(value, dict) else [value]
+        for bound in bounds or [value]:
+            checks.append({"metric": metric, "operator": "within_declared_bounds",
+                           "limit": {"min": bound} if _coverage_number(bound) else bound,
+                           "source": {"metric": metric}})
+    return checks
+
+
+def coverage_target(project, metric):
+    """Read every accepted coverage declaration; never erase unresolved limits."""
+    checks = _standalone_coverage_checks(project, metric)
+    targets = []
+    for check in checks:
+        bound = check.get("limit")
+        target = bound.get("min") if isinstance(bound, dict) else None
+        if check.get("missing") or not _coverage_number(target) or bound.get("max") is not None:
+            raise ValueError(check.get("missing") or "Unresolved coverage target: " + repr(bound))
+        targets.append(target)
+    return max(targets) if targets else None
 
 
 def _capture_controls(project, clock=None):

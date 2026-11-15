@@ -3585,6 +3585,22 @@
             "spice_correlation_max_error_pct"
           ],
           "reason": "SPICE/STA correlation is diagnostic only; setup is judged against the document clock period."
+        },
+        {
+          "metric": "postlayout_spice_targets",
+          "native_metrics": ["postlayout_spice_targets"],
+          "operator": "within_declared_bounds",
+          "when": "not ic or analog_physical",
+          "declared_limit_from": {"kind": "design_or_pdk", "metric": "postlayout_spice_targets"},
+          "reason": "A declared post-layout SPICE limit remains binding; its measurement is required."
+        },
+        {
+          "metric": "critical_path_correlation",
+          "native_metrics": ["critical_path_correlation"],
+          "operator": "within_declared_bounds",
+          "when": "not ic or analog_physical",
+          "declared_limit_from": {"kind": "design_or_pdk", "metric": "critical_path_correlation"},
+          "reason": "A declared correlation limit remains binding; an uncited percentage is diagnostic only."
         }
       ]
     },

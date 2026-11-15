@@ -369,12 +369,18 @@ def audit(project: Path,
 
     # 2) transition — `project` is passed so the ENGINE_LIMITED tier can
     #    require the at-speed plan document step 11 declares.
+    target_error = None
     if transition_target is None:
         from flow_atpg import coverage_target
-        transition_target = coverage_target(project, "early_fault_coverage")
+        try:
+            transition_target = coverage_target(project, "early_fault_coverage")
+        except ValueError as exc:
+            target_error = str(exc)
     transition = evaluate_transition(coverage_json, transition_target,
                                      strict=strict_transition,
                                      project=project)
+    if target_error and transition["status"] != "FAIL":
+        transition.update(status="NOT_MEASURED", reasons=[target_error])
     # 3) BSDL
     bsdl = evaluate_bsdl(bsdl_plan)
     # 4) scan-shift timing — BLOCKING only when L20 declares a frequency.
