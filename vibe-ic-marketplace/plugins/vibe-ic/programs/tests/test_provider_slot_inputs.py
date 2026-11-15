@@ -1,0 +1,107 @@
+"""Provider slot binding through the existing declaration and Chip consumers."""
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+import die_finishing_gen as finishing
+import flow_chip_inputs as chip
+import flow_engine as engine
+import flow_native_adapters as adapters
+from test_flow_chip_inputs import inputs, _write
+
+
+@pytest.fixture
+def provider_slot(tmp_path, monkeypatch):
+    prefix = tmp_path / 'sdk'
+    command = _write(prefix / 'bin/gf180mcu-precheck', '#!/bin/sh\nexit 0\n')
+    command.chmod(0o755)
+    slots = prefix / 'share/gf180mcu-precheck/slots'
+    source = _write(slots / 'slot_1x1.yaml', json.dumps({
+        'DIE_AREA': [0.125, 0.25, 100.125, 100.25],
+        'CORE_AREA': [22.125, 22.25, 78.125, 78.25],
+        'PAD_NORTH': ['native_cob_pad']}))
+    (slots / '1x1.yaml').symlink_to(source.name)
+    monkeypatch.setenv('PATH', str(command.parent) + os.pathsep + os.environ['PATH'])
+    return slots
+
+
+def profile(project, **target):
+    return _write(project / finishing.PROVIDER_TARGET_REL, json.dumps({
+        'provider': 'wafer.space',
+        'technical_target': {'slot': '1x1', 'packaging': 'bare_die', **target}}))
+
+
+def declarations(project):
+    return adapters.execute(project, project / 'step2', {'adapter': 'physical_declarations'},
+                            {'delivery_target': 'shippable_gds'})
+
+
+def test_minimal_provider_binds_native_slot_through_step2_and_chip(inputs, provider_slot):
+    project, config, native, _, _ = inputs
+    source = profile(project)
+    original = source.read_bytes()
+    result = declarations(project)
+    assert result['metrics']['operator_template_present'] is True
+    assert result['metrics']['slot_files'] > 0
+    assert finishing.provider_target(project)['technical_target']['dimensions_um'] == [100, 100]
+    prepared = chip.prepare(project, config)
+    assert prepared['DIE_AREA'] == [0.125, 0.25, 100.125, 100.25]
+    assert prepared['CORE_AREA'] == [22.125, 22.25, 78.125, 78.25]
+    assert 'native_cob_pad' not in prepared['PAD_NORTH']
+    sized = chip.sized_floorplan(project, prepared, {}, 1)
+    assert sized['DIE_AREA'] == prepared['DIE_AREA']
+    assert sized['CORE_AREA'] == prepared['CORE_AREA']
+    assert source.read_bytes() == original
+    assert not (project / 'input/step_0_5ic_answers.json').exists()
+
+
+def test_provider_explicit_dimensions_remain_authoritative(tmp_path, monkeypatch):
+    source = profile(tmp_path, dimensions_um=[71, 83])
+    monkeypatch.setenv('PATH', '')
+    assert finishing.provider_target(tmp_path) == json.loads(source.read_text())
+
+
+@pytest.mark.parametrize('failure', ['command', 'resource', 'provider'])
+def test_provider_missing_inputs_are_unmeasured(tmp_path, monkeypatch, provider_slot, failure):
+    source = profile(tmp_path)
+    if failure == 'command':
+        monkeypatch.setenv('PATH', '')
+    elif failure == 'resource':
+        (provider_slot / '1x1.yaml').unlink()
+    else:
+        value = json.loads(source.read_text())
+        value['provider'] = 'unsupported-provider'
+        source.write_text(json.dumps(value))
+    result = declarations(tmp_path)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
+    assert result['detail']
+    assert not list((tmp_path / 'input/submission_template/slots').glob('*'))
+
+
+def test_explicit_operator_missing_path_never_uses_packaged_slot(tmp_path, provider_slot):
+    profile(tmp_path)
+    _write(tmp_path / 'input/step_0_5ic_answers.json', json.dumps({
+        'operator_template': {'path': 'absent-template', 'slot': '1x1'}}))
+    declarations(tmp_path)
+    assert not list((tmp_path / 'input/submission_template/slots').glob('*'))
+    report = json.loads((tmp_path / 'reports/phase1/submission_template.json').read_text())
+    assert report['ingest']['lookup']['searched'] == [str(tmp_path / 'absent-template')]
+
+
+def test_provider_cob_keeps_native_template_pad_requirements(inputs, provider_slot):
+    project, config, _, _, _ = inputs
+    profile(project, packaging='cob')
+    declarations(project)
+    with pytest.raises(ValueError, match='does not resolve to one unused wrapper pad'):
+        chip.prepare(project, config)
+
+
+def test_existing_ingestion_selects_native_file_alias(tmp_path, provider_slot):
+    import submission_template_ingest as ingest
+
+    assert ingest.main([str(tmp_path), '--template', str(provider_slot), '--slot', '1x1']) == 0
+    slots = chip._selected_slot(tmp_path)
+    assert slots['slot'] == '1x1'
+    assert slots['die_area']['raw'] == [0.125, 0.25, 100.125, 100.25]
