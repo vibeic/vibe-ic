@@ -403,10 +403,10 @@ def _slot_pads(project: Path, chosen: dict, ordered: dict, slot: dict):
     from die_finishing_gen import provider_target
 
     profile = provider_target(project)
-    if profile:
-        packaging = (profile.get("technical_target") or {}).get("packaging") or ""
-        if packaging.strip().lower().replace("-", "_") != "cob":
-            return chosen, ordered
+    if (profile and profile.get("provider") == "wafer.space"
+            and profile["technical_target"].get("packaging") in
+            ("bare_die", "non-CoB bare-die technical profile")):
+        return chosen, ordered
     lists = (slot.get("pads") or {}).get("lists") or []
     if not lists:
         return chosen, ordered

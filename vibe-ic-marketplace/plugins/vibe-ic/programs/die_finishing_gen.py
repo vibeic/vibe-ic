@@ -596,10 +596,16 @@ PROVIDER_TARGET_REL = "input/submission_template/provider_target.json"
 def _provider_slot_inputs(project: Path, operator=None) -> Dict[str, Any]:
     """Bind the selected provider to its installed original slot resources."""
     value = json.loads((Path(project) / PROVIDER_TARGET_REL).read_text())
+    if not isinstance(value, dict) or not value.get("provider"):
+        raise ValueError(f"{Path(project) / PROVIDER_TARGET_REL}: the selected provider is missing")
     if value.get("provider") != "wafer.space":
         raise ValueError(f"Unsupported provider: {value.get('provider')!r}")
-    target = value.get("technical_target") or {}
+    target = value.get("technical_target")
+    if not isinstance(target, dict):
+        raise ValueError("The provider technical target is not an object")
     operator = dict(operator or {})
+    if operator.get("slot") and target.get("slot") and operator["slot"] != target["slot"]:
+        raise ValueError("Conflicting selected operator and provider slots")
     slot = operator.get("slot") or target.get("slot")
     if not slot:
         raise ValueError("The provider technical target has no selected slot")
@@ -623,11 +629,14 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
     if not isinstance(value, dict) or not value.get("provider"):
         raise ValueError(f"{path}: the selected provider is missing")
     target = value.get("technical_target")
+    answers = Path(project) / "input/step_0_5ic_answers.json"
+    operator = (json.loads(answers.read_text()).get("operator_template") or {}) if answers.is_file() else {}
+    if (isinstance(target, dict) and operator.get("slot") and target.get("slot")
+            and operator["slot"] != target["slot"]):
+        raise ValueError("Conflicting selected operator and provider slots")
     if isinstance(target, dict) and "dimensions_um" not in target:
         import _submission_template as submission
 
-        answers = Path(project) / submission.DESIGN_ANSWERS_REL
-        operator = json.loads(answers.read_text()).get("operator_template") if answers.is_file() else None
         selected = _provider_slot_inputs(project, operator)
         root = Path(selected["path"])
         if not root.is_absolute():
