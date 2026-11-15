@@ -434,7 +434,7 @@ def _library(native: dict):
     root, pdk = str(_required(native, "PDK_ROOT")), str(_required(native, "PDK"))
     lefs = _paths(_required(native, "PAD_LEFS"))
     libs = _paths(_required(native, "PAD_LIBS"))
-    configs = pads.discover_io_library_configs(root, pdk)
+    configs = pads.discover_io_library_configs(root, pdk, context=native)
     tech_views = _required(native, "TECH_LEFS")
     tech_lefs = _paths({pattern: paths for pattern, paths in tech_views.items()
                        if fnmatch.fnmatchcase(native.get("DEFAULT_CORNER", ""), pattern)}
@@ -466,7 +466,7 @@ def _library(native: dict):
     if isinstance(corners, str):
         corners = [corners]
     prefix = corners[0].split("__", 1)[0] + "__" if "__" in corners[0] else None
-    terminals = pads.io_terminals(configs, prefix)
+    terminals = pads.io_terminals(configs, prefix, context=native)
     cells, conflicts = electrical.merge_liberty_pad_cells(libs)
     verilog, _, _ = electrical.io_model_context(native)
     libraries = []
@@ -579,8 +579,8 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
     corner = max(max(sizes[name]) for name in corners)
     fillers = [sizes[name][0] for name in _required(native, "PAD_FILLERS")]
     edge = float(_required(native, "PAD_EDGE_SPACING"))
-    site_library = pads.IoLibrary(library["lefs"], pads.discover_io_site_declarations(
-        library["root"], library["pdk"]), tech_lefs=library["tech_lefs"])
+    site_library = pads.IoLibrary(library["lefs"], pads.discover_io_library_configs(
+        library["root"], library["pdk"], context=native), tech_lefs=library["tech_lefs"], context=native)
     site = site_library.resolve_site(str(_required(native, "PAD_SITE_NAME")))
     if site is None:
         raise FileNotFoundError("Missing PAD_SITE_NAME dimensions")

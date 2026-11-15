@@ -102,7 +102,7 @@ def pad_edge_spacing(native, chosen, ordered, library, area, placement, pdn, flo
     if grid is None:
         return edge
     from flow_chip_inputs import pads
-    sites = pads.IoLibrary(library["lefs"], pads.discover_io_site_declarations(library["root"], library["pdk"]))
+    sites = pads.IoLibrary(library["lefs"], pads.discover_io_library_configs(library["root"], library["pdk"], context=native), context=native)
     site = sites.resolve_site(native["PAD_SITE_NAME"])
     if site is None:
         return edge
