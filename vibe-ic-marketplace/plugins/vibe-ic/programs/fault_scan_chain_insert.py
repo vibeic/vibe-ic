@@ -273,7 +273,48 @@ def _native_clock_controls(text: str, liberty_path: Path, intent: dict) -> dict:
     if not re.search(r'\binput\s+(?:wire\s+)?' + re.escape(functional) + r'\s*;', text):
         raise ValueError('native functional clock is not an input')
     instances = _parse_netlist_instances(text)
-    from libparse import LibertyParser
+    try:
+        from libparse import LibertyParser
+    except ModuleNotFoundError as exc:
+        if exc.name != 'libparse':
+            raise
+        import librelane_contract as native
+        import vibeic_temp
+
+        plugin = Path(__file__).resolve().parent.parent
+        with vibeic_temp.TemporaryDirectory(prefix='native-clock-controls-') as scratch:
+            request = Path(scratch) / 'request.json'
+            result = Path(scratch) / 'proof.json'
+            request.write_text(json.dumps({'text': text, 'intent': intent}))
+            code = """import json,sys,libparse
+from pathlib import Path
+sys.path.insert(0, sys.argv[4])
+from fault_scan_chain_insert import _native_clock_controls
+request = json.loads(Path(sys.argv[1]).read_text())
+try:
+    proof = _native_clock_controls(request['text'], Path(sys.argv[2]), request['intent'])
+except ValueError as exc:
+    print(str(exc), file=sys.stderr)
+    raise SystemExit(1)
+Path(sys.argv[3]).write_text(json.dumps(proof))
+"""
+            try:
+                library_path = Path(liberty_path).resolve()
+                image = _fatpg.docker_image()
+                network, command = native.native_tool_command(image, [
+                    'python3', '-c', code, str(request), str(library_path), str(result),
+                    str(plugin / 'programs')])
+                completed = native.run_container([
+                    'docker', 'run', *vibeic_temp.docker_mounts(), '--rm',
+                    '--network', network, '-e', 'PYTHONDONTWRITEBYTECODE=1',
+                    '-v', f'{plugin}:{plugin}:ro',
+                    '-v', f'{library_path.parent}:{library_path.parent}:ro',
+                    '--entrypoint', command[0], image, *command[1:]], supervised=True)
+                if completed.returncode:
+                    raise ValueError(completed.stderr.strip() or 'native clock/control proof failed')
+                return json.loads(result.read_text())
+            except (OSError, RuntimeError) as error:
+                raise ValueError(f'native clock/control proof execution failed: {error}') from error
     with Path(liberty_path).open(encoding="utf8") as stream:
         native = LibertyParser(stream).ast
     library, sequential, semantics = {}, set(), {}
