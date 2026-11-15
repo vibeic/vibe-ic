@@ -1,5 +1,6 @@
 """ECO/SPICE/safety declarations and the pad-ring electrical obligation."""
 import json
+import pytest
 from pathlib import Path
 import sys
 
@@ -51,3 +52,34 @@ def test_explicit_eco_opt_out_does_not_select_spare_step(tmp_path):
     assert not f['requires_spares']
     row = next(r for r in table['steps'] if r['name'] == 'spare_cells_and_eco_preparation')
     assert not engine.predicate(row['when'], f)
+
+
+@pytest.mark.parametrize('required', [False, True])
+@pytest.mark.parametrize('target', ['shippable_gds', 'ip_hardmacro'])
+def test_eco_declaration_decides_actual_step_selection(tmp_path, required, target):
+    table = engine.read_json(engine.TABLE)
+    f = features(tmp_path, {'eco_readiness': {'required': required, 'min_spare_cells': 5}}, target)
+    name = 'spare_cells_and_eco_preparation'
+    route = {'delivery_target': target, 'entry_step': name, 'verify_through': name}
+    selected = engine.select_steps(table, route, f, None, None)
+    assert [r['name'] for r in selected] == ([name] if required else [])
+
+
+def test_declared_native_profiles_keep_current_zero_defect_checks(tmp_path):
+    table = engine.read_json(engine.TABLE)
+    f = features(tmp_path, {'eco_readiness': {'required': True, 'min_spare_cells': 5},
+                           'post_layout_spice_required': True})
+    expected = {
+        'spare_cells_and_eco_preparation': ({'spare_tie_connectivity_errors',
+            'spare_planned_mismatch', 'vibeic__spare__pg__unconnected'}, 'VibeIC.SpareCells'),
+        'post_layout_spice_correlation': ({'spice_setup_violations'}, 'VibeIC.SpiceCorrelation'),
+        'final_perc_esd_and_latch_up': ({'cvc_electrical_errors', 'final_perc_latchup_errors'},
+                                      'VibeIC.ElectricalRules'),
+    }
+    for name, (metrics, tool) in expected.items():
+        row = next(r for r in table['steps'] if r['name'] == name)
+        assert engine.predicate(row['when'], f)
+        assert tool in engine.choose_tool(row['tool'], f)['steps']
+        active = {c['metric']: (c['operator'], c['limit']) for c in row['checks']
+                  if engine.predicate(c.get('when', 'always'), f)}
+        assert {metric: active[metric] for metric in metrics} == {metric: ('==', 0) for metric in metrics}

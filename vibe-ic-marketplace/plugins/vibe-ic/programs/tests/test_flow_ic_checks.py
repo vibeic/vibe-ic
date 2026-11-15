@@ -138,7 +138,7 @@ def test_ic_profile_keeps_published_engineering_tools_and_original_limits(tmp_pa
         assert ic[feature] is True
         assert ip[feature] is (feature in {"requires_si", "requires_spice"})
     expected = {
-        "post_layout_spice_correlation": ({"spice_correlation_errors": ("==", 0)}, "VibeIC.SpiceCorrelation"),
+        "post_layout_spice_correlation": ({"spice_setup_violations": ("==", 0)}, "VibeIC.SpiceCorrelation"),
         "candidate_reliability_and_esd": ({"cvc_electrical_errors": ("==", 0)}, "VibeIC.ElectricalRules"),
         "final_perc_esd_and_latch_up": ({"cvc_electrical_errors": ("==", 0)}, "VibeIC.ElectricalRules"),
     }
