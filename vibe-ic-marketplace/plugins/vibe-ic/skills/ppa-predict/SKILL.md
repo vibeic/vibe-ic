@@ -162,3 +162,14 @@ setup −5.38684845 ns and hold −0.04831780 ns. Native config tests: baseline
 102 passed; changed 108 passed, no failures. Evidence packets:
 `subservient-{ic,ip}-core-util-range-i0476-oai-20261109` and
 `subservient-core-util-range-unit-i0476-oai`.
+
+
+## Captured rule
+
+For a macro floorplan power-connection failure, compare the LEF supply-pin
+types, current ODB pin bindings, parent netlist and supplied connection hooks.
+Zero new connections can mean a correctly typed pin is already bound to a
+different rail. Resolve the binding from the admitted design intent in an
+explicit authored native configuration and disclose any override of supplied
+settings. Preserve the fixed interface and numeric physical constraints;
+do not remove hooks or force a conflicting connection to silence the error.

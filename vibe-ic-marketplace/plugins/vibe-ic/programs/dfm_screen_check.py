@@ -46,15 +46,12 @@ findings (dormant at this flow's 130-180 nm PDKs, mechanism present).
 
 ROLE: producer/classifier
 
-The two verdict tiers this screen computes used to share ONE exit code.
-`audit()` resolved `PASS` vs `PASS_WITH_ADVISORIES` and then returned a
-hard-coded ``"rc": 0`` for both, so every finding this program raised was
-invisible at the process boundary. The tiers are now separated:
+Successful screens return zero, including screens with advisory findings.
+The structured verdict and WARNING findings distinguish the two success tiers:
 
-  0  PASS                    — screen ran, no advisory
-  1  PASS_WITH_ADVISORIES    — screen ran and RAISED a finding
-  2  vacuous SKIP            — nothing to screen yet (no routed.def and
-                               no density artifacts)
+  0  PASS / PASS_WITH_ADVISORIES — screen completed successfully
+  2  vacuous SKIP                — nothing to screen yet (no routed.def and
+                                   no density artifacts)
 
 Issue #1980 declares the canonical JSON as a Step-35 program output rather
 than a gate. The screen has no refusal predicate; file presence is the step's
@@ -588,9 +585,7 @@ def audit(project: Path, *, routed_def=None, tech_lefs=None,
     verdict = "PASS_WITH_ADVISORIES" if advisories else "PASS"
     return {
         "verdict": verdict,
-        # The two producer tiers retain distinct process exit codes for direct
-        # callers. Step 35 consumes the structured output, not a gate slot.
-        "rc": 1 if advisories else 0,
+        "rc": 0,
         "density_ref": density_ref,
         "via_redundancy": via_summary,
         "process_nm": process_nm,

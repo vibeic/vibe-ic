@@ -596,7 +596,7 @@ def test_native_seal_skip_is_missing_measurement_and_verifier_failure_still_fail
 @pytest.mark.parametrize("target,nature,entry,exit_step,count", [
     ("rtl", "debug", "4", "4", 4),
     ("ip_hardmacro", "spec_generation", "D1", "37.5ip", 44),
-    ("shippable_gds", "spec_generation", "D1", "37.5ic", 51),
+    ("shippable_gds", "spec_generation", "D1", "38", 52),
 ])
 def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
         tmp_path, target, nature, entry, exit_step, count, physical_step_table):
@@ -628,7 +628,7 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
                     "candidate_reliability_and_esd", "final_perc_esd_and_latch_up"} <= names
         assert selected[0]["name"] == "requirements_and_delivery_route"
         assert selected[-1]["name"] == ("ip_release_views_and_documentation"
-                                          if target == "ip_hardmacro" else "tapeout_precheck")
+                                          if target == "ip_hardmacro" else "design_release")
         for name, native_step, values in (
             ("candidate_signal_integrity", "VibeIC.SignalIntegrity",
              {"si_setup_slack_ns": 0, "si_hold_slack_ns": 0}),
@@ -789,3 +789,40 @@ def test_unconditional_native_limits_need_no_materialized_feature(materialized_a
 def test_unknown_feature_remains_an_explicit_input_error():
     with pytest.raises(KeyError, match='missing_feature'):
         engine.predicate('missing_feature', {})
+
+
+@pytest.mark.parametrize("target,answer,terminal", [
+    ("shippable_gds", "37", "design_release"),
+    ("foundry_handoff", "38", "design_release"),
+    ("ip_hardmacro", "37.5ip", "ip_release_views_and_documentation"),
+    ("gds", "37", "stream_out"),
+])
+def test_default_delivery_route_selects_its_release_endpoint(tmp_path, target, answer, terminal):
+    import task_nature_route as router
+    route = router.route_decision_receipt(
+        "Build a synchronous counter from the design documents.",
+        nature="spec_generation", delivery_target=target)
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, route, table)
+    selected = engine.select_steps(table, route, features, None, None)
+    assert route["answer_step"] == answer
+    assert selected[-1]["name"] == terminal
+    assert ("design_release" in {row["name"] for row in selected}) == (
+        target in {"shippable_gds", "foundry_handoff"})
+
+
+@pytest.mark.parametrize("boundary", ["37.5ic", "tapeout_precheck"])
+def test_default_ic_release_preserves_explicit_precheck_window(tmp_path, boundary):
+    import task_nature_route as router
+    route = router.route_decision_receipt(
+        "Build a synchronous counter from the design documents.",
+        nature="spec_generation", delivery_target="shippable_gds")
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, route, table)
+    selected = engine.select_steps(table, route, features, boundary, boundary)
+    assert [row["name"] for row in selected] == ["tapeout_precheck"]
+    explicit = {**route, "entry_step": boundary, "verify_through": boundary}
+    selected = engine.select_steps(table, explicit, features, None, None)
+    assert [row["name"] for row in selected] == ["tapeout_precheck"]
+    with pytest.raises(ValueError, match="outside the Router-selected window"):
+        engine.select_steps(table, explicit, features, None, "38")
