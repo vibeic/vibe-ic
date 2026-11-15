@@ -1,7 +1,41 @@
 from pathlib import Path
 import json
+import subprocess
+import sys
 
 import pytest
+
+
+def test_timing_report_without_native_inputs_needs_no_liberty_reader(tmp_path):
+    project = tmp_path / "project"
+    preparation = project / "work/flow/chip/preparation.json"
+    preparation.parent.mkdir(parents=True)
+    preparation.write_text(json.dumps({"ports": [{"name": "tx", "direction": "output"}]}))
+    directory = tmp_path / "native"
+    checks = directory / "tt/checks.rpt"
+    checks.parent.mkdir(parents=True)
+    checks.write_text("check_setup -verbose\n"
+                      "Warning: There is 1 input port missing set_input_delay.\n  tx\n")
+    script = Path(__file__).resolve().parents[1] / "flow_native_timing.py"
+    code = ("import runpy,sys; sys.modules['libparse']=None; "
+            "sys.path.insert(0,sys.argv[1]); sys.argv=sys.argv[2:]; "
+            "runpy.run_path(sys.argv[0],run_name='__main__')")
+    result = subprocess.run([sys.executable, "-c", code, str(script.parent), str(script),
+                             str(directory), "--project", str(project)],
+                            capture_output=True, text=True)
+    (tmp_path / "argv.json").write_text(json.dumps(result.args, indent=2))
+    (tmp_path / "stdout.log").write_text(result.stdout)
+    (tmp_path / "stderr.log").write_text(result.stderr)
+    (tmp_path / "exit.txt").write_text(str(result.returncode) + "\n")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["metrics"] == {"unconstrained_endpoints": 0,
+                                 "unconstrained_required_paths": 1}
+    assert set(report["reports"]) == {str(preparation), str(checks)}
+    assert report["observations"] == []
+    assert report["native_steps"] == []
+    assert report["tool_seconds"] == 0
 
 
 @pytest.mark.parametrize("content", ["", "/* selected pad library has no entries */\n"],
