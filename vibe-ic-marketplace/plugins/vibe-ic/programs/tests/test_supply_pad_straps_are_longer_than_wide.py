@@ -107,6 +107,12 @@ def _tree(tmp_path: Path, ground_facing=SHALLOW, ground_opposite=()
     (project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").write_text(
         json.dumps(SPEC))
     root = tmp_path / "pdk"
+    root.mkdir()
+    (root / "technology.tlef").write_text(
+        'VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\n'
+        'LAYER lv TYPE ROUTING ; DIRECTION VERTICAL ; PITCH 1 ; WIDTH 0.28 ; END lv\n'
+        'LAYER lh TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.28 ; END lh\n'
+        'END LIBRARY\n')
     lefdir = root / "testpdk/libs.ref/test_io/lef"
     lefdir.mkdir(parents=True)
     text = (
@@ -136,7 +142,7 @@ def _tree(tmp_path: Path, ground_facing=SHALLOW, ground_opposite=()
 
 def _pdk(root: Path) -> SimpleNamespace:
     return SimpleNamespace(name="testpdk", pdn_ring=dict(PDN_RING),
-                           tech_lef=str(root / "unused.tlef"),
+                           tech_lef=str(root / "technology.tlef"),
                            liberty=str(root / "unused.lib"))
 
 
@@ -148,6 +154,7 @@ def _produce(project: Path, root: Path, monkeypatch, pdk=None):
         sys.executable, str(PROGRAMS / "io_pad_chip_top_gen.py"), str(project),
         "--pdk-root", str(root), "--pdk", "testpdk",
         "--power-net", "VDD", "--ground-net", "VSS",
+        "--tech-lef", cfg.tech_lef,
         "--pad-connect-layers", json.dumps(cfg.pdn_ring["connect_to_pad_layers"]),
         "--tie-high-cell", "", "--tie-high-pin", "",
         "--tie-low-cell", "", "--tie-low-pin", "",

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from _analog_a8_extraction_wrapper import logical_lines
-from _pad_ring import (bond_fed_rails, parse_lef_pin_roles,
+from _pad_ring import (bond_fed_rails, lef_database,
                        parse_liberty_supply_view, parse_spice_subckts)
 
 
@@ -247,7 +247,12 @@ def pad_power_setup(netlist, config, views):
     subckts = parse_spice_subckts(netlist[:top.start()] + netlist[top.end():])
     roles = {}
     for path in config["PAD_LEFS"]:
-        roles.update(parse_lef_pin_roles(Path(path).read_text()))
+        with lef_database([path]) as database:
+            for library in database.getLibs():
+                for cell in library.getMasters():
+                    roles[cell.getName()] = {
+                        pin.getName(): (str(pin.getIoType()), str(pin.getSigType()))
+                        for pin in cell.getMTerms()}
     cells = {master: [(view, view["cells"][master]) for view in views
                      if master in view["cells"]]
              for master in roles}

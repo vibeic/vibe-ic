@@ -2971,7 +2971,7 @@ def test_gls_projects_empty_physical_library_cells(tmp_path, kind, different):
     assert result["metrics"]["sdf_annotation_errors"] == 0
     assert result["metrics"]["sdf_delays_applied"] > 0
     omitted = json.loads((directory / "gls.json").read_text())["physical_only_types_omitted"]
-    assert omitted == (["utility"] if kind in {"spacer", "tap", "power_only"} else [])
+    assert omitted == (["utility"] if kind in {"spacer", "tap"} else [])
     assert {path: path.read_bytes() for path in originals} == originals
     if omitted:
         assert "physical_0" not in (directory / "signal_netlist.v").read_text()

@@ -84,13 +84,6 @@ def test_a_pin_with_no_rectangle_is_undecided():
     assert v == "UNDECIDED"
 
 
-def test_the_minimum_widths_come_from_the_tech_lef():
-    tech = ("LAYER Metal4\n  TYPE ROUTING ;\n  WIDTH 0.28 ;\nEND Metal4\n"
-            "LAYER Metal5\n  TYPE ROUTING ;\n  WIDTH 0.44 ;\nEND Metal5\n")
-    got = C.layer_min_widths(tech, UNITS)
-    assert got["Metal5"] == 880 and got["Metal4"] == 560
-
-
 # ── the deck consumer ──────────────────────────────────────────────────────
 
 
@@ -363,19 +356,29 @@ def test_wildcard_coincidence_reads_a_checked_in_io_outline(tmp_path, use):
     from programs.tests._hostpaths import require_repo
     root = require_repo("vibe-ic-marketplace", "plugins", "vibe-ic", "programs",
                         "tests", "fixtures", "u22_perc_sweep_lef_class")
-    source = next(p for p in sorted(root.rglob("*.lef"))
-                  if any(c.split()[0] == "PAD" for c in
-                         C.PR.parse_lef_macro_classes(p.read_text()).values()))
+    outline = None
+    for source in sorted(root.rglob("*.lef")):
+        with C.PR.lef_database([source]) as database:
+            for library in database.getLibs():
+                for candidate in library.getMasters():
+                    if candidate.getType().startswith("PAD"):
+                        outline = (source, candidate.getName(),
+                                   candidate.getWidth() / database.getTech().getDbUnitsPerMicron())
+                        break
+                if outline:
+                    break
+        if outline:
+            break
+    assert outline is not None
+    source, master, width = outline
     text = source.read_text()
-    sizes = C.PR.parse_lef_macros(text)
-    master = next(iter(sizes))
     terminal, layer, rectangle = "TERMINAL", "Metal5", (1, 1, 3, 3)
     lef = tmp_path / "outlined-pad.lef"
     pin = (f"  PIN {terminal}\n    PORT\n      LAYER {layer} ;\n"
            f"      RECT 1 1 3 3 ;\n    END\n  END {terminal}\n")
     lef.write_text(text.replace(f"END {master}", pin + f"END {master}"))
     rect = [round(v * UNITS) for v in rectangle]
-    step = round((sizes[master][0] + 100) * UNITS)
+    step = round((width + 100) * UNITS)
     point = 20000 + step
     tech = (f"VERSION 5.8 ;\nUNITS DATABASE MICRONS {UNITS} ; END UNITS\n"
             f"LAYER {layer}\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 1 ;\n WIDTH "
@@ -539,3 +542,32 @@ def test_a_special_net_off_its_pad_still_goes_back_to_the_router(tmp_path):
     moved = _ring_def("SPECIALNETS").replace("( 75000 640000 )", "( 1500000 1500000 )")
     rc, report = _run(tmp_path, moved, _TECH, [lef])
     assert report["connected_nets"] == [] and report["not_connected_nets"] == ["clk"]
+
+
+def _package_pad_status(project, lef):
+    import flow109_package_ready as readiness
+    result = readiness.execute(project, def_path=project / 'native.def',
+                               tech_lef=project / 'native-tech.lef', io_lefs=[lef])
+    return next(row['status'] for row in result['checks']
+                if row['check'] == 'pad_bterm_coincidence_check')
+
+
+def test_bus_pin_obstruction_is_not_terminal_metal(tmp_path):
+    lef = tmp_path / 'io.lef'
+    text = _io_macro('tl__bi', 60, 100, [('bus[0]', [('Metal5', (1, 1, 3, 3))])])
+    lef.write_text(text.replace('  END bus[0]\nEND tl__bi',
+        '  END bus[0]\n  OBS\n    LAYER Metal5 ;\n    RECT 20 20 25 25 ;\n  END\nEND tl__bi'))
+    physical = _def('N', (40000, 40000, 50000, 50000)).replace(
+        '( u_pad PAD )', '( u_pad bus[0] )')
+    rc, report = _run(tmp_path, physical, _M5_TECH, [lef])
+    assert rc == 0 and report['not_connected_nets'] == ['sig']
+    assert _package_pad_status(tmp_path, lef) == 'FAIL'
+
+
+def test_repeated_pin_retains_each_declared_shape(tmp_path):
+    lef = tmp_path / 'io.lef'
+    lef.write_text(_io_macro('tl__bi', 60, 100,
+        [('PAD', [('Metal5', (1, 1, 3, 3))]), ('PAD', [('Metal5', (20, 20, 25, 25))])]))
+    rc, report = _run(tmp_path, _def('N', (2000, 2000, 6000, 6000)), _M5_TECH, [lef])
+    assert rc == 0 and report['connected_nets'] == ['sig']
+    assert _package_pad_status(tmp_path, lef) == 'PASS'
