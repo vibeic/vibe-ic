@@ -351,3 +351,53 @@ def test_incomplete_catalog_scan_cannot_claim_a_smallest_fit(inputs, monkeypatch
     report = json.loads((project / submission.REPORT_REL).read_text())['recommendation']
     assert report['selected_slot'] is None
     assert any(row['slot'] is None and 'file count reached' in row['reason'] for row in report['candidates'])
+
+
+@pytest.mark.parametrize('field', ['die_area', 'core_area'])
+@pytest.mark.parametrize('token', ['NaN', 'Infinity', '-Infinity'])
+def test_nonfinite_slot_geometry_stays_unknown(measured_inputs, tmp_path, field, token):
+    project, *_ = measured_inputs
+    profile(project)
+    records = slots(tmp_path / 'nonfinite', [
+        ('bad', [0, 0, 100, 100], [22, 22, 78, 78]),
+        ('large', [0, 0, 120, 120], [22, 22, 98, 98])])
+    records[0][field] = {'rect': [0, 0, token, 78]}
+    result = chip.recommend_provider_slot(project, records, tmp_path / 'measure')
+    assert result['status'] == 'NOT_MEASURED'
+    assert result['selected_slot'] is None
+    assert next(row for row in result['candidates'] if row['slot'] == 'bad')['fits'] is None
+
+
+@pytest.mark.parametrize('dimensions,selected', [([999, 888], None), ([120, 120], 'large')])
+def test_automatic_selection_respects_authored_dimensions(measured_inputs, choices, tmp_path,
+                                                         dimensions, selected):
+    project, *_ = measured_inputs
+    source = profile(project, dimensions_um=dimensions)
+    original = source.read_bytes()
+    result = chip.recommend_provider_slot(project, choices, tmp_path / 'measure')
+    assert result['selected_slot'] == selected
+    assert source.read_bytes() == original
+    for row in result['candidates']:
+        if row['slot'] != selected:
+            assert row['fits'] is False
+            assert 'dimensions_um' in row['reason']
+            assert str(dimensions) in row['reason']
+            assert finishing.PROVIDER_TARGET_REL in row['reason']
+
+
+@pytest.mark.parametrize('selected_report', [True, False])
+def test_missing_profile_slot_refuses_conflicting_selected_dimensions(auto_project, monkeypatch,
+                                                                    selected_report):
+    project, source, answers, _ = auto_project
+    profile(project, dimensions_um=[999, 888])
+    original = source.read_bytes()
+    if selected_report:
+        monkeypatch.setattr(chip, 'recommend_provider_slot', observed_choice)
+        assert declarations(project)['exit_code'] == 0
+    else:
+        values = json.loads(answers.read_text())
+        values['operator_template']['slot'] = 'fit'
+        answers.write_text(json.dumps(values))
+    with pytest.raises(ValueError, match='dimensions_um.*DIE_AREA'):
+        finishing.provider_target(project)
+    assert source.read_bytes() == original
