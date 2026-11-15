@@ -5927,10 +5927,10 @@
           "38"
         ]
       },
-      "milestone": "volume",
+      "milestone": "shuttle",
       "milestone_reference": {
-        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
-        "section": "ASIC design; test development; characterization; qualification",
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist; GDS handoff",
         "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     }

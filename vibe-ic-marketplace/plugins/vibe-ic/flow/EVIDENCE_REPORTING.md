@@ -21,7 +21,7 @@ row. `milestone_reference` gives the published practice motivating the mapping.
 The tags do not change applicability, execution order, limits, native verdicts,
 route windows, or exit codes. The prototype label means a pre-silicon functional
 prototype. Shuttle means fabrication submission. Volume includes additional
-manufacturing-test, yield and release evidence. These are engineering mappings,
+manufacturing-test and yield evidence. These are engineering mappings,
 not assertions that every provider imposes each row universally. Actual delivery
 requirements remain those of the design, PDK and chosen provider.
 
@@ -39,7 +39,8 @@ place test insertion in design, test development alongside fabrication, and
 characterization and qualification before volume production. The volume tags
 for ATPG, final pattern replay and package/test readiness follow that distinction.
 Declared ECO preparation stays before shuttle because its physical cells must
-already exist when fabricated. Final aggregates carry the volume tag because
+already exist when fabricated. Design release stays before shuttle because
+submission requires the actual deliverable handoff, not merely its generation. Final aggregates carry the volume tag because
 they summarize the complete selected population, including volume rows.
 
 `milestone_readiness` reports the applicable rows at or before each milestone,
