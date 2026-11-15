@@ -328,55 +328,41 @@ def project_liberty_pg_pins(project) -> Dict[str, Dict[str, str]]:
             import librelane_contract as native
             import vibeic_temp
             plugin = Path(__file__).resolve().parent.parent
-            selected = [root.resolve() / lib.relative_to(root) for lib in libraries]
-            root = root.resolve()
-            mounts = vibeic_temp.docker_mounts()
-            destinations = {Path(mounts[index + 1].split(":")[1])
-                            for index, value in enumerate(mounts) if value == "-v"}
-            for directory in (plugin, root):
-                if directory not in destinations:
-                    mounts.extend(["-v", f"{directory}:{directory}:ro"])
-                    destinations.add(directory)
-            readonly = {plugin, root}
-            inputs = {lib.resolve() for lib in selected}
-            visited = set()
-            while selected:
-                path = selected.pop()
-                if path in visited:
-                    continue
-                visited.add(path)
-                for node in (path, *path.parents):
-                    if node == root:
-                        break
-                    if node.is_symlink():
-                        target = node.readlink()
-                        if not target.is_absolute():
-                            target = node.parent / target
-                        inputs.update((node.parent.resolve(), target.resolve()))
-                        selected.append(target)
-            for path in sorted(inputs, key=lambda path: (len(path.parts), str(path))):
-                if path in destinations or any(parent in path.parents for parent in readonly):
-                    continue
-                mounts.extend(["-v", f"{path}:{path}:ro"])
-                destinations.add(path)
-                if path.is_dir():
-                    readonly.add(path)
             image = native.resolve_image(root)
-            code = (
-                "import json,sys,libparse; from pathlib import Path; "
-                "from hardmacro_supply_intent import project_liberty_pg_pins; "
-                "print(json.dumps(project_liberty_pg_pins(Path(sys.argv[1]))))"
-            )
-            network, command = native.native_tool_command(
-                image, ["python3", "-c", code, str(root)])
-            result = native.run_container([
-                "docker", "run", *mounts, "--rm",
-                "--network", network, "-e", "PYTHONDONTWRITEBYTECODE=1",
-                "-e", f"PYTHONPATH={plugin / 'programs'}",
-                "--entrypoint", command[0], image, *command[1:]], supervised=True)
-            if result.returncode:
-                raise RuntimeError(f"native project Liberty supply read failed: {result.stderr}")
-            return json.loads(result.stdout)
+            try:
+                with vibeic_temp.TemporaryDirectory(prefix="macro-liberty-pg-") as td:
+                    mirror = Path(td) / "project"
+                    staged = 0
+                    for selected in libraries:
+                        try:
+                            payload = selected.read_bytes()
+                        except OSError:
+                            continue
+                        target = mirror / selected.relative_to(root)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(payload)
+                        staged += 1
+                    if not staged:
+                        return {}
+                    code = (
+                        "import json,sys,libparse; from pathlib import Path; "
+                        "from hardmacro_supply_intent import project_liberty_pg_pins; "
+                        "print(json.dumps(project_liberty_pg_pins(Path(sys.argv[1]))))"
+                    )
+                    network, command = native.native_tool_command(
+                        image, ["python3", "-c", code, str(mirror)])
+                    result = native.run_container([
+                        "docker", "run", *vibeic_temp.docker_mounts(), "--rm",
+                        "--network", network, "-e", "PYTHONDONTWRITEBYTECODE=1",
+                        "-e", f"PYTHONPATH={plugin / 'programs'}",
+                        "-v", f"{plugin}:{plugin}:ro",
+                        "-v", f"{mirror}:{mirror}:ro",
+                        "--entrypoint", command[0], image, *command[1:]], supervised=True)
+                    if result.returncode:
+                        raise RuntimeError(f"native project Liberty supply read failed: {result.stderr}")
+                    return json.loads(result.stdout)
+            except OSError as error:
+                raise RuntimeError(f"native project Liberty supply staging failed: {error}") from error
         try:
             with lib.open(encoding="utf8") as stream:
                 library = LibertyParser(stream).ast
