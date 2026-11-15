@@ -361,7 +361,8 @@ def test_equivalence_reads_the_macro_netlist_with_its_bound_parameters(tmp_path)
     assert "parameter" not in netlist.read_text()
 
 
-def test_equivalence_defines_the_physical_only_cells_inside_a_macro_netlist(tmp_path):
+@pytest.mark.parametrize("definition_kind", ["liberty", "verilog"])
+def test_equivalence_defines_the_physical_only_cells_inside_a_macro_netlist(tmp_path, definition_kind):
     from flow_native_verification import macro_physical_cell_stubs
 
     netlist = tmp_path / "child.nl.v"
@@ -369,10 +370,13 @@ def test_equivalence_defines_the_physical_only_cells_inside_a_macro_netlist(tmp_
                        " tap_1 TAP_0 ();\n fill_2 FILLER_0 ();\n buf_1 _1_ (.A(a), .X(y));\nendmodule\n")
     liberty = tmp_path / "cells.lib"
     liberty.write_text("library (l) {\n  cell (buf_1) {\n  }\n  cell (fill_2) {\n  }\n}\n")
+    model = tmp_path / "models.v"
+    model.write_text("module fill_2 (); endmodule\nmodule buf_1 (); endmodule\n")
+    definitions = [liberty] if definition_kind == "liberty" else [model]
     classes = {"tap_1": "CORE WELLTAP", "fill_2": "CORE SPACER", "buf_1": "CORE"}
-    stubs = macro_physical_cell_stubs(tmp_path, [netlist], classes, [liberty])
+    stubs = macro_physical_cell_stubs(tmp_path, [netlist], classes, definitions)
     assert stubs.read_text() == "module tap_1 (); endmodule\n"
-    assert macro_physical_cell_stubs(tmp_path, [], classes, [liberty]) is None
+    assert macro_physical_cell_stubs(tmp_path, [], classes, definitions) is None
 
 
 def test_unknown_native_option_is_not_removed_to_prepare_views(tmp_path):
