@@ -31,7 +31,10 @@ Junction temperature (optional, gated only when available):
     or "Tj = <n> C" text).
   The --theta-ja and --ambient options remain accepted for compatibility;
   they do not supply a measured junction temperature.
-  Only a supplied Tj_max is an acceptance limit. Without it, reported Tj is an observation.
+  Original L1/L25 document and selected-PDK bounds also apply, with citations
+  in original_limit_checks. Without an applicable bound, Tj is an observation.
+  Ambient and operating ranges require the corresponding native report values;
+  they are never silently substituted for a junction-temperature rating.
 
 Honest-verdict rules (NO vacuous pass on absence):
   * power report absent / unreadable                      → SKIP (rc 3)
@@ -73,6 +76,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -80,6 +84,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import thermal_original_limits as original_limits
 import _declared_die as _dd                                     # noqa: E402
 
 _VERSION = "1.0.0"
@@ -135,7 +140,7 @@ def _num(v: Any) -> Optional[float]:
         f = float(v)
     except (TypeError, ValueError):
         return None
-    if f != f:  # NaN
+    if not math.isfinite(f):
         return None
     return f
 
@@ -320,6 +325,7 @@ def evaluate(power_path: Path, die_source: Optional[Path],
              theta_ja: Optional[float], ambient_c: Optional[float],
              project: Optional[Path] = None,
              require_reported_tj: bool = False,
+             pdk: Optional[str] = None,
              ) -> Tuple[str, Dict[str, Any]]:
     """Return (verdict, report). verdict in {PASS, FAIL, SKIP}."""
     rep: Dict[str, Any] = {
@@ -330,6 +336,9 @@ def evaluate(power_path: Path, die_source: Optional[Path],
         "tj_max_c": tj_max_c,
         "findings": [],
     }
+
+    bounds = original_limits.read_limits(project, pdk)
+    rep["original_limit_checks"] = original_limits.compare(bounds, {})
 
     # (1) power report.
     try:
@@ -380,8 +389,28 @@ def evaluate(power_path: Path, die_source: Optional[Path],
         "tj_provenance": tj_prov,
     }
 
+    # Ambient/operating measurements require their own report keys. Never
+    # substitute Tj or a CLI ambient assumption for either physical quantity.
+    for metric in ("ambient_temperature_c", "operating_temperature_c"):
+        scopes = [data] if isinstance(data, dict) else []
+        if isinstance(data, dict):
+            scopes.extend(data[key] for key in ("thermal", "summary") if isinstance(data.get(key), dict))
+        value = next((_num(scope[metric]) for scope in scopes
+                      if metric in scope and _num(scope[metric]) is not None), None)
+        rep["measured"][metric] = value
+    # Compare original (unrounded) measurements; display rounding is not a limit.
+    measured = {**rep["measured"], "power_density_w_per_mm2": power_density}
+    if total_w is not None and total_w < 0:
+        measured["total_power_w"] = None
+    checks = original_limits.compare(bounds, measured)
+    rep["original_limit_checks"] = checks
+
     # Available measurements decide their supplied bounds independently.
-    fails: List[str] = []
+    fails: List[str] = [
+        f"{check['metric']} {check['value']} violates original bound "
+        f"{ {edge: check[edge] for edge in ('min', 'max') if edge in check} }; "
+        f"source: {check['source']}"
+        for check in checks if check["status"] == "FAIL"]
     if limit_w_per_mm2 is not None and power_density is not None and power_density >= limit_w_per_mm2:
         fails.append(
             f"power density {power_density:.4f} W/mm² >= limit "
@@ -398,10 +427,18 @@ def evaluate(power_path: Path, die_source: Optional[Path],
                                     "rule": "THERMAL_OVER_LIMIT", "message": msg})
         return "FAIL", rep
 
+    unavailable = [check for check in checks if check["status"] == "NOT_MEASURED"]
+    if unavailable:
+        rep["verdict"] = "SKIP"
+        rep["skip_reason"] = "original_thermal_limit_not_measured"
+        rep["findings"].append({"severity": "SKIP", "rule": "THERMAL_ORIGINAL_LIMIT_NOT_MEASURED",
+                                "message": "An original bound lacks a valid measurement or declaration; see original_limit_checks."})
+        return "SKIP", rep
+
     temperature_required = require_reported_tj or tj_max_c is not None
     if ((limit_w_per_mm2 is not None and power_density is None)
             or temperature_required and tj_c is None
-            or power_density is None and tj_c is None):
+            or power_density is None and tj_c is None and not checks):
         rep["verdict"] = "SKIP"
         rep["skip_reason"] = ("junction_temperature_not_reported" if temperature_required and tj_c is None
                               else density_reason)
@@ -411,22 +448,26 @@ def evaluate(power_path: Path, die_source: Optional[Path],
         return "SKIP", rep
 
     rep["verdict"] = "PASS"
-    messages = []
+    checked_metrics = {check["metric"] for check in checks}
+    messages = [f"{check['metric']} {check['value']} within original bound; source: {check['source']}"
+                for check in checks]
     if power_density is not None:
         messages.append(f"power density {power_density:.4f} W/mm²" +
                         (f" < supplied limit {limit_w_per_mm2:.4f} W/mm²" if limit_w_per_mm2 is not None
+                         else " checked against original bound" if "power_density_w_per_mm2" in checked_metrics
                          else " observed; no supplied acceptance bound"))
     else:
         messages.append("power density not measured: " + str(density_reason))
     if tj_c is not None:
         messages.append(f"Tj {tj_c:.2f} °C" +
                         (f" < supplied limit {tj_max_c:.2f} °C" if tj_max_c is not None
+                         else " checked against original bound" if "tj_c" in checked_metrics
                          else " observed; no supplied acceptance bound"))
     else:
         messages.append("junction temperature not measured; power-density screen only")
     rep["findings"].append({
         "severity": "INFO", "rule": "THERMAL_OBSERVATIONS" if limit_w_per_mm2 is None
-            and tj_max_c is None else "THERMAL_WITHIN_LIMIT", "message": "; ".join(messages)})
+            and tj_max_c is None and not checks else "THERMAL_WITHIN_LIMIT", "message": "; ".join(messages)})
     return "PASS", rep
 
 
@@ -441,6 +482,10 @@ def _emit(rep: Dict[str, Any], json_out: Optional[str]) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("power_report", help="power report (JSON/.rpt) or project dir")
+    ap.add_argument("--project", type=Path, default=None,
+                    help="project whose original L-doc thermal targets apply")
+    ap.add_argument("--pdk", default=None,
+                    help="selected PDK; only its cited thermal bounds apply")
     ap.add_argument("--die-source", default=None,
                     help="DEF (DIEAREA) or floorplan JSON for die area")
     ap.add_argument("--die-area-mm2", type=float, default=None,
@@ -475,6 +520,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         rep = {
             "program": "thermal_screen_check", "version": _VERSION,
             "power_report": str(in_path), "verdict": "SKIP",
+            "original_limit_checks": original_limits.compare(original_limits.read_limits(
+                args.project or (in_path if in_path.is_dir() else None), args.pdk), {}),
             "skip_reason": "power_report_absent",
             "findings": [{
                 "severity": "SKIP", "rule": "POWER_REPORT_ABSENT",
@@ -501,8 +548,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         power_path, die_source, args.die_area_mm2, args.die_area_um2,
         args.limit_w_per_mm2, args.tj_max,
         args.theta_ja, args.ambient,
-        project=(in_path if in_path.is_dir() else None),
-        require_reported_tj=args.tj_max is not None)
+        project=args.project or (in_path if in_path.is_dir() else None),
+        require_reported_tj=args.tj_max is not None, pdk=args.pdk)
     _emit(rep, args.json)
     return {"PASS": 0, "FAIL": 1, "SKIP": 3}[verdict]
 

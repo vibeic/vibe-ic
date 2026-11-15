@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 693
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 693)
+- **Total programs (excluding helpers / shims):** 694
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 694)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 692 |
+| `any` | 693 |
 
 ## Alphabetical listing
 
@@ -680,6 +680,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `tb_vcs_only_construct_detect` | any | — | identify simulator feature gaps. |
 | `tb_vcs_only_construct_remediate` | any | — | ORGANIC #717 |
 | `testbench_gen` | any | — | emit unit testbenches from L10 test_cases. |
+| `thermal_original_limits` | any | — | Read quantity-specific thermal bounds from L-docs and the selected PDK. |
 | `thermal_screen_check` | any | — | power-density / junction-temperature screen. |
 | `threshold_ladder_synth` | any | — | Threshold ladders with source-bound direction, reset state and clock events. |
 | `tier_d_interconnect_detect` | any | v0.1.90 | Tier-D advanced-interconnect detection predicates (v0.1.90). |
@@ -745,7 +746,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (692 programs)
+### `any` (693 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1401,6 +1402,7 @@ _(no programs in this group)_
 - `tb_vcs_only_construct_detect` — identify simulator feature gaps.
 - `tb_vcs_only_construct_remediate` — ORGANIC #717
 - `testbench_gen` — emit unit testbenches from L10 test_cases.
+- `thermal_original_limits` — Read quantity-specific thermal bounds from L-docs and the selected PDK.
 - `thermal_screen_check` — power-density / junction-temperature screen.
 - `threshold_ladder_synth` — Threshold ladders with source-bound direction, reset state and clock events.
 - `tier_d_interconnect_detect` — Tier-D advanced-interconnect detection predicates (v0.1.90).  _[v0.1.90]_

@@ -1160,6 +1160,10 @@ def _reliability(project: Path, name: str, container: str, image: str, pdk: str,
                     argv.append(str(path))
                 else:
                     argv.append(str(value))
+        if key == "thermal":
+            argv += ["--project", str(project)]
+            if pdk:
+                argv += ["--pdk", pdk]
         rc = module.main(argv)
         record = _read(result_path)
         records[key] = {"status": "PASS" if rc == 0 else "FAIL" if rc == 1 else "NOT_MEASURED",
