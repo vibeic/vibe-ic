@@ -177,7 +177,11 @@ def compute(cut_netlist: Path, coverage_yml: Path, liberties=None, top=None,
             if not path.is_file() or not path.stat().st_size:
                 continue
             with path.open(encoding="utf8") as stream:
-                library = LibertyParser(stream).ast
+                try:
+                    library = LibertyParser(stream).ast
+                except RuntimeError as exc:
+                    return {"computed": False,
+                            "reason": f"native Liberty reader refused {path}: {exc}"}
             cells = {}
             for cell in ([library] if library.id == "cell" else library.children):
                 if cell.id != "cell":
