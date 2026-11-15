@@ -1585,3 +1585,35 @@ def test_conditional_duplicate_measurement_does_not_claim_wrong_window(project):
     result = sim.run_step('A07', project, {'name': 'stage'}, _options(), run)
     assert result['status'] == 'NOT_MEASURED', result
     assert 'vout' not in result['metrics'] or result['metrics']['vout'] is None, result
+
+
+@pytest.mark.parametrize('native_state,expected', [('PASS','PASS'), ('FAIL','FAIL')])
+def test_a09_manifest_population_is_not_overruled_by_default_100(project,native_state,expected):
+    options = _incremental_statistics_manifest(project)
+    del options['config']['blocks']['stage']['statistics']['n']
+    calls = []
+    def run(program, argv, **kwargs):
+        calls.append(program)
+        assert program == 'analog_incremental_statistics.py'
+        Path(kwargs['outputs'][0]).write_text(json.dumps({'status':native_state,'metrics':{
+            'stage':'PRE','requested_samples':2,'samples_executed':2,
+            'native_activation_proven':True,'gaps':[],
+            'spec_yield':{key:{'runs_scored':2,'yield_pct':100} for key in ('enob','vref')}}}))
+        return {'returncode':0}
+    result=sim.run_step('A09',project,{'name':'stage'},options,run)
+    assert calls == ['analog_incremental_statistics.py']
+    assert result['status'] == expected
+    assert result['metrics']['requested_samples'] == 2
+    assert result['metrics']['mc_runs'] == 2
+
+
+@pytest.mark.parametrize('samples',[None,True,'2',1,0])
+def test_a09_omitted_count_still_requires_valid_original_population(project,samples):
+    options=_incremental_statistics_manifest(project)
+    stats=options['config']['blocks']['stage']['statistics']
+    del stats['n']
+    path=Path(stats['manifest']['path'])
+    body=json.loads(path.read_text());body['requested_samples']=samples
+    path.write_text(json.dumps(body))
+    result=sim.run_step('A09',project,{'name':'stage'},options,_never)
+    assert result['status']=='NOT_MEASURED'
