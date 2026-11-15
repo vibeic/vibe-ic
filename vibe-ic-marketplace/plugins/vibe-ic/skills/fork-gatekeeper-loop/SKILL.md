@@ -453,3 +453,20 @@ A smallest fix enters the plugin or a skill only if it is also general and no-ch
 it holds for any design meeting the same condition, names no benchmark, problem, design or testbench, and takes
 nothing from a testbench, reference answer, scorer or score. A design-specific fix belongs in that design, not in
 the product.
+
+**Every PR, and its verification, stays minimal (owner 2026-11-16).** Owner: "所有 PR 的改動都要以最小改動去解決問題，
+千萬不要再 overdesign，也不要擴大去驗證。" This binds both the change and the checks run on it:
+
+- The change: the fewest lines that fix the stated problem on main's existing path. No new mechanism, abstraction,
+  option or refactor that the problem does not need.
+- The verification: the three landing conditions above, run on what the change touches, and nothing more. Do not add
+  categories to classify, extra designs, LVS/QoR comparisons, whole-chip reruns or new reviews. A brief or a
+  continuation never adds items the problem does not need.
+- A finding outside the stated problem goes on the PR as a follow-up note. It never becomes a new item in the same task.
+
+Incident: open_pdks#23 put the IO GDS import recipe into the startup `sky130A.magicrc`, which broke LibreLane
+`Magic.StreamOut`. The gatekeeper's continuation brief then asked for every DRC category to be classified, a Magic
+reader fix, pad LVS controls and a whole-chip rerun. That ran about three hours without a PR. The fix that shipped,
+open_pdks#28 with vibeic-eda#640, installs the same recipe as `libs.tech/magic/gds_import_io.tcl` without changing
+the startup file. It is about ten lines, and it was checked with one PDK package build, a byte comparison of the
+installed files, and the delivery tests.
