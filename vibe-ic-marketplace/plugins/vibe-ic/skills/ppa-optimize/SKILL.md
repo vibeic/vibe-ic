@@ -331,3 +331,12 @@ implementation work must not discard these source inputs. The canonical
 child native override is an authored input; overrides inside prior run
 folders are runtime outputs. Keep prior native States, run folders and
 reports out of the clone; measure the trial from its supplied sources.
+
+
+## Captured rule
+
+Verify authored child inputs at the public reference and candidate consumers,
+including the child's resolved native configuration. A packet or a standalone
+clone-helper check does not establish that the public variant path carries
+those inputs. Use the same source-copy owner for public variants and native
+baselines so their input exclusions cannot diverge.
