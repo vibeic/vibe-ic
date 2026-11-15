@@ -101,6 +101,32 @@ def declared_stuck_at_checks(project, *, config=None, metrics=None):
     return _declared_coverage_checks(project, "final_test_pattern_coverage")
 
 
+def _standalone_coverage_checks(project, metric):
+    from flow_engine import document_value
+    checks = _declared_coverage_checks(project, metric)
+    value = document_value(project, {"metric": metric})
+    if value is not None:
+        bounds = value.get("conflicting_bounds", [value]) if isinstance(value, dict) else [value]
+        for bound in bounds or [value]:
+            checks.append({"metric": metric, "operator": "within_declared_bounds",
+                           "limit": {"min": bound} if _coverage_number(bound) else bound,
+                           "source": {"metric": metric}})
+    return checks
+
+
+def coverage_target(project, metric):
+    """Read every accepted coverage declaration; never erase unresolved limits."""
+    checks = _standalone_coverage_checks(project, metric)
+    targets = []
+    for check in checks:
+        bound = check.get("limit")
+        target = bound.get("min") if isinstance(bound, dict) else None
+        if check.get("missing") or not _coverage_number(target) or bound.get("max") is not None:
+            raise ValueError(check.get("missing") or "Unresolved coverage target: " + repr(bound))
+        targets.append(target)
+    return max(targets) if targets else None
+
+
 def _capture_controls(project, clock=None):
     from flow_dft_steps import scan_intent
     from librelane.steps import StepException
@@ -462,6 +488,7 @@ def path_delay(project, directory, *, state, config):
 
 def small_delay(project, directory, *, config):
     import sdd_atpg_run as producer
+    from flow_engine import document_value
 
     source = project / "reports/phase2/dft/path_delay_coverage.json"
     clock = (config or {}).get("CLOCK_PORT")
@@ -469,8 +496,12 @@ def small_delay(project, directory, *, config):
     if not source.is_file() or len(clocks) != 1:
         return {"ran": False, "exit_code": None,
                 "detail": "Small-delay grading needs the native path-delay report and one functional clock."}
+    fraction = document_value(project, {"metric": "sdd_margin_fraction"})
+    margin = document_value(project, {"metric": "sdd_margin_ns"})
     args = SimpleNamespace(clock=clocks[0], top=config["DESIGN_NAME"], dt2_json=str(source),
-        dt1_json=None, no_run_dt1=True, margin_fraction=producer.SDD_MARGIN_FRACTION_DEFAULT, margin_ns=None)
+        dt1_json=None, no_run_dt1=True,
+        margin_fraction=fraction if fraction is not None else producer.SDD_MARGIN_FRACTION_DEFAULT,
+        margin_ns=margin)
     started = time.perf_counter()
     code, data = producer.run_sdd_atpg(project, args, None)
     report = directory / "sdd_coverage.json"
@@ -480,10 +511,16 @@ def small_delay(project, directory, *, config):
     metrics = {key: data[key] for key in ("graded_faults", "strong", "weak", "undetected_at_speed",
                "sdd_binary_strong_coverage_pct", "sdd_slack_weighted_coverage_pct", "margin_ns", "clock_period_ns")
                if data.get(key) is not None}
-    if _coverage_number(data.get("sdd_slack_weighted_coverage_pct")):
+    declared_model_measured = (margin is not None and data.get("margin_ns") == margin
+        or margin is None and fraction is not None and data.get("margin_fraction") == fraction)
+    metrics["missing_document_targets"] = (["SDD defect margin/model"]
+        if fraction is None and margin is None else [])
+    metrics["sdd_model_scope"] = ("document model" if declared_model_measured else
+        "diagnostic model only; requested model is undeclared or not measured")
+    if declared_model_measured and _coverage_number(data.get("sdd_slack_weighted_coverage_pct")):
         metrics["sdd_graded_fault_coverage"] = data["sdd_slack_weighted_coverage_pct"]
     missing = (code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"}
-               or code == 0 and "sdd_graded_fault_coverage" not in metrics)
+               or code == 0 and not _coverage_number(data.get("sdd_slack_weighted_coverage_pct")))
     status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(source), str(report)],
             "tool_seconds": time.perf_counter() - started,

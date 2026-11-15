@@ -1,37 +1,5 @@
 #!/usr/bin/env python3
-"""analog_mc_yield_run.py — REAL Monte-Carlo yield execution for the
-analog track (flow-completeness review P1-1).
-
-The A4 gate (`analog_corner_sweep_check`) has enforced
-`mc_yield_pct >= 95%` since v1.6.x — but NOTHING ever computed that
-value: the MC selector existed, the gate existed, and the execution
-layer was absent (the gate was decorative). This program runs the
-statistical Monte-Carlo sweep for a block and writes the measured
-yield into `corner_results.json` so the existing gate fires on REAL
-data.
-
-Method (chip-AGNOSTIC, PDK-namespaced):
-  * the block's deck is wrapped N times with the PDK's STATISTICAL
-    model section (`mc` for sky130, `statistical` for gf180 — the
-    foundry's own mismatch/process distributions) and a distinct
-    `.option seed=<i>` per iteration;
-  * each iteration's `.meas` results are parsed (the deck's own
-    measures — nothing injected);
-  * per-spec yield = pass-fraction vs the block's spec.json limits
-    (min/max), overall mc_yield_pct = min over specs (worst spec);
-  * `corner_results.json` gains: mc_yield_pct, mc_runs, mc_pass,
-    mc_seed_range, per-spec yield table, `_mc_provenance:
-    real_ngspice_mc` + the per-run log directory.
-
-No fabrication: ngspice/container/PDK-section unavailable → exit 2
-with the named gap (the gate then has no mc_yield_pct and treats MC
-as not-run, exactly as before). A computed yield, even 0%, is written
-honestly.
-
-Usage:
-    python3 analog_mc_yield_run.py <project> --block <name>
-        [--n 100] [--container vibeic-eda] [--pdk sky130]
-"""
+"""Run native Monte Carlo samples and report measured per-output yield. Only a document-declared yield target is an acceptance limit; requested/completed sample coverage and native failures remain visible."""
 from __future__ import annotations
 
 import argparse
@@ -132,7 +100,9 @@ def _grade_source_yield(project: Path, spec_source: str,
     complete = bool(coverage['required']) and not coverage['missing']
     # A real measured failure stays FAIL even when other outputs are absent.
     # Missing evidence can remove PASS, never erase positive failure evidence.
-    verdict = ('FAIL' if observed is not None and observed < 95.0 else
+    from flow_engine import document_value
+    target = document_value(project, {'metric': 'mc_yield_target_pct'})
+    verdict = ('FAIL' if observed is not None and isinstance(target, (int, float)) and observed < target else
                'PASS' if complete else 'NOT_MEASURED')
     absent = ('MC_REQUIRED_OUTPUTS_NOT_MEASURED: ' + ', '.join(coverage['missing'])
               if coverage['missing'] else coverage['detail'])
@@ -140,6 +110,9 @@ def _grade_source_yield(project: Path, spec_source: str,
               if verdict == 'FAIL' else absent or 'MC_SOURCE_OUTPUT_YIELD_COMPLETE')
     return {'verdict': verdict, 'rc': 2 if verdict == 'NOT_MEASURED' else 0,
             'mc_yield_pct': observed if complete else None,
+            'mc_yield_observed_pct': observed,
+            'mc_yield_target_pct': target,
+            'missing_document_targets': ['mc_yield_target_pct'] if target is None else [],
             'reason': reason, 'mc_source_coverage': coverage}
 
 

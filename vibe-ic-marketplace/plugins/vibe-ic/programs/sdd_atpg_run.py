@@ -406,6 +406,7 @@ def run_sdd_atpg(project: Path, args, pdk_dir) -> tuple[int, dict]:
         "fault_model": "small-delay-defect (slack-graded at-speed transition)",
         "clock": args.clock, "top": args.top,
         "margin_fraction": margin_fraction,
+        "margin_role": "declared model parameter or diagnostic assumption, not an acceptance limit",
         "margin_fraction_cap": SDD_MARGIN_FRACTION_CAP,
         "disclosure": _DISCLOSURE,
     }

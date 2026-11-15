@@ -57,12 +57,12 @@ def test_compute_dc_zero_injected_is_zero_not_full():
 
 # ── ASIL floors ────────────────────────────────────────────────────────────
 def test_asil_floor_bands():
-    assert fi.asil_floor("B") == 90.0
-    assert fi.asil_floor("C") == 97.0
-    assert fi.asil_floor("D") == 99.0
+    assert fi.asil_floor("B") is None
+    assert fi.asil_floor("C") is None
+    assert fi.asil_floor("D") is None
     assert fi.asil_floor("A") is None       # advisory
     assert fi.asil_floor("QM") is None
-    assert fi.asil_floor("d") == 99.0       # case-insensitive
+    assert fi.asil_floor("d") is None       # case-insensitive
 
 
 def test_asil_floor_override_wins():
@@ -270,7 +270,7 @@ def test_gate_recomputes_pass():
 def test_gate_catches_fabricated_pass():
     rep = {"applicable": True, "asil": "D", "injected_faults": 112,
            "detected_faults": 96, "baseline_valid": True, "verdict": "PASS"}
-    res = gate.check(rep, None, None)
+    res = gate.check(rep, None, 99)
     assert res["passed"] is False and res["verdict"] == "FAIL"
     assert res["recomputed_dc_pct"] == round(100 * 96 / 112, 4)
 
@@ -348,6 +348,7 @@ def _bound_hamming_args():
     args.dec_module, args.dec_in, args.dec_out = "ham_dec", "code_in", "data_out"
     args.detect_port = "syndrome_err"
     args.data_width, args.code_width = 4, 7
+    args.min_dc = 99.0  # explicit fixture target, never inferred from ASIL
     args.rtl_file = ["phase2/stage1/rtl/enc.v", "phase2/stage1/rtl/dec.v"]
     return args
 

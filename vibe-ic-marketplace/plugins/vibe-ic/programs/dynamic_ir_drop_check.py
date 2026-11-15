@@ -81,7 +81,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # design passing static at ~5% of Vdd legitimately shows ~10%+ dynamic. When the
 # emitter writes a `budget_pct` into the report, that flows through (the emitter
 # and gate then agree); this is only the last-resort fallback.
-_DEFAULT_BUDGET_PCT = 15.0
+_DEFAULT_BUDGET_PCT = None
 
 _JSON_DROP_MV_KEYS = (
     "max_dynamic_drop_mv", "worst_transient_drop_mv", "dynamic_ir_mv",
@@ -269,18 +269,17 @@ def check(report: Path, vdd: Optional[float],
                           "(report present but carries no dynamic-IR measurement)"}
 
     v = vdd if vdd is not None else rpt_vdd
+    if budget_pct is None:
+        return {"verdict": "PASS", "worst_transient_droop_mv": droop_mv,
+                "vdd_v": v, "budget_pct": None,
+                "missing_document_targets": ["dynamic_ir_drop_pct"],
+                "detail": "Native transient droop observed; no document budget declared."}
     if v is None:
         return {"verdict": "FAIL",
                 "detail": f"transient droop {droop_mv:.3f} mV found but no Vdd to "
                           f"size the budget (pass --vdd or add a vdd key)"}
-    # Budget precedence: explicit CLI arg > the report's own `budget_pct`
-    # (so the emitter's dynamic-appropriate budget flows through and the two
-    # agree) > the module default.
-    if budget_pct is None:
-        report_budget = (_first_num(parsed, ("budget_pct",))
-                         if parsed is not None else None)
-        budget_pct = report_budget if report_budget is not None \
-            else _DEFAULT_BUDGET_PCT
+    # The report's historical budget and plugin defaults are observations.
+    # Only the document/explicit caller target supplies an acceptance line.
     budget_mv = budget_pct / 100.0 * v * 1000.0
     passed = droop_mv < budget_mv
     return {
@@ -299,9 +298,7 @@ def main(argv: List[str]) -> int:
     ap.add_argument("report", help="dynamic-IR report (JSON/.rpt) or a directory")
     ap.add_argument("--vdd", type=float, default=None, help="supply voltage V")
     ap.add_argument("--budget-pct", type=float, default=None,
-                    help="dynamic droop budget as %% of Vdd (default: the "
-                         "report's own budget_pct, else 15 — the dynamic tier is "
-                         "looser than static because quasi-static droop is ~2x)")
+                    help="Document-declared dynamic droop budget as %% of Vdd; otherwise report only")
     ap.add_argument("--json", dest="json_out", default=None)
     ns = ap.parse_args(argv)
     res = check(Path(ns.report), ns.vdd, ns.budget_pct)

@@ -839,54 +839,6 @@
             "line": 482,
             "note": "Counts native simulator self-check/JUnit failures for the complete bench population."
           }
-        },
-        {
-          "metric": "coverage_line_pct",
-          "operator": ">=",
-          "limit": 70.0,
-          "unit": "percent",
-          "source": {
-            "file": "programs/verilator_coverage_measure.py",
-            "line": 2774
-          },
-          "limit_note": "Original Step4 checker floor. A stricter applicable design-declared target must also be enforced. This is distinct from benchmark_verify_report line floor 90 and D13 document-bound comparison.",
-          "caller_source": {
-            "file": "flow/phase1_phase2_phase3.yaml",
-            "line": 2576,
-            "note": "Actual old Step4 check caller supplies no threshold overrides."
-          }
-        },
-        {
-          "metric": "coverage_toggle_pct",
-          "operator": ">=",
-          "limit": 60.0,
-          "unit": "percent",
-          "source": {
-            "file": "programs/verilator_coverage_measure.py",
-            "line": 2775
-          },
-          "limit_note": "Original Step4 checker floor. A stricter applicable design-declared target must also be enforced. This is distinct from benchmark_verify_report line floor 90 and D13 document-bound comparison.",
-          "caller_source": {
-            "file": "flow/phase1_phase2_phase3.yaml",
-            "line": 2576,
-            "note": "Actual old Step4 check caller supplies no threshold overrides."
-          }
-        },
-        {
-          "metric": "coverage_branch_pct",
-          "operator": ">=",
-          "limit": 70.0,
-          "unit": "percent",
-          "source": {
-            "file": "programs/verilator_coverage_measure.py",
-            "line": 2776
-          },
-          "limit_note": "Original Step4 checker floor. A stricter applicable design-declared target must also be enforced. This is distinct from benchmark_verify_report line floor 90 and D13 document-bound comparison.",
-          "caller_source": {
-            "file": "flow/phase1_phase2_phase3.yaml",
-            "line": 2576,
-            "note": "Actual old Step4 check caller supplies no threshold overrides."
-          }
         }
       ],
       "legacy_id": {
@@ -907,12 +859,16 @@
             "file": "flow/flow109.json",
             "line": 4288
           },
-          "reason": "Report measured native coverage without an undeclared target. Original Step4 floors remain line 70, toggle 60, branch 70; a document-declared bound is also compared and a missing declared measurement remains NOT_MEASURED. See COVERAGE_LIMITS.md.",
+          "reason": "Report native coverage. Compare only document-declared targets; no plugin coverage floor.",
           "declared_limit_from": {
             "kind": "design_or_pdk",
-            "metric": "coverage_targets"
+            "metric": "coverage_targets",
+            "paths": [
+              "phase1/generated_docs/L28*.json#/fields/code_coverage_targets",
+              "phase1/generated_docs/L28*.json#/code_coverage_targets"
+            ]
           },
-          "operator": "within_declared_bounds",
+          "operator": ">=",
           "limit": null,
           "when": "has_digital"
         }
@@ -1192,29 +1148,32 @@
         "adapter": "analog",
         "step": "analog_pre_layout_statistics"
       },
-      "checks": [
-        {
-          "metric": "mismatch_confidence_targets",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "analog_statistics",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 5543
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "mismatch_confidence_targets"
-          },
-          "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
-        }
-      ],
+      "checks": [],
       "legacy_id": {
         "registry": "A09",
         "native": [
           "A4"
         ]
-      }
+      },
+      "observations": [
+        {
+          "metric": "mismatch_confidence_targets",
+          "native_metrics": [
+            "mismatch_confidence_targets"
+          ],
+          "operator": "within_declared_bounds",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "mismatch_confidence_targets"
+          },
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 5543
+          },
+          "when": "analog_statistics",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+        }
+      ]
     },
     {
       "name": "calibration_algorithm_verification",
@@ -1626,27 +1585,31 @@
             "tool": "Native fault simulator total faults and graded faults report"
           },
           "tool_gap": "Native fault simulator total faults and graded faults report. Wire only this native report; both sides must come from the tool."
-        },
-        {
-          "metric": "diagnostic_coverage_latency",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "requires_functional_safety",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 7001
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "diagnostic_coverage_latency"
-          },
-          "tool_gap": "Native fault-injection simulation and diagnostic coverage report; wire the report/input adapter without population emitters or requirement traces."
         }
       ],
       "legacy_id": {
         "registry": "D27",
         "native": []
-      }
+      },
+      "observations": [
+        {
+          "metric": "diagnostic_coverage_latency",
+          "native_metrics": [
+            "diagnostic_coverage_latency"
+          ],
+          "operator": "within_declared_bounds",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "diagnostic_coverage_latency"
+          },
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 7001
+          },
+          "when": "requires_functional_safety",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+        }
+      ]
     },
     {
       "name": "early_transition_atpg",
@@ -1874,21 +1837,6 @@
             ]
           },
           "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
-        },
-        {
-          "metric": "calibration_replay",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "analog_physical",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 7967
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "calibration_replay"
-          },
-          "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
         }
       ],
       "legacy_id": {
@@ -1896,7 +1844,26 @@
         "native": [
           "A7"
         ]
-      }
+      },
+      "observations": [
+        {
+          "metric": "calibration_replay",
+          "native_metrics": [
+            "calibration_replay"
+          ],
+          "operator": "within_declared_bounds",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "calibration_replay"
+          },
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 7967
+          },
+          "when": "analog_physical",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+        }
+      ]
     },
     {
       "name": "analog_post_layout_statistics",
@@ -1908,21 +1875,6 @@
         "step": "analog_post_layout_statistics"
       },
       "checks": [
-        {
-          "metric": "postlayout_statistical_targets",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "analog_physical and analog_statistics",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 8083
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "postlayout_statistical_targets"
-          },
-          "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
-        },
         {
           "metric": "required_sample_coverage",
           "operator": "covers_all",
@@ -1944,7 +1896,26 @@
         "native": [
           "A7"
         ]
-      }
+      },
+      "observations": [
+        {
+          "metric": "postlayout_statistical_targets",
+          "native_metrics": [
+            "postlayout_statistical_targets"
+          ],
+          "operator": "within_declared_bounds",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "postlayout_statistical_targets"
+          },
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 8083
+          },
+          "when": "analog_physical and analog_statistics",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+        }
+      ]
     },
     {
       "name": "analog_reliability",
@@ -2478,52 +2449,15 @@
       "title": "Spare cells and ECO preparation",
       "when": "digital_physical and requires_spares",
       "tool": {
-        "kind": "profiles",
-        "profiles": [
-          {
-            "when": "ic",
-            "tool": {
-              "kind": "librelane",
-              "steps": [
-                "VibeIC.SpareCells"
-              ],
-              "imports": [
-                "flow_spare_cells"
-              ]
-            }
-          },
-          {
-            "when": "otherwise",
-            "tool": {
-              "kind": "adapter",
-              "program": "execution_backend_producers.py",
-              "function": "produce",
-              "gap": "Native invocation must be adapted without the old acceptance wrappers."
-            }
-          }
+        "kind": "librelane",
+        "steps": [
+          "VibeIC.SpareCells"
+        ],
+        "imports": [
+          "flow_spare_cells"
         ]
       },
       "checks": [
-        {
-          "metric": "spare_density_fraction",
-          "operator": ">=",
-          "limit": 0.02,
-          "when": "ic",
-          "source": {
-            "file": "programs/spare_cell_coverage_check.py",
-            "line": 132
-          }
-        },
-        {
-          "metric": "spare_distribution_errors",
-          "operator": "==",
-          "limit": 0,
-          "when": "ic",
-          "source": {
-            "file": "programs/spare_cell_coverage_check.py",
-            "line": 132
-          }
-        },
         {
           "metric": "spare_tie_connectivity_errors",
           "operator": "==",
@@ -2538,7 +2472,7 @@
           "metric": "spare_planned_mismatch",
           "operator": "==",
           "limit": 0,
-          "when": "ic",
+          "when": "digital_physical and requires_spares",
           "source": {
             "file": "programs/spare_cell_coverage_check.py",
             "line": 132
@@ -2548,26 +2482,11 @@
           "metric": "vibeic__spare__pg__unconnected",
           "operator": "==",
           "limit": 0,
-          "when": "ic",
+          "when": "digital_physical and requires_spares",
           "source": {
             "file": "programs/spare_cell_coverage_check.py",
             "line": 132
           }
-        },
-        {
-          "metric": "required_spare_distribution",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "digital_physical and requires_spares and not ic",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 9854
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "required_spare_distribution"
-          },
-          "tool_gap": "Non-IC spare distribution remains an engineering measurement; the IC profile uses the native density and distribution numbers above."
         }
       ],
       "legacy_id": {
@@ -2575,7 +2494,68 @@
         "native": [
           "18"
         ]
-      }
+      },
+      "observations": [
+        {
+          "metric": "spare_density_fraction",
+          "native_metrics": [
+            "spare_density_fraction"
+          ],
+          "operator": ">=",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "spare_density_fraction"
+          },
+          "source": {
+            "file": "programs/spare_cell_coverage_check.py",
+            "line": 132
+          },
+          "when": "digital_physical and requires_spares",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+        },
+        {
+          "metric": "spare_distribution_fraction",
+          "native_metrics": [
+            "spare_distribution_fraction"
+          ],
+          "operator": ">=",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "spare_distribution_fraction"
+          },
+          "source": {
+            "file": "programs/spare_cell_coverage_check.py",
+            "line": 132
+          },
+          "when": "digital_physical and requires_spares",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+        },
+        {
+          "metric": "required_spare_distribution",
+          "native_metrics": [
+            "required_spare_distribution"
+          ],
+          "operator": "within_declared_bounds",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "required_spare_distribution"
+          },
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 9854
+          },
+          "when": "digital_physical and requires_spares",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+        },
+        {
+          "metric": "legacy_spare_distribution_screen",
+          "native_metrics": [
+            "spare_distribution_errors"
+          ],
+          "when": "digital_physical and requires_spares",
+          "reason": "Legacy 50% distinct-position screen is diagnostic only; it never decides ECO acceptance."
+        }
+      ]
     },
     {
       "name": "clock_tree_synthesis",
@@ -3425,6 +3405,16 @@
             "metric": "sdd_graded_fault_coverage"
           },
           "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
+        },
+        {
+          "metric": "diagnostic_sdd_model",
+          "native_metrics": [
+            "sdd_slack_weighted_coverage_pct",
+            "margin_ns",
+            "sdd_model_scope"
+          ],
+          "when": "requires_sdd",
+          "reason": "The default 10% delay model is diagnostic only. A document coverage target can be compared only after its declared defect model was measured."
         }
       ]
     },
@@ -3547,7 +3537,7 @@
             }
           },
           {
-            "when": "ic",
+            "when": "digital_physical",
             "tool": {
               "kind": "librelane",
               "steps": [
@@ -3571,43 +3561,14 @@
       },
       "checks": [
         {
-          "metric": "spice_correlation_errors",
+          "metric": "spice_setup_violations",
           "operator": "==",
           "limit": 0,
-          "when": "ic",
+          "when": "digital_physical",
           "source": {
-            "file": "programs/flow_ic_checks.py"
+            "file": "programs/path_spice_tool.py",
+            "note": "Each simulated setup path delay compared with its design-declared clock period."
           }
-        },
-        {
-          "metric": "postlayout_spice_targets",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "not ic or analog_physical",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 12852
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "postlayout_spice_targets"
-          },
-          "tool_gap": "The IC digital profile retains its actual published native numerical scope; broader or non-IC engineering measurements still need their native tool."
-        },
-        {
-          "metric": "critical_path_correlation",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "not ic or analog_physical",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 12873
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "critical_path_correlation"
-          },
-          "tool_gap": "The IC digital profile retains its actual published native numerical scope; broader or non-IC engineering measurements still need their native tool."
         }
       ],
       "legacy_id": {
@@ -3615,7 +3576,33 @@
         "native": [
           "30"
         ]
-      }
+      },
+      "observations": [
+        {
+          "metric": "spice_correlation",
+          "native_metrics": [
+            "spice_correlation_errors",
+            "spice_correlation_max_error_pct"
+          ],
+          "reason": "SPICE/STA correlation is diagnostic only; setup is judged against the document clock period."
+        },
+        {
+          "metric": "postlayout_spice_targets",
+          "native_metrics": ["postlayout_spice_targets"],
+          "operator": "within_declared_bounds",
+          "when": "not ic or analog_physical",
+          "declared_limit_from": {"kind": "design_or_pdk", "metric": "postlayout_spice_targets"},
+          "reason": "A declared post-layout SPICE limit remains binding; its measurement is required."
+        },
+        {
+          "metric": "critical_path_correlation",
+          "native_metrics": ["critical_path_correlation"],
+          "operator": "within_declared_bounds",
+          "when": "not ic or analog_physical",
+          "declared_limit_from": {"kind": "design_or_pdk", "metric": "critical_path_correlation"},
+          "reason": "A declared correlation limit remains binding; an uncited percentage is diagnostic only."
+        }
+      ]
     },
     {
       "name": "functional_activity_and_external_loads",
@@ -3752,22 +3739,27 @@
           },
           "operator": "within_declared_bounds",
           "limit": null
-        }
-      ],
-      "checks": [
+        },
         {
           "metric": "ir__drop__worst__pct",
+          "native_metrics": [
+            "ir__drop__worst__pct"
+          ],
           "operator": "<=",
-          "limit": 5.0,
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "ir__drop__worst__pct"
+          },
           "source": {
             "file": "programs/flow_ir_corners.py",
             "line": 70,
-            "note": "Native static drop divided by the Liberty supply, worst across all analysed corners. The unchanged 5% comparison is a plugin literal in this table; its original-limit authority awaits the owner decision."
+            "note": "Native static drop divided by the Liberty supply, worst across all analysed corners. No plugin acceptance limit."
           },
-          "unit": "%",
-          "limit_note": "Native PSM worst drop divided by the Liberty supply voltage."
+          "when": "always",
+          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
         }
       ],
+      "checks": [],
       "legacy_id": {
         "registry": "D57",
         "native": [

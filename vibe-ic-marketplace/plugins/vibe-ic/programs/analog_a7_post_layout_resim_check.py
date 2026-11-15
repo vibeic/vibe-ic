@@ -86,7 +86,7 @@ from _analog_a_check_common import (
 
 GATE = "analog_a7_post_layout_resim_check"
 SKILL = "analog-extraction-resim"
-DEFAULT_MAX_DELTA_PCT = 10.0
+DEFAULT_MAX_DELTA_PCT = None
 
 # ── A RE-SIMULATION IS A RE-SIMULATION OF SOMETHING ───────────────────────
 # THE RULE, with no tool, step or block name in it:
@@ -324,7 +324,7 @@ def _check_block(project: Path, block: str, max_delta_pct: float
             "rel_path": rel,
             "detail": "no parseable pre_value/post_value entries",
         }]
-    bad = [d for d in deltas if d > max_delta_pct]
+    bad = [d for d in deltas if max_delta_pct is not None and d > max_delta_pct]
     if bad:
         return "FAIL", [{
             "block": block, "rule": "A7_POSTSIM_DELTA_TOO_BIG",

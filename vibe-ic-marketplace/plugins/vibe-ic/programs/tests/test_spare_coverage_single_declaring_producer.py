@@ -181,7 +181,7 @@ def _project(tmp_path, plan, planted=None):
 
 def _run(proj):
     r = subprocess.run(
-        [sys.executable, str(COV_SCRIPT), "."],
+        [sys.executable, str(COV_SCRIPT), ".", "--target-density", "0.02"],
         cwd=str(proj), capture_output=True, text=True)
     out = json.loads((proj / "reports" / "spare_cell_coverage.json")
                      .read_text())

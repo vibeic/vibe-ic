@@ -122,7 +122,7 @@ DEFAULT_K = 16
 # DISCLOSED). A few points below the TDF-logic floor because path sensitisation
 # is strictly harder than point transition detection and some longest paths are
 # genuinely functionally false (correctly excluded, not failures).
-PDF_FLOOR_DEFAULT = 80.0
+PDF_FLOOR_DEFAULT = None
 # A path's arrival must be at least this fraction of the clock period to be an
 # at-speed-MEANINGFUL target (DISCLOSED). A trivially-fast path carries little
 # at-speed delay-defect risk. Reported per path; never hides the real arrival.
@@ -844,7 +844,7 @@ def main(argv: list[str] | None = None) -> int:
     coverage = p.add_mutually_exclusive_group()
     coverage.add_argument("--floor", type=float, default=PDF_FLOOR_DEFAULT,
                    help=f"PDF sensitised-coverage floor %% over the top-K "
-                        f"(chosen, DISCLOSED; default {PDF_FLOOR_DEFAULT:.0f})")
+                        f"(chosen, DISCLOSED; default {PDF_FLOOR_DEFAULT})")
     coverage.add_argument("--observe-only", action="store_true",
                           help="Report measured coverage without an acceptance target.")
     p.add_argument("--timing-fraction", type=float,

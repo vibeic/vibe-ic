@@ -94,6 +94,11 @@ def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypa
 ])
 def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdict, coverage, expected):
     import sdd_atpg_run as sdd
+    import json
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_TEST.json").write_text(json.dumps({"fields": {
+        "sdd_margin_fraction": sdd.SDD_MARGIN_FRACTION_DEFAULT}}))
 
     source = tmp_path / "reports/phase2/dft/path_delay_coverage.json"
     source.parent.mkdir(parents=True)
@@ -106,14 +111,15 @@ def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdic
         assert args.margin_fraction == sdd.SDD_MARGIN_FRACTION_DEFAULT
         assert args.no_run_dt1 and args.margin_ns is None
         return code, {"verdict": verdict, "sdd_slack_weighted_coverage_pct": coverage,
-                      "sdd_binary_strong_coverage_pct": 0}
+                      "sdd_binary_strong_coverage_pct": 0, "margin_fraction": args.margin_fraction}
 
     monkeypatch.setattr(sdd, "run_sdd_atpg", run)
     row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "small_delay_defect_atpg")
     native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "step", row["tool"], {},
         config={"DESIGN_NAME": "core", "CLOCK_PORT": "clk"}))
     assert len(calls) == 1
-    checks = [{**check, "limit": {"min": 80}} for check in row["observations"]]
+    checks = [{**check, "limit": {"min": 80}} for check in row["observations"]
+              if check["metric"] == "sdd_graded_fault_coverage"]
     measured = engine.measure(checks, native.metrics, {}, {"requires_sdd": True})
     assert engine.evaluate(native, measured) == expected
     if coverage is not None and coverage == coverage:

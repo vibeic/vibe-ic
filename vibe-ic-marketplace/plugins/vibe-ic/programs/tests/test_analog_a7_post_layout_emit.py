@@ -441,6 +441,8 @@ def test_a7_metrics_sink_failure_preserves_producer_rc(metrics_mock_project, cap
 
 def test_a7_metrics_partial_measured_fail_keeps_precedence(metrics_mock_project, monkeypatch):
     import analog_real_corner_sweep as ars
+    import analog_a7_post_layout_resim_check as gate
+    monkeypatch.setattr(gate, 'DEFAULT_MAX_DELTA_PCT', 10)
     project = metrics_mock_project
     (project / "phase3/analog/blk/tb_blk.sp").write_text(".include blk.sp\n.meas op absent find v(a)\n.end\n")
     responses = iter([(True, {"gain": 10.0}, "pre mock", {"rc": 0}),
