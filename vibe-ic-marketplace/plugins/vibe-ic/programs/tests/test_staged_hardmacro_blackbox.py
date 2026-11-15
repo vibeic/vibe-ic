@@ -112,3 +112,16 @@ def test_quoted_liberty_cell_binds_the_staged_model(tmp_path):
     found = hms.staged_hardmacro_models(project, _rtl_files(project))
     assert len(found) == 1
     assert found[0]['lib'] == library
+
+
+def test_staged_model_discovery_does_not_require_timing_reader(tmp_path, monkeypatch):
+    project = _mk_project(tmp_path)
+    monkeypatch.setitem(sys.modules, "libparse", None)
+
+    found = hms.staged_hardmacro_models(project, _rtl_files(project))
+
+    assert len(found) == 1
+    assert found[0]["name"] == "ram2048x8"
+    assert found[0]["v"] == project / "input/pdk_local/vendorX/ram2048x8.v"
+    stub = hms.emit_blackbox_stub(found[0]["v"], found[0]["name"], tmp_path / "stubs")
+    assert "(* blackbox *)\nmodule ram2048x8" in stub.read_text()
