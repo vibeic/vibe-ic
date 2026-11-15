@@ -85,15 +85,25 @@ The canonical flow is `flow/phase1_phase2_phase3.yaml`: IC path runs 0.5ic,
 precheck); IP path delivers the LEF, Liberty, GDS and Verilog views at 37.5ip.
 Only step 37 has both `.5ic` and `.5ip` variants.
 
-For a provider-bound IC, record the supplied provider and slot before the
-Step 2 submission-interface run in
-`input/submission_template/provider_target.json`. For wafer.space, use
-`{"provider":"wafer.space","technical_target":{"slot":"1x1"}}`, substituting
-the actual selected slot. The installed provider template supplies the die
-and core bounds through the normal native configuration. Do not copy slot
-dimensions into design requirements or optimize them as design area targets.
-Label a provider-sized variant as a shuttle version and preserve the general
-design. Keep the existing slot-selection provenance and delegation rules.
+For a provider-bound IC, record the supplied provider before the Step 2
+submission-interface run in `input/submission_template/provider_target.json`.
+For wafer.space, `{"provider":"wafer.space","technical_target":{}}` leaves the
+slot open for recommendation. Step 2 ranks the installed original slot files
+by die area and uses native mapped logic area and PDK pad geometry to recommend
+the smallest fit. Its existing submission report records every candidate and
+why it was or was not selected. Missing RTL or native facts remain unmeasured;
+never assume zero area or default to the largest slot.
+
+The recommendation affects cost and the owner can override it by declaring
+`technical_target.slot` or the existing `operator_template.slot`. Preserve
+explicit answers and L-doc selections and their provenance. A program
+recommendation is an implementation choice, not an owner purchase or a new
+design-area limit; do not stamp it as an owner answer or rewrite authored JSON.
+The selected original template supplies the die and core bounds through normal
+native configuration. Do not copy dimensions into design requirements. Label
+a provider-sized variant as a shuttle version, preserve the general design,
+and identify its area and utilization as provider-driven. Later native
+placement, routing and signoff remain authoritative.
 
 Declare `technical_target.packaging` as `CoB` only when chip-on-board is
 requested; the provider's native default is non-CoB. Forward a supplied

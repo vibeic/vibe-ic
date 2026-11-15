@@ -593,35 +593,7 @@ def resolve_script(project: Path, explicit: Optional[str],
 PROVIDER_TARGET_REL = "input/submission_template/provider_target.json"
 
 
-def _provider_slot_inputs(project: Path, operator=None) -> Dict[str, Any]:
-    """Bind the selected provider to its installed original slot resources."""
-    value = json.loads((Path(project) / PROVIDER_TARGET_REL).read_text())
-    if not isinstance(value, dict) or not value.get("provider"):
-        raise ValueError(f"{Path(project) / PROVIDER_TARGET_REL}: the selected provider is missing")
-    if value.get("provider") != "wafer.space":
-        raise ValueError(f"Unsupported provider: {value.get('provider')!r}")
-    target = value.get("technical_target")
-    if not isinstance(target, dict):
-        raise ValueError("The provider technical target is not an object")
-    operator = dict(operator or {})
-    if operator.get("slot") and target.get("slot") and operator["slot"] != target["slot"]:
-        raise ValueError("Conflicting selected operator and provider slots")
-    slot = operator.get("slot") or target.get("slot")
-    if not slot:
-        raise ValueError("The provider technical target has no selected slot")
-    operator["slot"] = slot
-    if operator.get("path"):
-        return operator
-    command = shutil.which("gf180mcu-precheck")
-    if command is None:
-        raise FileNotFoundError("Provider command gf180mcu-precheck is not available")
-    resources = Path(command).resolve().parent.parent / "share/gf180mcu-precheck/slots"
-    if not (resources / f"{slot}.yaml").is_file():
-        raise FileNotFoundError(f"Provider slot resource is not available: {resources / (str(slot) + '.yaml')}")
-    return {**operator, "path": str(resources)}
-
-
-def provider_target(project: Path) -> Optional[Dict[str, Any]]:
+def provider_declaration(project: Path) -> Optional[Dict[str, Any]]:
     path = Path(project) / PROVIDER_TARGET_REL
     if not path.exists():
         return None
@@ -629,46 +601,12 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
     if not isinstance(value, dict) or not value.get("provider"):
         raise ValueError(f"{path}: the selected provider is missing")
     target = value.get("technical_target")
-    answers = Path(project) / "input/step_0_5ic_answers.json"
-    answer_values = json.loads(answers.read_text()) if answers.is_file() else {}
-    if not isinstance(answer_values, dict):
-        raise ValueError(f"{answers}: operator answers must be an object")
-    operator = answer_values.get("operator_template")
-    if operator is None:
-        operator = {}
-    if not isinstance(operator, dict):
-        raise ValueError(f"{answers}: operator_template must be an object")
-    if (isinstance(target, dict) and operator.get("slot") and target.get("slot")
-            and operator["slot"] != target["slot"]):
-        raise ValueError("Conflicting selected operator and provider slots")
-    if isinstance(target, dict) and "dimensions_um" not in target:
-        import _submission_template as submission
-        from flow_chip_inputs import _selected_slot
-
-        selected = _selected_slot(project)
-        if selected is None:
-            inputs = _provider_slot_inputs(project, operator)
-            root = Path(inputs["path"])
-            if not root.is_absolute():
-                root = Path(project) / root
-            slots, _ = submission.discover_slots(root)
-            matches = [slot for slot in slots if slot["slot"] == inputs["slot"]]
-            if len(matches) != 1:
-                raise ValueError(f"Selected provider slot {inputs['slot']!r} has {len(matches)} matching records")
-            selected = matches[0]
-        if target.get("slot") and selected["slot"] != target["slot"]:
-            raise ValueError("Conflicting selected operator and provider slots")
-        die = selected.get("die_area") or {}
-        rect = submission.parse_rect(die.get("rect") or die.get("raw"))
-        if rect is None:
-            raise ValueError("Selected provider slot has no usable DIE_AREA")
-        target = {**target, "dimensions_um": [float(span) for span in submission.rect_wh(rect)]}
-        value = {**value, "technical_target": target}
-    dims = target.get("dimensions_um") if isinstance(target, dict) else None
-    if (not isinstance(dims, list) or len(dims) != 2
-            or any(isinstance(x, bool) or not isinstance(x, (int, float))
-                   or not math.isfinite(x) or x <= 0 for x in dims)):
-        raise ValueError(f"{path}: engineering dimensions are not positive finite spans")
+    if not isinstance(target, dict):
+        raise ValueError("The provider technical target is not an object")
+    if target.get("slot") is not None and not isinstance(target["slot"], str):
+        raise ValueError("The provider slot must be a string")
+    if "dimensions_um" in target:
+        _provider_dimensions(path, target["dimensions_um"])
     if value["provider"] == "wafer.space" and target.get("packaging") is None:
         declared = _bridge(project).get("die_id")
         if declared is None:
@@ -680,6 +618,88 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
             raise ValueError("die_finishing.die_id.packaging must be a string")
         packaging = "CoB" if packaging and packaging.strip().casefold() == _COB else "bare_die"
         value = {**value, "technical_target": {**target, "packaging": packaging}}
+    return value
+
+
+def _provider_dimensions(path, dims):
+    if (not isinstance(dims, list) or len(dims) != 2
+            or any(isinstance(x, bool) or not isinstance(x, (int, float))
+                   or not math.isfinite(x) or x <= 0 for x in dims)):
+        raise ValueError(f"{path}: engineering dimensions are not positive finite spans")
+
+
+def _provider_slot_inputs(project: Path, operator=None) -> Dict[str, Any]:
+    """Locate original provider resources, retaining an explicit selection."""
+    value = provider_declaration(project)
+    if value is None or value["provider"] != "wafer.space":
+        raise ValueError(f"Unsupported provider: {value.get('provider') if value else None!r}")
+    target = value["technical_target"]
+    operator = dict(operator or {})
+    if operator.get("slot") is not None and not isinstance(operator["slot"], str):
+        raise ValueError("The operator slot must be a string")
+    if operator.get("slot") and target.get("slot") and operator["slot"] != target["slot"]:
+        raise ValueError("Conflicting selected operator and provider slots")
+    slot = operator.get("slot") or target.get("slot")
+    if slot:
+        operator["slot"] = slot
+    if operator.get("path"):
+        return operator
+    command = shutil.which("gf180mcu-precheck")
+    if command is None:
+        raise FileNotFoundError("Provider command gf180mcu-precheck is not available")
+    resources = Path(command).resolve().parent.parent / "share/gf180mcu-precheck/slots"
+    if not resources.is_dir():
+        raise FileNotFoundError(f"Provider slot resources are not available: {resources}")
+    if slot and not (resources / f"{slot}.yaml").is_file():
+        raise FileNotFoundError(f"Provider slot resource is not available: {resources / (str(slot) + '.yaml')}")
+    return {**operator, "path": str(resources)}
+
+
+def provider_target(project: Path) -> Optional[Dict[str, Any]]:
+    value = provider_declaration(project)
+    if value is None:
+        return None
+    target = value["technical_target"]
+    answers = Path(project) / "input/step_0_5ic_answers.json"
+    answer_values = json.loads(answers.read_text()) if answers.is_file() else {}
+    if not isinstance(answer_values, dict):
+        raise ValueError(f"{answers}: operator answers must be an object")
+    operator = answer_values.get("operator_template")
+    if operator is None:
+        operator = {}
+    if not isinstance(operator, dict):
+        raise ValueError(f"{answers}: operator_template must be an object")
+    if operator.get("slot") and target.get("slot") and operator["slot"] != target["slot"]:
+        raise ValueError("Conflicting selected operator and provider slots")
+    if "dimensions_um" not in target or not target.get("slot"):
+        import _submission_template as submission
+        from flow_chip_inputs import _selected_slot
+
+        selected = _selected_slot(project)
+        if selected is None and "dimensions_um" not in target:
+            inputs = _provider_slot_inputs(project, operator)
+            if not inputs.get("slot"):
+                raise ValueError("The provider technical target has no selected slot")
+            root = Path(inputs["path"])
+            if not root.is_absolute():
+                root = Path(project) / root
+            slots, _ = submission.discover_slots(root)
+            matches = [slot for slot in slots if slot["slot"] == inputs["slot"]]
+            if len(matches) != 1:
+                raise ValueError(f"Selected provider slot {inputs['slot']!r} has {len(matches)} matching records")
+            selected = matches[0]
+        if selected is not None:
+            if target.get("slot") and selected["slot"] != target["slot"]:
+                raise ValueError("Conflicting selected operator and provider slots")
+            target = {**target, "slot": selected["slot"]}
+            if "dimensions_um" not in target:
+                die = selected.get("die_area") or {}
+                rect = submission.parse_rect(die.get("rect") or die.get("raw"))
+                if rect is None:
+                    raise ValueError("Selected provider slot has no usable DIE_AREA")
+                target["dimensions_um"] = [float(span) for span in submission.rect_wh(rect)]
+            value = {**value, "technical_target": target}
+    _provider_dimensions(Path(project) / PROVIDER_TARGET_REL, target.get("dimensions_um"))
     return value
 
 
