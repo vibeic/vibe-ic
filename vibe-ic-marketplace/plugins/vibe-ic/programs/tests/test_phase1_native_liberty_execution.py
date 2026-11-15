@@ -33,7 +33,7 @@ def test_host_reads_staged_libraries_in_one_native_batch(tmp_path, monkeypatch):
     assert phase1._declared_library_names(tmp_path, files) == [
         (files[0], "native_family_a"), (files[1], "native_family_b")]
     assert len(calls) == 1
-    assert files[0] in calls[0][-1] and files[1] in calls[0][-1]
+    assert all(name not in calls[0][-1] for name in files)
 
 
 @pytest.mark.parametrize("directory_alias", [False, True], ids=["file-links", "directory-links"])
@@ -82,8 +82,60 @@ def test_host_batch_reads_all_external_library_targets(tmp_path, monkeypatch, di
         assert len(calls) == 1
         mounts = [calls[0][index + 1] for index, value in enumerate(calls[0]) if value == "-v"]
         for target in targets:
-            assert mounts.count(f"{target}:{target}:ro") == 1
+            assert not any(target.is_relative_to(Path(mount.split(":", 1)[0])) for mount in mounts)
         assert {path: path.read_bytes() for path in before} == before
+
+
+def test_host_batch_reads_an_external_intermediate_link(tmp_path):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    import vibeic_temp
+
+    project = tmp_path / "project"
+    regular = project / "input/pdk/a.lib"
+    regular.parent.mkdir(parents=True)
+    regular.write_text('library("native_a") {}\n')
+    with tempfile.TemporaryDirectory(prefix="phase1-intermediate-",
+                                     dir=vibeic_temp.root().resolve().parent) as outside:
+        target = Path(outside) / "actual.lib"
+        target.write_text('library("native_b") {}\n')
+        middle = Path(outside) / "middle.lib"
+        middle.symlink_to(target)
+        alias = project / "input/pdk/b.lib"
+        alias.symlink_to(middle)
+        files = ["input/pdk/a.lib", "input/pdk/b.lib"]
+        assert phase1._declared_library_names(project, files) == [
+            (files[0], "native_a"), (files[1], "native_b")]
+
+
+def test_host_batch_preserves_literal_occurrences_and_open_limit(tmp_path):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    a = tmp_path / "a.lib"
+    b = tmp_path / "b.lib"
+    a.write_text('library("native_a") {}\n')
+    b.write_text('library("native_b") {}\n')
+    zeroes = [f"empty-{index}.lib" for index in range(phase1._STAGED_CONTENT_MAX_FILES - 1)]
+    for rel in zeroes:
+        (tmp_path / rel).write_text("")
+    absolute = str(tmp_path / ".." / tmp_path.name / "b.lib")
+    missing = ["absent.lib"] * phase1._STAGED_CONTENT_MAX_FILES
+    assert phase1._declared_library_names(tmp_path, [zeroes[0], "a.lib", *missing, absolute, "a.lib"]) == [
+        ("a.lib", "native_a"), (absolute, "native_b"), ("a.lib", "native_a")]
+    assert phase1._declared_library_names(tmp_path, ["a.lib", *zeroes, absolute]) == [("a.lib", "native_a")]
+
+
+def test_host_batch_staging_io_failure_is_not_missing_names(tmp_path, monkeypatch):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    (tmp_path / "a.lib").write_text('library("native_a") {}\n')
+
+    def fail_write(path, data):
+        raise OSError("owned staging write control")
+
+    monkeypatch.setattr(Path, "write_bytes", fail_write)
+    with pytest.raises(RuntimeError, match="input staging failed"):
+        phase1._declared_library_names(tmp_path, ["a.lib"])
 
 
 def test_host_l21_producer_recovers_independent_liberty_supplies(tmp_path):
