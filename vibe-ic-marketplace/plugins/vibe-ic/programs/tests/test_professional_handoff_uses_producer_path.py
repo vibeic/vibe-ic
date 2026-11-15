@@ -95,3 +95,47 @@ def test_model_handoff_stays_outside_a_lint_only_window(tmp_path):
     project = prepare_project(tmp_path)
     request_model(tmp_path, project)
     assert "reference_model_handoff" not in make_task(tmp_path, project, exit_step="2")
+
+
+@pytest.mark.parametrize("hook", ["valid", "invalid", "absent"])
+def test_directed_bench_keeps_the_provided_professional_author_input(tmp_path, monkeypatch, hook):
+    project = prepare_project(tmp_path, "NativeUnit")
+    directed = project / "phase2/stage1/sim/tb/tb_directed.v"
+    directed.parent.mkdir(parents=True)
+    directed.write_text("module tb_directed; reg [3:0] d=0; reg en=0; wire [3:0] q; "
+        "NativeUnit dut(d,en,q); initial begin #1; if(q!==0) $fatal; "
+        "$display(\"ORACLE_TB_DONE pass=1/1\"); $finish; end endmodule\n")
+    bundle = project / "phase2/stage1/sim_professional/NativeUnit"
+    if hook != "absent":
+        bundle.mkdir(parents=True)
+        (bundle / "expert_reference_tb.py").write_text(EXPERT if hook == "valid" else "invalid python!")
+    selected = []
+
+    class BeforeNativeExecution(Exception):
+        pass
+
+    def capture_sources(project, files, top, benches):
+        selected.extend(benches)
+        raise BeforeNativeExecution()
+
+    monkeypatch.setattr(native, "simulation_sources", capture_sources)
+    work = tmp_path / "native"
+    work.mkdir()
+    commands = native.Commands(work)
+    if hook == "invalid":
+        result = native.simulation(project, work, {}, commands)
+        assert "requires its reference model" in result["detail"], result
+        assert selected == [] and commands.records == []
+    else:
+        with pytest.raises(BeforeNativeExecution):
+            native.simulation(project, work, {}, commands)
+        assert directed in selected
+        if hook == "valid":
+            generated = bundle / "tb_NativeUnit.py"
+            assert selected == [directed, generated]
+            assert generated.read_text() == EXPERT
+            plan = json.loads((bundle / "verification_plan.json").read_text())
+            assert plan["reference_model_tier"] == "expert_filled"
+        else:
+            assert selected == [directed]
+            assert not (bundle / "verification_plan.json").exists()
