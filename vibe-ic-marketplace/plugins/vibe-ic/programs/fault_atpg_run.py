@@ -1839,6 +1839,7 @@ def run_fault(
     dff_cells_override: str | None = None,
     json_out: "Path | str | None" = None,
     bypassing: list[str] | None = None,
+    capture_reset_level: int | None = None,
 ) -> tuple[int, dict]:
     """Run Fault cut+atpg in the Docker container. Returns (exit, report_dict).
 
@@ -1848,6 +1849,11 @@ def run_fault(
     dff_cells_override  : explicit `fault cut --dff` list. When None, the flop
         cells are auto-detected from the netlist and unioned with the PDK-config
         seed (detect_dff_cells + merge_dff_cells)."""
+    if capture_reset_level is not None and (
+            type(capture_reset_level) is not int or capture_reset_level not in (0, 1)
+            or not reset or not reset.strip()):
+        return 2, {"error": "capture reset requires an explicit reset and a binary level"}
+
     # ATPG needs the TECH-MAPPED netlist — self-heal a generic-unmapped one
     # to the mapped `<top>_synth.v` sibling (fixes the DFT step handing over
     # phase2/stage2/synth/netlist.v, which is the generic LEC netlist).
@@ -2088,11 +2094,20 @@ def run_fault(
     # decision, and unconditional is WRONG in the synchronous case — it is the
     # exact defect v1.8.43 fixed. Corrected here.
     _bypass_name, _bypass_note = _atpg_reset_bypass_name(Path(cut_abs), reset, clock)
+    normal_fixed = {}
+    if capture_reset_level is not None and _bypass_name == _ATPG_NO_RESET_BYPASS:
+        import transition_fault_atpg_run as tdf
+        active_cut = project / (async_obs or {}).get("atpg_netlist", cut_out)
+        _top, primary_inputs, _outputs, _pairs = tdf.parse_cut_ports(active_cut.read_text())
+        if any(name.lstrip("\\") == reset.strip().lstrip("\\") for name, _ in primary_inputs):
+            normal_fixed[reset.strip()] = capture_reset_level
     atpg_cmd += ["--reset", _bypass_name]
     if reset_active_low and _bypass_name != _ATPG_NO_RESET_BYPASS:
         atpg_cmd += ["--reset-active-low"]
     for control in bypassing or []:
         atpg_cmd += ["--bypassing", shlex.quote(control)]
+    for name, level in normal_fixed.items():
+        atpg_cmd += ["--fixed-input", shlex.quote(f"{name}={level}")]
     generation_target = min_coverage
     if generation_target is not None:
         atpg_cmd += ["-m", str(generation_target)]
@@ -2443,6 +2458,7 @@ def run_fault(
                         cell_model=eff_cell_model, clock=clock,
                         target=generation_target,
                         mounted_root=_activation_root, bypassing=bypassing,
+                        fixed_inputs=normal_fixed,
                         execute=lambda argv: _run_docker(
                             project, argv, pdk_dir=pdk_dir, supervised=True))
                     if output_activation_recovery["verdict"] == "RECOVERED":
@@ -2567,6 +2583,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--clock", required=True, help="Clock signal name (e.g. clk_i)")
     p.add_argument("--reset", help="Reset signal name (optional)")
     p.add_argument("--reset-active-low", action="store_true", help="Reset is active low")
+    p.add_argument("--capture-reset-level", type=int, choices=(0, 1), default=None,
+                   help="Documented reset value during functional capture; preserve normal input fault sites.")
     # ORGANIC #410 — the default used to be a REAL PDK
     # (`COMMERCIAL_PDK_ID or "sky130"`). A caller that could not attribute its
     # netlist simply omitted the flag, and this default then resolved ANOTHER
@@ -2666,6 +2684,7 @@ def main(argv: list[str] | None = None) -> int:
         dff_cells_override=args.dff_cells,
         json_out=json_path,
         bypassing=args.bypassing,
+        capture_reset_level=args.capture_reset_level,
     )
 
     # Idempotent safety net: run_fault writes coverage.json itself on every path

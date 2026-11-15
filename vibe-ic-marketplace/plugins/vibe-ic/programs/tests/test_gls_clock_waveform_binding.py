@@ -1,0 +1,114 @@
+"""Native DUT-port clock observation preserves procedural stimulus."""
+import json
+import shutil
+
+import pytest
+
+from flow_native_adapters import Commands
+from flow_native_verification import gls
+
+
+@pytest.mark.parametrize('case,expected,period', [
+    ('task', 'PASS', 24),
+    ('asymmetric_valid', 'PASS', 24),
+    ('startup_valid', 'PASS', 24),
+    ('shared_payload_wrong_dut', 'FAIL', 24),
+    ('asymmetric_wrong', 'NOT_MEASURED', 24),
+    ('startup_wrong', 'NOT_MEASURED', 24),
+    ('unused_helper', 'NOT_MEASURED', 24),
+    ('other_module_parameter', 'NOT_MEASURED', 24),
+    ('other_module_valid', 'PASS', 24),
+    ('literal', 'PASS', 24),
+    ('too_few_edges', 'NOT_MEASURED', 24),
+])
+def test_native_procedural_clock_is_measured_at_dut_port(tmp_path, case, expected, period):
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
+        pytest.skip('Native Icarus is required')
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    project.mkdir()
+    directory.mkdir()
+    models = project / 'cells.v'
+    models.write_text('''`timescale 1ns/1ps
+module boundary(input A,output Y);
+assign Y=A;
+specify (A=>Y)=(0,0); endspecify
+endmodule
+''')
+    netlist = project / 'unit.v'
+    netlist.write_text('''module unit(input clock_port,input [3:0] payload,output reg [3:0] q);
+wire native_clock;
+boundary clock_input(.A(clock_port),.Y(native_clock));
+always @(posedge native_clock) q <= VALUE;
+endmodule
+'''.replace('VALUE', "4'd12" if case == 'shared_payload_wrong_dut' else 'payload'))
+    sdf = project / 'timing.sdf'
+    sdf.write_text('''(DELAYFILE (SDFVERSION "3.0") (DESIGN "unit")
+(DIVIDER /) (TIMESCALE 1ns)
+(CELL (CELLTYPE "unit") (INSTANCE) (DELAY (ABSOLUTE
+(INTERCONNECT clock_port clock_input/A (0.1:0.1:0.1))))))
+''')
+    sdc = project / 'clock.sdc'
+    sdc.write_text(f'set_units -time ns\ncreate_clock -period {period} [get_ports clock_port]\n')
+    step = 5 if case in {'shared_payload_wrong_dut', 'startup_wrong', 'other_module_parameter'} else 12
+    low, high = (4, 8) if case == 'asymmetric_wrong' else (4, 20)
+    declarations = f'localparam integer STEP={step};\n'
+    payload = 'STEP' if case == 'shared_payload_wrong_dut' else '5'
+    generator = 'task cycle; begin #STEP; pulse=1; #STEP; pulse=0; end endtask\n'
+    count = 1 if case == 'too_few_edges' else 4
+    driver = f'initial begin repeat({count}) cycle; $display("ORACLE_TB_DONE pass=1/1"); $finish; end\n'
+    if case.startswith('asymmetric'):
+        declarations += f'localparam integer LOW={low}, HIGH={high};\n'
+        generator = 'task cycle; begin #LOW; pulse=1; #HIGH; pulse=0; end endtask\n'
+    if case.startswith('startup'):
+        declarations += 'localparam integer BOOT=2;\n'
+        driver = 'initial begin #BOOT; pulse=0; repeat(4) cycle; $display("ORACLE_TB_DONE pass=1/1"); $finish; end\n'
+    if case == 'shared_payload_wrong_dut':
+        generator = '''task cycle; begin #STEP; pulse=1;
+#1; if(q!==payload) $fatal(1,"payload changed or DUT is wrong");
+#(STEP-1); pulse=0; end endtask
+'''
+    if case == 'literal':
+        generator = 'always #5 pulse=~pulse;\n'
+        driver = 'initial begin #100; $display("ORACLE_TB_DONE pass=1/1"); $finish; end\n'
+    if case == 'unused_helper':
+        generator = ''
+        driver = 'initial begin #100; $display("ORACLE_TB_DONE pass=1/1"); $finish; end\n'
+    helper = '''(* keep_hierarchy = "yes" *) module dormant;
+localparam integer STEP=2;
+reg pulse=0;
+initial begin repeat(4) begin #STEP; pulse=1; #STEP; pulse=0; end end
+endmodule
+'''
+    prefix = helper if case in {'other_module_parameter', 'other_module_valid', 'unused_helper'} else ''
+    original = ('`timescale 1ns/1ps\n' + prefix + 'module bench;\n' + declarations
+                + f'reg pulse=0; reg [3:0] payload={payload}; wire [3:0] q;\n'
+                + 'unit dut(.clock_port(pulse),.payload(payload),.q(q));\n'
+                + generator + driver + 'endmodule\n')
+    bench = project / 'tb_clock.v'
+    bench.write_text(original)
+    result = gls(project, directory, {'testbenches': [str(bench)]}, Commands(directory),
+                 state={'nl': str(netlist), 'sdf': {'nom_tt': str(sdf)}, 'sdc': str(sdc)},
+                 config={'DESIGN_NAME': 'unit', 'CELL_VERILOG_MODELS': [str(models)]})
+    (tmp_path / 'native-result.json').write_text(json.dumps(result, indent=2))
+    row, = result['native_steps']
+    assert row['status'] == expected, row
+    assert bench.read_text() == original
+    assert row['ran'], row
+    assert row['sdf_errors'] == 0 and row['sdf_delays_applied'] == 1, row
+    prepared = (directory / 'corner_1/annotated_tb.v').read_text()
+    if case != 'literal':
+        assert declarations in prepared
+        assert generator in prepared
+        assert driver in prepared
+        observed = row['clock_observation']
+        assert observed['scope'] == 'bench/dut'
+        assert observed['qualified'] == (expected == 'PASS'), observed
+        if expected == 'PASS':
+            assert observed['clocks']['clock_port']['rise_periods'] >= 1
+            assert observed['clocks']['clock_port']['fall_periods'] >= 1
+        if case in {'asymmetric_wrong', 'startup_wrong', 'other_module_parameter'}:
+            assert 'observed' in observed['detail'] and 'ticks' in observed['detail'], observed
+    else:
+        assert 'always #12 pulse=~pulse;' in prepared
+    if case == 'shared_payload_wrong_dut':
+        assert row['failures'] > 0

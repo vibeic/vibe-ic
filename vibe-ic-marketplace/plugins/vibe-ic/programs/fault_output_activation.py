@@ -111,7 +111,8 @@ def emit_transport(work: Path, ports: list[dict], vectors: list[list[int]]) -> i
 def recover(project: Path, *, cut_rel: str, tv_rel: str, coverage_rel: str,
             liberty: str, cell_model: str, clock: str, target: float,
             execute, max_targets: int = 512, mounted_root: str = "/work",
-            bypassing: list[str] | None = None) -> dict:
+            bypassing: list[str] | None = None,
+            fixed_inputs: dict[str, int] | None = None) -> dict:
     """Run using the caller's container executor; never change canonical files.
 
     Return paths only after native full-population grading. The calling producer
@@ -146,6 +147,10 @@ def recover(project: Path, *, cut_rel: str, tv_rel: str, coverage_rel: str,
         raise ValueError("fixed controls must name cut inputs other than clock")
     if inputs != cut_inputs - {clock} - set(controls):
         raise ValueError("stimulus schema must control every non-fixed cut input except clock")
+    fixed_controls = {canonical_name(name): level for name, level in (fixed_inputs or {}).items()}
+    if (not set(fixed_controls) <= inputs
+            or any(type(level) is not int or level not in (0, 1) for level in fixed_controls.values())):
+        raise ValueError("fixed normal controls must name exported inputs with binary values")
     base = tempfile.current_run() / "output_activation"
     base.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="attempt_", dir=base))
@@ -163,7 +168,7 @@ def recover(project: Path, *, cut_rel: str, tv_rel: str, coverage_rel: str,
                                         "__vibeic_temp_flat.v") + "check -assert\n"
     script = script.replace("/work/", mounted_root.rstrip("/") + "/")
     script = script.replace(mounted_root.rstrip("/") + "/__vibeic_temp_flat.v", ctr + "/flat.v")
-    fixed = " ".join(f"-set {tdf.esc_id(name)} {level}" for name, level in controls.items())
+    fixed = " ".join(f"-set {tdf.esc_id(name)} {level}" for name, level in {**controls, **fixed_controls}.items())
     for i, (name, level) in enumerate(targets):
         if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$./-]*", name):
             raise ValueError("unsupported SAT target identifier")
@@ -199,6 +204,8 @@ def recover(project: Path, *, cut_rel: str, tv_rel: str, coverage_rel: str,
             ctr + "/coverage.yml", mounted_root.rstrip("/") + "/" + cut_rel]
     for name, level in controls.items():
         args += ["--bypassing", f"{name}={level}"]
+    for name, level in fixed_controls.items():
+        args += ["--fixed-input", f"{name}={level}"]
     command = (f"cd {shlex.quote(ctr)} && "
                f"export PATH={shlex.quote(ctr + '/transport')}:$PATH && "
                f"export FAULT_SAT_PATTERN_FILE={shlex.quote(ctr + '/patterns.test')} && "

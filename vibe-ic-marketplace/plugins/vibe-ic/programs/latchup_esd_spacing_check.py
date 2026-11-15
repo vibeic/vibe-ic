@@ -204,7 +204,7 @@ def _is_tap_tokened(master: str) -> bool:
 _unreadable_recorded_lefs: List[str] = []
 
 
-def _recorded_noncore_masters(def_file: Path, reader=None, *,
+def _recorded_noncore_masters(def_file: Path, *,
                               roles_out: Optional[Dict[str, str]] = None) -> set[str]:
     """Reopen recorded native LEFs where this run's tools read them.
 
@@ -212,11 +212,7 @@ def _recorded_noncore_masters(def_file: Path, reader=None, *,
     Optionally publish all unambiguous roles to the spacing consumer. Missing,
     unreadable or conflicting classes grant no role and must remain undecided.
     """
-    from _pad_ring import parse_lef_macro_classes
-    # `_pdk_layer_authority._query` IS this tree's environment seam; `_pad_ring`
-    # wraps it for its own readers. Importing it directly keeps this gate's
-    # branch independent of that one.
-    from _pdk_layer_authority import _query as _pdk_read
+    from _pad_ring import lef_database
     del _unreadable_recorded_lefs[:]
 
     dp = def_file.absolute()
@@ -237,20 +233,15 @@ def _recorded_noncore_masters(def_file: Path, reader=None, *,
             lef = Path(path)
             if not lef.is_absolute():
                 lef = project / lef
-            # Parse declarations separately: a later duplicate must not silently
-            # overwrite an earlier CORE class with PAD/ENDCAP.
             try:
-                text = _pdk_read(lef, "read", reader=reader)
-            except OSError:
-                # A recorded LEF that cannot be read grants no exclusions AND is
-                # named, so the caller can disclose it. Returning silently here
-                # is what made an unreachable PDK indistinguishable from a PDK
-                # whose IO library declares nothing.
+                with lef_database([lef]) as database:
+                    for library in database.getLibs():
+                        for master in library.getMasters():
+                            classes.setdefault(master.getName(), set()).add(
+                                str(master.getType()).replace("_", " "))
+            except (OSError, RuntimeError):
                 _unreadable_recorded_lefs.append(str(lef))
                 return set()
-            for body in re.split(r"(?m)(?=^\s*MACRO\s+\S+)", text):
-                for master, cls in parse_lef_macro_classes(body).items():
-                    classes.setdefault(master, set()).add(cls)
         resolved = {master: next(iter(values)) for master, values in classes.items()
                     if len(values) == 1}
         if roles_out is not None:
@@ -262,10 +253,14 @@ def _recorded_noncore_masters(def_file: Path, reader=None, *,
 
 
 def _lef_roles(lefs):
-    from _pad_ring import parse_lef_macro_classes
+    from _pad_ring import lef_database
     from _source_record_merge import merge_source_records
-    roles, conflicts = merge_source_records(
-        [parse_lef_macro_classes(Path(path).read_text()) for path in lefs])
+    sources = []
+    for path in lefs:
+        with lef_database([path]) as database:
+            sources.append({master.getName(): str(master.getType()).replace("_", " ")
+                            for library in database.getLibs() for master in library.getMasters()})
+    roles, conflicts = merge_source_records(sources)
     for conflict in conflicts:
         roles.pop(conflict['key'], None)
     return roles
@@ -837,6 +832,77 @@ def run_geometry_layer(def_file: str,
     return report
 
 
+def _native_recorded_lef_screen(args):
+    import os
+    import shutil
+    import subprocess
+    import _container_exec as cex
+    import librelane_contract as native
+    import vibeic_temp
+
+    routed = Path(args.def_file).absolute()
+    if len(routed.parents) < 4 or routed.parents[2].name != 'phase3':
+        return None
+    project = routed.parents[3]
+    try:
+        record = json.loads((project / 'reports/phase3/io_pad_chip_top.json').read_text())
+        lefs = record.get('io_library_lefs') if record.get('verdict') == 'WROTE' else None
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(lefs, list) or not lefs:
+        return None
+    selected = os.environ.get('EDA_CONTAINER') or os.environ.get('VIBEIC_EDA_CONTAINER')
+    if not selected or cex.no_container_route():
+        try:
+            import odb  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            return None
+    with vibeic_temp.TemporaryDirectory(prefix='latchup_native_') as folder:
+        folder = Path(folder)
+        plugin = Path(__file__).resolve().parent.parent
+        staged = folder / 'vibe-ic'
+        shutil.copytree(plugin, staged, symlinks=True)
+        output = folder / 'result.json'
+        netlist = str(Path(args.netlist).absolute()) if args.netlist else ''
+        code = ("import json,sys; from pathlib import Path; "
+                "sys.path.insert(0,sys.argv[1]); from latchup_esd_spacing_check import run_geometry_layer; "
+                "result=run_geometry_layer(sys.argv[2],sys.argv[3] or None,screen_um=float(sys.argv[4])); "
+                "Path(sys.argv[5]).write_text(json.dumps(result))")
+        command = ['python3', '-c', code, str(staged / 'programs'), str(routed),
+                   netlist, str(args.max_um), str(output)]
+        if selected and not cex.no_container_route():
+            result = subprocess.run(cex.docker_exec_argv(selected, *command),
+                                    capture_output=True, text=True)
+        else:
+            image = native.resolve_image(project, record=False)
+            network, command = native.native_tool_command(image, command)
+            mounts = {project, routed}
+            if netlist and Path(netlist).exists():
+                mounts.add(Path(netlist))
+            for value in lefs:
+                if isinstance(value, str) and value:
+                    path = Path(value)
+                    path = path if path.is_absolute() else project / path
+                    if path.exists():
+                        mounts.add(path.absolute())
+            argv = ['docker', 'run', *vibeic_temp.docker_mounts(), '--rm', '--network', network]
+            for path in sorted(mounts):
+                argv += ['-v', f'{path}:{path}:ro']
+            result = native.run_container([*argv, '--entrypoint', command[0], image, *command[1:]],
+                                          supervised=True)
+        if result.stdout:
+            sys.stderr.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        if result.returncode or not output.is_file():
+            raise OSError(f'native latchup measurement failed: {result.stderr or result.stdout}')
+        report = json.loads(output.read_text())
+        report['def'] = args.def_file
+        return report
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -850,7 +916,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps({"status": "INCOMPLETE", "reason": "DEF_NOT_FOUND",
                           "def": args.def_file}, indent=2))
         return 2
-    report = run_geometry_layer(args.def_file, args.netlist, screen_um=args.max_um)
+    report = _native_recorded_lef_screen(args)
+    if report is None:
+        import ctypes
+        import os
+        sys.stdout.flush()
+        saved_stdout = os.dup(1)
+        try:
+            os.dup2(2, 1)
+            report = run_geometry_layer(args.def_file, args.netlist, screen_um=args.max_um)
+        finally:
+            try:
+                sys.stdout.flush()
+                ctypes.CDLL(None).fflush(None)
+            finally:
+                os.dup2(saved_stdout, 1)
+                os.close(saved_stdout)
     print(json.dumps(report, indent=2))
     # exit non-zero ONLY on a conclusive structural gap (CI-friendly)
     return 1 if report["any_conclusive_gap"] else 0

@@ -188,6 +188,8 @@ distribution path convention, and this flow's own relative paths.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import fnmatch
 import glob
 import os
@@ -432,56 +434,20 @@ def nearest_side(cx: float, cy: float,
 
 
 # ── LEF ─────────────────────────────────────────────────────────────────────
-_MACRO_RE = re.compile(r"^\s*MACRO\s+(\S+)", re.M)
-_SITE_DECL_RE = re.compile(r"^\s*SITE\s+(\S+)\s*$", re.M)
-_SIZE_RE = re.compile(r"^\s*SIZE\s+([0-9.]+)\s+BY\s+([0-9.]+)\s*;", re.M)
-_CLASS_RE = re.compile(r"^\s*CLASS\s+([A-Za-z_]+)", re.M)
+@contextmanager
+def lef_database(lefs: Sequence[Path], tech_lefs: Sequence[Path] = ()):
+    """Read selected LEFs with OpenDB and retain their native object lifetime."""
+    import odb
 
-
-def parse_lef_macros(text: str) -> Dict[str, Tuple[float, float]]:
-    """`{macro: (width_um, height_um)}` for every MACRO carrying a SIZE."""
-    out: Dict[str, Tuple[float, float]] = {}
-    hits = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        # Bound the body at this macro's own END. Without it a SITE declared
-        # between two MACROs would lend the first macro its SIZE.
-        stop = re.compile(rf"^\s*END\s+{re.escape(m.group(1))}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        s = _SIZE_RE.search(text, m.end(), end)
-        if s:
-            out[m.group(1)] = (float(s.group(1)), float(s.group(2)))
-    return out
-
-
-def parse_lef_macro_classes(text: str) -> Dict[str, str]:
-    """`{macro: CLASS}` for every MACRO carrying one, e.g. "PAD INOUT".
-
-    THE CLASS IS WHAT SAYS WHAT A MASTER IS FOR. `parse_lef_macros` above
-    returns geometry, and geometry cannot distinguish an input pad from a
-    filler from a corner: in one open 5 V IO library eight masters are all 75.0 x 350.0
-    and they are `PAD INOUT`, `PAD INPUT` and `PAD POWER`. A producer choosing
-    a master for a port direction needs the class and nothing else does the
-    job. Same body-bounding as `parse_lef_macros`, for the same reason.
-
-    Whitespace inside the class is collapsed to single spaces so
-    "CLASS  PAD   INOUT ;" and "CLASS PAD INOUT ;" are one string.
-    """
-    out: Dict[str, str] = {}
-    hits = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(m.group(1))}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        c = re.compile(r"^\s*CLASS\s+([^;]+);", re.M).search(
-            text, m.end(), end)
-        if c:
-            out[m.group(1)] = " ".join(c.group(1).split()).upper()
-    return out
+    database = odb.dbDatabase.create()
+    try:
+        for path in (*tech_lefs, *lefs):
+            with Path(path).open("rb"):
+                pass
+            odb.read_lef(database, str(path))
+        yield database
+    finally:
+        odb.dbDatabase.destroy(database)
 
 
 #: `set ::env(PAD_PLACE_IO_TERMINALS) "<master>/<terminal> ..."` — the PDK's
@@ -523,103 +489,6 @@ def io_terminals(configs: Sequence[Path],
                     continue
                 master = prefix + tail[1]
             out[master] = e.group("pin")
-    return out
-
-
-_PIN_RE = re.compile(r"^\s*PIN\s+(\S+)", re.M)
-_LAYER_RE = re.compile(r"^\s*LAYER\s+(\S+)\s*;", re.M)
-_RECT_RE = re.compile(
-    r"^\s*RECT\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s+(-?[0-9.]+)\s*;",
-    re.M)
-
-
-def parse_lef_pin_ports(text: str
-                        ) -> Dict[str, Dict[str, List[Tuple[str, Tuple[
-                            float, float, float, float]]]]]:
-    """`{macro: {pin: [(layer, (x1, y1, x2, y2) in um), ...]}}`.
-
-    The geometry a pad presents to the outside world. Every RECT is kept with
-    the LAYER most recently named inside its PORT, which is how LEF scopes
-    them; a PORT that names no layer contributes nothing rather than
-    inheriting the previous pin's.
-    """
-    out: Dict[str, Dict[str, List[Tuple[str, Tuple[
-        float, float, float, float]]]]] = {}
-    macros = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(macros):
-        name = m.group(1)
-        end = macros[i + 1].start() if i + 1 < len(macros) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(name)}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        body = text[m.end():end]
-        pins: Dict[str, List[Tuple[str, Tuple[float, float, float,
-                                              float]]]] = {}
-        hits = list(_PIN_RE.finditer(body))
-        for j, ph in enumerate(hits):
-            pin = ph.group(1)
-            pend = hits[j + 1].start() if j + 1 < len(hits) else len(body)
-            pstop = re.compile(rf"^\s*END\s+{re.escape(pin)}\b",
-                               re.M).search(body, ph.end(), pend)
-            if pstop:
-                pend = pstop.start()
-            pbody = body[ph.end():pend]
-            rects: List[Tuple[str, Tuple[float, float, float, float]]] = []
-            layer: Optional[str] = None
-            for tok in re.finditer(
-                    r"^\s*(?:LAYER\s+(?P<layer>\S+)\s*;|RECT\s+"
-                    r"(?P<x1>-?[0-9.]+)\s+(?P<y1>-?[0-9.]+)\s+"
-                    r"(?P<x2>-?[0-9.]+)\s+(?P<y2>-?[0-9.]+)\s*;)",
-                    pbody, re.M):
-                if tok.group("layer"):
-                    layer = tok.group("layer")
-                elif layer is not None:
-                    rects.append((layer, (
-                        float(tok.group("x1")), float(tok.group("y1")),
-                        float(tok.group("x2")), float(tok.group("y2")))))
-            if rects:
-                pins[pin] = rects
-        if pins:
-            out[name] = pins
-    return out
-
-
-def parse_lef_pin_roles(text: str) -> Dict[str, Dict[str, Tuple[str, str]]]:
-    """`{macro: {pin: (DIRECTION, USE)}}` — what each pin of a master IS.
-
-    `parse_lef_pin_ports` above answers WHERE a pin is; this answers WHAT it
-    is for, which is the half a producer needs to decide which pin faces the
-    core. A pin declaring neither is omitted rather than defaulted: "the LEF
-    did not say" and "the LEF said INPUT" are different facts.
-    """
-    out: Dict[str, Dict[str, Tuple[str, str]]] = {}
-    macros = list(_MACRO_RE.finditer(text))
-    for i, m in enumerate(macros):
-        name = m.group(1)
-        end = macros[i + 1].start() if i + 1 < len(macros) else len(text)
-        stop = re.compile(rf"^\s*END\s+{re.escape(name)}\b",
-                          re.M).search(text, m.end(), end)
-        if stop:
-            end = stop.start()
-        body = text[m.end():end]
-        pins: Dict[str, Tuple[str, str]] = {}
-        hits = list(_PIN_RE.finditer(body))
-        for j, ph in enumerate(hits):
-            pin = ph.group(1)
-            pend = hits[j + 1].start() if j + 1 < len(hits) else len(body)
-            pstop = re.compile(rf"^\s*END\s+{re.escape(pin)}\b",
-                               re.M).search(body, ph.end(), pend)
-            if pstop:
-                pend = pstop.start()
-            pbody = body[ph.end():pend]
-            d = re.search(r"^\s*DIRECTION\s+(\S+)\s*;", pbody, re.M)
-            u = re.search(r"^\s*USE\s+(\S+)\s*;", pbody, re.M)
-            if d or u:
-                pins[pin] = (d.group(1).upper() if d else "",
-                             u.group(1).upper() if u else "")
-        if pins:
-            out[name] = pins
     return out
 
 
@@ -1273,29 +1142,6 @@ def orient_rect(rect: Tuple[float, float, float, float], orient: str,
     return _ORIENT_RECT[orient](rect[0], rect[1], rect[2], rect[3], w, h)
 
 
-def parse_lef_sites(text: str) -> Dict[str, Dict[str, object]]:
-    """`{site: {"class": str, "size": (w_um, h_um)}}` for standalone SITEs.
-
-    Only the top-level `SITE <name>` declaration form is read; the `SITE
-    <name> ;` reference inside a MACRO names a site, it does not declare one.
-    """
-    out: Dict[str, Dict[str, object]] = {}
-    hits = list(_SITE_DECL_RE.finditer(text))
-    for i, m in enumerate(hits):
-        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
-        body = text[m.end():end]
-        stop = re.search(rf"^\s*END\s+{re.escape(m.group(1))}\b", body, re.M)
-        if stop:
-            body = body[:stop.start()]
-        s = _SIZE_RE.search(body)
-        c = _CLASS_RE.search(body)
-        out[m.group(1)] = {
-            "class": (c.group(1).upper() if c else ""),
-            "size": ((float(s.group(1)), float(s.group(2))) if s else None),
-        }
-    return out
-
-
 #: `dict set ::env(PAD_FAKE_SITES) "<site>" "<width_um>, <height_um>"`, the
 #: one form the distributions in the image write. Both the quoted and the
 #: braced Tcl word forms are accepted because both are the same Tcl word.
@@ -1938,7 +1784,8 @@ class IoLibrary:
     """
 
     def __init__(self, lefs: Sequence[Path],
-                 site_declarations: Sequence[Path] = (), reader=None):
+                 site_declarations: Sequence[Path] = (), reader=None, *,
+                 tech_lefs: Sequence[Path] = ()):
         self.lefs = list(lefs)
         self.masters: Dict[str, Tuple[float, float]] = {}
         self.sites: Dict[str, Dict[str, object]] = {}
@@ -1950,12 +1797,18 @@ class IoLibrary:
         self.unread_lefs: List[Path] = []
         for lef in self.lefs:
             try:
-                text = _ask(lef, "read", reader=reader)
+                with lef_database([lef], tech_lefs) as database:
+                    for library in database.getLibs():
+                        units = database.getTech().getDbUnitsPerMicron()
+                        self.masters.update({master.getName(): (
+                            master.getWidth() / units, master.getHeight() / units)
+                            for master in library.getMasters()})
+                        self.sites.update({site.getName(): {
+                            "class": site.getClass(),
+                            "size": (site.getWidth() / units, site.getHeight() / units)}
+                            for site in library.getSites()})
             except OSError:
                 self.unread_lefs.append(lef)
-                continue
-            self.masters.update(parse_lef_macros(text))
-            self.sites.update(parse_lef_sites(text))
 
         self.site_declarations = list(site_declarations)
         self.declared_sites: Dict[str, Dict[str, object]] = {}

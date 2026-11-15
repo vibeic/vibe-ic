@@ -2187,6 +2187,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         timing_scenes: Optional[Dict[str, str]] = None,
         *, floorplan_odb: Optional[Path] = None,
         native_config: Optional[Dict[str, object]] = None,
+        tech_lefs: Sequence[Path] = (),
         ) -> Tuple[int, Dict[str, object]]:
     # Name the run and its files independently of the container's bind mount.
     rec: Dict[str, object] = {"program": PROGRAM, "verdict": "REFUSE",
@@ -2329,34 +2330,45 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         raise Unavailable("NO_IO_LIBRARY",
                           "the selected PDK tree ships no IO cell LEF, so no "
                           "pad master exists to instantiate")
-    # ONE MACRO, SEVERAL LEFS, AND NO ARRIVAL ORDER. `dict.update` in
-    # discovery order is a last-wins merge: a LEF that mentions a macro
-    # without a CLASS or a SIZE overwrites one that gave it, and which one
-    # wins is decided by whatever order `discover_io_lefs` happened to
-    # return. Folding through `merge_source_records` groups by macro first
-    # and reduces second, so a source that says nothing cannot erase one
-    # that spoke, and the answer does not depend on the walk.
-    per_lef = [lef.read_text(errors="replace") for lef in lefs]
     macro_sources: Dict[str, List[Path]] = {}
     pin_roles: Dict[str, Dict[str, Tuple[str, str]]] = {}
     pin_role_conflicts: Dict[str, List[str]] = {}
-    for lef, text in zip(lefs, per_lef):
-        mentioned = (set(PR.parse_lef_macro_classes(text))
-                     | set(PR.parse_lef_macros(text)))
-        for master in mentioned:
-            macro_sources.setdefault(master, []).append(lef)
-        for master, roles in PR.parse_lef_pin_roles(text).items():
-            if master in pin_roles and pin_roles[master] != roles:
-                pin_role_conflicts.setdefault(master, []).extend(
-                    str(x) for x in (macro_sources.get(master) or [lef]))
-                continue
-            pin_roles[master] = roles
-    classes, class_conflicts = _srm.merge_source_records(
-        (PR.parse_lef_macro_classes(text) for text in per_lef),
-        on_conflict="richer")
-    sizes, size_conflicts = _srm.merge_source_records(
-        (PR.parse_lef_macros(text) for text in per_lef),
-        on_conflict="richer")
+    pin_ports: Dict[str, Dict[str, List[Tuple[str, Tuple[
+        float, float, float, float]]]]] = {}
+    source_classes, source_sizes = [], []
+    for lef in lefs:
+        classes, sizes = {}, {}
+        with PR.lef_database([lef], tech_lefs) as database:
+            for library in database.getLibs():
+                units = database.getTech().getDbUnitsPerMicron()
+                for master in library.getMasters():
+                    name = master.getName()
+                    macro_sources.setdefault(name, []).append(lef)
+                    classes[name] = master.getType().replace("_", " ", 1)
+                    sizes[name] = (master.getWidth() / units, master.getHeight() / units)
+                    roles = {terminal.getName(): (
+                        terminal.getIoType(), terminal.getSigType())
+                        for terminal in master.getMTerms()}
+                    if name in pin_roles and pin_roles[name] != roles:
+                        pin_role_conflicts.setdefault(name, []).extend(
+                            str(x) for x in macro_sources[name])
+                    else:
+                        pin_roles[name] = roles
+                    if tech_lefs:
+                        master_ports = {terminal.getName(): [
+                            (shape.getTechLayer().getName(), (
+                                shape.xMin() / units, shape.yMin() / units,
+                                shape.xMax() / units, shape.yMax() / units))
+                            for pin in terminal.getMPins() for shape in pin.getGeometry()
+                            if shape.getTechLayer() is not None]
+                            for terminal in master.getMTerms()}
+                        master_ports = {pin: shapes for pin, shapes in master_ports.items() if shapes}
+                        if master_ports:
+                            pin_ports.setdefault(name, master_ports)
+        source_classes.append(classes)
+        source_sizes.append(sizes)
+    classes, class_conflicts = _srm.merge_source_records(source_classes, on_conflict="richer")
+    sizes, size_conflicts = _srm.merge_source_records(source_sizes, on_conflict="richer")
     if class_conflicts or size_conflicts:
         rec["io_library_lef_conflicts"] = {
             "macro_class": class_conflicts, "macro_size": size_conflicts,
@@ -2474,15 +2486,6 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                        + list(plan.get("ring_connectors") or []))
         connect_bonded_ring_rails(supply_group, plan, pin_roles,
                                   power_net, ground_net, signal_pads=list(chosen.values()))
-        # How far the PDN ring must stay from the pad edge for pdngen to strap
-        # this pair to it (see `_supply_pad_strap_reach`); the runner reserves
-        # it in the core inset. The first LEF to give a master its pins is
-        # kept, as `pin_roles` keeps it.
-        pin_ports: Dict[str, Dict[str, List[Tuple[str, Tuple[
-            float, float, float, float]]]]] = {}
-        for text in per_lef:
-            for master, master_pins in PR.parse_lef_pin_ports(text).items():
-                pin_ports.setdefault(master, master_pins)
         rotations, rotation_basis = _rotations(cfgs)
         strap_reach = _supply_pad_strap_reach(pair, pin_ports, sizes,
                                               pad_connect_layers, rotations)
@@ -2551,7 +2554,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                               f"requested_pairs={pair_count}, plan_die_um={die:g}, "
                               f"prior_floorplan_die_um={[(prior_box[2] - prior_box[0]) / units, (prior_box[3] - prior_box[1]) / units]}")
             library = PR.IoLibrary(
-                lefs, PR.discover_io_site_declarations(pdk_root, pdk))
+                lefs, PR.discover_io_site_declarations(pdk_root, pdk), tech_lefs=tech_lefs)
             site = library.resolve_site(str(decls.values.get("PAD_SITE_NAME") or ""))
             if not site or not site.get("size") or site.get("class") != "PAD":
                 raise Refusal("SUPPLY_ENTRY_SITE_UNRESOLVED",
@@ -2975,6 +2978,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("project", nargs="?", default=".")
     ap.add_argument("--pdk-root", default=None)
     ap.add_argument("--pdk", default=None)
+    ap.add_argument("--tech-lef", action="append", default=[], type=Path,
+                    help="selected technology LEF for native supply-pin geometry")
     ap.add_argument("--power-net", default=None)
     ap.add_argument("--ground-net", default=None)
     ap.add_argument("--supply-plan", default=None)
@@ -3002,11 +3007,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pdk = args.pdk or os.environ.get("PDK")
 
     import importlib.util
-    if importlib.util.find_spec("pyosys") is None:
+    import _container_exec as cex
+    container = os.environ.get("EDA_CONTAINER") or os.environ.get("VIBEIC_EDA_CONTAINER")
+    if (importlib.util.find_spec("odb") is None or importlib.util.find_spec("pyosys") is None
+            or (container and not cex.no_container_route())):
         import librelane_contract as native
         import vibeic_temp
 
-        image = native.resolve_image(project)
         plugin = Path(__file__).resolve().parent.parent
         options = {
             "pdk-root": pdk_root, "pdk": pdk,
@@ -3018,11 +3025,70 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "pad-connect-layers": args.pad_connect_layers,
             "timing-scenes": args.timing_scenes, "json": args.out_json,
         }
+        selected = bool(container and not cex.no_container_route())
+        path_options = {"pdk-root", "supply-plan", "floorplan-odb", "native-config",
+                        "tie-liberty", "json"}
+        def selected_path(value):
+            path = Path(value)
+            return path if path.is_absolute() else path.resolve()
+
         forwarded = [str(Path(__file__).resolve()), str(project)]
         for key, value in options.items():
             if value is not None:
+                if selected and key in path_options:
+                    value = selected_path(value)
                 forwarded.extend(["--" + key, str(value)])
+        for lef in args.tech_lef:
+            forwarded.extend(["--tech-lef", str(selected_path(lef) if selected else lef)])
+        code = "import odb,pyosys,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        if selected:
+            import shutil
+            import subprocess
+            def resolve_paths(value):
+                if isinstance(value, dict):
+                    return {key: resolve_paths(item) for key, item in value.items()}
+                if isinstance(value, list):
+                    return [resolve_paths(item) for item in value]
+                return str(selected_path(value)) if isinstance(value, str) else value
+
+            rewritten_config = None
+            opts = ()
+            try:
+                if args.native_config:
+                    config = json.loads(args.native_config.read_text())
+                    for key in ("PAD_VERILOG_MODELS", "VERILOG_INCLUDE_DIRS", "PAD_LEFS",
+                                "CELL_LEFS", "EXTRA_LEFS", "MACRO_LEFS", "TECH_LEFS"):
+                        if key in config:
+                            config[key] = resolve_paths(config[key])
+                    for macro in (config.get("MACROS") or {}).values():
+                        if isinstance(macro, dict) and "lef" in macro:
+                            macro["lef"] = resolve_paths(macro["lef"])
+                    rewritten_config = config
+                if args.timing_scenes:
+                    scenes = resolve_paths(json.loads(args.timing_scenes))
+                    forwarded[forwarded.index("--timing-scenes") + 1] = json.dumps(scenes)
+            except (OSError, ValueError, AttributeError, TypeError):
+                rewritten_config = None
+                opts = ("-w", str(Path.cwd()))
+            with vibeic_temp.TemporaryDirectory(prefix="io_pad_native_") as folder:
+                staged = Path(folder) / "vibe-ic"
+                shutil.copytree(plugin, staged, symlinks=True)
+                forwarded[0] = str(staged / "programs" / Path(__file__).name)
+                if rewritten_config is not None:
+                    config_path = Path(folder) / "native-config.json"
+                    config_path.write_text(json.dumps(rewritten_config))
+                    forwarded[forwarded.index("--native-config") + 1] = str(config_path)
+                result = subprocess.run(cex.docker_exec_argv(
+                    container, "python3", "-c", code, *forwarded, opts=opts),
+                    capture_output=True, text=True)
+            sys.stdout.write(result.stdout or "")
+            sys.stderr.write(result.stderr or "")
+            return result.returncode
+        image = native.resolve_image(project)
         mounts = {str(plugin): "ro", str(project): "rw"}
+        for lef in args.tech_lef:
+            if lef.exists():
+                mounts.setdefault(str(lef.absolute()), "ro")
         if pdk_root and Path(pdk_root).exists():
             mounts.setdefault(str(Path(pdk_root).absolute()), "ro")
         for value in (args.supply_plan, args.floorplan_odb, args.native_config,
@@ -3053,7 +3119,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             while not parent.exists() and parent != parent.parent:
                 parent = parent.parent
             mounts[str(parent)] = "rw"
-        code = "import pyosys,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
         network, command = native.native_tool_command(image, ["python3", "-c", code, *forwarded])
         argv = ["docker", "run", *vibeic_temp.docker_mounts(), "--rm",
                 "--network", network, "--workdir", str(Path.cwd()),
@@ -3076,7 +3141,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.pad_connect_layers else None,
             json.loads(args.timing_scenes) if args.timing_scenes else None,
             floorplan_odb=args.floorplan_odb,
-            native_config=json.loads(args.native_config.read_text()) if args.native_config else None)
+            native_config=json.loads(args.native_config.read_text()) if args.native_config else None,
+            tech_lefs=args.tech_lef)
     except Unavailable as exc:
         rc, rec = 2, {"program": PROGRAM, "verdict": "NOT_AVAILABLE",
                       "rule": exc.rule, "findings": [exc.message]}

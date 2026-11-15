@@ -43,7 +43,9 @@ VOLTS = {"VCCD": 1.8, "VCCHIB": 1.8, "VDDA": 3.3, "VDDIO": 3.3,
 
 
 def _lef(macros: dict) -> str:
-    out = []
+    out = ['VERSION 5.8 ;', 'UNITS\n DATABASE MICRONS 1000 ;\nEND UNITS',
+           'LAYER m5\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n'
+           ' PITCH 1 ;\n WIDTH 0.5 ;\n SPACING 0.5 ;\nEND m5']
     for name, pins in macros.items():
         out.append(f"MACRO {name}\n  CLASS PAD POWER ;\n  SIZE 75 BY 200 ;")
         for pin, use in pins.items():
@@ -75,9 +77,23 @@ def _liberty(volts: dict, cells: dict, nom=None) -> str:
 
 
 def _inputs(lef_text: str):
-    classes = PR.parse_lef_macro_classes(lef_text)
-    sizes = PR.parse_lef_macros(lef_text)
-    roles = PR.parse_lef_pin_roles(lef_text)
+    from vibeic_temp import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="supply-pad-lef-") as directory:
+        lef = Path(directory) / "supply.lef"
+        lef.write_text(lef_text)
+        with PR.lef_database([lef]) as database:
+            units = database.getTech().getDbUnitsPerMicron()
+            masters = [master for library in database.getLibs()
+                       for master in library.getMasters()]
+            classes = {master.getName(): master.getType().replace('_', ' ')
+                       for master in masters}
+            sizes = {master.getName(): (master.getWidth() / units,
+                                       master.getHeight() / units)
+                     for master in masters}
+            roles = {master.getName(): {
+                pin.getName(): (pin.getIoType(), pin.getSigType())
+                for pin in master.getMTerms()} for master in masters}
     return classes, sizes, roles
 
 

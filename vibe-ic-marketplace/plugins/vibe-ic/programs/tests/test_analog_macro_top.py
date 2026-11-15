@@ -752,7 +752,7 @@ END VIA12
     load = place("load", "load_cell", 500, 500, {"VP": rail_name, "VG": "external_return"})
     assert regulator.findITerm("OUT").getNet() == load.findITerm("VP").getNet()
     if expose_output:
-        place("output_pad", "output_pad", 750, 40, {"OBSERVE": rail_name})
+        place("output_pad", "output_pad", 750, 89, {"OBSERVE": rail_name})
         pads.append({"name": "output_pad", "side": "south", "port": rail_name, "terminal": "OBSERVE"})
     source = tmp_path / "input.odb"
     odb.write_db(db, str(source))
@@ -770,6 +770,10 @@ END VIA12
         return
     pdn.prepare_recipe(source, config, intent, "", recipe)
     lines = recipe.read_text().splitlines()
+    macro_grids = [line for line in lines if line.startswith("define_pdn_grid -macro")]
+    assert len(macro_grids) == 1
+    assert "regulator load" in macro_grids[0]
+    assert any(line.startswith("add_pdn_connect -grid a18_macros ") for line in lines)
     stripes = [line for line in lines if line.startswith("add_pdn_stripe")]
     rings = [line for line in lines if line.startswith("add_pdn_ring")]
     assert len(stripes) == 2 and all(rail_name in line for line in stripes)
@@ -797,6 +801,13 @@ END VIA12
     shapes = [shape for wire in internal.getSWires() for shape in wire.getWires()]
     assert any(not shape.isVia() for shape in shapes), "internal rail has no native straps"
     assert any(shape.isVia() for shape in shapes), "internal rail straps are not joined"
+    if expose_output:
+        native_rings = [shape for shape in shapes if not shape.isVia()
+                        and shape.getWireShapeType() == "RING"]
+        assert native_rings
+        assert min(shape.yMin() for shape in native_rings) >= 99000, (
+            "The unbanded supply ring crosses the output pad body instead of its core-facing side")
+
 
 
 def test_generator_keeps_regulator_output_internal_in_pdn_intent(tmp_path):

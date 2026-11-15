@@ -984,6 +984,104 @@ def test_native_cli_keeps_project_writable_when_it_is_the_pdk_root(tmp_path):
     assert _record(project)['verdict'] == 'WROTE'
 
 
+def test_native_cli_reads_technology_lef_outside_the_project(tmp_path):
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology' / 'test.lef'
+    tech.parent.mkdir()
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y',
+        '--tech-lef', str(tech)))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_native_cli_uses_selected_container_for_its_tech_lef(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    tech = os.environ.get('VIBEIC_TEST_CONTAINER_TECH_LEF')
+    if not container or not tech:
+        pytest.skip('requires selected EDA container and its image-only tech LEF')
+    assert not Path(tech).exists()
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_selected_container_wins_when_host_has_open_db(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    tech = os.environ.get('VIBEIC_TEST_CONTAINER_TECH_LEF')
+    if not container or not tech:
+        pytest.skip('requires selected EDA container and its image-only tech LEF')
+    fake_host = tmp_path / 'host-python'
+    fake_host.mkdir()
+    (fake_host / 'odb.py').write_text('raise RuntimeError("host odb was used")\n')
+    monkeypatch.setenv('PYTHONPATH', str(fake_host))
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    result = _run(GEN, project, pdk, (
+        '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', tech))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+def test_selected_container_resolves_relative_technology_lef(tmp_path, monkeypatch):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    if not container:
+        pytest.skip('requires selected EDA container with the project mounted')
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology.lef'
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    working = tmp_path / 'working'
+    working.mkdir()
+    relative_tech = os.path.relpath(tech, working)
+    result = subprocess.run([
+        sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
+        '--pdk', 'testpdk', '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef', relative_tech],
+        cwd=working, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
+@pytest.mark.parametrize('config_mode', ['none', 'absolute', 'relative'])
+@pytest.mark.parametrize('relative_tech', [False, True])
+def test_selected_container_reads_inputs_from_unmounted_cwd(tmp_path, monkeypatch, config_mode, relative_tech):
+    container = os.environ.get('VIBEIC_TEST_EDA_CONTAINER')
+    working = os.environ.get('VIBEIC_TEST_UNMOUNTED_CWD')
+    if not container or not working:
+        pytest.skip('requires selected container without the host working directory')
+    monkeypatch.setenv('EDA_CONTAINER', container)
+    project = _project(tmp_path)
+    pdk = _digital_gpio_pdk(tmp_path / 'pdk')
+    tech = tmp_path / 'technology.lef'
+    tech.write_text('VERSION 5.8 ;\nUNITS DATABASE MICRONS 1000 ; END UNITS\nEND LIBRARY\n')
+    config_args = []
+    if config_mode != 'none':
+        config = tmp_path / 'config.json'
+        config.write_text(json.dumps({'PAD_LEFS': [os.path.relpath(tech, working)]})
+                          if config_mode == 'relative' else '{}')
+        config_args = ['--native-config', str(config)]
+    result = subprocess.run([
+        sys.executable, str(GEN), str(project), '--pdk-root', str(pdk),
+        '--pdk', 'testpdk', '--tie-high-cell', 'TIEHI', '--tie-high-pin', 'Y',
+        '--tie-low-cell', 'TIELO', '--tie-low-pin', 'Y', '--tech-lef',
+        os.path.relpath(tech, working) if relative_tech else str(tech),
+        *config_args], cwd=working, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _record(project)['verdict'] == 'WROTE'
+
+
 def test_native_cli_reads_configured_pad_model_outside_the_project(tmp_path):
     project = _project(tmp_path)
     pdk = _digital_gpio_pdk(tmp_path / 'pdk')

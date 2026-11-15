@@ -2,6 +2,7 @@
 """Generate native Chip inputs from the elaborated core and active PDK."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 import os
@@ -433,15 +434,33 @@ def _library(native: dict):
     lefs = _paths(_required(native, "PAD_LEFS"))
     libs = _paths(_required(native, "PAD_LIBS"))
     configs = pads.discover_io_library_configs(root, pdk)
+    tech_views = _required(native, "TECH_LEFS")
+    tech_lefs = _paths({pattern: paths for pattern, paths in tech_views.items()
+                       if fnmatch.fnmatchcase(native.get("DEFAULT_CORNER", ""), pattern)}
+                      if isinstance(tech_views, dict) else tech_views)
     sizes, classes, roles, sources, pin_ports = {}, {}, {}, {}, {}
     for path in lefs:
-        text = path.read_text()
-        sizes.update(pads.parse_lef_macros(text))
-        classes.update(pads.parse_lef_macro_classes(text))
-        roles.update(pads.parse_lef_pin_roles(text))
-        pin_ports.update(pads.parse_lef_pin_ports(text))
-        for master in pads.parse_lef_macros(text):
-            sources.setdefault(master, []).append(path)
+        with pads.lef_database([path], tech_lefs) as database:
+            for library in database.getLibs():
+                units = database.getTech().getDbUnitsPerMicron()
+                for master in library.getMasters():
+                    name = master.getName()
+                    sizes[name] = (master.getWidth() / units, master.getHeight() / units)
+                    classes[name] = master.getType().replace("_", " ", 1)
+                    roles[name] = {terminal.getName(): (
+                        terminal.getIoType(), terminal.getSigType())
+                        for terminal in master.getMTerms()}
+                    master_ports = {terminal.getName(): [
+                        (shape.getTechLayer().getName(), (
+                            shape.xMin() / units, shape.yMin() / units,
+                            shape.xMax() / units, shape.yMax() / units))
+                        for pin in terminal.getMPins() for shape in pin.getGeometry()
+                        if shape.getTechLayer() is not None]
+                        for terminal in master.getMTerms()}
+                    master_ports = {pin: shapes for pin, shapes in master_ports.items() if shapes}
+                    if master_ports:
+                        pin_ports[name] = master_ports
+                    sources.setdefault(name, []).append(path)
     corners = _required(native, "PAD_CORNER")
     if isinstance(corners, str):
         corners = [corners]
@@ -456,7 +475,7 @@ def _library(native: dict):
             "prefix": prefix, "terminals": terminals, "cells": cells,
             "conflicts": conflicts, "lefs": lefs, "libs": libs,
             "configs": configs, "root": root, "pdk": pdk, "verilog": verilog,
-            "pg_pins": pg_pins, "pin_ports": pin_ports}
+            "pg_pins": pg_pins, "pin_ports": pin_ports, "tech_lefs": tech_lefs}
 
 
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
@@ -543,17 +562,17 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
     fillers = [sizes[name][0] for name in _required(native, "PAD_FILLERS")]
     edge = float(_required(native, "PAD_EDGE_SPACING"))
     site_library = pads.IoLibrary(library["lefs"], pads.discover_io_site_declarations(
-        library["root"], library["pdk"]))
+        library["root"], library["pdk"]), tech_lefs=library["tech_lefs"])
     site = site_library.resolve_site(str(_required(native, "PAD_SITE_NAME")))
     if site is None:
         raise FileNotFoundError("Missing PAD_SITE_NAME dimensions")
     site_width = float(site["size"][0])
-    tech = "\n".join(path.read_text() for path in _paths(_required(native, "TECH_LEFS")))
-    dbu_match = re.search(r"DATABASE\s+MICRONS\s+(\d+)", tech)
-    grid_match = re.search(r"MANUFACTURINGGRID\s+([\d.]+)", tech)
-    if not dbu_match or not grid_match:
-        raise FileNotFoundError("Missing PDK LEF DATABASE MICRONS or MANUFACTURINGGRID")
-    units, grid = int(dbu_match[1]), float(grid_match[1])
+    with pads.lef_database([], library["tech_lefs"]) as database:
+        tech = database.getTech()
+        if tech is None or not tech.hasManufacturingGrid():
+            raise FileNotFoundError("Missing PDK LEF DATABASE MICRONS or MANUFACTURINGGRID")
+        units = tech.getDbUnitsPerMicron()
+        grid = tech.getManufacturingGrid() / units
     snap = lambda value: math.ceil((value - 1e-9) / grid) * grid
     util = float(_required(native, "FP_CORE_UTIL")) / 100
     if not 0 < util <= 1:
