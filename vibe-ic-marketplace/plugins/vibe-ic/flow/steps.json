@@ -4887,7 +4887,7 @@
       "name": "final_perc_esd_and_latch_up",
       "title": "Final PERC ESD and latch-up",
       "when": "physical and requires_perc",
-      "applicability_reason": "Chip pad-ring delivery requires native CVC electrical checks and native PDK latch-up rules. The GF180 KLayout profile checks DRM LU.1 through LU.5 and IO.1 through IO.4 on the final GDS with physical connectivity and declared supply potentials. SKY130A measures native Magic LU.2, LU.2.1 and LU.3 plus native KLayout chipint.1 and chipint.2 using the public PDK rules. Unspecified public guidance and private foundry rules are outside this declared scope. This layout-rule scope does not claim dynamic HBM/CDM stress qualification.",
+      "applicability_reason": "Chip pad-ring delivery requires native CVC electrical checks and native PDK latch-up rules. The GF180 KLayout profile checks DRM LU.1 through LU.5 and IO.1 through IO.4 on the final GDS with physical connectivity and declared supply potentials. SKY130A measures native Magic LU.2, LU.2.1 and LU.3 plus native KLayout chipint.1 and chipint.2 using the public PDK rules. IHP SG13G2 measures only the six existing native LU.a, LU.b, LU.c, LU.c1, LU.d and LU.d1 rules; section 7.2.1 IO text guidance is outside this declared scope. Unspecified public guidance and private foundry rules are outside this declared scope. This layout-rule scope does not claim dynamic HBM/CDM stress qualification.",
       "tool": {
         "kind": "librelane",
         "imports": [
@@ -4907,7 +4907,7 @@
           "unit": "count",
           "source": {
             "file": "programs/flow_ic_checks.py",
-            "note": "Native GF180MCU DRM LU.1-LU.5/IO.1-IO.4 or SKY130A Magic LU.2/LU.2.1/LU.3 plus KLayout chipint.1/chipint.2 violations; original acceptance is zero rule violations."
+            "note": "Native GF180MCU DRM LU.1-LU.5/IO.1-IO.4 or SKY130A Magic LU.2/LU.2.1/LU.3 plus KLayout chipint.1/chipint.2, or IHP SG13G2 LU.a/LU.b/LU.c/LU.c1/LU.d/LU.d1 violations; original acceptance is zero rule violations."
           },
           "when": "physical and requires_perc"
         },
