@@ -130,3 +130,12 @@ def test_selected_pad_config_retains_pdk_and_cell_library_context(tmp_path):
     assert result.values['PAD_SITE_NAME'] == 'site_200'
     assert result.values['PAD_FILLERS'] == ['filler']
     assert result.sources['PAD_FILLERS'] == f'{pad}:2'
+
+
+def test_native_root_selection_does_not_require_an_io_directory_token(tmp_path):
+    flow = tmp_path / 'pdk' / 'proc' / 'libs.tech' / 'librelane'
+    selected = flow / 'custompads' / 'config.tcl'
+    selected.parent.mkdir(parents=True)
+    selected.write_text('set ::env(PAD_CORNER) corner\n')
+    (flow / 'config.tcl').write_text('set ::env(PAD_CELL_LIBRARY) custompads\n')
+    assert pads.discover_io_library_configs(str(tmp_path / 'pdk'), 'proc') == [selected]
