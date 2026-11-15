@@ -201,7 +201,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 return result("NOT_MEASURED", "Activity functional cell models are incomplete: "
                               + str({**closure, "blackboxed": active}))
 
+        include_dirs = []
         def simulate(argv, cwd):
+            if argv[0] == "iverilog":
+                argv = [argv[0], *["-I" + str(path) for path in include_dirs], *argv[1:]]
             completed = commands.run(argv, cwd=cwd)
             return completed.returncode, completed.stdout, completed.stderr
 

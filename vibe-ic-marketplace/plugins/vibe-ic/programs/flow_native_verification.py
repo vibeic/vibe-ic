@@ -1580,7 +1580,7 @@ def gls(project, directory, tool, commands, *, state, config):
                     support = [path for path in sources if path not in model_paths]
                     row["testbench_support"] = list(map(str, support))
                     compile_flags = [*flags]
-                    for parent in include_dirs:
+                    for parent in dict.fromkeys([bench.parent, *include_dirs]):
                         compile_flags.extend(["-I" + str(parent)] if compiled_simulator
                                              else ["-I", str(parent)])
                     if compiled_simulator:
