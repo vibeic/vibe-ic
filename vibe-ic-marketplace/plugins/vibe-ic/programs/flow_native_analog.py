@@ -450,6 +450,10 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                                      "reused": result.get("reused_native", False),
                                      "reason": result.get("detail", "")})
                 reports.extend(result.get("outputs") or [])
+                if step == "A18" and ran:
+                    metrics.update({key: item["value"] for key, item in
+                                    result.get("measurements", {}).get("metrics", {}).items()
+                                    if item.get("status") in ("PASS", "FAIL") and "value" in item})
                 values = result.get("metrics")
                 if isinstance(values, list):
                     values = {"measurements": values}
