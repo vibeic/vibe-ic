@@ -363,7 +363,8 @@ def stuck_at(project, directory, *, state, config):
                if not check.get("missing") and check.get("limit") is not None]
     argv = [sys.executable, Path(__file__).with_name("fault_atpg_run.py"), project,
         "--netlist", os.path.relpath(state["nl"], project), "--clock", clocks[0], "--pdk", "custom",
-        "--reset", reset["signal"], "--cell-model-path", " ".join(map(str, models)), "--json", report]
+        "--reset", reset["signal"], "--capture-reset-level", str(reset["shift_value"]),
+        "--cell-model-path", " ".join(map(str, models)), "--json", report]
     argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
     argv += ["--bypassing", chain["scan_enable"] + "=0",
              "--bypassing", chain["scan_in"] + "=0"]
