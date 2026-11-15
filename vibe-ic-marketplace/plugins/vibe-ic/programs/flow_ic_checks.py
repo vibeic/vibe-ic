@@ -154,6 +154,41 @@ class PercGeometry(Step):
         return {}, metrics
 
 
+def ihp_lu_rules(step, state):
+    from flow_native_adapters import Commands
+    from _a6_drc_authority import lyrdb_text_rules
+
+    root = Path(step.step_dir).resolve()
+    drc = Path(str(step.config["PDK_ROOT"])) / step.config["PDK"] / "libs.tech/klayout/tech/drc"
+    decks = (
+        ("ihp_lu_b", drc / "ihp-sg13g2.drc", ("LU.b",),
+         ["-rd", "tables=latchup", "-rd", "no_feol=true", "-rd", "no_beol=true",
+          "-rd", "no_offgrid=true", "-rd", "no_angle=true", "-rd", "precheck_drc=false"],
+         "KLayout DRC run for tables 'latchup' completed"),
+        ("ihp_lu_maximal", drc / "rule_decks/sg13g2_maximal.drc",
+         ("LU.a", "LU.c", "LU.c1", "LU.d", "LU.d1"),
+         ["-rd", "latchUpRules=true"], "KLayout DRC run for maximum ruleSet completed"),
+    )
+    if any(not deck.is_file() for _, deck, _, _, _ in decks):
+        raise StepException("NOT_MEASURED: the installed IHP latch-up decks are unavailable")
+    commands, count = Commands(root), 0
+    for name, deck, rules, options, completion in decks:
+        report = root / f"{name}.lyrdb"
+        report.unlink(missing_ok=True)
+        process = completed(commands.run(["klayout", "-b", "-r", deck,
+            "-rd", f"input={state[DesignFormat.GDS]}", "-rd", f"topcell={step.config['DESIGN_NAME']}",
+            "-rd", "threads=1", "-rd", "run_mode=deep", "-rd", f"report={report}",
+            "-rd", f"log={root / (name + '.log')}", *options]), "IHP latch-up")
+        try:
+            measured = lyrdb_text_rules(report.read_text())
+        except OSError as exc:
+            raise StepException(f"NOT_MEASURED: IHP latch-up left no readable native RDB: {exc}") from exc
+        if completion not in process.stdout or not set(rules).issubset(measured["graded"]):
+            raise StepException(f"NOT_MEASURED: IHP latch-up did not complete all native rules: {rules}")
+        count += sum(measured["violations"].get(rule, 0) for rule in rules)
+    return {}, {"final_perc_latchup_errors": count}
+
+
 def sky130_latchup_rules(step, state):
     import xml.etree.ElementTree as ET
     from flow_native_adapters import Commands
@@ -213,6 +248,8 @@ class LatchupRules(Step):
         from _klayout_launch import find_engine
         from pdk_family_identity import canonical_entry
 
+        if self.config["PDK"] == "ihp-sg13g2":
+            return ihp_lu_rules(self, state_in)
         if self.config["PDK"] == "sky130A":
             return sky130_latchup_rules(self, state_in)
         if not self.config["PDK"].startswith("gf180mcu"):
