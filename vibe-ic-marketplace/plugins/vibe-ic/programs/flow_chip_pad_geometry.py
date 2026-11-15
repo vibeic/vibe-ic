@@ -5,7 +5,6 @@ are unchanged. Native routing/DRC/LVS remain the acceptance measurements.
 """
 import math
 from pathlib import Path
-import re
 import statistics
 
 
@@ -16,38 +15,39 @@ def routing_grid(native):
     layers below RT_MIN_LAYER); this is not the rejected GCell pitch change.
     """
     from flow_chip_inputs import _paths
-    tech = "\n".join(p.read_text() for p in _paths(native.get("TECH_LEFS")))
-    units = re.search(r"DATABASE\s+MICRONS\s+(\d+)", tech)
-    tracks = native.get("FP_TRACKS_INFO")
-    if not units or not tracks or not Path(tracks).is_file():
-        return None
-    units = int(units[1])
-    pitches = {}
-    for line in Path(tracks).read_text().splitlines():
-        words = line.split()
-        if len(words) == 4 and not line.lstrip().startswith("#"):
-            pitches[words[0], words[1]] = float(words[3])
-    layers, enabled = [], []
-    pattern = re.compile(r"(?ms)^\s*LAYER\s+(\S+)\s*\n(.*?)^\s*END\s+\1\s*$")
-    for match in pattern.finditer(tech):
-        name, body = match.groups()
-        if not re.search(r"\bTYPE\s+ROUTING\s*;", body):
-            continue
-        direction = re.search(r"\bDIRECTION\s+(HORIZONTAL|VERTICAL)\s*;", body)
-        if not direction or "BACKSIDE" in body.upper():
+    from _pad_ring import lef_database
+
+    with lef_database(_paths(native.get("TECH_LEFS"))) as database:
+        tech = database.getTech()
+        tracks = native.get("FP_TRACKS_INFO")
+        if tech is None or not tracks or not Path(tracks).is_file():
             return None
-        axis = "Y" if direction[1] == "HORIZONTAL" else "X"
-        if (name, axis) not in pitches:
+        units = tech.getDbUnitsPerMicron()
+        pitches = {}
+        for line in Path(tracks).read_text().splitlines():
+            words = line.split()
+            if len(words) == 4 and not line.lstrip().startswith("#"):
+                pitches[words[0], words[1]] = float(words[3])
+        layers, enabled = [], []
+        for layer in tech.getLayers():
+            if layer.getType() != "ROUTING":
+                continue
+            direction = layer.getDirection()
+            if direction not in ("HORIZONTAL", "VERTICAL") or layer.isBackside():
+                return None
+            name = layer.getName()
+            axis = "Y" if direction == "HORIZONTAL" else "X"
+            if (name, axis) not in pitches:
+                return None
+            pitch = round(pitches[name, axis] * units)
+            layers.append(name)
+            enabled.append(pitch - pitch % 2)
+            if name == native.get("RT_MAX_LAYER"):
+                break
+        if not enabled or layers[-1] != native.get("RT_MAX_LAYER"):
             return None
-        pitch = round(pitches[name, axis] * units)
-        layers.append(name)
-        enabled.append(pitch - pitch % 2)
-        if name == native.get("RT_MAX_LAYER"):
-            break
-    if not enabled or layers[-1] != native.get("RT_MAX_LAYER"):
-        return None
-    tile = 15 * (enabled[-1] if len(enabled) < 4 else int(statistics.median(enabled[1:4])))
-    return units, tile, layers
+        tile = 15 * (enabled[-1] if len(enabled) < 4 else int(statistics.median(enabled[1:4])))
+        return units, tile, layers
 
 
 def accessible(native, chosen, ordered, library, die, grid):
