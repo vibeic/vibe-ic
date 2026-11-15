@@ -1,102 +1,5 @@
 #!/usr/bin/env python3
-"""fmeda_fault_injection_coverage.py — REAL ISO-26262 FMEDA diagnostic-coverage
-(DC) measurement by single-stuck-at FAULT INJECTION against a declared safety
-mechanism (ECC / parity / lockstep).
-
-WHAT THIS IS (and is NOT)
--------------------------
-FMEDA (Failure Modes, Effects and Diagnostic Analysis) needs, per safety
-mechanism, a measured DIAGNOSTIC COVERAGE:
-
-    DC = detected_faults / injected_faults
-
-This is NOT ATPG. `fault_atpg_run.py` answers "can ATE generate a pattern that
-observes this stuck-at at a primary output" (manufacturing test). FMEDA DC
-answers a DIFFERENT question: "when a single-point fault occurs in the PROTECTED
-data path during operation, does the SAFETY MECHANISM (the ECC syndrome / the
-parity-error flag / the lockstep-mismatch flag) DETECT (or correct) it?" That is
-a fault-INJECTION simulation, not pattern generation.
-
-METHOD — a REAL inject→simulate→observe loop (iverilog / vvp)
-------------------------------------------------------------
-For a mechanism whose protected data path is an N-bit codeword:
-
-  for each stimulus data value d (swept or pseudo-random):
-      code = ENCODE(d)                       # a valid, fault-free codeword
-      GOLDEN: decode(code) must NOT flag and must return d   (baseline sanity)
-      for each codeword bit i in [0, N):
-          faulted = code ^ (1<<i)            # ONE single stuck-at / bit-flip
-          {data_out, detect} = DECODE(faulted)
-          covered = detect || (data_out == d)   # flagged OR corrected/masked
-
-  DC = covered_injections / total_injections
-
-Node-AGNOSTIC: the fault is injected on the wire BETWEEN encode and decode (or
-on the decoder's protected input port), so no RTL is modified and the same
-engine grades any ECC/parity/lockstep mechanism whose checker exposes a detect
-flag and/or a corrected output. The engine is driven by a rendered testbench
-that prints one `FAULT <id> DETECT <0|1> MATCH <0|1>` line per injection plus a
-`GOLDEN ...` baseline; the DC math + verdict are pure and unit-tested.
-
-DETECTION criterion (general): a fault is COVERED if the mechanism EITHER
-  (a) asserts its error/detect/syndrome flag (DETECT=1), OR
-  (b) still returns the correct functional value (MATCH=1 — corrected/masked).
-An injection with DETECT=0 AND MATCH=0 is an ESCAPE (undetected) and honestly
-lowers DC.
-
-NOT-APPLICABLE: a design that declares NO safety mechanism produces
-NOT_APPLICABLE — this step only fires for safety designs. It is NEVER a
-fabricated pass and NEVER a fake number.
-
-TWO KINDS OF NOT-APPLICABLE, AND THEY ARE DIFFERENT FACTS (R-0915-119).
-When the RTL WAS READ and its modules enumerated and none of them is an
-ECC / parity / lockstep mechanism, the design has been ANSWERED: the report
-states `NOT_APPLICABLE_BY_STRUCTURE` and carries the enumeration that
-establishes it (`structural_absence`), and the program exits 2 — the repo's
-non-verdict-candidate code, which is the only channel that carries a reason
-class. When NOTHING was enumerated — no `--rtl-dir`, a directory holding no
-HDL, no parseable module — nothing about the design has been established and
-the program keeps its rc-0 disclosed-vacuous answer. An absence must be
-established, never assumed from an input nobody opened.
-
-ASIL floor (single-point-fault-metric SPFM proxy via measured DC):
-    ASIL-A : none required (advisory)
-    ASIL-B : DC >= 90 %
-    ASIL-C : DC >= 97 %
-    ASIL-D : DC >= 99 %
-(ISO-26262-5 Table 4-ish DC bands — "medium">=90%, "high">=99%; the ASIL-C 97%
-is a defensible interpolation. Disclosed + overridable via --asil / --min-dc.)
-
-HONEST RESIDUAL: a FULL FMEDA also needs base-failure-rate (FIT / lambda)
-apportionment per failure mode from a reliability database (IEC 62380 / SN 29500
-/ foundry data) to roll DC up into SPFM / LFM / PMHF. That reliability data is a
-commercial/methodology input, not an EDA measurement. This program delivers the
-MEASURED-DC half (the fault-grading engine); it never fabricates the FIT half.
-
-USAGE
------
-  # scan an RTL dir for mechanism candidates; injection requires binding:
-  python3 fmeda_fault_injection_coverage.py <project> --rtl-dir phase2/stage1/rtl \\
-      --asil D [--json <out>]
-
-  # explicit mechanism wiring (what the flow passes):
-  python3 fmeda_fault_injection_coverage.py <project> \\
-      --enc-module hamming_enc --enc-in data_in --enc-out code_out \\
-      --dec-module hamming_dec --dec-in code_in --dec-out data_out \\
-      --detect-port err --data-width 4 --code-width 7 \\
-      --rtl-file phase2/stage1/rtl/ecc.v --asil D
-
-EXIT CODES
-----------
-  0 — DC >= ASIL floor AND baseline valid, OR a DISCLOSED vacuous skip
-      (nothing was enumerated, so nothing is claimed about the design)
-  1 — DC < ASIL floor, invalid baseline, OR a mechanism candidate that this
-      builder cannot bind to a source-declared protected path
-  2 — NON-VERDICT CANDIDATE: usage / IO / tool error, OR the R-0915-119
-      decided state — the modules were enumerated and none is a safety
-      mechanism. Both are classified by the consumer from the report, never
-      from the number alone.
-"""
+"""Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is a limit. Codeword injection is not SPFM/LFM."""
 from __future__ import annotations
 
 import vibeic_temp as _vtmp
@@ -145,24 +48,13 @@ REGENERATED_PROJECT_PATHS: Tuple[str, ...] = (
     FI_TB_RELPATH, FI_TB_RELPATH + ".vvp")
 
 
-# ─────────────────────────── ASIL floors ────────────────────────────────
-# Measured-DC floor per ASIL, used as a defensible proxy for the ISO-26262
-# single-point-fault-metric target. Disclosed in the report; overridable.
-ASIL_DC_FLOOR: Dict[str, Optional[float]] = {
-    "A": None,     # no quantitative DC target — advisory only
-    "B": 90.0,     # "medium" diagnostic coverage
-    "C": 97.0,     # interpolated between medium and high
-    "D": 99.0,     # "high" diagnostic coverage
-    "QM": None,    # quality-managed, no ASIL
-}
+# ASIL selects applicability, not a proxy mechanism diagnostic-coverage floor.
+ASIL_LEVELS = {"A", "B", "C", "D", "QM"}
 
 
 def asil_floor(asil: str, min_dc_override: Optional[float] = None) -> Optional[float]:
-    """Resolve the DC floor (percent) for an ASIL. An explicit --min-dc override
-    always wins. Unknown ASIL → None (advisory). Pure."""
-    if min_dc_override is not None:
-        return float(min_dc_override)
-    return ASIL_DC_FLOOR.get((asil or "").strip().upper(), None)
+    """Only a document-declared mechanism DC target is an acceptance limit."""
+    return float(min_dc_override) if min_dc_override is not None else None
 
 
 def compute_dc(detected: int, injected: int) -> float:
@@ -177,7 +69,7 @@ def dc_verdict(dc_pct: float, floor: Optional[float]) -> Tuple[bool, str]:
     """(passed, reason). A None floor (ASIL-A/QM) is advisory → passes with an
     advisory note. Pure, unit-tested."""
     if floor is None:
-        return True, (f"advisory: DC={dc_pct:.2f}% measured; ASIL has no "
+        return True, (f"advisory: DC={dc_pct:.2f}% measured; Design has no "
                       f"quantitative DC floor (informational)")
     if dc_pct + 1e-9 >= floor:
         return True, f"DC={dc_pct:.2f}% >= floor {floor:.2f}%"
@@ -1359,9 +1251,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--code-width", type=int, default=7)
     p.add_argument("--rtl-file", action="append",
                    help="RTL file (relative to project) — repeatable")
-    p.add_argument("--asil", default="D", help="target ASIL (A/B/C/D/QM)")
+    p.add_argument("--asil", default=None, help="target ASIL (A/B/C/D/QM)")
     p.add_argument("--min-dc", type=float, default=None,
-                   help="explicit DC floor %% (overrides the ASIL default)")
+                   help="Document-declared mechanism DC target; no target is inferred from ASIL")
     p.add_argument("--max-vectors", type=int, default=64,
                    help="max stimulus data values (all 2^K if small)")
     p.add_argument("--json", default=None)

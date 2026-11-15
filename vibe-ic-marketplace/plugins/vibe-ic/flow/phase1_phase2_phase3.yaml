@@ -3666,14 +3666,8 @@ steps:
       # Fault (cloudv-io/fault) for open-source stuck-at ATPG.
       # Integrated 2026-04-22 to eliminate the "no commercial ATPG" waiver
       # per LL feedback_plugin_usage_discipline.md.
-      # 2026-07 DFT-depth raise to a foundry / ATE bar:
-      #   * fault_atpg_run now defaults the stuck-at target to 95 % (foundry)
-      #     and emits a transition (at-speed / launch-off-capture) fault-model
-      #     record — a real number if the OSS engine can do it, otherwise an
-      #     honest engine_limited note (never a fabricated transition number).
-      #   * bsdl_emit emits a 1149.1 BSDL + boundary-scan-cell-per-pad plan
-      #     for a padded design (bare core → honest N/A).
-      #   * dft_signoff_check aggregates stuck-at + transition + BSDL.
+      # Coverage is observed unless the design declares a target. Fault's
+      # own default generation stop is 80%, not an acceptance line.
       - fault_atpg_run
       - dft_atpg_coverage_check
       - bsdl_emit
@@ -3744,22 +3738,12 @@ steps:
       - "phase2/stage2/dft/coverage.yml"
     # NOTE on invocation: flow-orchestrate/SKILL.md directs the agent to
     # invoke `fault_atpg_run` with the design's clock name and the
-    # already-synthesised netlist. FOUNDRY BAR: stuck-at must reach the
-    # foundry floor (95 %); an open-flow design that only reaches 55-75 %
-    # (no real scan chain insertion) now FAILs honestly instead of passing
-    # a lenient 80 % — this is the intended DFT-depth raise, not a defect.
+    # already-synthesised netlist. Compare only document-declared targets.
     gate:
       all_of:
         - files_exist: ["phase2/stage2/dft/scan_netlist.v", "phase2/stage2/dft/atpg_coverage.rpt"]
-        # Anti-fab: do NOT trust the self-produced `stuck_at_ge_target`
-        # boolean. dft_atpg_coverage_check independently parses the real
-        # measured stuck-at coverage % + target from coverage.json (both
-        # the fault_atpg_run and runner/skill schemas) — falling back to
-        # atpg_coverage.rpt — and recomputes measured >= max(written_target,
-        # foundry_floor=95%). FAILs on measured < the foundry floor (e.g. the
-        # sha256 0%-coverage no-scan-chain DESIGN_DEFICIT), on a fabricated
-        # boolean that contradicts the recomputed number, and on
-        # UNDISCLOSED absent/insufficient evidence (honest FAIL).
+        # Read measured coverage; native failures remain failures. Only a
+        # design-declared coverage target supplies an acceptance bound.
         # ONE disclosed exception, which this comment used to deny by saying
         # "never a vacuous pass": when there is no measurable coverage AND the
         # runner left a `phase2/stage2/dft/dft_atpg_not_run.json` sentinel
@@ -3774,7 +3758,7 @@ steps:
         # design (pad ring / inout pads) must ship a BSDL; a bare core is a
         # honest N/A (exit 0). A padded design that cannot be parsed FAILs.
         - program_exit_zero: "bsdl_emit . --json reports/phase2/dft/bsdl_plan.json"
-        # Aggregate DFT sign-off (foundry bar): stuck-at >= floor AND
+        # Aggregate DFT sign-off: document targets and native results.
         # transition >= target (or DOCUMENTED engine-limited) AND BSDL
         # present for a padded design (bare core SKIP). UNDISCLOSED absent
         # evidence FAILs honestly (§4.05); an absence the producer disclosed

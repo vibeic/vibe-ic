@@ -49,10 +49,14 @@ class SpiceCorrelation(Step):
                 for row in rows):
             raise StepError("Native SPICE correlation tool failed; see spice_correlation.json")
         metrics = {"spice_correlation_paths_sampled": len(rows),
-                   "spice_correlation_corners": len(result.get("corners", []))}
-        failures = sum(row.get("verdict") in {"MISMATCH", "CRITICAL_MISMATCH"} for row in rows)
+                   "spice_correlation_corners": len(result.get("corners", [])),
+                   "missing_document_targets": result.get("missing_document_targets", [])}
+        failures = sum(row.get("setup_verdict") == "FAIL" for row in rows)
         if failures or result.get("verdict") == "PASS":
-            metrics["spice_correlation_errors"] = failures
+            metrics["spice_setup_violations"] = failures
+        errors = [abs(row['error_pct']) for row in rows if row.get('error_pct') is not None]
+        if errors:
+            metrics['spice_correlation_max_error_pct'] = max(errors)
         return {}, metrics
 
 

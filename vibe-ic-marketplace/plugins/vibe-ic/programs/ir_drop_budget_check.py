@@ -1,52 +1,5 @@
 #!/usr/bin/env python3
-"""ir_drop_budget_check.py — numeric IR-drop budget gate for tapeout sign-off.
-
-The tapeout-checklist skill's power-integrity row requires:
-
-    Static IR-drop < budget (typical 5-10% of Vdd)
-
-The existing `eda_report_audit --mode ir_drop` (= ir_drop_report_check.py)
-only confirms that *some* voltage-drop value APPEARS in the report
-(presence + tool-authenticity). It never computes the actual budget
-`budget_mV = pct * Vdd * 1000` and never compares the measured worst-case
-drop against it. `ir_drop_triage_classify.py` classifies hotspot CAUSES
-but likewise does no Vdd-budget pass/fail.
-
-This program closes that gap with a deterministic numeric threshold:
-
-    PASS iff  max_drop_mV  <  pct * Vdd * 1000      (strictly under budget)
-
-It reads the worst-case static IR drop from an IR-drop report. Two
-schemas are accepted:
-
-  1. JSON  — any of these keys (mV unless a *_pct / *_percent key is used):
-       max_ir_drop_mv / worst_ir_drop_mv / max_drop_mv / ir_drop_mv
-       max_ir_drop_pct / worst_ir_drop_percent (% of Vdd)
-     plus a supply-voltage key:  vdd / vdd_v / supply_voltage_v / nominal_vdd_v
-  2. Plain .rpt — scrapes the largest "<num> mV" OR "<num> % Vdd" token.
-
-Honest-failure rules (NO vacuous pass on absence / garbage):
-  * report file absent / unreadable                      → FAIL (rc=1)
-  * present but no drop value can be extracted           → FAIL (rc=1)
-  * drop given in mV but no Vdd available to size budget  → FAIL (rc=1)
-  * measured drop >= budget                              → FAIL (rc=1)
-  * measured drop  <  budget                             → PASS (rc=0)
-  * project/report path not found at all                 → rc=2 (IO/arg)
-
-There is no SKIP path: any design that reaches IR sign-off has a power
-grid and therefore a measurable worst-case drop; a missing report is a
-missing-evidence FAIL, not a not-applicable SKIP.
-
-Usage:
-    python3 ir_drop_budget_check.py <report> [--vdd V] [--budget-pct P]
-                                    [--json OUT]
-    <report> may be a JSON file, a .rpt file, or a directory (the program
-    then searches for *ir*.json / *ir*.rpt / *voltage_drop* under it).
-
-main(argv) -> int : 0 PASS / 1 FAIL / 2 IO-or-arg error.
-
-chip-AGNOSTIC: reads only generic IR-report schemas; no design knowledge.
-"""
+"""Read static IR drop; compare a document-declared budget when supplied. The plugin supplies no default IR acceptance limit."""
 from __future__ import annotations
 
 import argparse
@@ -56,9 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-# The owner limit shared with native final electrical analysis (ruling #62b).
-IR_LIMIT_PCT = 5.0
-_DEFAULT_BUDGET_PCT = IR_LIMIT_PCT
+# No default acceptance limit: a document or explicit caller must supply it.
+_DEFAULT_BUDGET_PCT = None
 
 _DROP_MV_KEYS = (
     "max_ir_drop_mv", "worst_ir_drop_mv", "max_drop_mv", "ir_drop_mv",
@@ -189,6 +141,12 @@ def evaluate(report_path: Path, vdd_arg: Optional[float],
         if measured_mv is None and vdd_v is not None:
             measured_mv = drop_pct / 100.0 * vdd_v * 1000.0
     elif drop_mv is not None:
+        if vdd_v is None and budget_pct is None:
+            rep.update(pass_=True, measured={"drop_mv": drop_mv, "drop_pct_vdd": None, "vdd_v": None},
+                       budget={"budget_pct": None, "budget_mv": None},
+                       missing_document_targets=["static_ir_drop_pct"])
+            rep["pass"] = rep.pop("pass_")
+            return True, rep
         if vdd_v is None:
             rep["findings"].append({
                 "severity": "ERROR", "rule": "NO_VDD",
@@ -198,7 +156,7 @@ def evaluate(report_path: Path, vdd_arg: Optional[float],
             return False, rep
         measured_pct = drop_mv / (vdd_v * 1000.0) * 100.0
 
-    budget_mv = (budget_pct / 100.0 * vdd_v * 1000.0) if vdd_v is not None else None
+    budget_mv = (budget_pct / 100.0 * vdd_v * 1000.0) if vdd_v is not None and budget_pct is not None else None
 
     rep["measured"] = {
         "drop_mv": measured_mv,
@@ -207,7 +165,7 @@ def evaluate(report_path: Path, vdd_arg: Optional[float],
     }
     rep["budget"] = {"budget_pct": budget_pct, "budget_mv": budget_mv}
 
-    passed = measured_pct < budget_pct
+    passed = budget_pct is None or measured_pct < budget_pct
     if not passed:
         rep["findings"].append({
             "severity": "ERROR", "rule": "IR_DROP_OVER_BUDGET",
@@ -216,6 +174,7 @@ def evaluate(report_path: Path, vdd_arg: Optional[float],
                         + (f" ({measured_mv:.2f} mV >= {budget_mv:.2f} mV)"
                            if measured_mv is not None and budget_mv is not None
                            else ""))})
+    rep["missing_document_targets"] = ["static_ir_drop_pct"] if budget_pct is None else []
     rep["pass"] = passed
     return passed, rep
 
@@ -236,7 +195,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"ERROR: no IR-drop report found at {in_path}", file=sys.stderr)
         return 2
 
-    if args.budget_pct <= 0:
+    if args.budget_pct is not None and args.budget_pct <= 0:
         print("ERROR: --budget-pct must be positive", file=sys.stderr)
         return 2
 

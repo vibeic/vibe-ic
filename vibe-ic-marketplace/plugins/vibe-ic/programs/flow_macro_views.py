@@ -248,9 +248,8 @@ def parent_context_rows(rows):
 
 def _child(project, name, config, raw, pdk, commands, library=None, parameters=None, port_aliases=None,
            selected=None):
-    from librelane.flows import Flow
     from flow_native_adapters import testbenches
-    from flow_config import resolve_rtl_inputs
+    from flow_config import create_native_flow, resolve_rtl_inputs
     from formal_property_run import resolve_include_headers
     from sim_activity_dump import dut_instance
 
@@ -271,7 +270,7 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
     authored_config = root / "work/flow/native_overrides.json"
     if authored_config.is_file():
         resolved.update(json.loads(authored_config.read_text()))
-    native = Flow.factory.get("Classic")(resolved, design_dir=str(config.parent),
+    native = create_native_flow("Classic", resolved, design_dir=str(config.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
     # The child workspace owns authored inputs; every public run stays fresh.
     # The parent's selected definition of a child module is the one hardened.
@@ -303,7 +302,7 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
         from child_input_prepare import prepare
         prepare(resolved, hierarchy, name, child / "prepared_inputs", port_aliases)
     # Phase 1 and every native step must see the same derived child inputs.
-    native = Flow.factory.get("Classic")(resolved, design_dir=str(config.parent),
+    native = create_native_flow("Classic", resolved, design_dir=str(config.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
     supplied_sdc = {p for p in paths(resolved) if p.suffix.lower() == ".sdc"}
     staged_sdc = set()
@@ -365,8 +364,7 @@ def _child(project, name, config, raw, pdk, commands, library=None, parameters=N
 def produce(project, directory, commands, route):
     from catalog_glue_closure_resolver import _strip_comments, build_index
     from ip_integration_check import audit
-    from librelane.flows import Flow
-    from flow_config import resolve_rtl_inputs
+    from flow_config import create_native_flow, resolve_rtl_inputs
 
     l9_path = project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
     l9 = json.loads(l9_path.read_text()) if l9_path.is_file() else {}
@@ -441,7 +439,7 @@ def produce(project, directory, commands, route):
     include_dirs = paths(parent.get("VERILOG_INCLUDE_DIRS"))
     parent["VERILOG_INCLUDE_DIRS"] = list(map(str, dict.fromkeys([
         *include_dirs, *(path.parent for path in paths(parent.get("VERILOG_FILES")))])))
-    parent_native = Flow.factory.get("Classic")(parent, design_dir=str(wrapper_path.parent),
+    parent_native = create_native_flow("Classic", parent, design_dir=str(wrapper_path.parent),
         pdk_root=os.environ.get("PDK_ROOT")).config
     hierarchy = native_hierarchy(parent_native, directory / "parent_parameters", commands)
     parameters = instance_parameters(hierarchy, [macro["name"] for macro in declared], top=top)

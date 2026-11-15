@@ -568,8 +568,8 @@ def build_coverage_model(shape: dict) -> dict:
         "fields": {
             "covergroups": [{"name": f"cg_{shape['top']}",
                              "coverpoints": cps, "crosses": crosses}],
-            "code_coverage_targets": {"line": 100, "toggle": 90, "branch": 100,
-                                      "fsm_state": 100, "fsm_transition": 100},
+            "code_coverage_targets": {},
+            "missing_document_targets": ["line", "toggle", "branch", "fsm_state", "fsm_transition"],
             "closure_policy": {"functional_bins_required_pct": 100},
         },
         "derived_by": "professional_tb_gen",

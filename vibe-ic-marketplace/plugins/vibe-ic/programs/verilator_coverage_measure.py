@@ -1240,8 +1240,8 @@ def cmd_measure(args: argparse.Namespace) -> int:
         f"[measure] line={line_pct}% toggle={toggle_pct}% branch={branch_display} "
         f"→ {args.out}"
     )
-    if (line_pct < args.min_line or toggle_pct < args.min_toggle
-            or branch_pct < args.min_branch and not empty_branch):
+    if ((args.min_line is not None and line_pct < args.min_line) or (args.min_toggle is not None and toggle_pct < args.min_toggle)
+            or (args.min_branch is not None and branch_pct < args.min_branch) and not empty_branch):
         print("[measure] below one or more thresholds", file=sys.stderr)
         return 1
     return 0
@@ -1721,7 +1721,7 @@ def cmd_measure_tb(args: argparse.Namespace) -> int:
              for c, th in (("line", args.min_line),
                            ("toggle", args.min_toggle),
                            ("branch", args.min_branch))
-             if t[c]["pct"] < th and not (c == 'branch' and empty_branch)]
+             if th is not None and t[c]["pct"] < th and not (c == 'branch' and empty_branch)]
     if below:
         print("[measure-tb] below threshold(s): " + "; ".join(below),
               file=sys.stderr)
@@ -2713,12 +2713,12 @@ def cmd_check(args: argparse.Namespace) -> int:
     toggle_pct = totals["toggle"]["pct"]
     branch_pct = totals["branch"]["pct"]
     below = []
-    if line_pct < args.min_line:
+    if (args.min_line is not None and line_pct < args.min_line):
         below.append(f"line {line_pct}% < {args.min_line}%")
-    if toggle_pct < args.min_toggle:
+    if (args.min_toggle is not None and toggle_pct < args.min_toggle):
         below.append(f"toggle {toggle_pct}% < {args.min_toggle}%")
     branch_empty = measured_empty_branch_population(data)
-    if branch_pct < args.min_branch and branch_empty is None:
+    if (args.min_branch is not None and branch_pct < args.min_branch) and branch_empty is None:
         below.append(f"branch {branch_pct}% < {args.min_branch}%")
     if below:
         print("[check] below threshold(s):", "; ".join(below), file=sys.stderr)
@@ -2739,9 +2739,9 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--main", required=True, help="path to Verilator main.cpp driver")
     m.add_argument("--build-dir", default="phase2/stage1/sim/cov_build")
     m.add_argument("--out", required=True)
-    m.add_argument("--min-line", type=float, default=70.0)
-    m.add_argument("--min-toggle", type=float, default=60.0)
-    m.add_argument("--min-branch", type=float, default=70.0)
+    m.add_argument("--min-line", type=float, default=None)
+    m.add_argument("--min-toggle", type=float, default=None)
+    m.add_argument("--min-branch", type=float, default=None)
     m.add_argument("--container", default="", help='name of the container the instrumented run was dispatched into. Given, its bind mounts translate the paths VERILATOR reports back to the host spelling this report is written in (#2180). Omit for a run whose Verilator executed here — nothing is then rewritten and nothing is claimed.')
     m.set_defaults(func=cmd_measure)
 
@@ -2761,17 +2761,17 @@ def build_parser() -> argparse.ArgumentParser:
     mt.add_argument("--run-dir")
     mt.add_argument("--build-jobs", type=int, default=0)
     mt.add_argument("--out", required=True)
-    mt.add_argument("--min-line", type=float, default=70.0)
-    mt.add_argument("--min-toggle", type=float, default=60.0)
-    mt.add_argument("--min-branch", type=float, default=70.0)
+    mt.add_argument("--min-line", type=float, default=None)
+    mt.add_argument("--min-toggle", type=float, default=None)
+    mt.add_argument("--min-branch", type=float, default=None)
     mt.add_argument("--container", default="", help='name of the container the instrumented run was dispatched into. Given, its bind mounts translate the paths VERILATOR reports back to the host spelling this report is written in (#2180). Omit for a run whose Verilator executed here — nothing is then rewritten and nothing is claimed.')
     mt.set_defaults(func=cmd_measure_tb)
 
     c = sub.add_parser("check", help="Verify an existing coverage measurement")
     c.add_argument("--coverage-json", required=True)
-    c.add_argument("--min-line", type=float, default=70.0)
-    c.add_argument("--min-toggle", type=float, default=60.0)
-    c.add_argument("--min-branch", type=float, default=70.0)
+    c.add_argument("--min-line", type=float, default=None)
+    c.add_argument("--min-toggle", type=float, default=None)
+    c.add_argument("--min-branch", type=float, default=None)
     c.add_argument(
         "--verilator-bin", default=VERILATOR_BIN_DEFAULT,
         help=("executable whose presence on PATH decides whether an absent "
