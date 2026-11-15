@@ -47,8 +47,7 @@ list. Nothing read either. So a third source is added below the other two:
     the design's own       `input/docs` / `phase1/input_doc` / generated docs
     L-DOCUMENTS            (`_l_doc_pad_placement`)
     the IO library those   the PDK TECH-view config the documents DELEGATE the
-    documents delegate to  IO cell library to (`_pad_ring.parse_pad_env_
-                           declarations`), read only when a document says so
+    documents delegate to  IO cell library to (`_pad_ring.pad_config`), read only when a document says so
 
 and it is the LOWEST of the three, so a slot file and a hand-written
 declaration both keep the behaviour they had.
@@ -438,22 +437,19 @@ def read_design_documents(project: Path, pdk_root: Optional[str],
         return by_var, record
 
     declared: Dict[str, Dict[str, Any]] = {}
-    for cfg in PR.discover_io_library_configs(pdk_root, pdk):
-        try:
-            text = cfg.read_text(errors="replace")
-        except OSError as exc:
-            record["documents_unreadable"].append(
-                {"file": str(cfg), "reason": str(exc)})
-            continue
+    try:
+        configs = PR.discover_io_library_configs(pdk_root, pdk)
+    except (OSError, ValueError) as exc:
+        record["documents_unreadable"].append({"file": str(pdk_root), "reason": str(exc)})
+        return by_var, record
+    for cfg in configs:
         record["pdk_io_library_configs"].append(str(cfg))
-        for var, (value, line) in PR.parse_pad_env_unresolved(text).items():
-            if var in PDK_DELEGATED_VARS:
-                # The library DOES declare it, in terms only Tcl can expand.
-                # Recorded so the variable is reported as unread rather than
-                # as absent, and left unanswered either way.
-                record["pdk_declarations_unresolved"].append(
-                    {"variable": var, "source": f"{cfg}:{line}", "raw": value})
-        for var, (value, line) in PR.parse_pad_env_declarations(text).items():
+        try:
+            declarations = PR.pad_config(cfg)
+        except (OSError, ValueError) as exc:
+            record["documents_unreadable"].append({"file": str(cfg), "reason": str(exc)})
+            continue
+        for var, (value, line) in declarations["values"].items():
             if var not in PDK_DELEGATED_VARS:
                 continue
             prior = declared.get(var)
@@ -465,9 +461,9 @@ def read_design_documents(project: Path, pdk_root: Optional[str],
                 record["pdk_declaration_conflicts"].append(
                     {"variable": var, "first": prior["source"],
                      "first_value": prior["raw"],
-                     "second": f"{cfg}:{line}", "second_value": value})
+                     "second": f"{declarations['sources'][var]}:{line}", "second_value": value})
                 continue
-            declared[var] = {"raw": value, "source": f"{cfg}:{line}"}
+            declared[var] = {"raw": value, "source": f"{declarations['sources'][var]}:{line}"}
 
     for var, rec in declared.items():
         value: Any = rec["raw"]
@@ -724,6 +720,56 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not project.is_dir():
         print(f"[{PROGRAM}] project dir not found: {project}", file=sys.stderr)
         return 1
+
+    import importlib.util
+    import _container_exec as cex
+    container = _os.environ.get("EDA_CONTAINER") or _os.environ.get("VIBEIC_EDA_CONTAINER")
+    selected = bool(container and not cex.no_container_route())
+    if args.pdk_root and (selected or importlib.util.find_spec("tkinter") is None
+                          or importlib.util.find_spec("librelane") is None):
+        import shutil
+        import subprocess
+        import librelane_contract as native
+        import vibeic_temp
+        plugin = Path(__file__).resolve().parent.parent
+        forwarded = [str(Path(__file__).resolve()), str(project)]
+        options = {"pdk-root": args.pdk_root, "pdk": args.pdk,
+                   "json": args.json, "out": args.out}
+        for key, value in options.items():
+            if value is not None:
+                if key != "pdk":
+                    value = str(Path(value).absolute())
+                forwarded.extend(["--" + key, str(value)])
+        code = "import tkinter,librelane,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        if selected:
+            with vibeic_temp.TemporaryDirectory(prefix="pad_config_native_") as folder:
+                staged = Path(folder) / "vibe-ic"
+                shutil.copytree(plugin, staged, symlinks=True)
+                forwarded[0] = str(staged / "programs" / Path(__file__).name)
+                result = subprocess.run(cex.docker_exec_argv(
+                    container, "python3", "-c", code, *forwarded),
+                    capture_output=True, text=True)
+        else:
+            image = native.resolve_image(project)
+            network, command = native.native_tool_command(image, ["python3", "-c", code, *forwarded])
+            mounts = {str(plugin): "ro", str(project): "rw"}
+            for key in ("pdk-root", "json", "out"):
+                value = options[key]
+                if value:
+                    path = Path(value).absolute()
+                    path = path if key == "pdk-root" else path.parent
+                    if key != "pdk-root":
+                        while not path.exists() and path != path.parent:
+                            path = path.parent
+                    if path.exists():
+                        mounts[str(path)] = "ro" if key == "pdk-root" else "rw"
+            argv = ["docker", "run", *vibeic_temp.docker_mounts(), "--rm", "--network", network]
+            for path, mode in mounts.items():
+                argv.extend(["-v", f"{path}:{path}:{mode}"])
+            result = subprocess.run([*argv, image, *command], capture_output=True, text=True)
+        sys.stdout.write(result.stdout or "")
+        sys.stderr.write(result.stderr or "")
+        return result.returncode
 
     out_path = Path(args.out) if args.out else (project / PR.ASSIGNMENT_REL)
     if not out_path.is_absolute():

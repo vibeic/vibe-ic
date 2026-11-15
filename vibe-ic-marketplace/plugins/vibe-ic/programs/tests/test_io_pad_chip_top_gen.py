@@ -624,7 +624,7 @@ def test_removing_the_record_puts_the_owed_set_back(tmp_path):
 
 def test_the_two_tcl_spelled_variables_are_resolved_and_checked(tmp_path):
     """`PAD_CORNER` and `PAD_FILLERS` are spelled with a Tcl substitution in
-    the library's own config, so `parse_pad_env_declarations` correctly returns
+    the library's own config, so native Tcl returns
     neither and they stayed owed. The producer expands the ONE substitution it
     has measured — the library the LEFs were read from — and publishes the
     result only after confirming it is a macro that library carries."""
