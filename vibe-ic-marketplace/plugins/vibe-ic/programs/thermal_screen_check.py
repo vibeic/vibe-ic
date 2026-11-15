@@ -39,6 +39,7 @@ Honest-verdict rules (NO vacuous pass on absence):
       (e.g. a power_report_gen fallback with "not_computed" — the open
        PDK could not compute power; SKIP, never fabricate a density)
   * die area absent (no --die-area, no DEF, no floorplan)  → SKIP (rc 3)
+  * explicit --tj-max but no reported Tj                 → SKIP (rc 3)
   * die area degenerate / non-positive                     → SKIP (rc 3)
   * power_density  >=  limit                               → FAIL (rc 1)
       (names the hotspot metric: power density)
@@ -254,6 +255,7 @@ def _resolve_die_area_mm2(die_source: Optional[Path],
                           area_mm2: Optional[float],
                           area_um2: Optional[float],
                           project: Optional[Path] = None,
+             require_reported_tj: bool = False,
                           ) -> Tuple[Optional[float], str]:
     """Resolve die area to mm² — the RUN'S DECLARED DIE before any DEF.
 
@@ -319,6 +321,7 @@ def evaluate(power_path: Path, die_source: Optional[Path],
              limit_w_per_mm2: float, tj_max_c: float,
              theta_ja: Optional[float], ambient_c: Optional[float],
              project: Optional[Path] = None,
+             require_reported_tj: bool = False,
              ) -> Tuple[str, Dict[str, Any]]:
     """Return (verdict, report). verdict in {PASS, FAIL, SKIP}."""
     rep: Dict[str, Any] = {
@@ -420,6 +423,14 @@ def evaluate(power_path: Path, die_source: Optional[Path],
                                     "rule": "THERMAL_OVER_LIMIT", "message": msg})
         return "FAIL", rep
 
+    if require_reported_tj and tj_c is None:
+        rep["verdict"] = "SKIP"
+        rep["skip_reason"] = "junction_temperature_not_reported"
+        rep["findings"].append({
+            "severity": "SKIP", "rule": "JUNCTION_TEMPERATURE_NOT_MEASURED",
+            "message": "An explicit Tj limit requires a reported junction temperature; the power-density measurement is retained."})
+        return "SKIP", rep
+
     rep["verdict"] = "PASS"
     tj_note = (f", Tj {tj_c:.2f} °C < {tj_max_c:.2f} °C" if tj_c is not None
                else " (junction temperature not measured; power-density screen only)")
@@ -451,8 +462,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     default=_DEFAULT_LIMIT_W_PER_MM2,
                     help=f"power-density limit W/mm² (default "
                          f"{_DEFAULT_LIMIT_W_PER_MM2}; package-dependent)")
-    ap.add_argument("--tj-max", type=float, default=_DEFAULT_TJ_MAX_C,
-                    help=f"junction-temp ceiling °C (default {_DEFAULT_TJ_MAX_C})")
+    ap.add_argument("--tj-max", type=float, default=None,
+                    help=f"junction-temp ceiling °C; an explicit target requires a reported Tj (legacy reported-Tj default {_DEFAULT_TJ_MAX_C})")
     ap.add_argument("--theta-ja", type=float, default=None,
                     help="compatibility option; no junction-temperature estimate is emitted")
     ap.add_argument("--ambient", type=float, default=None,
@@ -500,8 +511,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     verdict, rep = evaluate(
         power_path, die_source, args.die_area_mm2, args.die_area_um2,
-        args.limit_w_per_mm2, args.tj_max, args.theta_ja, args.ambient,
-        project=(in_path if in_path.is_dir() else None))
+        args.limit_w_per_mm2, args.tj_max if args.tj_max is not None else _DEFAULT_TJ_MAX_C,
+        args.theta_ja, args.ambient,
+        project=(in_path if in_path.is_dir() else None),
+        require_reported_tj=args.tj_max is not None)
     _emit(rep, args.json)
     return {"PASS": 0, "FAIL": 1, "SKIP": 3}[verdict]
 
