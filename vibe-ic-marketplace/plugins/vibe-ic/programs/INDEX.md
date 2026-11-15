@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 692
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 692)
+- **Total programs (excluding helpers / shims):** 693
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 693)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 691 |
+| `any` | 692 |
 
 ## Alphabetical listing
 
@@ -273,6 +273,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_dft_steps` | any | — | Native scan replacement, stitching and serial replay on LibreLane State. |
 | `flow_em_corners` | any | — | flow_em_corners |
 | `flow_engine` | any | — | Run the Router-selected window of the native step table. |
+| `flow_engine_evidence` | any | — | Describe measured evidence without changing native row verdicts or flow selection. |
 | `flow_engine_frontend` | any | — | flow_engine_frontend |
 | `flow_engine_timing` | any | — | Plain totals of the recorded row durations. |
 | `flow_explore` | any | — | Compare public native runs on copies; adopt the best passing native override. |
@@ -744,7 +745,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (691 programs)
+### `any` (692 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -993,6 +994,7 @@ _(no programs in this group)_
 - `flow_dft_steps` — Native scan replacement, stitching and serial replay on LibreLane State.
 - `flow_em_corners` — flow_em_corners
 - `flow_engine` — Run the Router-selected window of the native step table.
+- `flow_engine_evidence` — Describe measured evidence without changing native row verdicts or flow selection.
 - `flow_engine_frontend` — flow_engine_frontend
 - `flow_engine_timing` — Plain totals of the recorded row durations.
 - `flow_explore` — Compare public native runs on copies; adopt the best passing native override.
