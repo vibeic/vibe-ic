@@ -1,0 +1,82 @@
+=== VIBEIC_ACTIVITY_STATIC VDD
++ analyze_power_grid -net VDD
+[INFO PSM-0040] All shapes on net VDD are connected.
+########## IR report #################
+Net              : VDD
+Corner           : nom_tt_025C_5v00
+Total power      : 4.48e-03 W
+Supply voltage   : 5.00e+00 V
+Worstcase voltage: 5.00e+00 V
+Average voltage  : 5.00e+00 V
+Average IR drop  : 1.92e-03 V
+Worstcase IR drop: 4.04e-03 V
+Percentage drop  : 0.08 %
+######################################
+=== VIBEIC_TRANSIENT_NET VDD
++ analyze_power_grid -net VDD -transient -period 1807.200051111108 -steps 7530 -instance_current_file /work/reports/native-psm/instance-current.txt
+[INFO PSM-0040] All shapes on net VDD are connected.
+########## IR report #################
+Net              : VDD
+Corner           : nom_tt_025C_5v00
+Total power      : 4.48e-03 W
+Supply voltage   : 5.00e+00 V
+Worstcase voltage: 5.00e+00 V
+Average voltage  : 5.00e+00 V
+Average IR drop  : 2.23e-03 V
+Worstcase IR drop: 4.04e-03 V
+Percentage drop  : 0.08 %
+######################################
+########## Dynamic (transient) IR report ##########
+Net                    : VDD
+Corner                 : nom_tt_025C_5v00
+Supply voltage         : 5.00e+00 V
+Timestep               : 2.40e-10 s
+Steps                  : 7530
+Capacitance model      : quasi-static (no on-die cap supplied)
+Worst static IR drop   : 4.04e-03 V
+Worst dynamic IR drop  : 5.46e-02 V
+Dynamic/static ratio   : 13.50
+Current model          : vectored (11185 instances matched)
+Worst droop time       : 1.87e-08 s (step 78)
+###################################################
+=== VIBEIC_ACTIVITY_STATIC VSS
++ analyze_power_grid -net VSS
+[INFO PSM-0040] All shapes on net VSS are connected.
+########## IR report #################
+Net              : VSS
+Corner           : nom_tt_025C_5v00
+Total power      : 4.48e-03 W
+Supply voltage   : 0.00e+00 V
+Worstcase voltage: 3.96e-03 V
+Average voltage  : 1.92e-03 V
+Average IR drop  : 1.92e-03 V
+Worstcase IR drop: 3.96e-03 V
+Percentage drop  : 0.08 %
+######################################
+=== VIBEIC_TRANSIENT_NET VSS
++ analyze_power_grid -net VSS -transient -period 1807.200051111108 -steps 7530 -instance_current_file /work/reports/native-psm/instance-current.txt
+[INFO PSM-0040] All shapes on net VSS are connected.
+########## IR report #################
+Net              : VSS
+Corner           : nom_tt_025C_5v00
+Total power      : 4.48e-03 W
+Supply voltage   : 0.00e+00 V
+Worstcase voltage: 3.96e-03 V
+Average voltage  : 2.22e-03 V
+Average IR drop  : 2.22e-03 V
+Worstcase IR drop: 3.96e-03 V
+Percentage drop  : 0.08 %
+######################################
+########## Dynamic (transient) IR report ##########
+Net                    : VSS
+Corner                 : nom_tt_025C_5v00
+Supply voltage         : 0.00e+00 V
+Timestep               : 2.40e-10 s
+Steps                  : 7530
+Capacitance model      : quasi-static (no on-die cap supplied)
+Worst static IR drop   : 3.96e-03 V
+Worst dynamic IR drop  : 5.24e-02 V
+Dynamic/static ratio   : 13.25
+Current model          : vectored (11185 instances matched)
+Worst droop time       : 1.58e-08 s (step 66)
+###################################################
