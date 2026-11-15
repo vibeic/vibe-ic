@@ -22,7 +22,6 @@ def pad_direction_facts(directory: Path, config: dict, state: dict, declarations
     from flow_activity import _paths, _word
     from flow_native_adapters import Commands
     from _pad_ring import _product_literals
-    from libparse import LibertyParser
     from vibeic_temp import TemporaryFile
     import shutil
     import gzip
@@ -34,6 +33,8 @@ def pad_direction_facts(directory: Path, config: dict, state: dict, declarations
     if (not config.get("DESIGN_NAME") or len(netlists) != 1 or not netlists[0].is_file()
             or not libraries or any(not path.is_file() for path in libraries)):
         return {}, {}
+    from libparse import LibertyParser
+
     plans, ambiguous = {}, set()
     for path in libraries:
         try:
