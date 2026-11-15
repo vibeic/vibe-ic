@@ -18,6 +18,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+from librelane.common import GenericDictEncoder
 from librelane.config import Variable
 from librelane.state import DesignFormat, State
 from librelane.steps.openroad import OpenROADStep
@@ -131,7 +132,7 @@ class TransientIR(OpenROADStep):
         doc = transient_findings(report, nets, float(voltage), period, period_source,
                                  decap_f=float(decap) if decap is not None else None)
         with open(os.path.join(self.step_dir, "transient_ir.json"), "w") as stream:
-            json.dump(doc, stream, indent=2)
+            json.dump(doc, stream, indent=2, cls=GenericDictEncoder)
         if doc["verdict"] != "MEASURED":
             self.err(f"transient IR: {doc['reason']}")
             raise StepException(f"NOT_MEASURED: vibe-ic transient IR: {doc['reason']}")
