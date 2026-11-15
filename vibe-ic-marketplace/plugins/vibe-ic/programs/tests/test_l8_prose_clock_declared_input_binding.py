@@ -121,3 +121,31 @@ def test_block_clock_bindings_use_the_checked_in_interface(tmp_path):
     l8, l9 = _emit_block_clock_bindings(tmp_path, text, None)
     assert l9.get('clock_binding', {}) == {'lane_a': 'clk_fast_i', 'lane_b': 'clk_aux_i'}
     assert {d['source_pin'] for d in l8['clock_domains']} == {'clk_fast_i', 'clk_aux_i'}
+
+
+def test_frequency_row_binds_its_named_input_among_multiple_clocks(tmp_path):
+    text = ('| Pin | Direction | Width | Description |\n'
+            '|---|---|---|---|\n'
+            '| bus_clk_i | in | 1 | Management bus clock (40 MHz, 25 ns) |\n'
+            '| aux_clock | in | 1 | Auxiliary clock |\n')
+    l8, l9 = _emit_block_clock_bindings(tmp_path, text, [
+        {'name': 'bus_clk_i', 'mode': 'input'},
+        {'name': 'aux_clock', 'mode': 'input'}])
+    for document in (l8, l9):
+        assert {d['source_pin'] for d in document['clock_domains']} == {'bus_clk_i', 'aux_clock'}
+        primary = next(d for d in document['clock_domains'] if d['source_pin'] == 'bus_clk_i')
+        assert primary['period_ns'] == pytest.approx(25)
+        auxiliary = next(d for d in document['clock_domains'] if d['source_pin'] == 'aux_clock')
+        assert auxiliary.get('period_ns') is None
+
+
+def test_frequency_row_with_two_named_inputs_remains_ambiguous(tmp_path):
+    text = 'The bus_clk_i and aux_clock interfaces share a target of 40 MHz.\n'
+    _emit_block_clock_bindings(tmp_path, text, [
+        {'name': 'bus_clk_i', 'mode': 'input'},
+        {'name': 'aux_clock', 'mode': 'input'}])
+    domains = [{'name': 'clk', 'source_pin': 'clk', 'freq_mhz': 40,
+                'extraction_strategy': 'clock_domain_doc_prose_fmax',
+                'evidence': {'file': 'input/docs/clock_contract.md', 'line': 1}}]
+    runner._emit_typed_clock_domains(tmp_path, domains, [])
+    assert domains[0]['source_pin'] == 'clk'

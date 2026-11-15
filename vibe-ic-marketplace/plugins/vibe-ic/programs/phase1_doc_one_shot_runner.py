@@ -42633,16 +42633,24 @@ def _emit_typed_clock_domains(project, clock_domains, timing_constants):
             if isinstance(domain, dict) and domain.get("reset_strategy") in (None, "unspecified"):
                 domain["reset_strategy"] = "power_on_reset"
                 domain["reset_strategy_evidence"] = por_strategy["evidence"]
-    # The prose fmax walker calls an unnamed primary domain "clk". Bind that
-    # placeholder only when the design declares exactly one input clock.
-    # Never spread one frequency mention over several independent inputs.
+    # Bind an unnamed prose clock to its cited input row. Multiple independent
+    # inputs may exist; a row naming both still does not identify one owner.
     for domain in clock_domains:
-        if (isinstance(domain, dict) and len(clk_pins) == 1
+        if (isinstance(domain, dict)
                 and domain.get("extraction_strategy") == "clock_domain_doc_prose_fmax"
                 and str(domain.get("name") or "").lower() in ("clk", "clock")
                 and domain.get("name") not in clk_pins):
-            domain["name"] = clk_pins[0]
-            domain["source_pin"] = clk_pins[0]
+            evidence = domain.get("evidence") or {}
+            lines = event_sources.get(evidence.get("file"), "").splitlines()
+            lineno = evidence.get("line")
+            row = lines[lineno - 1] if isinstance(lineno, int) and 0 < lineno <= len(lines) else ""
+            named = [pin for pin in clk_pins
+                     if re.search(r"(?<!\w)" + re.escape(pin) + r"(?!\w)", row)]
+            targets = named if named else clk_pins
+            if len(targets) != 1:
+                continue
+            domain["name"] = targets[0]
+            domain["source_pin"] = targets[0]
             domain["domain_kind"] = "primary"
     # Augment existing entries.
     for d in clock_domains:
