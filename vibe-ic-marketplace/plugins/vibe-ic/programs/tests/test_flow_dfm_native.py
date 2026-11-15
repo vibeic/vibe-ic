@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,7 +47,9 @@ def test_captured_def_is_recounted_without_legacy_layout_or_other_step_results(t
     assert record['via_redundancy']['single_cut_fraction'] == expected
     if expected == 1.0:
         assert record['verdict'] == 'PASS_WITH_ADVISORIES'
-        assert record['rc'] == 1
+        assert record['rc'] == 0
+        assert result['metrics']['audit_rc'] == 0
+        assert result['native_steps'][0]['advisory_rc'] == 0
         assert result['metrics']['advisory_count'] > 0
 
 
@@ -71,3 +75,40 @@ def test_generated_dfm_row_runs_its_own_background_tool():
     row = rows[94]
     assert row['tool']['adapter'] == 'dfm'
     assert row['tool']['parallel'] is True
+
+
+@pytest.mark.parametrize("surface", ["audit", "cli"])
+def test_successful_advisory_audit_and_cli_keep_warning_with_zero_exit(tmp_path, surface):
+    captured = write_def(tmp_path / 'phase3/stage3/pnr/routed.def', ['single'] * 10)
+    report = dfm.audit(tmp_path, routed_def=captured)
+    assert report['verdict'] == 'PASS_WITH_ADVISORIES'
+    assert report['via_redundancy']['single_cut_fraction'] == 1.0
+    assert any(f['category'] == 'VIA_REDUNDANCY_LOW' and f['severity'] == 'WARNING'
+               for f in report['findings'])
+    if surface == 'audit':
+        assert report['rc'] == 0
+        return
+    gate = tmp_path / 'reports/phase2/gates/metal_fill_density.json'
+    gate.parent.mkdir(parents=True)
+    gate.write_text(json.dumps({'summary': {'pass': True, 'errors_count': 0}}))
+    cli = subprocess.run([sys.executable, dfm.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert cli.returncode == 0, cli.stdout + cli.stderr
+    canonical = json.loads((tmp_path / 'reports/phase3/dfm_screen.json').read_text())
+    assert canonical['verdict'] == 'PASS_WITH_ADVISORIES'
+    assert canonical['via_redundancy'] == report['via_redundancy']
+    trailer = cli.stdout.splitlines()[-1]
+    assert 'PASS_WITH_ADVISORIES' in trailer
+    assert 'VIA_REDUNDANCY_LOW' in trailer
+    assert '1 advisory finding(s)' in trailer
+
+
+@pytest.mark.parametrize('missing_project,expected_rc', [(False, 2), (True, 1)])
+def test_cli_unscreened_or_invalid_input_keeps_nonzero_exit(tmp_path, missing_project, expected_rc):
+    project = tmp_path / 'absent' if missing_project else tmp_path
+    cli = subprocess.run([sys.executable, dfm.__file__, str(project)],
+                         capture_output=True, text=True)
+    assert cli.returncode == expected_rc
+    assert not (project / 'reports/phase3/dfm_screen.json').exists()
+    if missing_project:
+        assert 'ERROR: not a directory' in cli.stderr

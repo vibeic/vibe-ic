@@ -144,7 +144,7 @@ def test_prompt_only_issued_route_keeps_existing_payload_bytes(tmp_path):
     [
         ("spec_generation", "lint_validated", "rtl", "2"),
         ("spec_generation", "behaviour", "rtl", "4"),
-        ("spec_generation", "lint_validated", "shippable_gds", "37.5ic"),
+        ("spec_generation", "lint_validated", "shippable_gds", "38"),
         ("optimization", "existence", "rtl", "2"),
     ],
 )

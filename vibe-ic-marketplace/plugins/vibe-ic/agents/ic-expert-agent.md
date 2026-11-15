@@ -85,6 +85,23 @@ The canonical flow is `flow/phase1_phase2_phase3.yaml`: IC path runs 0.5ic,
 precheck); IP path delivers the LEF, Liberty, GDS and Verilog views at 37.5ip.
 Only step 37 has both `.5ic` and `.5ip` variants.
 
+For a provider-bound IC, record the supplied provider and slot before the
+Step 2 submission-interface run in
+`input/submission_template/provider_target.json`. For wafer.space, use
+`{"provider":"wafer.space","technical_target":{"slot":"1x1"}}`, substituting
+the actual selected slot. The installed provider template supplies the die
+and core bounds through the normal native configuration. Do not copy slot
+dimensions into design requirements or optimize them as design area targets.
+Label a provider-sized variant as a shuttle version and preserve the general
+design. Keep the existing slot-selection provenance and delegation rules.
+
+Declare `technical_target.packaging` as `CoB` only when chip-on-board is
+requested; the provider's native default is non-CoB. Forward a supplied
+`technical_target.assigned_id` to the native provider tool. Step 108 runs its
+full precheck on the final State GDS. Missing provider tools or inputs remain
+unmeasured. Report the original native stages and limits without replacing
+them with plugin counters or using a partial precheck as completion.
+
 When the owner explicitly delegates implementation slot selection, preserve
 the chooser as `answer_provenance["operator_template.slot"].answered_by =
 "agent"`, cite the actual selection, and attach `delegation` with

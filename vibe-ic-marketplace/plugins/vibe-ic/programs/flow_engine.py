@@ -298,6 +298,9 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     if features["ic"]:
         features["requires_perc"] = True
         sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
+    provider = read_json(project / "input/submission_template/provider_target.json")
+    features["provider_deck_declared"] = isinstance(provider, dict) and present(provider.get("provider"))
+    sources["provider_deck_declared"] = "input/submission_template/provider_target.json#/provider"
     return features
 
 
@@ -894,7 +897,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             item.get("name", "").startswith("OpenROAD.STA") for item in native.native_steps):
         from sdc_environment import _design_input_transition
         if _design_input_transition(project) is None:
-            native.detail += " Off-chip input edge is undeclared in L9."
+            reason = "Pad-input timing NOT_MEASURED: no external edge declared in design/package documents."
+            native.detail += " " + reason
+            observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
     elapsed += time.perf_counter() - finishing
     status = evaluate(native, observed)
     if (kind == "native_report" and not observed

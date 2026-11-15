@@ -4887,6 +4887,8 @@
       "name": "final_perc_esd_and_latch_up",
       "title": "Final PERC ESD and latch-up",
       "when": "physical and requires_perc",
+      "applicability_reason": "Chip pad-ring delivery requires ESD and latch-up checks. This row has a tool_gap: the delivered electrical and necessary-only tap geometry checks do not supply a full native ESD/latch-up result. The selected row remains NOT_MEASURED until a native producer, its rule scope and original limit are available.",
+      "tool_gap": "No delivered native producer emits final_perc_latchup_errors. CVC electrical checks and PDK DRC geometry subsets do not establish full ESD/latch-up coverage; their results must not be substituted for this missing measurement.",
       "tool": {
         "kind": "librelane",
         "imports": [
@@ -5861,27 +5863,14 @@
         "adapter": "tapeout_precheck",
         "program": "tapeout_precheck.py"
       },
-      "checks": [
-        {
-          "metric": "provider_design_rule_errors",
-          "operator": "==",
-          "limit": 0,
-          "when": "provider_deck_declared",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 18870
-          },
-          "unit": "count",
-          "tool_gap": "Without a provider deck this duplicates final native DRC (D). A declared provider deck requires its native DRC run."
-        }
-      ],
+      "checks": [],
       "legacy_id": {
         "registry": "D80",
         "native": [
           "37.5ic"
         ]
       },
-      "applicability_reason": "IC delivery requires precheck. A provider-specific deck can select additional checks but its absence does not remove the IC precheck obligation.",
+      "applicability_reason": "IC delivery requires the final-GDS precheck. A declared provider runs its full native precheck and owns the result against its original rules.",
       "milestone": "shuttle",
       "milestone_reference": {
         "url": "https://github.com/wafer-space/gf180mcu-precheck",

@@ -530,6 +530,32 @@ def small_delay(project, directory, *, config):
                       + "; ".join(data.get("reasons", []))}
 
 
+def _stuck_at_stil_export(project, directory, *, state, config):
+    from flow_dft_steps import scan_intent
+    from flow_native_adapters import Commands
+    from librelane.steps import StepException
+    from sdc_constraints import bench_output_deadline
+
+    output = directory / "stuck_at.stil"
+    try:
+        controls, _reset = scan_intent(project)
+        timing = bench_output_deadline(Path(str(state["sdc"])).read_text(),
+            controls["scan_out"], controls["clock"], float(config["CLOCK_PERIOD"]))
+        logs = directory / "native_stil_export"
+        logs.mkdir(exist_ok=True)
+        process = Commands(logs).run(["fault", "export", project / "phase2/stage2/dft/tv.json",
+            "--output-stil", output, "--period-ns", str(timing["clock_period_ns"]),
+            "--sample-offset-ns", str(timing["sample_offset_ns"])])
+        if process is not None and process.returncode == 0 and output.is_file():
+            return "Native stuck-at STIL exported as cut parallel stimulus/response."
+        reason = ("Fault executable unavailable" if process is None else
+                  f"native command exited {process.returncode} without a completed STIL export")
+        output.unlink(missing_ok=True)
+    except (StepException, OSError, ValueError, TypeError, KeyError) as exc:
+        reason = str(exc)
+    return "STIL export not produced for stuck_at: " + reason + "."
+
+
 def _native_pattern_manifest(project, directory, *, state, config):
     import atpg_pattern_replay as producer
     from l_doc_consumer_contract import l_doc_fields
@@ -574,6 +600,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
                     "detail": "Native ATPG generation verdict " + str(verdict)})
             if model == "stuck_at":
                 path = producer.prepare_stuck_at_replay(project, folder, state=state, config=config)
+                details.append(_stuck_at_stil_export(project, folder, state=state, config=config))
             else:
                 path = producer.prepare_two_pattern_replay(project, folder, state=state, config=config,
                                                           report=report, model_name=model)
@@ -646,7 +673,8 @@ def final_patterns(project, directory, *, state, config):
             metrics["final_pattern_good_machine_errors"] = data["good_machine_errors"]
     ran = report.is_file()
     return {"ran": ran, "exit_code": code, "metrics": metrics,
-            "reports": [str(manifest), *map(str, directory.rglob("*.json")), *map(str, directory.rglob("*.log"))],
+            "reports": [str(manifest), *map(str, directory.rglob("*.json")),
+                        *map(str, directory.rglob("*.log")), *map(str, directory.rglob("*.stil"))],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}, *missing],
             "detail": detail + " Native pattern-bench results only; export roundtrip errors have no native measurement."}
