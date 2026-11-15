@@ -258,3 +258,27 @@ def test_unmeasured_vds_endpoint_does_not_suppress_native_node_excursion():
     assert report['excursions'] == [('d', 4.0)]
     assert set(report['nodes_not_measured']) == {'s', 'vds_m1'}
     assert report['invariant'] == 'NOT_MEASURED_INCOMPLETE'
+
+
+@pytest.mark.parametrize('returncode,diagnostic,verified', [(0, '', True), (1, '', False),
+    (0, 'singular matrix', False)])
+def test_uncited_rail_bounds_observe_native_simulation_without_overriding_it(
+        tmp_path, monkeypatch, returncode, diagnostic, verified):
+    import analog_a3_netlist_emit as producer
+    from types import SimpleNamespace
+    monkeypatch.setattr(producer.shutil, 'which', lambda name: '/fixture/docker')
+    monkeypatch.setattr(producer, '_docker_ok', lambda container: True)
+    monkeypatch.setattr(producer, 'stage_deck_inputs', lambda *a, **kw: ([], []))
+    monkeypatch.setattr(producer._pr, 'run_best_effort', lambda *a, **kw:
+        SimpleNamespace(returncode=0, stdout='yes', stderr=''))
+    log = 'xdut.d 4.0\nMEAS output=1.2\nrailx_max_d = 4.0\n' + diagnostic
+    monkeypatch.setattr(producer._ce, 'run_in_container_supervised', lambda *a, **kw:
+        SimpleNamespace(returncode=returncode, stdout=log, stderr=''))
+    result = producer.verify_with_ngspice('fixture', 'unit',
+        '.subckt unit d s vdd\nXM1 d vdd s s sg13_lv_nmos\n.ends\n',
+        '.control\ntran 1n 10n\nmeas tran railx_max_d max v(xdut.d)\nquit\n.endc\n', supply_v=1.2)
+    assert result['simulation_verified'] is verified
+    assert result['rail_excursions'] == [('xdut.d', 4.0)]
+    assert result['tran_rail_excursions'] == [('d', 4.0)]
+    assert result['rail_bound_observations']['status'] == 'OBSERVED'
+    assert result['rail_bound_observations']['acceptance_source'] is None
