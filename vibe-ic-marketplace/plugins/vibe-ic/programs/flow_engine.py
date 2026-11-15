@@ -82,7 +82,7 @@ def write_json(path: Path, value: Any) -> None:
 def predicate(expression: str, features: dict) -> bool:
     def visit(node):
         if isinstance(node, ast.Name):
-            return features[node.id]
+            return True if node.id == "always" else features[node.id]
         if isinstance(node, ast.Constant) and type(node.value) is bool:
             return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
