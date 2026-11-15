@@ -12,6 +12,64 @@ from flow_native_adapters import Commands, formal
 from flow_native_verification import GLS_ARMS, eqy, eqy_partitions, gls, reset_boundary, xor
 
 
+def _fresh_formal_include_project(project, fragment):
+    from formal_harness_gen import EXPERT_PROPERTIES_SVH
+
+    rtl = project / "phase2/stage1/rtl/unit.sv"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit(input clk, rst_n, output reg q);\n"
+                   "always @(posedge clk) if (!rst_n) q <= 0; else q <= ~q;\n"
+                   "endmodule\n")
+    formal_dir = project / "phase2/stage1/formal"
+    formal_dir.mkdir(parents=True)
+    header = formal_dir / EXPERT_PROPERTIES_SVH
+    if fragment is not None:
+        header.write_text(fragment)
+    output = project / "native"
+    output.mkdir()
+    return header, output
+
+
+@pytest.mark.parametrize("fragment", [None, "always @* a_authored: assert(1'b1);\n",
+                                     "always @* a_authored: assert(1'b0);\n"])
+def test_fresh_formal_deck_stages_the_existing_author_fragment(tmp_path, monkeypatch, fragment):
+    header, output = _fresh_formal_include_project(tmp_path, fragment)
+    captured = []
+
+    def stop_at_native_listing(self, argv, cwd=None, **kwargs):
+        assert argv[:2] == ["sby", "--dumptasks"]
+        captured.append(Path(argv[-1]).read_text())
+        return None
+
+    monkeypatch.setattr(Commands, "run", stop_at_native_listing)
+    formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    assert len(captured) == 1
+    script, files = captured[0].split("[files]\n")
+    staged = [Path(line.strip()).name for line in files.splitlines() if line.strip()]
+    assert staged.count(header.name) == int(fragment is not None)
+    assert header.name not in "\n".join(line for line in script.splitlines()
+                                       if "read_verilog" in line)
+    if fragment is not None:
+        assert header.read_text() == fragment
+
+
+@pytest.mark.parametrize("bad", [False, True])
+def test_native_fresh_formal_author_fragment_keeps_false_properties_failing(tmp_path, bad):
+    if not all(shutil.which(name) for name in ("sby", "yosys", "yices-smt2")):
+        pytest.skip("Native formal tools are required")
+    _, output = _fresh_formal_include_project(
+        tmp_path, f"always @* a_authored: assert(1'b{int(not bad)});\n")
+    result = formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    proofs = [row for row in result["native_steps"]
+              if row["name"] in {"SymbiYosys.prove", "SymbiYosys.bmc"}]
+    assert len(proofs) == 2
+    assert {row["status"] for row in proofs} == {"FAIL" if bad else "PASS"}, result
+    if bad:
+        assert result["metrics"]["unproved_required_properties"] > 0
+    else:
+        assert result["metrics"]["unproved_required_properties"] == 0
+
+
 @pytest.mark.parametrize("clock,set_level,reset_level", [
     (c,s,r) for c in (0,1) for s in (0,1) for r in (0,1)])
 def test_mapped_cdc_refuses_unmodeled_native_set_reset_state(tmp_path, clock, set_level, reset_level):
