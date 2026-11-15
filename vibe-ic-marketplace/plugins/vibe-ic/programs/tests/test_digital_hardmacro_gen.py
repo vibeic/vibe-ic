@@ -237,10 +237,15 @@ def test_emitted_views_satisfy_the_gate_they_are_built_for(tmp_path):
     import digital_hardmacro_check as gate
 
     pins = mod.read_interface(DEF_OK)
-    lib = gate.parse_liberty(mod.emit_liberty("macro_a", pins))
+    from programs.tests._native_liberty_fixture import library
+    model = library(mod.emit_liberty("macro_a", pins))
+    cell = next(node for node in model.children if node.id == "cell")
+    signal = {gate.base_name(name.strip('"')) for pin in cell.children
+              if pin.id in ("pin", "bus") for name in pin.args}
+    supplies = {name.strip('"') for pin in cell.children if pin.id == "pg_pin" for name in pin.args}
     ver = gate.parse_verilog(mod.emit_verilog("macro_a", pins))
-    assert lib["signal"] == {"clk", "dout"} == ver["ports"]
-    assert lib["pg"] == {"vpwr", "vgnd"}
+    assert signal == {"clk", "dout"} == ver["ports"]
+    assert supplies == {"vpwr", "vgnd"}
 
 
 # ───────────────────── the Magic call, not Magic itself ────────────────────
@@ -529,9 +534,13 @@ def test_the_emitted_liberty_agrees_with_the_lef_about_which_rail(tmp_path):
     import digital_hardmacro_check as gate
 
     pins = mod.read_interface(DEF_OK)
-    lib = gate.parse_liberty(mod.emit_liberty("macro_a", pins))
-    assert lib["pg_type"] == {"vpwr": "primary_power",
-                              "vgnd": "primary_ground"}
+    from programs.tests._native_liberty_fixture import library
+    model = library(mod.emit_liberty("macro_a", pins))
+    cell = next(node for node in model.children if node.id == "cell")
+    supplies = {pin.args[0].strip('"'): next(attribute.value.strip('"')
+                for attribute in pin.children if attribute.id == "pg_type")
+                for pin in cell.children if pin.id == "pg_pin"}
+    assert supplies == {"vpwr": "primary_power", "vgnd": "primary_ground"}
 
 
 # ══ THE LEF'S ENGLISH IS NOT THE LEF ══════════════════════════════════════

@@ -47,7 +47,6 @@ __all__ = [
 
 _MODULE_DECL_RE = re.compile(r'(?m)^\s*module\s+([A-Za-z_]\w*)')
 _IDENT_RE = re.compile(r'\b([A-Za-z_]\w*)\b')
-_LIB_CELL_RE = re.compile(r'\bcell\s*\(\s*([A-Za-z_]\w*)\s*\)')
 
 
 def staged_pdk_roots(project: Path) -> List[Path]:
@@ -151,8 +150,12 @@ def staged_hardmacro_models(project: Path, rtl_files) -> List[dict]:
                     continue
         for lib in sorted(root.rglob("*.lib")):
             try:
-                for nm in _LIB_CELL_RE.findall(lib.read_text(errors="replace")):
-                    lib_by_name.setdefault(nm, lib)
+                from libparse import LibertyParser
+                with lib.open(encoding="utf8") as stream:
+                    library = LibertyParser(stream).ast
+                for cell in library.children:
+                    if cell.id == "cell":
+                        lib_by_name.setdefault(str(cell.args[0]).strip('"'), lib)
             except OSError:
                 continue
     out: List[dict] = []

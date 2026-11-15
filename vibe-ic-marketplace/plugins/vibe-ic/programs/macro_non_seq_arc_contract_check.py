@@ -210,133 +210,6 @@ _SDC_PERIOD_RE = re.compile(r"create_clock\b[^\n]*?-period\s+([-+.\deE]+)")
 
 
 # --------------------------------------------------------------------------- #
-# Liberty parsing — a brace-scoped group walk, not a keyword grep
-# --------------------------------------------------------------------------- #
-_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
-_GROUP_HDR_RE = re.compile(r"([A-Za-z_]\w*)\s*\(([^()]*)\)\s*$")
-_SIMPLE_ATTR_RE = re.compile(r"^([A-Za-z_]\w*)\s*:\s*(.*)$", re.S)
-_COMPLEX_ATTR_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)\s*$", re.S)
-
-
-def _unquote(s: str) -> str:
-    s = s.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
-        return s[1:-1]
-    return s
-
-
-def parse_non_seq_arcs(lib_text: str) -> List[Dict[str, object]]:
-    """Every `non_seq_*` timing arc in a Liberty, as
-    ``{cell, constrained_pin, related_pin, timing_type, window_ns}``.
-
-    A brace-scoped walk, so a `timing()` group is attributed to the `pin`/`bus`
-    group that actually encloses it. `window_ns` is the MAXIMUM value found in
-    the arc's own `*_constraint` tables — the worst case the integration has to
-    honour. Arcs whose tables carry no number at all are still returned, with
-    ``window_ns = None``, so an un-characterised requirement is reported rather
-    than dropped."""
-    text = _COMMENT_RE.sub(" ", lib_text or "")
-    text = text.replace("\\\n", " ")
-
-    arcs: List[Dict[str, object]] = []
-    stack: List[Tuple[str, str]] = []
-    buf: List[str] = []
-    cur_arc: Optional[Dict[str, object]] = None
-    i, n = 0, len(text)
-
-    def _enclosing(kind: str) -> str:
-        for gtype, gname in reversed(stack):
-            if gtype == kind:
-                return gname
-        return ""
-
-    def _constrained_pin() -> str:
-        for gtype, gname in reversed(stack):
-            if gtype in ("pin", "bus", "bundle"):
-                return gname
-        return ""
-
-    while i < n:
-        c = text[i]
-        if c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            buf.append(text[i:min(j + 1, n)])
-            i = j + 1
-            continue
-        if c == "{":
-            header = "".join(buf).strip()
-            buf = []
-            m = _GROUP_HDR_RE.search(header)
-            gtype = m.group(1) if m else ""
-            gname = _unquote(m.group(2)) if m else ""
-            stack.append((gtype, gname))
-            if gtype == "timing":
-                cur_arc = {"cell": _enclosing("cell"),
-                           "constrained_pin": _constrained_pin(),
-                           "related_pin": "", "timing_type": "",
-                           "values": []}
-            i += 1
-            continue
-        if c == "}":
-            buf = []
-            if stack:
-                gtype, _ = stack.pop()
-                if gtype == "timing" and cur_arc is not None:
-                    tt = str(cur_arc.get("timing_type", ""))
-                    if tt in _NON_SEQ_TYPES:
-                        vals = [v for v in cur_arc["values"]  # type: ignore
-                                if isinstance(v, float) and math.isfinite(v)]
-                        arcs.append({
-                            "cell": cur_arc["cell"],
-                            "constrained_pin": cur_arc["constrained_pin"],
-                            "related_pin": cur_arc["related_pin"],
-                            "timing_type": tt,
-                            "window_ns": max(vals) if vals else None,
-                        })
-                    cur_arc = None
-                    # a `timing` group may not nest, so nothing to restore
-            i += 1
-            continue
-        if c == ";":
-            stmt = "".join(buf).strip()
-            buf = []
-            if cur_arc is not None and stmt:
-                sm = _SIMPLE_ATTR_RE.match(stmt)
-                if sm:
-                    key, val = sm.group(1), _unquote(sm.group(2))
-                    if key in ("related_pin", "timing_type"):
-                        cur_arc[key] = val
-                else:
-                    cm = _COMPLEX_ATTR_RE.match(stmt)
-                    # Only the arc's own CONSTRAINT tables carry the window. A
-                    # bare `values` collector would also swallow a delay table
-                    # if one ever shared the group, and report a propagation
-                    # number as if it were a stability requirement.
-                    in_constraint = bool(stack) and stack[-1][0].endswith(
-                        "_constraint")
-                    if cm and cm.group(1) == "values" and in_constraint:
-                        for tok in _FLOAT_RE.findall(cm.group(2)):
-                            try:
-                                cur_arc["values"].append(  # type: ignore
-                                    float(tok))
-                            except ValueError:
-                                pass
-            i += 1
-            continue
-        buf.append(c)
-        i += 1
-    return arcs
-
-
-def _cell_names(lib_text: str) -> Set[str]:
-    """Cell names a Liberty declares (`cell (NAME) {`). Liberty grammar."""
-    return set(re.findall(r"\bcell\s*\(\s*([^()\s]+)\s*\)\s*\{",
-                          lib_text or ""))
-
-
-# --------------------------------------------------------------------------- #
 # Design-side collection
 # --------------------------------------------------------------------------- #
 def _std_cell_masters(project: Path) -> Set[str]:
@@ -448,8 +321,10 @@ def staged_macro_liberties(project: Path) -> Tuple[List[str], List[str]]:
             seen.add(lib)
             rel = str(lib.relative_to(project))
             try:
-                lib.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+                from libparse import LibertyParser
+                with lib.open(encoding="utf-8", errors="ignore") as stream:
+                    LibertyParser(stream).ast
+            except (OSError, RuntimeError):
                 unreadable.append(rel)
                 continue
             examined.append(rel)
@@ -470,12 +345,43 @@ def collect_staged_non_seq_arcs(
                 continue
             seen.add(lib)
             try:
-                text = lib.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+                from libparse import LibertyParser
+                with lib.open(encoding="utf-8", errors="ignore") as stream:
+                    library = LibertyParser(stream).ast
+            except (OSError, RuntimeError):
                 continue
             rel = str(lib.relative_to(project))
-            found = [a for a in parse_non_seq_arcs(text)
-                     if a.get("cell") and a["cell"] not in std_cells]
+            found = []
+            for cell in ([library] if library.id == "cell" else library.children):
+                if cell.id != "cell" or not cell.args:
+                    continue
+                master = cell.args[0].strip('"')
+                if not master or master in std_cells:
+                    continue
+                pending = [(node, "") for node in reversed(cell.children)]
+                while pending:
+                    node, constrained = pending.pop()
+                    if node.id == "test_cell":
+                        continue
+                    if node.id in ("pin", "bus", "bundle") and node.args:
+                        constrained = node.args[0].strip('"')
+                    if node.id != "timing":
+                        pending.extend((child, constrained) for child in reversed(node.children))
+                        continue
+                    attributes = {child.id: child.value.strip('"')
+                                  for child in node.children if child.value}
+                    kind = attributes.get("timing_type", "")
+                    if kind not in _NON_SEQ_TYPES:
+                        continue
+                    values = [float(number)
+                              for table in node.children if table.id.endswith("_constraint")
+                              for attribute in table.children if attribute.id == "values"
+                              for row in attribute.args for number in _FLOAT_RE.findall(row)]
+                    finite = [value for value in values if math.isfinite(value)]
+                    found.append({"cell": master, "constrained_pin": constrained,
+                                  "related_pin": attributes.get("related_pin", ""),
+                                  "timing_type": kind,
+                                  "window_ns": max(finite) if finite else None})
             if found:
                 libs.append(rel)
             for a in found:

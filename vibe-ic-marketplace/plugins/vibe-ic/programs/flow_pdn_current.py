@@ -5,10 +5,10 @@ import fnmatch
 import gzip
 import json
 import math
+import shutil
 from pathlib import Path
 import re
 
-from _pad_ring import parse_liberty_supply_view
 from em_current_density_check import parse_lef_jmax
 
 
@@ -41,14 +41,23 @@ def estimated_current(config, metrics):
             views = macro.get("lib") if isinstance(macro, dict) else macro.lib
             libraries += matching(views or {}, corner)
         for library in dict.fromkeys(libraries):
-            opener = gzip.open if library.suffix == ".gz" else open
-            with opener(library, "rt") as stream:
-                text = stream.read()
-            match = re.search(r"\bnom_voltage\s*:\s*([-+0-9.eE]+)", text)
-            if match:
-                voltages.add(float(match[1]))
-            supply = parse_liberty_supply_view(text)
-            voltages.update(value for value in supply["voltage_map"].values() if value != 0)
+            from libparse import LibertyParser
+            if library.suffix == ".gz":
+                from vibeic_temp import TemporaryFile
+                with gzip.open(library, "rt") as source, TemporaryFile(mode="w+") as stream:
+                    shutil.copyfileobj(source, stream)
+                    stream.seek(0)
+                    native = LibertyParser(stream).ast
+            else:
+                with library.open() as stream:
+                    native = LibertyParser(stream).ast
+            for node in native.children:
+                if node.id == "nom_voltage":
+                    voltages.add(float(node.value.strip('"')))
+                elif node.id == "voltage_map":
+                    value = float(node.args[1].strip('"'))
+                    if value != 0:
+                        voltages.add(value)
         if len(voltages) != 1:
             samples.append({"corner": corner, "power_w": power, "voltage_v": None,
                             "current_a": None, "supply_voltages_v": sorted(voltages),

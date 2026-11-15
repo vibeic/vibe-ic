@@ -50,13 +50,15 @@ def corner_identity(liberties):
     # 'typical' label. Macro libraries remain distinct members of this list.
     out = []
     for path in liberties:
-        text = Path(path).read_text()
-        name = re.search(r'\blibrary\s*\(\s*"?([^\s"\)]+)', text)
-        if name is None:
+        from libparse import LibertyParser
+        with Path(path).open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+        if library.id != "library" or not library.args:
             raise Refusal(f"CURRENT_LIBERTY_UNDECLARED: {path}")
-        op = re.search(r'\bdefault_operating_conditions\s*:\s*([^;]+);', text)
-        out.append({"library": name[1], "operating_conditions":
-                    op[1].strip().strip('"') if op else None,
+        condition = next((child.value for child in library.children
+                          if child.id == "default_operating_conditions"), None)
+        out.append({"library": str(library.args[0]).strip('"'),
+                    "operating_conditions": str(condition).strip('"') if condition is not None else None,
                     "sha256": digest(path)})
     return out
 

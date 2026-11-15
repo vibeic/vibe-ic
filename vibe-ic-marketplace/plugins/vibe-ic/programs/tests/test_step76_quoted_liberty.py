@@ -1,5 +1,6 @@
 """Native SS declarations and the existing Liberty-grid APIs use one meaning."""
 from pathlib import Path
+import json
 import re
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ import pytest
 import _plugin_tree  # noqa: F401
 import spice_correlation_check as SCC
 import path_spice_tool as PST
+from programs.tests._native_liberty_fixture import library as native_library
 
 
 FIXTURE = Path(__file__).parent / 'fixtures/step76_quoted_liberty/sky130_fd_sc_hd__buf_2__ss_100C_1v60.lib'
@@ -58,17 +60,19 @@ def stage(edge='rise'):
 def test_ss_quoted_and_independently_bare_declarations_are_equivalent(quoted, edge):
     actual, corners = stage(edge)
     text = liberty(quoted=quoted, binding='"ramp"')
-    derived = SCC.derive_liberty_path_tolerance(text, [actual], actual['sta_delay_ns'])
+    derived = SCC.derive_liberty_path_tolerance([native_library(text)], [actual], actual['sta_delay_ns'])
     assert derived is not None
     assert derived == SCC.derive_liberty_path_tolerance(
-        liberty(quoted=(False,) * 5, binding='"ramp"'), [actual], actual['sta_delay_ns'])
+        [native_library(liberty(quoted=(False,) * 5, binding='"ramp"'))], [actual], actual['sta_delay_ns'])
     uncertainty = (max(corners) - min(corners)) / 2
     assert derived['uncertainty_ns'] == pytest.approx(uncertainty)
     assert derived['tolerance_pct'] == pytest.approx(100 * uncertainty / actual['sta_delay_ns'])
-    assert SCC.liberty_pins(SCC.extract_cell_block(text, CELL)) == (['A'], ['X'])
-    grid = SCC.native_reference_grid(text, actual, SCC.parse_liberty_header(text))
+    cell = next(cell for cell in native_library(text).children if cell.id == 'cell'
+                and cell.args[0].strip().strip('"') == CELL)
+    assert SCC.cell_interface(cell) == (['A'], ['X'])
+    grid = SCC.native_reference_grid(native_library(text), actual, SCC.correlation_conditions(native_library(text)))
     assert grid == SCC.native_reference_grid(
-        liberty(quoted=(False,) * 5, binding='"ramp"'), actual, SCC.parse_liberty_header(text))
+        native_library(liberty(quoted=(False,) * 5, binding='"ramp"')), actual, SCC.correlation_conditions(native_library(text)))
     assert grid['driver_waveform'] == 'ramp'
     assert [point['weight'] for point in grid['points']] == pytest.approx([.25] * 4)
     assert [point['liberty_grid_delay_ns'] for point in grid['points']] == pytest.approx(corners)
@@ -79,8 +83,8 @@ def test_ss_quoted_and_independently_bare_declarations_are_equivalent(quoted, ed
 def test_ss_selects_native_default_without_inventing_a_pin_binding(edge, quoted):
     text = liberty(quoted=(quoted,) * 5)
     actual, _ = stage(edge)
-    assert SCC.derive_liberty_path_tolerance(text, [actual], actual['sta_delay_ns']) is not None
-    grid = SCC.native_reference_grid(text, actual, SCC.parse_liberty_header(text))
+    assert SCC.derive_liberty_path_tolerance([native_library(text)], [actual], actual['sta_delay_ns']) is not None
+    grid = SCC.native_reference_grid(native_library(text), actual, SCC.correlation_conditions(native_library(text)))
     assert grid['driver_waveform'] is None
     assert grid['liberty_interpolated_ns'] == pytest.approx(actual['sta_delay_ns'])
 
@@ -90,8 +94,13 @@ def test_ss_selects_native_default_without_inventing_a_pin_binding(edge, quoted)
 def test_cell_names_require_a_balanced_exact_token(declaration):
     text = FIXTURE.read_text().replace(f'cell ("{CELL}")', declaration)
     actual, _ = stage()
-    assert SCC.extract_cell_block(text, CELL) is None
-    assert SCC.derive_liberty_path_tolerance(text, [actual], actual['sta_delay_ns']) is None
+    if declaration in (f'cell ("{CELL})', f'cell ({CELL}")'):
+        with pytest.raises(RuntimeError, match='Syntax error'):
+            native_library(text)
+        return
+    assert not any(cell.id == 'cell' and cell.args[0].strip().strip('"') == CELL
+                   for cell in native_library(text).children)
+    assert SCC.derive_liberty_path_tolerance([native_library(text)], [actual], actual['sta_delay_ns']) is None
 
 
 @pytest.mark.parametrize('damage', ['pin', 'direction', 'sense', 'table',
@@ -111,8 +120,14 @@ def test_unresolved_or_malformed_reference_facts_stay_unmeasured(damage, tmp_pat
                             'driver_waveform_rise : ' + ('"absent";' if damage == 'unresolved-waveform' else '"ramp;'))
     actual, _ = stage()
     calls = []
-    result = SCC.measure_pdk_characterisation('', {0: {'text': text, 'identity': {}}}, {}, '',
-        [actual], tmp_path, SCC.parse_liberty_header(text),
+    if damage in ('pin', 'direction', 'sense', 'malformed-waveform'):
+        with pytest.raises(RuntimeError, match='Syntax error'):
+            native_library(text)
+        assert calls == []
+        return
+    library = native_library(text)
+    result = SCC.measure_pdk_characterisation('', {0: {'library': library, 'identity': {}}}, {}, [],
+        [actual], tmp_path, SCC.correlation_conditions(library),
         reference_runner=lambda *args: calls.append(args))
     assert result['complete'] is False
     assert result['reference_cell_ns'] is None
@@ -122,12 +137,12 @@ def test_unresolved_or_malformed_reference_facts_stay_unmeasured(damage, tmp_pat
 
 def test_native_default_runner_needs_no_global_normalized_waveform(tmp_path, monkeypatch):
     text = FIXTURE.read_text()
-    match = re.search(r'normalized_driver_waveform\s*\(', text)
-    block = SCC._match_brace_block(text, match.start())
-    text = text[:match.start()] + text[text.index(block, match.start()) + len(block):]
+    start = text.index('    normalized_driver_waveform (')
+    end = text.index('    library_features(', start)
+    text = text[:start] + text[end:]
     own_lib = tmp_path / 'own_no_ndw.lib'
     own_lib.write_text(text)
-    source = {'text': text, 'path': str(own_lib)}
+    source = {'library': native_library(text), 'path': str(own_lib)}
     actual, _ = stage()
     request = {**actual, 'identity': {}, 'grid_input_slew_ns': actual['input_slew_ns'],
                'grid_output_load_pf': actual['sta_load_pf']}
@@ -143,3 +158,39 @@ def test_native_default_runner_needs_no_global_normalized_waveform(tmp_path, mon
     result = PST._native_grid_reference(arm, tmp_path / 'reference', source, request)
     assert result['status'] == 'NOT_MEASURED'
     assert calls == ['sta']
+
+
+@pytest.mark.parametrize('damage', ['pin', 'direction', 'sense', 'malformed-waveform'])
+def test_native_syntax_rejection_keeps_public_correlation_unmeasured(damage, tmp_path, monkeypatch):
+    text = liberty(binding='"ramp"')
+    broken = {
+        'pin': ('pin ("X")', 'pin ("X)'),
+        'direction': ('direction : "output";', 'direction : "output;'),
+        'sense': ('timing_sense : "positive_unate";', 'timing_sense : "positive_unate;'),
+        'malformed-waveform': ('driver_waveform_rise : "ramp";', 'driver_waveform_rise : "ramp;'),
+    }
+    text = text.replace(*broken[damage])
+    path = tmp_path / 'malformed.lib'
+    path.write_text(text)
+    folder = tmp_path / 'timing'
+    folder.mkdir()
+    (folder / 'config.json').write_text(json.dumps({
+        'PDK': 'fixture', 'DESIGN_NAME': 'fixture', 'VDD_PIN': 'VPWR', 'GND_PIN': 'VGND'}))
+    import librelane_contract as contract
+    monkeypatch.setattr(contract, 'resolve_image', lambda project: 'fixture-image')
+    monkeypatch.setattr(contract, 'pdk_root_resolution', lambda *args, **kwargs: {'path': str(tmp_path)})
+    monkeypatch.setattr(PST, 'native_sta_folder', lambda *args: folder)
+    monkeypatch.setattr(PST, 'post_pnr_timing_inputs', lambda *args: {'liberties': [str(path)]})
+    calls = []
+    monkeypatch.setattr(PST, '_docker', lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(PST, 'run_current_step30', lambda *args, **kwargs: PST.prepare_arm(
+        tmp_path, 'fixture-image', folder / 'state_out.json', 'fixture',
+        pdk_root=tmp_path, pdk='fixture', out_dir=tmp_path / 'native'))
+    result = SCC.run_installed_pdk_path_correlation(tmp_path, str(path), sta_step_dir=folder)
+    assert result['measurement'] == 'NOT_MEASURED'
+    assert result['status'] == 'ERROR'
+    assert 'Syntax error' in result['reason']
+    assert calls == []
+    report = json.loads((tmp_path / 'reports/phase3/spice_correlation.json').read_text())
+    assert report['verdict'] == 'NOT_MEASURED'
+    assert report['correlation_ran'] is False

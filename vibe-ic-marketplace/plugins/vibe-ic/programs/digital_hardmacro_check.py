@@ -547,89 +547,6 @@ def parse_lef(lef_text: str, stem: str = "") -> Dict[str, object]:
 
 
 # ── Liberty ───────────────────────────────────────────────────────────────
-_LIB_CELL_RE = re.compile(
-    r"(?:^|[^\w])cell\s*\(\s*[\"']?(?P<name>[^)\s\"']+)[\"']?\s*\)",
-    re.IGNORECASE)
-_LIB_PIN_RE = re.compile(
-    r"(?:^|[^\w])(?P<kind>pg_pin|bus|pin)\s*\(\s*[\"']?"
-    r"(?P<name>[^)\s\"',]+)[\"']?\s*\)\s*\{", re.IGNORECASE)
-#: `pg_type : primary_ground ;` inside a pg_pin group. The rail a supply pin
-#: belongs to is stated NOWHERE ELSE in a Liberty, and a `pg_pin` that omits
-#: it does not say which supply it is.
-_LIB_PG_TYPE_RE = re.compile(
-    r'\bpg_type\s*:\s*"?([A-Za-z_]+)"?\s*;', re.IGNORECASE)
-_LIB_DIRECTION_RE = re.compile(
-    r'\bdirection\s*:\s*"?(input|output|inout|internal)"?\s*;', re.IGNORECASE)
-
-
-def parse_liberty(lib_text: str, bus_chars: str = "[]<>") -> Dict[str, object]:
-    """`{"cell": <name|None>, "signal": set, "pg": set}` from a Liberty view.
-
-    Comments are stripped FIRST. The predicate is the DECLARATION being
-    PRESENT, never the bad token being absent: `analog_hardmacro_check`
-    records the measurement where a Liberty containing only
-    `/* the release was cancelled */` satisfied a bare `"cell" in text`
-    substring test on the letters inside "cancelled"."""
-    text = strip_comments(lib_text)
-    cell_m = _LIB_CELL_RE.search(text)
-    signal: Set[str] = set()
-    pg: Set[str] = set()
-    pg_type: Dict[str, str] = {}
-    pg_name: Dict[str, str] = {}
-    direction: Dict[str, str] = {}
-    pin_direction: Dict[str, str] = {}
-    direction_sets: Dict[str, Set[str]] = {}
-    bus_groups = []
-    matches = list(_LIB_PIN_RE.finditer(text))
-    for i, m in enumerate(matches):
-        b = base_name(m.group("name"), bus_chars)
-        depth, end = 1, m.end()
-        quoted = False
-        escaped = False
-        body = []
-        while end < len(text) and depth:
-            char = text[end]
-            if depth == 1:
-                body.append(char)
-            if char == '"' and not escaped:
-                quoted = not quoted
-            if not quoted:
-                depth += (char == "{") - (char == "}")
-            escaped = char == "\\" and not escaped
-            end += 1
-        own_text = "".join(body)
-        if m.group("kind").lower() == "pg_pin":
-            pg.add(b)
-            pg_name[b] = m.group("name")
-            # Scoped to THIS pg_pin's group: from its `{` up to the start of
-            # the next pin/bus/pg_pin declaration, so a `pg_type` belonging
-            # to the following group is never read as this one's.
-            tm = _LIB_PG_TYPE_RE.search(own_text)
-            pg_type[b] = tm.group(1).lower() if tm else ""
-        else:
-            signal.add(b)
-            dm = _LIB_DIRECTION_RE.search(own_text)
-            value = dm.group(1).lower() if dm else ""
-            if not value:
-                for parent, parent_end, inherited in reversed(bus_groups):
-                    if parent.start() < m.start() < parent_end:
-                        value = inherited
-                        break
-            if m.group("kind").lower() == "bus":
-                bus_groups.append((m, end, value))
-            pin_direction[m.group("name")] = value
-            if (value or m.group("kind").lower() != "bus"
-                    or not any(child.start() < end for child in matches[i + 1:])):
-                direction_sets.setdefault(b, set()).add(value)
-    direction = {name: next(iter(values)) if len(values) == 1 else ""
-                 for name, values in direction_sets.items()}
-    signal -= pg
-    return {"cell": cell_m.group("name") if cell_m else None,
-            "signal": signal, "pg": pg, "pg_type": pg_type,
-            "pg_name": pg_name, "direction": direction,
-            "pin_direction": pin_direction, "direction_sets": direction_sets}
-
-
 # ── Verilog ───────────────────────────────────────────────────────────────
 _V_MODULE_RE = re.compile(
     r"(?:^|[^\w$])module\s+(?P<name>\\\S+|[A-Za-z_][\w$]*)"
@@ -838,10 +755,17 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
                                 views[".gds"], views[".v"])
     try:
         lef_text = lef_p.read_text(errors="replace")
-        lib_text = lib_p.read_text(errors="replace")
+        from libparse import LibertyParser
+        try:
+            with lib_p.open(encoding="utf8", errors="replace") as stream:
+                library = LibertyParser(stream).ast
+        except RuntimeError as exc:
+            if "No entries found in liberty file." not in str(exc):
+                raise
+            library = None
         v_text = v_p.read_text(errors="replace")
         gds_raw = gds_p.read_bytes()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         F.append(Finding(rule="VIEW_UNREADABLE", severity="ERROR", macro=name,
                          message=f"macro '{name}': {exc}"))
         detail["status"] = "UNREADABLE"
@@ -849,7 +773,37 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
 
     lef = parse_lef(lef_text, name)
     bus_chars = str(lef["bus_chars"])
-    lib = parse_liberty(lib_text, bus_chars)
+    cells = [] if library is None else [library] if library.id == "cell" else [node for node in library.children if node.id == "cell"]
+    cell = cells[0] if cells else None
+    signal, pg, pg_type, pg_name, pin_direction, direction_sets = set(), set(), {}, {}, {}, {}
+    pending = [(node, "") for node in cell.children] if cell is not None else []
+    while pending:
+        pin, inherited = pending.pop(0)
+        if pin.id not in ("pin", "bus", "bundle", "pg_pin"):
+            continue
+        attributes = {attribute.id: attribute.value.strip('"').lower()
+                      for attribute in pin.children if attribute.id in ("direction", "pg_type")}
+        direction = attributes.get("direction", inherited)
+        children = [node for node in pin.children if node.id in ("pin", "bus", "bundle")]
+        if pin.id in ("bus", "bundle"):
+            pending[0:0] = [(node, direction) for node in children]
+        for name in pin.args:
+            name = name.strip('"')
+            base = base_name(name, bus_chars)
+            if pin.id == "pg_pin":
+                pg.add(base)
+                pg_name[base] = name
+                pg_type[base] = attributes.get("pg_type", "")
+            else:
+                signal.add(base)
+                pin_direction[name] = direction
+                if direction or pin.id not in ("bus", "bundle") or not children:
+                    direction_sets.setdefault(base, set()).add(direction)
+    lib = {"cell": cell.args[0].strip('"') if cell is not None and cell.args else None,
+           "signal": signal - pg, "pg": pg, "pg_type": pg_type, "pg_name": pg_name,
+           "direction": {name: next(iter(values)) if len(values) == 1 else ""
+                         for name, values in direction_sets.items()},
+           "pin_direction": pin_direction, "direction_sets": direction_sets}
     ver = parse_verilog(v_text, bus_chars)
 
     ok = True
@@ -1312,7 +1266,7 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
     has_timing, values, why = True, [], ""
     if analyze_liberty is not None:
         try:
-            has_timing, values, _cell = analyze_liberty(lib_text)
+            has_timing, values, _cell = analyze_liberty(library)
         except Exception as exc:  # pragma: no cover - defensive
             has_timing, values = True, [1.0]
             why = f"Liberty could not be analysed: {exc}"

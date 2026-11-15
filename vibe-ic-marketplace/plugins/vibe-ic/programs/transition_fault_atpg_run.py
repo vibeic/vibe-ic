@@ -1090,55 +1090,46 @@ def _resolve_liberties(project: Path, libraries: LibertyInput, pdk_dir: Path | N
     return tuple(resolved), mounts
 
 
-def _liberty_structure_text(project: Path, liberty: LibertyInput,
-                            pdk_dir: Path | None,
-                            timeout: int = 120) -> tuple[str, str]:
-    """Read the resolved std-cell Liberty far enough to enumerate which cells
-    declare an `ff` group. Returns (text, source) — `text` may be "" when the
-    Liberty could not be reached, which is a first-class outcome the caller
-    must NOT round down to "no flops" (see `_far.sequential_evidence`).
-
-    Two reads, because the flow's Liberty lives on either side of the container
-    boundary: a project-relative or host-visible path is read directly; a
-    container-baked path (the mainstream case — the Liberty synth/STA/LEC
-    already use is inside the tool image, not in the run dir) is reduced to its
-    group structure INSIDE the container and only that is brought back. Never
-    reaches into another PDK's data, and never invents cells: an unreachable
-    Liberty yields "", and the caller says so.
-
-    chip- and PDK-AGNOSTIC — nothing here knows a library's name."""
+def _selected_sequential_cells(project: Path, liberty: LibertyInput,
+                               pdk_dir: Path | None,
+                               timeout: int = 120) -> tuple[set | None, str]:
+    """Ask the native reader which selected library cells hold state."""
     paths = _liberty_paths(liberty)
     if len(paths) != 1:
-        records = [_liberty_structure_text(project, path, pdk_dir, timeout) for path in paths]
-        if not records or any(not text for text, _ in records):
-            return "", "incomplete selected Liberty set: " + "; ".join(source for _, source in records)
-        return "\n".join(text for text, _ in records), "; ".join(source for _, source in records)
-    liberty = paths[0]
-    host_cands = []
-    if liberty.startswith("/"):
-        host_cands.append(Path(liberty))
-    else:
-        host_cands.append(project / liberty)
-    for cand in host_cands:
-        try:
-            if cand.is_file():
-                return cand.read_text(errors="replace"), f"host read {cand}"
-        except OSError:
-            pass
-    # Container read: reduce to group structure so a 20 MB Liberty crosses the
-    # boundary as kilobytes.
-    liberty_ctr, mount = _resolve_liberty_mount(project, liberty)
+        records = [_selected_sequential_cells(project, path, pdk_dir, timeout) for path in paths]
+        if not records or any(cells is None for cells, _ in records):
+            return None, "incomplete selected Liberty set: " + "; ".join(source for _, source in records)
+        return set.union(*(cells for cells, _ in records)), "; ".join(source for _, source in records)
+    liberty_ctr, mount = _resolve_liberty_mount(project, paths[0])
+    query = """import json,sys
+from libparse import LibertyParser
+with open(sys.argv[1], encoding='utf8') as stream:
+ library = LibertyParser(stream).ast
+result = []
+for cell in library.children:
+ if cell.id != 'cell':continue
+ stack = list(cell.children)
+ while stack:
+  node = stack.pop()
+  if node.id in ('ff', 'ff_bank'):
+   result.append(str(cell.args[0]).strip('"'))
+   break
+  stack.extend(node.children)
+print(json.dumps(sorted(set(result))))
+"""
     try:
         ec, out, err = _run_in_docker(
-            project, f"{_far.LIBERTY_STRUCTURE_GREP} {liberty_ctr} || true",
+            project, "python3 -c " + shlex.quote(query) + " " + shlex.quote(liberty_ctr),
             timeout=timeout, pdk_dir=pdk_dir,
             extra_mounts=([mount] if mount else None))
-    except Exception as exc:  # pragma: no cover - defensive
-        return "", f"container read failed: {exc}"
-    if ec == 0 and out.strip():
-        return out, f"container structure read {liberty_ctr}"
-    return "", (f"unreachable (host miss; container exit {ec}): "
-                f"{(err or '')[-160:]}")
+    except Exception as exc:
+        return None, f"native Liberty query failed: {exc}"
+    if ec == 0:
+        try:
+            return set(json.loads(out)), f"native Liberty read {liberty_ctr}"
+        except (TypeError, ValueError):
+            pass
+    return None, f"unreachable (native reader exit {ec}): {(err or '')[-160:]}"
 
 
 _SYNTH_STATS_REL = "phase2/stage2/synth/stats.json"
@@ -1648,9 +1639,9 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
     # guesses at, and so the self-skip decision below has real evidence behind
     # it. An unreachable Liberty is recorded as such, never silently treated as
     # "this library declares no flops".
-    lib_text, lib_source = _liberty_structure_text(project, liberty, pdk_dir,
-                                                   timeout=min(timeout, 120))
-    lib_seq = _far.liberty_sequential_cells(lib_text) if lib_text else set()
+    lib_seq, lib_source = _selected_sequential_cells(project, liberty, pdk_dir,
+                                                     timeout=min(timeout, 120))
+    lib_seq = lib_seq or set()
     base["liberty_source"] = lib_source
     base["liberty_sequential_cells_declared"] = len(lib_seq)
 
@@ -1699,7 +1690,7 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
         src_text = (project / netlist_rel).read_text(errors="replace")
     except OSError:
         src_text = ""
-    evidence = _far.sequential_evidence(src_text, lib_text or None)
+    evidence = _far.sequential_evidence(src_text, lib_seq)
     base["sequential_evidence"] = evidence
 
     if not pairs:

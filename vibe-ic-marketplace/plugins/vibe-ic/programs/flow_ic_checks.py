@@ -40,7 +40,7 @@ class SpiceCorrelation(Step):
             result = run_case_correlation(Path(self.config["DESIGN_DIR"]),
                 os.environ.get("VIBEIC_EDA_IMAGE", ""), Path(str(self.config["PDK_ROOT"])),
                 self.config["PDK"], sta_step_dir=timing_folder(state_in))
-        except Refusal as exc:
+        except (Refusal, RuntimeError) as exc:
             raise StepException(f"NOT_MEASURED: {exc}") from exc
         (Path(self.step_dir) / "spice_correlation.json").write_text(json.dumps(result, indent=2) + "\n")
         rows = result.get("paths", [])
@@ -89,7 +89,7 @@ class ElectricalRules(Step):
             "-f", recipe / "power.awk", state_in[DesignFormat.NETLIST]]), "CVC power declaration")
         try:
             (root / "top.power").write_text(power_setup(supplies.stdout, self.config, netlist))
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             raise StepException(f"NOT_MEASURED: PDK CVC power setup: {exc}") from exc
         top = self.config["DESIGN_NAME"]
         text = (recipe / "cvcrc").read_text()

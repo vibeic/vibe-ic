@@ -1626,7 +1626,8 @@ def _equiv_splitnets(encfile: Optional[str],
 def scan_fsm_mapping(encfile: Optional[str], gate_netlist: str,
                      top: str, scan_mode: Optional[Dict], *,
                      pre_scan_netlist: Optional[str] = None,
-                     liberty_text: str = "",
+                     liberty_outputs: Optional[Dict[str, List[str]]] = None,
+                     liberty_sha256: Optional[str] = None,
                      dff_cells: Optional[List[str]] = None) -> Optional[Dict]:
     """Restore producer-recorded FSM words lost to scan scalarization.
 
@@ -1657,7 +1658,7 @@ def scan_fsm_mapping(encfile: Optional[str], gate_netlist: str,
                               netlist)
     pre_instances = gate_instances = lib_cells = {}
     pre_text = ""
-    if pre_scan_netlist and liberty_text and dff_cells:
+    if pre_scan_netlist and liberty_outputs and dff_cells:
         try:
             pre_text = Path(pre_scan_netlist).read_text()
         except (OSError, UnicodeError, ValueError):
@@ -1665,10 +1666,10 @@ def scan_fsm_mapping(encfile: Optional[str], gate_netlist: str,
         # Reuse the post-layout producer's structural/Liberty parsers. A
         # renamed scan-chain tail can be found at its unchanged FF OUTPUT
         # pin; D inputs are ineligible because scan insertion adds their mux.
-        from lec_post_layout_check import _parse_netlist_instances, _parse_liberty_pins
+        from lec_post_layout_check import _parse_netlist_instances
         pre_instances = _parse_netlist_instances(pre_text)
         gate_instances = _parse_netlist_instances(netlist)
-        lib_cells = _parse_liberty_pins(liberty_text)
+        lib_cells = liberty_outputs
     records = []
     current = None
     for line in encoding.splitlines():
@@ -1709,7 +1710,7 @@ def scan_fsm_mapping(encfile: Optional[str], gate_netlist: str,
             for inst, (cell, pins) in pre_instances.items():
                 if cell not in (dff_cells or []):
                     continue
-                for pin in lib_cells.get(cell, {}).get("outputs", {}):
+                for pin in lib_cells.get(cell, []):
                     if pins.get(pin) != source_bit:
                         continue
                     after = gate_instances.get(prefix + "." + inst)
@@ -1734,8 +1735,7 @@ def scan_fsm_mapping(encfile: Optional[str], gate_netlist: str,
             "gate_netlist_sha256": hashlib.sha256(netlist.encode()).hexdigest(),
             "pre_scan_netlist_sha256": (hashlib.sha256(pre_text.encode()).hexdigest()
                                          if pre_text else None),
-            "liberty_sha256": (hashlib.sha256(liberty_text.encode()).hexdigest()
-                                if liberty_text else None)}
+            "liberty_sha256": liberty_sha256}
 
 
 _STAT_MODULE_RE = re.compile(r"(?m)^\s*===\s+(\S+)\s+===\s*$")
@@ -5661,14 +5661,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     if _scan_fsm_restore is None and scan_mode and isinstance(_meta, dict) and liberty:
         _pre_rel = _meta.get("fault_input_netlist") or _meta.get("input_netlist")
         if isinstance(_pre_rel, str):
-            _lib_rc, _lib_text, _lib_err = _docker_exec_raw(
-                container, "cat " + shlex.quote(liberty))
+            query = """import hashlib,json,sys
+from pathlib import Path
+from libparse import LibertyParser
+path = Path(sys.argv[1])
+with path.open(encoding='utf8') as stream:
+ library = LibertyParser(stream).ast
+outputs = {}
+for cell in ([library] if library.id == 'cell' else library.children):
+ if cell.id != 'cell':continue
+ outputs[str(cell.args[0]).strip('"')] = [str(pin.args[0]).strip('"')
+  for pin in cell.children if pin.id == 'pin'
+  and any(attr.id == 'direction' and attr.value.strip('"') == 'output' for attr in pin.children)]
+print(json.dumps({'outputs':outputs,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}))
+"""
+            _lib_rc, _lib_result, _lib_err = _docker_exec_raw(
+                container, "python3 -c " + shlex.quote(query) + " " + shlex.quote(liberty))
             if _lib_rc == 0:
+                _lib_result = json.loads(_lib_result)
                 _scan_fsm_restore = scan_fsm_mapping(
                     fsm_encfile_beside_netlist(gate_abs), gate_abs,
                     resolved_top, scan_mode,
                     pre_scan_netlist=str(project / _pre_rel),
-                    liberty_text=_lib_text,
+                    liberty_outputs=_lib_result["outputs"],
+                    liberty_sha256=_lib_result["sha256"],
                     dff_cells=str(_meta.get("dff_cells", "")).split(","))
     if _scan_fsm_restore:
         _scan_enc_path = project / "reports" / "lec_scan_fsm_encoding.enc"

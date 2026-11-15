@@ -113,21 +113,19 @@ MUTATION_FACTOR = 2.0
 #: output-pad path in ngspice) and its timing is set by the declared IO delays.
 REG_TO_REG = '-path_delay max -from [all_registers -clock_pins] -to [all_registers -data_pins]'
 
-_VOLTAGE_MAP_RE = re.compile(r'voltage_map\s*\(\s*"?(\w+)"?\s*,\s*([-\d.eE+]+)\s*\)')
-_POWER_RAIL_RE = re.compile(r'power_rail\s*\(\s*"?(\w+)"?\s*,\s*([-\d.eE+]+)\s*\)')
-_OPCOND_RE = re.compile(r'^\s*operating_conditions\s*\(\s*"?([\w.]+)"?\s*\)', re.M)
-_LIBRARY_RE = re.compile(r'^\s*library\s*\(\s*"?([\w.]+)"?\s*\)', re.M)
 _SUBCKT_RE = re.compile(r'^\s*\.subckt\s+(\S+)(.*)$', re.I)
 _PARAM_TOKEN = re.compile(r'^\w+=\S*$')
 
 
-def supply_voltages(liberty_texts: Sequence[str]) -> Dict[str, float]:
-    """{supply pin: volts} as the liberties declare them (`voltage_map`, and
-    the operating conditions' `power_rail`). First declaration wins."""
+def supply_voltages(libraries) -> Dict[str, float]:
+    """Declared supply voltages, retaining the existing first-source choice."""
     out: Dict[str, float] = {}
-    for text in liberty_texts:
-        for name, value in _VOLTAGE_MAP_RE.findall(text) + _POWER_RAIL_RE.findall(text):
-            out.setdefault(name, float(value))
+    for library in libraries:
+        maps = [child for child in library.children if child.id == "voltage_map"]
+        rails = [rail for condition in library.children if condition.id == "operating_conditions"
+                 for rail in condition.children if rail.id == "power_rail"]
+        for declaration in [*maps, *rails]:
+            out.setdefault(declaration.args[0].strip().strip('"'), float(declaration.args[1]))
     return out
 
 
@@ -799,7 +797,7 @@ _PATH_ROW_RE = re.compile(
     r"^\s*(?:(-?[\d.]+)\s+)?(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+([v^])\s+(\S+)\s+\(([^)]+)\)\s*$")
 
 
-def parse_path_report(text: str, liberty_text: str) -> Optional[Dict[str, Any]]:
+def parse_path_report(text: str, libraries) -> Optional[Dict[str, Any]]:
     """One path of `report_checks -format full` with `slew cap input_pins`:
     the data rows up to `data arrival time`, and the combinational cone from
     the launching flop's output pin or input port to the endpoint."""
@@ -819,7 +817,7 @@ def parse_path_report(text: str, liberty_text: str) -> Optional[Dict[str, Any]]:
     if not (start and end and rows):
         return None
     first = next((r for r in rows if r['inst'] == start.group(1) or r['cell'] == 'in'), rows[0])
-    if first['cell'] not in ('in', 'out') and _scc.is_sequential_cell(first['cell'], liberty_text):
+    if first['cell'] not in ('in', 'out') and _scc.is_sequential_cell(first['cell'], libraries):
         # A launching register: the comparison is its combinational cone,
         # from its output pin, as the direct gate's is -- the flop's own
         # clock-to-output arc has no cell_rise/fall table on the related pin
@@ -833,12 +831,12 @@ def parse_path_report(text: str, liberty_text: str) -> Optional[Dict[str, Any]]:
             'endpoint_transition': 'fall' if rows[-1]['tr'] == 'v' else 'rise'}
 
 
-def path_stages(rows: List[dict], liberty_text: str) -> List[dict]:
+def path_stages(rows: List[dict], libraries) -> List[dict]:
     """Stages for the tolerance: each cell's input-pin row then output-pin row."""
     stages = []
     for prev, row in zip(rows, rows[1:]):
         if prev['inst'] == row['inst'] and '/' in prev['pin'] and '/' in row['pin'] \
-                and row['cell'] not in ('in', 'out') and not _scc.is_sequential_cell(row['cell'], liberty_text):
+                and row['cell'] not in ('in', 'out') and not _scc.is_sequential_cell(row['cell'], libraries):
             stages.append({'inst': row['inst'], 'cell': row['cell'],
                            'toggle_pin': prev['pin'].rsplit('/', 1)[1],
                            'out_pin': row['pin'].rsplit('/', 1)[1],
@@ -860,7 +858,8 @@ def _reference_sources(arm: dict, stages: List[dict], deck: Path) -> dict:
     ports = subckt_ports(cells)
     for index, stage in enumerate(stages):
         library = next((lib for lib in arm.get('liberty_sources', [])
-                        if _scc.extract_cell_block(lib['text'], stage['cell'])), None)
+                        if any(cell.id == 'cell' and cell.args[0].strip().strip('"') == stage['cell']
+                               for cell in lib['library'].children)), None)
         if library is None:
             continue
         gate = re.search(r'^\* Gate ' + re.escape(stage['inst']) + r' '
@@ -877,12 +876,12 @@ def _reference_sources(arm: dict, stages: List[dict], deck: Path) -> dict:
         nodes = dict(zip(pins, call[1:-1]))
         dc = {m[1]: float(m[2]) for line in lines
               if (m := re.fullmatch(r'v\d+\s+(\S+)\s+0\s+([-\d.eE+]+)', line))}
-        header = _scc.parse_liberty_header(library['text'])
+        header = _scc.correlation_conditions(library['library'])
         lookup = stage.get('dcalc')
         if lookup and Path(lookup).is_file():
             dcalc = Path(lookup).read_text()
-            name = _LIBRARY_RE.search(library['text'])
-            if (not name or not re.search(r'^Library: ' + re.escape(name[1]) + r'\s*$', dcalc, re.M)
+            name = library['library'].args[0].strip().strip('"')
+            if (not name or not re.search(r'^Library: ' + re.escape(name) + r'\s*$', dcalc, re.M)
                     or not re.search(r'^Cell: ' + re.escape(stage['cell']) + r'\s*$', dcalc, re.M)):
                 continue
             rf = lambda edge: 'v' if edge == 'fall' else '^'
@@ -907,7 +906,9 @@ def _reference_sources(arm: dict, stages: List[dict], deck: Path) -> dict:
                 stage['lookup_input_slew_ns'], stage['lookup_cap_pf'] = candidates.pop()
         if 'lookup_cap_pf' not in stage:
             continue
-        inputs, _ = _scc.liberty_pins(_scc.extract_cell_block(library['text'], stage['cell']))
+        cell = next(cell for cell in library['library'].children if cell.id == 'cell'
+                    and cell.args[0].strip().strip('"') == stage['cell'])
+        inputs, _ = _scc.cell_interface(cell)
         side = {}
         for pin in inputs:
             if pin == stage['toggle_pin']:
@@ -936,14 +937,18 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     Native write_path_spice owns its stimulus and extracted-cell subckt.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    liberty, hdr = source['text'], _scc.parse_liberty_header(source['text'])
-    opc, libname = _OPCOND_RE.search(liberty), _LIBRARY_RE.search(liberty)
+    library = source['library']
+    hdr = _scc.correlation_conditions(library)
+    opc = next((child.args[0].strip().strip('"') for child in library.children
+                if child.id == 'operating_conditions'), None)
+    libname = library.args[0].strip().strip('"') if library.args else None
     result = {'identity': request['identity'], 'status': 'NOT_MEASURED', 'executions': []}
     # WritePathSpice uses its native ramp when the pin has no optional NDW.
     if not opc or not libname:
         return {**result, 'reason': 'selected Liberty has no native operating-condition basis'}
-    cell = _scc.extract_cell_block(liberty, request['cell'])
-    inputs, _ = _scc.liberty_pins(cell)
+    cell = next(cell for cell in library.children if cell.id == 'cell'
+                and cell.args[0].strip().strip('"') == request['cell'])
+    inputs, _ = _scc.cell_interface(cell)
     connection = {pin: ('I' if pin == request['toggle_pin'] else
                        f"1'b{request['side_inputs'][pin]}") for pin in inputs}
     connection[request['out_pin']] = 'Z'
@@ -976,7 +981,7 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
                    '-resistance kOhm -distance um\n'
                    f"read_liberty {source['path']}\nread_verilog {netlist}\n"
                    f'link_design pdk_ref\nread_sdc {sdc}\n'
-                   f'set_operating_conditions -library {libname[1]} {opc[1]}\n'
+                   f'set_operating_conditions -library {libname} {opc}\n'
                    f"sta::set_pi_model u_ref/{request['out_pin']} "
                    f"{request['grid_output_load_pf']:.17g} 0 0\n"
                    f'report_checks {args} -fields {{slew cap input_pins}} -digits 9 '
@@ -996,11 +1001,11 @@ def _native_grid_reference(arm: dict, directory: Path, source: dict, request: di
     result['executions'].append({'tool': 'OpenSTA', 'rc': sta.returncode, 'argv': argv,
                                  'script': str(tcl), 'log': str(log)})
     rpt, deck = directory / 'reference.rpt', directory / 'reference.sp_1.sp'
-    parsed = parse_path_report(rpt.read_text(), liberty) if rpt.is_file() else None
+    parsed = parse_path_report(rpt.read_text(), [library]) if rpt.is_file() else None
     if (sta.returncode != 0 or parsed is None or not deck.is_file()
             or re.search(r'^VIBEIC_WPS_MEASURE_FAIL ', sta.stdout, re.M)):
         return {**result, 'reason': 'native reference STA/write_path_spice did not complete'}
-    stages = path_stages(parsed['rows'], liberty)
+    stages = path_stages(parsed['rows'], [library])
     expected = request['liberty_grid_delay_ns']
     if (len(stages) != 1 or stages[0]['cell'] != request['cell']
             or any(stages[0][k] != request[k] for k in
@@ -1463,10 +1468,24 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
         return value
     config = materials(config)
     inputs['liberties'] = [str(host(path)) for path in inputs['liberties']]
-    lib_texts = [host(p).read_text(errors='replace') for p in inputs['liberties']]
-    liberty_text = '\n'.join(lib_texts)
-    header = _scc.parse_liberty_header(lib_texts[0])
-    opc, libname = _OPCOND_RE.search(lib_texts[0]), _LIBRARY_RE.search(lib_texts[0])
+    from libparse import LibertyParser
+    import gzip
+    libraries = []
+    for value in inputs['liberties']:
+        path = host(value)
+        opener = gzip.open if path.suffix == '.gz' else open
+        with opener(path, 'rt') as stream:
+            if path.suffix == '.gz':
+                with _vtmp.TemporaryFile(mode='w+') as native_stream:
+                    native_stream.write(stream.read())
+                    native_stream.seek(0)
+                    libraries.append(LibertyParser(native_stream).ast)
+            else:
+                libraries.append(LibertyParser(stream).ast)
+    header = _scc.correlation_conditions(libraries[0])
+    opc = next((child.args[0].strip().strip('"') for child in libraries[0].children
+                if child.id == 'operating_conditions'), None)
+    libname = libraries[0].args[0].strip().strip('"') if libraries[0].args else None
     if not (opc and libname):
         raise Refusal('LL_LIBERTY_OPCOND_UNDECLARED', inputs['liberties'][0])
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1503,7 +1522,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
                      out_dir=out_dir, liberty=inputs['liberties'][0])
     if view.get('missing_exports'):
         raise Refusal('LL_SPICE_CURRENT_CELL_EXPORT_MISSING', str(view['missing_exports']))
-    cells = fold_subckts(view['sources'] + spice_sources, supply_voltages(lib_texts), power,
+    cells = fold_subckts(view['sources'] + spice_sources, supply_voltages(libraries), power,
                          ground, out_dir / 'cells_folded.spice')
     cells['cell_view'] = {k: v for k, v in view.items() if k != 'sources'}
     model_root = str(Path(execution_root) / pdk)
@@ -1516,7 +1535,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
     args = path_args or [f'{REG_TO_REG} -group_path_count {paths}']
     spef_path = spef or (project / inputs['spef'])
     tcl = out_dir / 'arm.tcl'
-    tcl.write_text(arm_tcl(inputs, project, top, str(spef_path), (libname.group(1), opc.group(1)),
+    tcl.write_text(arm_tcl(inputs, project, top, str(spef_path), (libname, opc),
                            args, out_dir, cells['path'], models['path'], power, ground, simulator))
     sta = _docker(image, project, mounts, ['sta', '-no_init', '-no_splash', '-exit', str(tcl)], out_dir)
     (out_dir / 'sta.log').write_text(sta.stdout + '\n' + sta.stderr)
@@ -1537,7 +1556,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
                 for line in lookup.read_text().splitlines():
                     source_pin, target_pin, report = line.split('\t')
                     dcalc[(source_pin, target_pin)] = report
-            prepared.append({'path': len(prepared) + 1, 'parsed': parse_path_report(block, liberty_text), 'dcalc': dcalc,
+            prepared.append({'path': len(prepared) + 1, 'parsed': parse_path_report(block, libraries), 'dcalc': dcalc,
                              'deck': deck if deck.is_file() else None,
                              'wps_fail': [f for k, f in failed if int(k) == i]})
     return {'corner': corner, 'simulator': simulator, 'inputs': inputs,
@@ -1552,9 +1571,9 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
             'power': power, 'ground': ground,
             'clock_periods_ns': ([float(value) for value in (out_dir / 'reference_clocks.txt').read_text().split()]
                                 if (out_dir / 'reference_clocks.txt').is_file() else []),
-            'liberty_sources': [{'path': str(host(path)), 'text': text, 'sha256': digest(host(path))}
-                                for path, text in zip(inputs['liberties'], lib_texts)],
-            'liberty_text': liberty_text}
+            'liberty_sources': [{'path': str(host(path)), 'library': library, 'sha256': digest(host(path))}
+                                for path, library in zip(inputs['liberties'], libraries)],
+            'libraries': libraries}
 
 
 def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = True) -> Dict[str, Any]:
@@ -1603,11 +1622,11 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
                        'log': str(deck.with_suffix('.log'))})
         sta_derated_ns = parsed['path_delay_ns']
         sta_ns = sta_derated_ns / late_derate
-        stages = path_stages(parsed['rows'], arm['liberty_text'])
+        stages = path_stages(parsed['rows'], arm['libraries'])
         for stage in stages:
             stage['dcalc'] = item.get('dcalc', {}).get(
                 (stage['inst'] + '/' + stage['toggle_pin'], stage['inst'] + '/' + stage['out_pin']))
-        tol = (_scc.derive_liberty_path_tolerance(arm['liberty_text'], stages, sta_derated_ns)
+        tol = (_scc.derive_liberty_path_tolerance(arm['libraries'], stages, sta_derated_ns)
                if stages else None)
         stages = [dict(stage, sta_delay_ns=stage['sta_delay_ns'] / late_derate)
                   for stage in stages]
@@ -1646,7 +1665,7 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         rows = list(pool.map(one, arm['prepared']))
     return {k: v for k, v in arm.items()
-            if k not in ('prepared', 'image', 'project', 'mounts', 'header', 'liberty_text',
+            if k not in ('prepared', 'image', 'project', 'mounts', 'header', 'libraries',
                          'liberty_sources', 'reference_arms')
             } | {'paths': rows}
 

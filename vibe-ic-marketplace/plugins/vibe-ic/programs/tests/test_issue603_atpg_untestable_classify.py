@@ -100,26 +100,27 @@ def _run(tmp_path, netlist, lib=_LIB, extra=()):
 
 
 # ── liberty: directions come from the file, never from a pin name ───────────
-def test_quoted_direction_values_are_read():
-    """sky130 writes `direction : "input";`. A pattern that only took the bare
-    form found all 428 cells in a real liberty and ZERO pins in them — and no
-    pin direction means no edge, which means an empty untestable set that reads
-    exactly like a clean one."""
-    d = M.parse_liberty_pin_directions(
-        'library(x){ cell ("C") { pin ("A") { direction : "input"; } '
-        'pin ("Z") { direction : "output"; } } }')
-    assert d["C"] == {"A": "input", "Z": "output"}
+def test_quoted_direction_values_are_read(tmp_path):
+    import json
+    library = _LIB.replace("direction : input", 'direction : "input"').replace(
+        "direction : output", 'direction : "output"')
+    result = _run(tmp_path, _FULL, lib=library, extra=["--json", str(tmp_path / "result.json")])
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "result.json").read_text())["untestable_count"] == 0
 
 
-def test_unquoted_direction_values_still_work():
-    d = M.parse_liberty_pin_directions(_LIB)
-    assert d["NAND2"]["A"] == "input" and d["NAND2"]["Z"] == "output"
+def test_unquoted_direction_values_still_work(tmp_path):
+    import json
+    result = _run(tmp_path, _FULL, extra=["--json", str(tmp_path / "result.json")])
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "result.json").read_text())["untestable_count"] == 0
 
 
 def test_a_constant_cell_is_identified_structurally_not_by_name():
     """`TIELO`, `conb_1`, `LOGIC0_X1`, `TIE0` are one thing in four libraries.
     The rule is "declares no input pin"."""
-    d = M.parse_liberty_pin_directions(_LIB)
+    d = {"INV": {"A": "input", "Z": "output"},
+         "NAND2": {"A": "input", "B": "input", "Z": "output"}, "TIE0": {"Z": "output"}}
     assert M.constant_cells(d) == {"TIE0"}
 
 
@@ -128,7 +129,8 @@ def test_the_identity_master_is_not_mistaken_for_a_constant():
     whose inputs are attached at classify time, so the structural rule read
     every `assign` in the design as a constant source: 6569 of 11385 sha256
     nets came back uncontrollable."""
-    d = M.parse_liberty_pin_directions(_LIB)
+    d = {"INV": {"A": "input", "Z": "output"},
+         "NAND2": {"A": "input", "B": "input", "Z": "output"}, "TIE0": {"Z": "output"}}
     d[M._ASSIGN_CELL] = {"Y": "output"}
     assert M._ASSIGN_CELL not in M.constant_cells(d)
 

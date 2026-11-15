@@ -584,9 +584,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     # 0. AUTHORITATIVE FLOP IDENTIFICATION (shared with DT1) — the design's own
     # Liberty says which cells hold state; their names do not.
     logic_libraries = (timing_source or {}).get("liberties") or liberty
-    lib_text, lib_source = _tdf._liberty_structure_text(
+    lib_seq, lib_source = _tdf._selected_sequential_cells(
         project, logic_libraries, pdk_dir, timeout=min(timeout, 120))
-    lib_seq = _tdf._far.liberty_sequential_cells(lib_text) if lib_text else set()
+    lib_seq = lib_seq or set()
     base["liberty_source"] = lib_source
     base["liberty_sequential_cells_declared"] = len(lib_seq)
 
@@ -626,7 +626,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         _src_text = (project / netlist_rel).read_text(errors="replace")
     except OSError:
         _src_text = ""
-    evidence = _tdf._far.sequential_evidence(_src_text, lib_text or None)
+    evidence = _tdf._far.sequential_evidence(_src_text, lib_seq)
     base["sequential_evidence"] = evidence
     if not pairs:
         if evidence["verdict"] == _tdf._far.SEQ_PRESENT:

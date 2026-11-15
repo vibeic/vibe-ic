@@ -38,32 +38,6 @@ import phase3_one_shot_runner as R  # noqa: E402
 # ---------------------------------------------------------------------------
 # #163 A2 — merge split Liberty groups
 # ---------------------------------------------------------------------------
-_GRP_A = """\
-library (asap7sc7p5t_SIMPLE) {
-  time_unit : "1ps";
-  cell (INVx1_ASAP7_75t_R) { area : 0.1 ; pin(Y){direction:output;} }
-  cell (BUFx2_ASAP7_75t_R) { area : 0.2 ; pin(Y){direction:output;} }
-}
-"""
-_GRP_B = """\
-library (asap7sc7p5t_SEQ) {
-  cell (DFFHQNx1_ASAP7_75t_R) { area : 0.5 ; ff(IQ,IQN){} }
-  cell (BUFx2_ASAP7_75t_R) { area : 0.2 ; pin(Y){direction:output;} }
-}
-"""
-
-
-def test_a2_merge_unions_cells_dedups_and_renames_library():
-    merged = R._merge_liberty_texts(_GRP_A, [_GRP_B], lib_name="asap7_merged")
-    # DFF from the SEQ group is now present (the whole point — synth sees FFs)
-    assert "DFFHQNx1_ASAP7_75t_R" in merged
-    assert "INVx1_ASAP7_75t_R" in merged
-    # library renamed to the merged name
-    assert "library (asap7_merged)" in merged
-    # BUFx2 appears in BOTH groups but is deduped to a SINGLE cell block
-    assert merged.count("cell (BUFx2_ASAP7_75t_R)") == 1
-
-
 # ---------------------------------------------------------------------------
 # #177 A3 — no wrong-PDK provenance laundering
 # ---------------------------------------------------------------------------

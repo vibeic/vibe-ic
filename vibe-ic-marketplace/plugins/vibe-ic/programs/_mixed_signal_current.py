@@ -197,14 +197,21 @@ def _resolve_interface(project, original, population=None):
             macro["connections"][c["macro_sense"]] != module["ports"][d["sense"]]["bits"] or
             driver["connections"][c["driver_output"]] != module["ports"][d["drive"]]["bits"]):
         refuse("native graph interface pins do not consume the declared wrapper nets")
-    definitions = [body for lib in libs for name, body in m2.groups(lib.read_text(), "cell")
-                   if name == driver["type"]]
+    from libparse import LibertyParser
+    libraries = []
+    for lib in libs:
+        with lib.open() as stream:
+            libraries.append(LibertyParser(stream).ast)
+    definitions = [cell for library in libraries for cell in library.children
+                   if cell.id == "cell" and cell.args[0].strip().strip('"') == driver["type"]]
     if len(definitions) != 1:
         refuse("actual driver has no current PDK Liberty view")
     # The sampled transport currently supports a non-inverting single-input
     # driver. Other functions need their own observed input trajectory.
-    output_pin = dict(m2.groups(definitions[0], "pin")).get(c["driver_output"], "")
-    if not re.search(r'\bfunction\s*:\s*"' + re.escape(c["driver_input"]) + r'"\s*;', output_pin):
+    output_pin = dict(spice._scc._signal_pins(definitions[0])).get(c["driver_output"])
+    function = next((child.value.strip().strip('"') for child in output_pin.children
+                     if child.id == "function"), None) if output_pin is not None else None
+    if function != c["driver_input"]:
         refuse("the first supported sampled driver must be a unity buffer")
     for layer in ("L5", "L9"):
         _, doc = load_l_doc(project, layer)
@@ -259,12 +266,12 @@ def _resolve_interface(project, original, population=None):
     if not sources or any(not p.is_file() or not p.resolve().is_relative_to(pdk_dir.resolve()) or
                           not p.resolve().is_relative_to(project.resolve()) for p in sources):
         refuse("current same-PDK driver SPICE material is unavailable")
-    header = spice._scc.parse_liberty_header(libs[0].read_text())
-    volts = spice.supply_voltages([p.read_text() for p in libs])
+    header = spice._scc.correlation_conditions(libraries[0])
+    volts = spice.supply_voltages(libraries)
     if not config.get("VDD_PIN") in volts or not config.get("GND_PIN") in volts:
         refuse("current Liberty supply voltages are unavailable")
-    for lib in libs[1:]:
-        other = spice._scc.parse_liberty_header(lib.read_text())
+    for library in libraries[1:]:
+        other = spice._scc.correlation_conditions(library)
         if any(other.get(key) != header.get(key) for key in ("nom_temperature", "nom_voltage", "nom_process")):
             refuse("all current PDK libraries must use the supported common operating condition")
     sections = spice.model_sections(pdk_dir / "libs.tech/ngspice", "ngspice")

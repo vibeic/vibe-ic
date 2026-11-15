@@ -57,99 +57,72 @@ def _sdc_values(body: str, command: str, *, include_ports: bool = True,
         values.append(float(match.group(1)))
     return values
 
-def _attribute(block: str, key: str) -> float | None:
-    hit = re.search(rf"\b{re.escape(key)}\s*:\s*({_NUM})\s*;", block)
-    return float(hit.group(1)) if hit else None
-
-def _balanced_block(text: str, start: int) -> str:
-    opening = text.find("{", start)
-    if opening < 0:
-        return ""
-    depth = 1
-    for token in re.finditer(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|[{}]',
-                             text[opening + 1:], flags=re.S):
-        if token[0] == "{":
-            depth += 1
-        elif token[0] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[opening + 1:opening + 1 + token.start()]
-    return ""
-
-def _liberty_limits(body: str) -> dict:
-    """Read direct pin attributes in any order, excluding nested groups."""
-    body = re.sub(r"\\\s*\n\s*", " ", body)
-    time_match = re.search(r'time_unit\s*:\s*"?(' + _NUM +
-                           r')\s*(fs|ps|ns|us|ms|s)"?', body, re.I)
-    cap_match = re.search(r'capacitive_load_unit\s*\(\s*(' + _NUM +
-                          r')\s*,\s*"?(ff|pf|nf|uf)"?\s*\)', body, re.I)
-    if not time_match or not cap_match:
+def liberty_limits(library) -> dict:
+    """Scale native physical-pin limits for the DRV judge."""
+    header = {node.id: node for node in library.children}
+    time = header.get("time_unit")
+    cap = header.get("capacitive_load_unit")
+    if time is None or cap is None:
         raise ValueError("Liberty time/capacitance units absent")
-    time_scale = float(time_match.group(1)) * {
+    time_value = time.value.strip().strip('"').lower()
+    time_unit = next((unit for unit in ("fs", "ps", "ns", "us", "ms", "s")
+                      if time_value.endswith(unit)), None)
+    if time_unit is None or len(cap.args) != 2:
+        raise ValueError("Liberty time/capacitance units absent")
+    time_scale = float(time_value[:-len(time_unit)]) * {
         "fs": 1e-6, "ps": 1e-3, "ns": 1, "us": 1e3,
-        "ms": 1e6, "s": 1e9}[time_match.group(2).lower()]
-    cap_scale = float(cap_match.group(1)) * {
-        "ff": 1e-3, "pf": 1, "nf": 1e3, "uf": 1e6}[cap_match.group(2).lower()]
+        "ms": 1e6, "s": 1e9}[time_unit]
+    cap_scales = {"ff": 1e-3, "pf": 1, "nf": 1e3, "uf": 1e6}
+    cap_unit = cap.args[1].strip('"').lower()
+    if cap_unit not in cap_scales:
+        raise ValueError("Liberty time/capacitance units absent")
+    cap_scale = float(cap.args[0].strip('"')) * cap_scales[cap_unit]
     scales = {"max_slew": time_scale, "max_capacitance": cap_scale,
               "max_fanout": 1}
-    def scaled(block: str, kind: str, prefix: str = "") -> float | None:
-        value = _attribute(block, prefix + kind.replace("max_slew", "max_transition"))
+
+    def number(nodes, key):
+        value = next((node.value for node in nodes if node.id == key), None)
+        return float(value.strip('"')) if value is not None else None
+
+    def scaled(nodes, kind, prefix=""):
+        value = number(nodes, prefix + kind.replace("max_slew", "max_transition"))
         return value * scales[kind] if value is not None else None
-    first_cell = re.search(r"\bcell\s*\(", body)
-    header = body[:first_cell.start()] if first_cell else body
-    defaults = {kind: scaled(header, kind, "default_")
-                for kind in KINDS}
-    default_fanout_load = _attribute(header, "default_fanout_load")
-    cells: dict[str, dict] = {}
-    ff_states: dict[str, set[str]] = {}
-    pad_cells: set[str] = set()
-    for cell in re.finditer(r'\bcell\s*\(\s*"?([^"\)]+)"?\s*\)\s*\{', body):
-        cell_body = _balanced_block(body, cell.start())
-        if re.search(r"\bpad_cell\s*:\s*true\s*;", cell_body, re.I):
-            pad_cells.add(cell.group(1).strip())
+
+    def physical_pins(nodes):
+        for node in nodes:
+            if node.id == "pin":
+                yield node
+            elif node.id in {"bus", "bundle"}:
+                yield from physical_pins(node.children)
+
+    defaults = {kind: scaled(library.children, kind, "default_") for kind in KINDS}
+    cells, ff_states, pad_cells = {}, {}, set()
+    for cell in library.children:
+        if cell.id != "cell":
+            continue
+        name = cell.args[0].strip('"')
+        if any(node.id == "pad_cell" and node.value.strip('"').lower() == "true"
+               for node in cell.children):
+            pad_cells.add(name)
+        pin_nodes = list(physical_pins(cell.children))
+        related = {value for pin in pin_nodes for timing in pin.children
+                   if timing.id == "timing" for node in timing.children
+                   if node.id == "related_pin"
+                   for value in node.value.strip('"').split()}
         pins = {}
-        for pin in re.finditer(r'\bpin\s*\(\s*"?([^"\)]+)"?\s*\)\s*\{', cell_body):
-            pin_body = _balanced_block(cell_body, pin.start())
-            direct_chars = []
-            depth = 0
-            for char in pin_body:
-                if char == "{":
-                    depth += 1
-                elif char == "}":
-                    depth -= 1
-                elif depth == 0:
-                    direct_chars.append(char)
-            direct = "".join(direct_chars)
-            pins[pin.group(1).strip()] = {
-                kind: scaled(direct, kind)
-                for kind in KINDS}
-            pins[pin.group(1).strip()]["fanout_load"] = _attribute(direct, "fanout_load")
-            pin_name = pin.group(1).strip()
-            related = re.findall(r'\brelated_pin\s*:\s*"?([^";]+)"?\s*;', cell_body)
-            pins[pin_name]["has_timing_arc"] = (
-                bool(re.search(r"\btiming\s*\(", pin_body)) or
-                any(pin_name in value.split() for value in related))
-        cells[cell.group(1).strip()] = pins
-        states = set()
-        depth = 0
-        tokens = re.finditer(
-            r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*'
-            r'|(?P<ff>\bff\s*\((?P<names>[^()]+)\)\s*\{)'
-            r'|[A-Za-z_][\w.-]*|(?P<brace>[{}])', cell_body, flags=re.S)
-        for token in tokens:
-            if token["ff"] is not None:
-                names = [re.fullmatch(r'\s*(?:"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*', part)
-                         for part in token["names"].split(",")]
-                if depth == 0 and len(names) in (1, 2) and all(names):
-                    states.update(name[1] or name[2] for name in names)
-                depth += 1
-            elif token["brace"] == "{":
-                depth += 1
-            elif token["brace"] == "}":
-                depth -= 1
-        ff_states[cell.group(1).strip()] = states
+        for pin in pin_nodes:
+            for argument in pin.args:
+                pin_name = argument.strip('"')
+                pins[pin_name] = {kind: scaled(pin.children, kind) for kind in KINDS}
+                pins[pin_name]["fanout_load"] = number(pin.children, "fanout_load")
+                pins[pin_name]["has_timing_arc"] = (
+                    any(node.id == "timing" for node in pin.children) or pin_name in related)
+        cells[name] = pins
+        ff_states[name] = {argument.strip('"') for node in cell.children
+                           if node.id == "ff" for argument in node.args}
     return {"defaults": defaults, "cells": cells, "pad_cells": pad_cells,
-            "default_fanout_load": default_fanout_load, "ff_states": ff_states}
+            "default_fanout_load": number(library.children, "default_fanout_load"),
+            "ff_states": ff_states}
 
 def _positive_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
@@ -393,8 +366,10 @@ class Classifier:
             parsed = []
             for path in paths:
                 try:
-                    parsed.append(_liberty_limits(Path(path).read_text(errors="replace")))
-                except (OSError, ValueError) as exc:
+                    from libparse import LibertyParser
+                    with Path(path).open() as stream:
+                        parsed.append(liberty_limits(LibertyParser(stream).ast))
+                except (OSError, ValueError, RuntimeError) as exc:
                     raise Unavailable(f"IO Liberty {path} unreadable: {exc}") from exc
             self._libs[corner] = parsed
         self._ports: Dict[str, set] = {}

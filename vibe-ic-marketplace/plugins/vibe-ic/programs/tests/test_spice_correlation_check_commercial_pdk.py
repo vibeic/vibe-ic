@@ -16,7 +16,8 @@ from pathlib import Path
 
 PROG_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROG_DIR))
-import spice_correlation_check as m  # noqa: E402
+import spice_correlation_check as m
+from programs.tests._native_liberty_fixture import library as native_library  # noqa: E402
 
 
 # A tiny liberty fragment mirroring the commercial-PDK typ liberty STRUCTURE
@@ -71,7 +72,7 @@ M$1 Y A VSS VSS nmos L=0.18U W=0.42U
 
 
 def test_parse_liberty_header():
-    h = m.parse_liberty_header(_LIB)
+    h = m.correlation_conditions(native_library(_LIB))
     assert h["time_unit_ns"] == 1.0
     assert h["slew_lower_fall"] == 30.0 and h["slew_upper_fall"] == 70.0
     assert h["slew_derate"] == 0.5
@@ -80,19 +81,21 @@ def test_parse_liberty_header():
 
 
 def test_extract_cell_block_and_pins():
-    block = m.extract_cell_block(_LIB, "INVD1")
-    assert block is not None and "cell_rise" in block and "cell_fall" in block
-    ins, outs = m.liberty_pins(block)
+    block = next(cell for cell in native_library(_LIB).children if cell.id == "cell")
+    tables = {table.id for _, pin in m._signal_pins(block)
+              for timing in pin.children if timing.id == "timing" for table in timing.children}
+    assert "cell_rise" in tables and "cell_fall" in tables
+    ins, outs = m.cell_interface(block)
     assert ins == ["A"] and outs == ["Y"]
 
 
 def test_parse_nldm_table():
-    block = m.extract_cell_block(_LIB, "INVD1")
-    cf = m.parse_nldm_table(block, "cell_fall")
+    libraries = [native_library(_LIB)]
+    _, cf = m.stage_nldm_table(libraries, {"cell": "INVD1", "toggle_pin": "A", "transition": "fall"})
     assert cf["index_1"] == [0.1, 0.4]
     assert cf["index_2"] == [0.021, 0.084]
     assert cf["values"] == [[0.05, 0.15], [0.25, 0.35]]
-    cr = m.parse_nldm_table(block, "cell_rise")
+    _, cr = m.stage_nldm_table(libraries, {"cell": "INVD1", "toggle_pin": "A", "transition": "rise"})
     assert cr["values"][1][1] == 0.40
 
 
@@ -298,7 +301,7 @@ def test_normalize_mos_bulk():
 
 
 def test_cell_family_classifiers():
-    assert m.is_sequential_cell("DFFHQD1", liberty_text=_LIB_DFF) and not m.is_sequential_cell("AND2D1", liberty_text=_LIB_DFF)
+    assert m.is_sequential_cell("DFFHQD1", libraries=[native_library(_LIB_DFF)]) and not m.is_sequential_cell("AND2D1", libraries=[native_library(_LIB_DFF)])
     assert m.cell_inverts("INVD1") and m.cell_inverts("NAND2D1")
     assert not m.cell_inverts("AND2D1") and not m.cell_inverts("XOR2D1")
     assert m.tie_value_for_cell("AND2D1") == "vdd"
@@ -321,8 +324,8 @@ def test_parse_sta_path():
 
 def test_sta_path_stitch_score():
     names = {"AND3D1", "AND2D1", "DFFHQD1", "INVD1"}
-    assert m.sta_path_stitch_score(_STA_RPT, names, liberty_text=_LIB_DFF) == 2      # two ANDs
-    assert m.sta_path_stitch_score(_STA_RPT_FLOP, names, liberty_text=_LIB_DFF) == 0  # flop→port only
+    assert m.sta_path_stitch_score(_STA_RPT, names, libraries=[native_library(_LIB_DFF)]) == 2      # two ANDs
+    assert m.sta_path_stitch_score(_STA_RPT_FLOP, names, libraries=[native_library(_LIB_DFF)]) == 0  # flop→port only
 
 
 def test_parse_verilog_instances():
@@ -343,10 +346,11 @@ def test_parse_spef_caps():
 
 
 def test_liberty_pin_cap():
-    block = m.extract_cell_block(_LIB_DFF, "DFFHQD1")
-    assert abs(m.liberty_pin_cap(block, "D") - 0.002200) < 1e-9
-    assert abs(m.liberty_pin_cap(block, "CK") - 0.003210) < 1e-9
-    assert m.liberty_pin_cap(block, "NOPE") is None
+    block = next(cell for cell in native_library(_LIB_DFF).children
+                 if cell.id == "cell" and cell.args[0] == "DFFHQD1")
+    assert abs(m.input_capacitance(block, "D") - 0.002200) < 1e-9
+    assert abs(m.input_capacitance(block, "CK") - 0.003210) < 1e-9
+    assert m.input_capacitance(block, "NOPE") is None
 
 
 def test_resolve_path_stages_faithful_toggle_pins():
@@ -354,7 +358,7 @@ def test_resolve_path_stages_faithful_toggle_pins():
     im = m.parse_verilog_instances(_NETLIST)
     caps = m.parse_spef_caps(_SPEF)
     names = {"AND3D1", "AND2D1", "DFFHQD1"}
-    r = m.resolve_path_stages(p, im, caps, names, _LIB_DFF)
+    r = m.resolve_path_stages(p, im, caps, names, [native_library(_LIB_DFF)])
     assert r["covered"] == 2 and r["total_comb"] == 2
     s0, s1 = r["stages"]
     # stage 0 toggling pin = the AND3D1 pin on the startpoint net x[31] → B
@@ -561,11 +565,21 @@ def test_stitch_skip_no_combinational_stage():
     p = m.parse_sta_path(_STA_RPT_FLOP)
     im = m.parse_verilog_instances(_NETLIST)
     caps = m.parse_spef_caps(_SPEF)
-    hdr = m.parse_liberty_header(_LIB)
+    hdr = m.correlation_conditions(native_library(_LIB))
     res = m._stitch_sim_correlate_path(
-        p, im, caps, {"DFFHQD1"}, _CELLS_PATH, _LIB_DFF, hdr,
+        p, im, caps, {"DFFHQD1"}, _CELLS_PATH, [native_library(_LIB_DFF)], hdr,
         Path("/nonexistent/shim.lib"), "vibeic-eda", "ttt_lv", 0.4, 12,
         Path("/nonexistent/hspice"), Path("/tmp"), "t")
     assert res["verdict"] == "SKIP"
     assert res["skip_reason"] == "no_stitchable_combinational_stage"
     assert res["endpoint"] == "p" and "pct_error" not in res
+
+
+def test_native_nldm_literal_continuation_keeps_numeric_samples():
+    text = _LIB.replace('index_2("0.021, 0.084")',
+                        'index_2("0.021, ' + chr(92) + '\n 0.084")')
+    _, table = m.stage_nldm_table([native_library(text)], {
+        "cell": "INVD1", "toggle_pin": "A", "transition": "fall"})
+    assert table["index_1"] == [0.1, 0.4]
+    assert table["index_2"] == [0.021, 0.084]
+    assert table["values"] == [[0.05, 0.15], [0.25, 0.35]]

@@ -245,7 +245,9 @@ def test_inout_pad_input_levels_need_the_selected_logical_input_direction(tmp_pa
     config, cdl = pad_domain_fixture(tmp_path)
     liberty = Path(config["LIB"][0])
     text = liberty.read_text().replace("cell (supply_pad)", "cell (signal_pad)")
-    liberty.write_text(liberty.read_text() + "\n" + text)
+    signal_liberty = tmp_path / "signal.lib"
+    signal_liberty.write_text(text)
+    config["LIB"].append(str(signal_liberty))
     lef = Path(config["PAD_LEFS"][0])
     lef.write_text(lef.read_text() + "\n" + lef.read_text().replace("supply_pad", "signal_pad")
                    .replace("CLASS PAD POWER", "CLASS PAD INPUT").replace("USE POWER", "USE SIGNAL"))

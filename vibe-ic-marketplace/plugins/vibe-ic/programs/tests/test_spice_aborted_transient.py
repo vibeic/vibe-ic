@@ -6,6 +6,7 @@ import pytest
 
 import _plugin_tree  # noqa: F401
 import path_spice_tool as PST
+from programs.tests._native_liberty_fixture import library as native_library
 from test_step76_native_thresholds import fixture
 
 
@@ -21,7 +22,7 @@ def test_native_abort_cannot_be_accepted_from_partial_waveform(tmp_path, monkeyp
     monkeypatch.setattr(PST, 'transient_step_s', lambda *_: (1e-12, 1e-12))
     monkeypatch.setattr(PST, 'path_stages', lambda *_: [])
     arm = {'simulator': 'ngspice', 'header': {}, 'image': 'fixture',
-           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'liberty_text': '',
+           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': [],
            'ocv_late_derate': 1.0,
            'prepared': [{'path': 1, 'parsed': sta, 'deck': deck,
                          'wps_fail': [], 'dcalc': {}}]}
@@ -49,7 +50,7 @@ def test_native_reference_rejects_aborted_transient(tmp_path, monkeypatch, abort
     from test_step76_quoted_liberty import FIXTURE, stage
 
     text = FIXTURE.read_text()
-    source = {'text': text, 'path': str(FIXTURE)}
+    source = {'library': native_library(text), 'path': str(FIXTURE)}
     actual, _ = stage()
     request = {**actual, 'identity': {}, 'grid_input_slew_ns': actual['input_slew_ns'],
                'grid_output_load_pf': actual['sta_load_pf'],
@@ -102,7 +103,7 @@ def test_native_ngspice_aborts_after_measurable_edges(tmp_path, monkeypatch):
     monkeypatch.setattr(PST, 'transient_step_s', lambda *_: (1e-11, 1e-11))
     monkeypatch.setattr(PST, 'path_stages', lambda *_: [])
     arm = {'simulator': 'ngspice', 'header': {}, 'image': 'native',
-           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'liberty_text': '',
+           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': [],
            'ocv_late_derate': 1.0,
            'prepared': [{'path': 1, 'parsed': sta, 'deck': deck,
                          'wps_fail': [], 'dcalc': {}}]}
@@ -140,7 +141,7 @@ def test_native_ngspice_must_reach_original_stop_time(tmp_path, monkeypatch, sto
     monkeypatch.setattr(PST, 'transient_step_s', lambda *_: (1e-11, 1e-11))
     monkeypatch.setattr(PST, 'path_stages', lambda *_: [])
     arm = {'simulator': 'ngspice', 'header': {}, 'image': 'native',
-           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'liberty_text': '',
+           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': [],
            'ocv_late_derate': 1.0,
            'prepared': [{'path': 1, 'parsed': sta, 'deck': deck, 'wps_fail': [], 'dcalc': {}}]}
     row, = PST.simulate_arm(arm, characterize=False)['paths']
@@ -259,7 +260,7 @@ def test_missing_completion_evidence_is_not_measured(tmp_path, monkeypatch):
     monkeypatch.setattr(PST, 'transient_step_s', lambda *_: (1e-12, 1e-12))
     monkeypatch.setattr(PST, 'path_stages', lambda *_: [])
     arm = {'simulator': 'ngspice', 'header': {}, 'image': 'fixture',
-           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'liberty_text': '',
+           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': [],
            'ocv_late_derate': 1.0,
            'prepared': [{'path': 1, 'parsed': sta, 'deck': deck, 'wps_fail': [], 'dcalc': {}}]}
     row, = PST.simulate_arm(arm, characterize=False)['paths']
@@ -275,7 +276,7 @@ def test_native_reference_requires_transient_to_reach_stop(tmp_path, monkeypatch
     if not shutil.which('ngspice'):
         pytest.skip('Native ngspice is required')
     actual, _ = stage()
-    source = {'text': FIXTURE.read_text(), 'path': str(FIXTURE)}
+    source = {'library': native_library(FIXTURE.read_text()), 'path': str(FIXTURE)}
     request = {**actual, 'identity': {}, 'grid_input_slew_ns': actual['input_slew_ns'],
                'grid_output_load_pf': actual['sta_load_pf'],
                'liberty_grid_delay_ns': actual['sta_delay_ns']}

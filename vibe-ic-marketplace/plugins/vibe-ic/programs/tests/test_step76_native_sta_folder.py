@@ -311,7 +311,7 @@ def test_single_cpu_runs_all_native_paths_without_overlapping(tmp_path, monkeypa
                    'rows': [{'pin': 'out', 'tr': '^'}], 'endpoint_transition': 'rise'}
             prepared.append({'path': index, 'parsed': sta, 'deck': deck, 'wps_fail': [], 'dcalc': {}})
         return {'simulator': 'ngspice', 'header': {}, 'image': 'native',
-                'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'liberty_text': '',
+                'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': [],
                 'ocv_late_derate': 1.0, 'prepared': prepared}
 
     monkeypatch.setattr(PST, 'prepare_arm', prepare)

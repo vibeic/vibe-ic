@@ -11,7 +11,8 @@ PROGRAMS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROGRAMS))
 
 import sdf_gate_sim as sdfsim  # noqa: E402
-import spice_correlation_check as spice  # noqa: E402
+import spice_correlation_check as spice
+from programs.tests._native_liberty_fixture import library as native_library  # noqa: E402
 
 
 def test_step29_reuses_existing_oracle_for_arbitrary_interface(tmp_path):
@@ -97,7 +98,7 @@ def test_step30_tolerance_is_derived_from_liberty_grid_not_tuned():
         "sta_load_pf": 0.015, "wire_cap_pf": 0.01,
     }]
     derived = spice.derive_liberty_path_tolerance(
-        _neutral_liberty(), stages, expected_ns=1.0)
+        [native_library(_neutral_liberty())], stages, expected_ns=1.0)
     assert derived is not None
     assert derived["method"] == "sum_of_local_nldm_grid_half_ranges"
     assert derived["uncertainty_ns"] == pytest.approx(0.2)

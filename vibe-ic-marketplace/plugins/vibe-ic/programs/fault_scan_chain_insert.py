@@ -254,7 +254,7 @@ def load_d09_dft_contract(project: Path, expected_clock=None, expected_reset=Non
         return None, ['D09_DFT_AUTHORITY_INVALID: ' + str(exc)]
 
 
-def _native_clock_controls(text: str, liberty_text: str, intent: dict) -> dict:
+def _native_clock_controls(text: str, liberty_path: Path, intent: dict) -> dict:
     """BLOCKING native evidence: prove the actual mux and every DFF clock.
 
     Reuse the existing netlist/Liberty readers and Boolean evaluator. Names
@@ -262,7 +262,7 @@ def _native_clock_controls(text: str, liberty_text: str, intent: dict) -> dict:
     """
     from itertools import product
     from lec_post_layout_check import (
-        _parse_netlist_instances, _parse_liberty_pins, _LIB_CELL_RE, _brace_block, _LibertyFn, _vid)
+        _parse_netlist_instances, _LibertyFn, _vid)
     mode = intent['test_mode']
     functional, scan, select = mode['clock'], mode['scan_clock'], mode['clock_select']['native']
     for role, definition in intent['test_port_def'].items():
@@ -273,25 +273,52 @@ def _native_clock_controls(text: str, liberty_text: str, intent: dict) -> dict:
     if not re.search(r'\binput\s+(?:wire\s+)?' + re.escape(functional) + r'\s*;', text):
         raise ValueError('native functional clock is not an input')
     instances = _parse_netlist_instances(text)
-    library = _parse_liberty_pins(liberty_text)
+    from libparse import LibertyParser
+    with Path(liberty_path).open(encoding="utf8") as stream:
+        native = LibertyParser(stream).ast
+    library, sequential, semantics = {}, set(), {}
+    for cell in ([native] if native.id == "cell" else native.children):
+        if cell.id != "cell":
+            continue
+        name = str(cell.args[0]).strip('"')
+        inputs, outputs = [], {}
+        pending = list(reversed(cell.children))
+        terminals = []
+        while pending:
+            node = pending.pop()
+            if node.id == "pin":
+                terminals.append(node)
+            elif node.id in ("bus", "bundle"):
+                pending.extend(reversed(node.children))
+        for pin in terminals:
+            if pin.id != "pin":
+                continue
+            attrs = {attr.id: attr.value.strip('"') for attr in pin.children
+                     if attr.id in ("direction", "function")}
+            pin_name = str(pin.args[0]).strip('"')
+            if attrs.get("direction") == "input":
+                inputs.append(pin_name)
+            elif attrs.get("direction") == "output":
+                outputs[pin_name] = attrs.get("function")
+        library[name] = {"inputs": inputs, "outputs": outputs}
+        stack = list(cell.children)
+        while stack:
+            node = stack.pop()
+            if node.id in ("ff", "ff_bank", "latch", "latch_bank"):
+                sequential.add(name)
+                break
+            stack.extend(node.children)
+        ff = next((node for node in cell.children if node.id == "ff" and len(node.args) == 2), None)
+        if ff is None:
+            continue
+        attrs = {attr.id: attr.value.strip('"') for attr in ff.children
+                 if attr.id in ("clocked_on", "next_state", "clear", "preset")}
+        state_outputs = [pin for pin, expr in outputs.items() if expr == str(ff.args[0]).strip('"')]
+        if (len(state_outputs) == 1 and all(re.fullmatch(r'[A-Za-z_][\w$]*', attrs.get(key, ''))
+                                            for key in ('clocked_on', 'next_state'))):
+            semantics[name] = (attrs, state_outputs[0])
     if any(cell not in library for cell, _ in instances.values()):
         raise ValueError('unknown/unclassified native cell')
-    sequential = _fatpg.liberty_sequential_cells(liberty_text, include_latches=True)
-    semantics = {}
-    for match in _LIB_CELL_RE.finditer(liberty_text):
-        cell = match.group(1)
-        if cell not in sequential:
-            continue
-        body, _ = _brace_block(liberty_text, match.end())
-        ff = re.search(r'\bff\s*\(\s*"?([\w$]+)"?\s*,[^)]*\)\s*\{', body)
-        if not ff:
-            continue
-        state, _ = _brace_block(body, ff.end())
-        attrs = dict(re.findall(r'\b(clocked_on|next_state|clear|preset)\s*:\s*"([^"]*)"', state))
-        outputs = [pin for pin, expr in library[cell]['outputs'].items() if expr == ff.group(1)]
-        if (len(outputs) == 1 and all(re.fullmatch(r'[A-Za-z_][\w$]*', attrs.get(k, ''))
-                                     for k in ('clocked_on', 'next_state'))):
-            semantics[cell] = (attrs, outputs[0])
     flops = {name: (cell, pins) for name, (cell, pins) in instances.items() if cell in sequential}
     if not flops or any(cell not in semantics for cell, _ in flops.values()):
         raise ValueError('native sequential clock semantics unsupported/absent')
@@ -574,7 +601,7 @@ def l20_binding_is_current(project: Path, report: dict) -> tuple[bool, str]:
                 return False, 'published scan netlist differs from the native output'
             proof = _native_clock_controls(
                 (project / 'phase2/stage2/dft/scan_chain_work/chained.v').read_text(),
-                (project / report['clock_control_library']).read_text(), current_d09['intent'])
+                project / report['clock_control_library'], current_d09['intent'])
             if (proof != report.get('native_clock_controls')
                     or report.get('functional_clock') != proof['functional_clock']
                     or report.get('clock') != proof['scan_clock']):
@@ -1494,12 +1521,12 @@ def run_chain(project: Path, netlist_rel: str, clock: str,
                     project, ['cat', shlex.quote(liberty)], pdk_dir=pdk_dir)
                 if lib_rc:
                     raise ValueError('native control Liberty cannot be read')
-            proof = _native_clock_controls(chained_text, library_text, d09_contract['intent'])
+            library_rel = work_rel + '/clock_control.lib'
+            atomic.write_text(project / library_rel, library_text)
+            proof = _native_clock_controls(chained_text, project / library_rel, d09_contract['intent'])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return 1, {**report, 'published': False,
                        'problems': ['D23_NATIVE_CONTROL_AUTHORITY: ' + str(exc)]}
-        library_rel = work_rel + '/clock_control.lib'
-        atomic.write_text(project / library_rel, library_text)
         report.update(functional_clock=clock, clock=proof['scan_clock'],
                       native_clock_controls=proof, clock_control_library=library_rel)
         # The existing L20 producer stamp records a derivation. Its length

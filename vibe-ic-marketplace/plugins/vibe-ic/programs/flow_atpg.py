@@ -118,9 +118,6 @@ class _LibrarySelectionError(ValueError):
 
 
 def _atpg_libraries(config, netlist) -> tuple[str, ...]:
-    from _pad_ring import _liberty_group_body
-    from digital_hardmacro_check import _LIB_PIN_RE
-    from lec_post_layout_check import _LIB_CELL_RE
     from sdf_gate_sim import netlist_used_cells
 
     corner = config.get("DEFAULT_CORNER") or ""
@@ -158,45 +155,49 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     except (OSError, TypeError):
         used = None
     facts_by_path = {}
-    opaque = r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*'
-    cell_heads = re.compile(opaque + "|" + _LIB_CELL_RE.pattern, re.S)
-    pin_heads = re.compile(opaque + "|" + _LIB_PIN_RE.pattern, re.S | re.I)
-    pad_attributes = re.compile(
-        opaque + r'|\b(?P<attribute>pad_cell|is_pad)\s*:\s*(?:true|"true")\s*;|[{}]', re.S | re.I)
-
-    def declares(body, attribute):
-        depth = 0
-        for token in pad_attributes.finditer(body):
-            if depth == 0 and (token.group("attribute") or "").lower() == attribute:
-                return True
-            if token.group() == "{":
-                depth += 1
-            elif token.group() == "}":
-                depth -= 1
-        return False
-
     def facts(path):
         identity = os.path.realpath(path)
         if identity not in facts_by_path:
+            from libparse import LibertyParser
+            import gzip
+            import shutil
+            from contextlib import ExitStack
+            from vibeic_temp import TemporaryFile
             try:
-                text = Path(path).read_text(errors="replace")
-            except OSError:
+                with ExitStack() as stack:
+                    file = Path(path)
+                    if not file.stat().st_size:
+                        facts_by_path[identity] = (None, None)
+                        return facts_by_path[identity]
+                    source = stack.enter_context(gzip.open(file, "rt") if file.suffix == ".gz"
+                                                 else file.open(encoding="utf8"))
+                    if file.suffix == ".gz":
+                        stream = stack.enter_context(TemporaryFile(mode="w+"))
+                        shutil.copyfileobj(source, stream)
+                        stream.seek(0)
+                    else:
+                        stream = source
+                    library = LibertyParser(stream).ast
+            except (OSError, RuntimeError):
                 facts_by_path[identity] = (None, None)
             else:
-                text = re.sub(
-                    opaque, lambda token: token.group() if token.group().startswith('"')
-                    else re.sub(r"[^\r\n]", " ", token.group()), text, flags=re.S)
                 masters, pads = set(), set()
-                for head in cell_heads.finditer(text):
-                    master = head.group(1)
-                    if master is None:
+                for cell in ([library] if library.id == "cell" else library.children):
+                    if cell.id != "cell":
                         continue
+                    master = str(cell.args[0]).strip('"')
                     masters.add(master)
-                    body = _liberty_group_body(text, head.end() - 1)
-                    if declares(body, "pad_cell") or any(
-                            declares(_liberty_group_body(body, pin.end() - 1), "is_pad")
-                            for pin in pin_heads.finditer(body)
-                            if (pin.group("kind") or "").lower() in ("pin", "pg_pin")):
+                    stack = list(cell.children)
+                    is_pad = any(attr.id == "pad_cell" and attr.value.strip('"') == "true"
+                                 for attr in cell.children)
+                    while stack:
+                        node = stack.pop()
+                        if node.id in ("pin", "pg_pin"):
+                            is_pad |= any(attr.id == "is_pad" and attr.value.strip('"') == "true"
+                                          for attr in node.children)
+                        elif node.id in ("bus", "bundle"):
+                            stack.extend(node.children)
+                    if is_pad:
                         pads.add(master)
                 facts_by_path[identity] = (
                     (frozenset(masters), frozenset(pads)) if masters else (None, None))

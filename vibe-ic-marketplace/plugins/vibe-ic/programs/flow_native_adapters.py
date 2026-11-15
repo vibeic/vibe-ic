@@ -126,7 +126,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     script = directory / "elaborate.ys"
     if implemented:
         import fnmatch
-        from lec_post_layout_check import _LIB_CELL_RE, _NETLIST_MODULE_RE
+        from lec_post_layout_check import _NETLIST_MODULE_RE
         from sdf_gate_sim import missing_empty_cell_stubs, netlist_used_cells
         from flow_chip_inputs import _paths
         from _pad_ring import lef_database
@@ -136,6 +136,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
         text = Path(netlist).read_text()
         used = netlist_used_cells(text)
         liberty, pad_liberty, functional_liberty = [], set(), set()
+        cell_rosters = {}
         for key in ("CELL_LIBS" if config.get("CELL_LIBS") else "LIB", "PAD_LIBS", "EXTRA_LIBS"):
             libraries = config.get(key) or []
             groups = ([paths for pattern, paths in libraries.items()
@@ -143,17 +144,26 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                       if isinstance(libraries, dict) else [libraries])
             for paths in groups:
                 values = [Path(p) for p in (paths if isinstance(paths, (list, tuple)) else [paths])]
-                if key in {"PAD_LIBS", "EXTRA_LIBS"}:
-                    values = [path for path in values if not path.is_file()
-                              or used.intersection(_LIB_CELL_RE.findall(path.read_text()))]
+                from libparse import LibertyParser
+                selected = []
+                for path in values:
+                    if not path.is_file():
+                        selected.append(path)
+                        continue
+                    with path.open(encoding="utf8") as stream:
+                        library = LibertyParser(stream).ast
+                    cell_rosters[path] = {str(cell.args[0]).strip('"') for cell in
+                        ([library] if library.id == "cell" else library.children) if cell.id == "cell"}
+                    if key not in {"PAD_LIBS", "EXTRA_LIBS"} or used.intersection(cell_rosters[path]):
+                        selected.append(path)
+                values = selected
                 liberty.extend(values)
                 (pad_liberty if key == "PAD_LIBS" else functional_liberty).update(values)
         liberty = list(dict.fromkeys(liberty))
         pad_liberty.difference_update(functional_liberty)
         if not liberty:
             return commands.result(detail="Implemented CDC needs the native State netlist and Liberty models.")
-        defined = {name for path in liberty if path.is_file()
-                   for name in _LIB_CELL_RE.findall(path.read_text())}
+        defined = set().union(*(cell_rosters.get(path, ()) for path in liberty))
         defined.update(match["name"] for match in _NETLIST_MODULE_RE.finditer(text))
         pad_stubs = {}
         for key in ("PAD_LEFS", "CELL_LEFS", "EXTRA_LEFS"):

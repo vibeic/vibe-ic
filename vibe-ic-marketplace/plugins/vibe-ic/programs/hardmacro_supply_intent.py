@@ -246,13 +246,6 @@ def lef_untyped_masters(lef_text: str) -> Dict[str, List[str]]:
 # so EVERY gate that has to survive a tool-written abstract needs this walk. Four
 # private copies of it is how the LEF walk got a one-line-pin blind spot in one
 # copy and not the others (#316/#329).
-_LIB_CELL_RE = re.compile(
-    r"\bcell\s*\(\s*\"?([A-Za-z_][\w\.\$\[\]/]*)\"?\s*\)", re.IGNORECASE)
-_LIB_PG_PIN_RE = re.compile(
-    r"\bpg_pin\s*\(\s*\"?(?P<pin>[A-Za-z_][\w\.\$\[\]<>]*)\"?\s*\)"
-    r"\s*\{(?P<body>[^{}]*)\}", re.S | re.IGNORECASE)
-_LIB_PG_TYPE_RE = re.compile(r"\bpg_type\s*:\s*\"?([A-Za-z_]+)\"?", re.IGNORECASE)
-
 #: Bounds on a project-wide Liberty sweep. A hard macro's own view is kilobytes;
 #: a full std-cell library is not, and no consumer here needs it (those cells are
 #: CLASS CORE and already out of scope). Losing an oversized library costs a
@@ -278,22 +271,6 @@ def pg_type_to_use(pg_type: str) -> str:
     if "power" in v or v in ("nwell", "deepnwell"):
         return "POWER"
     return ""
-
-
-def liberty_pg_pins(lib_text: str) -> List[Dict[str, str]]:
-    """``[{"cell", "pin", "use"}]`` for every ``pg_pin`` group a Liberty view
-    declares. Pure Liberty grammar; no PDK, vendor or cell literal."""
-    out: List[Dict[str, str]] = []
-    if not lib_text:
-        return out
-    bounds = [(m.start(), m.group(1)) for m in _LIB_CELL_RE.finditer(lib_text)]
-    for i, (start, cell) in enumerate(bounds):
-        end = bounds[i + 1][0] if i + 1 < len(bounds) else len(lib_text)
-        for pm in _LIB_PG_PIN_RE.finditer(lib_text[start:end]):
-            tm = _LIB_PG_TYPE_RE.search(pm.group("body") or "")
-            out.append({"cell": cell, "pin": pm.group("pin"),
-                        "use": pg_type_to_use(tm.group(1) if tm else "")})
-    return out
 
 
 def macro_lib_globs() -> Tuple[str, ...]:
@@ -338,12 +315,20 @@ def project_liberty_pg_pins(project) -> Dict[str, Dict[str, str]]:
                 if size > _MAX_LIB_BYTES or size > budget:
                     continue
                 budget -= size
-                text = lib.read_text(encoding="utf-8", errors="ignore")
+                from libparse import LibertyParser
+                with lib.open(encoding="utf8") as stream:
+                    library = LibertyParser(stream).ast
             except OSError:
                 continue
-            for rec in liberty_pg_pins(text):
-                out.setdefault(rec["cell"], {}).setdefault(rec["pin"],
-                                                           rec["use"])
+            for cell in library.children:
+                if cell.id != "cell":
+                    continue
+                for pin in cell.children:
+                    if pin.id == "pg_pin":
+                        pg_type = next((attr.value.strip('"') for attr in pin.children
+                                        if attr.id == "pg_type"), "")
+                        out.setdefault(str(cell.args[0]).strip('"'), {}).setdefault(
+                            str(pin.args[0]).strip('"'), pg_type_to_use(pg_type))
     return out
 
 

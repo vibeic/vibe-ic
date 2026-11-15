@@ -109,110 +109,6 @@ def parse_check_types(body: str, *, scene: str, mode: str,
     return out
 
 
-def _attribute(block: str, key: str) -> float | None:
-    hit = re.search(rf"\b{re.escape(key)}\s*:\s*({_NUM})\s*;", block)
-    return float(hit.group(1)) if hit else None
-
-
-def _balanced_block(text: str, start: int) -> str:
-    opening = text.find("{", start)
-    if opening < 0:
-        return ""
-    depth = 1
-    # Liberty strings/comments may contain braces without opening a group.
-    for token in re.finditer(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|[{}]',
-                             text[opening + 1:], flags=re.S):
-        if token[0] == "{":
-            depth += 1
-        elif token[0] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[opening + 1:opening + 1 + token.start()]
-    return ""
-
-
-def _liberty_limits(body: str) -> dict:
-    """Read direct pin attributes in any order, excluding nested groups."""
-    # PDK Liberty writers commonly split a unit declaration with a Tcl-style
-    # backslash/newline (the linked gf180 IO library does exactly this).
-    body = re.sub(r"\\\s*\n\s*", " ", body)
-    time_match = re.search(r'time_unit\s*:\s*"?(' + _NUM +
-                           r')\s*(fs|ps|ns|us|ms|s)"?', body, re.I)
-    cap_match = re.search(r'capacitive_load_unit\s*\(\s*(' + _NUM +
-                          r')\s*,\s*"?(ff|pf|nf|uf)"?\s*\)', body, re.I)
-    if not time_match or not cap_match:
-        raise ValueError("Liberty time/capacitance units absent")
-    time_scale = float(time_match.group(1)) * {
-        "fs": 1e-6, "ps": 1e-3, "ns": 1, "us": 1e3,
-        "ms": 1e6, "s": 1e9}[time_match.group(2).lower()]
-    cap_scale = float(cap_match.group(1)) * {
-        "ff": 1e-3, "pf": 1, "nf": 1e3, "uf": 1e6}[cap_match.group(2).lower()]
-    scales = {"max_slew": time_scale, "max_capacitance": cap_scale,
-              "max_fanout": 1}
-    def scaled(block: str, kind: str, prefix: str = "") -> float | None:
-        value = _attribute(block, prefix + kind.replace("max_slew", "max_transition"))
-        return value * scales[kind] if value is not None else None
-    first_cell = re.search(r"\bcell\s*\(", body)
-    header = body[:first_cell.start()] if first_cell else body
-    defaults = {kind: scaled(header, kind, "default_")
-                for kind in KINDS}
-    default_fanout_load = _attribute(header, "default_fanout_load")
-    cells: dict[str, dict] = {}
-    ff_states: dict[str, set[str]] = {}
-    pad_cells: set[str] = set()
-    for cell in re.finditer(r'\bcell\s*\(\s*"?([^"\)]+)"?\s*\)\s*\{', body):
-        cell_body = _balanced_block(body, cell.start())
-        if re.search(r"\bpad_cell\s*:\s*true\s*;", cell_body, re.I):
-            pad_cells.add(cell.group(1).strip())
-        pins = {}
-        for pin in re.finditer(r'\bpin\s*\(\s*"?([^"\)]+)"?\s*\)\s*\{', cell_body):
-            pin_body = _balanced_block(cell_body, pin.start())
-            # Liberty permits pin attributes after timing/power tables. Keep
-            # every direct attribute while discarding child-group bodies.
-            direct_chars = []
-            depth = 0
-            for char in pin_body:
-                if char == "{":
-                    depth += 1
-                elif char == "}":
-                    depth -= 1
-                elif depth == 0:
-                    direct_chars.append(char)
-            direct = "".join(direct_chars)
-            pins[pin.group(1).strip()] = {
-                kind: scaled(direct, kind)
-                for kind in KINDS}
-            pins[pin.group(1).strip()]["fanout_load"] = _attribute(direct, "fanout_load")
-            pin_name = pin.group(1).strip()
-            related = re.findall(r'\brelated_pin\s*:\s*"?([^";]+)"?\s*;', cell_body)
-            pins[pin_name]["has_timing_arc"] = (
-                bool(re.search(r"\btiming\s*\(", pin_body)) or
-                any(pin_name in value.split() for value in related))
-        cells[cell.group(1).strip()] = pins
-        states = set()
-        # Only direct cell groups declare FF state; quoted descriptions,
-        # comments and child-group bodies cannot supply model authority.
-        depth = 0
-        tokens = re.finditer(
-            r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*'
-            r'|(?P<ff>\bff\s*\((?P<names>[^()]+)\)\s*\{)'
-            r'|[A-Za-z_][\w.-]*|(?P<brace>[{}])', cell_body, flags=re.S)
-        for token in tokens:
-            if token["ff"] is not None:
-                names = [re.fullmatch(r'\s*(?:"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*', part)
-                         for part in token["names"].split(",")]
-                if depth == 0 and len(names) in (1, 2) and all(names):
-                    states.update(name[1] or name[2] for name in names)
-                depth += 1
-            elif token["brace"] == "{":
-                depth += 1
-            elif token["brace"] == "}":
-                depth -= 1
-        ff_states[cell.group(1).strip()] = states
-    return {"defaults": defaults, "cells": cells, "pad_cells": pad_cells,
-            "default_fanout_load": default_fanout_load, "ff_states": ff_states}
-
-
 def load(path: Path) -> dict:
     try:
         value = json.loads(path.read_text())
@@ -666,8 +562,11 @@ def drv(project: Path, state_path: Path) -> dict:
         for lib in libs:
             if lib not in parsed_libs:
                 try:
-                    parsed_libs[lib] = _liberty_limits(text(path(project, lib)))
-                except ValueError:
+                    from libparse import LibertyParser
+                    from _drv_row_class import liberty_limits
+                    with path(project, lib).open() as stream:
+                        parsed_libs[lib] = liberty_limits(LibertyParser(stream).ast)
+                except (ValueError, RuntimeError):
                     parsed_libs[lib] = None
             limits = parsed_libs[lib]
             for kind in ('max_slew', 'max_capacitance'):
@@ -702,6 +601,7 @@ def sta_arm(project: Path, state_path: Path) -> dict:
     import librelane_signoff as ls
     from librelane_contract import Refusal
     from _ppa.backends.opensta import parse_liberty_pvt
+    from libparse import LibertyParser
     state, folder = load(state_path), state_path.parent
     config = load(folder / 'config.json')
     declared = config.get('STA_CORNERS') or []
@@ -721,7 +621,17 @@ def sta_arm(project: Path, state_path: Path) -> dict:
         gaps = dict(pvt.gaps) if pvt else {'process': 'cell Liberty absent'}
         if pvt and name.split('_', 2)[1].lower() != pvt.process:
             gaps['process'] = 'native scene and cell Liberty process disagree'
-        header = ls._liberty_header_pvt(path(project, lib)) if lib else None
+        header = None
+        if lib:
+            with path(project, lib).open() as stream:
+                library = LibertyParser(stream).ast
+            header = {}
+            for key in ('nom_process', 'nom_voltage', 'nom_temperature'):
+                values = [node.value for node in library.children if node.id == key]
+                if len(values) != 1:
+                    header = None
+                    break
+                header[key] = float(values[0].strip('"'))
         if header is None:
             gaps['liberty_header_pvt'] = 'native Liberty header unavailable'
         elif pvt and (pvt.voltage_v != header['nom_voltage'] or
@@ -744,7 +654,15 @@ def sta_arm(project: Path, state_path: Path) -> dict:
         for item, role in roles:
             f = path(project, item)
             sha = ls.digest(f) if f.is_file() else None
-            item_header = ls._liberty_header_pvt(f)
+            with f.open() as stream:
+                library = LibertyParser(stream).ast
+            item_header = {}
+            for key in ('nom_process', 'nom_voltage', 'nom_temperature'):
+                values = [node.value for node in library.children if node.id == key]
+                if len(values) != 1:
+                    item_header = None
+                    break
+                item_header[key] = float(values[0].strip('"'))
             item_pvt = parse_liberty_pvt(item)
             liberty_views.append({'path': item, 'sha256': sha, 'run_sha256': None,
                                   'header_pvt': item_header, 'role': role,
@@ -803,5 +721,5 @@ def sta(project: Path, state_path: Path, name: str) -> dict:
             return judge.evaluate_tool(arm, judge._DEFAULT_SLACK_TOL_NS)
         import sta_corner_record_completeness_check as judge
         return judge.evaluate_tool(project, arm)
-    except (Refusal, OSError, ValueError, KeyError, TypeError) as exc:
+    except (Refusal, OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         return result(missing=[str(exc)])

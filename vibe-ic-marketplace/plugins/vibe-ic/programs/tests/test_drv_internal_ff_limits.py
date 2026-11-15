@@ -34,8 +34,12 @@ def test_ff_state_membership_requires_a_real_cell_group(tmp_path, monkeypatch, c
         model = _LIB.replace('ff (IQ1, IQN1) { clocked_on : "CLK"; next_state : "D"; }',
             'description : "example \\"quoted\\" ff (IQ1, IQN1) { ... } and {";\n'
             '  latch (IQ1, IQN1) { enable : "CLK"; data_in : "D"; }')
-    from _drv_row_class import _liberty_limits
-    states = _liberty_limits(model)["ff_states"]["reg"]
+    from _drv_row_class import liberty_limits
+    from libparse import LibertyParser
+    path = tmp_path / "cells.lib"
+    path.write_text(model)
+    with path.open() as stream:
+        states = liberty_limits(LibertyParser(stream).ast)["ff_states"]["reg"]
     if case == "quoted_ff":
         assert states == {"IQ1", "IQN1"}
     else:

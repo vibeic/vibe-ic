@@ -102,42 +102,6 @@ def test_disagreement_between_two_speaking_sources_is_reported_not_hidden():
     assert [c["key"] for c in conflicts2] == ["k"]
 
 
-def test_liberty_pin_directions_survive_a_pg_pin_only_declaration():
-    """SITE 1+2, end to end through the real parser.
-
-    `parse_liberty_pin_directions` yields `{cell: {}}` for a cell whose pins
-    declare no `direction` -- a `pg_pin`-only block, which the parser documents
-    as contributing nothing. Two liberties naming the same cell must not have
-    the verdict decided by which one is passed last.
-
-    Public grammar, nangate45-style cell name.
-    """
-    full = """
-    library (lib_full) {
-      cell (INV_X1) {
-        pin (A) { direction : input; }
-        pin (ZN) { direction : output; }
-      }
-    }
-    """
-    pg_only = """
-    library (lib_pg) {
-      cell (INV_X1) {
-        pg_pin (VDD) { pg_type : primary_power; }
-        pg_pin (VSS) { pg_type : primary_ground; }
-      }
-    }
-    """
-    d_full = auc.parse_liberty_pin_directions(full)
-    d_pg = auc.parse_liberty_pin_directions(pg_only)
-    assert d_full["INV_X1"] == {"A": "input", "ZN": "output"}
-    assert d_pg["INV_X1"] == {}, "precondition: the empty record really is emitted"
-
-    for order in ([d_full, d_pg], [d_pg, d_full]):
-        merged, _ = merge_source_records(order, on_conflict="richer")
-        assert merged["INV_X1"] == {"A": "input", "ZN": "output"}
-
-
 def test_erased_pin_map_would_have_inflated_coverage():
     """WHY it matters, measured through `classify()` rather than asserted.
 

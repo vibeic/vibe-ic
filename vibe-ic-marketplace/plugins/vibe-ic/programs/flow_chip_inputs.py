@@ -430,6 +430,7 @@ def _slot_pads(project: Path, chosen: dict, ordered: dict, slot: dict):
 
 
 def _library(native: dict):
+    from libparse import LibertyParser
     root, pdk = str(_required(native, "PDK_ROOT")), str(_required(native, "PDK"))
     lefs = _paths(_required(native, "PAD_LEFS"))
     libs = _paths(_required(native, "PAD_LIBS"))
@@ -468,9 +469,13 @@ def _library(native: dict):
     terminals = pads.io_terminals(configs, prefix)
     cells, conflicts = electrical.merge_liberty_pad_cells(libs)
     verilog, _, _ = electrical.io_model_context(native)
-    supply_views = [pads.parse_liberty_supply_view(path.read_text()) for path in libs]
-    pg_pins = {master: set(cell["pg_pins"]) for view in supply_views
-               for master, cell in view["cells"].items()}
+    libraries = []
+    for path in libs:
+        with path.open() as stream:
+            libraries.append(LibertyParser(stream).ast)
+    pg_pins = {cell.args[0].strip('"'): {name.strip('"') for pin in cell.children
+                                      if pin.id == "pg_pin" for name in pin.args}
+               for library in libraries for cell in library.children if cell.id == "cell"}
     return {"sizes": sizes, "classes": classes, "roles": roles, "sources": sources,
             "prefix": prefix, "terminals": terminals, "cells": cells,
             "conflicts": conflicts, "lefs": lefs, "libs": libs,
@@ -494,13 +499,26 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     ground = str((native.get("GND_NETS") or [_required(native, "GND_PIN")])[0])
     core_libs = _paths(_required(native, "LIB"))
     def resolve(connectors=()):
+        def io_libraries():
+            from libparse import LibertyParser
+            libraries = []
+            for path in library["libs"]:
+                with path.open() as stream:
+                    libraries.append(LibertyParser(stream).ast)
+            return libraries
+
+        def core_library():
+            from libparse import LibertyParser
+            with core_libs[0].open() as stream:
+                return LibertyParser(stream).ast
+
         return electrical.resolve_supply_pad_pair(
             library["classes"], library["sizes"], library["roles"], library["prefix"],
             power, ground, library["sources"], library["terminals"],
-            liberty_texts=lambda: [path.read_text() for path in library["libs"]],
+            liberty_libraries=io_libraries,
             netlist_texts=lambda: [path.read_text() for path in pads.discover_io_netlists(
                 library["root"], library["pdk"])],
-            core_liberty_text=lambda: core_libs[0].read_text(),
+            core_library=core_library,
             ring_implementation={"connector_masters": list(connectors)},
             verilog_models=library["verilog"], verilog_defines=defines,
             verilog_include_dirs=include_dirs)
@@ -943,7 +961,8 @@ def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] |
 
 
 def _check_input_edge(project: Path, chosen: dict, library: dict) -> None:
-    from _drv_row_class import _liberty_limits
+    from _drv_row_class import liberty_limits
+    from libparse import LibertyParser
     from sdc_environment import _design_input_transition
     declared = _design_input_transition(project)
     if not declared:
@@ -952,7 +971,8 @@ def _check_input_edge(project: Path, chosen: dict, library: dict) -> None:
     receivers = sorted({(entry["master"], entry["terminal"]) for entry in chosen.values()
                         if entry.get("direction") == "input" and not entry.get("is_supply_pad")})
     for path in library["libs"]:
-        limits = _liberty_limits(path.read_text())
+        with path.open() as stream:
+            limits = liberty_limits(LibertyParser(stream).ast)
         for master, terminal in receivers:
             limit = limits["cells"].get(master, {}).get(terminal, {}).get("max_slew")
             if limit is None:

@@ -657,18 +657,6 @@ def _liberty_host_path(project: Path, liberty: str, *, pdk: str | None = None) -
     return resolve_state_pdk_asset(liberty, pdk=pdk, mounts=mounts)
 
 
-def _liberty_header_pvt(path: Path) -> dict[str, float] | None:
-    """Read the three declared Liberty header values, with no filename guesses."""
-    head = path.open(errors='replace').read(16384)
-    values = {}
-    for key in ('nom_process', 'nom_voltage', 'nom_temperature'):
-        hits = re.findall(r'(?m)^\s*' + key + r'\s*:\s*([-+]?\d+(?:\.\d+)?)\s*;', head)
-        if len(hits) != 1:
-            return None
-        values[key] = float(hits[0])
-    return values
-
-
 def step23_tool_arm(project: Path, artefacts: tuple[str, ...] = (CORNER_REPORT,),
                     native_reports: tuple[str, ...] = ()) -> Optional[dict]:
     """Read actual native State, configured scenes, PVT and STA reports."""
@@ -748,7 +736,18 @@ def step23_tool_arm(project: Path, artefacts: tuple[str, ...] = (CORNER_REPORT,)
         scene_process = name.split('_', 2)[1].lower() if '_' in name else None
         for lib in libs:
             host = _liberty_host_path(project, lib, pdk=config.get('PDK'))
-            header = _liberty_header_pvt(host) if host else None
+            header = None
+            if host is not None:
+                from libparse import LibertyParser
+                with host.open(encoding="utf8") as stream:
+                    library = LibertyParser(stream).ast
+                declarations = {}
+                for node in library.children:
+                    if node.id in ("nom_process", "nom_voltage", "nom_temperature"):
+                        declarations.setdefault(node.id, []).append(node.value)
+                if (set(declarations) == {"nom_process", "nom_voltage", "nom_temperature"}
+                        and all(len(values) == 1 for values in declarations.values())):
+                    header = {key: float(values[0]) for key, values in declarations.items()}
             lib_pvt = parse_liberty_pvt(lib)
             current_sha = digest(host) if host else None
             liberty_views.append({'path': lib, 'resolved_path': str(host) if host else None,
