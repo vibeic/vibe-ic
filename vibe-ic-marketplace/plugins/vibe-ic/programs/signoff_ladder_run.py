@@ -132,8 +132,8 @@ BLOCKING_TIER_VERDICTS = ("FAIL", "WAIVED_PENDING", "INCOMPLETE", "WARN")
 _DYNAMIC_IR_BUDGET_PCT = None        # transient droop budget as % of Vdd
 _METAL_DENSITY_MIN = 0.30            # generic per-layer CMP density window
 _METAL_DENSITY_MAX = 0.70
-_THERMAL_LIMIT_W_PER_MM2 = 1.0       # first-order air-cooled package screen
-_THERMAL_TJ_MAX_C = 125.0            # commercial-grade junction ceiling
+_THERMAL_LIMIT_W_PER_MM2 = None      # no undocumented package limit
+_THERMAL_TJ_MAX_C = None             # no undocumented junction ceiling
 
 
 @dataclass
@@ -1314,8 +1314,8 @@ def check_tier_aging_sta(project_dir: Path,
 
 
 def check_tier_thermal(project_dir: Path,
-                       limit_w_per_mm2: float = _THERMAL_LIMIT_W_PER_MM2,
-                       tj_max_c: float = _THERMAL_TJ_MAX_C) -> TierResult:
+                       limit_w_per_mm2: Optional[float] = _THERMAL_LIMIT_W_PER_MM2,
+                       tj_max_c: Optional[float] = _THERMAL_TJ_MAX_C) -> TierResult:
     """Thermal power-density screen (W/mm², + Tj when available).
 
     Delegates to `thermal_screen_check.evaluate`, discovering the power report
@@ -1346,6 +1346,8 @@ def check_tier_thermal(project_dir: Path,
         errs = [f["message"] for f in rep.get("findings", [])
                 if f.get("severity") == "ERROR"]
         notes = errs[0] if errs else "power density / Tj over limit"
+    elif verdict == "PASS":
+        notes = "; ".join(f["message"] for f in rep.get("findings", []) if f.get("severity") == "INFO")
     return TierResult(
         "T_THERMAL", "Thermal power-density screen", ladder,
         details=(rep.get("measured")

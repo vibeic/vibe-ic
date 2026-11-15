@@ -584,14 +584,14 @@ class TestThermalTier:
         _write(tmp_path / "reports/phase3/power.rpt",
                "Total Power = 0.05 W\nleakage dynamic internal\n")
         _write_json(tmp_path / "floorplan.json", {"die_area_mm2": 1.0})
-        assert mod.check_tier_thermal(tmp_path).verdict == "PASS"
+        assert mod.check_tier_thermal(tmp_path, limit_w_per_mm2=1.0).verdict == "PASS"
 
     def test_over_limit_fail(self, tmp_path):
         # §4.05 negative: 5 W over 1 mm² = 5 W/mm² >= 1.0 limit → FAIL.
         _write(tmp_path / "reports/phase3/power.rpt",
                "Total Power = 5.0 W\nleakage dynamic internal\n")
         _write_json(tmp_path / "floorplan.json", {"die_area_mm2": 1.0})
-        assert mod.check_tier_thermal(tmp_path).verdict == "FAIL"
+        assert mod.check_tier_thermal(tmp_path, limit_w_per_mm2=1.0).verdict == "FAIL"
 
     def test_power_present_but_no_die_area_skips_not_run(self, tmp_path):
         _write(tmp_path / "reports/phase3/power.rpt", "Total Power = 0.05 W\n")
@@ -1269,3 +1269,19 @@ class TestStrictExitCodeMatchesReleasedFlag:
                             "--strict", "--out-json", str(out)])
             capsys.readouterr()
             assert (rc == 0) is json.loads(out.read_text())["released"], mode
+
+
+def test_thermal_tier_does_not_supply_house_limits(tmp_path):
+    _write(tmp_path/'reports/phase3/power.rpt','Total Power = 5.0 W\nTj = 140 C\n')
+    _write_json(tmp_path/'floorplan.json',{'die_area_mm2':1.0})
+    result=mod.check_tier_thermal(tmp_path)
+    assert result.verdict=='PASS'
+    assert result.details['power_density_w_per_mm2']==5.0
+    assert result.details['tj_c']==140.0
+    assert 'observ' in result.notes.lower()
+
+
+def test_thermal_tier_keeps_explicit_temperature_target(tmp_path):
+    _write(tmp_path/'reports/phase3/power.rpt','Total Power = 0.05 W\n')
+    _write_json(tmp_path/'floorplan.json',{'die_area_mm2':1.0})
+    assert mod.check_tier_thermal(tmp_path,tj_max_c=125).verdict=='NOT_RUN'
