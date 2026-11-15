@@ -108,5 +108,5 @@ def test_legacy_ladder_does_not_drop_document_target(tmp_path):
     declared(tmp_path,'L1',tj_max_c=90)
     write(tmp_path/'reports/phase3/power.json',{'tj_c':100})
     result=ladder.check_tier_thermal(tmp_path)
-    assert result.status=='FAIL'
+    assert result.verdict=='FAIL'
     assert result.details['original_limit_checks'][0]['max']==90
