@@ -335,3 +335,19 @@ def test_native_fit_tool_failure_is_not_an_unknown_capacity(measured_inputs, cho
     assert result['status'] == 'FAIL'
     assert result['selected_slot'] is None
     assert result['exit_code'] == 7
+
+
+def test_incomplete_catalog_scan_cannot_claim_a_smallest_fit(inputs, monkeypatch, tmp_path):
+    project, config, *_ = inputs
+    profile(project)
+    root = tmp_path / 'template'
+    slots(root, [('fit', [0, 0, 100, 100], [22, 22, 78, 78]),
+                 ('large', [0, 0, 120, 120], [22, 22, 98, 98])])
+    _write(project / 'input/step_0_5ic_answers.json', json.dumps({'operator_template': {'path': str(root)}}))
+    monkeypatch.setattr(flow_config, 'build_config', lambda *args, **kwargs: config)
+    monkeypatch.setattr(submission, 'MAX_SCAN_FILES', 1)
+    result = declarations(project)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
+    report = json.loads((project / submission.REPORT_REL).read_text())['recommendation']
+    assert report['selected_slot'] is None
+    assert any(row['slot'] is None and 'file count reached' in row['reason'] for row in report['candidates'])
