@@ -1163,7 +1163,11 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
     slot = profile["technical_target"].get("slot")
     if not isinstance(slot, str) or not slot.strip():
         return {**result, "detail": "The declared provider has no selected slot."}
-    if gds is None or not Path(gds).is_file():
+    if gds is not None:
+        gds = Path(gds)
+        if not gds.is_absolute():
+            gds = project / gds
+    if gds is None or not gds.is_file():
         return {**result, "detail": "The final native GDS is unavailable."}
     directory.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="provider_", dir=directory))

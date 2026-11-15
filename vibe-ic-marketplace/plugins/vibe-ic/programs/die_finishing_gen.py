@@ -630,7 +630,14 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
         raise ValueError(f"{path}: the selected provider is missing")
     target = value.get("technical_target")
     answers = Path(project) / "input/step_0_5ic_answers.json"
-    operator = (json.loads(answers.read_text()).get("operator_template") or {}) if answers.is_file() else {}
+    answer_values = json.loads(answers.read_text()) if answers.is_file() else {}
+    if not isinstance(answer_values, dict):
+        raise ValueError(f"{answers}: operator answers must be an object")
+    operator = answer_values.get("operator_template")
+    if operator is None:
+        operator = {}
+    if not isinstance(operator, dict):
+        raise ValueError(f"{answers}: operator_template must be an object")
     if (isinstance(target, dict) and operator.get("slot") and target.get("slot")
             and operator["slot"] != target["slot"]):
         raise ValueError("Conflicting selected operator and provider slots")

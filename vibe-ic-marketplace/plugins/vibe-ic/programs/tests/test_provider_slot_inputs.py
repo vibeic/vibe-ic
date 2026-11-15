@@ -1,4 +1,3 @@
-"""Provider slot binding through the existing declaration and Chip consumers."""
 import json
 import os
 from pathlib import Path
