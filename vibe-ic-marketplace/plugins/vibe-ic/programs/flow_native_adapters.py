@@ -133,6 +133,8 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
         netlist = state.get("nl") if state is not None else None
         if not netlist or not Path(netlist).is_file():
             return commands.result(detail="Implemented CDC needs the native State netlist and Liberty models.")
+        from flow_native_verification import hierarchy_netlist
+        netlist = hierarchy_netlist(directory, netlist, Path(netlist).read_text(), config)[0]
         text = Path(netlist).read_text()
         used = netlist_used_cells(text)
         liberty, pad_liberty, functional_liberty = [], set(), set()

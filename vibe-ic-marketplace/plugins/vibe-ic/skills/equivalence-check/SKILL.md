@@ -47,6 +47,19 @@ Use the native verdict and complete proof population. Keep the enclosing
 runner's exit status separate: another unmeasured row can make that runner
 exit nonzero while the native equivalence row passes.
 
+## Captured rule
+
+Read a hardened child's own netlist on both sides of its parent's proof,
+with the parameters that were applied during hardening. Physical-only taps,
+fill and end caps inside that netlist need empty module definitions when
+their LEF class declares that role and no functional model exists. After
+flattening, delete their instances and the empty modules before partitioning.
+Yosys requires `delete =<module>` to select an empty module; supplying only
+the definition leaves EQY unable to match it. The retained hierarchical run
+proved all 9,199 partitions, including 65 gold-X partitions, with zero
+unproved against the original zero limit. Native LVS still judges physical
+connectivity. Unmeasured child simulation or power remains unmeasured.
+
 ## When to use
 
 - Post-synthesis (RTL ↔ synth netlist)
