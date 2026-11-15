@@ -1120,6 +1120,48 @@ def _observe_gls_clocks(trace, clocks_s, diagnostics="", results_xml=None,
     return result
 
 
+def canonical_gls_sdc(directory, state, config, sdc, commands=None):
+    """Let the native STA reader resolve Tcl before bench clock/delay binding."""
+    from librelane.config import Config
+    from librelane.state import DesignFormat, State
+    from librelane.steps.openroad import OpenROADStep
+
+    directory = Path(directory) / "native_sdc"
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / "export_sdc.tcl"
+    script.write_text("source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
+                      "read_current_odb\nwrite_views\n")
+
+    class ExportSDC(OpenROADStep):
+        id = "Vibeic.GLSCanonicalSDC"
+        inputs = [DesignFormat.ODB]
+        outputs = [DesignFormat.SDC]
+
+        def get_script_path(self):
+            return str(script)
+
+        def run_subprocess(self, cmd, *args, **kwargs):
+            started, code, log = time.perf_counter(), None, None
+            try:
+                result = super().run_subprocess(cmd, *args, **kwargs)
+                code, log = result["returncode"], result["log_path"]
+                return result
+            except subprocess.CalledProcessError as exc:
+                code = exc.returncode
+                raise
+            finally:
+                if commands is not None and code is not None:
+                    seconds = time.perf_counter() - started
+                    commands.seconds += seconds
+                    commands.records.append({"command": list(map(str, cmd)), "exit_code": code,
+                        "log": str(log or directory / "glscanonicalsdc.log"), "seconds": seconds})
+
+    native = ExportSDC(Config(config).copy(PNR_SDC_FILE=str(sdc)),
+                       State.load(dict(state), validate_path=False))
+    output = native.start(step_dir=str(directory))
+    return Path(str(output[DesignFormat.SDC]))
+
+
 def gls(project, directory, tool, commands, *, state, config):
     if tool.get("functional_simulator") == "verilator":
         from gls_workload import run
@@ -1199,6 +1241,12 @@ def gls(project, directory, tool, commands, *, state, config):
     if unresolved or closure["clashes"]:
         return commands.result(detail=f"GLS cell models incomplete: unresolved={unresolved}, "
             f"clashes={closure['clashes']}.")
+    if sdc and state.get("odb"):
+        from librelane.steps import StepError, StepException
+        try:
+            sdc = canonical_gls_sdc(directory, state, config, sdc, commands)
+        except (StepError, StepException) as exc:
+            return commands.result(reports=list((directory / "native_sdc").glob("*.log")), detail=str(exc))
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     rows, reports = [], [stub_file]
