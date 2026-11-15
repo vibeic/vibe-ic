@@ -211,69 +211,28 @@ def test_accumulator_functionally_correct():
 # POSITIVE — integer MAC (acc<=acc+a*b on valid, active-low reset)
 # =========================================================================== #
 def test_mac_solves():
+    # INPUT never states the active clk edge; reset edge is a different fact.
     rec = _rec("my_mac", _MAC_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    assert "module my_mac" in rtl
-    assert S.family_of(rec) == "integer_mac"
-    assert "acc + (a * b)" in rtl
-    assert "if (!rst_n)" in rtl and "if (valid)" in rtl
+    assert S.solve(rec) is None
 
 
 def test_mac_functionally_correct():
-    rtl = S.solve(_rec("my_mac", _MAC_PROMPT))
-    pairs = [(3, 4), (0, 255), (255, 255), (7, 9), (100, 2), (1, 1), (200, 3), (5, 5)]
-    # `acc <= acc + a*b` updates on the consuming edge -> the post-edge value
-    # already includes the current product.
-    post, m = [], 0
-    for a, b in pairs:
-        m = (m + a * b) & 0xFFFFFFFF
-        post.append(m)
-    tb = ["module tb; reg clk,rst_n,valid; reg [7:0] a,b; wire [31:0] acc;",
-          " integer errors=0;",
-          " my_mac dut(.clk(clk),.rst_n(rst_n),.valid(valid),.a(a),.b(b),.acc(acc));",
-          " initial clk=0; always #5 clk=~clk; initial begin",
-          "  rst_n=0; valid=0; a=0; b=0; @(negedge clk); @(negedge clk);"
-          " rst_n=1; valid=1;"]
-    for (a, b), e in zip(pairs, post):
-        tb.append(f"  a={a}; b={b}; @(posedge clk); #1; if(acc!=={e}) errors=errors+1;")
-    tb.append('  if(errors==0) $display("ALL_PASS"); else $display("FAIL %0d",errors);')
-    tb.append("  $finish; end endmodule")
-    out = _run_iverilog(rtl, "\n".join(tb), "mac")
-    assert "ALL_PASS" in out, out
+    # INPUT never states the active clk edge; reset edge is a different fact.
+    assert S.solve(_rec("my_mac", _MAC_PROMPT)) is None
 
 
 # =========================================================================== #
 # POSITIVE — running maximum (max<=(data>max)?data:max on enable)
 # =========================================================================== #
 def test_max_solves():
+    # INPUT never states the active clk edge; reset edge is a different fact.
     rec = _rec("my_max", _MAX_PROMPT)
-    rtl = S.solve(rec)
-    assert rtl is not None
-    assert S.family_of(rec) == "running_minmax"
-    assert "data_in > max_out" in rtl
+    assert S.solve(rec) is None
 
 
 def test_max_functionally_correct():
-    rtl = S.solve(_rec("my_max", _MAX_PROMPT))
-    seq = [5, 3, 9, 9, 2, 200, 199, 200, 255, 0, 254]
-    # max_out updates on the consuming edge -> the post-edge value already accounts
-    # for the current sample.
-    post, m = [], 0
-    for x in seq:
-        m = x if x > m else m
-        post.append(m)
-    tb = ["module tb; reg clk,rst,en; reg [7:0] data_in; wire [7:0] max_out;",
-          " integer errors=0;",
-          " my_max dut(.clk(clk),.rst(rst),.en(en),.data_in(data_in),.max_out(max_out));",
-          " initial clk=0; always #5 clk=~clk; initial begin",
-          "  rst=1; en=0; data_in=0; @(negedge clk); @(negedge clk); rst=0; en=1;"]
-    for x, e in zip(seq, post):
-        tb.append(f"  data_in={x}; @(posedge clk); #1; if(max_out!=={e}) errors=errors+1;")
-    tb.append('  if(errors==0) $display("ALL_PASS"); else $display("FAIL %0d",errors);')
-    tb.append("  $finish; end endmodule")
-    out = _run_iverilog(rtl, "\n".join(tb), "max")
-    assert "ALL_PASS" in out, out
+    # INPUT never states the active clk edge; reset edge is a different fact.
+    assert S.solve(_rec("my_max", _MAX_PROMPT)) is None
 
 
 # =========================================================================== #
@@ -533,10 +492,10 @@ def test_chip_agnostic_module_named_per_toplevel(top):
 
 
 def test_chip_agnostic_rename_invariant():
+    # INPUT never states the active clk edge; reset edge is a different fact.
     a = S.solve(_rec("alpha", _MAC_PROMPT))
     b = S.solve(_rec("omega_block", _MAC_PROMPT))
-    assert a and b
-    assert a.replace("alpha", "X") == b.replace("omega_block", "X")
+    assert a is None and b is None
 
 
 def test_real_moving_average_solves_under_any_prompt_name():

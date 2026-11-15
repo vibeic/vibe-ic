@@ -89,7 +89,8 @@ def test_generate_is_deterministic():
          "  A (out=0) --in=0--> B\n  A (out=0) --in=1--> A\n")
     k1, r1 = R.generate(p, "TopModule")
     k2, r2 = R.generate(p, "TopModule")
-    assert k1 == k2 and r1 == r2 and k1 == "fsm_transition_table"
+    # INPUT: "reset is active-high synchronous" does not select an active clk edge.
+    assert k1 == k2 and r1 == r2 and (k1, r1) == (None, None)
 
 
 def test_no_unexpected_multifire_on_real_dataset():

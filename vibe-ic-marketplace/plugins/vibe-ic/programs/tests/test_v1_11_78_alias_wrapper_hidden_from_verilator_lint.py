@@ -1,27 +1,7 @@
 #!/usr/bin/env python3
-"""An alias wrapper must be INVISIBLE to Verilator and VISIBLE to iverilog.
+"""Explicit input-declared adapters stay visible to native frontends.
 
-WHY (measured, 2026-08-24 cvdp-open run, 302 problems). `cvdp_gate` appends thin
-pass-through alias wrappers so the official scorer's `iverilog -s <top>` binds
-whatever name the hidden harness picked. `tb_toplevel_alias`'s own
-docstring called them "dead code the scorer's `-s <top>` never elaborates, so
-they are harmless". They are not.
-
-A wrapper is instantiated by NOTHING, so `verilator --lint-only -Wall` reports
-MULTITOP for it — and DECLFILENAME too when a wrapper is the file's first
-module. Verilator exits non-zero on ANY warning under -Wall, so a problem whose
-harness runs a scored `lint` service fails on the wrapper alone, whatever the
-author wrote. In that run MULTITOP appeared in 22 of the 23 cid007 lint
-failures and DECLFILENAME in 21; deleting only the wrappers from
-`binary_to_gray_0013` turned the harness's own lint command to EXIT=0.
-
-The fix is a `ifndef VERILATOR guard. It is sound because verilator is only ever
-the LINTER in this track, never the simulator — every harness `.env` sets
-`SIM = icarus` — while iverilog and yosys do not define VERILATOR and therefore
-still see the wrapper.
-
-These tests assert the PROPERTY (which tool sees the wrapper), not the emitted
-string, so a future reformat of the wrapper cannot silently drop the guard.
+No particular benchmark simulator or hidden top is assumed.
 """
 import os
 import re
@@ -58,13 +38,11 @@ def _strip_ifndef_verilator(text):
     return re.sub(r"(?ms)^`ifndef\s+VERILATOR\b.*?^`endif\s*$", "", text)
 
 
-def test_alias_wrapper_is_guarded_from_verilator():
-    """With VERILATOR defined, the wrapper is gone and the author module stays."""
+def test_explicit_alias_wrapper_is_visible_to_verilator():
+    """With VERILATOR defined, both supplied interface and author module stay."""
     out = _aliased()
     seen_by_verilator = _mods(_strip_ifndef_verilator(out))
-    assert _ALIAS not in seen_by_verilator, (
-        "the alias wrapper survives into Verilator's view — it will be reported "
-        "as MULTITOP and fail any `--lint-only -Wall` harness")
+    assert _ALIAS in seen_by_verilator
     assert "binary_to_gray" in seen_by_verilator, (
         "the guard swallowed the AUTHOR's module — the guard must cover only "
         "the appended wrapper")

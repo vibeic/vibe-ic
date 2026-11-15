@@ -321,7 +321,7 @@ def _native_top_ports(project: Path, *, rtl: Optional[List[Path]] = None,
             files, top, parameters = resolve_rtl_inputs(project)
         else:
             files = rtl
-            parameters = design_parameters(project)
+            parameters = design_parameters(project, top=top)
     except (FileNotFoundError, ValueError) as error:
         return None, [], str(error)
     directory = project / "reports/phase2/professional_interface"

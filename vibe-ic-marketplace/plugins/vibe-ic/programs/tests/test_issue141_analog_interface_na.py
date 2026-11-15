@@ -55,8 +55,16 @@ _CONV_DIGITAL_IFACE = [
 def _mk_project(tmp_path: Path, ports: list, with_blocks: bool = True) -> Path:
     gd = tmp_path / "phase1" / "generated_docs"
     gd.mkdir(parents=True)
+    for stem, document in {
+        "L3_CMD_PROTOCOL": {"opcodes": []},
+        "L4_REGMAP": {"registers": []},
+        "L5_ADI_SPEC": {"analog_blocks": []},
+        "L6_CONTROL_LOGIC": {"fsm_states": [], "fsm_machines": [], "pipeline_stages": []},
+    }.items():
+        (gd / f"{stem}.json").write_text(json.dumps(document))
     (gd / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
-        "top_module": "dut", "top_ports": ports}))
+        "top_module": "dut", "top_ports": ports,
+        "internal_wires": [], "memories": [], "memory_map": []}))
     if with_blocks:
         ad = tmp_path / "phase3" / "analog"
         ad.mkdir(parents=True)
@@ -89,6 +97,14 @@ def test_classifier_no_l9_is_failsafe_false(tmp_path):
     absent, _reason, ev = AIC.digital_datapath_absent(tmp_path)
     assert absent is False               # cannot assert → keep RTL
     assert ev["n_ports"] == 0
+
+
+def test_classifier_all_analog_missing_behavior_is_failsafe_false(tmp_path):
+    project = _mk_project(tmp_path, _ADC_ALL_ANALOG)
+    (project / "phase1/generated_docs/L4_REGMAP.json").unlink()
+    absent, _reason, evidence = AIC.digital_datapath_absent(project)
+    assert absent is False
+    assert evidence["digital_datapath_absent"] is False
 
 
 def test_classifier_cli_exit_codes(tmp_path):

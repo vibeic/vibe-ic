@@ -1036,11 +1036,11 @@ def parse_atpg_coverage(cov_text: str, atpg_log: str, atpg_exit: int) -> dict:
         (spm × ihp-sg13g2): ``len(faultPoints) == 1000`` == the value the
         stdout scrape reports, so the two channels agree exactly.
       * ``coverage_measured`` is stated explicitly, and requires ALL of
-        rc==0, a coverage number from a NAMED source, a non-zero coverage and
+        rc==0, a valid coverage number from a NAMED source and
         a non-empty fault universe — so an engine that could not elaborate the
         netlist (no cell model, generic netlist, DFF-detect failure) still
-        reports False and keeps its honest disclosed capability gap. A 0% from
-        a non-run is NOT a measurement.
+        reports False and keeps its honest disclosed capability gap. A measured
+        0% is valid; an absent coverage value is not.
 
     ``coverage_source`` / ``faults_total_source`` name the channel each number
     came from so a reviewer can tell a parsed number from a counted one.
@@ -1059,12 +1059,12 @@ def parse_atpg_coverage(cov_text: str, atpg_log: str, atpg_exit: int) -> dict:
             coverage_source = "fault_coverage_metadata_yaml:ratio"
 
     # Fallbacks from stdout log
-    if coverage_ratio == 0.0:
+    if coverage_source is None:
         m = re.search(r"Final coverage:\s*([0-9.]+)\s*%", atpg_log)
         if m:
             coverage_ratio = float(m.group(1))
             coverage_source = "atpg_stdout:Final coverage"
-    if coverage_ratio == 0.0:
+    if coverage_source is None:
         m = re.search(r"[Cc]overage[^0-9]*([0-9.]+)\s*%", atpg_log)
         if m:
             coverage_ratio = float(m.group(1))
@@ -1092,7 +1092,7 @@ def parse_atpg_coverage(cov_text: str, atpg_log: str, atpg_exit: int) -> dict:
         "faults_total_source": faults_total_source,
         "coverage_measured": bool(
             atpg_exit == 0 and coverage_source is not None
-            and coverage_ratio > 0.0 and faults_total > 0),
+            and 0 <= coverage_ratio <= 100 and faults_total > 0),
     }
 
 
@@ -1775,8 +1775,9 @@ def run_transition_atpg(project: Path,
 
 def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
                         coverage_ratio: float, faults_covered: int,
-                        faults_total: int, min_coverage: float,
-                        trans_line: str, cov_out: str, tv_out: str) -> None:
+                        faults_total: int, min_coverage: float | None,
+                        trans_line: str, cov_out: str, tv_out: str,
+                        coverage_measured: bool = True, native_exit: int = 0) -> None:
     """Write the human-readable stuck-at coverage report (atpg_coverage.rpt).
 
     Factored out of run_fault so the CONTRACT-NAMED report can be written twice:
@@ -1784,6 +1785,15 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
     version once the (independent, long-running) transition pass has resolved.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    target = "not declared" if min_coverage is None else f"{min_coverage:.2f}"
+    if native_exit:
+        result = "FAIL"
+    elif not coverage_measured or faults_total <= 0 or not 0 <= coverage_ratio <= 100:
+        result = "NOT_MEASURED"
+    elif min_coverage is None:
+        result = "OBSERVED"
+    else:
+        result = "PASS" if coverage_ratio >= min_coverage else "FAIL"
     path.write_text(
         "Fault ATPG Coverage Report\n"
         "==========================\n"
@@ -1792,8 +1802,8 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
         f"PDK           : {pdk}\n"
         f"Stuck-at %    : {coverage_ratio:.2f}\n"
         f"Covered / Total: {faults_covered} / {faults_total}\n"
-        f"Target (min)  : {min_coverage:.2f}\n"
-        f"Result        : {'PASS' if coverage_ratio >= min_coverage else 'FAIL'}\n"
+        f"Target (min)  : {target}\n"
+        f"Result        : {result}\n"
         f"{trans_line}"
         "\n"
         f"(coverage metadata: {cov_out})\n"
@@ -1817,7 +1827,7 @@ def run_fault(
     netlist_rel: str,
     clock: str,
     pdk: str,
-    min_coverage: float,
+    min_coverage: float | None,
     tv_count: int,
     pdk_dir: Path | None = None,
     reset: str | None = None,
@@ -1828,6 +1838,8 @@ def run_fault(
     cell_model_override: str | None = None,
     dff_cells_override: str | None = None,
     json_out: "Path | str | None" = None,
+    bypassing: list[str] | None = None,
+    capture_reset_level: int | None = None,
 ) -> tuple[int, dict]:
     """Run Fault cut+atpg in the Docker container. Returns (exit, report_dict).
 
@@ -1837,6 +1849,11 @@ def run_fault(
     dff_cells_override  : explicit `fault cut --dff` list. When None, the flop
         cells are auto-detected from the netlist and unioned with the PDK-config
         seed (detect_dff_cells + merge_dff_cells)."""
+    if capture_reset_level is not None and (
+            type(capture_reset_level) is not int or capture_reset_level not in (0, 1)
+            or not reset or not reset.strip()):
+        return 2, {"error": "capture reset requires an explicit reset and a binary level"}
+
     # ATPG needs the TECH-MAPPED netlist — self-heal a generic-unmapped one
     # to the mapped `<top>_synth.v` sibling (fixes the DFT step handing over
     # phase2/stage2/synth/netlist.v, which is the generic LEC netlist).
@@ -2077,13 +2094,26 @@ def run_fault(
     # decision, and unconditional is WRONG in the synchronous case — it is the
     # exact defect v1.8.43 fixed. Corrected here.
     _bypass_name, _bypass_note = _atpg_reset_bypass_name(Path(cut_abs), reset, clock)
+    normal_fixed = {}
+    if capture_reset_level is not None and _bypass_name == _ATPG_NO_RESET_BYPASS:
+        import transition_fault_atpg_run as tdf
+        active_cut = project / (async_obs or {}).get("atpg_netlist", cut_out)
+        _top, primary_inputs, _outputs, _pairs = tdf.parse_cut_ports(active_cut.read_text())
+        if any(name.lstrip("\\") == reset.strip().lstrip("\\") for name, _ in primary_inputs):
+            normal_fixed[reset.strip()] = capture_reset_level
     atpg_cmd += ["--reset", _bypass_name]
     if reset_active_low and _bypass_name != _ATPG_NO_RESET_BYPASS:
         atpg_cmd += ["--reset-active-low"]
+    for control in bypassing or []:
+        atpg_cmd += ["--bypassing", shlex.quote(control)]
+    for name, level in normal_fixed.items():
+        atpg_cmd += ["--fixed-input", shlex.quote(f"{name}={level}")]
+    generation_target = min_coverage
+    if generation_target is not None:
+        atpg_cmd += ["-m", str(generation_target)]
     atpg_cmd += [
         "-o", f"/work/{tv_out}",
         "--output-coverage-metadata", f"/work/{cov_out}",
-        "-m", str(min_coverage),
         "-v", str(tv_count),
         cut_abs,
     ]
@@ -2287,6 +2317,7 @@ def run_fault(
     output_activation_recovery = None
 
     def _assemble_report(transition_block):
+        measured = ec == 0 and coverage_measured and faults_total > 0 and 0 <= coverage_ratio <= 100
         rep = {
             "tool": "fault",
             "clock": clock,
@@ -2336,13 +2367,15 @@ def run_fault(
             "faults_total": faults_total,
             # DFT_FCC / 11-d3 — the producer DECLARES whether this is a real
             # measurement, and names the artefact each number came from.
-            "coverage_measured": coverage_measured,
+            "coverage_measured": measured,
             "coverage_source": coverage_source,
             "faults_total_source": faults_total_source,
             "cell_model": cell_model,
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
-            "stuck_at_ge_target": coverage_ratio >= min_coverage,
+            "generation_target_pct": generation_target,
+            "bypassed_inputs": list(bypassing or []),
+            "stuck_at_ge_target": None if min_coverage is None or not measured else coverage_ratio >= min_coverage,
             "atpg_exit": ec,
             # Retry history + crash classification, so a consumer can tell "the
             # engine crashed" from "the engine answered".
@@ -2397,13 +2430,14 @@ def run_fault(
         project / rpt_out, clock=clock, netlist_rel=netlist_rel, pdk=pdk,
         coverage_ratio=coverage_ratio, faults_covered=faults_covered,
         faults_total=faults_total, min_coverage=min_coverage,
-        trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out)
+        trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out,
+        coverage_measured=coverage_measured, native_exit=ec)
     _write_coverage_json(json_out_path, _assemble_report(None))
 
     # Preserve the completed random-pattern measurement above before trying
     # directed stimulus. SAT supplies patterns, never a detection count or an
     # untestable-fault exclusion. Fault regrades from zero on the same sites.
-    if ec == 0 and coverage_measured and coverage_ratio < min_coverage:
+    if ec == 0 and coverage_measured and generation_target is not None and coverage_ratio < generation_target:
         try:
             import yaml
             import fault_output_activation as activation
@@ -2422,8 +2456,9 @@ def run_fault(
                         project, cut_rel=cut_out, tv_rel=tv_out,
                         coverage_rel=cov_out, liberty=_activation_lib,
                         cell_model=eff_cell_model, clock=clock,
-                        target=min_coverage,
-                        mounted_root=_activation_root,
+                        target=generation_target,
+                        mounted_root=_activation_root, bypassing=bypassing,
+                        fixed_inputs=normal_fixed,
                         execute=lambda argv: _run_docker(
                             project, argv, pdk_dir=pdk_dir, supervised=True))
                     if output_activation_recovery["verdict"] == "RECOVERED":
@@ -2460,7 +2495,8 @@ def run_fault(
             project / rpt_out, clock=clock, netlist_rel=netlist_rel, pdk=pdk,
             coverage_ratio=coverage_ratio, faults_covered=faults_covered,
             faults_total=faults_total, min_coverage=min_coverage,
-            trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out)
+            trans_line=_pending_trans, cov_out=cov_out, tv_out=tv_out,
+            coverage_measured=coverage_measured, native_exit=ec)
         _write_coverage_json(json_out_path, _assemble_report(None))
 
     # ── Transition (at-speed) fault model — SECOND model, own target ──
@@ -2498,7 +2534,8 @@ def run_fault(
         project / rpt_out, clock=clock, netlist_rel=netlist_rel, pdk=pdk,
         coverage_ratio=coverage_ratio, faults_covered=faults_covered,
         faults_total=faults_total, min_coverage=min_coverage,
-        trans_line=trans_line, cov_out=cov_out, tv_out=tv_out)
+        trans_line=trans_line, cov_out=cov_out, tv_out=tv_out,
+        coverage_measured=coverage_measured, native_exit=ec)
 
     # ── `scan_netlist.v` IS NOT THIS PROGRAM'S TO WRITE ────────────────────
     # This used to be:
@@ -2529,6 +2566,12 @@ def run_fault(
     report = _assemble_report(transition)
     _write_coverage_json(json_out_path, report)
 
+    if ec:
+        return 1, report
+    if not report["coverage_measured"]:
+        return 2, report
+    if min_coverage is None:
+        return 0, report
     return (0 if report["stuck_at_ge_target"] else 1), report
 
 
@@ -2540,6 +2583,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--clock", required=True, help="Clock signal name (e.g. clk_i)")
     p.add_argument("--reset", help="Reset signal name (optional)")
     p.add_argument("--reset-active-low", action="store_true", help="Reset is active low")
+    p.add_argument("--capture-reset-level", type=int, choices=(0, 1), default=None,
+                   help="Documented reset value during functional capture; preserve normal input fault sites.")
     # ORGANIC #410 — the default used to be a REAL PDK
     # (`COMMERCIAL_PDK_ID or "sky130"`). A caller that could not attribute its
     # netlist simply omitted the flag, and this default then resolved ANOTHER
@@ -2570,11 +2615,14 @@ def main(argv: list[str] | None = None) -> int:
                         "`fault cut --dff`. When omitted, the flop cells are "
                         "auto-detected from the netlist (DFF/SDFF families) and "
                         "unioned with the PDK-config seed.")
-    p.add_argument("--min-coverage", type=float, default=FOUNDRY_STUCK_AT_DEFAULT,
+    coverage = p.add_mutually_exclusive_group()
+    coverage.add_argument("--min-coverage", type=float, default=FOUNDRY_STUCK_AT_DEFAULT,
                    help="Minimum stuck-at coverage %% required — FOUNDRY-GRADE "
                         f"default {FOUNDRY_STUCK_AT_DEFAULT:.0f}%% "
                         "(set 98 for the aggressive target). Below the target "
                         "the run FAILs (exit 1).")
+    coverage.add_argument("--observe-only", action="store_true",
+                          help="Report coverage without an acceptance target; keep the native pattern-search objective.")
     p.add_argument("--transition-target", type=float,
                    default=FOUNDRY_TRANSITION_DEFAULT,
                    help="Minimum transition (at-speed) coverage %% target "
@@ -2584,6 +2632,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-transition", action="store_true",
                    help="Skip the transition (at-speed) fault-model pass "
                         "entirely (stuck-at only).")
+    p.add_argument("--bypassing", action="append", default=[],
+                   help="Pass a documented fixed input, NAME=0 or NAME=1, to native Fault; repeat for multiple inputs.")
     p.add_argument("--tv-count", type=int, default=100,
                    help="Initial test-vector batch size (default 100)")
     p.add_argument("--json", help="Write report JSON to this path "
@@ -2623,7 +2673,7 @@ def main(argv: list[str] | None = None) -> int:
         netlist_rel=args.netlist,
         clock=args.clock,
         pdk=args.pdk,
-        min_coverage=args.min_coverage,
+        min_coverage=None if args.observe_only else args.min_coverage,
         tv_count=args.tv_count,
         pdk_dir=pdk_dir,
         reset=args.reset,
@@ -2633,6 +2683,8 @@ def main(argv: list[str] | None = None) -> int:
         cell_model_override=args.cell_model_path,
         dff_cells_override=args.dff_cells,
         json_out=json_path,
+        bypassing=args.bypassing,
+        capture_reset_level=args.capture_reset_level,
     )
 
     # Idempotent safety net: run_fault writes coverage.json itself on every path
@@ -2645,7 +2697,8 @@ def main(argv: list[str] | None = None) -> int:
 
     cov = report.get("coverage_pct", 0.0)
     target = report.get("target_pct", 0.0)
-    print(f"fault_atpg_run: stuck-at coverage={cov:.2f}%  target={target:.2f}%  "
+    target_text = "not declared" if target is None else f"{target:.2f}%"
+    print(f"fault_atpg_run: stuck-at coverage={cov:.2f}%  target={target_text}  "
           f"stuck_at_ge_target={report.get('stuck_at_ge_target', False)}")
     tr = report.get("transition")
     if tr is not None:

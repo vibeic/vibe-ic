@@ -208,6 +208,12 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     if "has_digital" not in explicit and profile.get("is_pure_analog") is True:
         features["has_digital"] = bool(profile.get("is_data_converter") or profile.get("is_mixed_signal"))
         sources["has_digital"] = "reports/ic_class.json#/is_pure_analog,is_data_converter,is_mixed_signal"
+    if features.get("has_analog") and "has_digital" not in explicit:
+        from analog_interface_classify import digital_datapath_absent
+        absent, reason, _ = digital_datapath_absent(project)
+        if absent:
+            features["has_digital"] = False
+            sources["has_digital"] = reason
     observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
             "isolation_cells", "level_shifters")
     observe("requires_scan", "L20", "scan_required", "scan_chains")
@@ -242,7 +248,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                     hard_ip=target == "ip_hardmacro", rtl_only=target == "rtl")
     if "requires_cts" not in explicit:
         features["requires_cts"] = bool(
-            (features["ic"] or features["hard_ip"] or features.get("assembly_only"))
+            features["has_digital"] and (features["ic"] or features["hard_ip"] or features.get("assembly_only"))
             and (read_json(docs / "L8_TIMING_WAVEFORM.json").get("clock_domains")
                  or read_json(docs / "L8_RTL_CONSTANTS.json").get("clock_domains")))
         if features["requires_cts"]:
@@ -438,20 +444,29 @@ class NativeChain:
         from librelane.steps import Step, StepError, StepException
         for module in tool.get("imports", []):
             importlib.import_module(module)
+        repeat = tool.get("repeat_while_changed", {})
+
         def planned():
-            # A repair whose own reroute can leave new work repeats, as the
-            # native antenna repair does, until it reports no edit.
-            repeat = tool.get("repeat_while_changed", {})
+            limit = repeat.get("rounds")
             for name in tool.get("steps", []):
                 yield name, 1
                 if repeat and name == repeat["steps"][-1]:
-                    for round_number in range(2, repeat["rounds"] + 1):
+                    round_number = 2
+                    while limit is None or round_number <= limit:
                         if result.metrics.get(repeat["metric"]) != 1 or result.exit_code:
+                            break
+                        if limit is None and any(
+                                (not call["ran"] or call.get("exit_code"))
+                                and not (call.get("native_config_disabled") or call.get("native_no_change"))
+                                for call in result.native_steps):
                             break
                         for again in repeat["steps"]:
                             yield again, round_number
+                        round_number += 1
 
         for name, round_number in planned():
+            if repeat and repeat.get("rounds") is None and name == repeat["steps"][0]:
+                result.metrics.pop(repeat["metric"], None)
             unchanged = tool.get("skip_when_unchanged", [])
             if any(name in group["steps"] and result.metrics.get(group["metric"]) == 0
                    for group in ([unchanged] if isinstance(unchanged, dict) else unchanged)):

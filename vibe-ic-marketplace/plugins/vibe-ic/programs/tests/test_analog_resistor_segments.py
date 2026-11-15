@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,92 @@ def test_long_resistors_render_as_a_series_chain_with_the_same_total_resistance(
         if card["l"] <= 100.0:
             assert after[name] == card
     assert ("R" + long_names[0] + "_s0 ") in (directory / "mod_alpha.lvs.cdl").read_text()
+
+
+def test_sizing_choice_segments_without_changing_electrical_requirements(tmp_path):
+    project, directory, result = _case(
+        tmp_path, measured={"r_per_um_ohm": 520.0, "r_end_ohm": 3.0}, **STARTUP)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert run_prog(A3, project).returncode == 0
+    before = _cards(directory)
+    spec_before = (directory / "spec.json").read_bytes()
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: 50.0}))
+    emitted = run_prog(A2, project)
+    assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+    assert run_prog(A3, project).returncode == 0
+    after = _cards(directory)
+    long_names = [name for name, card in before.items() if card["l"] > 50.0]
+    assert long_names
+    for name in long_names:
+        total, members = _chain_total_r(after, name, 520.0, 3.0)
+        assert total == pytest.approx(520.0 * before[name]["l"] + 6.0, rel=2e-5)
+        assert name not in after
+        assert all(card["l"] <= 50.0 for card in members)
+    assert (directory / "spec.json").read_bytes() == spec_before
+
+
+@pytest.mark.parametrize("choice", [0, -1, True, "50", None, float("inf"), float("nan"),
+                                    10**400, -(10**400)])
+def test_invalid_segment_sizing_choice_is_refused(tmp_path, choice):
+    project, directory, result = _case(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: choice}))
+    emitted = run_prog(A2, project)
+    assert emitted.returncode == 2, emitted.stdout + emitted.stderr
+    gap = read_json(directory / "topology_gap.json")
+    assert gap["status"] == "INVALID_SIZING_INPUT"
+    assert "finite positive number" in json.dumps(gap)
+    assert not (directory / "topology.json").exists()
+
+
+def test_finite_nonbinding_sizing_choice_keeps_the_device_graph(tmp_path):
+    project, directory, result = _case(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    before = read_json(directory / "topology.json")
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: 1e308}))
+    emitted = run_prog(A2, project)
+    assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+    after = read_json(directory / "topology.json")
+    for key in ("devices", "device_param_exprs", "constants", "knobs", "pdk_measured_params"):
+        assert after[key] == before[key]
+    assert segments.RECORD_KEY not in after
+
+
+@pytest.mark.parametrize("choice", [80.0, 100.0, 120.0])
+def test_segment_sizing_choice_preserves_document_upper_bound(tmp_path, choice):
+    project, directory, result = _case(tmp_path, ROW)
+    assert result.returncode == 0, result.stdout + result.stderr
+    spec_before = (directory / "spec.json").read_bytes()
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: choice}))
+    emitted = run_prog(A2, project)
+    if choice > ROW["target"]:
+        assert emitted.returncode != 0
+        gap = read_json(directory / "topology_gap.json")
+        assert gap["status"] == "INVALID_SIZING_INPUT"
+        assert "exceeds declared" in json.dumps(gap)
+        assert not (directory / "topology.json").exists()
+    else:
+        assert emitted.returncode == 0, emitted.stdout + emitted.stderr
+        assert read_json(directory / "topology.json")[segments.RECORD_KEY]["max_segment_um"] == choice
+    assert (directory / "spec.json").read_bytes() == spec_before
+
+
+@pytest.mark.parametrize("choice", [1e-5, 1e-320])
+def test_below_pdk_sizing_choice_emits_a_controlled_gap(tmp_path, choice):
+    project, directory, result = _case(tmp_path, measured={
+        "r_end_ohm": -0.021632088257319992,
+        "r_per_um_ohm": 520.0018720056144})
+    assert result.returncode == 0, result.stdout + result.stderr
+    spec_before = (directory / "spec.json").read_bytes()
+    (directory / "sizing_inputs.json").write_text(json.dumps({segments.FIELD: choice}))
+    emitted = subprocess.run([sys.executable, str(A2), str(project)],
+                             capture_output=True, text=True, timeout=5)
+    assert emitted.returncode == 2, emitted.stdout + emitted.stderr
+    gap = read_json(directory / "topology_gap.json")
+    assert gap["status"] == segments.NOT_REALISABLE
+    assert "minimum length" in json.dumps(gap)
+    assert not (directory / "topology.json").exists()
+    assert (directory / "spec.json").read_bytes() == spec_before
 
 
 def test_a_spec_sized_length_stays_spec_bound(tmp_path):
@@ -197,6 +284,26 @@ def test_segments_below_the_process_minimum_are_refused():
     with pytest.raises(segments.SegmentRefused) as refused:
         segments.apply(_flat_ir(200.0), 0.3, {}, a3.safe_eval, min_length_um=0.5)
     assert refused.value.status == segments.NOT_REALISABLE
+
+
+@pytest.mark.parametrize("maximum", [1e-6, 1e-5, 1e-320])
+def test_impossible_small_segment_is_refused_without_unbounded_count_search(maximum):
+    ir = _flat_ir(200.0, r_end=-0.021632088257319992)
+    ir["pdk_measured_params"]["r_per_um_ohm"] = 520.0018720056144
+    program = f'''
+import analog_resistor_segments as segments
+try:
+    segments.apply({ir!r}, {maximum!r}, {{}}, lambda expression, values: 0, min_length_um=0.5)
+except segments.SegmentRefused as exc:
+    assert exc.status == segments.NOT_REALISABLE
+    print('PDK_MINIMUM_REFUSED')
+else:
+    raise AssertionError('physically impossible segmentation was accepted')
+'''
+    result = subprocess.run([sys.executable, '-c', program], capture_output=True,
+                            text=True, timeout=3)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'PDK_MINIMUM_REFUSED' in result.stdout
 
 
 def test_a_name_collision_is_refused_rather_than_merging_two_nets():

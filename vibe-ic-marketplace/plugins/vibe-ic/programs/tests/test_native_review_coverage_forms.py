@@ -318,3 +318,22 @@ def test_wildcard_connections_cannot_invent_or_override_an_output_binding(tmp_pa
     tb = re.sub(r"neutral_ff dut\([^;]*\);", f"neutral_ff dut({connection});", tb)
     result = consumer(tmp_path, PROMPT, RTL, tb)
     assert result["status"] == "FAIL", result
+
+
+def test_a_gap_is_reported_with_the_supplied_tests_own_measurement(tmp_path):
+    """A refused review was told "no testbench supplied" about the test it had supplied."""
+    rtl = COUNTER_RTL.replace("if(count!=7)", "").replace("if(count!=0)", "")
+    tb = counter_tb()
+    result = consumer(tmp_path, COUNTER_PROMPT, rtl, tb)
+    assert result["status"] == "FAIL"
+    notes = {item["kind"]: item["coverage_note"] for item in result["blocking_gap_items"]}
+    assert notes and all(note and note != "no testbench supplied" for note in notes.values())
+    measured = {item["kind"]: item["coverage_note"] for item in coverage.run(
+        {"user_prompt": COUNTER_PROMPT}, rtl, tb, None, True)["items"] if not item["covered"]}
+    assert notes == {kind: measured[kind] for kind in notes}
+    # With no active test the catalog's statement is the true one and stays.
+    untested = bd._program_review_coverage_result(
+        COUNTER_PROMPT, {"rtl_paths": [str(tmp_path / "unit.sv")]}, [])
+    assert untested["blocking_gap_items"]
+    assert all(item["coverage_note"] == "no testbench supplied"
+               for item in untested["blocking_gap_items"])

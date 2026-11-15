@@ -126,9 +126,7 @@ def test_freq_frac_parses_stated_cycle_count_not_hardcoded():
         "The counter cycles through {N} clock cycles (MUL2_DIV_CLK = {N}).\n")
     r5 = CA.synth(base.replace("{N}", "5"), "freq_divbyfrac")
     r7 = CA.synth(base.replace("{N}", "7"), "freq_divbyfrac")
-    assert r5 is not None and r7 is not None
-    assert "MUL2_DIV_CLK = 5" in r5 and "MUL2_DIV_CLK = 7" not in r5
-    assert "MUL2_DIV_CLK = 7" in r7 and "MUL2_DIV_CLK = 5" not in r7
+    assert r5 is None and r7 is None
 
 
 def test_freq_odd_parses_stated_default_not_hardcoded():
@@ -141,8 +139,12 @@ def test_freq_odd_parses_stated_default_not_hardcoded():
         "which defaults to {N}, sets the divisor.\n")
     r3 = CA.synth(base.replace("{N}", "3"), "freq_divbyodd")
     r9 = CA.synth(base.replace("{N}", "9"), "freq_divbyodd")
-    assert r3 is not None and "NUM_DIV = 3" in r3
-    assert r9 is not None and "NUM_DIV = 9" in r9 and "NUM_DIV = 3" not in r9
+    assert r3 is None and r9 is None
+    from test_public_arithmetic_and_clock_contracts import odd_prompt
+    complete3 = CA.synth(odd_prompt("pre", default=3, module="phase_unit"), "phase_unit")
+    complete9 = CA.synth(odd_prompt("pre", default=9, module="phase_unit"), "phase_unit")
+    assert complete3 is not None and "NUM_DIV = 3" in complete3
+    assert complete9 is not None and "NUM_DIV = 9" in complete9
 
 
 # --------------------------------------------------------------------------- #
@@ -248,9 +250,84 @@ def test_native_ve_fire_set_unchanged_smoke():
         " - input clk\n - input reset\n - output q (5 bits)\n\n"
         "Build a 5-bit Galois LFSR that shifts right with taps at bit positions 5 "
         "and 3. The reset is synchronous active-high and sets the output to 5'h1.\n")
-    rtl = LF.synth(galois, "TopModule")
+    assert LF.synth(galois, "TopModule") is None
+    rtl = LF.synth(galois + " Triggered on the positive edge of clk.", "TopModule")
     assert rtl is not None and "Galois shift-right" in rtl
     # a plain combinational prompt is not in any of these families -> SKIP.
     assert SR.synth("compute a + b", "TopModule") is None
     assert CA.synth("compute a + b", "TopModule") is None
     assert LF.synth("compute a + b", "TopModule") is None
+
+
+_SYNCHRONOUS_FIBONACCI = """A 4-bit Linear Feedback Shift Register (LFSR).
+Input ports:
+ clk: clock
+ rst: active high reset
+Output ports:
+ out [3:0]: state
+The feedback XORs out[3] and out[2], then is inverted. The register is shifted
+left and inserts feedback at the LSB. On the rising edge of clk, if rst is high,
+initialize the register to zero.
+"""
+
+
+@pytest.mark.parametrize("width,output", [(4, "out"), (6, "state")])
+def test_public_fibonacci_source_preserves_synchronous_clear_and_feedback(tmp_path, width, output):
+    import deterministic_emit_chain as chain
+    if not _have_iverilog():
+        pytest.skip("Icarus Verilog is required")
+    prompt = (_SYNCHRONOUS_FIBONACCI.replace("4-bit", f"{width}-bit")
+              .replace("[3:0]", f"[{width - 1}:0]")
+              .replace("out[3]", f"out[{width - 1}]")
+              .replace("out[2]", f"out[{width - 2}]")
+              .replace("out", output))
+    kind, rtl, rejected = chain.try_emit_ex(prompt, top="feedback_unit")
+    assert kind and rtl, rejected
+    assert LF.synth(prompt, "feedback_unit") == rtl
+    design = tmp_path / "feedback_unit.sv"
+    design.write_text(rtl)
+    challenge = tmp_path / "challenge.sv"
+    challenge.write_text(f"""module challenge;
+reg clk=0, rst=0;
+wire [{width - 1}:0] value;
+reg [{width - 1}:0] expected;
+integer cycle;
+feedback_unit dut(.clk(clk), .rst(rst), .{output}(value));
+initial begin
+  #1; rst=1; #1; clk=1; #1;
+  if(value!==0) $fatal(1,"synchronous clear");
+  clk=0; rst=0; expected=0;
+  for(cycle=0;cycle<40;cycle=cycle+1) begin
+    #1; clk=1;
+    expected={{expected[{width - 2}:0], ~(expected[{width - 1}]^expected[{width - 2}])}};
+    #1; if(value!==expected) $fatal(1,"source feedback");
+    clk=0;
+  end
+  if(expected===0) $fatal(1,"reset timing control requires nonzero state");
+  #1; rst=1; #1;
+  if(value!==expected) $fatal(1,"reset changed state between clock edges");
+  clk=1; #1; if(value!==0) $fatal(1,"clocked reset");
+  $display("FIBONACCI_SOURCE_PASS"); $finish;
+end
+endmodule
+""")
+    executable = tmp_path / "simulation"
+    compiled = subprocess.run(["iverilog", "-g2012", "-s", "challenge", "-o", str(executable),
+                               str(design), str(challenge)], capture_output=True, text=True)
+    assert compiled.returncode == 0, compiled.stderr
+    simulated = subprocess.run(["vvp", str(executable)], capture_output=True, text=True)
+    assert simulated.returncode == 0, simulated.stdout + simulated.stderr
+    assert "FIBONACCI_SOURCE_PASS" in simulated.stdout
+
+
+@pytest.mark.parametrize("original,replacement", [
+    ("On the rising edge of clk, if rst is high,\ninitialize the register to zero.", ""),
+    ("then is inverted", "then is unchanged"),
+    ("shifted\nleft", "shifted\nright"),
+    ("out[2]", "out[6]"),
+    ("rst is high", "rst is low"),
+])
+def test_fibonacci_missing_or_conflicting_source_fact_declines(original, replacement):
+    prompt = _SYNCHRONOUS_FIBONACCI.replace(original, replacement)
+    assert prompt != _SYNCHRONOUS_FIBONACCI
+    assert LF.synth(prompt, "feedback_unit") is None

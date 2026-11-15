@@ -853,7 +853,7 @@ def test_a_concurrent_coordinator_refuses_the_regate(
     assert applied["rtl_sha256"] != before[0]["rtl_sha256"]
 
 
-def test_a_non_repair_candidate_cannot_be_regated(
+def test_an_incomplete_backup_candidate_cannot_be_regated(
         tmp_path, monkeypatch, capsys):
     run, task, _ = fx._task(tmp_path)
     task["candidate_origin"] = "AI_BACKUP"
@@ -877,7 +877,7 @@ def test_a_non_repair_candidate_cannot_be_regated(
     request_path = Path(run) / "regate_request_nonrepair.json"
     request_path.write_text(json.dumps(request))
     assert _resume(run, request_path) == 2
-    assert "only an AI_REPAIR" in _refusal(capsys)
+    assert "PROGRAM_REGATE_REFUSED" in _refusal(capsys)
 
 
 def test_a_symlinked_request_is_refused_without_reading_its_target(

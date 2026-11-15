@@ -310,17 +310,15 @@ reset_defaults:
     safe_to_auto: true
     source: "spec-first"
   saturating_predictor_counter:
-    value: "WEAKLY-NOT-TAKEN — 2'b01 for a 2-bit counter, generally 2^(K-1)-1 for K bits"
+    value: "WEAKLY-NOT-TAKEN (2'b01), only for unsigned two-bit branch-direction counters whose MSB predicts taken and which increment on taken"
     safe_to_auto: true
     note: >-
-      OWNER-DIRECTED house default (2026-06-23): when the spec is silent, a saturating
-      branch-predictor counter resets to weakly-not-taken. This is a GENERAL genre
-      convention (open-benchmark §4 Category-G conventional-shape-inference, the textbook
-      reset), applied + FLAGGED with a provenance comment as an implementation
-      choice, never a requirement learned from a benchmark score. Alternatives
-      (2'b00 Strongly-Not-Taken / 2'b10 Weakly-Taken)
-      are also valid in silicon; the spec's stated value, if any, always wins.
-    source: "Smith bimodal / TAGE literature; advisory predictor initialization convention"
+      Follow flow/rtl_conventions.json register_initial_value precedence: stated
+      input value, then a recognized circuit-class convention, otherwise zero.
+      This published initialization practice is a disclosed implementation
+      default, not the only valid silicon bias. Other widths and encodings have
+      no registered counter convention here. Explicit input always wins.
+    source: "https://doi.org/10.3390/jlpea15040064, section 2.2.2 (Bimodal Branch Predictor)"
   history_or_index_register:
     value: 0
     safe_to_auto: true

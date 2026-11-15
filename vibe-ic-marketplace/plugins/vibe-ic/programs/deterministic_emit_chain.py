@@ -1,30 +1,4 @@
 #!/usr/bin/env python3
-r"""deterministic_emit_chain.py — try every deterministic RTL emitter, in order.
-
-THE PROGRAM HALF OF PROGRAM-FIRST, AS A CALLABLE.
-
-The emitters existed and were good — `spec_artifact_registry` alone solves
-125/156 of one open corpus deterministically — but reaching them meant either
-running the whole runner or importing a benchmark's tier pipeline. So the same
-chain got re-assembled in `verilogeval_tier_pipeline`, `verilogeval_human_tier_
-pipeline`, `rtllm_tier_pipeline`, `cvdp_solve_pipeline` and `gates_atomic`, once
-per benchmark, each with its own order and its own idea of what counts as a
-solve. Four of those five also had the order WRONG: they demanded an
-AI-authored file first and ran the program second, overwriting it.
-
-One chain, one order, callable from anywhere:
-
-    kind, rtl = try_emit(prompt_text, ifc_text, top)
-
-`kind` names which emitter fired, or None when none did — and None is a real
-answer, not a failure. It is the handover point where the runner WAIVEs to the
-`spec-to-rtl` AI backup, which is the designed dual track.
-
-THE CONTRACT IS EXACT-OR-NOTHING. An emitter returns RTL only when the prompt is
-parse-complete for the shape it recognises. It never returns a guess: a guess
-dressed as a program result is worse than a waive, because the waive is honest
-about needing judgement and the guess is not.
-"""
 from __future__ import annotations
 
 import re
@@ -59,12 +33,6 @@ def _registry(prompt: str, ifc: str, top: str, *, contract=None) -> Tuple[Option
 
 
 def _supplemental(prompt: str, ifc: str, top: str) -> Tuple[Optional[str], Optional[str]]:
-    """Shapes the registry deliberately does not recognise.
-
-    Kept a separate module on purpose: these were added so that widening the
-    registry's recognisers could not put its existing coverage at risk. Ordered
-    AFTER the registry for the same reason.
-    """
     try:
         import fsm_vector_rtl_emit as _fve
     except ImportError:
@@ -73,32 +41,6 @@ def _supplemental(prompt: str, ifc: str, top: str) -> Tuple[Optional[str], Optio
 
 
 def _bridged_ports(prompt: str):
-    """(ins, outs) for the emitters that take an interface, or None.
-
-    NONE IS "COULD NOT LOOK", `([], [])` IS "LOOKED AND THERE ARE NO PORTS".
-    Both used to be `([], [])`, and the two are not the same event. `([], [])`
-    is the honest answer for prose that states no ports; it is a LIE when the
-    bridge or the parser was unavailable, and it is not an inert lie, because
-    `_general` passes the result straight into `general_synth` — so a prompt
-    whose ports could not be read produced an emit built as though it had none.
-    That emit is then a candidate the chain can ACCEPT. A `None` here makes the
-    interface-taking emitters SKIP instead, which waives to the AI backup: the
-    outcome the module's own contract calls the honest one.
-
-    RTLLM-dialect prose states its ports as `Input ports:` / `Output ports:`
-    description blocks, which `port_parser` (bullet/ANSI-header dialect) reads as
-    nothing. `prose_port_block_read.bridge_prompt` prepends an equivalent bullet
-    block and is a no-op on prose that has none, so this is safe on every dialect;
-    measured, it turns 0 parsed ports into >0 on 46 of the 50 RTLLM designs.
-
-    THE BRIDGED TEXT IS FOR PORT PARSING ONLY. `rtllm_tier_pipeline` also handed
-    the bridged text to `spec_artifact_registry.generate`; on today's registry
-    that is a REGRESSION, not a recovery — the registry fires on 40/50 RTLLM
-    designs from the raw prose and on only 26/50 from the bridged prose, because
-    its recognisers have since absorbed the RTLLM dialect directly and the
-    prepended bullet block breaks their anchors. So the registry keeps the raw
-    prompt, and only the interface-taking emitters see the bridge.
-    """
     try:
         import prose_port_block_read as _bridge          # noqa: PLC0415
         import port_parser as _pp                        # noqa: PLC0415
@@ -138,11 +80,6 @@ def _dff_primitive(prompt: str, ifc: str, top: str) -> Tuple[Optional[str], Opti
 
 
 def _arith_ext(prompt: str, ifc: str, top: str) -> Tuple[Optional[str], Optional[str]]:
-    """Ripple/carry adders stated as prose + an interface (RTLLM dialect).
-
-    Takes the RAW prompt for its body semantics and the BRIDGED ports for its
-    interface — the split `rtllm_tier_pipeline` used.
-    """
     try:
         import arith_ext_synth as _ax                    # noqa: PLC0415
     except ImportError:
@@ -171,39 +108,7 @@ def _general(prompt: str, ifc: str, top: str) -> Tuple[Optional[str], Optional[s
     return None, _gs.synth(prompt, ins, outs, top)
 
 
-# ORDER IS THE CONTRACT. Broadest-and-most-checked first; the supplemental
-# emitters are the fallback for what it declines. A caller that wants a
-# different order is asking for a different chain, not for a parameter.
-#
-# The order is MEASURED, not asserted. Registry-first is the invariant
-# `verilogeval_human_tier_pipeline` protected by name ("so the existing 125
-# verified Tier1 are NEVER perturbed") and it still holds: on VerilogEval,
-# `general_synth` fires on two problems the registry already solves and its emit
-# FAILS the official test on both, so promoting it ahead of the registry would
-# cost two solves. Everything below the registry is a fallback for prompts the
-# registry declines, and none of them is measured to shadow a registry hit.
 def _bit_mapping(prompt: str, ifc: str, top: str) -> Tuple[Optional[str], Optional[str]]:
-    """A public input that states its per-bit mapping COMPLETELY (vibe-ic#2215).
-
-    `spec_numeric_pack_extract` retains the conditional bit mapping the prose
-    states -- target and source slices, transform, condition, extension source,
-    preservation prohibitions -- and `bit_mapping_synth.plan` decides whether
-    what was retained is complete, consistent and supported. READY means every
-    output bit is covered, every condition has both branches, and nothing
-    contradicts a stated prohibition; anything less is REFUSED by name and this
-    returns None, which is the chain's normal handover to the next emitter and
-    then to the AI backup.
-
-    LAST IN THE CHAIN, deliberately. A prompt an earlier recogniser claims is
-    already solved by a narrower, better-measured emitter, and this must not
-    shadow one. It only reaches designs nothing else recognised.
-
-    MEASURED before wiring, on 246 distinct real `phase1_prompt.md` files on the
-    build host: 246 REFUSED, 0 would-emit. So this cannot hijack a design in
-    that corpus -- and equally, it has no positive real-corpus example yet. Its
-    positive evidence is the issue's own fixture plus renamed and re-widthed
-    variants, each generating RTL that passes its own generated test.
-    """
     try:
         import bit_mapping_synth as _synth              # noqa: PLC0415
         import spec_numeric_pack_extract as _extract    # noqa: PLC0415
@@ -216,21 +121,14 @@ def _bit_mapping(prompt: str, ifc: str, top: str) -> Tuple[Optional[str], Option
 
 
 EMITTERS: List[Tuple[str, Callable[..., Tuple[Optional[str], Optional[str]]]]] = [
+    ("bit_mapping_synth", _bit_mapping),
     ("spec_artifact_registry", _registry),
     ("fsm_vector_rtl_emit", _supplemental),
     ("moore_arrow_fsm_synth", _moore_arrow),
     ("dff_primitive_synth", _dff_primitive),
-    # Then the interface-taking prose solvers, narrowest cue first.
     ("arith_ext_synth", _arith_ext),
     ("general_synth", _general),
-    # Last: fires only on a prompt whose per-bit mapping is stated COMPLETELY,
-    # and only where nothing narrower recognised the design.
-    ("bit_mapping_synth", _bit_mapping),
 ]
-
-
-
-
 
 
 def try_emit_ex(prompt_text: str, ifc_text: str = "", top: str = "TopModule",
@@ -313,27 +211,6 @@ def try_emit(prompt_text: str, ifc_text: str = "",
              top: str = "TopModule",
              verify: Optional[Callable[[str], bool]] = None,
              check: bool = True) -> Tuple[Optional[str], Optional[str]]:
-    """(kind, rtl) of the first emitter whose emit is ACCEPTED, or (None, None).
-
-    (None, None) means "no program produced an emit this chain will stand
-    behind" — hand to the AI backup.
-
-    FIRING IS NOT ACCEPTING. Both deleted tier pipelines drew that line and it is
-    the whole reason they could report a number: `verilogeval_human_tier_pipeline`
-    ran the registry, VERIFIED the emit against the official testbench, and moved
-    on to the next emitter when it failed; `rtllm_tier_pipeline` verified in
-    `tier1_emit_verified` and refused to call an unverified emit a solve. Taking
-    the first thing that came back was never the rule.
-
-    `verify` is that step, as a callable, because the chain has no benchmark in
-    it and must not grow one: the caller owns the oracle (compile+run against the
-    real testbench) and passes `rtl -> bool`. An emit that fails it is DISCARDED
-    and the chain continues, so a wrong early emit no longer buries a right later
-    one.
-
-    Use `try_emit_ex` when the caller needs to REPORT whether a waive was
-    "nothing recognised it" or "what it emitted was refused".
-    """
     kind, rtl, _rejected = try_emit_ex(prompt_text, ifc_text, top, verify, check)
     return kind, rtl
 
@@ -346,18 +223,6 @@ _PORT_DECL_KW = frozenset({
 
 
 def _duplicate_header_port_names(rtl: str) -> List[str]:
-    """Port names the module header declares MORE THAN ONCE, [] if none.
-
-    A legal Verilog module header cannot repeat a port name, so a duplicate is a
-    pure-syntax invariant violation with zero false positives — it happens when
-    an upstream port list was doubled (a spec restating its interface) and a
-    renderer emitted it verbatim. iverilog rejects it (`'x' has already been
-    declared`), but the runner has no testbench at rtl_gen time, so without this
-    rule the chain would stand behind an emit no compiler will ever accept.
-
-    Per comma-separated header item the port name is the LAST identifier after
-    ranges are stripped (`input wire [7:0] a` -> a; non-ANSI `a` -> a).
-    """
     txt = re.sub(r"//[^\n]*", "", rtl or "")
     txt = re.sub(r"/\*.*?\*/", " ", txt, flags=re.S)
     m = re.search(r"\bmodule\s+\w+\s*(?:#\s*\([^)]*\)\s*)?\((.*?)\)\s*;",
@@ -382,43 +247,6 @@ def _duplicate_header_port_names(rtl: str) -> List[str]:
 def _refusals(prompt_text: str, rtl: str,
               verify: Optional[Callable[[str], bool]],
               check: bool = True) -> List[str]:
-    """Why an emit that FIRED may NOT be returned as the chain's answer, [] if it
-    may. Two rules, in the order both deleted pipelines applied them:
-
-      1. `verify` — the caller's oracle. `verilogeval_human_tier_pipeline`
-         (tier1_verify) and `rtllm_tier_pipeline` (tier1_emit_verified) both
-         compiled and ran the emit against the real testbench before counting
-         it. No oracle means rule 1 ABSTAINS — it does not pass.
-      2. the conformance gate — an emit the real gate would BLOCK can never
-         reach a host testbench, so it is not a solve even when it simulates.
-         Ordered after rule 1 because a gate rule firing on RTL already known
-         wrong says nothing extra.
-
-    RULE 2 RUNS EVEN WITH NO ORACLE, which is the one place the two deleted
-    pipelines had no opinion: they always had a testbench. The runner never does,
-    and skipping the gate there would leave that path with no check at all — the
-    state this module shipped in, where `emit_would_be_blocked` stated "a
-    deterministic emit is only genuinely a solve when THIS returns []" and
-    nothing on any production path called it. Measured, the gate refuses 0 of 262
-    live emits on both VerilogEval corpora, so wiring it buys no accuracy today;
-    it costs ~0.07 s per emit and makes the claim the docstring already made
-    true. The accuracy is in rule 1.
-
-    RULE 2 CAN ALSO FAIL TO RUN, AND THAT IS A THIRD OUTCOME. It used to be
-    folded into the second: `emit_would_be_blocked` returned `[]` on an absent
-    checker, an unwritten report, an unparseable report and a timeout alike, so
-    "the gate examined this RTL and refused nothing" and "nothing examined this
-    RTL" arrived here as the same empty list — and this function reads an empty
-    list as ACCEPT. The failure direction was therefore PERMISSIVE: the one
-    state in which the chain knows least was the state in which it stood behind
-    the emit hardest. A NOT-MEASURED look is now a refusal, so the emit is
-    discarded and the chain moves to the next emitter exactly as it does for a
-    gate-blocked one, and `try_emit_ex` reports the reason instead of a bare
-    handover.
-    """
-    # Rule 0 — a SYNTAX invariant, ahead of both rules and independent of
-    # `check`: a module header that repeats a port name is not legal Verilog,
-    # so no oracle or gate verdict can rehabilitate the emit. Costs one regex.
     dups = _duplicate_header_port_names(rtl)
     if dups:
         return ["duplicate-header-port: the module header declares "
@@ -556,31 +384,6 @@ def emit_block_report(prompt_text: str, rtl: str,
 
 def emit_would_be_blocked(prompt_text: str, rtl: str,
                           timeout: int = 60) -> List[str]:
-    """The EMIT-BLOCKING conformance rules this RTL trips, [] if it is clean.
-
-    THE PARITY THAT KEEPS A DETERMINISTIC EMIT HONEST. An emit can compile,
-    simulate and still be wrong in a way the real gate catches: answer a
-    "logical right shifter" spec with a pure rotate and iverilog is perfectly
-    happy. Counting that as program-solved reports a capability the blind run
-    does not have — the gate would refuse to emit it.
-
-    So a deterministic emit is only genuinely a solve when THIS returns []. The
-    rule set is `spec_conformance_check.EMIT_BLOCKING_CONFORMANCE_RULES`, the
-    same one the gate consults, so the two cannot drift.
-
-    Was duplicated in `verilogeval_tier_pipeline` and
-    `verilogeval_human_tier_pipeline` — two copies of a check with no benchmark
-    content, reachable only by importing a benchmark's pipeline. It takes prompt
-    TEXT rather than a problem object so nothing about it is dataset-shaped.
-
-    ON A FAILURE TO LOOK IT RETURNS A NOT-MEASURED MARKER, NOT `[]`. `[]` is
-    reserved for "the gate ran and refused nothing", which is what the sentence
-    above promises a caller. Ask `emit_block_report` when you want the three
-    states apart without string-matching; this shape exists for the callers and
-    tests that ask "which rules?", and for them a NOT-MEASURED entry is the
-    honest answer to a question nothing answered. The marker is `NOT_MEASURED`
-    and is never a conformance rule name.
-    """
     look = emit_block_report(prompt_text, rtl, timeout=timeout)
     if not look.measured:
         return [f"{NOT_MEASURED}: {look.why_not}"]

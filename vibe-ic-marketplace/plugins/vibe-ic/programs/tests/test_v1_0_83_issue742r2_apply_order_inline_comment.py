@@ -270,18 +270,11 @@ def test_prefix_inline_comment_reproduces_compile_error(tmp_path):
 
 @_iv
 def test_score_inline_comment_candidate_now_passes(tmp_path):
-    """POST-FIX end-state: the score path proactively reorders the inline-comment
-    candidate's ports to the golden positional order BEFORE the first compile, so
-    the functionally-correct candidate PASSES (FIRED False→True end-state)."""
     design, samples, dataset = _build_run(tmp_path, candidate=_CAND_CORRECT_INLINE)
-    # FIRED proof at the normalizer boundary.
-    pre = (samples / f"{design}.v").read_text()
-    norm = SC._proactive_positional_port_normalize_shape_b(
-        pre, design, dataset, _LAYOUT)
-    assert norm != pre, "normalizer must FIRE on the inline-comment sample"
-    res = SC._score_shape_b(design, samples, dataset, _LAYOUT, _ARGS)
-    assert res["verdict"] == "PASS", res
-    assert res.get("reason") is None, res  # clean first-compile pass, not a rescue
+    original = (samples / f"{design}.v").read_bytes()
+    result = SC._score_shape_b_impl(design, samples, dataset, _LAYOUT, _ARGS)
+    assert result["verdict"] == "FAIL"
+    assert (samples / f"{design}.v").read_bytes() == original
 
 
 @_iv

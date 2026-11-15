@@ -1404,78 +1404,6 @@ def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
     return _Phase1PlainSpecGather("\n\n".join(chunks), tuple(sources))
 
 
-def step_leaf_typo_aliases(project: Path) -> StepResult:
-    """ORGANIC #517 — auto-emit canonical-spelling alias wrappers for any
-    emitted RTL leaf module whose name is a probable typo of a canonical
-    hardware term, so a hidden testbench instantiating EITHER spelling
-    elaborates.
-
-    This is the REAL wiring of `leaf_typo_alias_emit.py` into the flow (the
-    #517 reopen flagged that the program was dormant — referenced only by skill
-    prose). It runs over rtl/ on every phase2 invocation, so it covers BOTH the
-    deterministic generator AND AI-authored RTL (which lands before this step on
-    the post-authoring re-invoke). Best-effort + idempotent: never fails the
-    flow, and skips when the canonical module already exists (collision-safe)."""
-    t0 = time.time()
-    rtl_dir = _pl.rtl_dir(project)
-    if not rtl_dir.is_dir():
-        return StepResult("leaf_typo_aliases", "NOT_MEASURED", time.time() - t0,
-                          "no rtl/ directory yet", reason_class=_V.ReasonClass.INPUT_ABSENT)
-    try:
-        import sys as _sys
-        if str(PROGRAMS_DIR) not in _sys.path:
-            _sys.path.insert(0, str(PROGRAMS_DIR))
-        import leaf_typo_alias_emit as _lta
-    except Exception as e:  # pragma: no cover — defensive import guard
-        return StepResult("leaf_typo_aliases", "NOT_MEASURED", time.time() - t0,
-                          f"emitter unavailable: {e}", reason_class=_V.ReasonClass.EXECUTION_ERROR)
-    mod_re = re.compile(r"\bmodule\s+([A-Za-z_]\w*)\b")
-    texts: Dict[Path, str] = {}
-    existing_modules: set = set()
-    for f in sorted(rtl_dir.rglob("*")):
-        if f.suffix not in (".v", ".sv") or not f.is_file():
-            continue
-        try:
-            txt = f.read_text(errors="replace")
-        except OSError:
-            continue
-        texts[f] = txt
-        for m in mod_re.finditer(_lta._strip_comments(txt)):
-            existing_modules.add(m.group(1))
-    emitted: List[str] = []
-    out_files: List[str] = []
-    for f, txt in texts.items():
-        for m in mod_re.finditer(_lta._strip_comments(txt)):
-            leaf = m.group(1)
-            canonical = _lta.detect_leaf_typo(leaf)
-            if not canonical or canonical in existing_modules:
-                continue  # not a typo, or canonical already defined (collision-safe)
-            ports = _lta.parse_module_ports(txt, leaf)
-            if not ports:
-                continue
-            pblock, pnames = _lta.parse_module_params(txt, leaf)
-            wrapper = _lta.emit_alias_wrapper(leaf, canonical, ports,
-                                              param_block=pblock,
-                                              param_names=pnames)
-            out = rtl_dir / f"{canonical}.v"
-            try:
-                out.write_text(wrapper)
-            except OSError:
-                continue
-            existing_modules.add(canonical)
-            emitted.append(f"{leaf}->{canonical}")
-            out_files.append(str(out))
-    if emitted:
-        return StepResult("leaf_typo_aliases", "PASS", time.time() - t0,
-                          f"emitted {len(emitted)} canonical-spelling alias "
-                          f"wrapper(s): {', '.join(emitted)}", out_files)
-    # main: SKIP. No typo means no subject — the RTL itself declares this
-    # step inapplicable. `PASS` here would claim an alias wrapper was emitted.
-    return StepResult("leaf_typo_aliases", "NOT_APPLICABLE", time.time() - t0,
-                      "no leaf-name typo detected (no alias wrapper needed)",
-                      declared_by="the leaf module names in rtl/")
-
-
 _RCVAR_STRING_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 
 
@@ -2498,6 +2426,11 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
             return StepResult("rtl_gen", "PASS", time.monotonic() - started,
                               consumed.detail, list(map(str, produced)),
                               extras={"program_first": True})
+    config = _lookup_class(ic_class) or {}
+    if not supplied:
+        deferred = _analog_track_deferral(project, config, ic_class, time.time())
+        if deferred is not None:
+            return deferred
     gathered = _gather_phase1_plain_spec_text(project)
     declaration = None
     report = project.resolve() / "reports" / "spec_clarification_review.json"
@@ -2542,6 +2475,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     if top is None and interface_text:
         top = json.loads(interface_text).get("top_module")
     top = top or "chip_top"
+    rejected: list = []
     if not supplied:
         kind, rtl, rejected = chain.try_emit_ex(text, interface_text, top)
         if not rtl and not rejected:
@@ -2554,10 +2488,21 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
             rtl_dir.mkdir(parents=True, exist_ok=True)
             path = rtl_dir / (top + ".sv")
             path.write_text(rtl)
-            return StepResult("rtl_gen", "PASS", time.monotonic() - started,
-                              f"Deterministic RTL via {kind}.", [str(path)],
-                              extras={"deterministic_generator": kind, "program_first": True, **extras})
-        config = _lookup_class(ic_class) or {}
+            from rtl_hygiene_lint import autofix_uninit_registered_output
+            _, defaults = autofix_uninit_registered_output(path)
+            # Apply only an unstated convention. A startup request that this
+            # producer did not implement belongs to the existing author path;
+            # do not replace it by zero or grow another value parser here.
+            if defaults and re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?up|\bt\s*=\s*0", text, re.I):
+                path.unlink()
+                rejected.append((str(kind), ["Input startup semantics require the author; zero default not applied."]))
+            else:
+                return StepResult("rtl_gen", "PASS", time.monotonic() - started,
+                                  f"Deterministic RTL via {kind}.", [str(path)],
+                                  extras={"deterministic_generator": kind, "program_first": True,
+                                          "startup_defaults": [{"register": name, "value": 0,
+                                                                "mechanism": "initial", "source": "zero"} for name in defaults],
+                                          **extras})
         generator = config.get("rtl_gen")
         if generator:
             command = [sys.executable, str(PROGRAMS_DIR / generator), str(project),
@@ -2570,16 +2515,25 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                                   extras={"deterministic_generator": generator, "program_first": True})
             return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
                               (result.stdout + result.stderr)[-2000:] or "The generator produced no RTL.")
-        deferred = _analog_track_deferral(project, config, ic_class, time.time())
-        if deferred is not None:
-            return deferred
     skill = "catalog-glue-author" if supplied else (_lookup_class(ic_class) or {}).get("fallback_skill") or "spec-to-rtl"
     skill_hint, skill_extras = _stage_fallback_skill(project, skill)
     knowledge_hint, knowledge_extras = _stage_author_knowledge_digests(project)
+    # What the producer chain itself reported: a declared obligation no producer
+    # supports, an emit it would not stand behind, a producer that raised. A
+    # hand-over after one of those is a different event from a prompt no
+    # producer recognised. The step says which, in the fields
+    # `flow_phase_attribution.phase2_solving` reads.
+    reported = "".join(f" The producer chain reported {name}: "
+                       + "; ".join(map(str, reasons)).rstrip(". ") + "."
+                       for name, reasons in rejected)
+    refused = ({"rejected_emitters": [str(name) for name, _ in rejected],
+                "rejected_rules": sorted({str(reason) for _, reasons in rejected
+                                          for reason in reasons})} if rejected else {})
     return StepResult("rtl_gen", "PASS_WITH_WAIVERS", time.monotonic() - started,
-                      f"No deterministic producer completed this design. Invoke `{skill}`." + skill_hint + knowledge_hint,
+                      f"No deterministic producer completed this design.{reported} Invoke `{skill}`."
+                      + skill_hint + knowledge_hint,
                       extras={"fallback_skill": skill, "program_first": True,
-                              **skill_extras, **knowledge_extras})
+                              **refused, **skill_extras, **knowledge_extras})
 
 
 def _analog_track_deferral(project, config, ic_class, t0):
@@ -4823,8 +4777,8 @@ def _autoemit_chip_top_wrapper(project: Path, rtl_dir: Path,
     # skipping params, then re-read the same `(` and bump to depth=2 —
     # parameterized modules never yielded a port block. (2) per-file we
     # used to look at only the FIRST module declaration; for multi-module
-    # files (e.g. barrel_shifter.v containing helper mux2X1 first, then
-    # barrel_shifter) this picked the wrong top. Now we scan ALL module
+    # files (e.g. composite.v containing helper mux2X1 first, then
+    # main_block) this picked the wrong top. Now we scan ALL module
     # decls per file and prefer the one whose name matches file basename
     # or synth_top.
     candidates = []

@@ -11,6 +11,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flow_engine as engine
 
 
+@pytest.mark.parametrize("ran,native_status,code,expected", [
+    (True, "PASS", 0, "PASS"),
+    (True, "FAIL", 1, "FAIL"),
+    (True, "FAIL", 0, "FAIL"),
+    (True, "NOT_MEASURED", None, "NOT_MEASURED"),
+    (False, "NOT_MEASURED", None, "NOT_MEASURED"),
+])
+def test_analog_rc_spice_extraction_uses_native_producer_verdict(
+        tmp_path, ran, native_status, code, expected):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_parasitic_extraction")
+    tool = engine.ToolResult(ran, code, native_steps=[{
+        "name": "A13.block", "ran": ran, "status": native_status,
+        "exit_code": code}])
+    measured = engine.measure(row["checks"], {}, {}, {"analog_physical": True}, tmp_path)
+    assert engine.evaluate(tool, measured) == expected
+
+
 @pytest.fixture
 def physical_step_table():
     return engine.read_json(engine.TABLE)

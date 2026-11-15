@@ -1,37 +1,5 @@
 #!/usr/bin/env python3
-"""waveform_truth_table_synth.py — DETERMINISTIC combinational-waveform → RTL
-synthesizer (v1.1.38 clean-room §4.2 absorption).
-
-`waveform_table_conformance_check.py` is the CHECK (it BLOCKS a wrong sample);
-this is the SYNTH (it EMITS the right one). They share `parse_table`.
-
-ENVELOPE (PROVEN-FAITHFUL ONLY — §4.05 no-leak; SKIP, never guess, elsewhere)
-----------------------------------------------------------------------------
-Fires ONLY when ALL hold (else exit 2 = SKIP, emit nothing):
-  * the prompt declares the circuit COMBINATIONAL (the word "combinational"
-    appears AND no clock/flip-flop/sequential idiom is requested);
-  * the embedded `time ...` table has NO clock-like column (clk/clock/…);
-  * every NON-time column is a declared module port from the prompt's port list;
-  * table values are pure 0/1/x;
-  * the table is SELF-CONSISTENT: no two rows give the SAME input combination two
-    DIFFERENT (non-x) values for any output (a contradiction ⇒ not a clean
-    combinational function ⇒ SKIP).
-Outside the envelope (clock column, sequential idiom, non-binary/hex, contradiction,
-no parseable table or port list) it SKIPs — it never emits a guess, so it can
-never ship a wrong sample. Unobserved input combinations are DON'T-CARE and emit 0
-(the canonical reading; the dataset's combinational table covers every needed
-minterm — the same envelope the conformance CHECK trusts).
-
-USAGE
------
-    python3 waveform_truth_table_synth.py --prompt <prompt.txt> \\
-        --top TopModule [--out sample.sv]
-    # prints the synthesized module to stdout (and --out if given) on success
-
-EXIT CODES
-----------
-    0  synthesized + emitted (combinational table fully resolved)
-    2  SKIP — outside the proven-faithful envelope (no emit; not an error)"""
+"""Boolean and observable-state RTL from complete waveform relations."""
 from __future__ import annotations
 
 import argparse
@@ -45,6 +13,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import waveform_table_conformance_check as _wtc  # noqa: E402
+from _reset_input_semantics import event_declarations
 
 CLOCK_NAMES = _wtc.CLOCK_NAMES
 
@@ -211,6 +180,8 @@ def _synth_combinational(prompt: str, top: str = "TopModule") -> Optional[str]:
             seen[o][combo] = ov
             if prev is None and ov == '1':
                 out_one[o].append(combo)
+    if any(len(seen[o]) != (1 << len(in_cols)) for o in out_cols):
+        return None
     # Emit the module — original-case names (testbench-facing), inputs in table order.
     decl = []
     for nm in body:
@@ -268,6 +239,8 @@ def _synth_sequential_1ff(prompt: str, top: str = "TopModule") -> Optional[str]:
     if len(clk_cols) != 1:
         return None
     clk = clk_cols[0]
+    if {row["edge"] for row in event_declarations(prompt, clock_name=clk) if row["name"] == clk} != {"posedge"}:
+        return None
     if state_name not in ports or ports[state_name][0] != "output" or ports[state_name][1] != 1:
         return None
     in_cols = [c for c in body if ports.get(c, ('', 0, ''))[0] == "input" and c not in CLOCK_NAMES]
@@ -309,7 +282,7 @@ def _synth_sequential_1ff(prompt: str, top: str = "TopModule") -> Optional[str]:
             seen[combo] = ov
             if prev is None and ov == '1':
                 ones.append(combo)
-        return ones
+        return ones if len(seen) == (1 << len(in_names)) else None
 
     # next-state: (inputs,state) at posedge r -> state at the NEXT posedge
     ns_ones = []
@@ -326,6 +299,8 @@ def _synth_sequential_1ff(prompt: str, top: str = "TopModule") -> Optional[str]:
         ns_seen[combo] = ov
         if prev is None and ov == '1':
             ns_ones.append(combo)
+    if len(ns_seen) != (1 << len(ff_in)):
+        return None
     # combinational outputs: (inputs,state) at a row -> out at the SAME row
     comb_ones = {}
     for o in comb_outs:

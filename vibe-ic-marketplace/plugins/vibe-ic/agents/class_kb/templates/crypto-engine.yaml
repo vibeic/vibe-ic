@@ -1,3 +1,5 @@
+# Apply archetypes only to input-declared features. Illustrative sample values
+# are not missing task facts; retain unresolved requirements explicitly.
 # crypto-engine — register-mapped cryptographic primitive.
 # Covers block-cipher (aes), hash-function (sha256, sha3), stream-cipher (chacha), rng (trng).
 # Crypto cores typically have no L3 (no framed protocol) — L3 is OMITTED.

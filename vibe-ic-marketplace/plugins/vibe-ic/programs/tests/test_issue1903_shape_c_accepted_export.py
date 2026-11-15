@@ -424,13 +424,9 @@ def test_shape_b_route_is_preserved(tmp_path, monkeypatch):
         "NOTE: worked-example oracle SKIP (applicable, non-blocking)"]
 
 
-def test_checked_in_shape_c_sample_remains_guard_compatible(tmp_path):
-    source = require_repo(
-        "vibe-ic-marketplace", "plugins", "vibe-ic", "benchmark",
-        "canonical_samples", "verilogeval-v2", "Prob062_bugs_mux2.sv",
-    )
+def test_synthetic_shape_c_sample_remains_guard_compatible(tmp_path):
     sample = tmp_path / "sample.sv"
-    shutil.copy2(source, sample)
+    sample.write_text("module TopModule(input a, output y); assign y = a; endmodule\n")
     ok, problems = guarded_export.guard_export(sample)
     assert ok, problems
     assert "TopModule" in guarded_export._module_names(sample.read_text())

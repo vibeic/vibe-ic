@@ -253,12 +253,13 @@ def test_both_simulators_read_the_tool_subckts_with_device_lines_at_column_zero(
     deck = write(tmp_path / 'path_1.sp_1.sp',
                  '* Path\n.include "/g/models.sp"\n.include "path_1.sp_1.subckt"\n'
                  '.tran 1e-13 2e-08\n.print tran v(a)\nv1 a 0 4.5\n.end\n')
+    write(tmp_path / 'models.sp', '* available model fixture\n')
     seen = []
     monkeypatch.setattr(pst, '_docker', lambda image, project, mounts, argv, cwd, docker='docker',
                         env=None: seen.append(Path(argv[-1]).read_text())
                         or SimpleNamespace(returncode=0, stdout='', stderr=''))
     for simulator in ('xyce', 'ngspice'):
-        pst._simulate(deck, simulator, 'img', tmp_path, [], step_s=1e-11)
+        pst._simulate(deck, simulator, 'img', tmp_path, [(tmp_path, '/g')], step_s=1e-11)
         assert '.include "path_1.sp_1.run.subckt"' in seen[-1], simulator
         assert '.include "/g/models.sp"' in seen[-1]
     runnable = (tmp_path / 'path_1.sp_1.run.subckt').read_text()

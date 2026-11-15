@@ -1102,6 +1102,11 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
             "+ resistive feedback divider (Gray & Meyer ch.8; Rincon-Mora, "
             "Analog IC Design with Low-Dropout Regulators ch.2)"),
         "ports": ["vdd", "vss", "vref", "vout"],
+        "interface_pins": [
+            {"name": "vdd", "direction": "inout", "type": "power"},
+            {"name": "vss", "direction": "inout", "type": "ground"},
+            {"name": "vref", "direction": "input", "type": "analog"},
+            {"name": "vout", "direction": "output", "type": "analog"}],
         "rails": {"vdd": "vdd", "vss": "vss"},
         "internal_nets": ["nbias", "ntail", "nd1", "vg", "vfb"],
         "constants": {"l_unit": 20.0, "w_res": 0.35,
@@ -1280,9 +1285,13 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
                 "spec": "iout", "instance": "i_load", "positive": "vout", "negative": "0",
                 "fallback_cards": ["r_load vout 0 1k"],
                 "fallback_condition": "load = 1 kOhm to ground (legacy testbench condition; no source nominal output current)",
+                "fallback_current": "@r_load[i]",
             },
-            "control": ["op", "let vo = v(vout)",
-                        "echo \"MEAS vout=\" $&vo"],
+            "measurements": {
+                "vout": {"analysis": "OP", "expression": "v(vout)", "unit": "V"},
+                "iq": {"analysis": "OP", "expression": "-i(v_vdd)-({load_current})", "unit": "A"},
+            },
+            "control": ["op"],
         },
     },
 
@@ -1580,6 +1589,14 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
             "1993; Razavi, IEEE SSC Magazine 2015) with a NAND set-reset "
             "latch holding the decision across the reset phase"),
         "ports": ["vdd", "vss", "vin", "vrefp", "vrefn", "clk", "bit_out"],
+        "interface_pins": [
+            {"name": "vdd", "direction": "inout", "type": "power"},
+            {"name": "vss", "direction": "inout", "type": "ground"},
+            {"name": "vin", "direction": "input", "type": "analog"},
+            {"name": "vrefp", "direction": "input", "type": "analog"},
+            {"name": "vrefn", "direction": "input", "type": "analog"},
+            {"name": "clk", "direction": "input", "type": "analog"},
+            {"name": "bit_out", "direction": "output", "type": "analog"}],
         "rails": {"vdd": "vdd", "vss": "vss"},
         # `vcm` and the last integrator's output `vint` are INTERNAL — they
         # were pins only for as long as nothing on the block generated the
@@ -3728,6 +3745,9 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
         "analyses_implied": ["tran"],
         "testbench": {
             "supply_exprs": ["vdd", "nominal_supply_v"],
+            "measurements": {
+                "vref": {"analysis": "OP", "expression": "v(vrefp)-v(vrefn)", "unit": "V"},
+            },
             "env_exprs": {
                 "vcm_v": "supply / 2",
                 # The DECLARED reference is a differential PAIR spanning
@@ -6201,6 +6221,8 @@ def read_sizing_inputs(project: Path, block: str) -> Dict[str, Any]:
 
     Geometry uses the IR's micrometre units. This input does not waive source
     requirements or establish convergence; native measurements must do that.
+    max_resistor_segment_um chooses a contact-correct series implementation;
+    any document-declared maximum remains binding.
     """
     path = project / _CANONICAL_ANALOG / block / "sizing_inputs.json"
     if not path.is_file():
@@ -6211,22 +6233,27 @@ def read_sizing_inputs(project: Path, block: str) -> Dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise SizingInputsInvalid(f"cannot read sizing_inputs.json: {exc}") from exc
     if not isinstance(data, dict) or set(data) - {
-            "knobs", "device_parameters", "matched_gain_length_um", "topology_evidence", "rationale"}:
-        raise SizingInputsInvalid("sizing_inputs.json expects knobs, device_parameters, optional matched_gain_length_um, topology_evidence and rationale")
+            "knobs", "device_parameters", "matched_gain_length_um", _segments.FIELD, "topology_evidence", "rationale"}:
+        raise SizingInputsInvalid("sizing_inputs.json expects knobs, device_parameters, optional matched_gain_length_um or max_resistor_segment_um, topology_evidence and rationale")
     for key in ("knobs", "device_parameters"):
         if not isinstance(data.get(key, {}), dict):
             raise SizingInputsInvalid(f"sizing_inputs.{key} must be an object")
     if "topology_evidence" in data and not isinstance(data["topology_evidence"], dict):
         raise SizingInputsInvalid("sizing_inputs.topology_evidence must be an object")
-    if "matched_gain_length_um" in data:
-        _positive_sizing_number(data["matched_gain_length_um"], "matched_gain_length_um")
+    for key in ("matched_gain_length_um", _segments.FIELD):
+        if key in data:
+            _positive_sizing_number(data[key], key)
     data["input_view"] = {"path": str(path)}
     return data
 
 
 def _positive_sizing_number(value: Any, label: str) -> float:
-    if (not isinstance(value, (int, float)) or isinstance(value, bool)
-            or not math.isfinite(value) or value <= 0):
+    try:
+        valid = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                 and value > 0 and math.isfinite(value))
+    except OverflowError:
+        valid = False
+    if not valid:
         raise SizingInputsInvalid(f"{label} must be a finite positive number")
     return float(value)
 
@@ -7468,11 +7495,13 @@ def build_ir(block: str, btype: str, entry: Dict[str, Any],
     # GDS text and the Verilog view all say the SAME word as the RTL that
     # instantiates the block. See `bind_ports_to_declaration` for the rule and
     # for the measured failure that motivated it.
+    if "interface_pins" in lib:
+        ir["interface_pins"] = [dict(pin) for pin in lib["interface_pins"]]
     _declared = declared_interface_pins(project, block)
     _pmap, _prefusal = bind_ports_to_declaration(ir["ports"], _declared)
     _renames = {k: v for k, v in _pmap.items() if k != v}
     if _renames:
-        for _key in ("ports", "rails", "internal_nets", "devices",
+        for _key in ("ports", "interface_pins", "rails", "internal_nets", "devices",
                      "constants", "device_param_exprs", "measurements",
                      "testbench", "stimulus", "input_drain_cascodes", "folded_first_stage", "miller_nulling",
                      "loop_declaration", "startup_reset", "incremental_startup", "ota1_options", "ota_bias_network"):
@@ -8036,6 +8065,13 @@ def emit_for_block(project: Path, entry: Dict[str, Any],
     try:
         max_segment_um = _segments.declared_max_um(
             _read_json(Path(spec_path)) if spec_path else None)
+        chosen_segment_um = read_sizing_inputs(project, name).get(_segments.FIELD)
+        if chosen_segment_um is not None:
+            if max_segment_um is not None and chosen_segment_um > max_segment_um:
+                raise SizingInputsInvalid(
+                    f"{_segments.FIELD} sizing choice {chosen_segment_um}um "
+                    f"exceeds declared maximum {max_segment_um}um")
+            max_segment_um = chosen_segment_um
         if max_segment_um is not None:
             ir = _segments.apply(
                 ir, max_segment_um,
@@ -8045,6 +8081,9 @@ def emit_for_block(project: Path, entry: Dict[str, Any],
     except _segments.SegmentRefused as exc:
         return _gap(exc.status, [{"requirement": _segments.FIELD, "detail": str(exc)}],
                     informational)
+    except SizingInputsInvalid as exc:
+        return _gap("INVALID_SIZING_INPUT",
+                    [{"requirement": _segments.FIELD, "detail": str(exc)}], informational)
     try:
         ir = _ties.apply(ir, _ties.declared(_read_json(Path(spec_path)) if spec_path else None))
     except _ties.TieRefused as exc:

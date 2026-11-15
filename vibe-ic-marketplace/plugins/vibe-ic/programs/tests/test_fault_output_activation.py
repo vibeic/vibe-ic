@@ -161,3 +161,32 @@ def test_recovery_cannot_lower_foundry_target(tmp_path):
         activation.recover(tmp_path, cut_rel="cut.v", tv_rel="tv.json",
                            coverage_rel="c.yml", liberty="x", cell_model="x",
                            clock="clk", target=94, execute=None)
+
+
+def test_recovery_preserves_native_fixed_controls_in_sat_and_fault(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "cut.v").write_text('module core(clk,a,shift,y);\ninput clk;\ninput a;\ninput shift;\noutput y;\nassign y=a^shift;\nendmodule\n')
+    ports = lambda name, direction: {"name": name, "from": 0, "to": 0, "polarity": direction}
+    (project / "tv.json").write_text(json.dumps({"inputs": [ports("a", "input")],
+        "outputs": [ports("y", "output")], "coverageList": [{"vector": [["+", 0]]}]}))
+    (project / "coverage.yml").write_text(yaml.safe_dump({"faultPoints": ["y"],
+        "sa0Covered": [], "sa1Covered": ["y"], "ratio": .5}))
+    calls = []
+    def execute(argv):
+        calls.append(argv[0])
+        if len(calls) == 1:
+            import shlex
+            command = shlex.split(argv[0])
+            script = Path(command[command.index("-s") + 1])
+            assert "-set shift 0" in script.read_text()
+            (script.parent / "vector_0000.json").write_text(json.dumps({"signal": [
+                {"name": "a", "wave": "14"}, {"name": "shift", "wave": "04"}]}))
+            return 0, "", ""
+        assert "--bypassing shift=0" in argv[0]
+        return 1, "native regrade unavailable", ""
+    result = activation.recover(project, cut_rel="cut.v", tv_rel="tv.json", coverage_rel="coverage.yml",
+        liberty="cells.lib", cell_model="cells.v", clock="clk", target=95,
+        bypassing=["shift=0"], execute=execute, mounted_root=str(project))
+    assert len(calls) == 2
+    assert result["verdict"] == "UNMEASURED"

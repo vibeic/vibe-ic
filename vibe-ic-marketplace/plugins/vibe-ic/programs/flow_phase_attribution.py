@@ -352,9 +352,12 @@ def phase2_solving(rep: Optional[Dict[str, Any]], why: Optional[str],
             "actor": skill or "UNKNOWN",
             "emitter": None,
             "emitter_absent_reason":
-                "no deterministic emitter fired; the runner passed rtl_gen "
-                "WITH WAIVERS to "
-                f"the AI skill {skill!r} — a handover, not an emit"
+                (("the producer chain reported "
+                  + ", ".join(map(str, ex["rejected_emitters"]))
+                  + " and accepted no emit; " if ex.get("rejected_emitters")
+                  else "no deterministic emitter fired; ")
+                 + "the runner passed rtl_gen WITH WAIVERS to "
+                 f"the AI skill {skill!r} — a handover, not an emit")
                 if skill else
                 f"rtl_gen PASS_WITH_WAIVERS with no fallback_skill: "
                 f"{detail[:200]}",
