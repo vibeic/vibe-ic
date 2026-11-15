@@ -51,3 +51,24 @@ def test_only_foundry_handoff_router_window_reaches_design_release(tmp_path):
         features = engine.design_features(tmp_path, route, table)
         selected = engine.select_steps(table, route, features, None, None)
         assert ('design_release' in [row['name'] for row in selected]) == (target == 'foundry_handoff')
+
+
+def test_design_release_exports_missing_lef_with_native_step(tmp_path, monkeypatch):
+    project, name, state, _ = native_release(tmp_path, monkeypatch)
+    lef = state.get(DesignFormat.LEF)
+    state = State(state, overrides={DesignFormat.LEF: None})
+    calls = []
+
+    def export(chain, directory, tool):
+        calls.extend(tool['steps'])
+        chain.state = State(chain.state, overrides={DesignFormat.LEF: lef})
+        return engine.ToolResult(ran=True, exit_code=0)
+
+    monkeypatch.setattr(engine.NativeChain, 'execute', export)
+    row = next(row for row in engine.read_json(engine.TABLE)['steps'] if row['name'] == 'design_release')
+    config = {'DESIGN_NAME': name, 'DEFAULT_CORNER': 'nominal', 'PDK': 'sky130A', 'LIB': {}}
+    result = engine.ToolResult(**adapters.execute(project, tmp_path / 'step', row['tool'],
+        {'delivery_target': 'foundry_handoff'}, state=state, config=config))
+    assert calls == ['Magic.WriteLEF']
+    assert result.exit_code == 0, result
+    assert (project / row['tool']['destination'] / (name + '.lef')).is_file()
