@@ -25,6 +25,12 @@ def profile(project, **target):
 
 
 @pytest.fixture
+def measured_inputs(inputs, monkeypatch):
+    monkeypatch.setattr(flow_config, 'build_config', lambda *args, **kwargs: inputs[1])
+    return inputs
+
+
+@pytest.fixture
 def choices(tmp_path):
     return slots(tmp_path / 'slots', [
         ('large', [0, 0, 120, 120], [22, 22, 98, 98]),
@@ -33,8 +39,8 @@ def choices(tmp_path):
         ('core_too_small', [0, 0, 90, 100], [22, 22, 23, 23])])
 
 
-def test_recommendation_reuses_native_rules_and_measures_once(inputs, choices, monkeypatch, tmp_path):
-    project, config, native, ports, _ = inputs
+def test_recommendation_reuses_native_rules_and_measures_once(measured_inputs, choices, monkeypatch, tmp_path):
+    project, config, native, ports, _ = measured_inputs
     profile(project)
     original = copy.deepcopy(native)
     calls = []
@@ -43,7 +49,7 @@ def test_recommendation_reuses_native_rules_and_measures_once(inputs, choices, m
         calls.append(args)
         return measure(*args)
     monkeypatch.setattr(chip, '_native_core', measured)
-    result = chip.recommend_provider_slot(project, config, choices, tmp_path / 'measure')
+    result = chip.recommend_provider_slot(project, choices, tmp_path / 'measure')
     assert result['selected_slot'] == 'fit'
     assert result['mapped_cell_area_um2'] == 40
     assert result['pad_count'] == 9
@@ -61,33 +67,33 @@ def test_recommendation_reuses_native_rules_and_measures_once(inputs, choices, m
     assert [row['slot'] for row in result['candidates']] == ['small', 'core_too_small', 'fit', 'large']
 
 
-def test_missing_native_facts_do_not_recommend_a_larger_slot(inputs, choices, monkeypatch, tmp_path):
-    project, config, *_ = inputs
+def test_missing_native_facts_do_not_recommend_a_larger_slot(measured_inputs, choices, monkeypatch, tmp_path):
+    project, config, *_ = measured_inputs
     def missing(*args):
         raise FileNotFoundError('Missing native mapped core area')
     monkeypatch.setattr(chip, '_native_core', missing)
-    result = chip.recommend_provider_slot(project, config, choices, tmp_path / 'measure')
+    result = chip.recommend_provider_slot(project, choices, tmp_path / 'measure')
     assert result['selected_slot'] is None
     assert result['status'] == 'NOT_MEASURED'
     assert all(row['fits'] is None and 'Missing native' in row['reason'] for row in result['candidates'])
 
 
-def test_unknown_smaller_candidate_prevents_a_minimum_claim(inputs, choices, monkeypatch, tmp_path):
-    project, config, *_ = inputs
+def test_unknown_smaller_candidate_prevents_a_minimum_claim(measured_inputs, choices, monkeypatch, tmp_path):
+    project, config, *_ = measured_inputs
     original = chip._floorplan
     def fit(native, *args, **kwargs):
         if native['DIE_AREA'][2] == 60:
             raise FileNotFoundError('Unreadable candidate PDK data')
         return original(native, *args, **kwargs)
     monkeypatch.setattr(chip, '_floorplan', fit)
-    result = chip.recommend_provider_slot(project, config, choices, tmp_path / 'measure')
+    result = chip.recommend_provider_slot(project, choices, tmp_path / 'measure')
     assert result['selected_slot'] is None
     assert result['candidates'][0]['fits'] is None
     assert any(row['fits'] is True for row in result['candidates'])
 
 
-def test_aliases_and_equal_area_have_one_stable_choice(inputs, tmp_path):
-    project, config, *_ = inputs
+def test_aliases_and_equal_area_have_one_stable_choice(measured_inputs, tmp_path):
+    project, config, *_ = measured_inputs
     profile(project)
     root = tmp_path / 'original'
     records = slots(root, [
@@ -95,7 +101,7 @@ def test_aliases_and_equal_area_have_one_stable_choice(inputs, tmp_path):
         ('a', [0, 0, 100, 100], [22, 22, 78, 78])])
     (root / 'z.yaml').symlink_to('slot_z.yaml')
     records = submission.discover_slots(root)[0]
-    result = chip.recommend_provider_slot(project, config, records, tmp_path / 'measure')
+    result = chip.recommend_provider_slot(project, records, tmp_path / 'measure')
     assert result['selected_slot'] == 'a'
     assert [row['slot'] for row in result['candidates']] == ['a', 'z']
 
@@ -114,7 +120,7 @@ def auto_project(tmp_path, monkeypatch):
 
 
 def observed_choice(*args, **kwargs):
-    records = args[2]
+    records = args[1]
     return {'status': 'RECOMMENDED', 'selected_slot': 'fit', 'pad_count': 9,
             'mapped_cell_area_um2': 40, 'native_steps': [], 'tool_seconds': 0,
             'candidates': [{'slot': row['slot'], 'fits': row['slot'] == 'fit',
@@ -180,3 +186,78 @@ def test_explicit_slot_bypasses_recommendation(auto_project, monkeypatch, where)
     result = declarations(project)
     assert result['exit_code'] == 0
     assert finishing.provider_target(project)['technical_target']['dimensions_um'] == [60, 60]
+
+
+def test_unreadable_slot_remains_an_unknown_candidate(inputs, monkeypatch, tmp_path):
+    project, config, *_ = inputs
+    profile(project)
+    root = tmp_path / 'template'
+    slots(root, [('fit', [0, 0, 100, 100], [22, 22, 78, 78])])
+    _write(root / 'broken.yaml', '{')
+    _write(project / 'input/step_0_5ic_answers.json', json.dumps({'operator_template': {'path': str(root)}}))
+    monkeypatch.setattr(flow_config, 'build_config', lambda *args, **kwargs: config)
+    parse_reason = submission.discover_slots(root)[1]['unparsable'][0]['reason']
+    result = declarations(project)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
+    report = json.loads((project / submission.REPORT_REL).read_text())['recommendation']
+    assert report['selected_slot'] is None
+    broken = next(row for row in report['candidates'] if row['slot'] == 'broken')
+    assert broken['fits'] is None
+    assert parse_reason in broken['reason']
+
+
+def test_native_tool_failure_is_not_a_larger_slot_recommendation(auto_project, monkeypatch):
+    import subprocess
+    from librelane.steps import StepError
+
+    project, *_ = auto_project
+    def failed(project, config, directory, observe):
+        observe({'name': 'Yosys.Synthesis', 'status': 'FAIL', 'ran': True,
+                 'exit_code': 7, 'tool_seconds': 0.25, 'reports': str(directory)})
+        raise StepError('Native synthesis failed', underlying_error=subprocess.CalledProcessError(7, 'yosys'))
+    monkeypatch.setattr(chip, '_native_core', failed)
+    result = declarations(project)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'FAIL'
+    assert result['exit_code'] == 7
+    report = json.loads((project / submission.REPORT_REL).read_text())['recommendation']
+    assert report['status'] == 'FAIL'
+    assert report['selected_slot'] is None
+    assert report['native_steps'][0]['exit_code'] == 7
+
+
+def test_empty_catalog_does_not_measure_an_unselectable_design(auto_project, monkeypatch, tmp_path):
+    project, *_ = auto_project
+    def unexpected(*args, **kwargs):
+        raise AssertionError('No candidate exists to measure')
+    monkeypatch.setattr(chip, '_native_core', unexpected)
+    result = chip.recommend_provider_slot(project, [], tmp_path / 'empty')
+    assert result['status'] == 'NOT_MEASURED'
+    assert result['selected_slot'] is None
+    assert result['candidates'] == []
+
+
+@pytest.mark.parametrize('value', [False, 0, [], {}])
+@pytest.mark.parametrize('where', ['profile', 'answers'])
+def test_invalid_explicit_slot_does_not_become_a_program_choice(auto_project, monkeypatch, value, where):
+    project, source, answers, _ = auto_project
+    path = source if where == 'profile' else answers
+    raw = json.loads(path.read_text())
+    target = raw['technical_target'] if where == 'profile' else raw['operator_template']
+    target['slot'] = value
+    path.write_text(json.dumps(raw))
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Invalid explicit input is not permission to choose')
+    monkeypatch.setattr(chip, 'recommend_provider_slot', unexpected, raising=False)
+    result = declarations(project)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
+    assert result['detail']
+
+
+def test_program_choice_is_not_an_owner_area_ceiling(auto_project, monkeypatch):
+    import area_budget_basis_gen as area
+
+    project, *_ = auto_project
+    monkeypatch.setattr(chip, 'recommend_provider_slot', observed_choice, raising=False)
+    declarations(project)
+    declaration = json.loads((project / 'input/submission_template/tapeout_declaration.json').read_text())
+    assert area._operator_die_basis(project, declaration) == {}
