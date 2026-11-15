@@ -604,7 +604,9 @@ def formal(project, directory, tool, commands):
         paths = sorted((project / "phase2/stage1/formal").glob("*.sby"))
     if not paths:
         from formal_harness_gen import generate
-        from formal_property_run import emit_invariant_sby, parse_harness_pragmas
+        from formal_property_run import (
+            _ensure_expert_fragment_staged, emit_invariant_sby, parse_harness_pragmas,
+        )
         files, top, parameters = inputs(project, tool)
         authored = generate(project=project, top=top, rtl=files)
         report = directory / "formal_authoring.json"
@@ -616,6 +618,7 @@ def formal(project, directory, tool, commands):
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
                 authored["harness_module"], pragmas["connects"], pragmas["chparams"],
                 tasks=pragmas["tasks"] or None))
+            _ensure_expert_fragment_staged(path, harness.parent)
             paths = [path]
     if not paths or any(not path.is_file() for path in paths):
         return commands.result(detail="The owner program has not emitted a native formal .sby input.")
