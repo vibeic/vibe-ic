@@ -643,17 +643,23 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
         raise ValueError("Conflicting selected operator and provider slots")
     if isinstance(target, dict) and "dimensions_um" not in target:
         import _submission_template as submission
+        from flow_chip_inputs import _selected_slot
 
-        selected = _provider_slot_inputs(project, operator)
-        root = Path(selected["path"])
-        if not root.is_absolute():
-            root = Path(project) / root
-        slots, _ = submission.discover_slots(root)
-        matches = [slot for slot in slots if slot["slot"] == selected["slot"]]
-        if len(matches) != 1:
-            raise ValueError(f"Selected provider slot {selected['slot']!r} has {len(matches)} matching records")
-        die = matches[0].get("die_area") or {}
-        rect = submission.parse_rect(die.get("raw"))
+        selected = _selected_slot(project)
+        if selected is None:
+            inputs = _provider_slot_inputs(project, operator)
+            root = Path(inputs["path"])
+            if not root.is_absolute():
+                root = Path(project) / root
+            slots, _ = submission.discover_slots(root)
+            matches = [slot for slot in slots if slot["slot"] == inputs["slot"]]
+            if len(matches) != 1:
+                raise ValueError(f"Selected provider slot {inputs['slot']!r} has {len(matches)} matching records")
+            selected = matches[0]
+        if target.get("slot") and selected["slot"] != target["slot"]:
+            raise ValueError("Conflicting selected operator and provider slots")
+        die = selected.get("die_area") or {}
+        rect = submission.parse_rect(die.get("rect") or die.get("raw"))
         if rect is None:
             raise ValueError("Selected provider slot has no usable DIE_AREA")
         target = {**target, "dimensions_um": [float(span) for span in submission.rect_wh(rect)]}
