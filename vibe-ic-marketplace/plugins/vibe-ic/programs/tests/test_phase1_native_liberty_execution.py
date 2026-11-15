@@ -38,12 +38,17 @@ def test_host_reads_staged_libraries_in_one_native_batch(tmp_path, monkeypatch):
 def test_host_l21_producer_recovers_independent_liberty_supplies(tmp_path):
     if importlib.util.find_spec("libparse") is not None:
         pytest.skip("host-only execution boundary: native reader is already installed")
-    import json
-    import subprocess
     from test_issue785_absence_is_not_non_applicability import (
         MACRO_LIB, UNTYPED_LEF, _project)
 
     project = _project(tmp_path / "host project", lef=UNTYPED_LEF, lib=MACRO_LIB)
+    _assert_host_l21_supplies(project, tmp_path)
+
+
+def _assert_host_l21_supplies(project, tmp_path):
+    import json
+    import subprocess
+
     report = tmp_path / "producer.json"
     command = [sys.executable, str(Path(phase1.__file__).with_name(
         "l21_macro_supply_rail_synth.py")), str(project), "--apply", "--json", str(report)]
@@ -64,3 +69,54 @@ def test_host_l21_producer_recovers_independent_liberty_supplies(tmp_path):
     domains = intent["fields"]["power_domains"]
     assert {d.get("power_net") for d in domains} - {None} == {"SUPPLY_HI_A"}
     assert {d.get("ground_net") for d in domains} - {None} == {"SUPPLY_LO_A"}
+
+
+@pytest.mark.parametrize("case", ["external-file", "multiple-external", "directory-root"])
+def test_host_l21_recovers_supplies_through_external_sources(tmp_path, case):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    import json
+    import shutil
+    import uuid
+    import vibeic_temp
+    from test_issue785_absence_is_not_non_applicability import (
+        MACRO_LIB, UNTYPED_LEF, _project)
+
+    project = _project(tmp_path / "host project", lef=UNTYPED_LEF, lib=MACRO_LIB)
+    external = [Path("/tmp") / ("cx-dft-pwm4-pg-source-" + uuid.uuid4().hex)
+                for _ in range(2 if case == "multiple-external" else 1)]
+    mounts = vibeic_temp.docker_mounts()
+    covered = [Path(mounts[i + 1].split(":")[1]).resolve()
+               for i, value in enumerate(mounts) if value == "-v"]
+    covered += [project.resolve(), Path(phase1.__file__).resolve().parent.parent]
+    assert not any(path.is_relative_to(mount) for path in external for mount in covered)
+    for path in external:
+        path.mkdir()
+    try:
+        library = next(project.rglob("*.lib"))
+        if case == "directory-root":
+            staged = project / "input/pdk_local"
+            shutil.move(str(staged), external[0] / "staged")
+            staged.symlink_to(external[0] / "staged", target_is_directory=True)
+        else:
+            library.unlink()
+            sources = ([MACRO_LIB] if case == "external-file" else [
+                "library(high) { cell(NEUTRAL_BLOCK_A) { pg_pin(SUPPLY_HI_A) "
+                "{ pg_type : primary_power; } } }\n",
+                "library(low) { cell(NEUTRAL_BLOCK_A) { pg_pin(SUPPLY_LO_A) "
+                "{ pg_type : primary_ground; } } }\n"])
+            for index, (folder, text) in enumerate(zip(external, sources)):
+                target = folder / "supply.lib"
+                target.write_text(text)
+                (library.parent / f"supply-{index}.lib").symlink_to(target)
+        inputs = {str(path): path.read_bytes().hex()
+                  for folder in external for path in folder.rglob("*.lib")}
+        (tmp_path / "external-inputs.json").write_text(json.dumps(inputs, indent=2))
+        _assert_host_l21_supplies(project, tmp_path)
+        assert all(Path(path).read_bytes().hex() == content for path, content in inputs.items())
+    finally:
+        after = {str(path): path.read_bytes().hex()
+                 for folder in external for path in folder.rglob("*.lib")}
+        (tmp_path / "external-inputs-after.json").write_text(json.dumps(after, indent=2))
+        for path in external:
+            shutil.rmtree(path)
