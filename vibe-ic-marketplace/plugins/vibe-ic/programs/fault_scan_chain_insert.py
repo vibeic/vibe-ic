@@ -279,6 +279,7 @@ def _native_clock_controls(text: str, liberty_path: Path, intent: dict) -> dict:
         if exc.name != 'libparse':
             raise
         import librelane_contract as native
+        import shutil
         import vibeic_temp
 
         plugin = Path(__file__).resolve().parent.parent
@@ -299,7 +300,8 @@ except ValueError as exc:
 Path(sys.argv[3]).write_text(json.dumps(proof))
 """
             try:
-                library_path = Path(liberty_path).resolve()
+                library_path = Path(scratch) / 'clock_control.lib'
+                shutil.copyfile(liberty_path, library_path)
                 image = _fatpg.docker_image()
                 network, command = native.native_tool_command(image, [
                     'python3', '-c', code, str(request), str(library_path), str(result),
@@ -308,7 +310,6 @@ Path(sys.argv[3]).write_text(json.dumps(proof))
                     'docker', 'run', *vibeic_temp.docker_mounts(), '--rm',
                     '--network', network, '-e', 'PYTHONDONTWRITEBYTECODE=1',
                     '-v', f'{plugin}:{plugin}:ro',
-                    '-v', f'{library_path.parent}:{library_path.parent}:ro',
                     '--entrypoint', command[0], image, *command[1:]], supervised=True)
                 if completed.returncode:
                     raise ValueError(completed.stderr.strip() or 'native clock/control proof failed')
