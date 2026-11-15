@@ -1,0 +1,9 @@
+{
+  "source_job": "spm-dft-ic-shuttle-1x0p5-whole-main91-provider-r1-i0495-cx-dft-pwm4",
+  "source_report": "steps/finishing_geometry_fidelity/result.json",
+  "metrics": {
+    "design__instance__count": 101470,
+    "design__die__area": 9951890.0,
+    "design__core__area": 5005490.0
+  }
+}
