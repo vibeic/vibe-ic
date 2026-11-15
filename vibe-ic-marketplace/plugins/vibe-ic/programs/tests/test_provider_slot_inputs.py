@@ -108,7 +108,7 @@ def test_existing_ingestion_selects_native_file_alias(tmp_path, provider_slot):
 
 
 def test_explicit_operator_path_and_slot_override_packaged_selection(tmp_path, provider_slot):
-    profile(tmp_path)
+    profile(tmp_path, slot="custom")
     root = tmp_path / 'operator'
     _write(root / 'custom.yaml', json.dumps({'DIE_AREA': [2, 3, 73, 86]}))
     _write(tmp_path / 'input/step_0_5ic_answers.json', json.dumps({
@@ -126,3 +126,39 @@ def test_template_discovery_keeps_directory_symlinks_unvisited(tmp_path, provide
     (root / 'external-directory').symlink_to(provider_slot, target_is_directory=True)
     slots, _ = submission.discover_slots(root)
     assert slots == []
+
+
+@pytest.mark.parametrize('value', [None, 1, [], {'provider': 'wafer.space', 'technical_target': []},
+                                  {'provider': 'wafer.space', 'technical_target': 'invalid'}])
+def test_malformed_provider_profile_is_controlled_unmeasured(tmp_path, value):
+    _write(tmp_path / finishing.PROVIDER_TARGET_REL, json.dumps(value))
+    result = declarations(tmp_path)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
+    assert result['detail']
+
+
+@pytest.mark.parametrize('provider,packaging', [
+    ('unsupported-provider', 'bare_die'), ('wafer.space', None),
+    ('wafer.space', []), ('wafer.space', 'unrecognized')])
+def test_provider_without_supported_bare_die_profile_keeps_pad_binding(inputs, provider_slot, provider, packaging):
+    import submission_template_ingest as ingest
+
+    project, config, _, _, _ = inputs
+    ingest.main([str(project), '--template', str(provider_slot), '--slot', '1x1'])
+    source = profile(project, dimensions_um=[100, 100], packaging=packaging)
+    value = json.loads(source.read_text())
+    value['provider'] = provider
+    source.write_text(json.dumps(value))
+    with pytest.raises(ValueError, match='does not resolve to one unused wrapper pad'):
+        chip.prepare(project, config)
+
+
+def test_conflicting_provider_and_operator_slots_are_visible(tmp_path, provider_slot):
+    profile(tmp_path)
+    _write(tmp_path / 'input/step_0_5ic_answers.json', json.dumps({
+        'operator_template': {'path': str(provider_slot), 'slot': 'different'}}))
+    result = declarations(tmp_path)
+    assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
+    assert 'conflict' in result['detail'].lower()
+    with pytest.raises(ValueError, match='[Cc]onflict'):
+        finishing.provider_target(tmp_path)
