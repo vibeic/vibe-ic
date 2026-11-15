@@ -140,3 +140,54 @@ endmodule
     result = formal(project, directory, {"properties": decks}, Commands(directory))
     assert result["exit_code"] == 0, result
     assert result["metrics"]["unproved_required_properties"] == 0, result
+
+
+@pytest.mark.parametrize("hierarchy", [
+    "hierarchy -top word_buffer",
+    "root: hierarchy -top word_buffer\nchild: hierarchy -top word_buffer",
+    "selected: hierarchy -top word_buffer",
+])
+def test_parameter_binding_survives_flatten_before_final_prep(tmp_path, hierarchy):
+    from flow_native_adapters import Commands, formal
+
+    project = project_with_parameters(tmp_path, [{"name": "WIDTH", "value": "4", "override": True}])
+    source = project / "phase2/stage1/rtl/word_buffer.sv"
+    source.write_text("""module word_buffer #(parameter WIDTH=8)(input clk);
+leaf #(.WIDTH(WIDTH)) dut(clk);
+endmodule
+module leaf #(parameter WIDTH=8)(input clk);
+reg q=0, valid=0;
+always @(posedge clk) begin
+ q<=!q; valid<=1;
+ if(valid) Good: assert(WIDTH==4 && q!=$past(q));
+end
+endmodule
+""")
+    deck = project / "flattened.sby"
+    deck.write_text(f"""[tasks]
+root selected
+child selected
+[options]
+mode prove
+depth 8
+timeout 60
+multiclock on
+[engines]
+abc pdr
+[script]
+read_verilog -formal -sv word_buffer.sv
+{hierarchy}
+proc
+flatten
+opt -fast
+prep -top word_buffer
+[files]
+{source}
+""")
+    directory = project / "native"
+    directory.mkdir()
+    result = formal(project, directory, {"properties": [str(deck)]}, Commands(directory))
+    assert result["exit_code"] == 0, result
+    assert result["metrics"]["unproved_required_properties"] == 0, result
+    for index in (1, 2):
+        assert (directory / f"proof_1_{index}/status").read_text().startswith("PASS")
