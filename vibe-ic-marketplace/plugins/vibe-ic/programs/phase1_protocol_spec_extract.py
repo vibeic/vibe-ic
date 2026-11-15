@@ -289,12 +289,20 @@ def extract_l15_encoding_tables(text: str) -> Dict[str, Any]:
         table_id = m.group("table").strip()
         table_name = m.group("name").strip()
         body_rows: List[str] = []
+        after_blank = False
         for j in range(i + 1, len(lines)):
             nxt = lines[j].strip()
             if _L15_TABLE_HEADER_RE.match(lines[j]):
                 break
-            if nxt:
-                body_rows.append(nxt)
+            if not nxt:
+                after_blank = True
+                continue
+            if nxt.startswith("#") or (body_rows and after_blank
+                    and not (_row_is_encoding(nxt) or _l15_is_pipe_row(nxt)
+                             or re.match(r"^\S+\s{2,}\S", nxt))):
+                break
+            body_rows.append(nxt)
+            after_blank = False
         # v0.1.51 iter6 — require at least 1 encoding-shape row OR
         # the table title contains "encoding" / "signals" / "values".
         title_kw = any(

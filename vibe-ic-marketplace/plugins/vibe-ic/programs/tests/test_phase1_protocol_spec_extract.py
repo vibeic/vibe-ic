@@ -353,3 +353,11 @@ def test_captioned_table_stops_at_following_text_in_generated_l15(tmp_path, foll
     assert (long_table["table_id"], long_table["name"]) == ("Table A3-1", "Example encoding")
     assert long_table["rows"] == rows
     assert (short_table["table_id"], short_table["name"], short_table["rows"]) == ("Table A3-2", "Other values", ["0b0  OFF"])
+
+
+def test_captioned_columnar_rows_survive_blank_lines_without_trailing_prose():
+    rows = [f"{n}  VALUE_{n}  Meaning {n}" for n in range(40)]
+    text = "Table A3-1 Example values\n\n" + "\n\n".join(rows)
+    text += "\n\nThis paragraph is outside the table.\n"
+    result = mod.extract_l15_encoding_tables(text)
+    assert result["fields"]["tables"][0]["rows"] == rows
