@@ -391,7 +391,7 @@ def stuck_at(project, directory, *, state, config):
     argv = [sys.executable, Path(__file__).with_name("fault_atpg_run.py"), project,
         "--netlist", os.path.relpath(state["nl"], project), "--clock", clocks[0], "--pdk", "custom",
         "--reset", reset["signal"], "--capture-reset-level", str(reset["shift_value"]),
-        "--cell-model-path", " ".join(map(str, models)), "--json", report]
+        "--cell-model-path", " ".join(map(str, models)), "--no-transition", "--json", report]
     argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
     argv += ["--bypassing", chain["scan_enable"] + "=0",
              "--bypassing", chain["scan_in"] + "=0"]

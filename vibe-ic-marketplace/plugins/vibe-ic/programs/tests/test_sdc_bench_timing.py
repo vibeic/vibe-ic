@@ -110,8 +110,27 @@ def test_option_order_and_indexed_output(line, expected):
     assert sdc_constraints.bench_output_deadline(sdc, 'result[0]' if 'result[0]' in line else 'result', 'clk', 24)['sample_offset_ns'] == expected
 
 
-def test_explicit_other_edge_is_a_refusal_not_missing_constraint_fallback():
+def test_explicit_receiver_edge_controls_the_sample_deadline():
     import sdc_constraints
     sdc = 'create_clock -name core -period 24 [get_ports clk]\nset_output_delay 4.8 -clock core -clock_fall [get_ports result]'
-    with pytest.raises(ValueError, match='falling-edge'):
+    assert sdc_constraints.bench_output_deadline(sdc, 'result', 'clk', 24)['sample_offset_ns'] == 7.2
+
+
+@pytest.mark.parametrize('waveform,expected', [('2 17', 10.2), ('0 16', 11.2), ('2.2 10.1', 3.1), ('17 2', 4.2)])
+def test_literal_capture_waveform_uses_its_falling_phase(waveform, expected):
+    import sdc_constraints
+    sdc = f'create_clock -name core -period 24 -waveform {{{waveform}}} [get_ports clk]\nset_output_delay -clock core -clock_fall 4.8 [get_ports result]'
+    assert sdc_constraints.bench_output_deadline(sdc, 'result', 'clk', 24)['sample_offset_ns'] == expected
+
+
+def test_mixed_receiver_edges_keep_each_bit_deadline():
+    import sdc_constraints
+    sdc = 'create_clock -name core -period 24 [get_ports clk]\nset_output_delay 4.8 -clock core [get_ports {result[0]}]\nset_output_delay 4.8 -clock core -clock_fall [get_ports {result[1]}]'
+    assert sdc_constraints.bench_output_deadline(sdc, 'result', 'clk', 24)['bit_sample_offsets_ns'] == {'0': 19.2, '1': 7.2}
+
+
+def test_unreadable_explicit_capture_waveform_is_not_a_default():
+    import sdc_constraints
+    sdc = 'create_clock -name core -period 24 -waveform {0 [expr 12]} [get_ports clk]\nset_output_delay 4.8 -clock core -clock_fall [get_ports result]'
+    with pytest.raises(ValueError, match='literal'):
         sdc_constraints.bench_output_deadline(sdc, 'result', 'clk', 24)
