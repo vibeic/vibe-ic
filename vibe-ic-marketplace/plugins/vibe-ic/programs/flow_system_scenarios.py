@@ -4,7 +4,7 @@ import json
 
 def execute(project, directory, tool):
     import full_stack_functional_tb as native
-    from flow_native_adapters import Commands, inputs, simulation_sources, testbenches
+    from flow_native_adapters import Commands, inputs, run_hdl_command, simulation_sources, testbenches
     from verilator_coverage_measure import _tb_top_module
 
     commands = Commands(directory)
@@ -18,11 +18,10 @@ def execute(project, directory, tool):
     if not benches:
         return commands.result(detail="No produced full-stack HDL scenario testbenches.")
     files, includes = simulation_sources(project, files, top, benches)
+    frontend_failures = set()
 
     def dispatch(argv, run_dir, container, name, timeout):
-        from flow_config import parameterized_command
-        argv = parameterized_command(argv, parameters)
-        process = commands.run(argv, cwd=run_dir)
+        process, _ = run_hdl_command(commands, argv, parameters, frontend_failures, cwd=run_dir)
         if process is None:
             raise FileNotFoundError(name)
         return process.returncode, process.stdout + process.stderr
@@ -49,5 +48,8 @@ def execute(project, directory, tool):
     report = directory / "system_scenarios.json"
     report.write_text(json.dumps(cases, indent=2) + "\n")
     result = commands.result(metrics, [report], "Native results of the supplied full-stack HDL scenarios only.")
+    result["exit_code"] = next((row["exit_code"] for index, row in enumerate(commands.records)
+                                if index not in frontend_failures and row["exit_code"]),
+                               0 if commands.records else None)
     result["native_steps"] = steps
     return result
