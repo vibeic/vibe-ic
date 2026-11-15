@@ -59,7 +59,7 @@ def native_case(tmp_path, monkeypatch, report, *, returncode=0, write_report=Tru
     step = SimpleNamespace(step_dir=str(tmp_path), config={
         "PDK_ROOT": str(tmp_path), "PDK": "gf180mcuD", "STD_CELL_LIBRARY": "cells",
         "VDD_NETS": ["SUPPLY"], "GND_NETS": ["RETURN"], "LIB": [str(liberty)],
-        "METAL_LAYER_NAMES": ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5"],
+        "RT_MAX_LAYER": "Metal3",
         "DESIGN_NAME": "device"})
     state = {DesignFormat.GDS: str(gds), DesignFormat.SPICE: str(spice),
              DesignFormat.NETLIST: str(netlist)}
@@ -146,3 +146,29 @@ def test_step90_keeps_zero_limit_and_requires_native_latchup_producer():
     assert (check["operator"], check["limit"]) == ("==", 0)
     assert "tool_gap" not in row and "tool_gap" not in check
     assert "LU.1" in row["applicability_reason"] and "IO.4" in row["applicability_reason"]
+
+
+def test_native_stack_uses_selected_pdk_declaration_not_route_limit(tmp_path, monkeypatch):
+    from pdk_family_identity import load_registry
+
+    step, state, _, _ = native_case(tmp_path, monkeypatch, native_report("PASS", 0))
+    registry = load_registry()
+    entry = next(row for row in registry["pdks"] if row["name"] == step.config["PDK"])
+    entry["native_gds_lvs"]["parameters"]["metal_level"] = "6LM"
+    selected = tmp_path / "selected-registry.json"
+    selected.write_text(json.dumps(registry))
+    monkeypatch.setenv("VIBEIC_PDK_REGISTRY", str(selected))
+    checks.LatchupRules.run(step, state)
+    assert step.config["RT_MAX_LAYER"] == "Metal3"
+    assert "METAL_LAYER_NAMES" not in step.config
+    assert json.loads((tmp_path / "latchup_supplies.json").read_text())["metal_level"] == 6
+
+
+def test_native_stack_requires_an_exact_pdk_distribution(tmp_path, monkeypatch):
+    step, state, calls, _ = native_case(tmp_path, monkeypatch, native_report("PASS", 0))
+    step.config["PDK"] = "gf180mcuUnregistered"
+    import shutil
+    shutil.copytree(tmp_path / "gf180mcuD", tmp_path / step.config["PDK"])
+    with pytest.raises(StepException, match="NOT_MEASURED"):
+        checks.LatchupRules.run(step, state)
+    assert calls == []

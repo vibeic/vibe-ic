@@ -164,6 +164,7 @@ class LatchupRules(Step):
         from flow_native_adapters import Commands
         from _cvc_pdk import assemble_cdl, power_setup
         from _klayout_launch import find_engine
+        from pdk_family_identity import canonical_entry
 
         if not self.config["PDK"].startswith("gf180mcu"):
             raise StepException("NOT_MEASURED: the native latch-up profile currently implements GF180 DRM LU/IO rules")
@@ -187,7 +188,8 @@ class LatchupRules(Step):
             rails = [{"net": words[0], "voltage": float(words[2])}
                      for line in declaration.splitlines() if len(words := line.split()) == 3
                      and words[1] == "power" and not words[0].startswith("/")]
-            metal_level = len(self.config["METAL_LAYER_NAMES"])
+            _, pdk_entry = canonical_entry(self.config["PDK"], exact_distribution=True)
+            metal_level = int(pdk_entry["native_gds_lvs"]["parameters"]["metal_level"].removesuffix("LM"))
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             raise StepException(f"NOT_MEASURED: PDK latch-up supply context: {exc}") from exc
         context = root / "latchup_supplies.json"
