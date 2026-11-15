@@ -278,7 +278,7 @@ def _native_clock_controls(text: str, liberty_path: Path, intent: dict) -> dict:
     except ModuleNotFoundError as exc:
         if exc.name != 'libparse':
             raise
-        import librelane_contract as native
+        import librelane_contract as native_contract
         import shutil
         import vibeic_temp
 
@@ -303,10 +303,10 @@ Path(sys.argv[3]).write_text(json.dumps(proof))
                 library_path = Path(scratch) / 'clock_control.lib'
                 shutil.copyfile(liberty_path, library_path)
                 image = _fatpg.docker_image()
-                network, command = native.native_tool_command(image, [
+                network, command = native_contract.native_tool_command(image, [
                     'python3', '-c', code, str(request), str(library_path), str(result),
                     str(plugin / 'programs')])
-                completed = native.run_container([
+                completed = native_contract.run_container([
                     'docker', 'run', *vibeic_temp.docker_mounts(), '--rm',
                     '--network', network, '-e', 'PYTHONDONTWRITEBYTECODE=1',
                     '-v', f'{plugin}:{plugin}:ro',
