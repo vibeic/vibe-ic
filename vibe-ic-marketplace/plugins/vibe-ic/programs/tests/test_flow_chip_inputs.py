@@ -1153,8 +1153,7 @@ def test_native_timing_environment_and_driving_cells_reach_sdc(inputs):
     assert "set_max_transition [sta::time_sta_ui [expr {3 * 1e-9}]] [current_design]" in text
     assert "set_max_capacitance [sta::capacitance_sta_ui [expr {0.2 * 1e-12}]] [current_design]" in text
     assert "set_load [sta::capacitance_sta_ui [expr {10 * 1e-15}]]" in text
-    assert "set_driving_cell -lib_cell data_driver -pin Y" in text
-    assert "set_driving_cell -lib_cell clock_driver -pin Z" in text
+    assert "set_driving_cell" not in text
     assert "_chip_pad_max" not in text and "_chip_pad_min" not in text
 
 
@@ -1295,7 +1294,7 @@ proc get_libs args {
 }
 ''' + f"set ::linked fast_view\nsource {{{result['PNR_SDC_FILE']}}}\n")
     completed = subprocess.run([*command, str(script)], capture_output=True, text=True, check=True)
-    assert ("DRIVER " in completed.stdout) == (declared is None)
+    assert "DRIVER " not in completed.stdout
     edges = [line.split() for line in completed.stdout.splitlines() if line.startswith("EDGE ")]
     assert len(edges) == int(declared is not None)
     if declared:
@@ -1385,8 +1384,7 @@ exit
     assert "Error" not in completed.stdout + completed.stderr
     written = output.read_text()
     drivers = [line for line in written.splitlines() if line.startswith("set_driving_cell ")]
-    assert len(drivers) == (0 if declared_edge is not None else 6), written
-    assert declared_edge is not None or any("data_driver" in line for line in drivers)
+    assert drivers == [], written
     time_scale = float(re.search(r"TIME_SCALE (\S+)", completed.stdout)[1])
     transition = float(re.search(r"^set_clock_transition ([\d.eE+-]+)", written, re.M)[1])
     assert transition * time_scale == pytest.approx(.15e-9, rel=1e-6, abs=1e-18)
@@ -1394,7 +1392,7 @@ exit
     slew = re.search(r"(?m)^\s*([\d.eE+-]+)\s+[\d.eE+-]+\s+[\d.eE+-]+\s+[v^] reset \(in\)",
                      completed.stdout)
     assert slew is not None, completed.stdout
-    assert float(slew[1]) * time_scale == pytest.approx((declared_edge or .1) * 1e-9, rel=1e-6, abs=1e-18)
+    assert float(slew[1]) * time_scale == pytest.approx((declared_edge or 0) * 1e-9, rel=1e-6, abs=1e-18)
 
 
 def test_bus_order_offset_and_single_index_are_preserved():

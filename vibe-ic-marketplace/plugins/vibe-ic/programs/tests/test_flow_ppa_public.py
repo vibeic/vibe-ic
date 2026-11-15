@@ -181,3 +181,37 @@ def test_public_variant_passes_authored_inputs_to_native_child_preparation(tmp_p
     assert prepared["child_cli_exit"] == 13 and prepared["child_rows"] == []
     assert not row["all_pass"] and row["rows"] == []
     assert not (output / "reference" / stale.relative_to(source)).exists()
+
+
+@pytest.mark.parametrize('chip,declared,native_exit,kind,expected', [
+    (True, False, 0, 'librelane', 'NOT_MEASURED'),
+    (True, False, 0, 'native_report', 'NOT_MEASURED'),
+    (True, True, 0, 'librelane', 'PASS'),
+    (False, False, 0, 'librelane', 'PASS'),
+    (True, False, 1, 'librelane', 'FAIL'),
+])
+def test_pad_input_timing_requires_documented_external_edge(tmp_path, chip, declared,
+                                                           native_exit, kind, expected):
+    import flow_engine as engine
+    project = tmp_path / 'project'
+    folder = project / 'steps/post_route_timing_repair'
+    folder.mkdir(parents=True)
+    if declared:
+        docs = project / 'input/docs'
+        docs.mkdir(parents=True)
+        (docs / 'L9_constraints.md').write_text('| set_input_transition | 0.23 |\n')
+    native = engine.ToolResult(ran=True, exit_code=native_exit,
+        metrics={'timing__setup_r2r__ws': 2.0},
+        native_steps=[{'name': 'OpenROAD.STAPostPNR', 'ran': True,
+                       'exit_code': native_exit, 'status': 'PASS' if not native_exit else 'FAIL'}])
+    row = {'name': 'post_route_timing_repair', 'title': 'Post-route timing repair', 'checks': []}
+    result = engine.finish_step(project, row, {'kind': kind}, native, {}, {'ic': chip},
+                                elapsed=0, previous={'status': 'PASS'})
+    assert result['status'] == expected
+    assert result['native_metrics']['timing__setup_r2r__ws'] == 2.0
+    pad = [x for x in result['observations'] if x.get('metric') == 'pad_input_timing']
+    if chip and not declared:
+        assert pad[0]['status'] == 'NOT_MEASURED'
+        assert 'no external edge declared' in pad[0]['reason']
+    else:
+        assert pad == []
