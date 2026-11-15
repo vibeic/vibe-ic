@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,3 +73,26 @@ def test_generated_dfm_row_runs_its_own_background_tool():
     row = rows[94]
     assert row['tool']['adapter'] == 'dfm'
     assert row['tool']['parallel'] is True
+
+
+@pytest.mark.parametrize("surface", ["audit", "cli"])
+def test_successful_advisory_audit_and_cli_keep_warning_with_zero_exit(tmp_path, surface):
+    captured = write_def(tmp_path / 'phase3/stage3/pnr/routed.def', ['single'] * 10)
+    report = dfm.audit(tmp_path, routed_def=captured)
+    assert report['verdict'] == 'PASS_WITH_ADVISORIES'
+    assert report['via_redundancy']['single_cut_fraction'] == 1.0
+    assert any(f['category'] == 'VIA_REDUNDANCY_LOW' and f['severity'] == 'WARNING'
+               for f in report['findings'])
+    if surface == 'audit':
+        assert report['rc'] == 0
+        return
+    cli = subprocess.run([sys.executable, dfm.__file__, str(tmp_path)],
+                         capture_output=True, text=True)
+    assert cli.returncode == 0, cli.stdout + cli.stderr
+    canonical = json.loads((tmp_path / 'reports/phase3/dfm_screen.json').read_text())
+    assert canonical['verdict'] == 'PASS_WITH_ADVISORIES'
+    assert canonical['via_redundancy'] == report['via_redundancy']
+    trailer = cli.stdout.splitlines()[-1]
+    assert 'PASS_WITH_ADVISORIES' in trailer
+    assert 'VIA_REDUNDANCY_LOW' in trailer
+    assert '1 advisory finding(s)' in trailer
