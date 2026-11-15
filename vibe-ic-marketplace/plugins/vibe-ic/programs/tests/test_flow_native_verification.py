@@ -2242,6 +2242,22 @@ def test_gls_replays_realized_parameterized_hdl_case(tmp_path, arm, binding):
 
 
 @pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_prepared_parameter_case_keeps_local_include(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project)
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    (bench.parent / "values.vh").write_text("`define EXPECTED_OUTPUT 1\n")
+    bench.write_text('`include "values.vh"\n' + bench.read_text()
+                     .replace("if(y!==1)", "if(y!==`EXPECTED_OUTPUT)"))
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result["detail"]
+    assert result["metrics"]["gls_failures"] == 0
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
 def test_gls_realized_parameters_keep_actual_gate_failure(tmp_path, arm):
     if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
         pytest.skip("Native elaboration and simulation tools are required")

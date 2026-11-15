@@ -145,7 +145,7 @@ def test_native_activity_parameterized_bench_keeps_local_include(activity_case):
                      .replace("if(y !== 1)", "if(y !== `EXPECTED_OUTPUT)"))
     tool["testbenches"] = [str(bench)]
     result = run_case(activity_case)
-    assert evaluate(ToolResult(**result), []) == "PASS", result
+    assert evaluate(ToolResult(**result), []) == "PASS", result["detail"]
     assert result["metrics"]["activity__annotated_pin_count"] > 0
 
 
