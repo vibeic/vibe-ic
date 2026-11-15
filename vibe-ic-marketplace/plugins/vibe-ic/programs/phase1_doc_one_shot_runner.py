@@ -9499,42 +9499,51 @@ def _declared_library_names(project: Path, files: List[str]):
                     import librelane_contract as native
                     import vibeic_temp
                     plugin = Path(__file__).resolve().parent.parent
-                    project = project.resolve()
-                    input_mounts = []
-                    mounted_targets = set()
-                    for supplied in files:
-                        try:
-                            target = (project / supplied).resolve()
-                            if not target.is_file():
-                                continue
-                        except (OSError, RuntimeError):
-                            continue
-                        if (target in mounted_targets or target.is_relative_to(project)
-                                or target.is_relative_to(plugin)):
-                            continue
-                        mounted_targets.add(target)
-                        input_mounts.extend(["-v", f"{target}:{target}:ro"])
-                    image = native.resolve_image(project)
-                    code = (
-                        "import json,sys,libparse; from pathlib import Path; "
-                        "from phase1_doc_one_shot_runner import _declared_library_names; "
-                        "print(json.dumps(_declared_library_names(Path(sys.argv[1]), "
-                        "json.loads(sys.argv[2]))))"
-                    )
-                    network, command = native.native_tool_command(
-                        image, ["python3", "-c", code, str(project), json.dumps(files)])
-                    result = native.run_container([
-                        "docker", "run", *vibeic_temp.docker_mounts(), "--rm",
-                        "--network", network, "-e", "PYTHONDONTWRITEBYTECODE=1",
-                        "-e", f"PYTHONPATH={plugin / 'programs'}",
-                        "-v", f"{plugin}:{plugin}:ro",
-                        "-v", f"{project}:{project}:ro",
-                        *input_mounts,
-                        "--entrypoint", command[0], image, *command[1:]], supervised=True)
-                    if result.returncode:
-                        raise RuntimeError(
-                            f"native staged Liberty read failed: {result.stderr}")
-                    return [tuple(row) for row in json.loads(result.stdout)]
+                    try:
+                        image = native.resolve_image(project.resolve())
+                        with vibeic_temp.TemporaryDirectory(prefix="phase1-liberty-inputs-") as owned:
+                            staged = Path(owned) / "project"
+                            staged.mkdir()
+                            staged_files, labels = [], {}
+                            source_opened = 0
+                            for index, supplied in enumerate(files):
+                                if source_opened >= _STAGED_CONTENT_MAX_FILES:
+                                    break
+                                if not supplied.lower().endswith(_STAGED_CONTENT_SUFFIXES):
+                                    continue
+                                source_path = project / supplied
+                                try:
+                                    with source_path.open("rb") as source:
+                                        source_opened += 1
+                                        source_path.stat()
+                                        payload = source.read()
+                                except OSError:
+                                    continue
+                                relpath = f"input-{index:04d}.lib"
+                                (staged / relpath).write_bytes(payload)
+                                staged_files.append(relpath)
+                                labels[relpath] = supplied
+                            code = (
+                                "import json,sys,libparse; from pathlib import Path; "
+                                "from phase1_doc_one_shot_runner import _declared_library_names; "
+                                "print(json.dumps(_declared_library_names(Path(sys.argv[1]), "
+                                "json.loads(sys.argv[2]))))"
+                            )
+                            network, command = native.native_tool_command(
+                                image, ["python3", "-c", code, str(staged), json.dumps(staged_files)])
+                            result = native.run_container([
+                                "docker", "run", *vibeic_temp.docker_mounts(), "--rm",
+                                "--network", network, "-e", "PYTHONDONTWRITEBYTECODE=1",
+                                "-e", f"PYTHONPATH={plugin / 'programs'}",
+                                "-v", f"{plugin}:{plugin}:ro",
+                                "-v", f"{staged}:{staged}:ro",
+                                "--entrypoint", command[0], image, *command[1:]], supervised=True)
+                            if result.returncode:
+                                raise RuntimeError(
+                                    f"native staged Liberty read failed: {result.stderr}")
+                            return [(labels[relpath], name) for relpath, name in json.loads(result.stdout)]
+                    except OSError as error:
+                        raise RuntimeError(f"native staged Liberty input staging failed: {error}") from error
                 try:
                     library = LibertyParser(stream).ast
                 except RuntimeError:
