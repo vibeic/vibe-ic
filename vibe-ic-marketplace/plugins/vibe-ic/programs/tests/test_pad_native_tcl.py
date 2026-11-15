@@ -93,3 +93,22 @@ def test_project_outputs_are_not_reported_as_pdk_declarations(tmp_path):
     config.write_text('# no PDK declarations\n')
     result = pads.pad_config(config, {'PAD_CORNER': 'project_value'})
     assert 'PAD_CORNER' not in result['values']
+
+
+def test_native_unset_removes_declarations_and_timing_rows(tmp_path):
+    config = tmp_path / 'config.tcl'
+    config.write_text('set ::env(PAD_CORNER) old\n'
+                      'unset ::env(PAD_CORNER)\n'
+                      'dict set ::env(PAD_LIBS) old old.lib\n'
+                      'dict unset ::env(PAD_LIBS) old\n')
+    result = pads.pad_config(config)
+    assert 'PAD_CORNER' not in result['values']
+    assert result['rosters'] == []
+
+
+def test_native_array_recreation_retains_new_assignment_provenance(tmp_path):
+    config = tmp_path / 'config.tcl'
+    config.write_text('set ::env(PAD_CORNER) old\narray unset ::env\n'
+                      'set ::env(PAD_CORNER) final\n')
+    result = pads.pad_config(config)
+    assert result['values']['PAD_CORNER'] == ('final', 3)
