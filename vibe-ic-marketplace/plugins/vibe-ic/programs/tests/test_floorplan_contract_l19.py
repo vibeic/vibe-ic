@@ -959,3 +959,48 @@ def test_same_fanout_in_prose_and_supplied_config_is_corroboration(tmp_path):
            json.dumps({'DESIGN_NAME': 'compute_tile', 'MAX_FANOUT_CONSTRAINT': 17}))
     P1._post_emit_floorplan_contract(tmp_path)
     assert [item['declared_max_fanout'] for item in declared_fanout_checks(tmp_path)] == [17]
+
+@pytest.mark.parametrize('violations,expected', [(0, 'PASS'), (3, 'FAIL')])
+def test_synthesis_only_fanout_reports_native_count(tmp_path, violations, expected):
+    from flow_config import declared_fanout_checks
+    from flow_engine import measure
+
+    l19 = _seed_l19(tmp_path)
+    doc = json.loads(l19.read_text())
+    doc['fields']['constraint_declarations'] = [{
+        'kind': 'flow_setting', 'token': 'SYNTH_MAX_FANOUT', 'value': 8,
+        'scope': None, 'section': 'Constraints > Synthesis (non-SDC)',
+    }]
+    _write(l19, json.dumps(doc))
+    metrics = {'design__max_fanout_violation__count': violations}
+    config = {'PDK': 'sky130A'}
+    checks = declared_fanout_checks(tmp_path, config=config, metrics=metrics)
+    observations = measure(checks, metrics, config, {'always': True}, project=tmp_path)
+    assert [item['status'] for item in observations] == [expected]
+
+
+@pytest.mark.parametrize('line,expected', [
+    ('set_max_fanout 10 $_chip_core_objects\n', 'PASS'),
+    ('set_max_fanout 10 [current_design]\n', 'PASS'),
+    ('# set_max_fanout 10 [current_design]\n', 'PASS'),
+    ('set_max_fanout 10 [get_ports one_pin]\n', 'PASS'),
+    ('if {0} {\n  set_max_fanout 10 [current_design]\n}\n', 'PASS'),
+])
+def test_synthesis_only_fanout_does_not_infer_bound_from_sdc_text(tmp_path, line, expected):
+    from flow_config import declared_fanout_checks
+    from flow_engine import measure
+
+    l19 = _seed_l19(tmp_path)
+    doc = json.loads(l19.read_text())
+    doc['fields']['constraint_declarations'] = [{
+        'kind': 'flow_setting', 'token': 'SYNTH_MAX_FANOUT', 'value': 8,
+        'scope': None, 'section': 'Constraints > Synthesis (non-SDC)',
+    }]
+    _write(l19, json.dumps(doc))
+    sdc = tmp_path / 'signoff.sdc'
+    _write(sdc, line)
+    config = {'PDK': 'sky130A', 'SIGNOFF_SDC_FILE': str(sdc)}
+    metrics = {'design__max_fanout_violation__count': 0}
+    observations = measure(declared_fanout_checks(tmp_path, config=config, metrics=metrics),
+                           metrics, config, {'always': True}, project=tmp_path)
+    assert [item['status'] for item in observations] == [expected]

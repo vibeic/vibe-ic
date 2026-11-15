@@ -404,6 +404,30 @@ def _settings(fields: dict, pdk: str) -> dict:
     return {key: value for key, (_, value) in chosen.items()}
 
 
+def synthesis_only_fanout(fields: dict, pdk: str) -> bool:
+    """Recognize an effective fanout declaration explicitly excluded from SDC."""
+    rows = [row for row in fields.get("constraint_declarations", [])
+            if row.get("kind") == "flow_setting"
+            and SETTING_ALIASES.get(row.get("token"), row.get("token")) == "MAX_FANOUT_CONSTRAINT"
+            and _value(row.get("value")) is not None and setting_scope_matches(row.get("scope"), pdk)]
+    if not rows:
+        return False
+    priority = max(int(bool(row.get("scope"))) for row in rows)
+    rows = [row for row in rows if int(bool(row.get("scope"))) == priority]
+    non_sdc = re.compile(r"(?:\bnon[\s-]*sdc\b|\bnot\s+sdc\b|非\s*SDC\b)", re.I)
+    negated = re.compile(r"(?:\bnot\s+non[\s-]*sdc\b|非\s*非\s*SDC\b)", re.I)
+    def excluded(row):
+        for section in reversed(str(row.get("section") or "").split(" > ")):
+            if negated.search(section):
+                return False
+            if non_sdc.search(section):
+                return True
+            if re.search(r"\bSDC\b", section, re.I):
+                return False
+        return False
+    return all(excluded(row) for row in rows)
+
+
 def _chip_pdn(project: Path, pdk: str) -> dict:
     registry = _load(PROGRAMS / "pdk_registry.json")
     ring = next((row.get("pdn_ring", {}) for row in registry.get("pdks", [])
@@ -447,9 +471,10 @@ def declared_fanout_checks(project: Path, *, config: dict | None = None, metrics
     declared = _settings(fields, pdk).get("MAX_FANOUT_CONSTRAINT")
     if declared is None:
         return []
-    return [{"metric": "design__max_fanout_violation__count*", "operator": "==", "limit": 0,
+    check = {"metric": "design__max_fanout_violation__count*", "operator": "==", "limit": 0,
              "unit": "count", "declared_max_fanout": declared,
-             "source": {"file": str(path.relative_to(project)), "field": "fields.constraint_declarations"}}]
+             "source": {"file": str(path.relative_to(project)), "field": "fields.constraint_declarations"}}
+    return [check]
 
 
 def declared_power_checks(project: Path, *, config: dict | None = None, metrics: dict | None = None) -> list[dict]:
