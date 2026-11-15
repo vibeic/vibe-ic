@@ -668,3 +668,52 @@ def test_characterise_uses_recorded_artifacts_not_module_stem(tmp_path, monkeypa
     else:
         assert text is None and rec["characterised"] is False, rec
         assert calls == [], "bad input must be refused before tool invocation"
+
+
+@pytest.mark.parametrize("case", ["selected-reader", "malformed", "host-only"])
+def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case):
+    import importlib.util
+    import os
+
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is installed")
+    container = os.environ.get("VIBEIC_TEST_DIGITAL_PG_CONTAINER")
+    if not container:
+        pytest.skip("requires an explicitly selected native test container")
+    project = make_project(tmp_path / "project")
+    folder = project / "phase3/stage4/hardmacro"
+    folder.mkdir(parents=True)
+    library = folder / "macro_a.lib"
+    content = ("library (kit) { cell (macro_a) { "
+               'pg_pin (vpwr) { pg_type : "primary_power"; } '
+               "pg_pin (vgnd) { pg_type : primary_ground; } "
+               "pg_pin (well_a) { pg_type : pwell; } "
+               "pg_pin (well_b) { pg_type : nwell; } "
+               "pg_pin (untyped) { } } }\n")
+    if case == "malformed":
+        content = "library (kit) { cell (macro_a) {\n"
+    library.write_text(content)
+    inspection = subprocess.run(["docker", "inspect", container],
+                                check=True, capture_output=True, text=True)
+    mounts = json.loads(inspection.stdout)[0]["Mounts"]
+    assert not any(str(project).startswith(m["Source"] + "/")
+                   or str(project) == m["Source"] for m in mounts)
+    selected = "host" if case == "host-only" else container
+    cp, record = run(project, "--container", selected,
+                     "--pdk-root", str(tmp_path / "absent-pdk"))
+    (tmp_path / "argv.json").write_text(json.dumps(cp.args))
+    (tmp_path / "stdout.log").write_text(cp.stdout)
+    (tmp_path / "stderr.log").write_text(cp.stderr)
+    (tmp_path / "exit.txt").write_text(str(cp.returncode) + "\n")
+    assert record is not None, cp.stdout + cp.stderr
+    assert library.read_bytes() == content.encode()
+    assert cp.returncode == 2, cp.stdout + cp.stderr
+    if case == "selected-reader":
+        assert record["interface"]["pre_existing_power_ground"]["macro_a.lib"] == {
+            "vpwr": "POWER", "vgnd": "GROUND", "well_a": "GROUND",
+            "well_b": "POWER", "untyped": ""}
+        assert record["status"] != "ERROR", record
+    else:
+        assert record["status"] == "ERROR", record
+        assert "native Liberty" in record["reason"]
+        assert record["produced"] == []
