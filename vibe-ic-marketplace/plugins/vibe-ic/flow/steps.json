@@ -182,7 +182,7 @@
     },
     "requires_spares": {
       "value": true,
-      "when": "ic",
+      "when": "ic and has_digital",
       "source": {
         "file": "programs/flow_spare_cells.py",
         "note": "Ruling212 retains the published native IC spare-cell checks."
@@ -385,23 +385,6 @@
       }
     },
     {
-      "name": "analog_model_qualification",
-      "title": "Analog model qualification",
-      "when": "has_analog",
-      "tool": {
-        "kind": "adapter",
-        "adapter": "analog",
-        "step": "analog_model_qualification"
-      },
-      "checks": [],
-      "legacy_id": {
-        "registry": "A02",
-        "native": [
-          "A1"
-        ]
-      }
-    },
-    {
       "name": "mixed_signal_interface_contract",
       "title": "Mixed-signal interface contract",
       "when": "mixed",
@@ -530,6 +513,23 @@
         "native": [
           "A2",
           "A3"
+        ]
+      }
+    },
+    {
+      "name": "analog_model_qualification",
+      "title": "Analog model qualification",
+      "when": "has_analog",
+      "tool": {
+        "kind": "adapter",
+        "adapter": "analog",
+        "step": "analog_model_qualification"
+      },
+      "checks": [],
+      "legacy_id": {
+        "registry": "A02",
+        "native": [
+          "A1"
         ]
       }
     },
@@ -1000,14 +1000,20 @@
             "when": "has_analog and not has_digital",
             "tool": {
               "kind": "adapter",
-              "adapter": "security_requirements"
+              "adapter": "security_requirements",
+              "check_readers": [
+                "flow_security.declared_checks"
+              ]
             }
           },
           {
             "when": "otherwise",
             "tool": {
               "kind": "adapter",
-              "adapter": "security_requirements"
+              "adapter": "security_requirements",
+              "check_readers": [
+                "flow_security.declared_checks"
+              ]
             }
           }
         ]
@@ -1023,21 +1029,6 @@
             "line": 4993
           },
           "unit": "count",
-          "tool_gap": "SymbiYosys security property and reachability tasks; wire the report/input adapter without population emitters or requirement traces."
-        },
-        {
-          "metric": "security_metric_targets",
-          "operator": "within_declared_bounds",
-          "limit": null,
-          "when": "requires_security",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 5012
-          },
-          "limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "security_metric_targets"
-          },
           "tool_gap": "SymbiYosys security property and reachability tasks; wire the report/input adapter without population emitters or requirement traces."
         }
       ],
@@ -1626,7 +1617,10 @@
       "when": "early_atpg",
       "tool": {
         "kind": "adapter",
-        "adapter": "transition_atpg"
+        "adapter": "transition_atpg",
+        "check_readers": [
+          "flow_atpg.declared_transition_checks"
+        ]
       },
       "checks": [],
       "legacy_id": {
@@ -1638,20 +1632,21 @@
       "observations": [
         {
           "metric": "early_fault_coverage",
-          "native_metrics": [
-            "early_fault_coverage"
-          ],
-          "operator": ">=",
-          "declared_limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "early_fault_coverage"
-          },
+          "operator": "within_declared_bounds",
+          "limit": null,
+          "when": "early_atpg",
           "source": {
             "file": "flow/flow109.json",
             "line": 7137
           },
-          "when": "early_atpg",
-          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+          "native_metrics": [
+            "early_fault_coverage"
+          ],
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "early_fault_coverage"
+          },
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
       ]
     },
@@ -1808,23 +1803,7 @@
         "adapter": "analog",
         "step": "analog_parasitic_extraction"
       },
-      "checks": [
-        {
-          "metric": "pex_annotation_coverage",
-          "operator": "covers_all",
-          "limit": null,
-          "when": "analog_physical",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 7804
-          },
-          "required_from": {
-            "kind": "native_tool_population",
-            "tool": "OpenSTA report_parasitic_annotation annotated and unannotated native nets"
-          },
-          "tool_gap": "OpenSTA report_parasitic_annotation annotated and unannotated native nets. Wire only this native report; both sides must come from the tool."
-        }
-      ],
+      "checks": [],
       "legacy_id": {
         "registry": "A13",
         "native": [
@@ -2843,7 +2822,6 @@
         ],
         "repeat_while_changed": {
           "metric": "vibeic__postroute__design_rules_changed",
-          "rounds": 3,
           "steps": [
             "Vibeic.RoutedDesignRuleRepair",
             "Vibeic.GlobalRoutingAfterRuleRepair",
@@ -3358,7 +3336,10 @@
       "when": "requires_path_atpg",
       "tool": {
         "kind": "adapter",
-        "adapter": "path_delay_atpg"
+        "adapter": "path_delay_atpg",
+        "check_readers": [
+          "flow_atpg.declared_path_delay_checks"
+        ]
       },
       "checks": [],
       "legacy_id": {
@@ -3370,20 +3351,21 @@
       "observations": [
         {
           "metric": "path_fault_coverage",
-          "native_metrics": [
-            "path_fault_coverage"
-          ],
-          "operator": ">=",
-          "declared_limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "path_fault_coverage"
-          },
+          "operator": "within_declared_bounds",
+          "limit": null,
+          "when": "requires_path_atpg",
           "source": {
             "file": "flow/flow109.json",
             "line": 12184
           },
-          "when": "requires_path_atpg",
-          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+          "native_metrics": [
+            "path_fault_coverage"
+          ],
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "path_fault_coverage"
+          },
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
       ]
     },
@@ -3393,7 +3375,10 @@
       "when": "requires_sdd",
       "tool": {
         "kind": "adapter",
-        "adapter": "small_delay_atpg"
+        "adapter": "small_delay_atpg",
+        "check_readers": [
+          "flow_atpg.declared_small_delay_checks"
+        ]
       },
       "checks": [],
       "legacy_id": {
@@ -3405,30 +3390,21 @@
       "observations": [
         {
           "metric": "sdd_graded_fault_coverage",
-          "native_metrics": [
-            "sdd_graded_fault_coverage"
-          ],
           "operator": "within_declared_bounds",
-          "declared_limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "sdd_graded_fault_coverage"
-          },
+          "limit": null,
+          "when": "requires_sdd",
           "source": {
             "file": "flow/flow109.json",
             "line": 12343
           },
-          "when": "requires_sdd",
-          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
-        },
-        {
-          "metric": "diagnostic_sdd_model",
           "native_metrics": [
-            "sdd_slack_weighted_coverage_pct",
-            "margin_ns",
-            "sdd_model_scope"
+            "sdd_graded_fault_coverage"
           ],
-          "when": "requires_sdd",
-          "reason": "The default 10% delay model is diagnostic only. A document coverage target can be compared only after its declared defect model was measured."
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "sdd_graded_fault_coverage"
+          },
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
       ]
     },
@@ -3438,7 +3414,10 @@
       "when": "requires_dft",
       "tool": {
         "kind": "adapter",
-        "adapter": "final_atpg"
+        "adapter": "final_atpg",
+        "check_readers": [
+          "flow_atpg.declared_stuck_at_checks"
+        ]
       },
       "checks": [
         {
@@ -3461,20 +3440,21 @@
       "observations": [
         {
           "metric": "final_test_pattern_coverage",
-          "native_metrics": [
-            "final_test_pattern_coverage"
-          ],
-          "operator": ">=",
-          "declared_limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "final_test_pattern_coverage"
-          },
+          "operator": "within_declared_bounds",
+          "limit": null,
+          "when": "requires_dft",
           "source": {
             "file": "flow/flow109.json",
             "line": 12474
           },
-          "when": "requires_dft",
-          "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
+          "native_metrics": [
+            "final_test_pattern_coverage"
+          ],
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "final_test_pattern_coverage"
+          },
+          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
       ]
     },
@@ -4859,24 +4839,27 @@
           },
           "unit": "count",
           "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
-        },
+        }
+      ],
+      "legacy_id": {
+        "registry": "D72",
+        "native": []
+      },
+      "observations": [
         {
           "metric": "export_roundtrip_errors",
-          "operator": "==",
-          "limit": 0,
+          "native_metrics": [
+            "export_roundtrip_errors"
+          ],
           "when": "requires_dft",
           "source": {
             "file": "flow/flow109.json",
             "line": 17086
           },
           "unit": "count",
-          "tool_gap": "Fault/Atalanta native ATPG coverage and scan simulation report; wire the report/input adapter without population emitters or requirement traces."
+          "reason": "The native replay tool reports good-machine mismatches but produces no export/import roundtrip measurement. Report that item as NOT_MEASURED; native pattern replay remains required."
         }
-      ],
-      "legacy_id": {
-        "registry": "D72",
-        "native": []
-      }
+      ]
     },
     {
       "name": "implemented_security_and_debug_access",

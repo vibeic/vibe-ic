@@ -165,7 +165,7 @@ def pad_setback(native, chosen, ordered, library, area, placement, pdn, floorpla
     from flow_chip_inputs import pads
     from flow_chip_pad_geometry import pad_edge_spacing
 
-    sites = pads.IoLibrary(library["lefs"], pads.discover_io_site_declarations(library["root"], library["pdk"]))
+    sites = pads.IoLibrary(library["lefs"], pads.discover_io_library_configs(library["root"], library["pdk"], context=native), context=native)
     site = sites.resolve_site(native["PAD_SITE_NAME"])
     if not site or float(site["size"][0]) <= 0:
         raise ValueError("Native IO site is required for seal/pad placement")

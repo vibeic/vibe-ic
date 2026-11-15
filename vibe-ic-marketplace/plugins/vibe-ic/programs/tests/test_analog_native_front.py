@@ -264,6 +264,178 @@ def test_a05_bound_op_emits_native_expression_retains_nodes_and_checks_rails(tmp
         assert result['detail'] == 'A05_NATIVE_OP_RAIL_EXCURSION'
 
 
+@pytest.mark.parametrize('load,bias_resistance,iq_status,power_pin', [
+    (0.0005, '60k', 'PASS', 'vdd'), (0.00075, '60k', 'PASS', 'vdd'),
+    (None, '60k', 'PASS', 'vdd'), (0.0005, '30k', 'FAIL', 'vdd'),
+    (0.0005, '60k', 'PASS', 'vin'),
+])
+def test_a05_generated_methods_measure_native_current_after_actual_load(
+        tmp_path, load, bias_resistance, iq_status, power_pin):
+    from copy import deepcopy
+    import shutil
+    from analog_a2_topology_emit import LIBRARY, _rename_nets
+    from analog_a3_netlist_emit import render_testbench
+    from flow_native_analog import declared_spec_checks
+
+    simulator = shutil.which('ngspice')
+    if simulator is None:
+        pytest.skip('native ngspice is absent')
+    project, declared, testbench = _op_project(tmp_path)
+    specs = [{'name': 'Vout', 'target': 1.2, 'min': 1.1, 'max': 1.3, 'unit': 'V'},
+             {'name': 'Vin', 'target': 1.8, 'unit': 'V'},
+             {'name': 'Iq', 'max': 50, 'unit': 'uA'}]
+    if load is not None:
+        specs.append({'name': 'Iout', 'target': 0.5, 'unit': 'mA'})
+    declared['spec'] = {'specs': specs}
+    _put(project, 'phase1/generated_docs/L5_ADI_SPEC.json', {'analog_blocks': [declared]})
+    topology = _rename_nets(deepcopy(LIBRARY['ldo']), {'vdd': power_pin})
+    topology.update(block='cell_alpha', block_type='ldo')
+    _put(project, 'phase3/analog/cell_alpha/topology.json', topology)
+    text, _, _ = render_testbench(topology, {},
+        {'vin': 1.8, 'vout': 1.2, 'divider_ratio': 2}, [], {'specs': specs})
+    assert text is not None
+    if load is not None:
+        text = text.replace('i_load vout 0 0.0005', f'i_load vout 0 {load}')
+    testbench.write_text(text)
+    _put(project, 'phase3/analog/cell_alpha/cell_alpha.sp',
+         f'* neutral circuit for OP method delivery\n.subckt cell_alpha {power_pin} vss vref vout\n'
+         f'r_bias {power_pin} vss {bias_resistance}\n'
+         f'v_pass {power_pin} vout 0.6\n.ends cell_alpha\n')
+    _put(project, 'phase3/analog/cell_alpha/netlist_provenance.json',
+         {'testbench': {'conditions': ['supply = source = 1.8 V']}})
+
+    class NativeCommands(Commands):
+        def __call__(self, program, args, *, cwd=None, outputs=None):
+            if program != '@ngspice':
+                return super().__call__(program, args, cwd=cwd, outputs=outputs)
+            result = subprocess.run([simulator, *map(str, args)], cwd=cwd,
+                                    capture_output=True, text=True)
+            return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+
+    result = front.run_step('A05', project, declared, {}, NativeCommands(mock_checks=True))
+    assert result['status'] == 'PASS', result
+    values = result['metrics']['op_measurements']
+    assert values['vout'] == pytest.approx(1.2)
+    assert values['iq'] == pytest.approx(1.8 / float(bias_resistance[:-1]) / 1000)
+    assert result['metrics']['op_units'] == {'vout': 'V', 'iq': 'A'}
+    checks = declared_spec_checks(project, analysis='OP', metrics={declared['name']: {
+        **result['metrics'], 'native_executed': True, 'native_step': 'A05'}})
+    by_name = {row['name']: row for row in checks}
+    assert by_name['Vout']['status'] == 'PASS'
+    assert by_name['Iq']['status'] == iq_status
+    assert by_name['Iq']['value'] == pytest.approx(30 if bias_resistance == '60k' else 60)
+
+
+@pytest.mark.parametrize('source_binding,expected', [
+    ({'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}, {'vout': 1.2}),
+    ({'analysis': 'AC', 'expression': 'v(out)', 'unit': 'V'}, {}),
+    ({}, {}), (None, {}), ('invalid source method', {}),
+])
+def test_a05_explicit_source_method_owns_its_key(tmp_path, source_binding, expected):
+    project, declared, _ = _op_project(tmp_path)
+    declared['spec'] = {'specs': [{'name': 'Vout', 'target': 1.2,
+                                 'measurement': source_binding}]}
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {
+        'measurements': {'vout': {'analysis': 'OP', 'expression': 'v(wrong)', 'unit': 'V'}}}})
+    commands = Commands(native=OP_LOG + 'MEAS vout= 1.2\n', mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['op_measurements'] == expected
+    deck = Path(next(args[-1] for program, args, _ in commands.calls if program == '@ngspice')).read_text()
+    assert 'v(wrong)' not in deck
+
+
+def test_a05_malformed_source_op_method_does_not_fall_back_to_topology(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    declared['spec'] = {'specs': [{'name': 'Vout', 'measurement': {'analysis': 'OP'}}]}
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {
+        'measurements': {'vout': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}}}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'FAIL', result
+    assert result['detail'].startswith('A05_OP_DECK_INVALID:')
+    assert not any(program == '@ngspice' for program, _, _ in commands.calls)
+
+
+def test_a05_unknown_load_probe_keeps_only_iq_unmeasured(tmp_path):
+    from copy import deepcopy
+    from analog_a2_topology_emit import LIBRARY
+    from flow_native_analog import declared_spec_checks
+
+    project, declared, _ = _op_project(tmp_path)
+    declared['spec'] = {'specs': [{'name': 'Vout', 'min': 1.1, 'max': 1.3, 'unit': 'V'},
+                                 {'name': 'Iq', 'max': 50, 'unit': 'uA'}]}
+    _put(project, 'phase1/generated_docs/L5_ADI_SPEC.json', {'analog_blocks': [declared]})
+    topology = deepcopy(LIBRARY['ldo'])
+    topology['testbench']['current_load'].pop('fallback_current')
+    _put(project, 'phase3/analog/cell_alpha/topology.json', topology)
+    commands = Commands(native=OP_LOG + 'MEAS vout= 1.2 iq= 3e-5\n', mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['op_measurements'] == {'vout': 1.2}
+    checks = declared_spec_checks(project, analysis='OP', metrics={declared['name']: {
+        **result['metrics'], 'native_executed': True, 'native_step': 'A05'}})
+    assert {row['name']: row['status'] for row in checks} == {'Vout': 'PASS', 'Iq': 'NOT_MEASURED'}
+
+
+def test_a05_delivered_reference_method_preserves_transient_testbench(tmp_path):
+    from analog_a2_topology_emit import LIBRARY
+
+    project, declared, testbench = _op_project(tmp_path)
+    declared.update(type='delta_sigma', spec={'specs': [
+        {'name': 'Vref', 'target': 1, 'min': 0.8, 'max': 1.2, 'unit': 'V'}]})
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {
+        'testbench': LIBRARY['delta_sigma']['testbench']})
+    before = testbench.read_bytes()
+    commands = Commands(native=OP_LOG + 'MEAS vref= 1\n', mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['op_measurements'] == {'vref': 1.0}
+    assert result['metrics']['op_units'] == {'vref': 'V'}
+    deck = Path(next(args[-1] for program, args, _ in commands.calls if program == '@ngspice')).read_text()
+    assert 'let bound_vref = v(vrefp)-v(vrefn)' in deck
+    assert '\ntran ' not in deck and testbench.read_bytes() == before
+
+
+def test_a05_custom_op_deck_does_not_adopt_another_testbenchs_methods(tmp_path):
+    project, declared, testbench = _op_project(tmp_path)
+    declared['spec'] = {'specs': [{'name': 'Vout', 'target': 1.2, 'unit': 'V'}]}
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {
+        'measurements': {'vout': {'analysis': 'OP', 'expression': 'v(wrong)', 'unit': 'V'}}}})
+    custom = _put(project, 'input/custom_op.sp',
+                  '.include ../phase3/analog/cell_alpha/cell_alpha.sp\n'
+                  'v_supply supply 0 1.2\nxdut supply out cell_alpha\n.op\n.end\n')
+    before = custom.read_bytes(), testbench.read_bytes()
+    result = front.run_step('A05', project, declared,
+        {'config': {'blocks': {'cell_alpha': {'op_deck': str(custom)}}}},
+        Commands(native=OP_LOG + 'MEAS vout= 1.2\n', mock_checks=True))
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['op_measurements'] == {}
+    assert (custom.read_bytes(), testbench.read_bytes()) == before
+
+
+@pytest.mark.parametrize('kind,label', [('bandgap', 'Vbg'), ('ldo', 'regulated voltage')])
+@pytest.mark.parametrize('custom_deck', [False, True])
+def test_a05_source_aliases_keep_block_type_without_topology_metadata(
+        tmp_path, kind, label, custom_deck):
+    project, declared, _ = _op_project(tmp_path)
+    declared.update(type=kind, spec={'specs': [{'name': label, 'measurement': {
+        'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}}]})
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {
+        'measurements': {'vout': {'analysis': 'OP', 'expression': 'v(wrong)', 'unit': 'V'}}}})
+    options = {}
+    if custom_deck:
+        custom = _put(project, 'input/custom_op.sp',
+                      '.include ../phase3/analog/cell_alpha/cell_alpha.sp\n'
+                      'v_supply supply 0 1.2\nxdut supply out cell_alpha\n.op\n.end\n')
+        options = {'config': {'blocks': {'cell_alpha': {'op_deck': str(custom)}}}}
+    result = front.run_step('A05', project, declared, options,
+                           Commands(native=OP_LOG + 'MEAS vout= 1.2\n', mock_checks=True))
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['op_measurements'] == {'vout': 1.2}
+    assert result['metrics']['op_units'] == {'vout': 'V'}
+
+
 def test_a05_op_in_execution_scratch_uses_source_include_context(tmp_path, monkeypatch):
     import vibeic_temp
 
@@ -478,3 +650,178 @@ def test_model_deck_producer_names_what_it_cannot_derive(tmp_path):
     path.write_text(json.dumps(topology))
     with pytest.raises(ValueError, match='no declared device role for xr1'):
         emit(project, 'unit')
+
+
+def test_document_entry_model_measurements_have_the_produced_circuit(tmp_path, monkeypatch):
+    from copy import deepcopy
+    import flow_engine as engine
+    import flow_native_adapters as adapters
+
+    names = {'analog_model_qualification', 'analog_topology', 'analog_netlist_and_sizing'}
+    rows = [deepcopy(row) for row in engine.read_json(engine.TABLE)['steps']
+            if row['name'] in names]
+    for row in rows:
+        row.update(when='always', checks=[])
+
+    def execute(project, directory, tool, route, **kwargs):
+        if tool['step'] == 'analog_netlist_and_sizing':
+            _netlist_project(project)
+        if tool['step'] != 'analog_model_qualification':
+            return vars(engine.ToolResult(True, 0))
+        result = front.run_step('A02', project, {'name': 'unit'}, {}, Commands(
+            native='drain_current = 1.25e-4\nresistor_current = 1.5e-3\nresistance = 1000\n'))
+        return vars(engine.ToolResult(
+            bool(result['executions']), 0 if result['executions'] else None,
+            reports=result['outputs'], detail=result['detail'], native_steps=[
+                {'name': 'model_measurements', 'ran': bool(result['executions']),
+                 'status': result['status']}]))
+
+    monkeypatch.setattr(adapters, 'execute', execute)
+    route = {'entry_step': rows[0]['name'], 'verify_through': rows[-1]['name'],
+             'delivery_target': 'rtl', 'input_contract': 'structured'}
+    report = engine.run(tmp_path, table={'steps': rows}, route=route)
+    model = next(row for row in report['steps'] if row['name'] == 'analog_model_qualification')
+    assert model['status'] == 'PASS', model['detail']
+    assert len(list((tmp_path / 'sim/model_smokes/unit').glob('*.sp'))) == 18
+
+
+@pytest.mark.parametrize('explicit_first', [True, False])
+@pytest.mark.parametrize('invalid', [True, False])
+def test_a05_alias_never_replaces_explicit_source_method(tmp_path, explicit_first, invalid):
+    import shutil
+    from flow_native_analog import declared_spec_checks
+    simulator = shutil.which('ngspice')
+    if simulator is None:
+        pytest.skip('native ngspice required')
+    project, declared, _ = _op_project(tmp_path)
+    binding = {'analysis': 'OP'} if invalid else {'analysis': 'OP', 'expression': 'v(xdut.probe)', 'unit': 'V'}
+    explicit = {'name': 'Vout', 'min': 0.8, 'max': 1.3, 'unit': 'V', 'measurement': binding}
+    alias = {'name': 'output voltage', 'min': 0.8, 'max': 1.3, 'unit': 'V'}
+    declared['spec'] = {'specs': [explicit, alias] if explicit_first else [alias, explicit]}
+    _put(project, 'phase1/generated_docs/L5_ADI_SPEC.json', {'analog_blocks': [declared]})
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'block_type': 'ldo', 'testbench': {
+        'measurements': {'vout': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}}}})
+    _put(project, 'phase3/analog/cell_alpha/cell_alpha.sp',
+         '.subckt cell_alpha supply out\nvpass supply out 0\nvprobe probe 0 1.4\n.ends cell_alpha\n')
+    class NativeCommands(Commands):
+        def __call__(self, program, args, *, cwd=None, outputs=None):
+            if program != '@ngspice':
+                return super().__call__(program, args, cwd=cwd, outputs=outputs)
+            self.calls.append((program, args, cwd))
+            result = subprocess.run([simulator, *map(str, args)], cwd=cwd, capture_output=True, text=True)
+            return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    commands = NativeCommands(mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    if invalid:
+        assert result['status'] == 'FAIL', result
+        assert not any(program == '@ngspice' for program, _, _ in commands.calls)
+    else:
+        assert result['status'] == 'PASS', result
+        assert result['metrics']['op_measurements']['vout'] == pytest.approx(1.4)
+        checks = declared_spec_checks(project, analysis='OP', metrics={declared['name']: {
+            **result['metrics'], 'native_executed': True, 'native_step': 'A05'}})
+        assert len(checks) == 2 and all(row['status'] == 'FAIL' for row in checks)
+
+
+def test_a05_conflicting_explicit_alias_methods_refuse_before_native_run(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    declared['spec'] = {'specs': [
+        {'name': 'Vout', 'measurement': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}},
+        {'name': 'output voltage', 'measurement': {'analysis': 'OP', 'expression': 'v(xdut.other)', 'unit': 'V'}},
+    ]}
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'FAIL', result
+    assert 'conflicting source measurement methods' in result['detail']
+    assert not any(program == '@ngspice' for program, _, _ in commands.calls)
+
+
+def test_a05_refreshes_generated_netlist_after_topology_changes(tmp_path):
+    import shutil
+    simulator = shutil.which('ngspice')
+    if simulator is None:
+        pytest.skip('native ngspice required')
+    project, declared, _ = _op_project(tmp_path)
+    bdir = project / 'phase3/analog/cell_alpha'
+    declared['spec'] = {'specs': [{'name': 'Vout', 'min': .79, 'max': .81, 'unit': 'V',
+        'measurement': {'analysis': 'OP', 'expression': 'v(out)', 'unit': 'V'}}]}
+    topology = {'testbench': {}, 'chosen_bottom_ohm': 2000}
+    _put(project, 'phase3/analog/cell_alpha/topology.json', topology)
+    netlist = bdir / 'cell_alpha.sp'
+    def circuit(bottom):
+        return ('* _provenance: producer=analog_a3_netlist_emit schema=1\n'
+                '.subckt cell_alpha supply out\nRtop supply out 1k\n'
+                f'Rbottom out 0 {bottom}\n.ends cell_alpha\n')
+    netlist.write_text(circuit(1000))
+    class ProducerAndNative(Commands):
+        def __call__(self, program, args, *, cwd=None, outputs=None):
+            if program == 'analog_a3_netlist_emit.py':
+                self.calls.append((program, args, cwd))
+                netlist.write_text(circuit(json.loads((bdir / 'topology.json').read_text())['chosen_bottom_ohm']))
+                return {'returncode': 0, 'stdout': '', 'stderr': ''}
+            if program == '@ngspice':
+                self.calls.append((program, args, cwd))
+                result = subprocess.run([simulator, *map(str, args)], cwd=cwd, capture_output=True, text=True)
+                return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+            return super().__call__(program, args, cwd=cwd, outputs=outputs)
+    commands = ProducerAndNative(mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert result['metrics']['op_measurements']['vout'] == pytest.approx(.8)
+    assert 'Rbottom out 0 2000' in netlist.read_text()
+
+
+def test_a05_keeps_user_supplied_netlist_when_topology_exists(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    before = netlist.read_bytes()
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert netlist.read_bytes() == before
+    assert not any(program == 'analog_a3_netlist_emit.py' for program, _, _ in commands.calls)
+
+
+def test_a05_does_not_refresh_generated_netlist_while_block_is_active(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    netlist.write_text('* _provenance: producer=analog_a3_netlist_emit schema=1\n' + netlist.read_text())
+    before = netlist.read_bytes()
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {'active_blocks': ['cell_alpha']}, commands)
+    assert result['status'] == 'NOT_MEASURED', result
+    assert netlist.read_bytes() == before
+    assert not any(program in ('analog_a3_netlist_emit.py', '@ngspice') for program, _, _ in commands.calls)
+
+
+def test_a05_preserves_user_netlist_that_mentions_the_producer(tmp_path):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    netlist.write_text('* User-authored circuit; do not regenerate.\n'
+                       '* A comparison with analog_a3_netlist_emit is planned.\n'
+                       + netlist.read_text())
+    before = netlist.read_bytes()
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    result = front.run_step('A05', project, declared, {}, commands)
+    assert result['status'] == 'PASS', result
+    assert netlist.read_bytes() == before
+    assert not any(program == 'analog_a3_netlist_emit.py' for program, _, _ in commands.calls)
+
+
+@pytest.mark.parametrize('options,expected', [
+    ({'transport': 'HOST', 'container': ''}, ''),
+    ({'transport': 'LOCAL', 'container': ''}, ''),
+    ({'transport': 'CONTAINER', 'container': 'selected-eda'}, 'selected-eda'),
+])
+def test_a05_netlist_producer_receives_runtime_container(tmp_path, options, expected):
+    project, declared, _ = _op_project(tmp_path)
+    netlist = project / 'phase3/analog/cell_alpha/cell_alpha.sp'
+    netlist.write_text('* _provenance: producer=analog_a3_netlist_emit schema=1\n' + netlist.read_text())
+    _put(project, 'phase3/analog/cell_alpha/topology.json', {'testbench': {}})
+    commands = Commands(native=OP_LOG, mock_checks=True)
+    front.run_step('A05', project, declared, options, commands)
+    args = next(args for program, args, _ in commands.calls if program == 'analog_a3_netlist_emit.py')
+    assert args[args.index('--container') + 1] == expected

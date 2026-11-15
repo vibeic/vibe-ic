@@ -5,6 +5,19 @@ description: When design_one_shot_runner.step_rtl_gen WAIVES rtl_gen and ip_cata
 
 # Author catalog integration glue
 
+## Register value convention
+
+Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
+before writing, repairing or reviewing RTL. A value stated in the original input
+wins. If the input is silent, use a recognized circuit-class convention from
+the table when one applies; otherwise use zero, including internal state. Use a
+reset assignment when the register has a reset, otherwise an `initial` assignment. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark defaults and conventions visibly in RTL comments and list
+register, value, mechanism and convention/source in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table defines the input/convention/zero
+precedence. Never derive values from a testbench, scorer, reference
+answer or score. The scorer must not modify candidates.
+
 Use the existing `ip_catalog_query.py` results and the source documents to
 select an IP implementation. Read its public interface and licensing terms.
 Stage only its required RTL dependencies in the project's canonical RTL input
@@ -166,6 +179,18 @@ Keep the original files so the simulation and synthesis tools can each apply
 their intended language and macro settings. Read the native compiler report
 for unresolved modules, includes, and unsupported syntax, then fix the source
 selection or the local tool fork.
+
+## Captured rule — repair the reused source that regeneration consumes
+
+Before regenerating reused RTL, compare the retained staged sources with
+their actual producer inputs. A prior design repair may exist only in the
+staged copy. Preserve that repair and apply its smallest source-derived change
+to the project's persistent reused-source input, so ordinary consumption
+reproduces it. Keep the original requirement and behavioral checks unchanged.
+Run the normal source consumer and the complete affected native suite again;
+re-prove any producer guarantee that depends on the changed RTL. Disclose the
+local source correction and preserve upstream attribution. Do not encode a
+design-specific repair in shared staging logic.
 
 ## License review
 

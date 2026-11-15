@@ -3,48 +3,301 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from types import SimpleNamespace
 
 
-def coverage_target(project, metric):
-    """Read the design's coverage limit, with no plugin floor."""
-    from flow_engine import document_value
-    value = document_value(project, {"metric": metric})
-    if isinstance(value, dict):
-        value = value.get("min")
-    return value if type(value) in (int, float) else None
+def _coverage_number(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 100
 
 
-def transition(project, directory, *, state, config):
+_FAULT_COVERAGE_MODELS = {
+    "final_test_pattern_coverage": r"\bstuck[-_\s]*at\b|\bsa[01]\b",
+    "early_fault_coverage": r"\btransition[-_\s]+faults?\b|\btransition[-_\s]+atpg\b|\btdf\b",
+    "path_fault_coverage": r"\bpath[-_\s]+delay\b|\bpdf\b",
+    "sdd_graded_fault_coverage": r"\bsmall[-_\s]+delay\b|\bsdd\b",
+}
+
+
+def _declared_coverage_checks(project, metric):
+    from l_doc_consumer_contract import l_doc_fields
+    import l22_coverage_goal_emit as producer
+
+    path = project / "phase1/generated_docs/L22_VERIFICATION_PLAN.json"
+    data = json.loads(path.read_text()) if path.is_file() else {}
+    reconstructed = producer.reconstruct_canonical_goals(project)
+    goals = reconstructed.get("goals", [])
+    if reconstructed.get("skipped"):
+        gate = producer._gate_module()
+        for hit in producer.framed_hits(producer.input_doc_texts(project), gate._COVERAGE_TARGET_RE,
+                                       include_non_normative=True):
+            _, refusal = producer._hit_targets(hit)
+            if refusal:
+                text = hit.get("line_text") or hit.get("match", "")
+                source, _ = producer.project_relative_source(hit.get("source"), project)
+                goals.append({"name": text, "signoff_gate": False if producer.signoff_qualifier(text) else None,
+                              "binding_refusal": refusal, "source": source, "line": hit.get("line"),
+                              "extraction_strategy": producer.TOOL})
+    for goal in l_doc_fields(data).get("coverage_goals", []) or []:
+        if goal not in goals:
+            goals.append(goal)
+    tables = {(goal.get("source"), goal.get("line")) for goal in goals if isinstance(goal, dict)
+              and goal.get("extraction_strategy") == producer.TOOL + ".acceptance_table"}
+    checks = []
+    for goal in goals:
+        if not isinstance(goal, dict) or goal.get("signoff_gate") is False:
+            continue
+        if (goal.get("extraction_strategy") == producer.TOOL
+                and (goal.get("source"), goal.get("line")) in tables):
+            continue
+        text = " ".join(str(goal.get(key) or "") for key in ("name", "evidence"))
+        if not re.search(r"\bcoverage\b|覆蓋率|覆盖率", text, re.I):
+            continue
+        models = {name for name, pattern in _FAULT_COVERAGE_MODELS.items()
+                  if re.search(pattern, text, re.I)}
+        if models and metric not in models:
+            continue
+        if not models and not re.search(r"\bfaults?\b|\batpg\b|故障", text, re.I):
+            functional = re.search(r"\bfsm\b|\bstate(?:[-_\s]+machine)?[-_\s]+transitions?\b|"
+                                   r"\b(?:branch|line|toggle|statement|code|functional)\s+coverage\b", text, re.I)
+            if (metric != "early_fault_coverage" or functional
+                    or not re.search(r"\btransitions?\b", text, re.I)):
+                continue
+        target = goal.get("target_pct")
+        issue = None
+        if goal.get("binding_refusal"):
+            issue = "Declared fault-coverage target could not be bound: " + goal["binding_refusal"]
+        elif len(models) != 1:
+            issue = "Declared fault-coverage target has an unresolved fault model."
+        elif goal.get("signoff_gate") is not True:
+            issue = "Declared fault-coverage target has an unsettled signoff role."
+        elif not _coverage_number(target):
+            issue = "Declared fault-coverage target has no valid numeric percentage."
+        checks.append({"metric": metric, "operator": "within_declared_bounds",
+                       "limit": None if issue else {"min": target},
+                       "source": {"file": goal.get("source", str(path)), "line": goal.get("line")},
+                       **({"missing": issue} if issue else {})})
+    return checks
+
+
+def declared_transition_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "early_fault_coverage")
+
+
+def declared_path_delay_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "path_fault_coverage")
+
+
+def declared_small_delay_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "sdd_graded_fault_coverage")
+
+
+def declared_stuck_at_checks(project, *, config=None, metrics=None):
+    return _declared_coverage_checks(project, "final_test_pattern_coverage")
+
+
+def _capture_controls(project, clock=None):
+    from flow_dft_steps import scan_intent
+    from librelane.steps import StepException
+
+    try:
+        chain, reset = scan_intent(project)
+    except StepException:
+        return {}
+    return {chain["scan_enable"]: 0, chain["scan_in"]: 0,
+            reset["signal"]: reset["shift_value"], **({clock: 0} if clock else {})}
+
+
+class _LibrarySelectionError(ValueError):
+    pass
+
+
+def _atpg_libraries(config, netlist) -> tuple[str, ...]:
+    from _pad_ring import _liberty_group_body
+    from digital_hardmacro_check import _LIB_PIN_RE
+    from lec_post_layout_check import _LIB_CELL_RE
+    from sdf_gate_sim import netlist_used_cells
+
+    corner = config.get("DEFAULT_CORNER") or ""
+
+    def paths(value):
+        unique = {}
+        for path in value if isinstance(value, (list, tuple)) else [value]:
+            if path:
+                unique.setdefault(os.path.realpath(str(path)), str(path))
+        return tuple(unique.values())
+
+    def alternatives(value):
+        if isinstance(value, dict):
+            return [paths(group) for pattern, group in value.items()
+                    if fnmatch.fnmatchcase(corner, pattern)]
+        return [paths(value)]
+
+    def choose(field, rosters):
+        unique = {}
+        for roster in rosters:
+            unique.setdefault(frozenset(os.path.realpath(path) for path in roster), roster)
+        if len(unique) > 1:
+            raise _LibrarySelectionError(
+                f"{field} has different matching library rosters for DEFAULT_CORNER {corner!r}: "
+                + repr(list(unique.values())))
+        return next(iter(unique.values()), ())
+
+    main_field = "CELL_LIBS" if config.get("CELL_LIBS") else "LIB"
+    main = choose(main_field, alternatives(config.get(main_field) or []))
+    if not main:
+        return ()
+
+    try:
+        used = netlist_used_cells(Path(netlist).read_text())
+    except (OSError, TypeError):
+        used = None
+    facts_by_path = {}
+    opaque = r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*'
+    cell_heads = re.compile(opaque + "|" + _LIB_CELL_RE.pattern, re.S)
+    pin_heads = re.compile(opaque + "|" + _LIB_PIN_RE.pattern, re.S | re.I)
+    pad_attributes = re.compile(
+        opaque + r'|\b(?P<attribute>pad_cell|is_pad)\s*:\s*(?:true|"true")\s*;|[{}]', re.S | re.I)
+
+    def declares(body, attribute):
+        depth = 0
+        for token in pad_attributes.finditer(body):
+            if depth == 0 and (token.group("attribute") or "").lower() == attribute:
+                return True
+            if token.group() == "{":
+                depth += 1
+            elif token.group() == "}":
+                depth -= 1
+        return False
+
+    def facts(path):
+        identity = os.path.realpath(path)
+        if identity not in facts_by_path:
+            try:
+                text = Path(path).read_text(errors="replace")
+            except OSError:
+                facts_by_path[identity] = (None, None)
+            else:
+                text = re.sub(
+                    opaque, lambda token: token.group() if token.group().startswith('"')
+                    else re.sub(r"[^\r\n]", " ", token.group()), text, flags=re.S)
+                masters, pads = set(), set()
+                for head in cell_heads.finditer(text):
+                    master = head.group(1)
+                    if master is None:
+                        continue
+                    masters.add(master)
+                    body = _liberty_group_body(text, head.end() - 1)
+                    if declares(body, "pad_cell") or any(
+                            declares(_liberty_group_body(body, pin.end() - 1), "is_pad")
+                            for pin in pin_heads.finditer(body)
+                            if (pin.group("kind") or "").lower() in ("pin", "pg_pin")):
+                        pads.add(master)
+                facts_by_path[identity] = (
+                    (frozenset(masters), frozenset(pads)) if masters else (None, None))
+        return facts_by_path[identity]
+
+    def cells(path):
+        return facts(path)[0]
+
+    def needed_after(roster):
+        if used is None:
+            return None
+        owned = set().union(*(cells(path) or () for path in roster))
+        return used - owned
+
+    def relevant(roster, needed):
+        return tuple(path for path in roster
+                     if needed is None or cells(path) is None or needed.intersection(cells(path)))
+
+    pad_value = config.get("PAD_LIBS") or []
+    needed = needed_after(main)
+    pad_rosters = [relevant(roster, needed) for roster in alternatives(pad_value)]
+    if corner and not isinstance(pad_value, dict) and any(pad_rosters):
+        raise _LibrarySelectionError(
+            f"PAD_LIBS needs a corner-mapped library roster for DEFAULT_CORNER {corner!r}.")
+    pad = choose("PAD_LIBS", pad_rosters)
+    selected = paths((*main, *pad))
+
+    needed = needed_after(selected)
+    extra_value = config.get("EXTRA_LIBS") or []
+    extra = choose("EXTRA_LIBS", [relevant(roster, needed)
+                                  for roster in alternatives(extra_value)])
+    if needed is not None:
+        providers = {}
+        for path in extra:
+            for master in needed.intersection(cells(path) or ()):
+                providers.setdefault(master, []).append(path)
+        for master, providers_for_master in providers.items():
+            if len(providers_for_master) > 1:
+                raise _LibrarySelectionError(
+                    f"EXTRA_LIBS has multiple providers for needed cell {master}: "
+                    + ", ".join(providers_for_master))
+    selected = paths((*selected, *extra))
+    if corner and used is not None:
+        rosters = ((main_field, config.get(main_field) or [], main),
+                   ("PAD_LIBS", pad_value, pad), ("EXTRA_LIBS", extra_value, extra))
+        mapped = {os.path.realpath(path) for _, value, roster in rosters
+                  if isinstance(value, dict) for path in roster}
+        for path in selected:
+            identity = os.path.realpath(path)
+            pads = used.intersection(facts(path)[1] or ())
+            if not pads or identity in mapped:
+                continue
+            for field, value, _ in rosters:
+                if not isinstance(value, dict):
+                    continue
+                authority = choose(field, [relevant(roster, pads)
+                                           for roster in alternatives(value)])
+                if identity in {os.path.realpath(provider) for provider in authority}:
+                    break
+            else:
+                raise _LibrarySelectionError(
+                    f"Pad library {path!r} for {sorted(pads)!r} needs a corner-mapped "
+                    f"library roster for DEFAULT_CORNER {corner!r}.")
+    return selected
+
+
+def transition(project, directory, *, state, config, canonical_report=True):
     from flow_native_adapters import Commands
 
     state, config = state or {}, config or {}
     netlist = state.get("nl")
     clock = config.get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
-    libraries = [path for pattern, paths in (config.get("LIB") or {}).items()
-                 if fnmatch.fnmatchcase(config.get("DEFAULT_CORNER", ""), pattern) for path in paths]
+    try:
+        libraries = _atpg_libraries(config, netlist)
+    except _LibrarySelectionError as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
     if not netlist or len(clocks) != 1 or not libraries:
         return {"ran": False, "exit_code": None,
                 "detail": "Transition ATPG needs the native netlist, one functional clock and corner Liberty."}
     commands = Commands(directory)
     report = directory / "transition_fault_atpg_run.json"
     relative = lambda path: os.path.relpath(path, project)
-    target = coverage_target(project, "early_fault_coverage")
-    process = commands.run([sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
+    argv = [sys.executable, Path(__file__).with_name("transition_fault_atpg_run.py"),
         project, "--netlist", relative(netlist), "--clock", clocks[0], "--top", config["DESIGN_NAME"],
-        "--liberty", libraries[0], "--cut-netlist", relative(directory / "cut_netlist.v"),
-        "--max-faults", "0", "--json", report,
-        *(["--floor", str(target)] if target is not None else [])])
+        "--cut-netlist", relative(directory / "cut_netlist.v"),
+        "--max-faults", "0", "--observe-only", "--json", report]
+    for library in libraries:
+        argv += ["--liberty", library]
+    for name, level in _capture_controls(project, clocks[0]).items():
+        argv += ["--capture-control", f"{name}={level}"]
+    process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
+    if report.is_file() and canonical_report:
+        canonical = project / "reports/phase2/dft/transition_coverage.json"
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        canonical.write_text(report.read_text())
     metrics = {key: data[key] for key in ("tdf_test_coverage_pct", "tdf_fault_coverage_pct",
                "tdf_faults_total", "tdf_faults_sampled", "tdf_faults_graded", "detected", "redundant", "aborted")
                if data.get(key) is not None}
-    if data.get("tdf_test_coverage_pct") is not None:
+    if _coverage_number(data.get("tdf_test_coverage_pct")):
         metrics["early_fault_coverage"] = data["tdf_test_coverage_pct"]
     result = commands.result(metrics, [report] if report.is_file() else [],
         "LOC logic test coverage excludes redundant faults; raw fault coverage is reported separately. "
@@ -67,9 +320,35 @@ def stuck_at(project, directory, *, state, config):
     state, config = state or {}, config or {}
     clock = config.get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
+    from sdf_gate_sim import netlist_used_cells, verilog_model_closure
     models = [Path(str(path)) for path in config.get("CELL_VERILOG_MODELS") or []]
     primitives = [path.parent / "primitives.v" for path in models if (path.parent / "primitives.v").is_file()]
     models = list(dict.fromkeys([*primitives, *models]))
+    pads = [Path(str(path)) for path in config.get("PAD_VERILOG_MODELS") or []]
+    if state.get("nl"):
+        used = netlist_used_cells(Path(state["nl"]).read_text())
+        closure = verilog_model_closure([*models, *pads], used)
+        blackboxed = set(closure["blackboxed"]) & set(
+            verilog_model_closure(pads, used)["blackboxed"]) if pads else set()
+        if blackboxed:
+            from atpg_pattern_replay import _native_chain, _pg_models_without_outputs
+            pad_models = verilog_model_closure(pads, blackboxed)["files"]
+            exempt = _pg_models_without_outputs(pad_models,
+                blackboxed, directory / "pg_only_models", ["-Ttyp"])
+            if exempt:
+                try:
+                    controls, reset = scan_intent(project)
+                    controls = {key: controls[key] for key in ("scan_in", "scan_out", "scan_enable", "clock")}
+                    native = _native_chain(state.get("odb"), config,
+                                           {**controls, "reset": reset["signal"]})
+                    exempt &= native.pg_only_masters
+                except StepException:
+                    exempt = set()
+            blackboxed -= exempt
+            if blackboxed:
+                return {"ran": False, "exit_code": None,
+                        "detail": "Final ATPG pad models are blackboxed: " + ", ".join(sorted(blackboxed))}
+        models = list(map(Path, closure["files"])) or models
     if (not state.get("nl") or len(clocks) != 1 or not models
             or any(not path.is_file() for path in models)):
         return {"ran": False, "exit_code": None,
@@ -77,27 +356,38 @@ def stuck_at(project, directory, *, state, config):
     commands = Commands(directory)
     report = directory / "fault_atpg_run.json"
     try:
-        _, reset = scan_intent(project)
+        chain, reset = scan_intent(project)
     except StepException as exc:
         return {"ran": False, "exit_code": None, "detail": str(exc)}
+    targets = [check["limit"]["min"] for check in declared_stuck_at_checks(project)
+               if not check.get("missing") and check.get("limit") is not None]
     argv = [sys.executable, Path(__file__).with_name("fault_atpg_run.py"), project,
         "--netlist", os.path.relpath(state["nl"], project), "--clock", clocks[0], "--pdk", "custom",
-        "--reset", reset["signal"], "--cell-model-path", " ".join(map(str, models)), "--json", report]
+        "--reset", reset["signal"], "--capture-reset-level", str(reset["shift_value"]),
+        "--cell-model-path", " ".join(map(str, models)), "--json", report]
+    argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
+    argv += ["--bypassing", chain["scan_enable"] + "=0",
+             "--bypassing", chain["scan_in"] + "=0"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
-    target = coverage_target(project, "final_test_pattern_coverage")
-    if target is not None:
-        argv += ["--min-coverage", str(target)]
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
+    if report.is_file():
+        canonical = project / "reports/phase2/dft/coverage.json"
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        canonical.write_text(report.read_text())
     metrics = {key: data[key] for key in ("coverage_pct", "test_coverage_pct", "faults_total", "faults_detected")
                if data.get(key) is not None}
-    if data.get("faults_total", 0) > 0 and data.get("coverage_pct") is not None:
+    valid = (data.get("coverage_measured") is True and data.get("atpg_exit") == 0
+             and data.get("faults_total", 0) > 0 and _coverage_number(data.get("coverage_pct")))
+    if valid:
         metrics["final_test_pattern_coverage"] = data["coverage_pct"]
     result = commands.result(metrics, [report] if report.is_file() else [],
-        "Raw stuck-at fault coverage is compared with the original target; derived test coverage is separate.")
-    missing = process is None or process.returncode == 2
+        "Raw stuck-at fault coverage is observed; a document-declared target is compared by the flow. Derived test coverage is separate.")
+    missing = process is None or process.returncode == 2 or process.returncode == 0 and not valid
     status = "NOT_MEASURED" if missing else "FAIL" if process.returncode else "PASS"
+    if data.get("atpg_exit") not in (None, 0):
+        status = "FAIL"
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
                                "exit_code": process.returncode if process else None, "status": status}]
     before = time.perf_counter()
@@ -122,9 +412,6 @@ def stuck_at(project, directory, *, state, config):
 
 def path_delay(project, directory, *, state, config):
     import path_delay_fault_atpg_run as producer
-    from lec_post_layout_check import _LIB_CELL_RE
-    from sdf_gate_sim import netlist_used_cells
-
     state, config = state or {}, config or {}
     corner = config.get("DEFAULT_CORNER", "")
     clock = config.get("CLOCK_PORT")
@@ -133,18 +420,13 @@ def path_delay(project, directory, *, state, config):
     if isinstance(spef, dict):
         spef = next((path for pattern, path in spef.items() if fnmatch.fnmatchcase(corner, pattern)), None)
 
-    def libraries(value):
-        groups = [paths for pattern, paths in value.items() if fnmatch.fnmatchcase(corner, pattern)] if isinstance(value, dict) else [value]
-        return [str(path) for group in groups for path in (group if isinstance(group, (list, tuple)) else [group]) if path]
-
-    main = libraries(config.get("CELL_LIBS") or config.get("LIB") or [])
-    if not state.get("nl") or not state.get("sdc") or not spef or not main or len(clocks) != 1:
+    try:
+        selected = _atpg_libraries(config, state.get("nl"))
+    except _LibrarySelectionError as exc:
+        return {"ran": False, "exit_code": None, "detail": str(exc)}
+    if not state.get("nl") or not state.get("sdc") or not spef or not selected or len(clocks) != 1:
         return {"ran": False, "exit_code": None,
                 "detail": "Path-delay ATPG needs native NL, SDC, SPEF, one clock and the selected corner's Liberty."}
-    used = netlist_used_cells(Path(state["nl"]).read_text())
-    extra = libraries(config.get("PAD_LIBS") or []) + libraries(config.get("EXTRA_LIBS") or [])
-    selected = main + [path for path in extra if not Path(path).is_file()
-                       or used.intersection(_LIB_CELL_RE.findall(Path(path).read_text()))]
     if any(not Path(path).is_file() for path in selected):
         return {"ran": False, "exit_code": None, "detail": "A selected native timing Liberty is missing."}
     relative = lambda path: os.path.relpath(path, project)
@@ -152,10 +434,11 @@ def path_delay(project, directory, *, state, config):
     code, data = producer.run_pdf_atpg(project, netlist_rel=relative(state["nl"]),
         cut_rel=relative(directory / "cut_netlist.v"), flat_rel=relative(directory / "flat_core.v"),
         sta_netlist=relative(state["nl"]), sdc=relative(state["sdc"]), spef=relative(spef),
-        liberty=main[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
-        k=0, floor=coverage_target(project, "path_fault_coverage"),
+        liberty=selected[0], top=config["DESIGN_NAME"], clock=clocks[0], dff_cells=None,
+        k=0, floor=None,
         timing_fraction=producer.TIMING_FRACTION_DEFAULT, pdk_dir=None,
-        timing_source={"corner": corner, "liberties": selected})
+        timing_source={"corner": corner, "liberties": list(selected)},
+        capture_controls=_capture_controls(project, clocks[0]))
     report = directory / "path_delay_coverage.json"
     report.write_text(json.dumps(data, indent=2) + "\n")
     canonical = project / "reports/phase2/dft/path_delay_coverage.json"
@@ -164,9 +447,11 @@ def path_delay(project, directory, *, state, config):
     metrics = {key: data[key] for key in ("pdf_sensitised_coverage_pct", "pdf_robust_coverage_pct",
                "pdf_sensitised_fault_coverage_pct", "graded_paths", "testable_paths", "sensitised_paths",
                "robust_paths", "false_or_held_paths", "at_speed_meaningful_paths") if data.get(key) is not None}
-    if data.get("pdf_sensitised_coverage_pct") is not None:
+    if _coverage_number(data.get("pdf_sensitised_coverage_pct")):
         metrics["path_fault_coverage"] = data["pdf_sensitised_coverage_pct"]
-    status = "NOT_MEASURED" if code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"} else "FAIL" if code else "PASS"
+    missing = (code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"}
+               or code == 0 and "path_fault_coverage" not in metrics)
+    status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(report)],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": "path_delay_fault_atpg_run", "ran": True, "exit_code": code, "status": status}],
@@ -177,7 +462,6 @@ def path_delay(project, directory, *, state, config):
 
 def small_delay(project, directory, *, config):
     import sdd_atpg_run as producer
-    from flow_engine import document_value
 
     source = project / "reports/phase2/dft/path_delay_coverage.json"
     clock = (config or {}).get("CLOCK_PORT")
@@ -185,12 +469,8 @@ def small_delay(project, directory, *, config):
     if not source.is_file() or len(clocks) != 1:
         return {"ran": False, "exit_code": None,
                 "detail": "Small-delay grading needs the native path-delay report and one functional clock."}
-    fraction = document_value(project, {"metric": "sdd_margin_fraction"})
-    margin = document_value(project, {"metric": "sdd_margin_ns"})
     args = SimpleNamespace(clock=clocks[0], top=config["DESIGN_NAME"], dt2_json=str(source),
-        dt1_json=None, no_run_dt1=True,
-        margin_fraction=fraction if fraction is not None else producer.SDD_MARGIN_FRACTION_DEFAULT,
-        margin_ns=margin)
+        dt1_json=None, no_run_dt1=True, margin_fraction=producer.SDD_MARGIN_FRACTION_DEFAULT, margin_ns=None)
     started = time.perf_counter()
     code, data = producer.run_sdd_atpg(project, args, None)
     report = directory / "sdd_coverage.json"
@@ -200,15 +480,11 @@ def small_delay(project, directory, *, config):
     metrics = {key: data[key] for key in ("graded_faults", "strong", "weak", "undetected_at_speed",
                "sdd_binary_strong_coverage_pct", "sdd_slack_weighted_coverage_pct", "margin_ns", "clock_period_ns")
                if data.get(key) is not None}
-    declared_model_measured = (margin is not None and data.get("margin_ns") == margin
-        or margin is None and fraction is not None and data.get("margin_fraction") == fraction)
-    metrics["missing_document_targets"] = (["SDD defect margin/model"]
-        if fraction is None and margin is None else [])
-    metrics["sdd_model_scope"] = ("document model" if declared_model_measured else
-        "diagnostic model only; requested model is undeclared or not measured")
-    if declared_model_measured and data.get("sdd_slack_weighted_coverage_pct") is not None:
+    if _coverage_number(data.get("sdd_slack_weighted_coverage_pct")):
         metrics["sdd_graded_fault_coverage"] = data["sdd_slack_weighted_coverage_pct"]
-    status = "NOT_MEASURED" if code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"} else "FAIL" if code else "PASS"
+    missing = (code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"}
+               or code == 0 and "sdd_graded_fault_coverage" not in metrics)
+    status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(source), str(report)],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": "sdd_atpg_run", "ran": True, "exit_code": code, "status": status}],
@@ -216,22 +492,109 @@ def small_delay(project, directory, *, config):
                       + "; ".join(data.get("reasons", []))}
 
 
+def _native_pattern_manifest(project, directory, *, state, config):
+    import atpg_pattern_replay as producer
+    from l_doc_consumer_contract import l_doc_fields
+    from librelane.steps import StepException
+
+    l20 = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+    fields = l_doc_fields(json.loads(l20.read_text())) if l20.is_file() else {}
+    required = set(fields.get("fault_models") or ["stuck_at"])
+    plans = [("stuck_at", "coverage.json"), ("transition", "transition_coverage.json"),
+             ("path_delay", "path_delay_coverage.json")]
+    if "small_delay" in required:
+        required.add("path_delay")
+    cases, models, missing, details = [], [], [], []
+    for model, report_name in plans:
+        if model not in required:
+            continue
+        try:
+            folder = directory / model
+            folder.mkdir(parents=True, exist_ok=True)
+            if model == "transition":
+                # Physical stitching can move scan_out to a different state bit.
+                native_folder = folder / "atpg"
+                details.append("Transition patterns generated on the final implementation; early coverage retained.")
+                native_folder.mkdir()
+                generation = transition(project, native_folder, state=state, config=config,
+                                        canonical_report=False)
+                missing.extend(step for step in generation.get("native_steps", []) if step["status"] != "PASS")
+                source = native_folder / "transition_fault_atpg_run.json"
+            else:
+                source = project / "reports/phase2/dft" / report_name
+            report = json.loads(source.read_text())
+            if model == "stuck_at":
+                verdict = ("ERROR" if report.get("atpg_exit") not in (None, 0) else
+                           "PASS" if report.get("atpg_exit") == 0 and report.get("coverage_measured") is True
+                           else "NOT_MEASURED")
+            else:
+                verdict = report.get("verdict")
+            if verdict != "PASS":
+                failed = verdict in {"ERROR", "FAIL"}
+                missing.append({"name": model + " native generation", "ran": failed,
+                    "exit_code": 1 if failed else None, "status": "FAIL" if failed else "NOT_MEASURED",
+                    "detail": "Native ATPG generation verdict " + str(verdict)})
+            if model == "stuck_at":
+                path = producer.prepare_stuck_at_replay(project, folder, state=state, config=config)
+            else:
+                path = producer.prepare_two_pattern_replay(project, folder, state=state, config=config,
+                                                          report=report, model_name=model)
+            manifest = json.loads(path.read_text())
+            cases.extend(manifest["cases"])
+            models.extend(manifest.get("models") or [])
+        except (StepException, OSError, ValueError) as exc:
+            missing.append({"name": model + " native patterns", "ran": False, "exit_code": None,
+                            "status": "NOT_MEASURED", "detail": str(exc)})
+    if "small_delay" in required:
+        try:
+            grade = json.loads((project / "reports/phase2/dft/sdd_coverage.json").read_text())
+            verdict = grade.get("verdict")
+            if verdict != "PASS":
+                failed = verdict in {"ERROR", "FAIL"}
+                missing.append({"name": "small_delay native grading", "ran": failed,
+                    "exit_code": 1 if failed else None, "status": "FAIL" if failed else "NOT_MEASURED",
+                    "detail": "Native small-delay grading verdict " + str(verdict)})
+            if not grade.get("sdd_records"):
+                raise StepException("Native small-delay grading has no path population")
+            details.append("Small-delay grading reuses the path-delay LOC population; replayed once.")
+        except (StepException, OSError, ValueError) as exc:
+            missing.append({"name": "small_delay native patterns", "ran": False, "exit_code": None,
+                            "status": "NOT_MEASURED", "detail": str(exc)})
+    for model in sorted(required - {"stuck_at", "transition", "path_delay", "small_delay"}):
+        missing.append({"name": str(model) + " native patterns", "ran": False, "exit_code": None,
+                        "status": "NOT_MEASURED", "detail": "No native pattern importer for this fault model."})
+    path = directory / "pattern_replay.json"
+    if cases:
+        path.write_text(json.dumps({"compile_flags": "-g2012 -DFUNCTIONAL",
+            "models": list(dict.fromkeys(models)), "cases": cases}, indent=2) + "\n")
+    return path, missing, " ".join(details)
+
+
 def final_patterns(project, directory, *, state, config):
     from flow_native_adapters import Commands
     from librelane.state import DesignFormat
     from librelane.steps import StepError, StepException
     from librelane_plugins.librelane_plugin_vibeic import TestPatternReplay
+    from uuid import uuid4
 
     config, state = config or {}, state or {}
-    manifest = Path(config.get("VIBEIC_PATTERN_MANIFEST") or project / "phase2/stage2/dft/pattern_replay.json")
-    if not manifest.is_absolute():
-        manifest = project / manifest
-    if not manifest.is_file() or not state.get("nl"):
-        return Commands(directory).result(detail="Final pattern replay needs native pattern/testbench input and the implementation netlist; a scan-flush bench is not manufacturing-pattern replay.")
+    started = time.perf_counter()
+    if not state.get("nl"):
+        return Commands(directory).result(detail="Final pattern replay needs the implementation netlist.")
+    directory = project / "phase2/stage2/dft/replay" / ("run-" + uuid4().hex)
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest, missing, preparation = _native_pattern_manifest(project, directory, state=state, config=config)
+    if not manifest.is_file():
+        result = Commands(directory).result(detail="Final pattern replay needs native manufacturing patterns. " + preparation)
+        if missing:
+            result["native_steps"] = missing
+            if any(step["status"] == "FAIL" for step in missing):
+                result.update(ran=True, exit_code=1)
+        result["tool_seconds"] = time.perf_counter() - started
+        return result
     step = SimpleNamespace(id=TestPatternReplay.id, step_dir=str(directory),
         config={"VIBEIC_PATTERN_MANIFEST": str(manifest)}, _run=TestPatternReplay._run)
-    started = time.perf_counter()
-    metrics, code, status, detail = {}, 0, "PASS", ""
+    metrics, code, status, detail = {}, 0, "PASS", preparation
     try:
         _, metrics = TestPatternReplay.run(step, {DesignFormat.NETLIST: state["nl"]})
     except (StepException, FileNotFoundError) as exc:
@@ -247,5 +610,5 @@ def final_patterns(project, directory, *, state, config):
     return {"ran": ran, "exit_code": code, "metrics": metrics,
             "reports": [str(manifest), *map(str, directory.rglob("*.json")), *map(str, directory.rglob("*.log"))],
             "tool_seconds": time.perf_counter() - started,
-            "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}],
+            "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}, *missing],
             "detail": detail + " Native pattern-bench results only; export roundtrip errors have no native measurement."}

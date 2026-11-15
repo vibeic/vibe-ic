@@ -44,6 +44,13 @@ def _review(sources=None):
             "excerpt": "Assert alarm when a payload differs from the expected value.",
             "missing_information": "The expected payload predicate is not specified.",
             "question": "Which payload values must the receiver accept as valid?",
+            "readings": [
+                {"source_sha256": _sha(sources["input/docs/control.md"]),
+                 "excerpt": "Assert alarm when a payload differs from the expected value.",
+                 "supports": "If expected value is zero, payload zero leaves alarm clear."},
+                {"source_sha256": _sha(sources["input/docs/control.md"]),
+                 "excerpt": "Assert alarm when a payload differs from the expected value.",
+                 "supports": "If expected value is one, the same payload zero asserts alarm."}],
         }],
     }
 
@@ -98,6 +105,11 @@ def test_two_source_review_accepts_verbatim_and_whitespace_normalized_evidence()
         "excerpt": "clock.  \n\tThe acknowledgement follows the transfer.",
         "missing_information": "The acknowledgement delay is not quantified.",
         "question": "How many cycles after a transfer must acknowledgement assert?",
+        "readings": [
+            {"source_sha256": _sha(TIMING), "excerpt": "The acknowledgement follows the transfer.",
+             "supports": "Acknowledgement asserts one clock cycle after the same transfer."},
+            {"source_sha256": _sha(TIMING), "excerpt": "The acknowledgement follows the transfer.",
+             "supports": "Acknowledgement stays clear until two clock cycles after that transfer."}],
     })
     original = copy.deepcopy(review)
     result = _validate(review)

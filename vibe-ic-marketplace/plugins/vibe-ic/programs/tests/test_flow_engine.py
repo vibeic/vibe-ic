@@ -11,6 +11,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flow_engine as engine
 
 
+@pytest.mark.parametrize("ran,native_status,code,expected", [
+    (True, "PASS", 0, "PASS"),
+    (True, "FAIL", 1, "FAIL"),
+    (True, "FAIL", 0, "FAIL"),
+    (True, "NOT_MEASURED", None, "NOT_MEASURED"),
+    (False, "NOT_MEASURED", None, "NOT_MEASURED"),
+])
+def test_analog_rc_spice_extraction_uses_native_producer_verdict(
+        tmp_path, ran, native_status, code, expected):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_parasitic_extraction")
+    tool = engine.ToolResult(ran, code, native_steps=[{
+        "name": "A13.block", "ran": ran, "status": native_status,
+        "exit_code": code}])
+    measured = engine.measure(row["checks"], {}, {}, {"analog_physical": True}, tmp_path)
+    assert engine.evaluate(tool, measured) == expected
+
+
 @pytest.fixture
 def physical_step_table():
     return engine.read_json(engine.TABLE)
@@ -48,6 +66,39 @@ def test_tool_result_against_original_limit(tmp_path, code, value, inputs, statu
 def test_failed_step_does_not_block_independent_tool(tmp_path):
     report = execute(tmp_path, [command_row("bad", 2), command_row("good")])
     assert [row["status"] for row in report["steps"]] == ["FAIL", "PASS"]
+
+
+@pytest.mark.parametrize("author_status", ["FAIL", "NOT_MEASURED", "PASS"])
+def test_unfinished_rtl_authoring_stops_before_native_preparation(tmp_path, monkeypatch, capsys, author_status):
+    from flow_engine_frontend import OwnerSession
+
+    detail = "Invoke `spec-to-rtl` to write phase2/stage1/rtl before continuing."
+    native = {"name": "rtl_output", "ran": author_status != "NOT_MEASURED",
+              "status": author_status, "exit_code": {"FAIL": 1, "PASS": 0}.get(author_status)}
+    monkeypatch.setattr(OwnerSession, "result", lambda *args, **kwargs: {
+        "ran": True, "exit_code": None, "detail": detail, "native_steps": [native]})
+    preparation = []
+
+    def prepare(self, directory, tool):
+        preparation.extend(tool["steps"])
+        return engine.ToolResult(True, 0)
+
+    monkeypatch.setattr(engine.NativeChain, "execute", prepare)
+    author = {"name": "rtl_authoring", "title": "RTL authoring", "when": "always",
+              "legacy_id": {}, "checks": [],
+              "tool": {"kind": "adapter", "function": "step_rtl_gen"}}
+    downstream = {"name": "native_preflight", "title": "Native preflight", "when": "always",
+                  "legacy_id": {}, "checks": [],
+                  "tool": {"kind": "librelane", "steps": ["Yosys.JsonHeader"]}}
+    route = {"entry_step": "rtl_authoring", "verify_through": "native_preflight",
+             "delivery_target": "ip_hardmacro", "input_contract": "structured"}
+    result = engine.run(tmp_path, table={"steps": [author, downstream]}, route=route)
+
+    assert preparation == (["Yosys.JsonHeader"] if author_status == "PASS" else [])
+    assert [row["status"] for row in result["steps"]] == (
+        ["PASS", "PASS"] if author_status == "PASS" else [author_status])
+    if author_status != "PASS":
+        assert detail in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("errors,status", [(0, "PASS"), (1, "FAIL")])

@@ -57,6 +57,7 @@ _CLOCKED_WITH_DATA = _CLOCKED_LOGIC_FREE + [
 #: Every census doc, empty. A field that is PRESENT in the doc and empty is a
 #: measured emptiness; a field missing from the doc is NOT_MEASURED.
 _EMPTY_DOCS = {
+    "L5_ADI_SPEC": {"analog_blocks": []},
     "L3_CMD_PROTOCOL": {"opcodes": []},
     "L4_REGMAP": {"registers": []},
     "L6_CONTROL_LOGIC": {"fsm_states": [], "fsm_machines": [],
@@ -190,6 +191,117 @@ def test_classifier_keeps_rtl_when_content_exists(tmp_path):
     assert "keep spec-to-rtl" in why
 
 
+def _all_analog_project(root, *, omit=()):
+    project = _mk_project(root, [
+        {"name": "vin", "direction": "input", "description": "analog voltage input"},
+        {"name": "vout", "direction": "output"},
+    ], omit=omit)
+    (project / "phase1/generated_docs/L5_ADI_SPEC.json").write_text(json.dumps({
+        "analog_blocks": [{"name": "converter", "spec": {"specs": []}}]}))
+    (project / "reports").mkdir()
+    (project / "reports/ic_class.json").write_text(json.dumps({
+        "has_analog": True, "is_pure_analog": False, "is_data_converter": True}))
+    return project
+
+
+def _assert_digital_subject_and_selection(project, target):
+    import flow_engine
+    absent, reason, evidence = AIC.digital_datapath_absent(project)
+    assert absent is False, reason
+    assert evidence["digital_datapath_absent"] is False
+    table = flow_engine.read_json(flow_engine.TABLE)
+    route = {"delivery_target": target,
+             "entry_step": table["steps"][0]["name"],
+             "verify_through": table["steps"][-1]["name"]}
+    features = flow_engine.design_features(project, route, table)
+    assert features["has_digital"] is True
+    rows = flow_engine.select_steps(table, route, features, None, None)
+    assert any(row["name"] == "rtl_authoring" for row in rows)
+
+
+@pytest.mark.parametrize("target", ["shippable_gds", "ip_hardmacro"])
+@pytest.mark.parametrize("stem", ["L3_CMD_PROTOCOL", "L4_REGMAP", "L6_CONTROL_LOGIC"])
+def test_all_analog_missing_behavior_doc_keeps_subject_and_selection(tmp_path, target, stem):
+    project = _all_analog_project(tmp_path, omit=(stem,))
+    _assert_digital_subject_and_selection(project, target)
+
+
+@pytest.mark.parametrize("stem", ["L3_CMD_PROTOCOL", "L4_REGMAP", "L6_CONTROL_LOGIC"])
+def test_all_analog_corrupt_behavior_doc_keeps_subject(tmp_path, stem):
+    project = _all_analog_project(tmp_path)
+    (project / "phase1/generated_docs" / f"{stem}.json").write_text("{invalid JSON")
+    absent, reason, evidence = AIC.digital_datapath_absent(project)
+    assert absent is False, reason
+    assert evidence["digital_datapath_absent"] is False
+    assert any(key.startswith(stem) for key in evidence["content_census"]["unreadable"])
+
+
+@pytest.mark.parametrize("target", ["shippable_gds", "ip_hardmacro"])
+@pytest.mark.parametrize("stem,field", CEN.CENSUS_FIELDS)
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "null"])
+def test_all_analog_unreadable_behavior_field_keeps_subject_and_selection(
+        tmp_path, target, stem, field, missing):
+    project = _all_analog_project(tmp_path)
+    path = project / "phase1/generated_docs" / f"{stem}.json"
+    document = json.loads(path.read_text())
+    if missing:
+        del document[field]
+    else:
+        document[field] = None
+    path.write_text(json.dumps(document))
+    _assert_digital_subject_and_selection(project, target)
+
+
+@pytest.mark.parametrize("stem,field", CEN.CENSUS_FIELDS)
+def test_all_analog_positive_behavior_has_consistent_present_evidence(tmp_path, stem, field):
+    project = _all_analog_project(tmp_path)
+    path = project / "phase1/generated_docs" / f"{stem}.json"
+    document = json.loads(path.read_text())
+    document[field] = [{"name": "digital_behavior"}]
+    path.write_text(json.dumps(document))
+    absent, reason, evidence = AIC.digital_datapath_absent(project)
+    assert absent is False, reason
+    assert evidence["digital_datapath_absent"] is False
+    assert f"{stem}.{field}" in evidence["content_census"]["present"]
+
+
+@pytest.mark.parametrize("target", ["shippable_gds", "ip_hardmacro"])
+@pytest.mark.parametrize("stem,field", CEN.CENSUS_FIELDS)
+@pytest.mark.parametrize("value", ["", False, 0, {}, "unknown", {"name": "behavior"}])
+def test_all_analog_malformed_behavior_field_keeps_subject_and_selection(
+        tmp_path, target, stem, field, value):
+    project = _all_analog_project(tmp_path)
+    path = project / "phase1/generated_docs" / f"{stem}.json"
+    document = json.loads(path.read_text())
+    document[field] = value
+    path.write_text(json.dumps(document))
+    _assert_digital_subject_and_selection(project, target)
+
+
+@pytest.mark.parametrize("target", ["shippable_gds", "ip_hardmacro"])
+@pytest.mark.parametrize("document", [
+    None, {}, {"analog_blocks": None}, {"analog_blocks": {}},
+    {"analog_blocks": [None]}, {"analog_blocks": [{}]},
+    {"analog_blocks": [{"spec": None}]},
+    {"analog_blocks": [{"spec": {}}]},
+    {"analog_blocks": [{"spec": {"specs": None}}]},
+    {"analog_blocks": [{"spec": {"specs": {}}}]},
+    {"analog_blocks": [{"spec": {"specs": [None]}}]},
+    *[{"analog_blocks": [{"spec": {"specs": [row]}}]} for row in (
+        {}, {"target": 3}, {"name": None}, {"name": ""}, {"name": "  "},
+        {"name": {}}, {"name": []}, {"name": False}, {"name": 0})],
+])
+def test_all_analog_unreadable_converter_behavior_keeps_subject_and_selection(
+        tmp_path, target, document):
+    project = _all_analog_project(tmp_path)
+    path = project / "phase1/generated_docs/L5_ADI_SPEC.json"
+    if document is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(document))
+    _assert_digital_subject_and_selection(project, target)
+
+
 # ── C. the runner: the handoff is no longer declared ───────────────────────
 
 def test_step_rtl_gen_stops_declaring_an_unservable_handoff(tmp_path):
@@ -224,3 +336,159 @@ def test_step_rtl_gen_still_declares_it_when_there_is_a_subject(tmp_path):
 
 
 # ── D. the halting step, and every consumer of the one resolver ────────────
+
+
+def _declared_supply_project(root, *, extra_port=None, cic=None, digital=None):
+    ports = [*_CLOCKED_LOGIC_FREE,
+             {"name": "rail_alpha", "direction": "inout"},
+             {"name": "return_beta", "direction": "inout"}]
+    if extra_port:
+        ports.append(extra_port)
+    project = _mk_project(root, ports)
+    docs = project / "phase1/generated_docs"
+    (docs / "L8_TIMING_WAVEFORM.json").write_text(json.dumps({
+        "clock_domains": [{"name": "ck4", "source_pin": "ck4", "freq_hz": 1_000_000}]}))
+    (docs / "L21_POWER_INTENT.json").write_text(json.dumps({"fields": {
+        "power_domains": [{"name": "analog_domain", "power_net": "RAIL_ALPHA",
+                           "ground_net": "RETURN_BETA", "derived_from": {
+                               "evidence": {"file": "input/docs/constraints.md", "line": 4,
+                                            "matched_text": "Supplies: RAIL_ALPHA; return: RETURN_BETA"}}}]}}))
+    (docs / "L5_ADI_SPEC.json").write_text(json.dumps({"analog_blocks": [{
+        "name": "modulator", "spec": {"specs": [
+            {"name": key, "target": value} for key, value in (cic or {}).items()]}}]}))
+    (project / "reports").mkdir(exist_ok=True)
+    (project / "reports/ic_class.json").write_text(json.dumps({
+        "has_analog": True, "is_pure_analog": False, "is_data_converter": True}))
+    if digital is not None:
+        path = docs / "L9_INTEGRATION_SPEC.json"
+        document = json.loads(path.read_text())
+        document["features"] = {"has_digital": digital}
+        path.write_text(json.dumps(document))
+    return project
+
+
+@pytest.mark.parametrize("target", ["shippable_gds", "ip_hardmacro"])
+def test_declared_supplies_do_not_create_a_digital_subject(tmp_path, target):
+    import flow_engine
+    project = _declared_supply_project(tmp_path)
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert absent, reason
+    actual = flow_engine.design_features(
+        project, {"delivery_target": target}, flow_engine.read_json(flow_engine.TABLE))
+    assert actual["has_analog"] and actual["analog_physical"]
+    assert actual["physical"] and actual["die_physical"]
+    assert not any(actual[key] for key in (
+        "has_digital", "digital_physical", "digital_netlist", "mixed", "mixed_physical"))
+    assert not actual["requires_spares"]
+    assert not actual["requires_cts"]
+
+
+def test_declared_supply_subject_defers_before_the_class_generator(tmp_path):
+    result = DOR.step_rtl_gen(_declared_supply_project(tmp_path), "data_converter")
+    assert result.extras.get("deferred_to") == "analog_track", result.detail
+    assert not list((tmp_path / "phase2/stage1/rtl").glob("*"))
+
+
+@pytest.mark.parametrize("extra_port", [
+    {"name": "start", "direction": "input"},
+    {"name": "reset_n", "direction": "input"},
+    {"name": "sample_data", "direction": "input"},
+    {"name": "control", "direction": "input"},
+])
+def test_declared_supplies_do_not_hide_information_inputs(tmp_path, extra_port):
+    project = _declared_supply_project(tmp_path, extra_port=extra_port)
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert not absent, reason
+
+
+@pytest.mark.parametrize("missing", ["L21_POWER_INTENT.json", "L4_REGMAP.json"])
+def test_unreadable_electrical_or_behavior_contract_keeps_rtl(tmp_path, missing):
+    project = _declared_supply_project(tmp_path)
+    (project / "phase1/generated_docs" / missing).unlink()
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert not absent, reason
+
+
+def test_explicit_digital_feature_keeps_subject_and_selection(tmp_path):
+    import flow_engine
+    project = _declared_supply_project(tmp_path, digital=True)
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert not absent, reason
+    actual = flow_engine.design_features(
+        project, {"delivery_target": "ip_hardmacro"}, flow_engine.read_json(flow_engine.TABLE))
+    assert actual["has_digital"] and actual["digital_physical"]
+
+
+def test_a_digital_subject_keeps_the_ic_spare_default(tmp_path):
+    import flow_engine
+    project = _declared_supply_project(tmp_path, extra_port={"name": "start", "direction": "input"})
+    actual = flow_engine.design_features(
+        project, {"delivery_target": "shippable_gds"}, flow_engine.read_json(flow_engine.TABLE))
+    assert actual["has_digital"] and actual["digital_physical"] and actual["mixed_physical"]
+    assert actual["requires_spares"]
+
+
+@pytest.mark.parametrize("field", ["type", "kind", "class", "signal_type", "description"])
+@pytest.mark.parametrize("role", ["digital_data", "digital-data"])
+def test_explicit_digital_port_role_is_not_overridden_by_a_supply_name(tmp_path, field, role):
+    project = _declared_supply_project(tmp_path)
+    path = project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    doc = json.loads(path.read_text())
+    next(port for port in doc["top_ports"] if port["name"] == "rail_alpha")[field] = role
+    path.write_text(json.dumps(doc))
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert not absent, reason
+
+
+def test_conflicting_supply_and_digital_description_keeps_a_digital_input():
+    assert AIC.classify_port({"name": "control", "direction": "input",
+                             "signal_type": "power", "description": "digital control input"}) == "digital_data_input"
+
+
+def test_unreadable_cic_document_is_not_an_all_analog_deferral(tmp_path):
+    project = _mk_project(tmp_path, [{"name": "vin", "direction": "input"},
+                                     {"name": "vout", "direction": "output"}])
+    (project / "phase1/generated_docs/L5_ADI_SPEC.json").write_text("{not valid JSON")
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert not absent, reason
+    result = DOR.step_rtl_gen(project, "data_converter")
+    assert result.status == "FAIL", result.detail
+    assert result.extras.get("deferred_to") != "analog_track"
+
+
+@pytest.mark.parametrize("cic", [
+    {"osr": 32, "decimator_stages": 3, "decimator_differential_delay": 1,
+     "bitstream_width": 1},
+    {"cic_stages": 3},
+    {"cic_stages": "not_a_number"},
+    {"cic_differential_delay": 0},
+])
+def test_declared_cic_structure_keeps_rtl_with_clock_only_interface(tmp_path, cic):
+    project = _declared_supply_project(tmp_path, cic=cic)
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert not absent, reason
+    result = DOR.step_rtl_gen(project, "data_converter")
+    assert result.extras.get("deferred_to") != "analog_track", result.detail
+    if len(cic) == 4:
+        assert result.status == "PASS", result.detail
+        assert result.output_files
+
+
+def test_analog_osr_and_raw_bitstream_width_do_not_declare_a_cic(tmp_path):
+    project = _declared_supply_project(tmp_path, cic={"osr": 32, "bitstream_width": 1})
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert absent, reason
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_actual_supplied_or_retained_rtl_keeps_the_digital_subject(tmp_path, retained):
+    project = _declared_supply_project(tmp_path)
+    directory = project / ("phase2/stage1/rtl" if retained else "input/vendor_rtl")
+    directory.mkdir(parents=True)
+    rtl = "module supplied(input wire clk, input wire data, output wire q); assign q=data; endmodule\n"
+    (directory / "supplied.v").write_text(rtl)
+    absent, reason, _ = AIC.digital_datapath_absent(project)
+    assert not absent, reason
+    result = DOR.step_rtl_gen(project, "data_converter")
+    assert result.status == "PASS", result.detail
+    assert result.extras.get("deferred_to") != "analog_track"

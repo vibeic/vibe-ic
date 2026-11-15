@@ -310,8 +310,10 @@ def test_zero_and_skipped_instrumented_junit_cannot_reuse_prior_icarus_pass(tmp_
         build.mkdir()
         (build / 'coverage.dat').write_text('stale')
         (build / 'coverage_results.xml').write_text('<testsuite tests="1"/>')
+        run_dirs = []
         def simulate(argv, cwd):
             cwd = Path(cwd)
+            run_dirs.append(cwd)
             assert not (cwd / 'coverage.dat').exists()
             assert not (cwd / 'coverage_results.xml').exists()
             (cwd / 'coverage_results.xml').write_text(xml)
@@ -324,7 +326,8 @@ def test_zero_and_skipped_instrumented_junit_cannot_reuse_prior_icarus_pass(tmp_
         assert (build / 'coverage_results.xml').read_text() == '<testsuite tests="1"/>'
         attempts = list(build.glob('attempt_*'))
         assert len(attempts) == 1
-        record = json.loads((attempts[0] / 'coverage_cocotb_execution.json').read_text())
+        assert len(run_dirs) == 1
+        record = json.loads((run_dirs[0] / 'coverage_cocotb_execution.json').read_text())
         assert record['measurement_status'] == 'NOT_MEASURED'
         assert Path(record['coverage_dat']).read_text() == 'fresh data from shutdown'
 

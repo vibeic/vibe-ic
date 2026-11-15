@@ -117,6 +117,14 @@ def test_every_captured_rule_has_a_step_review_or_benchmark_command_route():
         assert ROUTING["steps"][topic]["bucket_B_skill_file"] == skill
         assert invocation in command
         read.add(skill)
+    for entry, skills in ROUTING["operating_entries"].items():
+        entry_file = PLUGIN / entry
+        assert entry_file.is_file(), entry
+        for skill in skills:
+            skill_file = PLUGIN / skill
+            assert skill_file.is_file(), (entry, skill)
+            assert skill_file.parent.name in entry_file.read_text(), (entry, skill)
+            read.add(skill)
     holders = {str(path.relative_to(PLUGIN)) for path in
                [*PLUGIN.glob("skills/*/SKILL.md"), PLUGIN / "agents/ic-expert-agent.md"]
                if rule_lines(path.relative_to(PLUGIN))}

@@ -79,7 +79,7 @@ def test_compile_failure_does_not_run_semantic_audit(tmp_path, monkeypatch):
     res = S._score_shape_c(
         "Case", tmp_path / "samples", tmp_path, LAYOUT, {})
     assert res == {
-        "problem": "Case", "verdict": "FAIL", "reason": "compile_error",
+        "problem": "Case", "verdict": "FAIL", "reason": "compile_error", "native_trials": [],
     }
 
 

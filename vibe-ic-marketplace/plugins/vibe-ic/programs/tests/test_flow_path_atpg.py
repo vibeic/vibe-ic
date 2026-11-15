@@ -1,7 +1,6 @@
 """Native path-delay inputs, result limits and incomplete SAT output handling."""
 
 import pytest
-import json
 
 import flow_engine as engine
 import flow_native_adapters as adapters
@@ -12,11 +11,9 @@ import path_delay_fault_atpg_run as pdf
     (0, "PASS", 100, "PASS"), (0, "PASS", 70, "FAIL"),
     (1, "ERROR", None, "FAIL"), (0, "NOT_APPLICABLE", None, "NOT_MEASURED"),
     (2, "NOT_MEASURED", None, "NOT_MEASURED"),
+    (0, "PASS", None, "NOT_MEASURED"), (0, "PASS", float("nan"), "NOT_MEASURED"),
 ])
 def test_path_row_reads_native_result(tmp_path, monkeypatch, code, verdict, coverage, expected):
-    docs = tmp_path / "phase1/generated_docs"
-    docs.mkdir(parents=True)
-    (docs / "L20_TEST.json").write_text(json.dumps({"path_fault_coverage": {"min": 80}}))
     netlist, sdc, spef, library = [tmp_path / name for name in ("core.v", "clock.sdc", "core.spef", "cells.lib")]
     for path in (netlist, sdc, spef, library):
         path.write_text("")
@@ -25,7 +22,7 @@ def test_path_row_reads_native_result(tmp_path, monkeypatch, code, verdict, cove
     def run(project, **kwargs):
         calls.append(kwargs)
         assert kwargs["sta_netlist"] == "core.v" and kwargs["spef"] == "core.spef"
-        assert kwargs["k"] == 0 and kwargs["floor"] == 80  # every endpoint, not the top K
+        assert kwargs["k"] == 0 and kwargs["floor"] is None
         assert kwargs["timing_fraction"] == pdf.TIMING_FRACTION_DEFAULT
         assert kwargs["timing_source"] == {"corner": "nom_tt", "liberties": [str(library)]}
         assert "native_" in kwargs["flat_rel"]
@@ -38,9 +35,9 @@ def test_path_row_reads_native_result(tmp_path, monkeypatch, code, verdict, cove
         config={"DESIGN_NAME": "core", "CLOCK_PORT": "clk", "DEFAULT_CORNER": "nom_tt",
                 "LIB": {"*_tt": [str(library)]}}))
     assert len(calls) == 1
-    result = engine.finish_step(tmp_path, row, {"kind": "adapter"}, native, {},
-        {"requires_path_atpg": True, "always": True}, elapsed=0)
-    assert result["status"] == expected
+    checks = [{**check, "limit": {"min": 80}} for check in row["observations"]]
+    measured = engine.measure(checks, native.metrics, {}, {"requires_path_atpg": True})
+    assert engine.evaluate(native, measured) == expected
 
 
 def test_generated_sta_script_uses_local_input_paths(tmp_path, monkeypatch):
@@ -60,8 +57,12 @@ def test_generated_sta_script_uses_local_input_paths(tmp_path, monkeypatch):
         str(library), "core", 32, None, 1800)[0]
 
 
-@pytest.mark.parametrize("complete,code,expected", [(True, 0, 0), (False, 0, 2), (True, 1, 1)])
-def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypatch, complete, code, expected):
+@pytest.mark.parametrize("complete,code,floor,grade,expected,coverage", [
+    (True, 0, 80, "DET", 0, 100), (False, 0, 80, "DET", 2, None),
+    (True, 1, 80, "DET", 1, None), (True, 0, None, "ABORT", 0, 0),
+    (True, 0, 80, "ABORT", 1, 0), (True, 0, None, "RED", 2, None),
+])
+def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypatch, complete, code, floor, grade, expected, coverage):
     for name in ("netlist.v", "clock.sdc", "routed.spef", "flat.v"):
         (tmp_path / name).write_text("create_clock -period 20 [get_ports clk]\n")
     monkeypatch.setattr(pdf._tdf, "_liberty_structure_text", lambda *a, **k: ("", "unit"))
@@ -74,25 +75,24 @@ def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypa
     monkeypatch.setattr(pdf, "build_pdf_miter", lambda *a: "module unit; endmodule\n")
     monkeypatch.setattr(pdf._tdf, "_detect_sat_solver", lambda *a, **k: "")
     monkeypatch.setattr(pdf._tdf, "_run_in_docker", lambda *a, **k: (code, "unit SAT output", ""))
-    grades = {("0", "nr"): "DET", **({("0", "r"): "DET"} if complete else {})}
+    grades = {("0", "nr"): grade, **({("0", "r"): grade} if complete else {})}
     monkeypatch.setattr(pdf, "_parse_pdf_batch_log", lambda *a: (grades, {}))
     rc, result = pdf.run_pdf_atpg(tmp_path, "netlist.v", "cut.v", "flat.v", "netlist.v",
-        "clock.sdc", "routed.spef", "cells.lib", "core", "clk", None, 16, 80, .3, None)
+        "clock.sdc", "routed.spef", "cells.lib", "core", "clk", None, 16, floor, .3, None)
     assert rc == expected
-    if expected:
+    if not complete or code:
         assert "pdf_sensitised_coverage_pct" not in result
     else:
-        assert result["pdf_sensitised_coverage_pct"] == 100
+        assert result["pdf_sensitised_coverage_pct"] == coverage
+        assert result["ge_floor"] == (None if floor is None else grade == "DET")
 
 
 @pytest.mark.parametrize("code,verdict,coverage,expected", [
     (0, "PASS", 100, "PASS"), (0, "PASS", 70, "FAIL"),
     (1, "ERROR", None, "FAIL"), (0, "NOT_APPLICABLE", None, "NOT_MEASURED"),
+    (0, "PASS", None, "NOT_MEASURED"), (0, "PASS", float("nan"), "NOT_MEASURED"),
 ])
 def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdict, coverage, expected):
-    docs = tmp_path / "phase1/generated_docs"
-    docs.mkdir(parents=True)
-    (docs / "L20_TEST.json").write_text(json.dumps({"sdd_graded_fault_coverage": {"min": 80}, "sdd_margin_fraction": .1}))
     import sdd_atpg_run as sdd
 
     source = tmp_path / "reports/phase2/dft/path_delay_coverage.json"
@@ -105,8 +105,7 @@ def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdic
         assert args.dt2_json == str(source)
         assert args.margin_fraction == sdd.SDD_MARGIN_FRACTION_DEFAULT
         assert args.no_run_dt1 and args.margin_ns is None
-        return code, {"verdict": verdict, "margin_fraction": args.margin_fraction,
-                      "sdd_slack_weighted_coverage_pct": coverage,
+        return code, {"verdict": verdict, "sdd_slack_weighted_coverage_pct": coverage,
                       "sdd_binary_strong_coverage_pct": 0}
 
     monkeypatch.setattr(sdd, "run_sdd_atpg", run)
@@ -114,10 +113,10 @@ def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdic
     native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "step", row["tool"], {},
         config={"DESIGN_NAME": "core", "CLOCK_PORT": "clk"}))
     assert len(calls) == 1
-    result = engine.finish_step(tmp_path, row, {"kind": "adapter"}, native, {},
-        {"requires_sdd": True, "always": True}, elapsed=0)
-    assert result["status"] == expected
-    if coverage is not None:
+    checks = [{**check, "limit": {"min": 80}} for check in row["observations"]]
+    measured = engine.measure(checks, native.metrics, {}, {"requires_sdd": True})
+    assert engine.evaluate(native, measured) == expected
+    if coverage is not None and coverage == coverage:
         assert native.metrics["sdd_graded_fault_coverage"] == coverage
 
 

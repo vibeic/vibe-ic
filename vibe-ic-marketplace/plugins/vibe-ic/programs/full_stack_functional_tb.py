@@ -1634,6 +1634,7 @@ def _run_case(name: str, path: Path, sources: List[Path], wd: Path,
     run_log.write_text(rlog or "")
     score = score_transcript(name, rrc, rlog or "")
     out.update(run_log=_rel(project, run_log),
+               run_log_sha256=sha256_file(run_log),
                run_rc=rrc,
                state=score["state"], checks=score["checks"],
                reason=score["message"])

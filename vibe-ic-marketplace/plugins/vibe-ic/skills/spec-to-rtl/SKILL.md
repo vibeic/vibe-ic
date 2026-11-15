@@ -5,6 +5,19 @@ description: "MANDATORY entry point when `design_one_shot_runner.step_rtl_gen` W
 
 # spec-to-rtl — the runner-orchestrated AI authoring step
 
+## Register value convention
+
+Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree
+before writing, repairing or reviewing RTL. A value stated in the original input
+wins. If the input is silent, use a recognized circuit-class convention from
+the table when one applies; otherwise use zero, including internal state. Use a
+reset assignment when the register has a reset, otherwise an `initial` assignment. A reset is the startup mechanism unless the input explicitly requires a
+separate initial value. Mark defaults and conventions visibly in RTL comments and list
+register, value, mechanism and convention/source in the report. On chip and IP routes, initial-only
+storage is a reported, nonblocking finding. This table defines the input/convention/zero
+precedence. Never derive values from a testbench, scorer, reference
+answer or score. The scorer must not modify candidates.
+
 ## What this skill IS
 
 The deterministic authoring path for IC classes WITHOUT a registered `rtl_gen`
@@ -13,6 +26,33 @@ methodology skill § 1); this skill is **how the runner delegates that step to
 the AI inside its own pipeline**, so the surrounding gates still fire.
 
 ## Invocation contract
+
+### Skill: Functional RTL before production scan insertion
+
+When the design declares production scan in L20, complete the functional RTL
+authoring handoff before the native DFT steps. If the deterministic producers
+decline, invoke this skill and write the functional RTL at the requested path.
+The staged fallback is an authoring request; rerunning an empty RTL directory
+does not complete it. Record AI authorship in the existing
+`phase2/stage1/ai_backup_author.json` and reenter the normal public runner.
+
+Preserve the functional interface, reset behavior and timing from the design
+input. Native DFT insertion owns scan-cell replacement, stitching and the added
+test ports specified by L20. Determine chain length from the implemented design.
+Review the native scan replay and subsequent functional replay separately.
+Functional simulation alone does not establish scan or ATPG acceptance.
+
+For an existing AI_BACKUP task carrying `spec_clarification`, read the complete
+original input and its two source-bound observable readings. Choose one
+source-compatible reading for each request and actually author the RTL in
+`write_rtl_to`. Record `selected_readings` as one integer 0 or 1 per request,
+with source quotes, rationale and the named AI author in the normal completion
+record. Do not relabel preserved Program RTL as AI work. Fresh authoring may
+produce identical bytes. The coordinator preserves the original Program result,
+candidate, review and tests; it retires only its mutable RTL workcopy. Reenter
+the existing native gates and fresh independent review before acceptance. The
+choice does not waive failed challenges, rewrite source, or earn Program credit.
+Do not requeue the same ambiguity after that choice has been completed.
 
 When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
 
@@ -183,12 +223,11 @@ When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
    any finding exit 1 once you've confirmed the named signals really are ports.
    FIX every confirmed finding before emit — these are deterministic
    elaboration/bind failures implied by the supplied interface.
-6c. **Spec-first coverage attribution pre-emit gate (ORGANIC #697)**. The
-   hidden scorer is built from the SAME spec you read — where "spec" is the
-   WHOLE input chain (prompt → fact graph → the L1-L27 the runner just emitted).
-   So your self-TB must cover every spec-derived requirement, or the hidden TB
-   will catch a bug yours never exercised. Run the deterministic gate — it reads
-   ONLY the chain + your RTL + your TB (BLIND; never the oracle):
+6c. **Spec-first coverage attribution pre-emit gate (ORGANIC #697)**.
+   Enumerate requirements from the complete supplied input chain and exercise
+   them with independent tests. This local coverage check cannot predict the
+   coverage or expected behavior of held-back tests. It reads only supplied
+   inputs, generated L-docs, candidate RTL and the current self-testbench.
 
    ```bash
    python3 plugins/vibe-ic/programs/spec_coverage_check.py \
@@ -361,12 +400,14 @@ measurement.** An expected model derived from the same mistaken edge convention
 can confirm incorrect RTL. Derive the event, counting edge and observation point
 independently from the current supplied timing contract.
 
-`latency_conformance_check.py` IS that yard-stick. It generates its OWN canonical
-measurement testbench, **uses the documented canonical event/edge-counting DEFAULT** (pulse the event
-HIGH for exactly one clock = one latch edge, then count posedges until the output
-first asserts), resolves the spec literal against the module's real parameters,
-and **BLOCKS on any mismatch**. Run it and fix the RTL until it prints
-`latency-conformance ok`:
+`latency_conformance_check.py` measures the selected event and output. Its
+one-clock active-high event pulse and positive-edge count are an explicit
+measurement convention, not a universal interface contract. Use this mode only
+when it implements the supplied event polarity, duration, counting edge and
+observation point. If that contract differs, adapt the measurement stimulus to
+the input or report the unsupported measurement. Never change RTL to match an
+inapplicable measurement convention. A mismatch calls for RTL repair only after
+confirming that the measurement implements the input contract.
 
 ```bash
 python3 plugins/vibe-ic/programs/latency_conformance_check.py \
@@ -379,8 +420,8 @@ python3 plugins/vibe-ic/programs/latency_conformance_check.py \
   a `--param NAME=VAL` override). It is evaluated by a tiny SAFE evaluator
   (digits, param names, `+ - * // ( )` only — never `eval`).
 - `LATENCY-MISMATCH: measured=<m> but spec <expr>=<e>` (rc 1) = your RTL's real
-  latency is `<m>`, the spec demands `<e>` — an off-by-one. Fix the RTL (one
-  iteration / one register stage off) and re-run.
+  latency under this measurement is `<m>`. Confirm its event and edge convention
+  against the input before repairing RTL or correcting the measurement.
 - `latency-conformance ok: measured=<m> == spec <expr>` (rc 0) = the measured
   latency matches the spec literal — emit.
 - iverilog absent → a distinct `SKIP` (rc 0), **never** a fabricated PASS; the
@@ -561,6 +602,39 @@ the design input. If it says `WIDTH >= 5`, emit an elaboration guard such as
 endgenerate`. Check the declared default lies inside the range. A parameter
 without a stated range needs no invented limit. The deterministic
 `spec_conformance_check.py` reports a missing guard at the Phase-2 handoff.
+
+### Skill: Reuse a stable accumulation baseline at the completion edge
+
+When the input requires an iterative computation to keep its previous result readable
+while busy, separate that observable result from the working state. If a new command
+selects a constant initialization baseline, and a continuation command selects the
+unchanged previous result, an extra register bank holding that baseline may duplicate
+information already available at completion.
+
+Latch the accepted command's baseline selector. Keep the previous result unchanged
+while busy, then accumulate the stable working state into the selected constant or
+previous result on the original completion edge. A separate pending-result bank is
+also unnecessary when no consumer observes it and the working state remains stable
+until that edge. Retain storage when the input or internal consumers need a snapshot
+that would otherwise be lost; this is a scheduling choice, not a blanket register
+removal rule.
+
+Preserve reset aborts, command acceptance, mode latching, chained transactions and the
+entire external READY/VALID/data timeline. Check those behaviors with native simulation
+or formal tools, and remeasure mapped area at the same synthesis settings. Moving the
+final addition can change timing, so synthesis area alone does not establish routed
+timing, power or physical acceptance.
+
+### Skill: Store the index used by critical selection logic
+
+When a native worst path starts at an iteration counter and traverses an index
+adjustment before a ROM, mux or operand array, store active counts in that
+consumer's index domain. Reserve other encodings for idle and completion instead
+of putting increment/decrement and range decoding before a high-fanout selector.
+Reuse existing state bits when possible. Preserve command acceptance, reset
+aborts, completion edges and the entire externally visible latency. Compare those
+external behaviors and remeasure the original signoff corners; a new state
+encoding alone does not prove timing closure.
 
 ## The sign-off corner is the SLOW corner, and a chain of adds is what misses it (#2081)
 

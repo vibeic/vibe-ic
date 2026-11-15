@@ -30,6 +30,11 @@ def _case(tmp_path):
             "excerpt": "Assert y for an invalid payload.",
             "missing_information": "The set of valid and invalid payload values is unspecified.",
             "question": "Which input values are invalid, and what is y for every other input?",
+            "readings": [
+                {"source_sha256": task["prompt_sha256"], "excerpt": "Assert y for an invalid payload.",
+                 "supports": "Input a=0 is invalid and output y is asserted."},
+                {"source_sha256": task["prompt_sha256"], "excerpt": "Assert y for an invalid payload.",
+                 "supports": "The same input a=0 is valid and output y remains clear."}],
         }],
     }
     fixtures._write_review(task, review)
@@ -54,12 +59,11 @@ def test_autonomous_evaluation_handoff_routes_question_to_independent_ic_expert(
     monkeypatch.setattr(bd, "_run_verification_challenge",
                         lambda *args: pytest.fail("a question cannot be simulated"))
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
-    handoff = bd._read_jsonl(run / "needs_spec_clarification.jsonl")[0]["required_next"]
-    assert "independent IC expert" in handoff, handoff
-    assert "entire visible contract" in handoff, handoff
-    assert "--review-correction" in handoff, handoff
-    assert "NOT_MEASURED" in handoff, handoff
-    assert "independent IC-expert adjudication" in capsys.readouterr().out
+    handoff = bd._read_jsonl(run / bd._BACKUP_WORKLIST)[0]
+    assert handoff["handoff_source"] == "spec_clarification"
+    assert handoff["skill"] == "spec-to-rtl"
+    assert handoff["review_required_after_regating"] is True
+    assert "source ambiguity -> AI_BACKUP" in capsys.readouterr().out
     assert {p: Path(p).read_bytes() for p in protected} == protected
     acceptance = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
     assert acceptance["status"] == "PENDING" and acceptance["accepted"] == 0
@@ -78,14 +82,16 @@ def test_real_resume_waits_on_spec_without_repair_acceptance_or_score(tmp_path, 
     assert acceptance["accepted"] == 0
     assert acceptance["total"] == 1
     assert acceptance["status"] == "PENDING"
-    assert acceptance["pending_spec_clarification"] == 1
+    assert acceptance["pending_spec_clarification"] == 0
+    assert acceptance["pending_backup"] == 1
     assert acceptance["pending_review"] == acceptance["pending_repair"] == 0
     assert bd._read_jsonl(run / bd._REPAIR_WORKLIST) == []
-    questions = bd._read_jsonl(run / "needs_spec_clarification.jsonl")
+    questions = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
     assert len(questions) == 1
     assert questions[0]["prompt_sha256"] == task["prompt_sha256"]
     result = json.loads((run / "solve_report.json").read_text())["results"][0]
-    assert result["awaiting_spec_clarification"] is True
+    assert result["awaiting_spec_clarification"] is False
+    assert result["awaiting_ai_backup"] is True
     assert result["awaiting_ai_review"] is result["ai_repair_required"] is False
     assert not Path(task["response_path"]).exists()
     with pytest.raises(SystemExit, match="acceptance BLOCKED"):
@@ -93,7 +99,7 @@ def test_real_resume_waits_on_spec_without_repair_acceptance_or_score(tmp_path, 
     assert {p: Path(p).read_bytes() for p in protected} == protected
     # Repeating resume is a stable waiting state, not another repair attempt.
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
-    assert bd._read_jsonl(run / "needs_spec_clarification.jsonl") == questions
+    assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == questions
 
 
 @pytest.mark.parametrize("damage", ["prompt_hash", "rtl_hash", "oracle", "route",
@@ -176,6 +182,9 @@ def test_fresh_normal_review_clears_waiting_worklist_but_still_requires_proof(tm
     review["spec_clarification"]["source_sha256"] = [task["prompt_sha256"]]
     request = review["spec_clarification"]["requests"][0]
     request.update({"source_sha256": task["prompt_sha256"], "excerpt": "assign y = a"})
+    # A legacy question has no two-reading author permit. The invalid review
+    # remains active and can be replaced by an ordinary complete review.
+    request.pop("readings")
     fixtures._write_review(task, review)
     fixtures._solve_report(run, task)
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2

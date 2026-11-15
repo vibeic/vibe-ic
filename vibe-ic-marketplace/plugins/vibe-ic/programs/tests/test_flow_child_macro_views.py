@@ -236,3 +236,130 @@ def test_child_authored_native_config_survives_fresh_workspace(tmp_path):
     assert observed == [str(pins), str(pins)]
     assert json.loads(authored.read_text()) == {"FP_PIN_ORDER_CFG": str(pins)}
     assert json.loads(parent.read_text())["FP_PIN_ORDER_CFG"] == "parent-must-not-leak.cfg"
+
+
+def test_child_without_a_bench_defers_only_simulation_rows_to_the_parent():
+    from flow_macro_views import parent_context_rows
+
+    def rows(**status):
+        return [{"name": name, "status": value} for name, value in status.items()]
+
+    unmeasured = dict(synthesis="PASS", functional_simulation_and_coverage="NOT_MEASURED",
+                      candidate_gate_level_simulation="NOT_MEASURED",
+                      final_sdf_gate_level_replay="NOT_MEASURED",
+                      signoff_aggregation="FAIL", compliance_and_final_adoption="FAIL")
+    assert parent_context_rows(rows(**unmeasured)) == [
+        "functional_simulation_and_coverage", "candidate_gate_level_simulation",
+        "final_sdf_gate_level_replay"]
+    # A native failure, or an unmeasured row the parent does not simulate, stays a child failure.
+    assert parent_context_rows(rows(**{**unmeasured, "final_electrical_analysis": "FAIL"})) == []
+    assert parent_context_rows(rows(**{**unmeasured, "final_sdf_gate_level_replay": "FAIL"})) == []
+    assert parent_context_rows(rows(**{**unmeasured, "final_physical_verification": "NOT_MEASURED"})) == []
+    assert parent_context_rows(rows(synthesis="PASS", signoff_aggregation="FAIL")) == []
+    assert parent_context_rows(rows(synthesis="PASS")) == []
+
+
+def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypatch):
+    source = project(tmp_path)
+    produced = tmp_path / "phase2/stage1/rtl"
+    produced.mkdir(parents=True)
+    (produced / "tile.v").write_text("module compute_tile(input a, output z); assign z=~a; endmodule\n")
+    (produced / "wrapper.v").write_text((source / "wrapper.v").read_text())
+    native_run = adapters.Commands.run
+
+    def public_run(commands, argv, **kwargs):
+        if argv[0] == "yosys":
+            return native_run(commands, argv, **kwargs)
+        child = Path(argv[2])
+        # The child hardens the definition its parent elaborated, not a stale supplied copy.
+        assert (child / "input/rtl/tile.v").read_bytes() == (produced / "tile.v").read_bytes()
+        report = child / "reports/flow_engine.json"
+        report.parent.mkdir(parents=True)
+        report.write_text(json.dumps({"fail": 0, "steps": [{"name": "synthesis", "status": "PASS",
+            "tool_exit_code": 0, "native_steps": []}]}))
+        final = child / "phase3/stage4/hardmacro"
+        final.mkdir(parents=True)
+        state = {}
+        for key, ext in [("gds", "gds"), ("lef", "lef"), ("nl", "v"), ("pnl", "pnl.v")]:
+            path = final / f"tile.{ext}"
+            path.write_text(f"native {key}\n" + (produced / "tile.v").read_text())
+            state[key] = str(path)
+        for key, corners, ext in [("lib", ["nom_neutral", "min_neutral"], "lib"), ("spef", ["min"], "spef")]:
+            state[key] = {}
+            for corner in corners:
+                path = final / f"tile.{corner}.{ext}"
+                path.write_text(f"native {key} {corner}\n")
+                state[key][corner] = str(path)
+        native_step = child / "steps/synthesis"
+        native_step.mkdir(parents=True)
+        (native_step / "state_out.json").write_text(json.dumps(state))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(adapters.Commands, "run", public_run)
+    for attempt in ("first", "again"):
+        fresh = adapters.execute(tmp_path, tmp_path / attempt, {"adapter": "macro_views"},
+                                 {"delivery_target": "ip_hardmacro"})
+        assert engine.evaluate(engine.ToolResult(**fresh), []) == "PASS"
+        config = engine.read_json(tmp_path / "work/flow/native_overrides.json")
+        # The hardened child is read from MACROS; its produced RTL leaves the parent's sources.
+        assert config["VERILOG_FILES"] == [str(produced / "wrapper.v")]
+        powered = config["MACROS"]["compute_tile"]["pnl"]
+        assert len(powered) == 1 and Path(powered[0]).read_text().startswith("native pnl\n")
+
+
+def test_parent_binds_parameters_on_a_hardened_child(tmp_path):
+    """A hardened netlist has no parameters; the parent RTL still binds them."""
+    import flow_macro_views as views
+    netlist = tmp_path / "child.nl.v"
+    netlist.write_text("/* generated */\nmodule child(a,\n  y);\n  input [3:0] a;\n  wire [3:0] a;\n"
+                       "  output y;\n  buf_1 u (.A(a[0]), .X(y));\nendmodule\n")
+    powered = tmp_path / "child.pnl.v"
+    powered.write_text("module child (vdd, vss, a, y);\n  inout vdd;\n  inout vss;\n  input [3:0] a;\n"
+                       "  output y;\n  buf_1 u (.VPWR(vdd), .A(a[0]), .X(y));\nendmodule\n")
+    definition = {"nl": [str(netlist)], "pnl": [str(powered)], "lib": {"*": ["child.lib"]}}
+    views.interface_header("child", definition, {"BITS": "32", "MODE": "2'b01"}, tmp_path / "step", "USE_PG")
+    assert definition["nl"] == [str(netlist)] and definition["pnl"] == [str(powered)]
+    header = Path(definition["vh"][0])
+    assert header == tmp_path / "step/interface_headers/child.vh"
+    assert header.read_text() == (
+        "module child (\n`ifdef USE_PG\n  vdd,\n  vss,\n`endif\n  a,\n  y\n);\n"
+        "  parameter BITS = 32;\n  parameter MODE = 2'b01;\n"
+        "`ifdef USE_PG\n  inout vdd;\n  inout vss;\n`endif\n"
+        "  input [3:0] a;\n  output y;\nendmodule\n")
+
+    untouched = {"nl": [str(netlist)]}
+    views.interface_header("child", untouched, {}, tmp_path / "step", "USE_PG")
+    assert untouched == {"nl": [str(netlist)]}
+    with pytest.raises(FileNotFoundError, match="does not define module other"):
+        views.interface_header("other", {"nl": [str(netlist)]}, {"BITS": "32"}, tmp_path / "step", "USE_PG")
+
+
+def test_equivalence_reads_the_macro_netlist_with_its_bound_parameters(tmp_path):
+    from flow_native_verification import parameterized_macro_netlist
+
+    netlist = tmp_path / "child.nl.v"
+    netlist.write_text("module child (a,\n    y);\n input a;\n output y;\nendmodule\n")
+    header = tmp_path / "child.vh"
+    header.write_text("module child (\n  a,\n  y\n);\n  parameter BITS = 32;\n  input a;\n  output y;\nendmodule\n")
+    plain = {"MACROS": {"child": {"nl": [str(netlist)]}}}
+    assert parameterized_macro_netlist(tmp_path, "child", [netlist], plain) == [netlist]
+    bound = parameterized_macro_netlist(
+        tmp_path, "child", [netlist], {"MACROS": {"child": {"nl": [str(netlist)], "vh": [str(header)]}}})
+    assert bound != [netlist]
+    assert bound[0].read_text() == (
+        "module child (a,\n    y);\n  parameter BITS = 32;\n input a;\n output y;\nendmodule\n")
+    assert "parameter" not in netlist.read_text()
+
+
+def test_equivalence_defines_the_physical_only_cells_inside_a_macro_netlist(tmp_path):
+    from flow_native_verification import macro_physical_cell_stubs
+
+    netlist = tmp_path / "child.nl.v"
+    netlist.write_text("module child (a, y);\n input a;\n output y;\n"
+                       " tap_1 TAP_0 ();\n fill_2 FILLER_0 ();\n buf_1 _1_ (.A(a), .X(y));\nendmodule\n")
+    liberty = tmp_path / "cells.lib"
+    liberty.write_text("library (l) {\n  cell (buf_1) {\n  }\n  cell (fill_2) {\n  }\n}\n")
+    classes = {"tap_1": "CORE WELLTAP", "fill_2": "CORE SPACER", "buf_1": "CORE"}
+    stubs = macro_physical_cell_stubs(tmp_path, [netlist], classes, [liberty])
+    assert stubs.read_text() == "module tap_1 (); endmodule\n"
+    assert macro_physical_cell_stubs(tmp_path, [], classes, [liberty]) is None

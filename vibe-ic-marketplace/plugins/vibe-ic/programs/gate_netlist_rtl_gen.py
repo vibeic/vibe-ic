@@ -3,19 +3,15 @@
 
 since v0.1.8.
 
-Phase-2 "program writes the RTL" generator (with fsm_table_rtl_gen +
-truth_table_rtl_gen). Driven by the VerilogEval-v2 run: many problems are a plain
-list of logic gates and wire connections (e.g. Prob065 7420 = two 4-input NAND,
-Prob081 7458, Prob077/059 wire connections) for which the RTL is a mechanical
-`assign` per gate — yet Phase 2 fell back to a blind LLM shot. Given a structured
-gate netlist it emits the corresponding combinational RTL DETERMINISTICALLY.
+Given a structured gate netlist, emit one combinational assignment per gate.
+The contract supplies operations, input/output nets and connections.
 
 Supported gate ops (each: output net + ordered input nets):
   and  or  nand  nor  xor  xnor  not  buf
 A "net" is a module input/output port or an internal wire; a `not`/`buf` takes
 exactly one input.
 
-Input spec (JSON or YAML), e.g. (Prob065 7420):
+Input spec (JSON or YAML), e.g. two four-input NAND gates:
     {
       "module": "TopModule",
       "inputs":  ["p1a","p1b","p1c","p1d","p2a","p2b","p2c","p2d"],

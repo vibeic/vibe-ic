@@ -1,3 +1,5 @@
+# Apply archetypes only to input-declared features. Illustrative sample values
+# are not missing task facts; retain unresolved requirements explicitly.
 # K3 — Class-Reference Defaults
 # ------------------------------
 # Per-class "typical reference" values. Each entry cites a public reference IC

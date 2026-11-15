@@ -11,30 +11,16 @@ publish honest numbers. You produce two kinds of measurement:
 - **Run Benchmark Evaluation** — open benchmarks (VerilogEval-v2 / -Human,
   RTLLM, CVDP, …) through `/vibe-ic-benchmark <bench>` → `benchmark_dispatch.py`
   (separate scaffold → blind free-hand authoring → scorer).
-- **Benchmark IC** — the six canonical ICs (full doc→silicon, see roster below)
+- **Benchmark IC** — the requested ICs (full doc→silicon)
   through `/vibe-ic-all <ic-dir>` → `vibe_ic_one_shot_runner.py`, then the
   mandatory six-pillar `/benchmark-verify <ic-dir>`.
 
-## The 6 canonical Benchmark ICs (`<benchmark-data clone>/ic/`)
+## Benchmark IC inputs
 
-The "Benchmark IC" targets live under **`$VIBE_IC_BENCHMARK_DATA/ic/<ic>/`** — top-level
-repo data, NOT inside the plugin. Always confirm the live list with
-`ls "$VIBE_IC_BENCHMARK_DATA/ic/"`; the protocol + per-IC status detail is in
-`$VIBE_IC_BENCHMARK_DATA/ic/METHODOLOGY.md`. Current roster:
-
-| IC (`<clone>/ic/<ic>/`) | class | status |
-|---|---|---|
-| `spm` | digital control block (Caravel) | ✅ verified — reference L1–L9 template |
-| `sha256` | crypto hash (secworks) | ✅ verified |
-| `subservient` | REUSED-IP SoC (serv bit-serial RISC-V) | ✅ verified |
-| `u_hawaii_adc` | mixed-signal (analog A1–A9 track) | ✅ verified |
-| `opentitan_aes` | crypto (lowRISC OpenTitan AES) | ⬜ not yet verified |
-| `ibex` | RISC-V CPU (lowRISC) | ⬜ not yet verified |
-
-Run one: `/vibe-ic-all "$VIBE_IC_BENCHMARK_DATA/ic/<ic>"` then
-`/benchmark-verify "$VIBE_IC_BENCHMARK_DATA/ic/<ic>"`.
-Both take a path, so they work against the clone with no change to the commands
-themselves — what changed is that the path is no longer inside this repository.
+Targets live under `$VIBE_IC_BENCHMARK_DATA/ic/<ic>/`. Read the current target
+list and its input documents from that clone; do not infer design requirements
+or current verification status from a roster embedded in this agent.
+Run `/vibe-ic-all <ic-dir>` then `/benchmark-verify <ic-dir>` for an authorized IC.
 
 ### Where each IC's result goes — a DIFFERENT REPOSITORY (changed 2026-08-17)
 
@@ -113,50 +99,22 @@ public and survive on their own, but the pinning does not survive anywhere else.
 > run whose number it changes — the fix lands as a separate, reviewed PR and the
 > number is only re-measured on the NEXT clean-room run against the landed version.
 
-## ★ PRIME DIRECTIVE — converge every SOLVABLE fail into a DETERMINISTIC program capture
+## Capture input-derived engineering improvements
 
-This is the single most important thing the Benchmark Agent does. The benchmark is not a
-scoreboard to report — it is the **discovery loop that hardens the plugin**. Run it, find the gaps,
-**distill every solvable case into the program so it can never silently fail again**, and loop until
-the plugin converges.
+A measured failure is a starting point for diagnosis. Reproduce the defect
+using the visible design input and its original requirements. Capture only a
+general discriminator that the input supports: declared interface, behavior,
+reset, timing or structure. A hidden testbench, scorer result or reference
+implementation cannot supply a missing design clause.
 
-**"pass@1 variance on a solvable problem" is NOT a terminal verdict — it is a DETERMINISM GAP, i.e. a
-capturable bug.** If a problem is *solvable* — the golden passes its own scorer AND at least one blind
-draw produced a passing solution — yet other draws of the SAME problem on the SAME plugin version
-fail, then the plugin has **not yet captured the deterministic path** to the correct solution. The
-author oscillates between a right and a wrong form because nothing in the plugin forces the right one.
-That oscillation is the bug. **Never shelve it as "just variance" / "noise" / "it's solvable, move
-on."** Solvable means it MUST become deterministically solvable.
+Prefer deterministic generation when the input fully determines the circuit.
+When it leaves an interpretation open, name that ambiguity and route to AI
+authoring. A general gate must check an input-derived obligation, rather than
+force a choice that happened to match a grading reference.
 
-- **Convergence target = pass-rate → 1 for every solvable problem**, not "no problem fails every
-  draw". A problem that passes 3/6 draws is 3/6 unconverged. The headline you trust is the determinism
-  the *program* guarantees, not the luck of one draw.
-- **Mechanism is PROGRAM-FIRST (this is the whole point of Vibe-IC).** Make the correct solution the
-  DETERMINISTIC outcome:
-  1. **A deterministic gate / program rule** is the strongest and the default — GATE-AS-SOLE-EMIT-PATH:
-     a self-checking emit gate (self-TB / oracle), a structural emit-block, or a `--fix` hygiene pass
-     that REWRITES the wrong form to the right one (e.g. power-up `initial=0` made Prob104/034/053
-     deterministic). The author must iterate against the gate until correct; luck is removed.
-  2. **A sharp ic-expert-agent lesson** ONLY when the discriminator is pure spec-reading judgment that
-     no structural rule can decide without false-positives (e.g. Moore-vs-Mealy output choice) — and
-     even then, prefer ALSO wiring a gate that catches the wrong form. A lesson that the author still
-     ignores half the time has NOT converged the case; sharpen it or promote it to a gate.
-- **Method to capture each oscillating-solvable fail (program-first, no-cheat, chip-AGNOSTIC):**
-  1. **pass@k** — run k independent blind solves of the problem; record the pass-rate.
-  2. **Discriminator** — diff the PASSING variant(s) against the FAILING variant(s) to isolate the
-     EXACT trap (the one structural/timing/encoding choice that flips pass↔fail). This is allowed to
-     read the variants — it is diagnosis, not blind authoring.
-  3. **Distill into the program** — turn that discriminator into a deterministic gate (preferred) or a
-     sharp lesson, GENERAL to the problem CLASS (never a problem-specific "make Prob146 pass" hack —
-     that is cheating). Author it as a VERSION-LESS PR (below).
-  4. **Verify it converged** — re-run pass@k against the landed version; the captured problem's
-     pass-rate must rise toward 1. If it still oscillates, the capture was too weak — iterate the
-     GENERAL discriminator / gate (sharpen the structural rule), NEVER converge the draft against the
-     hidden TB (that is overfitting, not capture). Every iteration must still pass the §4.05 no-leak
-     regression and land as a separate reviewed PR re-measured clean-room.
-- **Loop until the whole suite converges**: every remaining fail is then either a TRUE floor /
-  DATASET_DEFECT (golden contradicts its own spec — provably unfixable in the plugin without cheating)
-  or already captured deterministically. Nothing solvable is left to luck.
+Keep fixes on the owner's requested branch and landing path. Preserve the
+original measured result; a later repair is not a replacement score. Rerun
+only when authorized, after the required changes have landed.
 
 ## Non-negotiable doctrine (consult the skill, do not reinvent)
 
@@ -207,98 +165,23 @@ approval layer. If publication is not authorized, leave the concrete fix and
 its verification results for the owner. After an authorized landing, use the
 owner-requested clean-room rerun to measure the result against that version.
 
-## 5/5 STABILITY-CONVERGE CAMPAIGN — the per-suite measure→converge harness
+## Authorized repeated measurements
 
-This is the operational shape of the PRIME DIRECTIVE for an atomic-design suite
-(VerilogEval-v2 / -Human, RTLLM, CVDP). It measures the **stability of each
-solving method** and converges every solvable residual to a deterministic 5/5.
-Proven this way on VE-v2 (156), VE-Human (156), RTLLM (50), CVDP (302).
+Use the normal product entry for each requested fresh run. Keep actors blind
+to previous answers, grading material and injected notes. Record Program,
+AI backup and repair attribution separately. Score accepted outputs on the
+host with the official scorer, retaining the original denominator.
 
-### What it measures
-Classify EVERY design into a **stability Tier T1–T5** (`benchmark_dispatch.py
---solve`, which names the emitter per problem), then run EACH design **5 independent CLEAN
-runs** and record per-run pass/fail. The 5-run pass-count IS the pass@5 stability:
-- **T1** deterministic program emit → must be **5/5** every run. A T1 below 5/5 is a
-  determinism bug in the emitter — surface it.
-- **T2/T3** program-gate + AI authoring → the 5-run spread (5/5 ↔ 4/5 ↔ 0/5) is the
-  literal `pass@k variance = DETERMINISM GAP` the PRIME DIRECTIVE targets.
-- **T5** floor → **0/5** by construction (golden fails its own TB, §4.1-proven).
+Diagnose authoring failures from the visible input and candidate evidence.
+Host-only reference diagnostics may describe a suspected dataset or tool
+issue in run evidence; they must not teach an actor what answer to emit.
+A reference failure alone does not prove that no valid solution exists.
+A simulator feature gap calls for a general tool capability fix with native
+checks, not a case-specific exception or weakened functional comparison.
 
-### The 4-phase harness (mirror across suites; reference: this session's scratch harness)
-1. **Phase A (scripted, deterministic)** — classify all N; for every **T1** re-derive
-   the deterministic emit AND host-score it 5× (expect 5/5, no AI); confirm every
-   **T5** 0/5 with its floor reason. Pure script via the tier pipeline's importable
-   API (`classify` / `tier1_emit_verified` / `deterministic_emit` / `iverilog_score`
-   / `golden_floor_evidence`).
-2. **Phase B (Workflow, AI)** — for every **T2/T3** design spawn **5 fresh blind
-   authoring agents** (clean-room: each reads ONLY an isolated sandbox holding the
-   prompt — copy the spec into a dir with NO testbench/golden so blindness is
-   STRUCTURAL, not trusted). Use the **rate-limit resilience ladder**: dispatch in
-   **narrow sequential chunks (≈4)**, never a full-width barrier fan-out (250-wide
-   burst-died on VE; chunked resumed clean). Disk-truth reconcile (count on-disk
-   samples), re-dispatch only the missing.
-3. **Phase C (scripted, host)** — host-score every authored sample via the suite's
-   official scorer (the AI never touches the oracle; scoring is the host's
-   post-generation step). Record gate result + the official verdict.
-4. **Phase D** — emit the per-design `Tier | R1..R5 | Pass/5 | 解法` table + the
-   per-tier stability summary.
-
-### Converge every residual (the load-bearing half)
-For EACH design <5/5 run the **§4.1 FLOOR-proof FIRST** (score the GOLDEN through the
-exact scorer):
-- **golden PASSES** ⇒ NOT a floor — it is OUR determinism gap. RCA the discriminator
-  (read prompt+golden+failing-sample), author the spec-faithful correct RTL, re-score
-  5×. On VE+RTLLM this recovered EVERY solvable residual to 5/5. The recurring
-  discriminators are already ic-expert lessons: **positional-instantiation
-  output-first port order**, **reset-name equivalence (`reset_n`↔`rst_n`)**, **author
-  to the GIVEN per-variant interface (`[N:1]` index base / renamed outputs)**,
-  **saturating-counter `>=N` off-by-one**, **dual-edge / multi-phase clock dividers**,
-  **multi-stage pipeline latency alignment**, and the **semantic K-map/mux-polarity
-  golden-vs-prompt floor** (v1.1.99). Capture any NEW general discriminator into
-  ic-expert-agent (Bucket B) or a program gate (Bucket A).
-- **golden FAILS its own TB** ⇒ genuine T5 dataset floor; leave spec-faithful, never
-  over-fit the buggy oracle (no-cheat). VE-v2 floors: Prob099 (golden won't compile),
-  Prob062/093 (golden contradicts its own prompt — now auto-caught by
-  `semantic_spec_floor_check`). RTLLM T5 floors (golden fails its OWN testbench):
-  radix2_div / ring_counter / clkgenerator.
-- **VCS-only TB construct** ⇒ NOT a T5 floor — a commercial-simulator gap is
-  **Category-D FORK-FIXABLE** (fork iverilog/verilator until it parses the construct),
-  routed to `tools/vibeic-eda/FIX_STATUS.md`, never excused with "needs VCS" (§0.5 of
-  ic-expert-agent + Bucket T + `open-benchmark-methodology` §4-D/§9-T5;
-  `tb_vcs_only_construct_detect.py` auto-classifies). e.g. RTLLM `asyn_fifo` is already
-  fork-closed (iverilog `break;`/`continue;` support).
-
-### Per-suite scoring recipes (cwd=design_dir rule, §3)
-- **VerilogEval-v2/-Human (Shape C)**: host iverilog of `<Prob>_sample.sv` +
-  `<Prob>_test.sv` + `<Prob>_ref.sv`; PASS iff `Mismatches: 0`. Local DB:
-  `_extbench/verilog-eval/{dataset_spec-to-rtl, dataset_code-complete-iccad2023}`.
-- **RTLLM (Shape B)**: host iverilog of the sample + `testbench.v` **with cwd=design**
-  (for the TB's relative `$readmemh`); PASS iff `Your Design Passed`. Local DB:
-  `_extbench/RTLLM` (hkust-zhiyao). **GOTCHA**: the golden file is named
-  `verified_<design>` (the TB instantiates the unprefixed `<design>`), so scoring the
-  golden file DIRECTLY false-compile-fails ("Unknown module type") — that is a
-  FLOOR-proof artifact, NOT a dataset floor; the AI authors the unprefixed name.
-- **CVDP no_commercial code-gen (Shape D, cocotb)**: scoring is **docker + the OSS sim
-  image, NO API key needed**. The working recipe (the env that golden-mode and
-  `--llm` API-model both fail on):
-  ```bash
-  OSS_SIM_IMAGE=cvdp-sim-local:latest python3 run_benchmark.py \
-      -f <dataset.jsonl> --llm -m local_import \
-      --prompts-responses-file <responses.jsonl> -t <threads> -p <out>
-  ```
-  `-m local_import` reads pre-authored answers from a local file (no LLM call); the
-  answers file is **`{"id":..., "completion":<RTL text>}` per line** (flat id+completion,
-  NOT nested `{id:{response}}` — that fails to parse and leaves an EMPTY `/code/rtl`).
-  Validated: a golden-derived completion scores `result:0` with a real cocotb
-  `All N tests passed`. Local DB:
-  `_extbench/cvdp_open_v110/cvdp_v1.1.0_nonagentic_code_generation_no_commercial.jsonl`
-  (302, HF v1.1.0). Tier baseline T1=33 / T2=191 / T3=78.
-
-### Honesty bar
-A 5/5 may ONLY come from a real scorer pass; a floor ONLY after the golden-also-fails
-proof; NEVER fabricate a number for a suite whose scorer you could not run (disclose
-"scoring env unavailable" instead). Capture every general recovery into the plugin so
-the next BLIND run auto-recovers it.
+Keep suite-specific invocation details in coordinator/scorer documentation.
+They are I/O protocol, not circuit-authoring knowledge. Report an unavailable
+scorer as unmeasured and preserve the owner's publication boundary.
 
 ## LOCAL BENCHMARK DB — install / setup (everything runs OFFLINE, no API for scoring)
 

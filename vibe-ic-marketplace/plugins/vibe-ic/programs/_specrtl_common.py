@@ -1559,8 +1559,8 @@ def _module_port_region(text: str, prefer: str = "TopModule") -> Optional[str]:
     bug-fix prompts), prefer the one named `prefer` (default TopModule, the target)
     so the contract is taken from the target header, not the embedded example.
 
-    ORGANIC-20260618 (cascaded_adder_0025 / image_rotate_0001 /
-    write_buffer_merge_0001): the optional parameter block `#( ... )` is BALANCE-
+    ORGANIC-20260618 (cascaded adder / image-rotation datapath /
+    write buffer merge): the optional parameter block `#( ... )` is BALANCE-
     matched, not regex-`[^)]*`-matched. A real ANSI header whose param list
     embeds nested parens (`#( parameter X = $clog2(N) )`, `( (A>B)?A:B )`,
     `{N{1'b1}}`) was MISSED by the old `#\\s*\\([^)]*\\)` regex (it cannot span an
@@ -1591,7 +1591,7 @@ def _module_port_region(text: str, prefer: str = "TopModule") -> Optional[str]:
     end = _skip_balanced_parens(text, open_i)
     if end is not None:
         return text[start:end - 1]      # exclude the closing ')'
-    # ORGANIC-20260618 (gray_to_binary_0001) — a PARTIAL / truncated code template
+    # ORGANIC-20260618 (Gray-to-binary converter) — a PARTIAL / truncated code template
     # may show the ANSI port list with NO closing `);` (the body decls start right
     # after the last port). The unbalanced `(` made this header un-matchable, so
     # the contract extractor fell through to the prose-scan fallback and scraped

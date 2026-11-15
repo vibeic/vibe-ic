@@ -47,6 +47,19 @@ Use the native verdict and complete proof population. Keep the enclosing
 runner's exit status separate: another unmeasured row can make that runner
 exit nonzero while the native equivalence row passes.
 
+## Captured rule
+
+Read a hardened child's own netlist on both sides of its parent's proof,
+with the parameters that were applied during hardening. Physical-only taps,
+fill and end caps inside that netlist need empty module definitions when
+their LEF class declares that role and no functional model exists. After
+flattening, delete their instances and the empty modules before partitioning.
+Yosys requires `delete =<module>` to select an empty module; supplying only
+the definition leaves EQY unable to match it. The retained hierarchical run
+proved all 9,199 partitions, including 65 gold-X partitions, with zero
+unproved against the original zero limit. Native LVS still judges physical
+connectivity. Unmeasured child simulation or power remains unmeasured.
+
 ## When to use
 
 - Post-synthesis (RTL ↔ synth netlist)
@@ -248,3 +261,13 @@ failed IDs. AES retains all 2236 compared bits; EQY proved 22 partitions and
 left `chip_top.idle_o` unproved. SAT and PDR reached the diagnostic timeouts,
 and the image lacked Bitwuzla, so EQY exited with an error. This result does
 not meet the original limit.
+
+### Retain native SMT validation of ABC counterexamples
+
+Set EQY's supported `option aigsmt bitwuzla` on the ABC PDR strategy. Yices ran
+out of memory while loading a retained word model for counterexample replay. Bitwuzla
+replayed the same model and witness and returned a validated FAILED result.
+Keep the assertions, assumptions and native witness validation unchanged.
+A validated partition counterexample still needs classification.
+This repairs witness replay only; the complete row still requires zero
+unproved obligations.

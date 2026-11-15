@@ -56,4 +56,8 @@ def test_fsm_fires_on_module_header():
          "  state | next state in=0, next state in=1 | output\n"
          "  A | A, B | 0\n  B | C, B | 0\n  C | A, D | 0\n  D | C, B | 1\n\n"
          "module TopModule (\n  input clk,\n  input reset,\n  input in,\n  output out\n);\n")
-    assert FM.synth(p, "TopModule") is not None
+    assert PP.parse_ports(p) == (
+        [("clk", 1), ("reset", 1), ("in", 1)], [("out", 1)])
+    assert FM.synth(p, "TopModule") is None
+    complete = p + " All sequential logic is triggered on the positive edge of clk."
+    assert FM.synth(complete, "TopModule") is not None

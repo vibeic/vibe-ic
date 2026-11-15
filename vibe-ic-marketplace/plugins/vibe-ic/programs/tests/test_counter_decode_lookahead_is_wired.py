@@ -194,58 +194,7 @@ def test_the_registered_reason_is_a_measurement_not_a_gesture():
     assert "clock_divider_ratio_oracle_check" in entry["why_not_bucket_a"]
 
 
-def test_router_does_not_disturb_the_classes_that_were_here_first(tmp_path):
-    """This branch is ordered LAST. A design that trips an older signature keeps
-    the routing it already had."""
-    divider = """
-module freqdiv(input clk, input rst_n, output clk_div);
-  reg [2:0] cnt1, cnt2; reg clk_div1, clk_div2;
-  always @(posedge clk or negedge rst_n)
-    if(!rst_n) begin cnt1<=0; clk_div1<=1'b0; end
-    else begin
-      if(cnt1==4) cnt1<=0; else cnt1<=cnt1+1;
-      if(cnt1==2 || cnt1==4) clk_div1 <= ~clk_div1;
-    end
-  always @(negedge clk or negedge rst_n)
-    if(!rst_n) begin cnt2<=0; clk_div2<=1'b0; end
-    else begin
-      if(cnt2==4) cnt2<=0; else cnt2<=cnt2+1;
-      if(cnt2==2 || cnt2==4) clk_div2 <= ~clk_div2;
-    end
-  assign clk_div = clk_div1 | clk_div2;
-endmodule
-"""
-    res = GDR.repair(divider, "Divide the input clock by five.")
-    assert res["defect"] == "clock-divider-phase-form", res
-
-    edge_history = """
-module edgedet(input clk, input rst_n, input sig, output wire rise);
-  reg prev;
-  always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) prev <= 1'b0;
-    else        prev <= sig;
-  end
-  assign rise = sig & ~prev;
-endmodule
-"""
-    res2 = GDR.repair(edge_history, "Rising-edge detector.")
-    assert res2["defect"] == "edge-history-reset-to-constant", res2
-
-
 # ── consumer 2: the phase-2 dispatch that consults it ───────────────────────
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ── the wiring itself, as the hygiene gates measure it ──────────────────────

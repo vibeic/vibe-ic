@@ -2,6 +2,7 @@
 """Generate native Chip inputs from the elaborated core and active PDK."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 import os
@@ -47,6 +48,140 @@ def _bits(port: dict) -> list[str]:
         return [port["name"]]
     step = 1 if port["msb"] < port["lsb"] else -1
     return [f"{port['name']}[{i}]" for i in range(port["msb"], port["lsb"] + step, step)]
+
+
+def _scan_ports(project: Path, core_ports: list[dict]) -> list[dict]:
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+
+    _, document = load_l_doc(project, "L20")
+    directions = {bit: port["direction"] for port in core_ports for bit in _bits(port)}
+    result = []
+    for chain in l_doc_fields(document).get("scan_chains") or []:
+        for key, direction in (("scan_enable", "input"), ("scan_in", "input"), ("scan_out", "output")):
+            name = chain.get(key)
+            if not name:
+                continue
+            if name in directions:
+                if directions[name] != direction:
+                    raise ValueError(f"Conflicting scan endpoint direction: {name}")
+                continue
+            if "[" in name or "]" in name:
+                raise ValueError(f"Missing scan endpoint port width: {name}")
+            result.append({"name": name, "direction": direction, "width": 1,
+                           "msb": 0, "lsb": 0, "indexed": False})
+            directions[name] = direction
+    return result
+
+
+def _interface_source_documents(project: Path, scanned: list[str]):
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    from step_input_scope import deny_segments, DENY_FILENAME_RE
+    from _reference_flow_boundary import has_name_word, ORACLE_TREE_SEGMENTS
+
+    _, document = load_l_doc(project, "L20")
+    sources = [*scanned, *l_doc_fields(document).get(
+        "scan_topology_scan", {}).get("documents_scanned", [])]
+    project_root = project.resolve()
+    root = (project / "input/docs").resolve()
+    excluded = set(deny_segments())
+    result = []
+    for source in dict.fromkeys(sources):
+        path = project / source
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root):
+            continue
+        for candidate in (path.relative_to(project), resolved.relative_to(project_root)):
+            if candidate.suffix.lower() not in {".md", ".txt", ".rst"}:
+                break
+            if any(part.lower() in excluded or has_name_word(part, ORACLE_TREE_SEGMENTS)
+                   for part in candidate.parts[:-1]):
+                break
+            denied = re.search(DENY_FILENAME_RE, candidate.name, re.I)
+            if (denied and not denied[0].lower().startswith("_test.")
+                    or has_name_word(candidate.stem, ORACLE_TREE_SEGMENTS)):
+                break
+        else:
+            result.append(source)
+    return result
+
+
+def _interface_pad_sides(project: Path, ports: list[dict], params: dict, scanned: list[str]):
+    from l20_dft_scan_topology_extract import _HEADING_RE, _INTENT_OPTION_RE
+
+    by_name = {port["name"]: port for port in ports}
+    directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
+    sides = {side: [] for side in SIDES}
+    for path in scanned:
+        columns, fence, sections = None, None, []
+        for line in (project / path).read_text(errors="replace").splitlines():
+            marker = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
+            if fence:
+                if (marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1]
+                        and not marker[2].strip()):
+                    fence = None
+                continue
+            if marker:
+                fence = (marker[1][0], len(marker[1]))
+                columns = None
+                continue
+            heading = _HEADING_RE.match(line)
+            if heading:
+                depth, title = len(heading[1]), heading[2].strip()
+                sections = [(level, name) for level, name in sections if level < depth]
+                sections.append((depth, title))
+                columns = None
+                continue
+            section = " / ".join(title for _, title in sections)
+            if _INTENT_OPTION_RE.search(section) or placement_docs._is_denied(section) is not None:
+                continue
+            cells = placement_docs._cells(line)
+            if not cells:
+                if not line.strip().startswith("|"):
+                    columns = None
+                continue
+            headings = [re.sub(r"[^a-z]", "", cell.lower()) for cell in cells]
+            if headings[0] in {"signal", "signals", "port", "pin", "net"}:
+                side = next((i for i, heading in enumerate(headings) if heading in
+                             {"padside", "dieside", "padedge"}), None)
+                if side is not None:
+                    columns = (side, headings.index("direction") if "direction" in headings else None)
+                    continue
+            if columns is None or placement_docs._is_denied(line) is not None:
+                continue
+            side_column, direction_column = columns
+            if len(cells) <= max(side_column, direction_column or 0):
+                continue
+            prefix = re.match(r"^`[^`]+`(?:\s*(?:,|and|、)\s*`[^`]+`)*", cells[0])
+            names = placement_docs._TICKED_RE.findall(prefix[0]) if prefix else [cells[0]]
+            side = placement_docs._side_of(cells[side_column])
+            if side is None:
+                continue
+            direction = cells[direction_column].lower() if direction_column is not None else None
+            if direction in {"supply", "power", "ground"}:
+                continue
+            for name in names:
+                if not re.fullmatch(r"[A-Za-z_$][\w$]*(?:\[[^\]]+\])?", name):
+                    continue
+                bits = _bits(by_name[name]) if name in by_name else [name]
+                indexed = re.fullmatch(r"(.+)\[([^\]]+)\]", name)
+                if indexed:
+                    base, expression = indexed.groups()
+                    values = placement_docs.resolve_bits(expression, params)
+                    if values is not None:
+                        bits = [f"{base}[{value}]" for value in values]
+                    elif base in by_name:
+                        quantified = re.search(r"\bfor each\s+" + re.escape(expression)
+                            + r"\s+from\s+(.+?)\s+through\s+(.+?)$", cells[0].replace("`", ""), re.I)
+                        values = (placement_docs.resolve_bits(":".join(quantified.groups()), params)
+                                  if quantified else None)
+                        if values is not None:
+                            bits = [f"{base}[{value}]" for value in values]
+                for bit in bits:
+                    if direction in {"input", "output", "inout"} and bit in directions and direction != directions[bit]:
+                        raise ValueError(f"Conflicting pad interface direction: {bit}")
+                    if bit not in sides[side]:
+                        sides[side].append(bit)
+    return sides
 
 
 def netlist_area(config, state, toolbox, directory, on_tool_run=None, *, database=False):
@@ -147,6 +282,24 @@ def _native_core(project: Path, core_config: dict, destination: Path, on_tool_ru
 
 def _side_ports(project: Path, ports: list[dict]):
     placement, params, unreadable, scanned = placement_docs.read_project_placement(project)
+    interface_sources = _interface_source_documents(project, scanned)
+    interface_params = {}
+    for source in interface_sources:
+        if source not in scanned:
+            scanned.append(source)
+        try:
+            text = (project / source).read_text(errors="replace")
+            for name, value in placement_docs.parse_parameter_defaults(text).items():
+                if name in interface_params and interface_params[name] != value:
+                    raise placement_docs.PadPlacementError(
+                        "L_DOC_PARAMETER_DEFAULT_AMBIGUOUS",
+                        f"parameter {name!r} is given two different defaults "
+                        f"({interface_params[name]} and {value}) across the design's own documents")
+                interface_params[name] = value
+        except OSError as exc:
+            unreadable.append({"file": source, "reason": placement_docs.pathless_os_error(exc)})
+        except placement_docs.PadPlacementError as exc:
+            unreadable.append({"file": source, "reason": exc.message})
     if unreadable:
         raise ValueError(f"Unreadable pad placement documents: {unreadable}")
     by_name = {port["name"]: _bits(port) for port in ports}
@@ -163,6 +316,8 @@ def _side_ports(project: Path, ports: list[dict]):
         for side in SIDES:
             for name in [*declared.get(side, []), *groups.get(side, [])]:
                 sides[side].extend(by_name.get(name, [name]))
+    for side, names in _interface_pad_sides(project, ports, interface_params, interface_sources).items():
+        sides[side].extend(name for name in names if name not in sides[side])
     assigned = [bit for side in sides.values() for bit in side]
     if len(set(assigned)) != len(assigned):
         raise ValueError("Conflicting pad placement: a signal occurs more than once")
@@ -278,23 +433,41 @@ def _library(native: dict):
     root, pdk = str(_required(native, "PDK_ROOT")), str(_required(native, "PDK"))
     lefs = _paths(_required(native, "PAD_LEFS"))
     libs = _paths(_required(native, "PAD_LIBS"))
-    configs = pads.discover_io_library_configs(root, pdk)
+    configs = pads.discover_io_library_configs(root, pdk, context=native)
+    tech_views = _required(native, "TECH_LEFS")
+    tech_lefs = _paths({pattern: paths for pattern, paths in tech_views.items()
+                       if fnmatch.fnmatchcase(native.get("DEFAULT_CORNER", ""), pattern)}
+                      if isinstance(tech_views, dict) else tech_views)
     sizes, classes, roles, sources, pin_ports = {}, {}, {}, {}, {}
     for path in lefs:
-        text = path.read_text()
-        sizes.update(pads.parse_lef_macros(text))
-        classes.update(pads.parse_lef_macro_classes(text))
-        roles.update(pads.parse_lef_pin_roles(text))
-        pin_ports.update(pads.parse_lef_pin_ports(text))
-        for master in pads.parse_lef_macros(text):
-            sources.setdefault(master, []).append(path)
+        with pads.lef_database([path], tech_lefs) as database:
+            for library in database.getLibs():
+                units = database.getTech().getDbUnitsPerMicron()
+                for master in library.getMasters():
+                    name = master.getName()
+                    sizes[name] = (master.getWidth() / units, master.getHeight() / units)
+                    classes[name] = master.getType().replace("_", " ", 1)
+                    roles[name] = {terminal.getName(): (
+                        terminal.getIoType(), terminal.getSigType())
+                        for terminal in master.getMTerms()}
+                    master_ports = {terminal.getName(): [
+                        (shape.getTechLayer().getName(), (
+                            shape.xMin() / units, shape.yMin() / units,
+                            shape.xMax() / units, shape.yMax() / units))
+                        for pin in terminal.getMPins() for shape in pin.getGeometry()
+                        if shape.getTechLayer() is not None]
+                        for terminal in master.getMTerms()}
+                    master_ports = {pin: shapes for pin, shapes in master_ports.items() if shapes}
+                    if master_ports:
+                        pin_ports[name] = master_ports
+                    sources.setdefault(name, []).append(path)
     corners = _required(native, "PAD_CORNER")
     if isinstance(corners, str):
         corners = [corners]
     prefix = corners[0].split("__", 1)[0] + "__" if "__" in corners[0] else None
-    terminals = pads.io_terminals(configs, prefix)
+    terminals = pads.io_terminals(configs, prefix, context=native)
     cells, conflicts = electrical.merge_liberty_pad_cells(libs)
-    verilog = [path.read_text() for path in pads.discover_io_verilog(root, pdk)]
+    verilog, _, _ = electrical.io_model_context(native)
     supply_views = [pads.parse_liberty_supply_view(path.read_text()) for path in libs]
     pg_pins = {master: set(cell["pg_pins"]) for view in supply_views
                for master, cell in view["cells"].items()}
@@ -302,7 +475,7 @@ def _library(native: dict):
             "prefix": prefix, "terminals": terminals, "cells": cells,
             "conflicts": conflicts, "lefs": lefs, "libs": libs,
             "configs": configs, "root": root, "pdk": pdk, "verilog": verilog,
-            "pg_pins": pg_pins, "pin_ports": pin_ports}
+            "pg_pins": pg_pins, "pin_ports": pin_ports, "tech_lefs": tech_lefs}
 
 
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
@@ -329,15 +502,23 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 library["root"], library["pdk"])],
             core_liberty_text=lambda: core_libs[0].read_text(),
             ring_implementation={"connector_masters": list(connectors)},
-            verilog_texts=library["verilog"])
+            verilog_models=library["verilog"], verilog_defines=defines,
+            verilog_include_dirs=include_dirs)
 
+    _, defines, include_dirs = electrical.io_model_context(native)
     pair, plan, _ = resolve()
     unbound = set(plan.get("ring_rails_without_bond", []))
-    connectors = {master for text in library["verilog"]
-                  for master, bridges in pads.parse_verilog_rail_bridges(text).items()
-                  if library["classes"].get(master, "").upper() in ("PAD AREAIO", "PAD SPACER")
-                  and (not library["prefix"] or master.startswith(library["prefix"]))
-                  and any(a in unbound or b in unbound for a, b in bridges)}
+    connectors = set()
+    if unbound:
+        for master, macro_class in library["classes"].items():
+            if (macro_class.upper() not in ("PAD AREAIO", "PAD SPACER")
+                    or (library["prefix"] and not master.startswith(library["prefix"]))):
+                continue
+            bridges = pads.rail_model_connections(
+                library["verilog"], master, defines=defines, include_dirs=include_dirs,
+                options=("--no-synthesis-define", "--single-unit"))
+            if bridges and any(a in unbound or b in unbound for a, b in bridges):
+                connectors.add(master)
     if connectors:
         pair, plan, _ = resolve(sorted(connectors))
     supply = pair + list(plan.get("supplemental_supply_pads") or []) + list(plan.get("ring_connectors") or [])
@@ -380,18 +561,18 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
     corner = max(max(sizes[name]) for name in corners)
     fillers = [sizes[name][0] for name in _required(native, "PAD_FILLERS")]
     edge = float(_required(native, "PAD_EDGE_SPACING"))
-    site_library = pads.IoLibrary(library["lefs"], pads.discover_io_site_declarations(
-        library["root"], library["pdk"]))
+    site_library = pads.IoLibrary(library["lefs"], pads.discover_io_library_configs(
+        library["root"], library["pdk"], context=native), tech_lefs=library["tech_lefs"], context=native)
     site = site_library.resolve_site(str(_required(native, "PAD_SITE_NAME")))
     if site is None:
         raise FileNotFoundError("Missing PAD_SITE_NAME dimensions")
     site_width = float(site["size"][0])
-    tech = "\n".join(path.read_text() for path in _paths(_required(native, "TECH_LEFS")))
-    dbu_match = re.search(r"DATABASE\s+MICRONS\s+(\d+)", tech)
-    grid_match = re.search(r"MANUFACTURINGGRID\s+([\d.]+)", tech)
-    if not dbu_match or not grid_match:
-        raise FileNotFoundError("Missing PDK LEF DATABASE MICRONS or MANUFACTURINGGRID")
-    units, grid = int(dbu_match[1]), float(grid_match[1])
+    with pads.lef_database([], library["tech_lefs"]) as database:
+        tech = database.getTech()
+        if tech is None or not tech.hasManufacturingGrid():
+            raise FileNotFoundError("Missing PDK LEF DATABASE MICRONS or MANUFACTURINGGRID")
+        units = tech.getDbUnitsPerMicron()
+        grid = tech.getManufacturingGrid() / units
     snap = lambda value: math.ceil((value - 1e-9) / grid) * grid
     util = float(_required(native, "FP_CORE_UTIL")) / 100
     if not 0 < util <= 1:
@@ -412,7 +593,7 @@ def _floorplan(native: dict, chosen: dict, ordered: dict, library: dict, area: f
     minimum_gap = placement.min_pad_distance_um if placement else None
     minimum_gap = float(minimum_gap or 0)
     if native["PDK"] == "sky130A" and library["prefix"] == "sky130_ef_io__":
-        minimum_gap = max(minimum_gap, 10.0)
+        minimum_gap = max(minimum_gap, 12.0)
     minimum = {side: spans[side] + max(len(ordered[side]) - 1, 0) * minimum_gap
                + 2 * (corner + edge) for side in SIDES}
     required_width, required_height = math.sqrt(area / util / aspect), math.sqrt(area / util * aspect)
@@ -522,7 +703,8 @@ def _identifier(name: str) -> str:
 
 
 def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict,
-             supplies: list[str], native: dict, library: dict) -> str:
+             supplies: list[str], native: dict, library: dict, *, test_ports=()) -> str:
+    chip_ports = [*ports, *test_ports]
     ties = {}
     for level, key in ((1, "SYNTH_TIEHI_CELL"), (0, "SYNTH_TIELO_CELL")):
         master, pin = str(_required(native, key)).rsplit("/", 1)
@@ -534,7 +716,7 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
     bidirectional = {entry["port"] for entry in chosen.values() if entry.get("core_pin")
                      and library["cells"][entry["master"]][entry["terminal"]]["direction"] == "inout"}
     declarations = [f"    {'inout' if port['direction'] == 'input' and bidirectional.intersection(_bits(port)) else port['direction']} wire "
-                    f"{ranges(port)}{_identifier(port['name'])}" for port in ports]
+                    f"{ranges(port)}{_identifier(port['name'])}" for port in chip_ports]
     declarations += [f"    inout wire {_identifier(name)}" for name in supplies]
     lines = [f"module {_identifier(top)} (", ",\n".join(declarations), ");"]
     net_for_bit = {}
@@ -553,17 +735,18 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
     for tie in used.values():
         if tie.get("source") != "pad":
             lines.append(f"    {tie['master']} {_identifier(tie['instance'])} (.{tie['pin']}({tie['net']}));")
-    buses = electrical.io_bus_ports(library["verilog"])
+    _, defines, include_dirs = electrical.io_model_context(native)
+    buses = electrical.io_bus_ports(library["verilog"], defines=defines, include_dirs=include_dirs)
     for instances in ordered.values():
         for instance in instances:
             entry = chosen[instance]
             pairs = dict(entry.get("supply_connections") or entry.get("power_connections") or {})
             if entry.get("core_pin"):
                 port = entry["port"]
-                match = next((p for p in ports if port in _bits(p)), None)
+                match = next((p for p in chip_ports if port in _bits(p)), None)
                 suffix = port[len(match["name"]):]
                 pairs[entry["terminal"]] = _identifier(match["name"]) + suffix
-                pairs[entry["core_pin"]] = net_for_bit[port]
+                pairs[entry["core_pin"]] = net_for_bit.get(port, "")
             pairs.update(aux.get(instance, {}))
             pairs.update({tie["pin"]: tie["net"] for tie in used.values()
                           if tie.get("source") == "pad" and tie["instance"] == instance})
@@ -622,42 +805,79 @@ def _pad_sdc(chosen: dict, library: dict) -> str:
     return "\n".join(lines) + "\n" if lines else ""
 
 
-def _electrical_sdc(config: dict) -> list[str]:
+def _electrical_sdc(config: dict, declared: set[str]) -> list[str]:
     lines = []
     for key, command in (("MAX_FANOUT_CONSTRAINT", "set_max_fanout"),
-                         ("MAX_TRANSITION_CONSTRAINT", "set_max_transition")):
-        if config.get(key) is not None:
-            value = f"{float(config[key]):g}"
-            if key == "MAX_TRANSITION_CONSTRAINT":
-                value = f"[sta::time_sta_ui [expr {{{value} * 1e-9}}]]"
-            lines.append(f"{command} {value} [current_design]")
-    if config.get("MAX_CAPACITANCE_CONSTRAINT") is not None:
-        lines.extend((
-            "set _chip_bond_nets [dict create]",
-            "foreach _chip_port [get_ports *] {",
-            "  set _chip_net [[[sta::get_port_pin $_chip_port] term] net]",
-            '  if {$_chip_net ne "NULL" && $_chip_net ne ""} {',
-            "    set _chip_net [$_chip_net highest_connected_net]",
-            "    dict set _chip_bond_nets [get_full_name $_chip_net] 1",
-            "  }",
-            "}",
-            "set _chip_core_pins [list]",
-            "foreach _chip_pin [get_pins -hierarchical *] {",
-            "  foreach _chip_net [get_nets -of_objects $_chip_pin] {",
-            '    if {$_chip_net eq "NULL" || $_chip_net eq ""} {continue}',
-            "    set _chip_net [$_chip_net highest_connected_net]",
-            "    if {![dict exists $_chip_bond_nets [get_full_name $_chip_net]]} {",
-            "      lappend _chip_core_pins $_chip_pin",
-            "    }",
-            "  }",
-            "}",
-            "if {[llength $_chip_core_pins]} {",
-            f"  set_max_capacitance [sta::capacitance_sta_ui [expr {{{float(config['MAX_CAPACITANCE_CONSTRAINT']):g} * 1e-12}}]] $_chip_core_pins",
-            "}"))
+                         ("MAX_TRANSITION_CONSTRAINT", "set_max_transition"),
+                         ("MAX_CAPACITANCE_CONSTRAINT", "set_max_capacitance")):
+        if config.get(key) is None:
+            continue
+        if key not in declared:
+            continue
+        value = f"{float(config[key]):g}"
+        if key == "MAX_TRANSITION_CONSTRAINT":
+            value = f"[sta::time_sta_ui [expr {{{value} * 1e-9}}]]"
+        elif key == "MAX_CAPACITANCE_CONSTRAINT":
+            value = f"[sta::capacitance_sta_ui [expr {{{value} * 1e-12}}]]"
+        lines.append(f"{command} {value} [current_design]")
+    scoped = {key for key in ("MAX_TRANSITION_CONSTRAINT", "MAX_CAPACITANCE_CONSTRAINT", "MAX_FANOUT_CONSTRAINT")
+              if config.get(key) is not None and key not in declared}
+    if not scoped:
+        return lines
+    libraries = " ".join(_tcl_word(str(path)) for path in _paths(_required(config, "LIB")))
+    lines.extend((
+        "set _chip_core_files [dict create]",
+        f"foreach _chip_file [list {libraries}] {{",
+        "  dict set _chip_core_files [file normalize $_chip_file] 1",
+        "}",
+        "set _chip_core_libraries [dict create]",
+        "foreach _chip_library [get_libs *] {",
+        "  if {[dict exists $_chip_core_files [file normalize [get_property $_chip_library filename]]]} {",
+        "    dict set _chip_core_libraries $_chip_library 1",
+        "  }",
+        "}",
+        "if {![dict size $_chip_core_libraries]} {error {Selected core timing libraries are not loaded}}",
+        "set _chip_core_cells [list]",
+        "foreach _chip_lib_cell [get_lib_cells *] {",
+        "  if {[dict exists $_chip_core_libraries [get_property $_chip_lib_cell library]]} {",
+        "    lappend _chip_core_cells [$_chip_lib_cell cell]",
+        "  }",
+        "}",
+        "set _chip_core_nets [dict create]",
+        "foreach _chip_pin [get_pins -hierarchical *] {",
+        "  set _chip_lib_pin [$_chip_pin liberty_port]",
+        '  if {$_chip_lib_pin eq "NULL"} {continue}',
+        "  set _chip_library [get_property [get_property $_chip_lib_pin lib_cell] library]",
+        "  if {![dict exists $_chip_core_libraries $_chip_library]} {continue}",
+        "  foreach _chip_net [get_nets -of_objects $_chip_pin] {",
+        '    if {$_chip_net eq "NULL" || $_chip_net eq ""} {continue}',
+        "    set _chip_net [$_chip_net highest_connected_net]",
+        "    dict set _chip_core_nets [get_full_name $_chip_net] 1",
+        "  }",
+        "}",
+        "set _chip_core_pins [list]",
+        "foreach _chip_pin [get_pins -hierarchical *] {",
+        "  foreach _chip_net [get_nets -of_objects $_chip_pin] {",
+        '    if {$_chip_net eq "NULL" || $_chip_net eq ""} {continue}',
+        "    set _chip_net [$_chip_net highest_connected_net]",
+        "    if {[dict exists $_chip_core_nets [get_full_name $_chip_net]]} {",
+        "      lappend _chip_core_pins $_chip_pin",
+        "    }",
+        "  }",
+        "}",
+        "set _chip_core_objects [concat $_chip_core_cells $_chip_core_pins]",
+        "if {[llength $_chip_core_objects]} {"))
+    if "MAX_FANOUT_CONSTRAINT" in scoped:
+        lines.append(f"  set_max_fanout {float(config['MAX_FANOUT_CONSTRAINT']):g} $_chip_core_objects")
+    if "MAX_TRANSITION_CONSTRAINT" in scoped:
+        lines.append(f"  set_max_transition [sta::time_sta_ui [expr {{{float(config['MAX_TRANSITION_CONSTRAINT']):g} * 1e-9}}]] $_chip_core_objects")
+    if "MAX_CAPACITANCE_CONSTRAINT" in scoped:
+        lines.append(f"  set_max_capacitance [sta::capacitance_sta_ui [expr {{{float(config['MAX_CAPACITANCE_CONSTRAINT']):g} * 1e-12}}]] $_chip_core_objects")
+    lines.append("}")
     return lines
 
 
-def _sdc(project: Path, config: dict, ports: list[dict]) -> str:
+def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] | None = None) -> str:
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
     def collection(names):
         ports = ["[[[sta::top_instance] cell] find_port " + _tcl_word(name) + "]" for name in names]
@@ -703,7 +923,7 @@ def _sdc(project: Path, config: dict, ports: list[dict]) -> str:
             if names:
                 additive = " -add_delay" if index else ""
                 lines.append(f"{command} [sta::time_sta_ui [expr {{{budget:g} * 1e-9}}]] -clock core_clock_{index}{additive} {collection(names)}")
-    lines.extend(_electrical_sdc(config))
+    lines.extend(_electrical_sdc(config, set(config) if declared is None else declared))
     if config.get("TIME_DERATING_CONSTRAINT") is not None:
         fraction = float(config["TIME_DERATING_CONSTRAINT"]) / 100
         lines.extend((f"set_timing_derate -early {1 - fraction:.17g}",
@@ -748,7 +968,9 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     destination = project / "work/flow/chip"
     destination.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    native, ports, area, runs = _native_core(project, core_config, destination, on_tool_run)
+    native, core_ports, area, runs = _native_core(project, core_config, destination, on_tool_run)
+    test_ports = _scan_ports(project, core_ports)
+    ports = [*core_ports, *test_ports]
     slot = _selected_slot(project)
     if slot is not None:
         native = _slot_geometry(native, slot)
@@ -778,10 +1000,10 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
     die, core, geometry = _floorplan(native, chosen, ordered, library, area, placement, pdn_settings)
     top = core_config["DESIGN_NAME"] + "_chip"
     wrapper = destination / "wrapper.v"
-    wrapper.write_text(_wrapper(core_config["DESIGN_NAME"], top, ports, chosen, ordered,
-                                supplies, native, library))
+    wrapper.write_text(_wrapper(core_config["DESIGN_NAME"], top, core_ports, chosen, ordered,
+                                supplies, native, library, test_ports=test_ports))
     sdc = destination / "constraints.sdc"
-    sdc.write_text(_sdc(project, {**native, **core_config}, ports)
+    sdc.write_text(_sdc(project, {**native, **core_config}, ports, declared=set(core_config))
                    + _pad_sdc(chosen, library))
     result = dict(core_config)
     pad_spice = list(dict.fromkeys([*(native.get("PAD_SPICE_MODELS") or []),
@@ -850,7 +1072,8 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
             result["PDN_CFG"] = str(pdn)
     result.update({"PAD_" + full: ordered[side] for side, full in SIDES.items()})
     tool_seconds = sum(run["tool_seconds"] for run in runs)
-    report = {"ports": ports, "pads": chosen, "pad_sides": ordered,
+    report = {"ports": ports, "port_map": {port["name"]: port["name"] for port in ports},
+              "pads": chosen, "pad_sides": ordered,
               "operator_slot": slot.get("slot") if slot else None,
               "geometry": geometry, "die_area_um": die, "core_area_um": core,
               "seal_footprint": seal_footprint,

@@ -81,7 +81,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import _container_exec as _CE  # vibe-ic#628 — bound the solver, not the client
 
@@ -1157,24 +1157,55 @@ def rebind_sby_project_paths(body: str, project: Path) -> str:
     return body
 
 
-def bind_sby_parameters(body: str, parameters: dict[str, str]) -> str:
-    """Apply the selected design constants through the SBY native frontend."""
-    if not parameters:
-        return body
+def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str, str]],
+                        *, native: Optional[dict[str, str]] = None) -> str:
+    """Bind constants at the native command's selected top and task scope."""
     from flow_config import parameter_args
+
     before, marker, rest = body.partition("[script]")
     script, separator, after = rest.partition("[files]")
-    root = re.search(r"(?m)^(?:[\w -]+:[ \t]*)?(?:prep|hierarchy)\b[^\n]*-top[ \t]+(\S+)", script)
-    if not marker or root is None:
+    if not marker:
+        if native:
+            raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
+        return body
+    pattern = re.compile(r"(?m)^(?P<tag>[ \t]*(?:[\w ~-]+:[ \t]*)?)"
+                         r"(?P<command>prep|hierarchy|read_slang)\b(?P<args>[^\n]*)")
+    commands = list(pattern.finditer(script))
+
+    def command_top(command):
+        selected = re.search(r"(?<!\S)--?top[ \t]+(\S+)", command["args"].split("#", 1)[0])
+        return selected[1] if selected else None
+
+    def shares_scope(left, right):
+        a, b = left["tag"].strip(), right["tag"].strip()
+        return not a or not b or a == b
+
+    def bind(command):
+        selected = command_top(command)
+        if selected is None and command["command"] == "read_slang":
+            choices = {command_top(other) for other in commands
+                       if other["command"] != "read_slang" and shares_scope(command, other)} - {None}
+            selected = next(iter(choices)) if len(choices) == 1 else None
+        if selected is None:
+            if native and command["command"] == "read_slang":
+                raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
+            return command[0]
+        parameters = parameters_for_top(selected)
+        if not parameters:
+            return command[0]
+        if command["command"] == "read_slang":
+            return (command["tag"] + "read_slang "
+                    + " ".join(parameter_args(parameters, "slang")) + command["args"])
+        if any(other["command"] == "read_slang" and shares_scope(command, other)
+               for other in commands):
+            return command[0]
+        binding = "".join(f"{command['tag']}chparam -set {name} {value} {selected}\n"
+                          for name, value in parameters.items())
+        return binding + command[0]
+
+    if native and not any(command_top(command) for command in commands):
         raise FileNotFoundError("Selected parameters require a native SBY script with an explicit top.")
-    if re.search(r"(?m)^(?:[\w -]+:[ \t]*)?read_slang\b", script):
-        script = re.sub(r"(?m)^(?P<prefix>(?:[\w -]+:[ \t]*)?read_slang)\b",
-            lambda m: m.group("prefix") + " " + " ".join(parameter_args(parameters, "slang")), script)
-    else:
-        commands = "".join(f"chparam -set {name} {value} {root.group(1)}\n"
-                           for name, value in parameters.items())
-        script = script[:root.start()] + commands + script[root.start():]
-    return before + marker + script + separator + after
+    return before + marker + pattern.sub(bind, script) + separator + after
 
 
 def emit_invariant_sby(rtl_files: List[str], harness_file: str, top: str,

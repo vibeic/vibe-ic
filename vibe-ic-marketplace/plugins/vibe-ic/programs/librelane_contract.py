@@ -237,11 +237,11 @@ def _run_local(argv: list[str], *, probe_deadline_s: float | None,
             at += 1
             continue
         if option not in ('-v', '-e', '--entrypoint', '--memory', '--memory-swap',
-                          '--network', '--workdir', '--cpus', '--pids-limit'):
+                          '--network', '--workdir', '--cpus', '--pids-limit', '--user'):
             raise Refusal('LL_LOCAL_LAUNCH_UNSUPPORTED', option)
         if option == '--workdir' and at + 1 >= len(argv):
             raise Refusal('LL_LOCAL_WORKDIR_INVALID', '--workdir requires a path')
-        if option in ('--cpus', '--pids-limit') and at + 1 >= len(argv):
+        if option in ('--cpus', '--pids-limit', '--user') and at + 1 >= len(argv):
             raise Refusal('LL_LOCAL_LAUNCH_UNSUPPORTED', f'{option} requires a value')
         value = argv[at + 1]
         if option == '-v':
@@ -254,6 +254,10 @@ def _run_local(argv: list[str], *, probe_deadline_s: float | None,
             variables[key] = value
         elif option == '--entrypoint':
             entrypoint = value
+        elif option == '--user':
+            if (value != f'{os.getuid()}:{os.getgid()}' or
+                    os.geteuid() != os.getuid() or os.getegid() != os.getgid()):
+                raise Refusal('LL_LOCAL_LAUNCH_UNSUPPORTED', f'--user {value}')
         elif option == '--network':
             network = value
         elif option == '--workdir':

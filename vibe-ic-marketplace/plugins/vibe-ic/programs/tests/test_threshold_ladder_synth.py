@@ -140,7 +140,6 @@ def test_unowned_or_unclosed_ladder_refuses(old, new):
 
 
 @pytest.mark.parametrize("old,new,expected", [
-    ("asserted, and all four outputs asserted", "asserted", "sensed > zone"),
     (_RELATION, "If the previous zone is higher than the current zone, boost should be asserted.",
      "sensed < zone"),
 ])
@@ -149,6 +148,10 @@ def test_relation_is_independent_of_extreme_pin_and_output_spelling(old, new, ex
     assert rtl is not None
     assert "assist = direction_asserted;" in rtl
     assert expected in rtl
+
+
+def test_reset_output_values_must_remain_explicit():
+    assert tl.synth(LADDER.replace("asserted, and all four outputs asserted", "asserted")) is None
 
 
 @pytest.mark.parametrize('effect', [

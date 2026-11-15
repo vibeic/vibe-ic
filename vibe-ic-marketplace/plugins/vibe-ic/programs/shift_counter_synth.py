@@ -1,50 +1,5 @@
 #!/usr/bin/env python3
-"""shift_counter_synth.py — deterministic SOLVER for the CVDP barrel-shift /
-rotate and saturating / specialized-counter families.
-
-WHY a dedicated CVDP solver (and not the two existing registry synths):
-  * programs/shift_register_synth.py and programs/counter_advanced_synth.py both
-    take (prompt_text, top) and read ports through port_parser (VerilogEval bullet
-    / module-header twins) or the RTLLM prose bridge. Their prose patterns key on
-    VerilogEval / RTLLM phrasings ("D-flops", "value to load", "torsional ring",
-    "frequency divider", "12-hour ... am/pm"). A CVDP "code generation" prompt
-    states its interface as a clean `### Inputs/Outputs` markdown list
-    (`**data_in** (8-bits, [7:0])`) and embeds worked example vectors / a cocotb
-    test, NOT those phrasings. So neither existing synth fires on the CVDP
-    barrel-shift / rotate / specialized-counter records.
-  * record_prompt_context_bridge.py DOES read CVDP interfaces, but it SHORT-CIRCUITS this very
-    family to SKIP: its _SPECIAL_ALGEBRA_RE skips `\\bsaturat`, and its cocotb-driven
-    port extraction mis-tokenizes these designs (e.g. it returned
-    o_processed_data -> ('data',1) for adc_data_rotate and None for barrel_shifter).
-
-This solver builds ONLY what those three do not cover: a CVDP-native interface
-reader (the `### Inputs/Outputs` markdown list) plus two deterministic emitters —
-
-  BARREL SHIFT / ROTATE:
-    N-bit data, shift/rotate by a control amount, with a PARSED direction
-    (left/right, read from the stated control-bit polarity) and a PARSED mode
-    (logical / arithmetic / rotate). Combinational OR clocked (parsed). §4.05:
-    SKIP if the direction OR the mode is unstated, or if a second selectable mode
-    (mask/XOR/multi-mode) makes a single emit ambiguous.
-
-  SATURATING / SPECIALIZED COUNTER:
-    an up/down counter that SATURATES at a stated max/min (NOT wrap), or counts by
-    a stated step, or a mod-N / multi-digit-BCD counter with a stated N. The
-    bound / step / direction / saturate-vs-wrap behaviour is PARSED. §4.05: SKIP
-    if the bound or the wrap-vs-saturate behaviour is unstated.
-
-§4.05 NO-LEAK / NO-CHEAT (binding):
-  * NEVER read the golden/reference RTL. Ports come from the PROMPT's own interface
-    section (and the module name from input.prompt/context via the bridge) — never
-    from the OFF-LIMITS harness (.env TOPLEVEL, cocotb TB) or output bodies.
-  * NEVER guess a direction, a mode, a width, a bound, or saturate-vs-wrap. ANY
-    unstated governing fact -> return None (SKIP). A wrong shift/rotate/counter
-    silently passes lint+synth and only a testbench catches it, so a skip is always
-    safer than a guess.
-
-API: solve(record: dict) -> Optional[str]   # emitted RTL (module == TOPLEVEL) | None
-chip-AGNOSTIC (keys on STATED structure only, never on a design name), deterministic.
-"""
+"""Shift/rotate datapaths and explicitly stated unit-step saturating counters."""
 from __future__ import annotations
 
 # --- sibling-import path (vibe-ic#2104) ------------------------------------
@@ -70,6 +25,8 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 from _prose_polarity import is_denied, sentence_scope
+from _reset_input_semantics import event_declarations
+from serial_protocol_fsm_synth import _reset_kind
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -84,10 +41,6 @@ _NOT_A_PORT_NAME = {
 
 
 # --------------------------------------------------------------------------- #
-# module name — from input.prompt + input.context ONLY (via the bridge). The
-# harness `.env` TOPLEVEL is OFF-LIMITS oracle, so there is NO harness fallback:
-# when the name is stated in neither the prompt nor the context, return None
-# (honest SKIP), never a peek at the hidden testbench.
 # --------------------------------------------------------------------------- #
 def _toplevel(record: dict) -> Optional[str]:
     try:
@@ -98,8 +51,6 @@ def _toplevel(record: dict) -> Optional[str]:
 
 
 # --------------------------------------------------------------------------- #
-# CVDP-native interface reader: the `### Inputs` / `### Outputs` markdown list.
-# Forms handled (all from the dataset prose, never the golden RTL):
 #   - **`data_in`** (8-bits, [7:0]): ...
 #   - **`shift_bits`** (3-bits, [2:0]): ...
 #   - **`left_right`** (1-bit): ...
@@ -353,18 +304,28 @@ def _try_barrel_rotate(prompt: str, ins, outs, top) -> Optional[str]:
                                    r"output\s+(?:must\s+)?change\s+immediately", low))
     clocked = clk is not None and bool(re.search(
         r"rising\s+edge|posedge|synchronous|on\s+(?:the\s+)?clock", low))
+    if combinational and clocked:
+        return None
     if combinational and not clocked:
         clk = None  # pure combinational
-    elif clk is None:
+    elif not clocked or rst is None:
         # no clock and not stated combinational -> can't decide timing -> SKIP
         return None
+    else:
+        rk = _reset_kind(prompt, rst[0])
+        edges = {e["edge"] for e in event_declarations(prompt, clock_name=clk[0]) if e["name"] == clk[0]}
+        if rk is None or edges != {"posedge"} or not re.search(r"reset[^.\n]*outputs?[^.\n]*(?:to\s+0|to\s+zero)\b", low):
+            return None
 
-    # a status output flag (optional, e.g. o_operation_status = 1 when active).
     status = None
     for n, w in outs:
         if (n, w) != data_out and w == 1 and re.search(r"status|active|state", n, re.I):
             status = (n, w)
             break
+
+    expected = {din_name, amt_name, dir_name} | ({clk[0], rst[0]} if clk else set())
+    if len(outs) != 1 or {n for n, _ in ins} != expected or status:
+        return None
 
     # the amount may exceed W for a rotate (mod W). For a shift, amounts >= W zero out.
     rot_amt = f"({amt_name} % {W})"
@@ -406,40 +367,16 @@ def _try_barrel_rotate(prompt: str, ins, outs, top) -> Optional[str]:
             lines.append(f"    assign {status[0]} = 1'b1;")
         lines += ["endmodule", ""]
         return "\n".join(lines)
-
-    # clocked
-    if rst is None:
-        return None
-    rst_name = rst[0]
-    active_low = rst_name.lower().endswith("_n") or rst_name.lower() in (
-        "resetn", "rstn") or bool(re.search(r"active[- ]low", low))
-    rst_test = f"!{rst_name}" if active_low else rst_name
-    ports = [_decl("input", clk[0], 1), _decl("input", rst_name, 1),
-             _decl("input", din_name, W), _decl("input", amt_name, amt_w),
-             _decl("input", dir_name, 1), _decl("output reg", dout_name, W)]
-    if status:
-        ports.append(_decl("output reg", status[0], 1))
-    lines = [
-        f"// program-SOLVED clocked barrel {op_word} "
-        f"(direction & mode PARSED); deterministic, no AI.",
-        f"module {top} (",
-        "    " + ",\n    ".join(ports),
-        ");",
-        f"    always @(posedge {clk[0]}) begin",
-        f"        if ({rst_test}) begin",
-        f"            {dout_name} <= 0;",
-    ]
-    if status:
-        lines.append(f"            {status[0]} <= 1'b0;")
-    lines += [
-        "        end else begin",
-        f"            {dout_name} <= ({body_expr});",
-    ]
-    if status:
-        lines.append(f"            {status[0]} <= 1'b1;")
-    lines += ["        end", "    end", "endmodule", ""]
-    return "\n".join(lines)
-
+    is_async, active_high = rk
+    condition = rst[0] if active_high else "!" + rst[0]
+    sensitivity = "posedge " + clk[0]
+    if is_async:
+        sensitivity += " or " + ("posedge " if active_high else "negedge ") + rst[0]
+    ports = [_decl("input", name, width) for name, width in ins]
+    ports.append(_decl("output", dout_name, W, reg=True))
+    return "\n".join([f"module {top} (" + ", ".join(ports) + ");",
+        f"always @({sensitivity}) begin", f"if ({condition}) {dout_name} <= 0;",
+        f"else {dout_name} <= {body_expr};", "end", "endmodule", ""])
 
 # =========================================================================== #
 # FAMILY 2 — saturating / specialized counter
@@ -480,26 +417,39 @@ def _try_saturating_counter(prompt: str, ins, outs, top) -> Optional[str]:
                      r"does\s+not\s+exceed|does\s+not\s+wrap|without\s+wrap|capped", low):
         return None
 
-    # reset value (default to cmin if a "resets to 0/min" is stated).
-    rv = cmin
+    rv = None
     mrv = re.search(r"reset[^.]{0,80}?to\s+(\d+)", low)
     if mrv:
         rv = int(mrv.group(1))
     elif re.search(r"reset[^.]{0,40}?(?:to\s+)?(?:zero|0\b)", low):
         rv = 0
-    if not (cmin <= rv <= cmax):
+    if rv is None or not (cmin <= rv <= cmax):
         return None
 
-    async_rst = bool(re.search(r"asynchron|\basync\b|areset", low)) or \
-        bool(re.search(r"async", rst_name, re.I))
-    active_low = rst_name.lower().endswith("_n") or rst_name.lower() in (
-        "resetn", "rstn") or bool(re.search(r"active[- ]low", low))
+    rk = _reset_kind(prompt, rst_name)
+    if rk is None or {e["edge"] for e in event_declarations(prompt, clock_name=clk[0]) if e["name"] == clk[0]} != {"posedge"}:
+        return None
+    async_rst, active_high = rk
+    active_low = not active_high
     rst_test = f"!{rst_name}" if active_low else rst_name
 
     # up/down direction control + enable (optional, parsed).
     dirn = _find_re(ins, r"(up_?down|^dir$|direction|down$)")
     ena = _find_re(ins, r"(^en$|enable|valid)")
     others = [(n, w) for n, w in ins if n not in (clk[0], rst_name)]
+    if ena:
+        return None
+    direction_test = None
+    if dirn:
+        mappings = set(re.findall(rf"\b{re.escape(dirn[0])}\b[^\n]*?when\s+([01])\s+increment\w*\s*[,;]\s*when\s+([01])\s+decrement\w*", prompt, re.I))
+        if len(mappings) != 1 or dirn[1] != 1:
+            return None
+        up, down = mappings.pop()
+        if up == down:
+            return None
+        direction_test = dirn[0] if up == "1" else "!" + dirn[0]
+    elif not re.search(rf"(?m)^\s*{re.escape(q_name)}\s*(?:<=|=)\s*{re.escape(q_name)}\s*\+\s*1\s*;?\s*$", prompt):
+        return None
 
     ports = [_decl("input", clk[0], 1), _decl("input", rst_name, 1)]
     used = {clk[0], rst_name}
@@ -523,7 +473,7 @@ def _try_saturating_counter(prompt: str, ins, outs, top) -> Optional[str]:
 
     if dirn:
         step_body = (
-            f"            if ({dirn[0]}) begin\n"
+            f"            if ({direction_test}) begin\n"
             f"                if ({q_name} < {cmax}) {q_name} <= {q_name} + 1;\n"
             f"            end else begin\n"
             f"                if ({q_name} > {cmin}) {q_name} <= {q_name} - 1;\n"
@@ -553,92 +503,13 @@ def _try_saturating_counter(prompt: str, ins, outs, top) -> Optional[str]:
     return "\n".join(lines)
 
 
-# =========================================================================== #
-# FAMILY 2b — multi-digit BCD wall-clock counter (24-hour, 6 split nibbles)
-# A specialized counter whose per-field bounds (sec<60, min<60, hr<24) and BCD
-# rollover are FULLY stated. Sync active-high reset to 00:00:00, one tick = one clk.
-# =========================================================================== #
-def _try_bcd_clock(prompt: str, ins, outs, top) -> Optional[str]:
-    low = prompt.lower()
-    if not re.search(r"\bbcd\b|binary[- ]coded[- ]decimal", low):
-        return None
-    if not (re.search(r"hours?\b", low) and re.search(r"minutes?\b", low)
-            and re.search(r"seconds?\b", low)):
-        return None
-    if not re.search(r"24[- ]hour|23:59:59", low):
-        return None  # only the 24-hour split-nibble shape here (12-hour packed is elsewhere)
-    out_map = {n.lower(): (n, w) for n, w in outs}
-    need = ("ms_hr", "ls_hr", "ms_min", "ls_min", "ms_sec", "ls_sec")
-    if not all(k in out_map for k in need):
-        return None
-    if any(out_map[k][1] != 4 for k in need):
-        return None
-    if len(outs) != 6:
-        return None
-    clk = _clk(ins)
-    rst = _rst(ins)
-    if clk is None or rst is None:
-        return None
-    rst_name = rst[0]
-    # reset must be stated active-high resetting all to 0.
-    if not re.search(r"active[- ]high", low) or not re.search(
-            r"reset[^.]{0,80}?(?:to\s+)?(?:0\b|zero|00:00:00)", low):
-        return None
-    if re.search(r"asynchron|areset", low):
-        return None  # sync reset shape only
-    extra = [n for n, _ in ins if n not in (clk[0], rst_name)]
-    if extra:
-        return None
-
-    mh, lh = out_map["ms_hr"][0], out_map["ls_hr"][0]
-    mm, lm = out_map["ms_min"][0], out_map["ls_min"][0]
-    msn, lsn = out_map["ms_sec"][0], out_map["ls_sec"][0]
-    ports = [_decl("input", clk[0], 1), _decl("input", rst_name, 1)]
-    for n in (mh, lh, mm, lm, msn, lsn):
-        ports.append(_decl("output", n, 4, reg=True))
-    body = (
-        f"    wire sec_roll = ({msn} == 5) && ({lsn} == 9);\n"
-        f"    wire min_roll = sec_roll && ({mm} == 5) && ({lm} == 9);\n"
-        f"    wire hr_roll  = min_roll && ({mh} == 2) && ({lh} == 3);\n"
-        f"    always @(posedge {clk[0]}) begin\n"
-        f"        if ({rst_name}) begin\n"
-        f"            {mh} <= 0; {lh} <= 0; {mm} <= 0; {lm} <= 0; {msn} <= 0; {lsn} <= 0;\n"
-        f"        end else begin\n"
-        f"            // seconds\n"
-        f"            if ({lsn} == 9) begin {lsn} <= 0;\n"
-        f"                if ({msn} == 5) {msn} <= 0; else {msn} <= {msn} + 1;\n"
-        f"            end else {lsn} <= {lsn} + 1;\n"
-        f"            // minutes (advance when seconds roll over)\n"
-        f"            if (sec_roll) begin\n"
-        f"                if ({lm} == 9) begin {lm} <= 0;\n"
-        f"                    if ({mm} == 5) {mm} <= 0; else {mm} <= {mm} + 1;\n"
-        f"                end else {lm} <= {lm} + 1;\n"
-        f"            end\n"
-        f"            // hours (advance when minutes roll over); 23 -> 00\n"
-        f"            if (min_roll) begin\n"
-        f"                if (hr_roll) begin {mh} <= 0; {lh} <= 0; end\n"
-        f"                else if ({lh} == 9) begin {lh} <= 0; {mh} <= {mh} + 1; end\n"
-        f"                else {lh} <= {lh} + 1;\n"
-        f"            end\n"
-        f"        end\n"
-        f"    end\n"
-    )
-    return (f"// program-SOLVED 24-hour BCD wall-clock counter "
-            f"(stated 60/60/24 bounds); deterministic, no AI.\n"
-            f"module {top} (\n    " + ",\n    ".join(ports) + "\n);\n" + body
-            + "endmodule\n")
-
-
 # --------------------------------------------------------------------------- #
 # public API
 # --------------------------------------------------------------------------- #
-_BUILDERS = (_try_barrel_rotate, _try_saturating_counter, _try_bcd_clock)
+_BUILDERS = (_try_barrel_rotate, _try_saturating_counter)
 
 
 def solve(record: dict) -> Optional[str]:
-    """Emit deterministic RTL (module named per the prompt/context) for a CVDP
-    barrel-shift / rotate or saturating / specialized-counter design, or None
-    (SKIP) on ANY ambiguity / unstated governing fact / non-member design."""
     if not isinstance(record, dict):
         return None
     top = _toplevel(record)
@@ -683,8 +554,7 @@ def family_of(record: dict) -> Optional[str]:
         return None
     ins, outs = iface
     names = {"_try_barrel_rotate": "barrel_shift_rotate",
-             "_try_saturating_counter": "saturating_counter",
-             "_try_bcd_clock": "bcd_clock_counter"}
+             "_try_saturating_counter": "saturating_counter"}
     for fn in _BUILDERS:
         try:
             if fn(prompt, ins, outs, top):

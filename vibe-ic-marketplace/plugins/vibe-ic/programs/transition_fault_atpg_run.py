@@ -114,6 +114,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
+from collections.abc import Sequence
+from uuid import uuid4
+
+LibertyInput = str | Sequence[str]
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -147,7 +152,9 @@ except Exception:  # pragma: no cover - path fallback
 _PROGRAM = "transition_fault_atpg_run"
 _VERSION = "1.0.0"
 
-# Only a document target decides coverage; no plugin acceptance floor.
+# Chosen TDF LOGIC-coverage floor. A few points below the 95 % stuck-at
+# foundry bar because at-speed escapes are harder AND because this is a
+# *logic* (not timing-graded) measurement — see the disclosure. Configurable.
 TDF_LOGIC_FLOOR_DEFAULT = None
 
 # Default disclosed sample cap. Each fault is one full SAT solve; for a large
@@ -294,28 +301,57 @@ def parse_cut_ports(verilog_text: str):
     return top, prim_in, prim_out, pairs
 
 
-def enumerate_fault_sites(flat_verilog_text: str) -> list[str]:
-    """Return the internal single-bit nets of the flattened gate core (the
-    stuck-at / TDF fault sites) — every declared `wire` that is not a port and
-    not a bus. Bus/port nets are excluded so each site is a scalar gate-output
-    net (standard gate-output fault collapsing). Pure."""
-    ports = {m.group(3).lstrip('\\') for m in _PORT_RE.finditer(flat_verilog_text)}
-    sites = []
+class _FaultSiteError(ValueError):
+    pass
+
+
+def _native_bits(value, context):
+    if not isinstance(value, list) or any(
+            type(bit) is not int and not (type(bit) is str and bit in ("0", "1", "x", "z"))
+            for bit in value):
+        raise _FaultSiteError(f"Invalid native bits for {context}.")
+    return value
+
+
+def enumerate_fault_sites(flat_verilog_text: str, native_module: dict) -> list[str]:
+    """Return one scalar internal wire token per native cell-output bit."""
+    if not isinstance(native_module, dict) or any(
+            not isinstance(native_module.get(field), dict) for field in ("ports", "cells", "netnames")):
+        raise _FaultSiteError("Native fault-site module needs ports, cells and netnames.")
+    boundary, drivers = set(), set()
+    for name, port in native_module["ports"].items():
+        if not isinstance(port, dict):
+            raise _FaultSiteError(f"Invalid native port {name}.")
+        boundary.update(_native_bits(port.get("bits"), f"port {name}"))
+    for name, cell in native_module["cells"].items():
+        if not isinstance(cell, dict) or not isinstance(cell.get("connections"), dict):
+            raise _FaultSiteError(f"Invalid native cell {name}.")
+        directions = cell.get("port_directions")
+        if not isinstance(directions, dict):
+            raise _FaultSiteError(f"Missing native port directions for cell {name}.")
+        for pin, value in cell["connections"].items():
+            bits = _native_bits(value, f"cell {name} port {pin}")
+            if directions.get(pin) not in ("input", "output", "inout"):
+                raise _FaultSiteError(f"Missing native direction for cell {name} port {pin}.")
+            if directions[pin] == "output":
+                drivers.update(bit for bit in bits if type(bit) is int)
+    sites = {}
     for m in _WIRE_RE.finditer(flat_verilog_text):
         rng, name = m.group(1), m.group(2)
-        if rng:  # skip buses — keep scalar nets only
+        if rng:
             continue
-        raw = name.lstrip('\\')
-        if raw in ports:
+        raw = name.removeprefix("\\")
+        view = native_module["netnames"].get(raw)
+        if not isinstance(view, dict):
+            raise _FaultSiteError(f"Scalar wire {raw!r} is absent from the native fault-site module.")
+        bits = _native_bits(view.get("bits"), f"wire {raw}")
+        if len(bits) != 1:
+            raise _FaultSiteError(f"Scalar wire {raw!r} does not identify one native bit.")
+        bit = bits[0]
+        if type(bit) is not int or bit not in drivers or bit in boundary:
             continue
-        sites.append(name)
-    # stable de-dup
-    seen, out = set(), []
-    for s in sites:
-        if s not in seen:
-            seen.add(s)
-            out.append(s)
-    return out
+        sites.setdefault(bit, name)
+    return list(sites.values())
 
 
 def enumerate_tdf_faults(nets: list[str]) -> list[tuple[str, str, str, str]]:
@@ -450,8 +486,8 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
     L.append("  output trig;")
     for b, _, _ in pairs:
         L.append(f"  wire {cid(b)}_f1d, {cid(b)}_g2d, {cid(b)}_fbd;")
-    for n, _ in prim_out:
-        L.append(f"  wire {n}_g2, {n}_fb, {n}_f1;")
+    for n, r in prim_out:
+        L.append(f"  wire {r + ' ' if r else ''}{n}_g2, {n}_fb, {n}_f1;")
 
     def instance(mod, iname, q_of, dsuf, posuf):
         c = [f".{n}({n})" for n, _ in prim_in]
@@ -468,7 +504,7 @@ def build_loc_miter(top: str, prim_in, prim_out, pairs,
              "fbd", "_fb")                                           # frame2 faulty (launched)
 
     terms = [f"({cid(b)}_g2d ^ {cid(b)}_fbd)" for b, _, _ in pairs]
-    terms += [f"({n}_g2 ^ {n}_fb)" for n, _ in prim_out]
+    terms += [f"(|({n}_g2 ^ {n}_fb))" for n, _ in prim_out]
     L.append("  assign trig = " + (" | ".join(terms) if terms else "1'b0") + ";")
     L.append("endmodule")
     return "\n".join(L) + "\n"
@@ -938,6 +974,36 @@ def _local_script(project: Path, text: str, pdk_dir=None, extra_mounts=None) -> 
     return _CE.localise_mounted_paths(text, mounts)
 
 
+def _native_fault_module(project: Path, flat_rel: str, top: str,
+                         timeout: int, pdk_dir: Path | None = None) -> dict:
+    directory = (project / flat_rel).parent / ("sites-" + uuid4().hex)
+    json_path = directory / "core.json"
+    script_path = directory / "core.ys"
+    log_path = directory / "native.log"
+    try:
+        directory.mkdir()
+        script = (f"read_verilog /work/{flat_rel}\n"
+                  f"hierarchy -top {top}\n"
+                  f"write_json /work/{json_path.relative_to(project).as_posix()}\n")
+        script_path.write_text(_local_script(project, script, pdk_dir))
+    except OSError as exc:
+        raise _FaultSiteError(f"Cannot prepare native fault-site inventory: {exc}") from exc
+    command = "yosys " + shlex.quote("/work/" + script_path.relative_to(project).as_posix())
+    code, out, err = _run_in_docker(project, command, timeout=timeout, pdk_dir=pdk_dir)
+    try:
+        log_path.write_text(out + "\n" + err)
+    except OSError as exc:
+        raise _FaultSiteError(f"Cannot retain native fault-site inventory log: {exc}") from exc
+    if code:
+        raise _FaultSiteError(
+            f"Native fault-site inventory failed (yosys exit {code}); see {log_path}: "
+            + (out + "\n" + err)[-600:])
+    try:
+        return json.loads(json_path.read_text())["modules"][top]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise _FaultSiteError(f"Cannot read native fault-site inventory for {top}: {exc}") from exc
+
+
 def _gate_levelise(project: Path, cut_rel: str, liberty_ctr: "str | list[str]",
                    top: str, flat_rel: str, pdk_dir: Path | None,
                    timeout: int,
@@ -995,7 +1061,36 @@ def _resolve_liberty_mount(project: Path, liberty: str):
         return "/libmnt/" + real.name, (str(real.parent), "/libmnt")
 
 
-def _liberty_structure_text(project: Path, liberty: str,
+def _liberty_paths(libraries: LibertyInput) -> tuple[str, ...]:
+    values = [libraries] if isinstance(libraries, str) else libraries
+    return tuple(dict.fromkeys(map(str, values)))
+
+
+def _resolve_liberties(project: Path, libraries: LibertyInput, pdk_dir: Path | None = None
+                       ) -> tuple[tuple[str, ...], list[tuple[str, str]]]:
+    paths = _liberty_paths(libraries)
+    original = [_resolve_liberty_mount(project, library) for library in paths]
+    reserved = [str(project.resolve()), str(pdk_dir or ""), *paths,
+                *(path for path, _ in original),
+                *(mount[0] for _, mount in original if mount)]
+    prefix = "/libmnt_"
+    while any(prefix in path for path in reserved):
+        prefix += "_"
+    width = len(str(max(0, len(paths) - 1)))
+    resolved, mounts, destinations = [], [], {}
+    for path, mount in original:
+        if mount and len(paths) > 1:
+            source, previous = mount
+            target = destinations.setdefault(source, prefix + str(len(destinations)).zfill(width))
+            path = target + path[len(previous):]
+            mount = source, target
+        resolved.append(path)
+        if mount and mount not in mounts:
+            mounts.append(mount)
+    return tuple(resolved), mounts
+
+
+def _liberty_structure_text(project: Path, liberty: LibertyInput,
                             pdk_dir: Path | None,
                             timeout: int = 120) -> tuple[str, str]:
     """Read the resolved std-cell Liberty far enough to enumerate which cells
@@ -1012,6 +1107,13 @@ def _liberty_structure_text(project: Path, liberty: str,
     Liberty yields "", and the caller says so.
 
     chip- and PDK-AGNOSTIC — nothing here knows a library's name."""
+    paths = _liberty_paths(liberty)
+    if len(paths) != 1:
+        records = [_liberty_structure_text(project, path, pdk_dir, timeout) for path in paths]
+        if not records or any(not text for text, _ in records):
+            return "", "incomplete selected Liberty set: " + "; ".join(source for _, source in records)
+        return "\n".join(text for text, _ in records), "; ".join(source for _, source in records)
+    liberty = paths[0]
     host_cands = []
     if liberty.startswith("/"):
         host_cands.append(Path(liberty))
@@ -1285,11 +1387,66 @@ def _detect_sat_solver(project: Path, pdk_dir: Path | None,
     return chosen
 
 
+def _loc_model_ports(prim_in, prim_out, pairs):
+    def raw(name):
+        return name.lstrip('\\').rstrip()
+
+    return {
+        "format": "yosys_wavejson",
+        "primary_inputs": [{"name": raw(n), "range": r} for n, r in prim_in],
+        "primary_outputs": [{"name": raw(n), "range": r} for n, r in prim_out],
+        "scan_state": [{"instance": b, "input": raw(pi), "output": raw(po),
+                        "initial": "s" + re.sub(r'\W', '_', b) + "_q",
+                        "launch": "s" + re.sub(r'\W', '_', b) + "_f1d",
+                        "capture": "s" + re.sub(r'\W', '_', b) + "_g2d"}
+                       for b, pi, po in pairs],
+        "primary_output_signals": [{"port": raw(n), "range": r,
+                                    "launch": raw(n) + "_f1", "capture": raw(n) + "_g2"}
+                                   for n, r in prim_out],
+    }
+
+
+def _loc_model_signals(ports):
+    names = [item["name"] for item in ports["primary_inputs"]]
+    names += [item[key] for item in ports["scan_state"] for key in ("initial", "launch", "capture")]
+    names += [item[key] for item in ports["primary_output_signals"] for key in ("launch", "capture")]
+    return list(dict.fromkeys(names))
+
+
+def _native_model_files(project, entries):
+    models, missing = [], []
+    for entry in entries:
+        (models if (project / entry["path"]).is_file() else missing).append(entry)
+    return {"models": models, "missing_models": missing}
+
+
+def _native_model_directory(project, directory):
+    path = directory / ("models-" + uuid4().hex)
+    path.mkdir()
+    return path.relative_to(project).as_posix()
+
+
+def _capture_control(value):
+    name, separator, level = value.rpartition("=")
+    if (not separator or level not in ("0", "1")
+            or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*|\\[^\s;\"#]+", name) is None):
+        raise argparse.ArgumentTypeError("capture control must be NAME=0 or NAME=1")
+    return name, int(level)
+
+
+class _NativeBatch(NamedTuple):
+    script: str
+    selection_files: dict[str, str]
+
+
 def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
                         faults: list, prim_in_names: list[str],
-                        select_solver: str = "") -> str:
+                        select_solver: str = "", *, model_directory: str | None = None,
+                        show_signals: list[str] | None = None,
+                        capture_controls: dict[str, int] | None = None) -> _NativeBatch:
     """Solve each requested fault in one native SAT batch."""
-    show = " ".join(f"-show {n}" for n in prim_in_names)
+    show = " ".join(f"-show {n}" for n in (show_signals or prim_in_names))
+    controls = " ".join(f"-set {name} {value}" for name, value in (capture_controls or {}).items())
     # #ATPG-SAT: route the per-fault prove at a modern external CDCL solver
     # (kissat/cadical) wired into the fork's `sat` command when the image
     # supports it. The built-in ezMiniSAT (MiniSAT-2.2) times out (ABORT) on the
@@ -1307,22 +1464,26 @@ def _build_batch_script(flat_rel: str, miter_rel: str, top: str,
         "design -save baseflat",
         f"log {_SETUP_MARKER}",
     ]
-    for net, kind, stuck, init in faults:
-        raw = net.lstrip('\\')
+    selection_directory = Path(model_directory) / "sites" if model_directory else Path(miter_rel).with_suffix(".sites")
+    selection_files, selections = {}, {}
+    for index, (net, kind, stuck, init) in enumerate(faults):
+        raw = net.removeprefix("\\")
+        if raw not in selections:
+            relative = (selection_directory / f"{len(selections):06d}.sel").as_posix()
+            selections[raw] = relative
+            selection_files[relative] = f"miter/fb.{raw}\n"
+        export = f" -dump_json /work/{model_directory}/{index:06d}.json" if model_directory else ""
         L += [
             "design -load baseflat",
-            # SOUND stuck-at injection on the flat faulty-instance net (see
-            # docstring): `-nomap -set` forces `fb.<net>` to the launch-frame
-            # value the transition launches FROM.
-            # The flat wire of an escaped net `\\c[0]` is `\\fb.c[0]`: the
-            # hierarchical name carries no second backslash. Spelt with one,
-            # Yosys cannot parse the expression and the batch stops there.
-            f"connect -nomap -set fb.{raw} {stuck}",
+            f"select -set __vibeic_tdf_site -read /work/{selections[raw]}",
+            "select -assert-count 1 @__vibeic_tdf_site",
+            "cutpoint @__vibeic_tdf_site",
+            "select -clear",
             f"log VIBEICTDF {raw} {kind}",
             "sat -prove trig 0 "
-            f"{sel}-set f1.{raw} {init} {show}".rstrip(),
+            f"{sel}-set fb.{raw} {stuck} -set f1.{raw} {init} {controls} {show}{export}".rstrip(),
         ]
-    return "\n".join(L) + "\n"
+    return _NativeBatch("\n".join(L) + "\n", selection_files)
 
 
 _TIME_SAT_RE = re.compile(r"(\d+)x\s+sat\s+\((\d+)\s+sec\)")
@@ -1443,7 +1604,7 @@ def _parse_batch_log(log: str, faults: list, prim_in_names: list[str]):
                            "primary_input_pattern": pat}
     out = []
     for net, kind, stuck, init in faults:
-        raw = net.lstrip('\\')
+        raw = net.removeprefix("\\")
         out.append((raw, kind, results.get((raw, kind), "UNREACHED")))
     return out, example, setup_done
 
@@ -1460,10 +1621,11 @@ def _to_container_path(project: Path, p: str) -> str:
     return "/work/" + p.lstrip("./")
 
 
-def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
+def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: LibertyInput,
                  top: str, clock: str, dff_cells: str | None,
-                 floor: float, max_faults: int, pdk_dir: Path | None,
-                 timeout: int = 1800
+                 floor: float | None, max_faults: int, pdk_dir: Path | None,
+                 timeout: int = 1800,
+                 capture_controls: dict[str, int] | None = None,
                  ) -> tuple[int, dict]:
     """Full producer. Returns (exit_code, report_dict)."""
     dft_dir = (_pl.dft_dir(project) if _pl is not None
@@ -1473,15 +1635,11 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
     flat_rel = "phase2/stage2/dft/tdf/flat_core.v"
     miter_rel = "phase2/stage2/dft/tdf/loc_miter.v"
 
-    from flow_atpg import coverage_target
-    if floor is None:
-        floor = coverage_target(project, "early_fault_coverage")
     base = {
         "program": _PROGRAM, "version": _VERSION, "tool": "vibeic/yosys sat",
         "fault_model": "transition (LOC 2-frame stuck-at reduction)",
         "clock": clock, "top": top, "netlist": netlist_rel,
         "floor_pct": floor, "disclosure": _DISCLOSURE,
-        "missing_document_targets": ["transition_coverage_pct"] if floor is None else [],
     }
 
     # 0. AUTHORITATIVE FLOP IDENTIFICATION. Ask the design's own Liberty which
@@ -1506,8 +1664,9 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
         return 1, base
 
     # 2. GATE-LEVELISE
-    liberty_ctr, lib_mount = _resolve_liberty_mount(project, liberty)
-    extra_mounts = [lib_mount] if lib_mount else None
+    resolved, mounts = _resolve_liberties(project, liberty, pdk_dir)
+    liberty_ctr = resolved[0] if len(resolved) == 1 else list(resolved)
+    extra_mounts = mounts or None
     base["liberty_container_path"] = liberty_ctr
     ok, msg = _gate_levelise(project, cut_rel, liberty_ctr, top, flat_rel,
                              pdk_dir, timeout=min(timeout, 300),
@@ -1617,7 +1776,12 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
         return 1, base
 
     # 3. ENUMERATE
-    nets = enumerate_fault_sites(flat_text)
+    try:
+        native_module = _native_fault_module(project, flat_rel, _top, timeout, pdk_dir)
+        nets = enumerate_fault_sites(flat_text, native_module)
+    except _FaultSiteError as exc:
+        base.update({"verdict": "ERROR", "status": "ERROR", "reasons": [str(exc)]})
+        return 1, base
     all_faults = enumerate_tdf_faults(nets)
     scan_flops = len(pairs)
     base.update({"scan_flops": scan_flops, "fault_sites_total": len(nets),
@@ -1625,27 +1789,39 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
 
     miter_text = build_loc_miter(_top, prim_in, prim_out, pairs)
     (project / miter_rel).write_text(miter_text)
+    model_directory = _native_model_directory(project, tdf_dir)
+    model_ports = _loc_model_ports(prim_in, prim_out, pairs)
+    model_ports["capture_controls"] = dict(capture_controls or {})
 
     base["sat_solver"] = "native default"
 
     def _run_batch(sample, tag):
         batch = _build_batch_script(flat_rel, miter_rel, _top, sample,
-                                    prim_in_names)
-        batch = _local_script(project, batch, pdk_dir)
+                                    prim_in_names, model_directory=model_directory,
+                                    show_signals=_loc_model_signals(model_ports),
+                                    capture_controls=capture_controls)
+        for relative, contents in batch.selection_files.items():
+            path = project / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
         batch_rel = f"phase2/stage2/dft/tdf/_tdf_{tag}.ys"
-        (project / batch_rel).write_text(batch)
+        (project / batch_rel).write_text(_local_script(project, batch.script, pdk_dir))
         t0 = time.time()
-        ec, out, err = _run_in_docker(project, f"yosys /work/{batch_rel}",
+        ec, out, err = _run_in_docker(project, "yosys " + shlex.quote(f"/work/{batch_rel}"),
                                       timeout=timeout, pdk_dir=pdk_dir)
         return ec, (out + "\n" + err), time.time() - t0
 
     faults, _ = sample_faults(all_faults, max_faults)
     real_ec, log, real_elapsed = _run_batch(faults, "batch")
-    (tdf_dir / "sat_run.log").write_text(log[-200000:])
+    (tdf_dir / "sat_run.log").write_text(log)
     results, example, setup_done = _parse_batch_log(log, faults, prim_in_names)
+    model_ports.update(_native_model_files(project, [
+        {"net": n, "kind": k, "path": f"{model_directory}/{index:06d}.json"}
+        for index, (n, k, verdict) in enumerate(results) if verdict == "DET"]))
+    base["native_two_pattern_models"] = model_ports
 
     tool_err = [(n, k) for n, k, v in results if v == "TOOL_ERROR"]
-    if tool_err:
+    if tool_err or real_ec:
         nets = ", ".join(f"{n}/{k}" for n, k in tool_err[:4])
         more = f" (+{len(tool_err) - 4} more)" if len(tool_err) > 4 else ""
         base.update({
@@ -1692,7 +1868,9 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
     base["ungraded_faults"] = unreached
     base["fault_sample_applied"] = (cov["sampled_faults"] < len(all_faults))
     test_cov = cov["tdf_test_coverage_pct"]
-    ge_floor = test_cov >= floor if test_cov is not None and floor is not None else None
+    ge_floor = None if floor is None else (test_cov is not None and test_cov >= floor)
+    measured = test_cov is not None
+    status = "NOT_MEASURED" if floor is None and not measured else "FAIL" if ge_floor is False else "PASS"
     reasons = []
     if ge_floor is False:
         reasons.append(
@@ -1706,11 +1884,11 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: str,
         "example_two_pattern": example,
         "fault_list": [{"net": n, "kind": k, "verdict": v} for n, k, v in graded],
         "sat_log": "phase2/stage2/dft/tdf/sat_run.log",
-        "verdict": "FAIL" if ge_floor is False else "PASS",
-        "status": "FAIL" if ge_floor is False else "PASS",
+        "verdict": status,
+        "status": status,
         "reasons": reasons,
     })
-    return (1 if ge_floor is False else 0), base
+    return (2 if status == "NOT_MEASURED" else 1 if status == "FAIL" else 0), base
 
 
 # The mapped-netlist emit name is NOT uniform across the flow: the DFT/synth
@@ -1781,8 +1959,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cut-netlist", default="phase2/stage2/dft/cut_netlist.v",
                    help="Combinational full-scan cut netlist (reused if present;"
                         " else produced by `fault cut`)")
-    p.add_argument("--liberty", default=None,
-                   help="Std-cell liberty (read AS LOGIC to gate-levelise; "
+    p.add_argument("--liberty", action="append", default=None,
+                   help="Corner Liberty, repeatable for the complete cell set "
+                        "(read AS LOGIC to gate-levelise; "
                         "container-absolute /pdk|/foss or project-relative; "
                         "auto-discovered: input/pdk/liberty/*typ*.lib)")
     p.add_argument("--top", default=None,
@@ -1791,10 +1970,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dff-cells", default=None,
                    help="Flop cell names for `fault cut` (auto-detected + "
                         "unioned when omitted)")
-    p.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
+    p.add_argument("--capture-control", action="append", type=_capture_control, default=[],
+                   help="Fix a documented capture-mode input as NAME=0 or NAME=1; may be repeated.")
+    coverage = p.add_mutually_exclusive_group()
+    coverage.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
                    help=f"TDF logic-coverage floor %% (chosen; default "
                         f"{TDF_LOGIC_FLOOR_DEFAULT}; at-speed grading "
                         "deferred). The sibling gate is authoritative.")
+    coverage.add_argument("--observe-only", action="store_true",
+                          help="Report measured coverage without an acceptance target.")
     p.add_argument("--max-faults", type=int, default=DEFAULT_MAX_FAULTS,
                    help=f"DISCLOSED bounded fault-sample size (default "
                         f"{DEFAULT_MAX_FAULTS}; <=0 = all). Never a silent cap "
@@ -1826,6 +2010,8 @@ def main(argv: list[str] | None = None) -> int:
         # Liberty (pvt_matrix.json) → shared OSS default. NEVER a dead relative
         # fallback (which made gate-levelise read a missing file → false FAIL).
         args.liberty = _resolve_design_liberty(project, None)
+    elif len(args.liberty) == 1:
+        args.liberty = args.liberty[0]
     if args.top is None:
         # The top must name a module of the netlist this run will ACTUALLY
         # gate-levelise. When a cut netlist is already present it is REUSED
@@ -1875,8 +2061,9 @@ def main(argv: list[str] | None = None) -> int:
     exit_code, report = run_tdf_atpg(
         project, netlist_rel=args.netlist, cut_rel=args.cut_netlist,
         liberty=args.liberty, top=args.top, clock=args.clock,
-        dff_cells=args.dff_cells, floor=args.floor, max_faults=args.max_faults,
-        pdk_dir=pdk_dir, timeout=args.timeout)
+        dff_cells=args.dff_cells, floor=None if args.observe_only else args.floor, max_faults=args.max_faults,
+        pdk_dir=pdk_dir, timeout=args.timeout,
+        capture_controls=dict(args.capture_control))
 
     if args.json:
         json_path = Path(args.json)

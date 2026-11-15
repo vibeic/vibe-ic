@@ -156,10 +156,13 @@ def test_unaccounted_raw_canonical_source_requires_named_handoff(
         tmp_path, ic_class, rel, text):
     _write(tmp_path, rel, text)
     result = runner.step_rtl_gen(tmp_path, ic_class)
-    assert result.status == "PASS", result.detail
-    assert result.extras["deterministic_generator"] == "canonical_primitive_synth"
-    assert Path(result.output_files[0]).is_file()
-    assert not (tmp_path / "phase2/stage1/fallback_skill.md").exists()
+    # Neither view states sampling, reset polarity or reset state.
+    assert result.status in ("PASS_WITH_WAIVERS", "FAIL"), result.detail
+    assert not result.output_files
+    if result.status == "PASS_WITH_WAIVERS":
+        assert result.extras["fallback_skill"] == "spec-to-rtl"
+    else:
+        assert "L5_ADI_SPEC" in result.detail or "EXAMPLE_PROTOCOL-class" in result.detail
 
 
 @pytest.mark.parametrize("ic_class", CLASSES)
@@ -433,7 +436,9 @@ def test_sequence_emitter_preserves_the_declared_reset_spelling(reset):
               'Output ports:\n found: One-bit flag.\n'
               'Detect the sequence 10110 and assert found on a match.')
     rtl = behavioral_fsm_synth.synth(prompt, 'pattern_unit')
-    assert rtl
-    assert f'input {reset}' in rtl
-    assert f'if (!{reset})' in rtl
-    assert f'negedge {reset}' in rtl
+    # The name states no clock edge, reset synchronization or reset state.
+    assert rtl is None
+    from port_parser import parse_ports
+    from prose_interface_bridge import bridge
+    inputs, _ = parse_ports(bridge(prompt))
+    assert (reset, 1) in inputs

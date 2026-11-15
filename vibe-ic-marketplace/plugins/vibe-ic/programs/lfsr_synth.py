@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""lfsr_synth.py — deterministic SOLVER for the LINEAR-FEEDBACK-SHIFT-REGISTER
-family (Galois form), turning a fully-specified LFSR spec into correct RTL blind.
-
-WHY (spec->RTL completeness): a Galois LFSR is FULLY DETERMINED by four facts that
-a complete spec states explicitly — (1) the register width N, (2) the set of tap
-bit POSITIONS, (3) the Galois arrangement + shift direction, and (4) the reset
-form + seed. Given all four there is exactly one correct next-state function, so
-the design is a program-solvable "①", not an AI-authored "②". This solver reads
-those four facts from the PROMPT alone (interface via the shared port_parser) and
-emits a clean Galois LFSR, or returns None (SKIP) the moment any one of them is
-absent or ambiguous.
-
-GALOIS-RIGHT next state (the only arrangement this solver emits), for width N with
-output bus q[N-1:0] and taps stated as 1-based bit POSITIONS:
-
-    q_next       = {q[0], q[N-1:1]};        // shift right; MSB <- feedback bit q[0]
-    q_next[p-1] ^= q[0];   for every tap position p whose index p-1 is NOT the MSB
-
-§4.05 NO-LEAK — return None (SKIP) unless ALL hold:
-  * the shared port_parser yields exactly the (clk, reset)->q-bus interface (an LFSR
-    with no usable parsed interface, e.g. a prose "Input ports:" block the parser
-    cannot read, is NOT emitted — wiring would have to be guessed);
-  * the text states the GALOIS arrangement AND a RIGHT shift (Fibonacci / external-XOR
-    / shift-LEFT / inverted-feedback forms are a DIFFERENT next-state function — SKIP,
-    do not approximate);
-  * the width N is stated AND equals the parsed output-bus width;
-  * a non-empty, fully-numeric set of tap bit POSITIONS is stated, every position in
-    1..N, with no contradictory/duplicate positions;
-  * the reset is stated as ACTIVE-HIGH SYNCHRONOUS with a concrete numeric seed.
-Anything outside this envelope (no/ambiguous taps, unstated form, unstated/async/
-active-low/non-numeric reset, a non-LFSR shift register) -> None.
-
-API: synth(prompt_text, top="TopModule") -> RTL | None   (chip-AGNOSTIC, pure regex)
-"""
+"""Emit input-specified Galois or Fibonacci shift registers, or return None."""
 from __future__ import annotations
 
 import re
@@ -119,7 +86,7 @@ def _stated_reset(text: str) -> Optional[Tuple[int, int]]:
     if re.search(r"asynchronous|active[\s-]*low", text, re.I):
         return None
     # sized/unsized Verilog literal seed, e.g. 32'h1 / 5'b00001 / 'd1
-    m = re.search(r"\b(\d+)?'\s*([hbdHBD])\s*([0-9a-fA-F_]+)", text)
+    m = re.search(r"\breset\w*\b[^.;\n]{0,80}?\bto\s+(\d+)?'\s*([hbd])\s*([0-9a-f_]+)", text, re.I)
     if m:
         base = {"h": 16, "b": 2, "d": 10}[m.group(2).lower()]
         try:
@@ -143,10 +110,13 @@ def _stated_reset(text: str) -> Optional[Tuple[int, int]]:
 
 def _galois_synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     text = prompt_text
+    from dff_edge_synth import _clock_edge
+    if _clock_edge(text) != "posedge":
+        return None
 
     # --- interface: shared port_parser only (no guessing) ---------------------
     ins, outs = _pp.parse_ports(text)
-    if not ins or not outs:
+    if len(ins) != 2 or not outs:
         return None
     clk = next((n for n, w in ins if n.lower() in ("clk", "clock") and w == 1), None)
     rst = next((n for n, w in ins if n.lower() in
@@ -172,7 +142,7 @@ def _galois_synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
 
     # --- taps: fully-numeric position list, every position in 1..N ------------
     taps = _stated_taps(text)
-    if not taps:
+    if not taps or n not in taps:
         return None
     if any(p < 1 or p > n for p in taps):
         return None
@@ -217,125 +187,52 @@ def _galois_synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
     return "\n".join(lines) + "\n"
 
 
-# =========================================================================== #
-#  RTLLM-PROSE DIALECT (folded — the doc->json->rtl GENERAL Fibonacci-LFSR path)
-#
-#  The Galois-right solver above SKIPs any non-Galois form. RTLLM's LFSR is a
-#  Fibonacci-style EXTERNAL-XOR LEFT-shift LFSR whose feedback expression the prose
-#  states EXACTLY (e.g. "feedback = ~(out[3] ^ out[2])", inserted at the LSB after a
-#  left shift). That is a fully-determined design, so it is program-solvable too —
-#  but with a DIFFERENT next-state function, so it gets its own dialect emitter here
-#  rather than perturbing the Galois path. §4.05 parse-or-SKIP: the width, the exact
-#  tap set + XOR/XNOR polarity, the shift direction, the insert end, and the reset
-#  form are all PARSED from prose; ANY unstated/ambiguous fact -> SKIP. NO hardcoded
-#  chip name / magic constant / dataset port-name gate. Ports read via the bridge.
-#  Host-verified vs the RTLLM testbench.
-# =========================================================================== #
-def _dia_lfsr(prompt_text: str, top: str = "TopModule") -> Optional[str]:
-    text = prompt_text
-    if not re.search(r"\bLFSR\b|linear[- ]feedback\s+shift\s+register", text, re.I):
+def _fibonacci_synth(text: str, top: str) -> Optional[str]:
+    if (not re.search(r"\blfsr\b|linear[- ]feedback\s+shift\s+register", text, re.I)
+            or re.search(r"\bgalois\b|shift\w*\s+right|right[- ]shift", text, re.I)
+            or not re.search(r"shift\w*\s+left|left[- ]shift", text, re.I)
+            or not re.search(r"\blsb\b|least\s+significant\s+bit", text, re.I)):
         return None
-    # Galois forms are owned by synth() above -> this dialect handles only the
-    # external-XOR / Fibonacci LEFT-shift form. SKIP if Galois or right-shift.
-    if re.search(r"\bGalois\b", text, re.I):
+    import prose_port_block_read as bridge
+    ins, outs = _pp.parse_ports(bridge.bridge_prompt(text))
+    clk = next((n for n, w in ins if w == 1 and n.lower() in ("clk", "clock")), None)
+    rst = next((n for n, w in ins if w == 1 and n.lower() in ("rst", "reset")), None)
+    if clk is None or rst is None or len(ins) != 2 or len(outs) != 1:
         return None
-    if not re.search(r"shift\w*\s+left|left[- ]shift|shifted\s+left", text, re.I):
+    q, width = outs[0]
+    if width < 2 or _stated_width(text) != width:
         return None
-    if re.search(r"shift\w*\s+right|right[- ]shift", text, re.I):
+    ranges = re.findall(rf"\b{re.escape(q)}\s*\[\s*(\d+)\s*:\s*(\d+)\s*\]", text)
+    if any((int(msb), int(lsb)) != (width - 1, 0) for msb, lsb in ranges):
         return None
-
-    import prose_port_block_read as _bridge
-    ins, outs = _pp.parse_ports(_bridge.bridge_prompt(text))
-    if not ins or not outs:
+    reset_clause = re.search(
+        rf"on\s+the\s+(?:rising|positive)\s+edge\s+of\s+{re.escape(clk)},?\s+"
+        rf"if\s+{re.escape(rst)}\s+is\s+high,?\s+"
+        r"initialize\s+the\s+register\s+to\s+zero", text, re.I)
+    if (reset_clause is None
+            or re.search(r"asynchronous|active[- ]low|\bnegedge\b|negative\s+edge|falling\s+edge", text, re.I)):
         return None
-    clk = next((n for n, w in ins if n.lower() in ("clk", "clock") and w == 1), None)
-    rst = next((n for n, w in ins if n.lower() in
-                ("reset", "rst", "rst_n", "resetn") and w == 1), None)
-    if clk is None or rst is None:
+    feedback = re.search(
+        rf"the\s+feedback\s+xors?\s+({re.escape(q)}\s*\[\s*\d+\s*\]"
+        rf"(?:\s+and\s+{re.escape(q)}\s*\[\s*\d+\s*\])+),?\s+"
+        r"then\s+is\s+inverted", text, re.I)
+    if feedback is None:
         return None
-    bus_outs = [(n, w) for n, w in outs if w > 1]
-    if len(outs) != 1 or len(bus_outs) != 1:
+    taps = [int(index) for index in re.findall(r"\[\s*(\d+)\s*\]", feedback[1])]
+    if len(set(taps)) != len(taps) or any(index >= width for index in taps):
         return None
-    q, qw = bus_outs[0]
-
-    # width stated and consistent with the parsed bus.
-    nv = {int(m.group(1)) for m in re.finditer(r"\b(\d+)\s*-?\s*bit\b", text, re.I)}
-    if len(nv) != 1 or next(iter(nv)) != qw:
-        return None
-
-    # PARSE the exact feedback expression: a chain of XORed bus bits, optionally
-    # inverted (XNOR). e.g. "XORing ... out[3] ... out[2]. The result is inverted".
-    # Require the bit indices to be named so nothing is guessed.
-    idxs = [int(i) for i in re.findall(rf"{re.escape(q)}\s*\[\s*(\d+)\s*\]",
-                                       text)]
-    if len(idxs) < 2:
-        # accept "most significant bit (out[3]) and the second most significant
-        # bit (out[2])" — already index-named above; if not present, SKIP.
-        return None
-    if any(i < 0 or i >= qw for i in idxs):
-        return None
-    # only fire when the prose ties these indices to the FEEDBACK (XOR) — avoid a
-    # stray index reference elsewhere being mistaken for a tap.
-    if not re.search(r"feedback|xor", text, re.I):
-        return None
-    # de-dup preserving order; need >=2 distinct taps.
-    seen = []
-    for i in idxs:
-        if i not in seen:
-            seen.append(i)
-    if len(seen) < 2:
-        return None
-    inverted = bool(re.search(r"\binvert|inverted|xnor|complement", text, re.I))
-    # insert end: LSB (new bit enters the LSB after a left shift) must be stated.
-    if not re.search(r"least\s+significant\s+bit|lsb|out\[0\]", text, re.I):
-        return None
-    # reset: active-high to zero (RTLLM LFSR). active-low-named port contradicts.
-    if rst.lower() in ("rst_n", "resetn"):
-        return None
-    active_high = bool(re.search(r"active\s+high|active[- ]high", text, re.I)) or \
-        not rst.lower().endswith("_n")
-    if not active_high:
-        return None
-    if not re.search(r"initialize\w*\s+(?:the\s+register\s+)?to\s+zero|"
-                     r"reset\w*[^.]{0,40}?(?:to\s+)?(?:zero|0\b)", text, re.I):
-        return None
-
-    xor = " ^ ".join(f"{q}[{i}]" for i in seen)
-    fb = f"~({xor})" if inverted else f"({xor})"
-    # Preserve the established positional surface while honoring the prompt's
-    # explicit synchronous-reset timing contract.
-    lines = [
-        "// program-SOLVED Fibonacci external-XOR LEFT-shift LFSR; deterministic, no AI.",
-        f"module {top} (",
-        f"    output reg [{qw-1}:0] {q},",
-        f"    input  {clk},",
-        f"    input  {rst}",
-        ");",
-        f"    wire feedback = {fb};",
-        f"    always @(posedge {clk}) begin",
-        f"        if ({rst})",
-        f"            {q} <= {qw}'b0;",
-        f"        else",
-        f"            {q} <= {{{q}[{qw-2}:0], feedback}};",
-        "    end",
-        "endmodule",
-        "",
-    ]
-    return "\n".join(lines)
+    xor = " ^ ".join(f"{q}[{index}]" for index in taps)
+    return (f"module {top} (\n    input {clk},\n    input {rst},\n"
+            f"    output reg [{width - 1}:0] {q}\n);\n"
+            f"    always @(posedge {clk}) begin\n"
+            f"        if ({rst}) {q} <= {width}'b0;\n"
+            f"        else {q} <= {{{q}[{width - 2}:0], ~({xor})}};\n"
+            "    end\nendmodule\n")
 
 
 def synth(prompt_text: str, top: str = "TopModule") -> Optional[str]:
-    """Try the native Galois-right solver first (byte-identical to before); on SKIP,
-    fall through to the RTLLM-prose Fibonacci LEFT-shift dialect. The dialect fires
-    ONLY on prose the Galois path already rejected (external-XOR + left-shift), so
-    the Galois VE behaviour is unchanged."""
     rtl = _galois_synth(prompt_text, top)
-    if rtl is not None:
-        return rtl
-    try:
-        return _dia_lfsr(prompt_text, top)
-    except Exception:
-        return None
+    return rtl if rtl is not None else _fibonacci_synth(prompt_text, top)
 
 
 if __name__ == "__main__":

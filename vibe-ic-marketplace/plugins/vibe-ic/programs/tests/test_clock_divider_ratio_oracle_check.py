@@ -27,7 +27,7 @@ requires_iv = pytest.mark.skipif(not HAVE_IV, reason="iverilog/vvp unavailable")
 # ── spec prose (chip-AGNOSTIC; mirrors the RTLLM divider/generator wording) ──
 SPEC_EVEN = (
     "Frequency divider that divides the input clock frequency by even numbers. "
-    "The NUM_DIV parameter specifies the division factor, which must be even. "
+    "The NUM_DIV parameter specifies the division factor, default 4. Duty cycle is 50%. "
     "When reset (rst_n) is low, the counter and the divided clock signal "
     "(clk_div) are initialized to zero. Input ports clk, rst_n. Output clk_div.")
 SPEC_ODD = (
@@ -139,7 +139,7 @@ def test_even_ratio_off_by_one_blocks():
 
 @requires_iv
 def test_even_wrong_duty_blocks():
-    r = g.analyze(EVEN_DUTY_BUG, SPEC_EVEN)
+    r = g.analyze(EVEN_DUTY_BUG, SPEC_EVEN.replace("default 4", "default 8"))
     assert r["verdict"] == "BLOCK" and r["failure"] == "duty_mismatch"
 
 

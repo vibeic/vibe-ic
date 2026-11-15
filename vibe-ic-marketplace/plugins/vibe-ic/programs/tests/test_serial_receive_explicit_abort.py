@@ -94,7 +94,8 @@ def test_identifiers_do_not_declare_transaction_cancellation():
     source = prompt("Collect 3 valid input bits.").replace("boundary_word", "abort_word")
     source = source.replace("serial_data", "cancel_data")
     kind, rtl, rejected = chain.try_emit_ex(source, top="abort_word")
-    assert kind == "serdes_width" and rtl, rejected
+    # Names do not state the missing clock sampling edge.
+    assert kind is None and rtl is None and rejected == []
 
 
 @pytest.mark.parametrize("rule", [

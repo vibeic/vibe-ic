@@ -36,7 +36,7 @@ def test_iir_detects_lint_review():
     r = detect(IIR)
     assert r["is_lint_review"] is True
     assert "lint-code-review" in r["evidence"] or "lint-clean" in r["evidence"]
-    assert r["requirement"] and "verilator" in r["requirement"].lower()
+    assert r["requirement"] and "input-declared" in r["requirement"]
 
 
 def test_iir_enumerates_named_issues():

@@ -1,29 +1,5 @@
 #!/usr/bin/env python3
-"""spec_artifact_registry.py — SINGLE SOURCE OF TRUTH for the canonical STRUCTURED
-ARTIFACT TYPES that appear in IC specs / design documents / benchmark prompts.
-
-WHY (owner directive 2026-06-22): an IC spec/prompt carries a FINITE set of
-structured artifact types — truth table, Karnaugh map, FSM transition table +
-state encoding, timing/waveform table, register/pin map, reference netlist, … —
-each with a semi-regular but recognizable format. Historically each type's
-recognizer/parser was re-implemented ad-hoc: prompt-parsers inside the §4.2
-benchmark synth modules (kmap_grid_synth / waveform_truth_table_synth /
-oracle_table_synth / full_moore_fsm_synth / onehot_fsm_synth) AND JSON-spec
-parsers inside the Phase-2 RTL generators (fsm_table_rtl_gen / truth_table_rtl_gen
-/ gate_netlist_rtl_gen). The same FSM/truth-table format was parsed in three
-places. This registry collapses that: ONE catalog maps
-
-    artifact_type -> {recognize(text)->structured, generate(text)->RTL,
-                      l_docs (l_doc_taxonomy home), title}
-
-so BOTH the Phase-1 doc-ingestion (the IC Expert Agent, which now KNOWS the
-catalog of artifact types and how to extract each) AND the benchmark
-deterministic-solve layer consume the same extraction knowledge. New artifact
-types are added HERE, once.
-
-Pure-function module (recognizers/generators are deterministic, SKIP=None on any
-ambiguity — they inherit each underlying parser's §4.05 conservative envelope).
-"""
+"""Canonical artifact parsers and deterministic generators shared by design consumers."""
 from __future__ import annotations
 
 import sys
@@ -48,7 +24,7 @@ import mux_synth as _mux                        # noqa: E402  N:1 multiplexer ->
 import shift_register_synth as _sr              # noqa: E402  shift/rotate/barrel -> RTL
 import cellular_automaton_synth as _ca          # noqa: E402  1-D Wolfram Rule-N CA -> RTL
 import lfsr_synth as _lf                        # noqa: E402  Galois LFSR -> RTL
-import kmap_sop_synth as _ksop                  # noqa: E402  K-map incl. don't-care (host-verified) -> RTL
+import kmap_sop_synth as _ksop                  # noqa: E402  K-map incl. don't-care -> RTL
 # --- v1.1.76 extraction-completeness families (wave-2) ---
 import mealy_sequence_synth as _mealy           # noqa: E402  Mealy FSM table / sequence detector -> RTL
 import fsm_prose_synth as _fp                    # noqa: E402  combinational one-hot FSM decode -> RTL
@@ -524,14 +500,9 @@ REGISTRY: Tuple[ArtifactType, ...] = (
                  "Galois-right LFSR fully stated by width + tap positions + sync reset/seed."),
     ArtifactType("karnaugh_map_sop", "Karnaugh Map (SOP, don't-care-tolerant)", ("L15",),
                  _rec_kmap_sop, _ksop.synth,
-                 "K-map grid incl. don't-cares (assigned 0, host-verified), reordered "
+                 "K-map grid incl. don't-cares (assigned 0), reordered "
                  "headers, 1-var/bus-indexed axes; single 1-bit output. Superset of "
                  "karnaugh_map (which stays the don't-care-free fast path above)."),
-    # --- v1.1.76 extraction-completeness families (wave-2). Ordered specific-first,
-    #     conservative catch-alls (comb_gate / residual) LAST. The whole REGISTRY is
-    #     mutual-exclusion-checked (test_v1_1_76_registry_integration): at most one
-    #     generator fires per benchmark prompt, so ordering is a documented tie-break,
-    #     not a correctness crutch.
     ArtifactType("mealy_fsm_sequence", "Mealy FSM / Sequence Detector", ("L6", "L3"),
                  _rec_mealy_sequence, _mealy.synth,
                  "Mealy transition+output table, or a stated bit-sequence detector "
@@ -560,7 +531,7 @@ REGISTRY: Tuple[ArtifactType, ...] = (
     ArtifactType("timing_waveform_ext", "Timing/Waveform Table (ext envelope)", ("L8T",),
                  _rec_waveform_ext, _wfx.synth,
                  "Waveform variants the base timing_waveform skips: combinational-by-"
-                 "consistency (no clock col) and general posedge-1FF; host-verified."),
+                 "consistency (no clock col) and posedge-1FF relations."),
     ArtifactType("threshold_ladder", "Sensor Threshold Ladder + Change-Direction Output",
                  ("L6", "L15", "L4"), _rec_threshold_ladder, _tl.synth,
                  "Monotonic threshold ladder: a zone table over ONE thermometer-coded "
@@ -589,14 +560,13 @@ REGISTRY: Tuple[ArtifactType, ...] = (
                  "shift-or-decrement/rollback dual register — each fully stated."),
     ArtifactType("serial_protocol_fsm", "Serial / Protocol Receiver FSM", ("L6", "L3"),
                  _rec_serial_protocol_fsm, _spf.synth,
-                 "Prose serial/protocol receiver FSM (start/N-data/stop framing "
-                 "[+byte capture], HDLC consecutive-1s, serial 2's complementer, "
-                 "pattern-detect+delay timer), built from stated parameters."),
+                 "Complete word-message receivers and source-bound LSB-first "
+                 "serial two's-complement Moore arithmetic."),
     ArtifactType("nextstate_misc", "Named Next-State Bit / Decode / Don't-Care SOP-POS",
                  ("L6", "L4", "L15"), _rec_nextstate_misc, _nsm.synth,
                  "Named one-hot next-state bits (Y<k>=y[k]), binary present-state "
                  "combinational decode + Moore output, or prose don't-care minimum "
-                 "SOP/POS (Quine-McCluskey, host-verified)."),
+                 "SOP/POS (Quine-McCluskey)."),
     ArtifactType("behavioral_fsm", "Behavioral-Prose Moore FSM", ("L6", "L3"),
                  _rec_behavioral_fsm, _bfsm.synth,
                  "Mechanically-complete behavioral-prose Moore FSM: latched sequence "
@@ -608,13 +578,10 @@ REGISTRY: Tuple[ArtifactType, ...] = (
                  "case-map / min-max / neighbour-vector / dual-impl / OR-of-ANDs / "
                  "wire-list / pairwise-equality / D-latch (adders + one-hot FSM are "
                  "deduped out — owned by arithmetic / nextstate_misc)."),
-    # --- v1.1.77 wave-4: multi-part decomposition of the hardest clusters. Each is
-    #     §4.05 SKIP-safe + host-verified; mutually exclusive with all entries above.
     ArtifactType("sequential_waveform_multibit", "Sequential / Multi-bit Waveform Table", ("L8T",),
                  _rec_sequential_waveform, _seqwf.synth,
                  "Multi-bit/sequential waveform variants the binary solvers skip: "
-                 "counter-by-delta, multi-bit LUT, symbolic mux, negedge-FF+transparent-"
-                 "latch, submodule composition; host-verified."),
+                 "complete multi-bit LUT, symbolic mux and unambiguous storage connections."),
     ArtifactType("conway_2d", "2-D Cellular Automaton (Game of Life-class)", ("L6", "L4"),
                  _rec_conway_2d, _c2d.synth,
                  "2-D toroidal Moore (8-neighbour) CA: stated HxW grid + row-major packed "
@@ -779,9 +746,6 @@ def _public_port_order(text: str, top: str, rtl: str) -> Optional[str]:
 
 
 def generate(text: str, top: str = "TopModule", *, contract=None) -> Tuple[Optional[str], Optional[str]]:
-    """Deterministic RTL from the first artifact type whose generator fires.
-    Returns (artifact_type, rtl) or (None, None). The benchmark §4.2 absorption
-    chain and Phase-2 short-circuit both route through here."""
     from _specrtl_common import emission_spec_contract, unsupported_logic_obligations
     if contract is None:
         contract = emission_spec_contract(text, top=top)
@@ -802,23 +766,6 @@ def generate(text: str, top: str = "TopModule", *, contract=None) -> Tuple[Optio
     return None, None
 
 
-# --------------------------------------------------------------------------- #
-# Record-level operation solvers — the UNIFIED dispatch.
-#
-# These operation-named solvers (gf / bcd / crc / hamming / encoder / memory /
-# shift_counter / …) take a full benchmark RECORD and do their OWN interface
-# extraction (via the record-adapter helpers in `record_prompt_context_bridge`, which is the
-# thin record→ports adapter, NOT a dispatcher). They program-SOLVE special-algebra
-# / structural datapaths the text-level REGISTRY above SKIPs. They run FIRST (their
-# declared order is the precedence — first non-None wins), then `generate()` is the
-# text-level fall-through. This is the SINGLE deterministic-solver dispatch: the
-# bridge is now a thin driver that calls ONLY `generate_from_record()`.
-#
-# DEFERRED import (the solvers `import record_prompt_context_bridge` for the record-adapter
-# helpers; importing them at registry module-load time, while the bridge is still
-# importing the registry's own helpers, would race a half-initialized module). The
-# load runs lazily on the first `generate_from_record()` call, by which time every
-# module is fully defined — GENERAL for every present + future record solver.
 _RECORD_SOLVER_NAMES = (
     "gf_synth", "bcd_synth", "crc_synth",
     "conv_encoder_synth", "sort_synth", "dice_roller_synth",
@@ -854,12 +801,6 @@ def _load_record_solvers() -> List:
 
 
 def generate_from_record(record: dict, text_fallthrough=None) -> Optional[str]:
-    """The UNIFIED deterministic-solver dispatch for a benchmark RECORD.
-    Runs every record-level operation solver in declared precedence (first
-    non-None wins); returns its RTL, or None. The text-level `generate()`
-    fall-through is the caller's responsibility (the bridge supplies the
-    record→ports adaptation it needs first), passed as `text_fallthrough` —
-    a `() -> Optional[str]` thunk — and invoked only when no record solver fires."""
     import copy as _copy
     if not isinstance(record, dict):
         return None
