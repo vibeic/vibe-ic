@@ -141,7 +141,7 @@ def test_fault_generation_uses_tool_default_or_declared_target(tmp_path, monkeyp
     assert report['generation_stop_pct'] == (80 if target is None else target)
 
 
-def test_pdk_breakdown_is_applied_to_device_vds_not_a_global_node_voltage():
+def test_pdk_breakdown_minimum_is_diagnostic_and_never_an_upper_limit():
     import analog_a3_netlist_emit as producer
     netlist = '.subckt unit d s vdd\nXM1 d vdd s s sg13_lv_nmos\n.ends unit\n'
     tb = 'xdut high low vdd unit\n.control\ntran 1n 10n\nquit\n.endc\n.end\n'
@@ -151,13 +151,14 @@ def test_pdk_breakdown_is_applied_to_device_vds_not_a_global_node_voltage():
     assert producer.dc_op_rail_excursions('', 1.2,
         values={'high': 3.0, 'low': 2.5}, device_limits=limit) == []
     assert producer.dc_op_rail_excursions('', 1.2,
-        values={'high': 3.0, 'low': .5}, device_limits=limit) == [('vds_xm1', 2.5)]
+        values={'high': 3.0, 'low': .5}, device_limits=limit) == []
     deck = producer.pdk_rail_measurements(netlist, tb)
     assert 'max v(high,low)' in deck
     assert deck.index('max v(high,low)') < deck.index('quit')
     result = producer.tran_rail_report('railx_max_vds_xm1 = 2.1', 1.2,
         ['vds_xm1'], device_limits=limit)
-    assert result['excursions'] == [('vds_xm1', 2.1)]
+    assert result['excursions'] == []
+    assert result['device_observations']['vds_xm1'] == 2.1
 
 
 def test_missing_spice_clock_target_does_not_relabel_a_measured_delay(tmp_path, monkeypatch):
@@ -244,3 +245,16 @@ def test_native_spice_step_publishes_setup_violations(tmp_path, monkeypatch, set
     assert metrics['spice_setup_violations'] == (setup == 'FAIL')
     assert metrics['spice_correlation_max_error_pct'] == 70
     assert finish(tmp_path, 'post_layout_spice_correlation', metrics)['status'] == status
+
+
+def test_unmeasured_vds_endpoint_does_not_suppress_native_node_excursion():
+    import analog_a3_netlist_emit as producer
+    limits = [{'positive': 'xdut.d', 'negative': 'xdut.s',
+               'metric': 'vds_m1', 'breakdown_min_v': 2.0}]
+    assert producer.dc_op_rail_excursions('', 1.2, values={'xdut.d': 4.0},
+        device_limits=limits) == [('xdut.d', 4.0)]
+    report = producer.tran_rail_report('railx_max_d = 4.0', 1.2,
+        ['d', 's', 'vds_m1'], device_limits=limits)
+    assert report['excursions'] == [('d', 4.0)]
+    assert set(report['nodes_not_measured']) == {'s', 'vds_m1'}
+    assert report['invariant'] == 'NOT_MEASURED_INCOMPLETE'
