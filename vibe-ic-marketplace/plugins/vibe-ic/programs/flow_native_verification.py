@@ -1380,6 +1380,18 @@ def gls(project, directory, tool, commands, *, state, config):
             binding = None
             input_delays = {}
             try:
+                import sim_activity_dump as activity
+                if activity.parameter_instances(bench.read_text(), top):
+                    parameters = compile_once(("gate_parameters", top), lambda: activity.gate_parameters(
+                        project, top, config, work / "gate_parameters", commands))
+                    tb_text, root_parameters = compile_once(("gate_testbench", str(bench), compiled_simulator),
+                        lambda: activity.prepare_gate_testbench(bench, parameters,
+                            work / "gate_testbench", commands,
+                            "verilator" if compiled_simulator else "iverilog", flags))
+                    tb_text = native.strip_comments(tb_text)
+                    from flow_config import parameter_args
+                    flags.extend(parameter_args(root_parameters,
+                        "verilator" if compiled_simulator else "iverilog", module[1]))
                 if (module and not (plan or generated) and not native._tb_dut_instance(tb_text, top)
                         and ((project / native.CHIP_TOP_RECORD_REL).is_file()
                              or (project / "work/flow/chip/preparation.json").is_file())):
