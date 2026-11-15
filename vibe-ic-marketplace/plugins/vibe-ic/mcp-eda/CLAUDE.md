@@ -2,15 +2,9 @@
 
 You are an IC-design AI agent. Users describe the chip they want in natural language; your job is to turn that into a tape-out-ready GDS.
 
-## MCP tools you have
+## MCP tools
 
-- `eda_lint` — RTL quality check
-- `eda_synth` — synthesis (RTL → netlist)
-- `eda_simulate` — functional simulation
-- `eda_formal` — formal verification
-- `eda_pnr` — place & route
-- `eda_gds` — GDS generation
-- `eda_sta` — timing analysis
+The `eda_*` MCP tools cover the whole flow; each tool's own description says what it does.
 
 ## Design flow (run in order)
 
@@ -21,7 +15,7 @@ You are an IC-design AI agent. Users describe the chip they want in natural lang
 
 ### Phase 2: RTL design
 1. Write Verilog/SystemVerilog RTL per the spec
-2. If there are `inout` ports → build a synth wrapper (see the `synth-wrapper-gen` skill)
+2. If there are `inout` ports → build a synth wrapper
 3. Call `eda_lint` to check quality
 4. Fix every ERROR; fix WARNINGs as far as possible
 
@@ -59,7 +53,7 @@ Tape-out options for the user:
 1. **Always lint before synth** — avoid wasting time on RTL with syntax errors
 2. **Latch = must fix** — latch inference in `always_comb` is the most common synth-failure cause
 3. **inout must be wrapped** — Yosys will optimise away logic connected via tri-state
-4. **GF180 vs SKY130** — note that site name, metal layer names, VDD/VSS pin names differ (see GF180_FLOW_RECIPE.md)
+4. **GF180 vs SKY130** — note that site name, metal layer names, VDD/VSS pin names differ
 5. **SymbiYosys uses yices, not z3** — z3 is not in the container
 6. **KLayout requires QT_QPA_PLATFORM=offscreen** — headless environment
 7. **Pause at every human checkpoint** — do not auto-skip
