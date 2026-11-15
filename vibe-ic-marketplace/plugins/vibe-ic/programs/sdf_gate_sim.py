@@ -2765,8 +2765,10 @@ def verilog_model_closure(declared: List[Path], used_cells: set
     definition is a compile error); the clash is listed. Names nothing defines
     are `unresolved`, never stubbed here."""
     candidates: List[Path] = []
-    for path in [Path(p) for p in declared]:
-        for cand in [path] + sorted(path.parent.glob("*.v")):
+    declared = [Path(p) for p in declared]
+    siblings = [cand for path in declared for cand in sorted(path.parent.glob("*.v"))]
+    for group in (declared, siblings):
+        for cand in group:
             if cand not in candidates and cand.is_file():
                 candidates.append(cand)
     texts: Dict[str, str] = {}
