@@ -261,3 +261,63 @@ def test_program_choice_is_not_an_owner_area_ceiling(auto_project, monkeypatch):
     declarations(project)
     declaration = json.loads((project / 'input/submission_template/tapeout_declaration.json').read_text())
     assert area._operator_die_basis(project, declaration) == {}
+
+
+def test_old_power_output_is_not_current_step2_input(measured_inputs, choices, tmp_path):
+    project, *_ = measured_inputs
+    stale = _write(project / 'steps/pre_layout_timing/result.json', '{ stale output')
+    result = chip.recommend_provider_slot(project, choices, tmp_path / 'measure')
+    assert result['selected_slot'] == 'fit'
+    assert stale.read_text() == '{ stale output'
+    sizing = json.loads((project / 'work/flow/chip/pdn_sizing.json').read_text())
+    assert sizing['estimated_current_a'] is None
+
+
+def test_unknown_equal_area_alternative_does_not_hide_a_measured_minimum(measured_inputs, tmp_path, monkeypatch):
+    project, *_ = measured_inputs
+    records = slots(tmp_path / 'equal', [
+        ('a_unknown', [0, 0, 100, 100], [22, 22, 78, 78]),
+        ('z_fit', [0, 0, 100, 100], [22, 22, 78, 78])])
+    original = chip._slot_geometry
+    def geometry(native, record):
+        if record['slot'] == 'a_unknown':
+            raise FileNotFoundError('Native alternative unavailable')
+        return original(native, record)
+    monkeypatch.setattr(chip, '_slot_geometry', geometry)
+    result = chip.recommend_provider_slot(project, records, tmp_path / 'measure')
+    assert result['selected_slot'] == 'z_fit'
+    assert result['candidates'][0]['fits'] is None
+
+
+def test_duplicate_native_tokens_do_not_become_a_choice(measured_inputs, tmp_path):
+    project, *_ = measured_inputs
+    first = slots(tmp_path / 'first', [('duplicate', [0, 0, 100, 100], [22, 22, 78, 78])])
+    second = slots(tmp_path / 'second', [('duplicate', [0, 0, 120, 120], [22, 22, 98, 98])])
+    result = chip.recommend_provider_slot(project, first + second, tmp_path / 'measure')
+    assert result['selected_slot'] is None
+    assert all(row['fits'] is None and 'multiple' in row['reason'] for row in result['candidates'])
+
+
+def test_late_precheck_receives_the_recommended_native_token(auto_project, monkeypatch, tmp_path):
+    import os
+    import sys
+    import tapeout_declaration_gen as declaration
+    import tapeout_precheck as precheck
+
+    project, *_ = auto_project
+    monkeypatch.setattr(chip, 'recommend_provider_slot', observed_choice, raising=False)
+    declarations(project)
+    record = tmp_path / 'argv.json'
+    command = _write(tmp_path / 'bin/gf180mcu-precheck', f'#!{sys.executable}\n'
+        'import json,sys\nfrom pathlib import Path\n'
+        f'Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\n')
+    command.chmod(0o755)
+    monkeypatch.setenv('PATH', str(command.parent) + os.pathsep + os.environ['PATH'])
+    gds = _write(project / 'final.gds', 'command-unit input')
+    monkeypatch.setattr(declaration, 'measure_final', lambda *args, **kwargs: {
+        'verdict': 'PASS', 'exit_code': 0, 'measurement': None,
+        'declared_contract': {'answers': {}}, 'gds': str(gds)})
+    result = precheck.execute(project, gds=gds, config={'DESIGN_NAME': 'unit'}, directory=tmp_path / 'row')
+    assert result['verdict'] == 'PASS'
+    argv = json.loads(record.read_text())
+    assert argv[argv.index('--slot') + 1] == 'fit'
