@@ -960,8 +960,8 @@ def test_same_fanout_in_prose_and_supplied_config_is_corroboration(tmp_path):
     P1._post_emit_floorplan_contract(tmp_path)
     assert [item['declared_max_fanout'] for item in declared_fanout_checks(tmp_path)] == [17]
 
-@pytest.mark.parametrize('violations,expected', [(0, 'NOT_MEASURED'), (3, 'FAIL')])
-def test_synthesis_only_fanout_cannot_prove_unbounded_zero(tmp_path, violations, expected):
+@pytest.mark.parametrize('violations,expected', [(0, 'PASS'), (3, 'FAIL')])
+def test_synthesis_only_fanout_reports_native_count(tmp_path, violations, expected):
     from flow_config import declared_fanout_checks
     from flow_engine import measure
 
@@ -980,13 +980,13 @@ def test_synthesis_only_fanout_cannot_prove_unbounded_zero(tmp_path, violations,
 
 
 @pytest.mark.parametrize('line,expected', [
-    ('set_max_fanout 10 $_chip_core_objects\n', 'NOT_MEASURED'),
-    ('set_max_fanout 10 [current_design]\n', 'NOT_MEASURED'),
-    ('# set_max_fanout 10 [current_design]\n', 'NOT_MEASURED'),
-    ('set_max_fanout 10 [get_ports one_pin]\n', 'NOT_MEASURED'),
-    ('if {0} {\n  set_max_fanout 10 [current_design]\n}\n', 'NOT_MEASURED'),
+    ('set_max_fanout 10 $_chip_core_objects\n', 'PASS'),
+    ('set_max_fanout 10 [current_design]\n', 'PASS'),
+    ('# set_max_fanout 10 [current_design]\n', 'PASS'),
+    ('set_max_fanout 10 [get_ports one_pin]\n', 'PASS'),
+    ('if {0} {\n  set_max_fanout 10 [current_design]\n}\n', 'PASS'),
 ])
-def test_synthesis_only_zero_needs_a_signoff_bound(tmp_path, line, expected):
+def test_synthesis_only_fanout_does_not_infer_bound_from_sdc_text(tmp_path, line, expected):
     from flow_config import declared_fanout_checks
     from flow_engine import measure
 

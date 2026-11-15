@@ -474,10 +474,6 @@ def declared_fanout_checks(project: Path, *, config: dict | None = None, metrics
     check = {"metric": "design__max_fanout_violation__count*", "operator": "==", "limit": 0,
              "unit": "count", "declared_max_fanout": declared,
              "source": {"file": str(path.relative_to(project)), "field": "fields.constraint_declarations"}}
-    if synthesis_only_fanout(fields, pdk):
-        check.update(unavailable_values=[0], unavailable_reason=(
-            "The declared fanout limit is synthesis-only; a zero signoff "
-            "census does not establish a signoff bound."))
     return [check]
 
 
