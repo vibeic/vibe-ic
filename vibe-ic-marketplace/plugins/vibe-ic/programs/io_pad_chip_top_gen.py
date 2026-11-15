@@ -797,6 +797,9 @@ def merge_liberty_pad_cells(paths: Sequence[Path]
                 library = LibertyParser(stream).ast
         except OSError:
             continue
+        except RuntimeError as exc:
+            raise Refusal("IO_TIMING_MODEL_UNREADABLE",
+                          f"cannot read selected Liberty {path}: {exc}") from exc
         for cell in ([library] if library.id == "cell" else library.children):
             if cell.id != "cell":
                 continue
