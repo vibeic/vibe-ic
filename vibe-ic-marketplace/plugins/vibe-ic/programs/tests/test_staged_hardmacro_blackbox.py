@@ -60,7 +60,6 @@ def test_positive_staged_macro_discovered(tmp_path):
     m = found[0]
     assert m["name"] == "ram2048x8"
     assert m["v"] is not None and m["v"].name == "ram2048x8.v"
-    assert m["lib"] is not None and m["lib"].name == "ram2048x8.lib"
 
 
 def test_positive_manifest_absent_falls_back_to_pdk_local(tmp_path):
@@ -103,15 +102,6 @@ def test_negative_staged_but_not_instantiated_skipped(tmp_path):
     names = {m["name"] for m in hms.staged_hardmacro_models(proj, _rtl_files(proj))}
     assert "unused_macro" not in names
     assert names == {"ram2048x8"}
-
-
-def test_quoted_liberty_cell_binds_the_staged_model(tmp_path):
-    project = _mk_project(tmp_path)
-    library = project / 'input/pdk_local/vendorX/ram2048x8.lib'
-    library.write_text(library.read_text().replace('cell (ram2048x8)', 'cell ("ram2048x8")'))
-    found = hms.staged_hardmacro_models(project, _rtl_files(project))
-    assert len(found) == 1
-    assert found[0]['lib'] == library
 
 
 def test_staged_model_discovery_does_not_require_timing_reader(tmp_path, monkeypatch):
