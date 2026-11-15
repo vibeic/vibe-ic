@@ -3120,6 +3120,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if (importlib.util.find_spec("odb") is None or importlib.util.find_spec("pyosys") is None
             or importlib.util.find_spec("tkinter") is None
             or importlib.util.find_spec("librelane") is None
+            or importlib.util.find_spec("libparse") is None
             or (container and not cex.no_container_route())):
         import librelane_contract as native
         import vibeic_temp
@@ -3150,7 +3151,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 forwarded.extend(["--" + key, str(value)])
         for lef in args.tech_lef:
             forwarded.extend(["--tech-lef", str(selected_path(lef) if selected else lef)])
-        code = "import odb,pyosys,tkinter,librelane,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        code = "import odb,pyosys,tkinter,librelane,libparse,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
         if selected:
             import shutil
             import subprocess

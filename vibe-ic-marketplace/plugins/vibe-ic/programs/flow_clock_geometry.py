@@ -12,7 +12,8 @@ from spice_correlation_check import correlation_conditions, _signal_pins
 
 def _buffer_input_caps(library, excluded):
     unit = next((child for child in library.children if child.id == "capacitive_load_unit"), None)
-    if unit is None or unit.args[1].strip().strip('"').lower() not in ("ff", "pf", "nf"):
+    if (unit is None or len(unit.args) != 2
+            or unit.args[1].strip().strip('"').lower() not in ("ff", "pf", "nf")):
         return None
     scale = correlation_conditions(library)["cap_unit_pf"]
     values = []
