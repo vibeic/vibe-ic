@@ -697,3 +697,10 @@ support with `sv2v --exclude=SeverityTask`. Default lowering can replace
 `$fatal` with a printed fatal and `$finish(1)`, which Icarus exits successfully.
 A native fatal or error line fails GLS even after an earlier passing marker
 and even when the simulator exits zero. Keep the complete runtime transcript.
+
+## Captured rule
+
+An unconditional native limit check must run even when the caller has not
+materialized an `always` feature. Fix a reporting crash without skipping its
+checks or turning native violations into a pass. Unknown design features
+remain explicit input errors.
