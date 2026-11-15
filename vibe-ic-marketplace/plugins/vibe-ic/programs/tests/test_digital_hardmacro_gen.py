@@ -729,3 +729,47 @@ def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case
             assert "workspace unavailable" in record["reason"]
         else:
             assert "host-only mode" in record["reason"]
+
+
+def test_host_native_pg_staging_error_is_not_an_empty_supply_map(tmp_path, monkeypatch, capsys):
+    import importlib.util
+    import os
+
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is installed")
+    container = os.environ.get("VIBEIC_TEST_DIGITAL_PG_CONTAINER")
+    if not container:
+        pytest.skip("requires an explicitly selected native test container")
+    project = make_project(tmp_path / "project")
+    folder = project / "phase3/stage4/hardmacro"
+    folder.mkdir(parents=True)
+    (folder / "macro_a.lib").write_text(
+        "library (kit) { cell (macro_a) { "
+        "pg_pin(vpwr) {pg_type:primary_power;} "
+        "pg_pin(vgnd) {pg_type:primary_ground;} } }\n")
+    write_text = Path.write_text
+    failures = []
+
+    def deny_query_staging(path, *args, **kwargs):
+        if path.name == ".stage_read_pg.py":
+            failures.append(str(path))
+            raise PermissionError("native query staging write denied")
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", deny_query_staging)
+    report = project / "gen.json"
+    command = [str(project), "--json", str(report), "--pdk-name", "sky130A",
+               "--container", container, "--pdk-root", str(tmp_path / "absent-pdk")]
+    rc = mod.main(command)
+    captured = capsys.readouterr()
+    (tmp_path / "argv.json").write_text(json.dumps(command))
+    (tmp_path / "stdout.log").write_text(captured.out)
+    (tmp_path / "stderr.log").write_text(captured.err)
+    (tmp_path / "exit.txt").write_text(str(rc) + "\n")
+    assert failures, "the actual native query staging write was not reached"
+    assert report.exists(), captured.out + captured.err
+    record = json.loads(report.read_text())
+    assert rc == 2
+    assert record["status"] == "ERROR", record
+    assert "native Liberty" in record["reason"] and "staging write denied" in record["reason"]
+    assert record["produced"] == []
