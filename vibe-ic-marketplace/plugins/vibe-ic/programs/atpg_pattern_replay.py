@@ -58,6 +58,7 @@ class ReplayContext:
     period: float
     models: tuple[str, ...]
     pg_candidates: frozenset[str] = frozenset()
+    sdc_text: str = ""
 
 
 def _missing(reason):
@@ -254,6 +255,7 @@ def _vectors(document, ports, chain, controls, pairs, bypassing=()):
 
 def _bench(context, frames, state_offset, width, count, pattern, case_id):
     from flow_chip_inputs import _identifier
+    from sdc_constraints import bench_output_deadline
 
     top, ports, chain = context.top, context.ports, context.chain
     controls, reset, period = context.controls, context.reset, context.period
@@ -272,6 +274,12 @@ def _bench(context, frames, state_offset, width, count, pattern, case_id):
     clock, enable, source, output = (signal(key) for key in ("clock", "scan_enable", "scan_in", "scan_out"))
     words, row, index, errors, checked, completed, pulse, dut, module = map(helper,
         ("words", "row", "bit", "errors", "checked_bits", "vectors", "pulse", "dut", "tb"))
+    try:
+        timing = bench_output_deadline(context.sdc_text, controls["scan_out"], controls["clock"], period)
+    except ValueError as exc:
+        _missing(f"cannot resolve its scan output deadline: {exc}")
+    period = timing["clock_period_ns"]
+    sample = f"{timing['sample_offset_ns']:.12g}"
     half = f"{period / 2:.12g}"
     lines = ["`timescale 1ns/1ps", f"module {module};", *declarations]
     lines.extend(f"assign {_identifier(name)}=1'b{level};" for name, level in chain.supplies.items() if name in used)
@@ -293,13 +301,16 @@ def _bench(context, frames, state_offset, width, count, pattern, case_id):
             lines += [f"if({_identifier(field.port.name)} !== {words}[{row}][{field.offset}+:{field.port.width}]) begin",
                       f'$display("VIBEIC_PATTERN_REPLAY FAIL {case_id} vector=%0d frame={frame_index} output_index={output_index}",{row});',
                       f"{errors}={errors}+1; end {checked}={checked}+{field.port.width};"]
-        lines.append(f"{clock}=1; #{half}; {clock}=0;")
-    lines += [f"{enable}=1; {_identifier(reset['signal'])}=1'b{reset['shift_value']}; #{half};",
-              f"for({index}={len(chain.cells)-1};{index}>=0;{index}={index}-1) begin",
+        lines.append(f"{clock}=1;" + (f" #{half}; {clock}=0;" if frame_index + 1 < len(frames) else ""))
+    lines += [f"for({index}={len(chain.cells)-1};{index}>=0;{index}={index}-1) begin",
+              "fork", f"begin #{sample};",
               f"if({output} !== {words}[{row}][{state_offset}+{index}]) begin",
               f'$display("VIBEIC_PATTERN_REPLAY FAIL {case_id} vector=%0d state_bit=%0d",{row},{index});',
-              f"{errors}={errors}+1; end {checked}={checked}+1; {pulse}; end",
-              f"{completed}={completed}+1; end",
+              f"{errors}={errors}+1; end {checked}={checked}+1; end",
+              f"begin #{half}; {clock}=0; {enable}=1; "
+              f"{_identifier(reset['signal'])}=1'b{reset['shift_value']}; #{half}; end",
+              f"join {clock}=1; end",
+              f"#{half}; {clock}=0; {completed}={completed}+1; end",
               f'$display("ATPG_REPLAY vectors=%0d checked_bits=%0d errors=%0d",{completed},{checked},{errors});',
               f'if({errors}) $fatal(1,"manufacturing pattern mismatch");',
               f'$display("VIBEIC_PATTERN_REPLAY PASS {case_id} %0d",{completed}); $finish;',
@@ -372,8 +383,13 @@ def _context(project, state, config):
     pg_candidates = set(closure["blackboxed"]) & getattr(chain, "pg_only_masters", frozenset())
     if closure["unresolved"] or set(closure["blackboxed"]) - pg_candidates or closure["clashes"]:
         _missing("has no complete native simulation models: " + str(closure))
+    sdc = state.get("sdc")
+    try:
+        sdc_text = Path(str(sdc)).read_text() if sdc else ""
+    except OSError as exc:
+        _missing(f"cannot read its implementation SDC: {exc}")
     return ReplayContext(config["DESIGN_NAME"], ports, chain, controls, reset, period,
-                         tuple(map(str, closure["files"])), frozenset(pg_candidates))
+                         tuple(map(str, closure["files"])), frozenset(pg_candidates), sdc_text)
 
 
 def _write_replay(context, directory, rows, frames, state_offset, width, case_id):
