@@ -151,3 +151,68 @@ class PercGeometry(Step):
             if native in report["spacing"]:
                 metrics[metric] = report["spacing"][native]
         return {}, metrics
+
+
+@Step.factory.register()
+class LatchupRules(Step):
+    id = "VibeIC.LatchupRules"
+    name = "Native PDK latch-up and IO rules"
+    inputs = [DesignFormat.GDS, DesignFormat.SPICE, DesignFormat.NETLIST]
+    outputs = []
+
+    def run(self, state_in, **kwargs):
+        from flow_native_adapters import Commands
+        from _cvc_pdk import assemble_cdl, power_setup
+        from _klayout_launch import find_engine
+
+        if not self.config["PDK"].startswith("gf180mcu"):
+            raise StepException("NOT_MEASURED: the native latch-up profile currently implements GF180 DRM LU/IO rules")
+        engine = find_engine("perc_latchup", "gf180_latchup.py")
+        if engine is None:
+            raise StepException("NOT_MEASURED: the GF180 native KLayout latch-up engine is unavailable")
+        root = Path(self.step_dir).resolve()
+        pdk = Path(str(self.config["PDK_ROOT"])) / self.config["PDK"]
+        recipe = pdk / "libs.tech/librelane/cvc"
+        if any(not (recipe / name).is_file() for name in ("cdl.awk", "power.awk")):
+            raise StepException("NOT_MEASURED: the selected PDK power declaration recipe is unavailable")
+        commands = Commands(root)
+        power = self.config.get("VDD_NETS") or [self.config["VDD_PIN"]]
+        ground = self.config.get("GND_NETS") or [self.config["GND_PIN"]]
+        cleaned = completed(commands.run(["awk", "-f", recipe / "cdl.awk", state_in[DesignFormat.SPICE]]), "CDL conversion")
+        supplies = completed(commands.run(["awk", "-v", f"vdd={power[0]}", "-v", f"gnd={ground[0]}",
+            "-f", recipe / "power.awk", state_in[DesignFormat.NETLIST]]), "PDK power declaration")
+        try:
+            netlist = assemble_cdl(cleaned.stdout, self.config, pdk, "", state_in[DesignFormat.SPICE])
+            declaration = power_setup(supplies.stdout, self.config, netlist)
+            rails = [{"net": words[0], "voltage": float(words[2])}
+                     for line in declaration.splitlines() if len(words := line.split()) == 3
+                     and words[1] == "power" and not words[0].startswith("/")]
+            metal_level = len(self.config["METAL_LAYER_NAMES"])
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            raise StepException(f"NOT_MEASURED: PDK latch-up supply context: {exc}") from exc
+        context = root / "latchup_supplies.json"
+        context.write_text(json.dumps({"metal_level": metal_level, "supplies": rails}, indent=2) + "\n")
+        report = root / "gf180_latchup.json"
+        report.unlink(missing_ok=True)
+        completed(commands.run(["env", f"PL_GDS={state_in[DesignFormat.GDS]}",
+            f"PL_CELL={self.config['DESIGN_NAME']}", f"PL_SUPPLIES={context}",
+            f"PL_OUT={report}", f"PL_RVE={root / 'gf180_latchup.lyrdb'}",
+            "klayout", "-b", "-r", engine]), "KLayout latch-up")
+        try:
+            measured = json.loads(report.read_text())
+        except (OSError, ValueError) as exc:
+            raise StepException(f"NOT_MEASURED: KLayout latch-up left no readable native report: {exc}") from exc
+        if not isinstance(measured, dict):
+            raise StepException("NOT_MEASURED: KLayout latch-up native report is not an object")
+        count = measured.get("violations")
+        rules = measured.get("rules") or {}
+        if not isinstance(rules, dict) or any(not isinstance(row, dict) for row in rules.values()):
+            raise StepException("NOT_MEASURED: KLayout latch-up native rule counts are missing")
+        counts = [rules.get(rule, {}).get("violations")
+                  for rule in ("LU.1", "LU.2", "LU.3", "LU.4", "LU.5", "IO.1", "IO.2", "IO.3", "IO.4")]
+        if (measured.get("verdict") not in {"PASS", "FAIL"} or measured.get("errors")
+                or type(count) is not int or count < 0
+                or any(type(value) is not int or value < 0 for value in counts)
+                or sum(counts) != count or (measured["verdict"] == "PASS") != (count == 0)):
+            raise StepException(f"NOT_MEASURED: KLayout latch-up did not complete: {measured}")
+        return {}, {"final_perc_latchup_errors": count}
