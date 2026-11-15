@@ -4887,8 +4887,7 @@
       "name": "final_perc_esd_and_latch_up",
       "title": "Final PERC ESD and latch-up",
       "when": "physical and requires_perc",
-      "applicability_reason": "Chip pad-ring delivery requires ESD and latch-up checks. This row has a tool_gap: the delivered electrical and necessary-only tap geometry checks do not supply a full native ESD/latch-up result. The selected row remains NOT_MEASURED until a native producer, its rule scope and original limit are available.",
-      "tool_gap": "No delivered native producer emits final_perc_latchup_errors. CVC electrical checks and PDK DRC geometry subsets do not establish full ESD/latch-up coverage; their results must not be substituted for this missing measurement.",
+      "applicability_reason": "Chip pad-ring delivery requires native CVC electrical checks and native PDK latch-up rules. The GF180 KLayout profile checks DRM LU.1 through LU.5 and IO.1 through IO.4 on the final GDS with physical connectivity and declared supply potentials. This layout-rule scope does not claim dynamic HBM/CDM stress qualification.",
       "tool": {
         "kind": "librelane",
         "imports": [
@@ -4896,7 +4895,8 @@
         ],
         "steps": [
           "VibeIC.ElectricalRules",
-          "VibeIC.PercGeometry"
+          "VibeIC.PercGeometry",
+          "VibeIC.LatchupRules"
         ]
       },
       "checks": [
@@ -4906,10 +4906,10 @@
           "limit": 0,
           "unit": "count",
           "source": {
-            "note": "none: no current producer emits final_perc_latchup_errors, and its original PDK/tool rule source is not established."
+            "file": "programs/flow_ic_checks.py",
+            "note": "Native GF180MCU DRM LU.1-LU.5 and IO.1-IO.4 violations from the KLayout connectivity deck; original acceptance is zero rule violations."
           },
-          "when": "physical and requires_perc",
-          "tool_gap": "No producer currently emits the required PDK ESD/latch-up result. CVC electrical checks and necessary-only tap screens do not measure this obligation."
+          "when": "physical and requires_perc"
         },
         {
           "metric": "cvc_electrical_errors",
