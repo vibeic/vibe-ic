@@ -1011,3 +1011,37 @@ def test_seal_frame_rejects_deep_outside_geometry_with_complete_extent(tmp_path,
                   [0.0, 0.0, 100.0, 80.0], seal_frame=frame)
     assert ev.verdict == GP.FAIL
     assert ev.measured['outside_die_frame_count'] == 1
+
+
+def test_outside_frame_keeps_nested_transforms_array_pitch_shared_cells_and_skips():
+    layout = GEOM.Layout(path='controlled-layout', cells={
+        'leaf': GEOM.Cell('leaf', [GEOM.Element('BOUNDARY', xy=_rect(0, 0, 10, 20))]),
+        'transformed': GEOM.Cell('transformed', [GEOM.Element('SREF', sname='leaf',
+            xy=[(100, 20)], mag=2, angle=90, reflect=True)]),
+        'array': GEOM.Cell('array', [GEOM.Element('AREF', sname='transformed',
+            xy=[(10, 10), (70, 10), (10, 50)], colrow=(3, 2))]),
+        'seal': GEOM.Cell('seal', [GEOM.Element('BOUNDARY', xy=_rect(-100, -100, 300, 300))]),
+        'chip': GEOM.Cell('chip', [GEOM.Element('SREF', sname='array', xy=[(0, 0)]),
+            GEOM.Element('SREF', sname='transformed', xy=[(0, 0)]),
+            GEOM.Element('SREF', sname='seal', xy=[(0, 0)])]),
+    })
+    outside = GEOM.outside_frame(layout, 'chip', (0, 0, 180, 80), {'seal'})
+    assert outside['rest_bbox'] == pytest.approx((100, 20, 190, 70))
+    assert outside['skipped_bbox'] == (-100, -100, 300, 300)
+    assert outside['outside_count'] == 1
+    assert outside['outside'][0]['cell'] == 'array'
+    assert GEOM.outside_frame(layout, 'chip', (0, 0, 200, 80), {'seal'})['outside_count'] == 0
+
+
+def test_outside_frame_cycle_terminates_without_hiding_own_geometry_or_counting_skipped_cells(tmp_path):
+    layout = GEOM.read_layout(write_gds(tmp_path / 'cycle.gds', {
+        'chip': {'srefs': [('a', 0, 0), ('seal', 0, 0)]},
+        'a': {'boundaries': [(1, 0, _rect(120, 10, 121, 11))], 'srefs': [('b', 0, 0)]},
+        'b': {'srefs': [('a', 0, 0)]},
+        'seal': {'boundaries': [(2, 0, _rect(-100, -100, 200, 200))]},
+    }))
+    result = GEOM.outside_frame(layout, 'chip', (0, 0, 100, 80), {'seal'})
+    assert result['outside_count'] == 1
+    assert result['rest_bbox'] == (120, 10, 121, 11)
+    assert result['skipped_bbox'] == (-100, -100, 200, 200)
+    assert result['outside'][0]['cell'] == 'a'
