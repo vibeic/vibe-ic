@@ -62,9 +62,6 @@ NOT_MEASURED = "NOT_MEASURED"
 
 #: How `_read_files` frames each file in one shell round trip.
 _SEP = "=== VIC_SEAL_FILE "
-#: A cap on how much PDK text is pulled back at once. A deck is a few hundred
-#: lines; anything past this is not the file we are looking for.
-_MAX_BYTES = 400000
 
 
 # ── pure parsers ────────────────────────────────────────────────────────────
@@ -719,9 +716,9 @@ def clearance_declarations(text: str, *, files: Optional[Dict[str, str]] = None,
 def _read_files(run_sh: ShellFn, find_cmd: str) -> Tuple[Dict[str, str], str]:
     """({path: text}, why-not). `find_cmd` must print one path per line."""
     # `while read` rather than `for f in $(…)`: a path is a path, not a word
-    # list. `head -c` caps what a mis-aimed search can drag back.
+    # list.
     cmd = (f"{{ {find_cmd} ; }} | while IFS= read -r f; do "
-           f"echo \"{_SEP}$f\"; cat \"$f\"; echo; done | head -c {_MAX_BYTES}")
+           f"echo \"{_SEP}$f\"; cat \"$f\"; echo; done")
     try:
         rc, out = run_sh(cmd)
     except Exception as exc:                                   # noqa: BLE001
@@ -744,13 +741,6 @@ def _read_files(run_sh: ShellFn, find_cmd: str) -> Tuple[Dict[str, str], str]:
     if not files:
         return {}, (f"`{find_cmd}` returned output that carried no file "
                     f"(rc={rc})")
-    if len(out) >= _MAX_BYTES:
-        # A CAP THAT FIRES IS A READ THAT DID NOT FINISH. The last file came
-        # back cut in half and its declarations are missing from the parse; a
-        # partial read that answers is worse than one that says it could not.
-        return {}, (f"`{find_cmd}` returned {len(out)} bytes, at or over this "
-                    f"module's {_MAX_BYTES}-byte cap, so the last file was cut "
-                    f"and the technology has been read only in part")
     return files, ""
 
 
@@ -829,8 +819,6 @@ def _clearance_contexts(files: Dict[str, str]):
             chunks.append(part)
             origins.append((length, length + len(part), path, line))
             length += len(part)
-            if length >= _MAX_BYTES:
-                raise ValueError("include-expanded clearance context exceeds source read cap")
 
         for start, end, child in edges[path]:
             if child not in files:

@@ -13,7 +13,7 @@ def injection(project, directory, tool):
     if not manifest.is_file():
         return Commands(directory).result(detail="No produced FMEDA engineering mechanism input; diagnostic injection is unmeasured.")
     data = json.loads(manifest.read_text())
-    options = SimpleNamespace(asil=tool.get("asil", data.get("asil", "D")),
+    options = SimpleNamespace(asil=tool.get("asil", data.get("asil")),
         min_dc=tool.get("min_dc", data.get("min_dc")), max_vectors=tool.get("max_vectors", 64),
         enc_module=None, dec_module=None)
     started = time.perf_counter()
@@ -30,11 +30,15 @@ def injection(project, directory, tool):
                    "diagnostic_coverage_pct", "baseline_valid", "per_site_total", "per_site_covered")}
     elif rows:
         metrics["mechanisms"] = rows
+    if options.min_dc is None:
+        metrics["missing_document_targets"] = ["mechanism_dc_target_pct"]
+    metrics["injection_campaign"] = report.get("campaign", {})
     reports = [str(output), str(canonical), *report.get("native_hierarchy", {}).get("reports", [])]
     reports.extend(str(project / row["raw_evidence"]["path"]) for row in rows)
     status = report["verdict"]
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": reports,
             "tool_seconds": time.perf_counter() - started,
+
             "native_steps": [{"name": "fmeda_fault_injection_coverage", "ran": True,
                               "exit_code": code, "status": status}],
             "detail": report.get("reason", "") + " Whole required-fault population and diagnostic latency have no native measurement."}

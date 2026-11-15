@@ -697,3 +697,11 @@ support with `sv2v --exclude=SeverityTask`. Default lowering can replace
 `$fatal` with a printed fatal and `$finish(1)`, which Icarus exits successfully.
 A native fatal or error line fails GLS even after an earlier passing marker
 and even when the simulator exits zero. Keep the complete runtime transcript.
+
+## Captured rule
+
+Prepare hierarchical views with the same native-flow constructor that owns
+the implementation configuration variables. Plain stock-flow construction
+can reject valid routed-sizing inputs before a native view is produced.
+Preserve the supplied values and native validation; do not strip keys or
+accept unregistered options to make preparation proceed.

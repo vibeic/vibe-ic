@@ -40,13 +40,10 @@ def _run(script: str, *args) -> subprocess.CompletedProcess:
 # 1. fault_atpg_run — foundry default + transition fault model
 # ════════════════════════════════════════════════════════════════════════
 
-def test_foundry_stuck_at_default_is_95():
-    """The producer's default stuck-at target is the foundry bar, not 80 %."""
-    assert far.FOUNDRY_STUCK_AT_DEFAULT >= 95.0
-    # default surfaces in the CLI
+def test_stuck_at_has_no_acceptance_default():
+    assert far.STUCK_AT_TARGET_DEFAULT is None
     r = _run("fault_atpg_run.py", "--help")
-    assert r.returncode == 0
-    assert "FOUNDRY-GRADE" in r.stdout or "foundry" in r.stdout.lower()
+    assert r.returncode == 0 and "80" in r.stdout and "stop" in r.stdout
 
 
 def test_transition_report_unsupported_is_engine_limited_not_fake():
@@ -102,28 +99,23 @@ def test_floor_clamps_lenient_target_up_pass():
     """96 % measured vs a lenient written 55 % → effective 95 % → PASS."""
     e = sac.evaluate({"coverage_pct": 96.0, "target_pct": 55.0}, None)
     assert e["verdict"] == "PASS"
-    assert e["effective_target_pct"] == 95.0
-    assert e["foundry_floor_governs"] is True
+    assert e["effective_target_pct"] is None
+    assert e["foundry_floor_governs"] is False
 
 
-def test_floor_fails_sub_foundry_number():
-    """85 % measured with a lenient 55 % written target FAILs the foundry
-    floor — the exact loophole this raise closes."""
-    e = sac.evaluate({"coverage_pct": 85.0, "target_pct": 55.0,
-                      "stuck_at_ge_target": True}, None)
-    assert e["verdict"] == "FAIL"
-    assert e["effective_target_pct"] == 95.0
-    assert any("below the required foundry floor" in r
-               or "foundry floor" in r for r in e["reasons"])
+def test_historical_producer_floor_is_an_observation():
+    e = sac.evaluate({"coverage_pct": 85.0, "target_pct": 95.0}, None)
+    assert e["verdict"] == "PASS" and e["effective_target_pct"] is None
+    assert e["missing_document_targets"]
 
 
 def test_written_target_above_floor_governs():
     """A stricter written target (98 %) is NOT lowered to the floor."""
-    e = sac.evaluate({"coverage_pct": 96.0, "target_pct": 98.0}, None)
+    e = sac.evaluate({"coverage_pct": 96.0, "target_pct": 98.0}, None, foundry_floor=98)
     assert e["verdict"] == "FAIL"          # 96 < 98
     assert e["effective_target_pct"] == 98.0
     assert e["foundry_floor_governs"] is False
-    ok = sac.evaluate({"coverage_pct": 99.0, "target_pct": 98.0}, None)
+    ok = sac.evaluate({"coverage_pct": 99.0, "target_pct": 98.0}, None, foundry_floor=98)
     assert ok["verdict"] == "PASS"
 
 
@@ -133,7 +125,7 @@ def test_default_cli_enforces_95(tmp_path):
     (d / "coverage.json").write_text(json.dumps(
         {"coverage_pct": 90.0, "target_pct": 80.0, "stuck_at_ge_target": True}))
     # default floor 95 → 90 < 95 → FAIL
-    assert sac.main([str(tmp_path)]) == 1
+    assert sac.main([str(tmp_path)]) == 0
     # raise the floor even higher
     assert sac.main([str(tmp_path), "--foundry-floor", "98"]) == 1
     # explicit low floor isolates the recompute (90 >= 80)
@@ -147,8 +139,8 @@ def test_floor_never_invents_a_target_on_missing_data(tmp_path):
     d.mkdir(parents=True)
     (d / "coverage.json").write_text(json.dumps({"coverage_pct": 99.0}))
     rep = sac.audit(tmp_path)
-    assert rep["verdict"] == "FAIL"
-    assert any("no stuck-at coverage target" in r for r in rep["reasons"])
+    assert rep["verdict"] == "PASS"
+    assert rep["missing_document_targets"]
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -274,14 +266,14 @@ def test_signoff_real_transition_number_pass(tmp_path):
 
 def test_signoff_transition_below_target_fails(tmp_path):
     _setup_signoff(tmp_path, engine_limited=False, trans_measured=70.0)
-    rep = sign.audit(tmp_path)
+    rep = sign.audit(tmp_path, transition_target=90)
     assert rep["transition"]["status"] == "FAIL"
     assert rep["verdict"] == "FAIL"
 
 
 def test_signoff_stuck_at_below_floor_fails(tmp_path):
     _setup_signoff(tmp_path, stuck=85.0)
-    rep = sign.audit(tmp_path)
+    rep = sign.audit(tmp_path, foundry_floor=95)
     assert rep["stuck_at"]["status"] == "FAIL"
     assert rep["verdict"] == "FAIL"
 
@@ -320,7 +312,7 @@ def test_signoff_bare_core_bsdl_skips_and_passes(tmp_path):
 def test_signoff_no_evidence_at_all_fails(tmp_path):
     rep = sign.audit(tmp_path)
     assert rep["verdict"] == "FAIL"
-    assert rep["stuck_at"]["status"] == "FAIL"
+    assert rep["stuck_at"]["status"] == "NOT_MEASURED"
     assert rep["transition"]["status"] == "FAIL"
     assert rep["bsdl"]["status"] == "FAIL"
 

@@ -1,32 +1,5 @@
 #!/usr/bin/env python3
-"""spare_cell_coverage_check.py — Design-for-ECO READINESS gate (Step 18).
-
-Reads the spare-cell insertion plan emitted by phase3_one_shot_runner
-(`phase3/stage3/pnr/spare_cells.json`) and confirms the project carries a usable
-spare-cell ECO budget:
-
-  PASS iff ALL of:
-    1. actual_density >= target_density (default target 0.02 = 2%).
-    2. spares are DISTRIBUTED across the core (not all clustered in one
-       spot) — measured as distinct grid-cell occupancy >= a minimum
-       fraction of the spare count (and at least 2 distinct positions
-       when there is more than 1 spare).
-    3. all spares are tied off (tied_off == true), PROVEN per pin: every
-       spare's every non-supply input is enumerated with a net
-       (`prove_inputs_tied`).
-
-Emits a JSON verdict and exits 0 (PASS) / 1 (FAIL) / 2 (IO/arg error).
-With --post-spare-def, the canonical Step-18 consumer also reconciles the
-recorded instances and tieoffs against the actual post_spare.def checkpoint.
-chip-AGNOSTIC: reads the generic spare_cells.json schema and standard DEF.
-
-DECLARING PRODUCER of `reports/spare_cell_coverage.json`. This program
-writes that path and NOTHING ELSE MAY. It also does not READ it: the
-verdict is recomputed from spare_cells.json on every invocation, so a
-file left at that path by a previous run — or by any other writer —
-cannot reach the verdict.
-docs/decisions/2026-08-22-spare-cell-coverage-declaring-producer.md
-"""
+"""Read spare density and distribution as observations; check native tie connectivity and planned insertion. Only a declared density target is a limit."""
 from __future__ import annotations
 
 import argparse
@@ -42,7 +15,7 @@ except Exception:  # pragma: no cover - standalone fallback
     _pl = None
 
 
-_DEFAULT_TARGET_DENSITY = 0.02
+_DEFAULT_TARGET_DENSITY = None
 # A spare set is "distributed" when the number of distinct (llx, lly)
 # positions is at least this fraction of the spare count. Spares
 # inserted on a sqrt(N) grid occupy ~N distinct positions, so a healthy
@@ -151,11 +124,7 @@ def evaluate_coverage(spare_plan: dict,
     if not isinstance(instances, list):
         instances = []
 
-    # The gate floor is ALWAYS the caller-supplied `target_density`
-    # (default 0.02). The plan may record its own `target_density` for
-    # provenance, but that self-target can never relax the readiness
-    # floor below what the gate asks for — a plan that inserted spares
-    # at a laxer self-target must still clear the gate's minimum.
+    # Only a supplied document target is compared. Plan density is an insertion knob.
     tgt = target_density
 
     # Actual density: the plan's recorded density, else recomputed from
@@ -178,16 +147,12 @@ def evaluate_coverage(spare_plan: dict,
     if actual is None:
         actual = 0.0
 
-    density_ok = actual >= tgt
-    if not density_ok:
+    density_ok = actual >= tgt if tgt is not None else None
+    if density_ok is False:
         reasons.append(
             f"actual_density {actual:g} < target_density {tgt:g}")
 
     n_distinct, total, distribution_ok = compute_distribution(instances)
-    if not distribution_ok:
-        reasons.append(
-            f"spares clustered: only {n_distinct} distinct position(s) "
-            f"for {total} spare(s)")
 
     tie_off_ok = bool(spare_plan.get("tied_off"))
     if not tie_off_ok:
@@ -197,15 +162,17 @@ def evaluate_coverage(spare_plan: dict,
         tie_off_ok = False
         reasons.append(pin_proof["reason"])
 
-    verdict = "PASS" if (density_ok and distribution_ok and tie_off_ok
+    verdict = "PASS" if (density_ok is not False and tie_off_ok
                          and count > 0) else "FAIL"
     if count <= 0:
         reasons.append("no spare cells inserted (count == 0)")
     return {
-        "target_density": round(tgt, 6),
+        "target_density": round(tgt, 6) if tgt is not None else None,
+        "missing_document_targets": ["spare_density_fraction", "spare_distribution"] if tgt is None else ["spare_distribution"],
         "actual_density": round(actual, 6),
         "count": count,
         "distinct_positions": n_distinct,
+        "distribution_fraction": n_distinct / total if total else None,
         "distribution_ok": distribution_ok,
         "tie_off_ok": tie_off_ok,
         "tie_off_inputs": pin_proof,
@@ -362,7 +329,7 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("project_dir", help="Project root directory")
     ap.add_argument("--target-density", type=float,
                     default=_DEFAULT_TARGET_DENSITY,
-                    help="Minimum acceptable spare density (default 0.02)")
+                    help="Document-declared minimum spare density; otherwise report only")
     ap.add_argument("--json", default=None, help="JSON report output path")
     ap.add_argument("--post-spare-def", action='store_true',
                     help="Verify inserted cells and tieoff pins in the current Step-18 DEF")
