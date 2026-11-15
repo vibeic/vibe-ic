@@ -1,6 +1,33 @@
 from pathlib import Path
+import json
 
 import pytest
+
+
+@pytest.mark.parametrize("content", ["", "/* selected pad library has no entries */\n"],
+                         ids=["empty", "comment-only"])
+def test_chip_top_refuses_unreadable_selected_liberty(tmp_path, content):
+    from test_io_pad_chip_top_gen import GEN, _pdk, _project, _run
+
+    project = _project(tmp_path)
+    pdk_root = _pdk(tmp_path / "pdk")
+    library = pdk_root / "testpdk/libs.ref/testlib_io/lib/pads.lib"
+    library.parent.mkdir()
+    library.write_text(content)
+    result = _run(GEN, project, pdk_root)
+    (tmp_path / "argv.json").write_text(json.dumps(result.args, indent=2))
+    (tmp_path / "stdout.log").write_text(result.stdout)
+    (tmp_path / "stderr.log").write_text(result.stderr)
+    (tmp_path / "exit.txt").write_text(str(result.returncode) + "\n")
+
+    report = project / "reports/phase3/io_pad_chip_top.json"
+    assert report.exists(), result.stdout + result.stderr
+    record = json.loads(report.read_text())
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert record["verdict"] == "REFUSE"
+    assert record["rule"] == "IO_TIMING_MODEL_UNREADABLE"
+    assert any(str(library) in finding and "No entries found in liberty file" in finding
+               for finding in record["findings"])
 
 
 def test_clock_settings_omit_unusable_capacitance_unit(tmp_path):
