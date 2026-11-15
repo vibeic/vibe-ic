@@ -173,3 +173,22 @@ different rail. Resolve the binding from the admitted design intent in an
 explicit authored native configuration and disclose any override of supplied
 settings. Preserve the fixed interface and numeric physical constraints;
 do not remove hooks or force a conflicting connection to silence the error.
+
+## Captured rule — Bind macro PG hooks from actual netlist connections
+
+For each macro PG terminal, obtain its parent supply net from the current
+netlist connections or native synthesis JSON header, cross-checking the macro's
+native LEF POWER/GROUND roles and admitted power intent. Do not select the parent
+rail from a matching name, a domain index, or a copied hook. A unique netlist
+connection can identify the intended hook; ambiguous connections or contradictory
+input declarations require author resolution rather than a guessed rail.
+
+Compare that connection with the current ODB ITerm binding and global-connect
+rules before setting the existing `PDN_MACRO_CONNECTIONS` option. A correctly
+typed terminal can already be bound to another supply, so zero new connections
+is not evidence of a missing PG pin. Record an authorized configuration override
+when supplied hooks conflict with the admitted connection. Keep native
+`Odb.SetPowerConnections` refusal authoritative: do not force reconnect, erase
+hooks, suppress conflicts, or reinterpret a failed connection as PASS. Re-read
+the resulting native bindings; this does not establish later physical supply
+access, LVS or loaded-power closure.
