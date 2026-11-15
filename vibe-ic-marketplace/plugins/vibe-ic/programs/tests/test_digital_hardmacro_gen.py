@@ -670,7 +670,7 @@ def test_characterise_uses_recorded_artifacts_not_module_stem(tmp_path, monkeypa
         assert calls == [], "bad input must be refused before tool invocation"
 
 
-@pytest.mark.parametrize("case", ["selected-reader", "malformed", "host-only", "missing-backend"])
+@pytest.mark.parametrize("case", ["selected-reader", "malformed", "host-only", "missing-backend", "symlink"])
 def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case):
     import importlib.util
     import os
@@ -692,7 +692,12 @@ def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case
                "pg_pin (untyped) { } } }\n")
     if case == "malformed":
         content = "library (kit) { cell (macro_a) {\n"
-    library.write_text(content)
+    if case == "symlink":
+        target = tmp_path / "external.lib"
+        target.write_text(content)
+        library.symlink_to(target)
+    else:
+        library.write_text(content)
     inspection = subprocess.run(["docker", "inspect", container],
                                 check=True, capture_output=True, text=True)
     mounts = json.loads(inspection.stdout)[0]["Mounts"]
@@ -709,7 +714,7 @@ def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case
     assert record is not None, cp.stdout + cp.stderr
     assert library.read_bytes() == content.encode()
     assert cp.returncode == 2, cp.stdout + cp.stderr
-    if case == "selected-reader":
+    if case in ("selected-reader", "symlink"):
         assert record["interface"]["pre_existing_power_ground"]["macro_a.lib"] == {
             "vpwr": "POWER", "vgnd": "GROUND", "well_a": "GROUND",
             "well_b": "POWER", "untyped": ""}
