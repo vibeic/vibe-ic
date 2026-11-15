@@ -9500,6 +9500,20 @@ def _declared_library_names(project: Path, files: List[str]):
                     import vibeic_temp
                     plugin = Path(__file__).resolve().parent.parent
                     project = project.resolve()
+                    input_mounts = []
+                    mounted_targets = set()
+                    for supplied in files:
+                        try:
+                            target = (project / supplied).resolve()
+                            if not target.is_file():
+                                continue
+                        except (OSError, RuntimeError):
+                            continue
+                        if (target in mounted_targets or target.is_relative_to(project)
+                                or target.is_relative_to(plugin)):
+                            continue
+                        mounted_targets.add(target)
+                        input_mounts.extend(["-v", f"{target}:{target}:ro"])
                     image = native.resolve_image(project)
                     code = (
                         "import json,sys,libparse; from pathlib import Path; "
@@ -9515,6 +9529,7 @@ def _declared_library_names(project: Path, files: List[str]):
                         "-e", f"PYTHONPATH={plugin / 'programs'}",
                         "-v", f"{plugin}:{plugin}:ro",
                         "-v", f"{project}:{project}:ro",
+                        *input_mounts,
                         "--entrypoint", command[0], image, *command[1:]], supervised=True)
                     if result.returncode:
                         raise RuntimeError(
