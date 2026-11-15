@@ -1189,8 +1189,9 @@ def bind_sby_parameters(body: str, parameters_for_top: Callable[[str], dict[str,
         if not capture_parameters:
             return ""
         snapshot_count += 1
+        frontend = "slang" if command["command"] == "read_slang" else "rtlil"
         return (f"{command['tag']}write_rtlil -readable "
-                f"../model/selected_parameters_{snapshot_count}.il\n")
+                f"../model/selected_parameters_{frontend}_{snapshot_count}.il\n")
 
     def bind(command):
         if command["command"] == "read_verilog":
@@ -1248,18 +1249,23 @@ def sby_parameter_binding(output: Path, requested: dict[str, dict[str, str]]) ->
     model = output / "model/parameter_values.il"
     references = sorted((output / "model").glob("selected_parameters_*.il"),
                         key=lambda path: int(path.stem.rsplit("_", 1)[1]))
-    expected = {}
+    expected, realized = {}, {}
     for path in references:
         modules = read(path)
         for top, parameters in requested.items():
             if top in modules and all(name in modules[top] for name in parameters):
                 expected[top] = {name: modules[top][name] for name in parameters}
+                realized.pop(top, None)
+            elif top in modules and not modules[top] and "_slang_" in path.name:
+                expected[top] = dict.fromkeys(parameters)
+                realized[top] = list(parameters)
     actual = read(model) if model.is_file() else {}
     observed = {top: {name: actual.get(top, {}).get(name) for name in parameters}
                 for top, parameters in requested.items()}
-    return {"matched": bool(expected) and set(expected) == set(requested) and expected == observed,
-            "expected": expected, "observed": observed, "model": str(model),
-            "references": list(map(str, references))}
+    return {"matched": (bool(expected) and set(expected) == set(requested)
+                        and all(top in actual for top in requested) and expected == observed),
+            "expected": expected, "observed": observed, "realized_parameters": realized,
+            "model": str(model), "references": list(map(str, references))}
 
 
 def emit_invariant_sby(rtl_files: List[str], harness_file: str, top: str,

@@ -290,7 +290,8 @@ bounded: abc bmc3
         assert result["exit_code"] != 0, result
 
 
-def test_native_slang_keeps_selected_parameter_proof(tmp_path):
+@pytest.mark.parametrize("late_write", [False, True])
+def test_native_slang_keeps_selected_parameter_proof(tmp_path, late_write):
     from flow_native_adapters import Commands, formal
 
     project = project_with_parameters(tmp_path, [{"name": "WIDTH", "value": "4", "override": True}])
@@ -300,10 +301,11 @@ reg [7:0] q=0;
 reg valid=0;
 always @(posedge clk) begin
  q<=q+WIDTH; valid<=1;
- if(valid) Good: assert(q==($past(q)+8'd4));
+ if(valid) Good: assert(q==($past(q)+8'dSTEP));
 end
 endmodule
-""")
+""".replace("STEP", "3" if late_write else "4"))
+    write = "chparam -set WIDTH 3 word_buffer\n" if late_write else ""
     deck = project / "slang.sby"
     deck.write_text(f"""[options]
 mode prove
@@ -314,13 +316,17 @@ multiclock on
 abc pdr
 [script]
 read_slang --single-unit --no-synthesis-define -DFORMAL --top word_buffer word_buffer.sv
-prep -top word_buffer
+{write}prep -top word_buffer
 [files]
 {source}
 """)
     directory = project / "native"
     directory.mkdir()
     result = formal(project, directory, {"properties": [str(deck)]}, Commands(directory))
-    assert result["exit_code"] == 0, result
-    assert result["metrics"]["unproved_required_properties"] == 0, result
-    assert (directory / "proof_1_1/status").read_text().startswith("PASS")
+    if late_write:
+        assert result["exit_code"] != 0, result
+        assert result["metrics"].get("unproved_required_properties") != 0, result
+    else:
+        assert result["exit_code"] == 0, result
+        assert result["metrics"]["unproved_required_properties"] == 0, result
+        assert (directory / "proof_1_1/status").read_text().startswith("PASS")
