@@ -8,6 +8,7 @@ import pytest
 
 import _plugin_tree  # noqa: F401
 import path_spice_tool as PST
+from programs.tests._native_liberty_fixture import library as native_library
 
 
 def model_fixture(tmp_path, selected):
@@ -104,7 +105,7 @@ def test_grid_reference_receives_the_same_native_startup_before_transport(tmp_pa
         'normalized_driver_waveform (rise) {}\n'
         'cell (BUF) { pin (A) { direction : input; }\n'
         'pin (Y) { direction : output; function : "A"; } } }\n')
-    source = {'text': liberty, 'path': str(tmp_path / 'fixture.lib')}
+    source = {'library': native_library(liberty), 'path': str(tmp_path / 'fixture.lib')}
     request = {'identity': {'fixture': 'startup-copy'}, 'cell': 'BUF',
                'toggle_pin': 'A', 'out_pin': 'Y', 'side_inputs': {},
                'input_transition': 'rise', 'transition': 'rise',

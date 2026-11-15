@@ -115,9 +115,12 @@ def test_unresolved_or_malformed_reference_facts_stay_unmeasured(damage, tmp_pat
         text = text.replace('timing_sense : "positive_unate";', 'timing_sense : "positive_unate;')
     elif damage == 'table':
         text = text.replace('cell_rise (', 'missing_delay (')
+    elif damage == 'unresolved-waveform':
+        text = text.replace('driver_waveform_rise : "ramp";',
+                            'driver_waveform_rise : "absent";')
     else:
         text = text.replace('driver_waveform_rise : "ramp";',
-                            'driver_waveform_rise : ' + ('"absent";' if damage == 'unresolved-waveform' else '"ramp;'))
+                            'driver_waveform_rise : "ramp;', 1)
     actual, _ = stage()
     calls = []
     if damage in ('pin', 'direction', 'sense', 'malformed-waveform'):
@@ -169,7 +172,7 @@ def test_native_syntax_rejection_keeps_public_correlation_unmeasured(damage, tmp
         'sense': ('timing_sense : "positive_unate";', 'timing_sense : "positive_unate;'),
         'malformed-waveform': ('driver_waveform_rise : "ramp";', 'driver_waveform_rise : "ramp;'),
     }
-    text = text.replace(*broken[damage])
+    text = text.replace(*broken[damage], 1 if damage == 'malformed-waveform' else -1)
     path = tmp_path / 'malformed.lib'
     path.write_text(text)
     folder = tmp_path / 'timing'
