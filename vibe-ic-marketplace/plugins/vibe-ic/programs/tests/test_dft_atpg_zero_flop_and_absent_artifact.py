@@ -23,6 +23,7 @@ in the fixtures are deliberately synthetic and are never matched against.
 """
 from __future__ import annotations
 
+
 import json
 import sys
 from pathlib import Path
@@ -31,6 +32,7 @@ PROG = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROG))
 
 import fault_atpg_run as far                  # noqa: E402
+import transition_fault_atpg_run as tdf
 
 
 # --------------------------------------------------------------------------
@@ -113,7 +115,7 @@ def _real_result(scan_flops: int = 64, n_det: int = 96, n_red: int = 2,
         "detected": n_det, "redundant": n_red, "aborted": n_abort,
         "fault_list": fl, "floor_pct": 90.0,
         "sequential_evidence": far.sequential_evidence(NETLIST_WITH_FLOPS,
-                                                       LIB_SINGLE_SEP),
+                                                       {"xx13g2_qreg_1"}),
     }
     blob.update(extra)
     return blob
@@ -122,37 +124,33 @@ def _real_result(scan_flops: int = 64, n_det: int = 96, n_red: int = 2,
 # ==========================================================================
 # The authoritative identification itself: the `ff` group, not the name.
 # ==========================================================================
-def test_flop_identified_from_ff_group_whatever_the_name_convention():
+def test_flop_identified_from_ff_group_whatever_the_name_convention(tmp_path):
     for lib, flop, comb in ((LIB_SINGLE_SEP, "xx13g2_qreg_1", "xx13g2_and2_1"),
                             (LIB_DOUBLE_SEP, "yylib__dfxtp_1", "yylib__and2_1"),
                             (LIB_NO_SEP_AT_ALL, "REGISTERCELL", "AN2")):
-        seq = far.liberty_sequential_cells(lib)
+        (tmp_path / "cells.lib").write_text(lib)
+        seq, _ = tdf._selected_sequential_cells(tmp_path, "cells.lib", None)
         assert flop in seq, f"{flop} declares an ff group and must be found"
         assert comb not in seq, f"{comb} has no ff group and must not be"
 
 
-def test_latch_cell_is_not_a_flop_unless_asked_for():
-    assert "xx13g2_dlhq_1" not in far.liberty_sequential_cells(LIB_SINGLE_SEP)
-    assert "xx13g2_dlhq_1" in far.liberty_sequential_cells(
-        LIB_SINGLE_SEP, include_latches=True)
-
-
-def test_cut_dff_list_is_derived_from_the_library_not_the_spelling():
+def test_cut_dff_list_is_derived_from_the_library_not_the_spelling(tmp_path):
     # The historical name pattern is given no chance to help: `xx13g2_qreg_1`
     # carries none of the DFF/SDFF/`[s][e]df` shape the name heuristic keys on,
     # so it matches nothing in this netlist. The Liberty still identifies the
     # flop from its `ff` group.
     assert far.detect_dff_cells(NETLIST_WITH_FLOPS) == ""
-    got = far.detect_dff_cells(NETLIST_WITH_FLOPS,
-                               far.liberty_sequential_cells(LIB_SINGLE_SEP))
+    (tmp_path / "cells.lib").write_text(LIB_SINGLE_SEP)
+    cells, _ = tdf._selected_sequential_cells(tmp_path, "cells.lib", None)
+    got = far.detect_dff_cells(NETLIST_WITH_FLOPS, cells)
     assert got == "xx13g2_qreg_1"
 
 
 def test_evidence_distinguishes_absent_flops_from_unchecked():
-    has = far.sequential_evidence(NETLIST_WITH_FLOPS, LIB_SINGLE_SEP)
+    has = far.sequential_evidence(NETLIST_WITH_FLOPS, {"xx13g2_qreg_1"})
     assert has["verdict"] == far.SEQ_PRESENT and has["authoritative"]
 
-    none = far.sequential_evidence(NETLIST_COMBINATIONAL, LIB_SINGLE_SEP)
+    none = far.sequential_evidence(NETLIST_COMBINATIONAL, {"xx13g2_qreg_1"})
     assert none["verdict"] == far.SEQ_ABSENT and none["authoritative"]
 
     # No Liberty at all: the design was never checked. That is UNKNOWN, and it

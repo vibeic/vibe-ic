@@ -197,12 +197,10 @@ except Exception:  # pragma: no cover - fallback keeps the gate usable stand-alo
 try:  # the SAME block parser the consumer's PG walk delegates to (#774)
     from hardmacro_supply_intent import (  # type: ignore
         lef_all_pins as _shared_lef_all_pins,
-        liberty_pg_pins as _shared_liberty_pg_pins,
         pg_type_to_use as _shared_pg_type_to_use,
     )
 except Exception:  # pragma: no cover - fallback keeps the gate usable stand-alone
     _shared_lef_all_pins = None  # type: ignore
-    _shared_liberty_pg_pins = None  # type: ignore
     _shared_pg_type_to_use = None  # type: ignore
 
 # The ONE negation vocabulary (#712). `_macro_classes` reads a DECLARATION out
@@ -455,15 +453,6 @@ def _all_lef_pins(lef_text: str) -> List[Dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 # Liberty parsing — the macro's OWN independent view of its supply pins
 # --------------------------------------------------------------------------- #
-_LIB_CELL_RE = re.compile(
-    r"\bcell\s*\(\s*\"?([A-Za-z_][\w\.\$\[\]/]*)\"?\s*\)", re.IGNORECASE)
-_LIB_PG_PIN_RE = re.compile(
-    r"\bpg_pin\s*\(\s*\"?(?P<pin>[A-Za-z_][\w\.\$\[\]<>]*)\"?\s*\)"
-    r"\s*\{(?P<body>[^{}]*)\}", re.S | re.IGNORECASE)
-_LIB_PG_TYPE_RE = re.compile(r"\bpg_type\s*:\s*\"?([A-Za-z_]+)\"?",
-                             re.IGNORECASE)
-
-
 def _pg_type_to_use(pg_type: str) -> str:
     """Liberty ``pg_type`` -> LEF ``USE``. Grammar-level mapping over Liberty's
     own enumeration (primary/backup/internal power|ground plus the well-bias
@@ -487,27 +476,6 @@ def _pg_type_to_use(pg_type: str) -> str:
     return ""
 
 
-def _liberty_pg_pins(lib_text: str) -> List[Dict[str, str]]:
-    """``[{"cell", "pin", "use"}]`` for every ``pg_pin`` group a Liberty view
-    declares. Pure Liberty grammar; no PDK, vendor or cell literal.
-
-    Delegates to `hardmacro_supply_intent.liberty_pg_pins` — see
-    `_pg_type_to_use` for why. Body retained as the stand-alone fallback."""
-    if _shared_liberty_pg_pins is not None:
-        return _shared_liberty_pg_pins(lib_text)
-    out: List[Dict[str, str]] = []
-    if not lib_text:
-        return out
-    bounds = [(m.start(), m.group(1)) for m in _LIB_CELL_RE.finditer(lib_text)]
-    for i, (start, cell) in enumerate(bounds):
-        end = bounds[i + 1][0] if i + 1 < len(bounds) else len(lib_text)
-        for pm in _LIB_PG_PIN_RE.finditer(lib_text[start:end]):
-            tm = _LIB_PG_TYPE_RE.search(pm.group("body") or "")
-            out.append({"cell": cell, "pin": pm.group("pin"),
-                        "use": _pg_type_to_use(tm.group(1) if tm else "")})
-    return out
-
-
 def _collect_design_liberty_pg_pins(project: Path) -> Dict[str, Dict[str, str]]:
     """``{cell: {pin: USE}}`` from every Liberty view staged beside the design's
     own macro abstracts. This is the macro's OWN independent statement about
@@ -526,12 +494,20 @@ def _collect_design_liberty_pg_pins(project: Path) -> Dict[str, Dict[str, str]]:
                 if size > _MAX_LIB_BYTES or size > budget:
                     continue
                 budget -= size
-                text = lib.read_text(encoding="utf-8", errors="ignore")
+                from libparse import LibertyParser
+                with lib.open(encoding="utf8") as stream:
+                    library = LibertyParser(stream).ast
             except Exception:
                 continue
-            for rec in _liberty_pg_pins(text):
-                out.setdefault(rec["cell"], {}).setdefault(rec["pin"],
-                                                           rec["use"])
+            for cell in library.children:
+                if cell.id != "cell":
+                    continue
+                for pin in cell.children:
+                    if pin.id == "pg_pin":
+                        pg_type = next((attr.value.strip('"') for attr in pin.children
+                                        if attr.id == "pg_type"), "")
+                        out.setdefault(str(cell.args[0]).strip('"'), {}).setdefault(
+                            str(pin.args[0]).strip('"'), _pg_type_to_use(pg_type))
     return out
 
 

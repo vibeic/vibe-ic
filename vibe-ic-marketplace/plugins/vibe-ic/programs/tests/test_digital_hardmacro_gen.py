@@ -237,10 +237,15 @@ def test_emitted_views_satisfy_the_gate_they_are_built_for(tmp_path):
     import digital_hardmacro_check as gate
 
     pins = mod.read_interface(DEF_OK)
-    lib = gate.parse_liberty(mod.emit_liberty("macro_a", pins))
+    from programs.tests._native_liberty_fixture import library
+    model = library(mod.emit_liberty("macro_a", pins))
+    cell = next(node for node in model.children if node.id == "cell")
+    signal = {gate.base_name(name.strip('"')) for pin in cell.children
+              if pin.id in ("pin", "bus") for name in pin.args}
+    supplies = {name.strip('"') for pin in cell.children if pin.id == "pg_pin" for name in pin.args}
     ver = gate.parse_verilog(mod.emit_verilog("macro_a", pins))
-    assert lib["signal"] == {"clk", "dout"} == ver["ports"]
-    assert lib["pg"] == {"vpwr", "vgnd"}
+    assert signal == {"clk", "dout"} == ver["ports"]
+    assert supplies == {"vpwr", "vgnd"}
 
 
 # ───────────────────── the Magic call, not Magic itself ────────────────────
@@ -529,9 +534,13 @@ def test_the_emitted_liberty_agrees_with_the_lef_about_which_rail(tmp_path):
     import digital_hardmacro_check as gate
 
     pins = mod.read_interface(DEF_OK)
-    lib = gate.parse_liberty(mod.emit_liberty("macro_a", pins))
-    assert lib["pg_type"] == {"vpwr": "primary_power",
-                              "vgnd": "primary_ground"}
+    from programs.tests._native_liberty_fixture import library
+    model = library(mod.emit_liberty("macro_a", pins))
+    cell = next(node for node in model.children if node.id == "cell")
+    supplies = {pin.args[0].strip('"'): next(attribute.value.strip('"')
+                for attribute in pin.children if attribute.id == "pg_type")
+                for pin in cell.children if pin.id == "pg_pin"}
+    assert supplies == {"vpwr": "primary_power", "vgnd": "primary_ground"}
 
 
 # ══ THE LEF'S ENGLISH IS NOT THE LEF ══════════════════════════════════════
@@ -659,3 +668,108 @@ def test_characterise_uses_recorded_artifacts_not_module_stem(tmp_path, monkeypa
     else:
         assert text is None and rec["characterised"] is False, rec
         assert calls == [], "bad input must be refused before tool invocation"
+
+
+@pytest.mark.parametrize("case", ["selected-reader", "malformed", "host-only", "missing-backend", "symlink"])
+def test_host_existing_liberty_pg_uses_the_selected_native_reader(tmp_path, case):
+    import importlib.util
+    import os
+
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is installed")
+    container = os.environ.get("VIBEIC_TEST_DIGITAL_PG_CONTAINER")
+    if not container:
+        pytest.skip("requires an explicitly selected native test container")
+    project = make_project(tmp_path / "project")
+    folder = project / "phase3/stage4/hardmacro"
+    folder.mkdir(parents=True)
+    library = folder / "macro_a.lib"
+    content = ("library (kit) { cell (macro_a) { "
+               'pg_pin (vpwr) { pg_type : "primary_power"; } '
+               "pg_pin (vgnd) { pg_type : primary_ground; } "
+               "pg_pin (well_a) { pg_type : pwell; } "
+               "pg_pin (well_b) { pg_type : nwell; } "
+               "pg_pin (untyped) { } } }\n")
+    if case == "malformed":
+        content = "library (kit) { cell (macro_a) {\n"
+    if case == "symlink":
+        target = tmp_path / "external.lib"
+        target.write_text(content)
+        library.symlink_to(target)
+    else:
+        library.write_text(content)
+    inspection = subprocess.run(["docker", "inspect", container],
+                                check=True, capture_output=True, text=True)
+    mounts = json.loads(inspection.stdout)[0]["Mounts"]
+    assert not any(str(project).startswith(m["Source"] + "/")
+                   or str(project) == m["Source"] for m in mounts)
+    selected = "host" if case == "host-only" else (container + "-absent"
+                                                    if case == "missing-backend" else container)
+    cp, record = run(project, "--container", selected,
+                     "--pdk-root", str(tmp_path / "absent-pdk"))
+    (tmp_path / "argv.json").write_text(json.dumps(cp.args))
+    (tmp_path / "stdout.log").write_text(cp.stdout)
+    (tmp_path / "stderr.log").write_text(cp.stderr)
+    (tmp_path / "exit.txt").write_text(str(cp.returncode) + "\n")
+    assert record is not None, cp.stdout + cp.stderr
+    assert library.read_bytes() == content.encode()
+    assert cp.returncode == 2, cp.stdout + cp.stderr
+    if case in ("selected-reader", "symlink"):
+        assert record["interface"]["pre_existing_power_ground"]["macro_a.lib"] == {
+            "vpwr": "POWER", "vgnd": "GROUND", "well_a": "GROUND",
+            "well_b": "POWER", "untyped": ""}
+        assert record["status"] != "ERROR", record
+    else:
+        assert record["status"] == "ERROR", record
+        assert "native Liberty" in record["reason"]
+        assert record["produced"] == []
+        if case == "malformed":
+            assert "Syntax error in liberty file" in record["reason"]
+        elif case == "missing-backend":
+            assert "workspace unavailable" in record["reason"]
+        else:
+            assert "host-only mode" in record["reason"]
+
+
+def test_host_native_pg_staging_error_is_not_an_empty_supply_map(tmp_path, monkeypatch, capsys):
+    import importlib.util
+    import os
+
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is installed")
+    container = os.environ.get("VIBEIC_TEST_DIGITAL_PG_CONTAINER")
+    if not container:
+        pytest.skip("requires an explicitly selected native test container")
+    project = make_project(tmp_path / "project")
+    folder = project / "phase3/stage4/hardmacro"
+    folder.mkdir(parents=True)
+    (folder / "macro_a.lib").write_text(
+        "library (kit) { cell (macro_a) { "
+        "pg_pin(vpwr) {pg_type:primary_power;} "
+        "pg_pin(vgnd) {pg_type:primary_ground;} } }\n")
+    write_text = Path.write_text
+    failures = []
+
+    def deny_query_staging(path, *args, **kwargs):
+        if path.name == ".stage_read_pg.py":
+            failures.append(str(path))
+            raise PermissionError("native query staging write denied")
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", deny_query_staging)
+    report = project / "gen.json"
+    command = [str(project), "--json", str(report), "--pdk-name", "sky130A",
+               "--container", container, "--pdk-root", str(tmp_path / "absent-pdk")]
+    rc = mod.main(command)
+    captured = capsys.readouterr()
+    (tmp_path / "argv.json").write_text(json.dumps(command))
+    (tmp_path / "stdout.log").write_text(captured.out)
+    (tmp_path / "stderr.log").write_text(captured.err)
+    (tmp_path / "exit.txt").write_text(str(rc) + "\n")
+    assert failures, "the actual native query staging write was not reached"
+    assert report.exists(), captured.out + captured.err
+    record = json.loads(report.read_text())
+    assert rc == 2
+    assert record["status"] == "ERROR", record
+    assert "native Liberty" in record["reason"] and "staging write denied" in record["reason"]
+    assert record["produced"] == []

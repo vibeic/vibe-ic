@@ -48,76 +48,6 @@ def _constant(value: str) -> int | None:
     return None
 
 
-def _balanced_block(text: str, brace: int) -> str:
-    depth = 0
-    quoted = False
-    escaped = False
-    for index in range(brace, len(text)):
-        char = text[index]
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-            continue
-        if char == '"':
-            quoted = True
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return text[brace + 1:index]
-    raise StructuralResetRefusal("RESET_SYNC_LIBERTY_BLOCK_UNTERMINATED")
-
-
-_IDENT = r'"?([A-Za-z_][\w$]*)"?'
-
-
-def _liberty_ffs(liberty: str) -> dict[str, dict[str, str]]:
-    """Read FF roles from ordinary Liberty, including quoted identifiers."""
-    result: dict[str, dict[str, str]] = {}
-    for match in re.finditer(r"\bcell\s*\(\s*" + _IDENT + r"\s*\)\s*\{",
-                             liberty):
-        body = _balanced_block(liberty, match.end() - 1)
-        ff = re.search(r"\bff\s*\([^)]*\)\s*\{", body)
-        if not ff:
-            continue
-        ff_body = _balanced_block(body, ff.end() - 1)
-        record = {}
-        for key in ("clear", "preset", "clocked_on", "next_state"):
-            value = re.search(key + r'\s*:\s*"([^"]*)"\s*;', ff_body)
-            if value:
-                record[key] = value.group(1).strip()
-        if record:
-            result[match.group(1)] = record
-    return result
-
-
-def _output_pins(liberty: str) -> dict[str, set[str]]:
-    """Return pins that carry the primary FF state, never its complement."""
-    result: dict[str, set[str]] = {}
-    for match in re.finditer(r"\bcell\s*\(\s*" + _IDENT + r"\s*\)\s*\{",
-                             liberty):
-        body = _balanced_block(liberty, match.end() - 1)
-        ff = re.search(r"\bff\s*\(\s*" + _IDENT, body)
-        primary_state = ff.group(1) if ff else None
-        outputs = set()
-        for pin in re.finditer(r"\bpin\s*\(\s*" + _IDENT + r"\s*\)\s*\{",
-                               body):
-            pin_body = _balanced_block(body, pin.end() - 1)
-            function = re.search(r'\bfunction\s*:\s*"([^"\s]+)"\s*;',
-                                 pin_body)
-            if (primary_state and
-                    re.search(r'\bdirection\s*:\s*"?output"?\s*;', pin_body)
-                    and function and function.group(1) == primary_state):
-                outputs.add(pin.group(1))
-        result[match.group(1)] = outputs
-    return result
-
-
 _ALL_INST_RE = re.compile(
     r"\b([A-Za-z_][\w$]*)\s+(\\?[^\s(\\]+)\s*\(\s*((?:\.[^;]*?))\)\s*;", re.S)
 _CONN_RE = re.compile(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([^)]*?)\s*\)")
@@ -129,11 +59,39 @@ def _all_connections(netlist: str) -> list[tuple[str, str, dict[str, str]]]:
             for m in _ALL_INST_RE.finditer(netlist)]
 
 
-def build_structural_exception(netlist: str, liberty: str,
+def build_structural_exception(netlist: str, library,
                                policies: dict[str, list[dict[str, Any]]]) -> tuple[str, dict]:
     """Prove exact release chains and return SDC text plus a typed receipt."""
-    ffs = _liberty_ffs(liberty)
-    outputs = _output_pins(liberty)
+    ffs, outputs = {}, {}
+    for cell in ([library] if library.id == "cell" else library.children):
+        if cell.id != "cell":
+            continue
+        name = str(cell.args[0]).strip('"')
+        ff = next((node for node in cell.children if node.id == "ff"), None)
+        if ff is None:
+            continue
+        record = {attr.id: attr.value.strip('"') for attr in ff.children
+                  if attr.id in ("clear", "preset", "clocked_on", "next_state")}
+        if record:
+            ffs[name] = record
+        primary_state = str(ff.args[0]).strip('"') if ff.args else None
+        outputs[name] = set()
+        pending = list(reversed(cell.children))
+        terminals = []
+        while pending:
+            node = pending.pop()
+            if node.id == "pin":
+                terminals.append(node)
+            elif node.id in ("bus", "bundle"):
+                pending.extend(reversed(node.children))
+        for pin in terminals:
+            if pin.id != "pin":
+                continue
+            attributes = {attr.id: attr.value.strip('"') for attr in pin.children
+                          if attr.id in ("direction", "function")}
+            if (primary_state and attributes.get("direction") == "output"
+                    and attributes.get("function") == primary_state):
+                outputs[name].add(str(pin.args[0]).strip('"'))
     instances = parse_instances(netlist, set(ffs))
     all_connections = _all_connections(netlist)
     commands: list[str] = []
@@ -258,7 +216,6 @@ def build_structural_exception(netlist: str, liberty: str,
         raise StructuralResetRefusal("RESET_SYNC_BROAD_EXCEPTION_REFUSED")
     return text, {"schema": SCHEMA, "verdict": "PASS",
                   "netlist_sha256": _sha(netlist.encode()),
-                  "liberty_sha256": _sha(liberty.encode()),
                   "commands_sha256": _sha(text.encode()),
                   "proven_domains": proven}
 
@@ -293,11 +250,13 @@ def apply_current_project(project: Path, liberty_path: Path,
         raise StructuralResetRefusal("RESET_SYNC_MAPPED_NETLIST_ABSENT")
     try:
         netlist = netlist_path.read_text(errors="replace")
-        liberty = Path(liberty_path).read_text(errors="replace")
-    except OSError as exc:
+        from libparse import LibertyParser
+        with Path(liberty_path).open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+    except (OSError, RuntimeError) as exc:
         raise StructuralResetRefusal(
             "RESET_SYNC_CURRENT_INPUT_UNREADABLE") from exc
-    exception, report = build_structural_exception(netlist, liberty, policies)
+    exception, report = build_structural_exception(netlist, library, policies)
     report.update({"mapped_netlist": str(netlist_path.relative_to(project)),
                    "netlist_sha256": _sha(netlist_path.read_bytes()),
                    "liberty": str(liberty_path),

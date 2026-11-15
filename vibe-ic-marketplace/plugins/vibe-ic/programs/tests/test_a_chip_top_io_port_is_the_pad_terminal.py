@@ -144,7 +144,7 @@ def _executable_source(path: str, start: str, stop: str) -> str:
 
 def test_the_pad_face_resolver_carries_no_pdk_literal_either():
     """The same guard over the rule the core-side wiring is decided by."""
-    body = _executable_source(PR.__file__, "def parse_liberty_pad_cells",
+    body = _executable_source(PR.__file__, "def pad_cell_faces",
                               "#: Every DEF orientation")
     for pin in ("PAD", "OE", "PU", "IE", "gf180", "sky130", "sg13"):
         assert chr(34) + pin + chr(34) not in body, (

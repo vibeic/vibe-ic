@@ -29,7 +29,7 @@ import _container_exec  # noqa: E402  container-side deadlines
 import _path_layout as _pl
 import _watchdog  # noqa: E402  plugin-wide progress-stall process supervision
 from _atomic_artefact import write_text as atomic_write_text
-from hardmacro_supply_intent import lef_pg_pins, liberty_pg_pins
+from hardmacro_supply_intent import lef_pg_pins, pg_type_to_use
 
 # The release caller owns declaration collection.  It passes the canonical
 # target selected from the shared Phase-1 inputs and the mounted PDK namespace
@@ -2176,7 +2176,7 @@ def run(project: Path, pdk_root: str, full_lef: bool, pinonly: bool,
     def _present(path: Path) -> bool:
         return path.exists() and path.stat().st_size > 0
 
-    def _pg_of(path: Path, reader) -> Optional[Dict[str, str]]:
+    def _pg_of(path: Path) -> Optional[Dict[str, str]]:
         """The supply interface an ALREADY-PRESENT view carries.
 
         `None` means the view is not on disk at all — a distinction the caller
@@ -2187,8 +2187,76 @@ def run(project: Path, pdk_root: str, full_lef: bool, pinonly: bool,
         if not _present(path):
             return None
         try:
-            text = path.read_text(errors="replace")
-            return {str(p["pin"]): str(p["use"]).upper() for p in reader(text)}
+            if path.suffix == ".lef":
+                return {str(pin["pin"]): str(pin["use"]).upper()
+                        for pin in lef_pg_pins(path.read_text(errors="replace"))}
+            try:
+                from libparse import LibertyParser
+            except ModuleNotFoundError as exc:
+                if exc.name != "libparse":
+                    raise
+                if not container or container.strip() == "host":
+                    raise RuntimeError("native Liberty reader unavailable in host-only mode") from exc
+                reader_site = MagicSite(container)
+                try:
+                    with tempfile.TemporaryDirectory(prefix="digital-hm-pg-read-") as td:
+                        host_tmp = Path(td)
+                        try:
+                            ok, why = reader_site.open(host_tmp)
+                            if not ok:
+                                raise RuntimeError(f"native Liberty workspace unavailable: {why}")
+                            ok, why = reader_site.put(path.resolve(), "view.lib")
+                            if not ok:
+                                raise RuntimeError(f"native Liberty input could not be staged: {why}")
+                            query = '''import json,sys
+from pathlib import Path
+from libparse import LibertyParser
+with open(sys.argv[1], encoding="utf8") as stream:
+    library = LibertyParser(stream).ast
+result = {}
+for cell in library.children:
+    if cell.id != "cell":
+        continue
+    for pin in cell.children:
+        if pin.id == "pg_pin":
+            result[str(pin.args[0]).strip('"')] = next(
+                (attr.value.strip('"') for attr in pin.children if attr.id == "pg_type"), "")
+Path(sys.argv[2]).write_text(json.dumps(result))
+'''
+                            ok, why = reader_site.put_text(query, "read_pg.py", host_tmp)
+                            if not ok:
+                                raise RuntimeError(f"native Liberty query could not be staged: {why}")
+                            work = reader_site.path
+                            rc, out, err = reader_site.sh("python3 " + " ".join(
+                                shlex.quote(f"{work}/{name}")
+                                for name in ("read_pg.py", "view.lib", "pg.json")))
+                            if rc:
+                                raise RuntimeError(f"native Liberty PG read failed: {(err or out).strip()}")
+                            answer = host_tmp / "pg.json"
+                            ok, why = reader_site.get("pg.json", answer)
+                            if not ok:
+                                raise RuntimeError(f"native Liberty result unavailable: {why}")
+                            try:
+                                pg_types = json.loads(answer.read_text())
+                            except (OSError, ValueError) as parse_error:
+                                raise RuntimeError("native Liberty result unreadable") from parse_error
+                            return {name: pg_type_to_use(kind) for name, kind in pg_types.items()}
+                        finally:
+                            reader_site.close()
+                except OSError as error:
+                    raise RuntimeError(f"native Liberty PG transport failed: {error}") from error
+            with path.open(encoding="utf8") as stream:
+                library = LibertyParser(stream).ast
+            result = {}
+            for cell in library.children:
+                if cell.id != "cell":
+                    continue
+                for pin in cell.children:
+                    if pin.id == "pg_pin":
+                        pg_type = next((attr.value.strip('"') for attr in pin.children
+                                        if attr.id == "pg_type"), "")
+                        result[str(pin.args[0]).strip('"')] = pg_type_to_use(pg_type)
+            return result
         except (OSError, ValueError, KeyError, TypeError):
             return {}
 
@@ -2218,8 +2286,8 @@ def run(project: Path, pdk_root: str, full_lef: bool, pinonly: bool,
     # replacement is a decision this program STATES: a kit is a delivery, and
     # swapping one out from under a consumer in silence is the same fault
     # seen from the other side.
-    pre_pg = {lef_path.name: _pg_of(lef_path, lef_pg_pins),
-              lib_path.name: _pg_of(lib_path, liberty_pg_pins)}
+    pre_pg = {lef_path.name: _pg_of(lef_path),
+              lib_path.name: _pg_of(lib_path)}
     present_pre = {n: got for n, got in pre_pg.items() if got is not None}
     if present_pre:
         rec.interface["pre_existing_power_ground"] = present_pre
@@ -2380,9 +2448,9 @@ def run(project: Path, pdk_root: str, full_lef: bool, pinonly: bool,
     # identity, extent, registration, complete interface, pin geometry,
     # obstruction policy, and the timing tier.
     graded: Dict[str, Dict[str, str]] = {}
-    for path, reader, key in (
-            (lef_path, lef_pg_pins, "staged_lef_power_ground"),
-            (lib_path, liberty_pg_pins, "staged_liberty_power_ground")):
+    for path, key in (
+            (lef_path, "staged_lef_power_ground"),
+            (lib_path, "staged_liberty_power_ground")):
         if path.name not in rec.produced:
             continue
         try:
@@ -2393,7 +2461,7 @@ def run(project: Path, pdk_root: str, full_lef: bool, pinonly: bool,
                 f"{path.name}: {exc}")
             rec.interface["integrable"] = False
             return RC_REFUSED, rec
-        got = {str(p["pin"]): str(p["use"]).upper() for p in reader(text)}
+        got = _pg_of(path)
         rec.interface[key] = got
         graded[path.name] = got
     bad = {n: got for n, got in graded.items() if got != expected_pg}

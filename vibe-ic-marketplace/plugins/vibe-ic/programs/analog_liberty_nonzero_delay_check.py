@@ -32,7 +32,6 @@ import argparse
 import json
 import re
 import sys
-from bisect import bisect_left
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import List, Tuple
@@ -107,222 +106,55 @@ _SCALAR_TIMING_ATTRS = (
     "intrinsic_rise", "intrinsic_fall",
 )
 
-# NLDM-style table: values("0.1, 0.2", "0.3, 0.4");  inside a timing()/
-# table group. We pull every numeric token out of every values(...) blob.
-_VALUES_RE = re.compile(r"\bvalues\s*\(", re.IGNORECASE)
 _NUM_RE = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
-_CELL_RE = re.compile(r"\bcell\s*\(([^)]*)\)\s*\{", re.IGNORECASE)
-
-# A propagation delay is not the same thing as a leakage number or an output
-# transition. The comparison below therefore reads only the Liberty groups
-# that STA treats as propagation delays. This distinction is load-bearing for
-# analog macros: a leakage+capacitance-only model is valid, while copying a
-# microsecond analog settling measurement into cell_rise/cell_fall fabricates a
-# synchronous path through the macro.
-_ARC_DELAY_ATTRS = (
-    "cell_rise", "cell_fall", "intrinsic_rise", "intrinsic_fall",
-)
-_ARC_GROUP_RE = re.compile(
-    rf"\b(?P<kind>{'|'.join(_ARC_DELAY_ATTRS)})\s*"
-    r"(?:\([^)]*\))?\s*\{",
-    re.IGNORECASE,
-)
-_TIME_UNIT_TO_NS = {
-    "fs": 1e-6,
-    "ps": 1e-3,
-    "ns": 1.0,
-    "us": 1e3,
-    "ms": 1e6,
-    "s": 1e9,
-}
+_ARC_DELAY_ATTRS = ("cell_rise", "cell_fall", "intrinsic_rise", "intrinsic_fall")
+_TIME_UNIT_TO_NS = {"fs": 1e-6, "ps": 1e-3, "ns": 1.0,
+                    "us": 1e3, "ms": 1e6, "s": 1e9}
 
 
-@dataclass(frozen=True)
-class _LibertyToken:
-    kind: str
-    value: str
-    start: int
-    end: int
+def _logical_text(value):
+    return value.replace("\\\r\n", "").replace("\\\n", "").strip('"')
 
 
-@dataclass(frozen=True)
-class _LibertySource:
-    syntax: str
-    tokens: Tuple[_LibertyToken, ...]
-
-    def between(self, start: int, end: int) -> Tuple[_LibertyToken, ...]:
-        first = bisect_left(self.tokens, start, key=lambda token: token.start)
-        last = bisect_left(self.tokens, end, key=lambda token: token.start)
-        return tuple(t for t in self.tokens[first:last] if t.end <= end)
-
-    def slice(self, start: int, end: int) -> _LibertySource:
-        return _LibertySource(self.syntax[start:end], tuple(
-            _LibertyToken(t.kind, t.value, t.start - start, t.end - start)
-            for t in self.between(start, end)))
-
-    def argument(self, start: int, end: int) -> str:
-        tokens = self.between(start, end)
-        return (tokens[0].value if len(tokens) == 1
-                and tokens[0].kind in ("atom", "string") else "")
-
-
-def _lex_liberty(text: str | _LibertySource) -> _LibertySource:
-    if isinstance(text, _LibertySource):
-        return text
-    syntax = list(text)
-    tokens = []
-    punctuation = "(){}:;,"
-    i = 0
-    while i < len(text):
-        start = i
-        if text[i] == '"':
-            value = []
-            i += 1
-            while i < len(text):
-                if text[i] == "\\":
-                    if text.startswith("\\\r\n", i):
-                        i += 3
-                    elif text.startswith("\\\n", i):
-                        i += 2
-                    elif i + 1 < len(text):
-                        escaped = text[i + 1]
-                        value.append(escaped if escaped in '\\"' else "\\" + escaped)
-                        i += 2
-                    else:
-                        value.append("\\")
-                        i += 1
-                elif text[i] == '"':
-                    i += 1
-                    tokens.append(_LibertyToken("string", "".join(value), start, i))
-                    break
-                else:
-                    value.append(text[i])
-                    i += 1
-            end = min(i, len(text))
-            syntax[start:end] = [" "] * (end - start)
-        elif text.startswith("/*", i) or text.startswith("//", i):
-            if text.startswith("/*", i):
-                close = text.find("*/", i + 2)
-                i = len(text) if close < 0 else close + 2
-            else:
-                close = text.find("\n", i + 2)
-                i = len(text) if close < 0 else close
-            blank = ["\n" if c == "\n" else " " for c in text[start:i]]
-            syntax[start:i] = blank
-        elif text.startswith(("\\\r\n", "\\\n"), i):
-            i += 3 if text.startswith("\\\r\n", i) else 2
-            syntax[start:i] = [" "] * (i - start)
-        elif text[i].isspace():
-            i += 1
-        elif text[i] in punctuation:
-            tokens.append(_LibertyToken("punctuation", text[i], i, i + 1))
-            i += 1
-        else:
-            i += 1
-            while (i < len(text) and not text[i].isspace()
-                   and text[i] not in punctuation + '"'
-                   and not text.startswith(("//", "/*"), i)):
-                i += 1
-            tokens.append(_LibertyToken("atom", text[start:i], start, i))
-    return _LibertySource("".join(syntax), tuple(tokens))
-
-
-def _attributes(text: _LibertySource, name: str):
-    for i, token in enumerate(text.tokens[:-3]):
-        if token.kind != "atom" or token.value.lower() != name.lower():
+def _physical_nodes(library):
+    pending = [library]
+    while pending:
+        node = pending.pop()
+        if node.id == "test_cell":
             continue
-        colon, value, semicolon = text.tokens[i + 1:i + 4]
-        if (colon.kind == "punctuation" and colon.value == ":"
-                and value.kind in ("atom", "string")
-                and semicolon.kind == "punctuation" and semicolon.value == ";"):
-            yield value.value.strip()
+        yield node
+        pending.extend(reversed(node.children))
 
 
-def _attribute(text: _LibertySource, name: str) -> str | None:
-    return next(_attributes(text, name), None)
-
-
-def _extract_values_blocks(text: _LibertySource) -> List[str]:
-    """Return logical argument values for each live values(...) call."""
-    blocks: List[str] = []
-    for m in _VALUES_RE.finditer(text.syntax):
-        i = m.end()  # position right after the '('
-        depth = 1
-        start = i
-        while i < len(text.syntax) and depth > 0:
-            c = text.syntax[i]
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-            i += 1
-        blocks.append(",".join(t.value for t in text.between(start, i - 1)
-                               if t.kind in ("atom", "string")))
-    return blocks
-
-
-def _balanced_group_body(text: _LibertySource, open_brace: int) -> _LibertySource:
-    """Return one Liberty group's body, starting at its opening ``{``."""
-    depth = 1
-    i = open_brace + 1
-    start = i
-    while i < len(text.syntax) and depth > 0:
-        if text.syntax[i] == "{":
-            depth += 1
-        elif text.syntax[i] == "}":
-            depth -= 1
-        i += 1
-    return text.slice(start, i - 1 if depth == 0 else len(text.syntax))
-
-
-def liberty_arc_delays_ns(text: str | _LibertySource) -> Tuple[List[dict], str]:
-    """Return propagation-delay samples normalised to ns and the time unit.
-
-    Only ``cell_rise``, ``cell_fall``, ``intrinsic_rise`` and
-    ``intrinsic_fall`` are propagation delays. Leakage and capacitance keep a
-    no-arc analog model non-degenerate but never become synchronous arcs here.
-    An absent/unrecognised ``time_unit`` returns raw samples with
-    ``delay_ns=None`` so the caller can refuse an uncheckable comparison.
-    """
-    text = _lex_liberty(text)
-    declared_unit = _attribute(text, "time_unit")
+def liberty_arc_delays_ns(library) -> Tuple[List[dict], str]:
+    """Propagation-delay samples from native nodes, normalized to ns."""
+    declared_unit = next((_logical_text(node.value) for node in library.children
+                          if node.id == "time_unit"), "")
     tm = re.fullmatch(r"(?P<mult>\d+(?:\.\d+)?)\s*(?P<unit>fs|ps|ns|us|ms|s)",
-                      declared_unit, re.I) if declared_unit is not None else None
+                      declared_unit, re.I)
     scale = None
     unit = "absent"
     if tm:
         unit = f"{tm.group('mult')}{tm.group('unit').lower()}"
-        scale = (float(tm.group("mult")) *
-                 _TIME_UNIT_TO_NS[tm.group("unit").lower()])
-
-    samples: List[dict] = []
-
-    # Scalar Liberty spelling: ``cell_rise : 0.42 ;``.
+        scale = float(tm.group("mult")) * _TIME_UNIT_TO_NS[tm.group("unit").lower()]
+    samples = []
+    nodes = list(_physical_nodes(library))
     for kind in _ARC_DELAY_ATTRS:
-        for value in _attributes(text, kind):
-            if not _NUM_RE.fullmatch(value):
-                continue
-            raw = float(value)
-            samples.append({
-                "kind": kind,
-                "raw_value": raw,
-                "delay_ns": raw * scale if scale is not None else None,
-            })
-
-    # NLDM spelling: ``cell_rise(template) { values("..."); }``. Restrict
-    # values() to the delay group body; a whole-file values() scan would also
-    # mistake power tables for timing arcs.
-    for m in _ARC_GROUP_RE.finditer(text.syntax):
-        body = _balanced_group_body(text, m.end() - 1)
-        for blob in _extract_values_blocks(body):
-            for token in _NUM_RE.findall(blob):
-                raw = float(token)
-                samples.append({
-                    "kind": m.group("kind").lower(),
-                    "raw_value": raw,
-                    "delay_ns": raw * scale if scale is not None else None,
-                })
-
+        for node in nodes:
+            if node.id == kind and _NUM_RE.fullmatch(_logical_text(node.value)):
+                value = float(_logical_text(node.value))
+                samples.append({"kind": kind, "raw_value": value,
+                                "delay_ns": value * scale if scale is not None else None})
+    for node in nodes:
+        if node.id not in _ARC_DELAY_ATTRS or not node.children:
+            continue
+        for attribute in _physical_nodes(node):
+            if attribute.id == "values":
+                for blob in attribute.args:
+                    for number in _NUM_RE.findall(_logical_text(blob)):
+                        value = float(number)
+                        samples.append({"kind": node.id, "raw_value": value,
+                                        "delay_ns": value * scale if scale is not None else None})
     return samples, unit
 
 
@@ -343,33 +175,35 @@ class Result:
     summary: dict = field(default_factory=dict)
 
 
-def analyze_liberty(text: str | _LibertySource) -> Tuple[bool, List[float], str]:
-    """Return whether timing attributes exist, their values, and the cell name."""
-    text = _lex_liberty(text)
-    cm = _CELL_RE.search(text.syntax)
-    values: List[float] = []
+def analyze_liberty(library) -> Tuple[bool, List[float], str]:
+    """Whether native physical timing declarations carry delay samples."""
+    cell = next((node for node in _physical_nodes(library) if node.id == "cell"), None)
+    values = []
     has_timing = False
-    for attr in _SCALAR_TIMING_ATTRS:
-        for value in _attributes(text, attr):
+    nodes = list(_physical_nodes(library))
+    for kind in _SCALAR_TIMING_ATTRS:
+        for node in nodes:
+            if node.id != kind:
+                continue
             has_timing = True
-            if _NUM_RE.fullmatch(value):
-                values.append(float(value))
-        for match in re.finditer(rf"\b{attr}\s*\([^)]*\)\s*\{{", text.syntax):
-            has_timing = True
-            body = _balanced_group_body(text, match.end() - 1)
-            for blob in _extract_values_blocks(body):
-                values.extend(float(number) for number in _NUM_RE.findall(blob))
-    cell = text.argument(cm.start(1), cm.end(1)) if cm else ""
-    return has_timing, values, cell
+            if _NUM_RE.fullmatch(_logical_text(node.value)):
+                values.append(float(_logical_text(node.value)))
+            for attribute in _physical_nodes(node):
+                if attribute.id == "values":
+                    values.extend(float(number) for blob in attribute.args
+                                  for number in _NUM_RE.findall(_logical_text(blob)))
+    return has_timing, values, _logical_text(cell.args[0]) if cell is not None and cell.args else ""
 
 
-def _has_signal_output(text: str | _LibertySource, *, analog_exempt: bool = False) -> bool:
-    text = _lex_liberty(text)
-    for match in re.finditer(r"\b(?:pin|bus|bundle)\s*\([^)]*\)\s*\{", text.syntax):
-        body = _balanced_group_body(text, match.end() - 1)
-        if analog_exempt and (_attribute(body, "is_analog") or "").lower() == "true":
+def _has_signal_output(library, *, analog_exempt: bool = False) -> bool:
+    for node in _physical_nodes(library):
+        if node.id not in ("pin", "bus", "bundle"):
             continue
-        if (_attribute(body, "direction") or "").lower() in {"output", "inout"}:
+        attributes = {attribute.id: _logical_text(attribute.value).lower()
+                      for attribute in node.children if attribute.id in ("direction", "is_analog")}
+        if analog_exempt and attributes.get("is_analog") == "true":
+            continue
+        if attributes.get("direction") in {"output", "inout"}:
             return True
     return False
 
@@ -401,7 +235,7 @@ def _settling_kept_out_of_liberty(bdir: Path) -> bool:
             and contract.get("verified_in_analog_sim") is True)
 
 
-def _native_leakage_refusal(project: Path, block: str, text: str | _LibertySource) -> str:
+def _native_leakage_refusal(project: Path, block: str, library) -> str:
     import analog_a8_hardmacro_emit as producer
 
     bdir = _analog_dir(project) / block
@@ -415,9 +249,10 @@ def _native_leakage_refusal(project: Path, block: str, text: str | _LibertySourc
         return f"native leakage evidence is unavailable: {exc}"
     if measurement is None:
         return why
-    text = _lex_liberty(text)
-    scalar = _attribute(text, "cell_leakage_power")
-    unit = _attribute(text, "leakage_power_unit")
+    scalar = next((_logical_text(node.value) for node in _physical_nodes(library)
+                   if node.id == "cell_leakage_power"), None)
+    unit = next((_logical_text(node.value) for node in _physical_nodes(library)
+                 if node.id == "leakage_power_unit"), None)
     if scalar is None or not _NUM_RE.fullmatch(scalar) or unit is None:
         return "Liberty lacks its measured leakage scalar or power unit"
     if (unit != measurement["liberty_power_unit"] or
@@ -482,8 +317,10 @@ def run_audit(project: Path) -> Result:
             continue
 
         try:
-            text = lib.read_text(errors="replace")
-        except OSError as exc:
+            from libparse import LibertyParser
+            with lib.open(encoding="utf8", errors="replace") as stream:
+                library = LibertyParser(stream).ast
+        except (OSError, RuntimeError) as exc:
             res.passed = False
             failed.append(block)
             res.findings.append(Finding(
@@ -491,8 +328,7 @@ def run_audit(project: Path) -> Result:
                 message=f"Block '{block}': {block}.lib unreadable: {exc}"))
             continue
 
-        text = _lex_liberty(text)
-        has_timing, values, cell_name = analyze_liberty(text)
+        has_timing, values, cell_name = analyze_liberty(library)
 
         if not cell_name:
             res.passed = False
@@ -502,13 +338,13 @@ def run_audit(project: Path) -> Result:
                 message=f"Block '{block}': Liberty has no cell(...) definition."))
             continue
 
-        has_arc = has_timing or bool(re.search(r"\btiming\s*\(", text.syntax))
+        has_arc = has_timing or any(node.id == "timing" for node in _physical_nodes(library))
         settling_external = _settling_kept_out_of_liberty(an_dir / block)
         if (not has_timing or not values) and (
-                has_arc or (_has_signal_output(text, analog_exempt=_block_is_clockless(an_dir / block))
+                has_arc or (_has_signal_output(library, analog_exempt=_block_is_clockless(an_dir / block))
                             and not settling_external)
-                or (_attribute(text, "cell_leakage_power") is None
-                    and _attribute(text, "leakage_power_unit") is None)):
+                or not any(node.id in ("cell_leakage_power", "leakage_power_unit")
+                            for node in _physical_nodes(library))):
             res.passed = False
             failed.append(block)
             res.findings.append(Finding(
@@ -531,7 +367,7 @@ def run_audit(project: Path) -> Result:
                          f"SPICE-measured delays.")))
             continue
 
-        why = _native_leakage_refusal(project, block, text)
+        why = _native_leakage_refusal(project, block, library)
         if why:
             res.passed = False
             failed.append(block)
@@ -540,7 +376,7 @@ def run_audit(project: Path) -> Result:
                 message=f"Block '{block}': {why}"))
             continue
 
-        arc_samples, time_unit = liberty_arc_delays_ns(text)
+        arc_samples, time_unit = liberty_arc_delays_ns(library)
         arc_samples_examined += len(arc_samples)
         if period_ns is not None and arc_samples and time_unit == "absent":
             res.passed = False

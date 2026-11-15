@@ -91,6 +91,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import lec_post_layout_check as L  # noqa: E402
+from programs.tests._native_liberty_fixture import library as native_library  # noqa: E402
 
 LIB = '''library(neutral) {
 cell(logic2) { pin(A){direction:input;} pin(B){direction:input;}
@@ -120,7 +121,7 @@ def _chain(n, last='repeater', extra=''):
 
 
 def _classify(text):
-    return L.classify_pin_permutation_points(['u.A', 'u.B'], GOLD, text, LIB)
+    return L.classify_pin_permutation_points(['u.A', 'u.B'], GOLD, text, native_library(LIB))
 
 
 # --------------------------------------------------------------------------

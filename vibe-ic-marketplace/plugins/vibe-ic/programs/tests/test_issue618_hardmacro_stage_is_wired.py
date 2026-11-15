@@ -64,7 +64,7 @@ def test_the_fixture_is_one_the_resolver_finds(tmp_path):
     project, rtl = _project(tmp_path)
     got = HMS.staged_hardmacro_models(project, rtl)
     assert [m["name"] for m in got] == ["memblk"], got
-    assert got[0]["v"] is not None and got[0]["lib"] is not None
+    assert got[0]["v"] is not None
 
 
 def test_an_uninstantiated_macro_is_not_returned(tmp_path):

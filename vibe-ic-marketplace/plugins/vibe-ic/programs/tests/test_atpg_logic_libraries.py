@@ -100,8 +100,8 @@ def test_same_external_directory_reuses_one_mount(tmp_path):
 def test_partial_library_structure_is_not_complete_sequential_authority(tmp_path, monkeypatch):
     (tmp_path / 'std.lib').write_text(STD)
     monkeypatch.setattr(tdf, '_run_in_docker', lambda *a, **k: (1, '', 'native file missing'))
-    (text, source) = tdf._liberty_structure_text(tmp_path, ['std.lib', 'missing.lib'], None)
-    assert text == ''
+    (text, source) = tdf._selected_sequential_cells(tmp_path, ['std.lib', 'missing.lib'], None)
+    assert text is None
     assert 'incomplete selected Liberty set' in source
     assert 'unreachable' in source
 
@@ -134,8 +134,8 @@ def test_sequential_declarations_include_every_selected_library(tmp_path):
 ff(IQ,IQN) { clocked_on:"CLK"; next_state:"D"; }
 pin(CLK) { direction:input; } pin(D) { direction:input; }
 pin(Q) { direction:output; function:"IQ"; } } }''')
-    (text, source) = tdf._liberty_structure_text(tmp_path, ['std.lib', 'io.lib'], None)
-    assert tdf._far.liberty_sequential_cells(text) == {'IO_FF'}
+    (text, source) = tdf._selected_sequential_cells(tmp_path, ['std.lib', 'io.lib'], None)
+    assert text == {'IO_FF'}
     assert 'std.lib' in source and 'io.lib' in source
 
 @pytest.mark.skipif(shutil.which('yosys') is None, reason='Native Yosys required')

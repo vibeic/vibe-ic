@@ -677,15 +677,14 @@ def test_scan_mapping_follows_only_an_identified_flop_output(tmp_path):
            'pin(Q) { direction : output; function : "IQ"; } }')
     args = dict(encfile=str(enc), gate_netlist=str(gate), top="top",
                 scan_mode={"internal_prefix": "core"}, pre_scan_netlist=str(pre),
-                liberty_text=lib, dff_cells=["FF"])
+                liberty_outputs={"FF": ["Q"]}, dff_cells=["FF"])
     found = lec_run.scan_fsm_mapping(**args)
     assert found is not None
     assert found["aliases"] == {"_LECWRAP.core.state": [
         "_LECWRAP.core.state[0]", "_LECWRAP.scan_tail"]}
     assert ".fsm top _LECWRAP.core.state\n" in found["encoding_text"]
     # Input muxes must never become a claimed state alias.
-    assert lec_run.scan_fsm_mapping(**dict(args, liberty_text=lib.replace(
-        "direction : output", "direction : input"))) is None
+    assert lec_run.scan_fsm_mapping(**dict(args, liberty_outputs={"FF": []})) is None
     assert lec_run.scan_fsm_mapping(**dict(args, dff_cells=[])) is None
     assert lec_run.scan_fsm_mapping(**dict(args, scan_mode={})) is None
 

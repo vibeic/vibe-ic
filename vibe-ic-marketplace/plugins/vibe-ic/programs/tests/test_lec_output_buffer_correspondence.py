@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import lec_post_layout_check as L
+from programs.tests._native_liberty_fixture import library as native_library
 
 LIB = '''library(neutral) {
 cell(logic2) {
@@ -24,7 +25,7 @@ def gate(kind='repeater', extra='', pin_b='a'):
             f'logic2 u (.A(b), .B({pin_b}), .Y(n));\n'
             f'{kind} b0 (.I(n), .Z(y));\n{extra}\nendmodule')
 def classify(text):
-    return L.classify_pin_permutation_points(['u.A','u.B'], GOLD, text, LIB)
+    return L.classify_pin_permutation_points(['u.A','u.B'], GOLD, text, native_library(LIB))
 
 def test_output_buffer_keeps_all_pin_correspondences():
     result=classify(gate())

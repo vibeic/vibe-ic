@@ -158,53 +158,6 @@ def normalization_script(raw: Path, out: Path) -> str:
                       f"json -o {out}"])
 
 
-def _liberty_group(text: str, brace: int) -> tuple[str, int]:
-    """The body of the group whose ``{`` is at ``brace``, with nested groups blanked."""
-    depth, top = 0, []
-    for index in range(brace, len(text)):
-        char = text[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return "".join(top), index
-        elif depth == 1:
-            top.append(char)
-    raise ValueError("Unterminated Liberty group")
-
-
-def liberty_pin_roles(text: str) -> dict[str, dict[str, dict]]:
-    """``cell -> pin -> {direction, clock, is_pad}`` from each pin's own attributes.
-
-    Only a pin group's top-level attributes count; timing and power subgroups
-    are blanked so their keywords cannot be read as the pin's.
-    """
-    import re
-    roles = {}
-    for cell in re.finditer(r'\bcell\s*\(\s*"?([A-Za-z_][\w$]*)"?\s*\)\s*\{', text):
-        _, end = _liberty_group(text, cell.end() - 1)
-        block, pins = text[cell.end() - 1:end + 1], {}
-        for pin in re.finditer(r'\bpin\s*\(\s*"?([A-Za-z_][\w$]*)"?\s*\)\s*\{', block):
-            body, pin_end = _liberty_group(block, pin.end() - 1)
-            pin_block, arcs = block[pin.end():pin_end], []
-            for timing in re.finditer(r'\btiming\s*\([^)]*\)\s*\{', pin_block):
-                arc, _ = _liberty_group(pin_block, timing.end() - 1)
-                fields = [re.search(r'\b' + key + r'\s*:\s*"?([\w$]+)', arc)
-                          for key in ("related_pin", "timing_sense")]
-                arcs.append(tuple(f.group(1) if f else None for f in fields))
-            direction = re.search(r'\bdirection\s*:\s*"?(\w+)', body)
-            pins[pin.group(1)] = {
-                "direction": direction.group(1) if direction else None,
-                "clock": bool(re.search(r'\bclock\s*:\s*"?true', body)),
-                "is_pad": bool(re.search(r'\bis_pad\s*:\s*"?true', body)),
-                "timing_arcs": arcs,
-                **{key: bool(re.search(r"\b" + key + r'\s*:\s*"?true', body))
-                   for key in ("clock_gate_clock_pin", "clock_gate_out_pin")}}
-        roles[cell.group(1)] = pins
-    return roles
-
-
 def _load_latched_clock_gates(nl: "Netlist") -> None:
     """A low-phase latch holds an AND gate's enable throughout clock high."""
     ports = nl.port_bits
@@ -243,14 +196,36 @@ def _load_clock_gates(project: Path, nl: "Netlist") -> dict:
     for path in paths:
         if not Path(path).is_file():
             continue
-        for master, pins in liberty_pin_roles(Path(path).read_text()).items():
-            clock = [p for p, r in pins.items() if r["clock_gate_clock_pin"]]
-            outputs = [p for p, r in pins.items() if r["clock_gate_out_pin"]
-                       and len(clock) == 1 and set(r["timing_arcs"]) == {(clock[0], "positive_unate")}]
+        from libparse import LibertyParser
+        with Path(path).open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+        for master in library.children:
+            if master.id != "cell":
+                continue
+            pins, pending = [], list(reversed(master.children))
+            while pending:
+                node = pending.pop()
+                if node.id == "pin":
+                    pins.append(node)
+                elif node.id in ("bus", "bundle"):
+                    pending.extend(reversed(node.children))
+            clock = [str(pin.args[0]).strip('"') for pin in pins
+                     if any(attr.id == "clock_gate_clock_pin" and attr.value.strip('"') == "true"
+                            for attr in pin.children)]
+            outputs = []
+            for pin in pins:
+                if not any(attr.id == "clock_gate_out_pin" and attr.value.strip('"') == "true"
+                           for attr in pin.children):
+                    continue
+                arcs = {tuple(next((attr.value.strip('"') for attr in arc.children if attr.id == key), None)
+                              for key in ("related_pin", "timing_sense"))
+                        for arc in pin.children if arc.id == "timing"}
+                if len(clock) == 1 and arcs == {(clock[0], "positive_unate")}:
+                    outputs.append(str(pin.args[0]).strip('"'))
             if len(clock) != 1:
                 continue
             for cell in nl.cells.values():
-                if cell["type"] == master:
+                if cell["type"] == str(master.args[0]).strip('"'):
                     conn = cell["connections"]
                     if len(conn.get(clock[0], [])) == 1:
                         for output in outputs:

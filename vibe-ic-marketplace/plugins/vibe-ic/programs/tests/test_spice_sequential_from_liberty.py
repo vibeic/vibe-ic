@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import spice_correlation_check as scc
 import path_spice_tool as pst
+from programs.tests._native_liberty_fixture import library as native_library
 
 
 @pytest.mark.parametrize('declaration', [
@@ -17,7 +18,7 @@ import path_spice_tool as pst
 ])
 def test_cell_own_state_declaration_is_sequential(declaration):
     liberty = 'library (test) { cell (unfamiliar_name) { ' + declaration + ' } }'
-    assert scc.is_sequential_cell('unfamiliar_name', liberty)
+    assert scc.is_sequential_cell('unfamiliar_name', [native_library(liberty)])
 
 
 @pytest.mark.parametrize('body', [
@@ -28,12 +29,12 @@ def test_cell_own_state_declaration_is_sequential(declaration):
     'pin (Y) { test_cell () { ff (IQ) { } } }',
 ])
 def test_sequential_spelling_and_opaque_text_do_not_supply_state(body):
-    assert not scc.is_sequential_cell('DFFHQD1', 'cell (DFFHQD1) { ' + body + ' }')
+    assert not scc.is_sequential_cell('DFFHQD1', [native_library("library(test) {" + ('cell (DFFHQD1) { ' + body + ' }') + "}")])
 
 
 def test_missing_cell_names_the_absent_cell_in_an_error():
     with pytest.raises(scc.Refusal, match='LL_SPICE_LIBERTY_CELL_MISSING.*missing_launch'):
-        scc.is_sequential_cell('missing_launch', 'cell (other) { }')
+        scc.is_sequential_cell('missing_launch', [native_library("library(test) {" + ('cell (other) { }') + "}")])
 
 
 def test_missing_launch_cell_is_reported_by_the_path_reader():
@@ -45,18 +46,18 @@ Endpoint: capture
  data arrival time
 '''
     with pytest.raises(scc.Refusal, match='LL_SPICE_LIBERTY_CELL_MISSING.*missing_launch'):
-        pst.parse_path_report(report, 'cell (other) { }')
+        pst.parse_path_report(report, [native_library("library(test) {" + ('cell (other) { }') + "}")])
 
 
 @pytest.mark.parametrize('opaque', ['comment : "}";', '/* } */', '// }\n'])
 def test_opaque_brace_does_not_hide_the_cell_own_state(opaque):
     liberty = 'cell (named) { ' + opaque + ' ff (IQ, IQ_N) { } }'
-    assert scc.is_sequential_cell('named', liberty)
+    assert scc.is_sequential_cell('named', [native_library("library(test) {" + (liberty) + "}")])
 
 
 def test_opaque_brace_does_not_import_state_from_the_next_cell():
     liberty = 'cell (named) { comment : "{"; } cell (other) { ff (IQ, IQ_N) { } }'
-    assert not scc.is_sequential_cell('named', liberty)
+    assert not scc.is_sequential_cell('named', [native_library("library(test) {" + (liberty) + "}")])
 
 
 @pytest.mark.parametrize('opaque', [
@@ -64,4 +65,4 @@ def test_opaque_brace_does_not_import_state_from_the_next_cell():
     'comment : "cell (named) { ff (IQ, IQ_N) { } }";',
 ])
 def test_opaque_cell_spelling_does_not_replace_the_actual_cell(opaque):
-    assert not scc.is_sequential_cell('named', opaque + ' cell (named) { }')
+    assert not scc.is_sequential_cell('named', [native_library("library(test) {" + (opaque + ' cell (named) { }') + "}")])

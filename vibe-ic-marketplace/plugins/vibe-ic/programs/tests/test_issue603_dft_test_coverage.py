@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import subprocess
 import sys
 
 _PROGRAMS = pathlib.Path(__file__).resolve().parents[1]
@@ -222,3 +223,19 @@ def test_cli_json_and_rc(tmp_path):
     assert rc == 0
     d = json.loads(out.read_text())
     assert d["test_coverage_pct"] > d["raw_coverage_pct"]
+
+
+def test_cli_reports_native_liberty_refusal_as_cannot_compute(tmp_path):
+    net = _write(tmp_path, "cut.v", FULLY_TESTABLE)
+    cov = _write(tmp_path, "coverage.yml", FT_COVERAGE)
+    lib = _write(tmp_path, "selected.lib", "/* selected library has no declarations */\n")
+    out = tmp_path / "tc.json"
+    result = subprocess.run(
+        [sys.executable, str(_PROGRAMS / "dft_test_coverage.py"),
+         "--cut-netlist", str(net), "--coverage-yml", str(cov),
+         "--liberty", str(lib), "--top", "top", "--json", str(out)],
+        capture_output=True, text=True)
+    assert result.returncode == tc.RC_CANNOT, result.stderr
+    report = json.loads(out.read_text())
+    assert report["computed"] is False
+    assert "No entries found in liberty file" in report["reason"]

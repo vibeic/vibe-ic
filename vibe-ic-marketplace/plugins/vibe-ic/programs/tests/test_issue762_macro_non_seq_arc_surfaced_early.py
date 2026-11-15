@@ -201,9 +201,9 @@ def _run(project: Path, out: Path | None = None):
 # --------------------------------------------------------------------------- #
 # 1. The Liberty parse itself
 # --------------------------------------------------------------------------- #
-def test_liberty_walk_attributes_each_arc_to_its_pin_pair_and_window():
+def test_liberty_walk_attributes_each_arc_to_its_pin_pair_and_window(tmp_path):
     import macro_non_seq_arc_contract_check as m
-    arcs = m.parse_non_seq_arcs(_macro_lib())
+    arcs, _ = m.collect_staged_non_seq_arcs(_project(tmp_path))
     assert len(arcs) == 2, arcs
     by_kind = {a["timing_type"]: a for a in arcs}
     assert set(by_kind) == {"non_seq_setup_rising", "non_seq_hold_falling"}
@@ -216,7 +216,7 @@ def test_liberty_walk_attributes_each_arc_to_its_pin_pair_and_window():
     assert all(a["timing_type"] != "rising_edge" for a in arcs)
 
 
-def test_liberty_walk_ignores_a_non_seq_token_that_is_not_a_timing_type():
+def test_liberty_walk_ignores_a_non_seq_token_that_is_not_a_timing_type(tmp_path):
     """A grep would fire on the word; a brace-scoped walk must not."""
     import macro_non_seq_arc_contract_check as m
     decoy = """library (d) {
@@ -229,7 +229,8 @@ def test_liberty_walk_ignores_a_non_seq_token_that_is_not_a_timing_type():
       }
     }
     """
-    assert m.parse_non_seq_arcs(decoy) == []
+    project = _project(tmp_path, lib_text=decoy)
+    assert m.collect_staged_non_seq_arcs(project)[0] == []
 
 
 # --------------------------------------------------------------------------- #

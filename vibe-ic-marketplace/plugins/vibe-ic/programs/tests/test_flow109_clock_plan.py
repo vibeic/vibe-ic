@@ -15,26 +15,6 @@ import pytest
 
 import _physical_current as current
 
-LIBERTY = """
-library (demo) {
-  cell (DFF) { pin (CLK) { direction : input; clock : true; }
-               pin (D) { direction : input; } pin (Q) { direction : output; }
-               ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; } }
-  cell (DFFN) { pin (CLKN) { direction : input; clock : true; }
-                pin (D) { direction : input; } pin (Q) { direction : output; }
-                ff (IQ, IQN) { clocked_on : "!CLKN"; next_state : "D"; } }
-  cell (LAT) { pin (E) { direction : input; } pin (D) { direction : input; }
-               pin (Q) { direction : output; } latch (IQ, IQN) { enable : "E"; data_in : "D"; } }
-  cell (BUF) { pin (A) { direction : input; timing () { related_pin : "A"; } }
-               pin (Z) { direction : output; } }
-  cell (PADIN) { pin (PAD) { direction : input; is_pad : true; } pin (PU) { direction : input; }
-                 pin (Y) { direction : output; } }
-  cell (AND2) { pin (A) { direction : input; } pin (B) { direction : input; }
-                pin (Z) { direction : output; } }
-}
-"""
-
-
 def _def(clock_b_driver="( PIN clkb )", extra=""):
     return f"""VERSION 5.8 ;
 DESIGN chip_top ;
@@ -105,46 +85,3 @@ def test_clock_plan_sinks_closes_the_census_or_refuses():
                                  ["clka", "clkb"])
     with pytest.raises(ValueError, match="CLOCK_PLAN_SINK_CENSUS_INCOMPLETE"):
         current.clock_plan_sinks("CLOCK_PLAN_SINK clka|a/CLK\n", ["clka"])
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_native_liberty_pin_roles_keep_the_declared_directions():
-    from _cdc_netlist import liberty_pin_roles
-    roles = liberty_pin_roles(LIBERTY)
-    assert {key: roles["PADIN"]["PAD"][key] for key in ("direction", "clock", "is_pad")} == {
-        "direction": "input", "clock": False, "is_pad": True}
-    assert roles["BUF"]["A"]["direction"] == "input"
-    assert roles["BUF"]["Z"]["direction"] == "output"

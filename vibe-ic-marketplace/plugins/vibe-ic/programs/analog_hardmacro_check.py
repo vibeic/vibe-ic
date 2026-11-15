@@ -149,16 +149,6 @@ _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 # escaped identifier (`\name ` ). `module` must be a whole word.
 _V_MODULE_DECL_RE = re.compile(
     r"(?:^|[^\w$])module\s+(?:\\\S+|[A-Za-z_][\w$]*)")
-# Liberty group header `cell (<name>) {` — `cell` must be a whole word, so
-# "cancelled" / "excellent" cannot satisfy it, and so can a `test_cell` /
-# `scaled_cell` group (both are prefixed by a word character). The name is any
-# non-empty, space-free token so digit-leading and quoted cell names are
-# accepted; an empty `cell ()` is not.
-_LIB_CELL_DECL_RE = re.compile(
-    r"(?:^|[^\w])cell\s*\(\s*[\"']?[^)\s\"']+[\"']?\s*\)",
-    re.IGNORECASE)
-
-
 def _strip_comments(text: str) -> str:
     """Remove `/* … */` and `// …` comments. Shared by the Verilog and
     Liberty predicates — both languages use exactly these two forms."""
@@ -168,12 +158,6 @@ def _strip_comments(text: str) -> str:
 def has_verilog_module_decl(text: str) -> bool:
     """True iff `text` declares at least one Verilog module OUTSIDE comments."""
     return bool(_V_MODULE_DECL_RE.search(_strip_comments(text)))
-
-
-def has_liberty_cell_decl(text: str) -> bool:
-    """True iff `text` declares at least one Liberty `cell (<name>)` group
-    OUTSIDE comments."""
-    return bool(_LIB_CELL_DECL_RE.search(_strip_comments(text)))
 
 
 @dataclass
@@ -342,8 +326,18 @@ def run_audit(project: Path) -> AuditResult:
             missing.append(f"{block}.lib")
         elif lib.exists():
             try:
-                text = lib.read_text(errors="replace")
-                if not has_liberty_cell_decl(text):
+                from libparse import LibertyParser
+                try:
+                    with lib.open(encoding="utf8", errors="replace") as stream:
+                        library = LibertyParser(stream).ast
+                except RuntimeError as exc:
+                    if "No entries found in liberty file." not in str(exc):
+                        raise
+                    library = None
+                cells = [] if library is None else [library] if library.id == "cell" else library.children
+                if not any(node.id == "cell" and node.args
+                           and node.args[0].replace("\\\r\n", "").replace("\\\n", "").strip('"')
+                           for node in cells):
                     result.findings.append(Finding(
                         rule="HARDMACRO_LIB_NO_CELL",
                         severity="ERROR",
@@ -352,7 +346,7 @@ def run_audit(project: Path) -> AuditResult:
                         file=str(lib),
                     ))
                     missing.append(f"{block}.lib (no cell)")
-            except OSError:
+            except (OSError, RuntimeError):
                 missing.append(f"{block}.lib (unreadable)")
 
         if not verilog.exists():

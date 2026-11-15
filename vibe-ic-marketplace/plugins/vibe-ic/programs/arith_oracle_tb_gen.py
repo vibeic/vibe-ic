@@ -1859,7 +1859,7 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
 
 def mapped_reset_state_targets(plan: dict, netlist_text: str, core_instance: str,
                                *, synthesis: Optional[dict] = None,
-                               source_text: str = '', liberty_text: str = '',
+                               source_text: str = '', liberty_files=(),
                                wrapper_text: str = '', pad_instances: Optional[dict] = None,
                                port_map: Optional[dict] = None) -> dict:
     """Bind retained state; refuse unproved constants or output-register aliases.
@@ -1905,7 +1905,7 @@ def mapped_reset_state_targets(plan: dict, netlist_text: str, core_instance: str
 
     def output_register(state):
         import sdf_gate_sim as sgs
-        from reset_sync_structural_exception import _balanced_block, _output_pins
+        from libparse import LibertyParser
         source = strip_hdl_comments_and_strings(source_text)
         selected = re.search(r'\bmodule\s+' + re.escape(plan['spec']['top'])
                              + r'\b(.*?)\bendmodule\b', source, re.DOTALL)
@@ -1919,24 +1919,43 @@ def mapped_reset_state_targets(plan: dict, netlist_text: str, core_instance: str
         if len(aliases) != 1:
             return None
         # Read identity functions and driver directions from the actual library.
-        roles, identities = {}, {}
-        for cell in re.finditer(r'\bcell\s*\(\s*"?([A-Za-z_][\w$]*)"?\s*\)\s*\{', liberty_text):
-            block = _balanced_block(liberty_text, cell.end() - 1)
-            pins, funcs = {}, {}
-            for pin in re.finditer(r'\bpin\s*\(\s*"?([A-Za-z_][\w$]*)"?\s*\)\s*\{', block):
-                text = _balanced_block(block, pin.end() - 1)
-                direction = re.search(r'\bdirection\s*:\s*"?(input|output|inout)\b', text)
-                function = re.search(r'\bfunction\s*:\s*"\s*([A-Za-z_][\w$]*)\s*"', text)
-                if direction:
-                    pins[pin.group(1)] = direction.group(1)
-                if function:
-                    funcs[pin.group(1)] = function.group(1)
-            roles[cell.group(1)] = pins
-            if not re.search(r'\b(?:ff|latch|ff_bank|latch_bank)\s*\(', block):
-                identities[cell.group(1)] = {p: f for p, f in funcs.items()
-                    if pins.get(p) == 'output' and pins.get(f) == 'input'
-                    and [n for n, d in pins.items() if d == 'input'] == [f]}
-        q_pins = _output_pins(liberty_text)
+        roles, identities, q_pins = {}, {}, {}
+        for path in liberty_files:
+            with Path(path).open(encoding="utf8") as stream:
+                library = LibertyParser(stream).ast
+            for cell in ([library] if library.id == "cell" else library.children):
+                if cell.id != "cell":
+                    continue
+                name = str(cell.args[0]).strip('"')
+                pins, funcs = {}, {}
+                pending = list(reversed(cell.children))
+                terminals = []
+                while pending:
+                    node = pending.pop()
+                    if node.id == "pin":
+                        terminals.append(node)
+                    elif node.id in ("bus", "bundle"):
+                        pending.extend(reversed(node.children))
+                for pin in terminals:
+                    if pin.id != "pin":
+                        continue
+                    pin_name = str(pin.args[0]).strip('"')
+                    attrs = {attr.id: attr.value.strip('"') for attr in pin.children
+                             if attr.id in ("direction", "function")}
+                    if attrs.get("direction") in ("input", "output", "inout"):
+                        pins[pin_name] = attrs["direction"]
+                    if re.fullmatch(r'[A-Za-z_][\w$]*', attrs.get("function", "")):
+                        funcs[pin_name] = attrs["function"]
+                roles[name] = pins
+                if not any(node.id in ("ff", "latch", "ff_bank", "latch_bank")
+                           for node in cell.children):
+                    identities[name] = {p: f for p, f in funcs.items()
+                        if pins.get(p) == 'output' and pins.get(f) == 'input'
+                        and [n for n, d in pins.items() if d == 'input'] == [f]}
+                ff = next((node for node in cell.children if node.id == "ff"), None)
+                primary_state = str(ff.args[0]).strip('"') if ff is not None and ff.args else None
+                q_pins[name] = {pin for pin, function in funcs.items()
+                                if primary_state and function == primary_state and pins.get(pin) == "output"}
         insts = sgs._instances(body.group(1))
         wrapper = sgs._instances(strip_hdl_comments_and_strings(wrapper_text))
         norm = lambda net: re.sub(r'\s+', '', net).lstrip('\\')

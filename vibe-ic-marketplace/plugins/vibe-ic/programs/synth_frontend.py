@@ -783,7 +783,6 @@ def _strip_string_literals(text: str) -> str:
 _MACRO_DECL_RES: "dict[str, object]" = {
     ".v":   re.compile(r"\bmodule\s+([A-Za-z_]\w*)"),
     ".sv":  re.compile(r"\bmodule\s+([A-Za-z_]\w*)"),
-    ".lib": re.compile(r"\bcell\s*\(\s*\"?([A-Za-z_]\w*)"),
     ".lef": re.compile(r"\bMACRO\s+([A-Za-z_]\w*)"),
 }
 
@@ -808,6 +807,19 @@ def staged_macro_cells(
     cells: "dict[str, set]" = {}
     for f in staged_macro_files or ():
         p = Path(f)
+        if p.suffix.lower() == ".lib":
+            from libparse import LibertyParser
+            try:
+                if not p.stat().st_size:
+                    continue
+                with p.open(encoding="utf8") as stream:
+                    library = LibertyParser(stream).ast
+            except (OSError, ValueError, RuntimeError):
+                continue
+            for cell in ([library] if library.id == "cell" else library.children):
+                if cell.id == "cell":
+                    cells.setdefault(str(cell.args[0]).strip('"'), set()).add(".lib")
+            continue
         rex = _MACRO_DECL_RES.get(p.suffix.lower())
         if rex is None:
             continue

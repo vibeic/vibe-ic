@@ -491,21 +491,47 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
 
 def eqy_clock_gates(used, libraries):
     """Select the native edge-aware model only for instantiated Liberty ICGs."""
-    from _cdc_netlist import liberty_pin_roles
     import gzip
+    import shutil
+    from contextlib import ExitStack
+    from libparse import LibertyParser
+    from vibeic_temp import TemporaryFile
 
     found = set()
     for path in map(Path, libraries):
-        opener = gzip.open if path.suffix == ".gz" else open
-        with opener(path, "rt") as stream:
-            roles = liberty_pin_roles(stream.read())
-        for master in used.intersection(roles):
-            pins = roles[master].values()
-            if (any(pin["clock_gate_clock_pin"] and pin["direction"] == "input" for pin in pins)
-                    and any(pin["clock_gate_out_pin"] and pin["direction"] == "output" for pin in pins)):
-                found.add(master)
+        with ExitStack() as stack:
+            source = stack.enter_context(path.open(encoding="utf8") if path.suffix != ".gz"
+                                         else gzip.open(path, "rt"))
+            if path.suffix == ".gz":
+                stream = stack.enter_context(TemporaryFile(mode="w+"))
+                shutil.copyfileobj(source, stream)
+                stream.seek(0)
+            else:
+                stream = source
+            library = LibertyParser(stream).ast
+        for master in library.children:
+            if master.id != "cell" or str(master.args[0]).strip('"') not in used:
+                continue
+            clock = output = False
+            pins, pending = [], list(reversed(master.children))
+            while pending:
+                node = pending.pop()
+                if node.id == "pin":
+                    pins.append(node)
+                elif node.id in ("bus", "bundle"):
+                    pending.extend(reversed(node.children))
+            for pin in pins:
+                direction = next((attr.value.strip('"') for attr in pin.children
+                                  if attr.id == "direction"), None)
+                clock |= direction == "input" and any(
+                    attr.id == "clock_gate_clock_pin" and attr.value.strip('"') == "true"
+                    for attr in pin.children)
+                output |= direction == "output" and any(
+                    attr.id == "clock_gate_out_pin" and attr.value.strip('"') == "true"
+                    for attr in pin.children)
+            if clock and output:
+                found.add(str(master.args[0]).strip('"'))
     return sorted(found)
-
 
 def synthesis_fsm_encoding(project, netlist):
     """The synthesis row's FSM encoding report for a later netlist of the same step tree."""
@@ -522,7 +548,6 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     from librelane_eqy import eqy_script, failed_partition_merges
     from flow_config import design_parameters
     from sdf_gate_sim import netlist_used_cells, verilog_model_closure
-    from lec_post_layout_check import _LIB_CELL_RE
     from flow_chip_inputs import _paths
     from _pad_ring import lef_database
 
@@ -563,6 +588,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                 and (kind in {"PAD SPACER", "CORE SPACER", "CORE WELLTAP"} or kind.startswith("ENDCAP "))}
     corner = config.get("DEFAULT_CORNER", "")
     liberty, external_liberty, pad_liberty = [], [], []
+    cell_rosters = {}
     for key in ("CELL_LIBS" if config.get("CELL_LIBS") else "LIB", "PAD_LIBS", "EXTRA_LIBS"):
         libraries = config.get(key) or []
         groups = ([paths for pattern, paths in libraries.items() if fnmatch.fnmatchcase(corner, pattern)]
@@ -570,8 +596,19 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         for paths in groups:
             values = [str(path) for path in (paths if isinstance(paths, (list, tuple)) else [paths])]
             if key in {"PAD_LIBS", "EXTRA_LIBS"}:
-                values = [path for path in values if not Path(path).is_file()
-                          or used.intersection(_LIB_CELL_RE.findall(Path(path).read_text()))]
+                from libparse import LibertyParser
+                selected = []
+                for path in values:
+                    if not Path(path).is_file():
+                        selected.append(path)
+                        continue
+                    with Path(path).open(encoding="utf8") as stream:
+                        library = LibertyParser(stream).ast
+                    cell_rosters[path] = {str(cell.args[0]).strip('"') for cell in library.children
+                                          if cell.id == "cell"}
+                    if used.intersection(cell_rosters[path]):
+                        selected.append(path)
+                values = selected
             if key == "PAD_LIBS":
                 pad_liberty.extend(values)
             else:
@@ -607,10 +644,10 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     models.extend(path for name, views in macros.items()
                   for path in parameterized_macro_netlist(directory, name, views, config))
     stubs = macro_physical_cell_stubs(directory, [path for views in macros.values() for path in views],
-                                      classes, [*liberty, *models])
+                                      classes, liberty_files=liberty, model_files=models)
     if stubs:
         models.append(stubs)
-    pad_types = set().union(*(_LIB_CELL_RE.findall(Path(path).read_text()) for path in pad_liberty))
+    pad_types = set().union(*(cell_rosters[path] for path in pad_liberty))
     from lec_post_layout_check import _NETLIST_MODULE_RE
     pad_types.update(match["name"] for path in pad_models
                      for match in _NETLIST_MODULE_RE.finditer(path.read_text()))
@@ -843,23 +880,28 @@ def parameterized_macro_netlist(directory, name, views, config):
     return bound
 
 
-def macro_physical_cell_stubs(directory, netlists, classes, definitions):
+def macro_physical_cell_stubs(directory, netlists, classes, *, liberty_files, model_files):
     """Empty modules for the physical-only cells inside hard macro netlists.
 
     A hardened child's netlist keeps its taps, fill and end caps. They have no
     logic and no model; a parent that reads the child needs their names
     defined, or reading stops at the first tap.
     """
-    from lec_post_layout_check import _LIB_CELL_RE, _NETLIST_MODULE_RE
+    from lec_post_layout_check import _NETLIST_MODULE_RE
     from sdf_gate_sim import netlist_used_cells
 
     used = set().union(*(netlist_used_cells(Path(path).read_text()) for path in netlists)) if netlists else set()
     physical = {name for name in used if (kind := classes.get(name, ""))
                 in {"PAD SPACER", "CORE SPACER", "CORE WELLTAP"} or kind.startswith("ENDCAP ")}
-    for path in definitions:
+    for path in liberty_files:
         if physical:
-            text = Path(path).read_text()
-            physical -= set(_LIB_CELL_RE.findall(text)) | {match["name"] for match in _NETLIST_MODULE_RE.finditer(text)}
+            from libparse import LibertyParser
+            with Path(path).open(encoding="utf8") as stream:
+                library = LibertyParser(stream).ast
+            physical -= {str(cell.args[0]).strip('"') for cell in library.children if cell.id == "cell"}
+    for path in model_files:
+        if physical:
+            physical -= {match["name"] for match in _NETLIST_MODULE_RE.finditer(Path(path).read_text())}
     if not physical:
         return None
     output = Path(directory) / "macro_physical_cells.v"

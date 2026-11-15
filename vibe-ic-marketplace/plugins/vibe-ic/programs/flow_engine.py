@@ -605,10 +605,13 @@ class NativeChain:
             shutil.copyfile(str(value), destination / (self.config["DESIGN_NAME"] + extension))
             if name == "lib" and self.state.get("def"):
                 from digital_hardmacro_gen import liberty_with_pg_pins, read_interface
-                from hardmacro_supply_intent import liberty_pg_pins
+                from libparse import LibertyParser
                 library = destination / (self.config["DESIGN_NAME"] + extension)
                 text = library.read_text()
-                if not liberty_pg_pins(text):
+                with library.open(encoding="utf8") as stream:
+                    ast = LibertyParser(stream).ast
+                if not any(pin.id == "pg_pin" for cell in ast.children
+                           if cell.id == "cell" for pin in cell.children):
                     pins = read_interface(Path(str(self.state["def"])).read_text())
                     exported_library = liberty_with_pg_pins(text, self.config["DESIGN_NAME"], pins)
                     if exported_library is not None:

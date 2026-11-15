@@ -51,6 +51,7 @@ PROG = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROG))
 import fault_atpg_run as F           # noqa: E402
 import fault_cut_async_observe as A  # noqa: E402
+from _native_liberty_fixture import library as native_library
 
 
 # ══ SPM-DFT-1 — reset bypass decided structurally, never by name ═══════════
@@ -173,7 +174,8 @@ def test_atpg_always_passes_reset_explicitly():
 
 
 # ══ SPM-DFT-2 — async set/reset pins made observable ═══════════════════════
-_LIB = """
+_LIB = """library(async_models) {
+
 cell (ff_clr_lo) { ff (IQ,IQN) { clear : "!RESET_B"; clocked_on : "CLK";
                                  next_state : "D"; } }
 cell (ff_clr_hi) { ff (IQ,IQN) { clear : "RST"; clocked_on : "CLK";
@@ -183,6 +185,8 @@ cell (ff_set_lo) { ff (IQ,IQN) { preset : "SET_B'"; clocked_on : "CLK";
 cell (ff_compound) { ff (IQ,IQN) { clear : "A & B"; clocked_on : "CLK";
                                    next_state : "D"; } }
 cell (comb_and2) { pin (A) { direction : "input"; } }
+
+}
 """
 
 _NETLIST = """
@@ -211,12 +215,6 @@ endmodule
 """
 
 
-def test_liberty_ff_parse_finds_only_sequential_cells():
-    ffs = A.parse_liberty_ff(_LIB)
-    assert set(ffs) == {"ff_clr_lo", "ff_clr_hi", "ff_set_lo", "ff_compound"}
-    assert "comb_and2" not in ffs
-
-
 @pytest.mark.parametrize("expr,want", [
     ("!RESET_B", ("RESET_B", True)),
     ("RST", ("RST", False)),
@@ -242,7 +240,7 @@ def test_next_state_is_the_sound_capture_function(active_low, is_clear, want):
 
 
 def test_build_additions_adds_one_sound_port_per_async_pin():
-    adds, rep = A.build_additions(_NETLIST, _CUT, _LIB)
+    adds, rep = A.build_additions(_NETLIST, _CUT, native_library(_LIB))
     assert rep["observation_ports_added"] == 3, rep
     by_port = {p.strip(): rhs for p, rhs in adds}
     assert by_port["\\_1_.RESET_B"] == "tie1 & d1"     # clear, active-low
@@ -252,7 +250,7 @@ def test_build_additions_adds_one_sound_port_per_async_pin():
 
 def test_compound_async_expression_is_skipped_not_guessed():
     lib = _LIB.replace('clear : "!RESET_B"', 'clear : "A & B"')
-    _, rep = A.build_additions(_NETLIST, _CUT, lib)
+    _, rep = A.build_additions(_NETLIST, _CUT, native_library(lib))
     assert any("compound" in s["reason"] for s in rep["skipped"]), rep["skipped"]
 
 
@@ -260,7 +258,7 @@ def test_augmented_cut_keeps_escaped_identifiers_terminated():
     """A Verilog escaped identifier ends at WHITESPACE. Gluing the separator
     onto the name (``\\_1_.d,``) makes every front end reject the netlist —
     this is exactly how the first attempt crashed the ATPG engine."""
-    adds, _ = A.build_additions(_NETLIST, _CUT, _LIB)
+    adds, _ = A.build_additions(_NETLIST, _CUT, native_library(_LIB))
     out = A.augment_cut(_CUT, adds)
     assert "\\_1_.d," not in out, "escaped identifier lost its terminator"
     assert "\\_3_.d," not in out
@@ -272,7 +270,7 @@ def test_augmented_cut_keeps_escaped_identifiers_terminated():
 def test_augment_is_purely_additive():
     """Existing ports/assignments must survive untouched, so no fault that
     graded before can regrade differently."""
-    adds, _ = A.build_additions(_NETLIST, _CUT, _LIB)
+    adds, _ = A.build_additions(_NETLIST, _CUT, native_library(_LIB))
     out = A.augment_cut(_CUT, adds)
     for keep in ("assign \\_1_.d  = d1;", "assign \\_2_.d  = d2;",
                  "sg13g2_tiehi _t1_ (.L_HI(tie1));"):
@@ -280,7 +278,7 @@ def test_augment_is_purely_additive():
 
 
 def test_no_flops_is_a_clean_noop():
-    adds, rep = A.build_additions("module top(clk); endmodule", _CUT, _LIB)
+    adds, rep = A.build_additions("module top(clk); endmodule", _CUT, native_library(_LIB))
     assert adds == [] and rep["observation_ports_added"] == 0
     assert A.augment_cut(_CUT, adds) == _CUT
 
@@ -308,7 +306,7 @@ def test_augmented_model_is_written_to_its_own_file():
 
 def test_rerun_does_not_double_add_ports():
     """Idempotence: a second pass over an already-augmented cut adds nothing."""
-    adds, _ = A.build_additions(_NETLIST, _CUT, _LIB)
+    adds, _ = A.build_additions(_NETLIST, _CUT, native_library(_LIB))
     once = A.augment_cut(_CUT, adds)
-    adds2, rep2 = A.build_additions(_NETLIST, once, _LIB)
+    adds2, rep2 = A.build_additions(_NETLIST, once, native_library(_LIB))
     assert adds2 == [] and rep2["observation_ports_added"] == 0

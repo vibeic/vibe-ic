@@ -42,6 +42,7 @@ green a real bug.
 chip-AGNOSTIC: synthetic cells (`nc_nand2_1`, `nc_buf`, `nc_inv`, `nc_oai21_*`)
 and nets; no PDK, library, design or vendor name.
 """
+
 import sys
 from pathlib import Path
 
@@ -49,6 +50,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import lec_post_layout_check as L  # noqa: E402
+from _native_liberty_fixture import library as native_library
 
 
 _LIB = """
@@ -150,7 +152,8 @@ _SCRIPT_KW = dict(gold_v="/g.v", gate_v="/t.v", lib="/l.lib", top="top",
 # transparency is PROVEN from the Liberty function, never matched by name
 # --------------------------------------------------------------------------
 def test_buffer_is_proven_from_its_function_and_an_inverter_is_not():
-    lib = L._parse_liberty_pins(_LIB)
+    library = native_library(_LIB)
+    lib = {str(cell.args[0]).strip('"'): cell for cell in library.children if cell.id == "cell"}
     bufs = L.transparent_buffer_cells(lib)
     assert bufs.get("nc_buf") == ("I", "Z")
     # CONTROL: an inverter is single-in/single-out and NAMED like a buffer in
@@ -182,7 +185,7 @@ def test_permutation_hidden_by_a_buffer_is_accepted():
     the buffered net makes the pin sets differ by NAME and both points are
     rejected as "a rewire, not a swap" — the measured subservient _0842_ shape."""
     r = L.classify_pin_permutation_points(_POINTS, _GOLD,
-                                          _GATE_BUFFERED_SWAP, _LIB)
+                                          _GATE_BUFFERED_SWAP, native_library(_LIB))
     assert not r["rejected"], r["rejected"]
     assert sorted(x["point"] for x in r["accepted"]) == ["u.g1.A1", "u.g1.A2"]
     # the resolution that made it visible is RECORDED, not silent
@@ -191,7 +194,7 @@ def test_permutation_hidden_by_a_buffer_is_accepted():
 
 def test_renames_pair_the_point_with_its_true_gold_counterpart():
     r = L.classify_pin_permutation_points(_POINTS, _GOLD,
-                                          _GATE_BUFFERED_SWAP, _LIB)
+                                          _GATE_BUFFERED_SWAP, native_library(_LIB))
     ren, recs = L.build_pin_correspondence_renames(r["accepted"], _POINTS)
     assert sorted(ren) == [("u.g1.A1", "u.g1.A2"), ("u.g1.A2", "u.g1.A1")]
     assert recs and recs[0]["permutation"] == {"A1": "A2", "A2": "A1"}
@@ -233,7 +236,7 @@ def test_no_renames_leaves_the_recipe_byte_identical():
 # CONTROLS — each must be REFUSED, or the re-proof could green a real bug
 # --------------------------------------------------------------------------
 def test_a_real_functional_difference_is_refused():
-    r = L.classify_pin_permutation_points(_POINTS, _GOLD, _GATE_REAL_BUG, _LIB)
+    r = L.classify_pin_permutation_points(_POINTS, _GOLD, _GATE_REAL_BUG, native_library(_LIB))
     assert not r["accepted"]
     assert any("DIFFERENT function" in x["reason"] for x in r["rejected"]), \
         r["rejected"]
@@ -242,7 +245,7 @@ def test_a_real_functional_difference_is_refused():
 
 
 def test_a_permutation_hidden_behind_an_inverter_is_refused():
-    r = L.classify_pin_permutation_points(_POINTS, _GOLD, _GATE_INVERTED, _LIB)
+    r = L.classify_pin_permutation_points(_POINTS, _GOLD, _GATE_INVERTED, native_library(_LIB))
     assert not r["accepted"]
     assert any("rewire, not a swap" in x["reason"] for x in r["rejected"]), \
         r["rejected"]
@@ -253,7 +256,7 @@ def test_a_moved_pin_that_is_not_unproven_is_not_renamed():
     equiv_status.  Renaming an absent object is a hard yosys error, MEASURED on
     the mutant arm where opt_clean kept a different alias name."""
     r = L.classify_pin_permutation_points(_POINTS, _GOLD,
-                                          _GATE_BUFFERED_SWAP, _LIB)
+                                          _GATE_BUFFERED_SWAP, native_library(_LIB))
     ren, recs = L.build_pin_correspondence_renames(r["accepted"], ["u.g1.A1"])
     assert ren == []
     assert "not in the UNPROVEN set" in recs[0]["skipped"]
@@ -303,7 +306,7 @@ def test_a_screen_that_could_pair_no_point_reports_a_zero_denominator():
     pre-fix tree the result carries `accepted`/`rejected` and nothing else, so
     the caller reads a zero it cannot tell from a finding."""
     r = L.classify_pin_permutation_points(_POINTS, _GOLD_BEHAVIOURAL,
-                                          _GATE_BUFFERED_SWAP, _LIB)
+                                          _GATE_BUFFERED_SWAP, native_library(_LIB))
     # the shape that produces it, observed rather than assumed
     assert L._parse_netlist_instances(_GOLD_BEHAVIOURAL) == {}
     assert sorted(L._parse_netlist_instances(_GATE_BUFFERED_SWAP)) == \
@@ -339,10 +342,10 @@ def test_a_screen_that_could_pair_its_points_is_not_called_inapplicable():
     and would say nothing.  Both the accepting and the rejecting applicable
     cases are checked, so the key cannot be keyed on `accepted` being empty."""
     ok = L.classify_pin_permutation_points(_POINTS, _GOLD,
-                                           _GATE_BUFFERED_SWAP, _LIB)
+                                           _GATE_BUFFERED_SWAP, native_library(_LIB))
     assert len(ok["accepted"]) == 2 and ok.get("not_applicable") is None
     bug = L.classify_pin_permutation_points(_POINTS, _GOLD, _GATE_REAL_BUG,
-                                            _LIB)
+                                            native_library(_LIB))
     assert bug["accepted"] == [] and bug["rejected"]
     assert bug.get("not_applicable") is None
 
@@ -351,6 +354,24 @@ def test_the_pairable_denominator_is_counted_per_point_not_per_netlist():
     """One pairable point is a real, if tiny, denominator: the screen DID look
     at something, so it must not be reported as having made no observation."""
     r = L.classify_pin_permutation_points(_POINTS + ["u.zz.A1"], _GOLD,
-                                          _GATE_BUFFERED_SWAP, _LIB)
+                                          _GATE_BUFFERED_SWAP, native_library(_LIB))
     assert any(x["point"] == "u.zz.A1" for x in r["rejected"])
     assert r.get("not_applicable") is None
+
+
+def test_transparent_buffer_proof_includes_physical_bus_pin():
+    library = native_library('''library(bus_identity) {
+      type (single_bit) {
+        base_type : array; data_type : bit;
+        bit_width : 1; bit_from : 0; bit_to : 0; downto : true;
+      }
+      cell (bus_buffer) {
+        bus (A) {
+          bus_type : single_bit;
+          pin ("A[0]") { direction : input; }
+        }
+        pin (Z) { direction : output; function : "A[0]"; }
+      }
+    }''')
+    cells = {str(cell.args[0]).strip('"'): cell for cell in library.children if cell.id == "cell"}
+    assert L.transparent_buffer_cells(cells) == {"bus_buffer": ("A[0]", "Z")}

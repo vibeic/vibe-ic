@@ -171,17 +171,34 @@ def compute(cut_netlist: Path, coverage_yml: Path, liberties=None, top=None,
     # nets can carry no test; we intersect its answer with Fault's uncovered
     # faults below.
     if directions is None:
-        # Same rule as the classifier's own `--liberty` merge: a liberty that
-        # names a cell but declares no pin DIRECTION for it (a `pg_pin`-only
-        # block) yields `{cell: {}}`, and under `dict.update` that emptiness
-        # would erase another liberty's real pin map purely because it sorted
-        # later. An emptied cell drops out of `classify()` entirely, taking its
-        # observability edges with it, which INFLATES the reported coverage.
-        directions = merge_source_records(
-            (au.parse_liberty_pin_directions(p.read_text(errors="replace"))
-             for p in (Path(lp) for lp in (liberties or [])) if p.is_file()),
-            on_conflict="richer",
-        )[0]
+        from libparse import LibertyParser
+        sources = []
+        for path in map(Path, liberties or []):
+            if not path.is_file() or not path.stat().st_size:
+                continue
+            with path.open(encoding="utf8") as stream:
+                try:
+                    library = LibertyParser(stream).ast
+                except RuntimeError as exc:
+                    return {"computed": False,
+                            "reason": f"native Liberty reader refused {path}: {exc}"}
+            cells = {}
+            for cell in ([library] if library.id == "cell" else library.children):
+                if cell.id != "cell":
+                    continue
+                pins, stack = {}, list(cell.children)
+                while stack:
+                    pin = stack.pop()
+                    if pin.id in ("pin", "bus"):
+                        direction = next((attr.value.strip('"') for attr in pin.children
+                                          if attr.id == "direction"), None)
+                        if direction is not None:
+                            pins[str(pin.args[0]).strip('"')] = direction.lower()
+                    if pin.id in ("bus", "bundle"):
+                        stack.extend(pin.children)
+                cells[str(cell.args[0]).strip('"')] = pins
+            sources.append(cells)
+        directions = merge_source_records(sources, on_conflict="richer")[0]
     else:
         directions = dict(directions)
     if not directions:

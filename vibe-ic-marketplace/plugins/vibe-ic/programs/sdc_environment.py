@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Design-declared input transitions and Liberty group helpers."""
+"""Design-declared input transitions."""
 
 from __future__ import annotations
 import math
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,29 +39,3 @@ def _design_input_transition(project: Path) -> Optional[Tuple[str, str]]:
                 if math.isfinite(number) and number > 0:
                     return f"{number:g}", f"{_DESIGN_TIER}{path}:{lineno}"
     return None
-
-
-def _liberty_blocks(text: str, kind: str) -> List[Tuple[str, str]]:
-    """Every ``kind ("name") { ... }`` group directly inside ``text``, with its
-    body, found by brace matching (Liberty groups nest; a regex cannot)."""
-    out: List[Tuple[str, str]] = []
-    for m in re.finditer(r"\b%s\s*\(\s*\"?([^\"()]*?)\"?\s*\)\s*\{" % kind, text):
-        depth, i = 1, m.end()
-        while depth and i < len(text):
-            depth += {"{": 1, "}": -1}.get(text[i], 0)
-            i += 1
-        out.append((m.group(1).strip(), text[m.end():i - 1]))
-    return out
-
-
-def _own_attrs(body: str) -> str:
-    """A group's own simple attributes: its body with every nested group cut."""
-    out, depth = [], 0
-    for ch in body:
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-        elif depth == 0:
-            out.append(ch)
-    return "".join(out)

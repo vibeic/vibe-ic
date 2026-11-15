@@ -232,7 +232,7 @@ def receiver_ring(tmp_path, monkeypatch):
                              for master, (bond, _) in feeds.items()}},
                "libs": [liberty], "root": str(tmp_path), "pdk": "neutral",
                "verilog": [model], "conflicts": {},
-               "cells": chip.pads.parse_liberty_pad_cells(liberty.read_text())}
+               "cells": chip.electrical.merge_liberty_pad_cells([liberty])[0]}
     native = {"VDD_PIN": "VDD", "GND_PIN": "VSS", "LIB": {"*": [str(core)]},
               "PDK": "neutral", "STD_CELL_LIBRARY": "neutral_std", "PAD_VERILOG_MODELS": [str(model)]}
     ports = [{"name": "din", "direction": "input", "width": 1, "indexed": False}]

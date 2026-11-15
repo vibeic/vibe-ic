@@ -584,110 +584,71 @@ def _find_hspice_dir(project: Path) -> Optional[Path]:
 
 # ─────────────────────── liberty NLDM parsing (pure) ───────────────────────
 
-def parse_liberty_header(text: str) -> dict:
-    """Parse the library-level unit + threshold attributes (pure)."""
-    def _num(pat, default=None):
-        m = re.search(pat, text)
-        return float(m.group(1)) if m else default
-
-    tu = re.search(r'time_unit\s*:\s*"?\s*([\d.]+)\s*(ns|ps|us|s)"?', text)
-    tu_scale = 1.0  # value → ns
-    if tu:
-        base, unit = float(tu.group(1)), tu.group(2)
-        tu_scale = {"s": 1e9, "us": 1e3, "ns": 1.0, "ps": 1e-3}[unit] * base
-    cap = re.search(
-        r"capacitive_load_unit\s*\(\s*([\d.]+)\s*,\s*(ff|pf|nf)\s*\)",
-        text, re.IGNORECASE)
-    cap_scale_pf = 1.0
-    if cap:
-        cap_scale_pf = float(cap.group(1)) * {
-            "ff": 1e-3, "pf": 1.0, "nf": 1e3,
-        }[cap.group(2).lower()]
+def correlation_conditions(library) -> dict:
+    """The selected native library's units and correlation operating conditions."""
+    attributes = {child.id: child.value.strip().strip('"')
+                  for child in library.children if child.value}
+    time_scale = 1.0
+    time = attributes.get("time_unit", "").replace(" ", "")
+    for suffix, factor in (("ns", 1), ("ps", 1e-3), ("us", 1e3), ("s", 1e9)):
+        if time.lower().endswith(suffix):
+            time_scale = float(time[:-len(suffix)]) * factor
+            break
+    cap = next((child for child in library.children
+                if child.id == "capacitive_load_unit"), None)
+    cap_scale = 1.0
+    if cap is not None:
+        factor = {"ff": 1e-3, "pf": 1.0, "nf": 1e3}.get(cap.args[1].strip().strip('"').lower())
+        if factor is not None:
+            cap_scale = float(cap.args[0]) * factor
     return {
-        "time_unit_ns": tu_scale,
-        "cap_unit_pf": cap_scale_pf,
-        "slew_lower_rise": _num(r"slew_lower_threshold_pct_rise\s*:\s*([\d.]+)", 30.0),
-        "slew_upper_rise": _num(r"slew_upper_threshold_pct_rise\s*:\s*([\d.]+)", 70.0),
-        "slew_lower_fall": _num(r"slew_lower_threshold_pct_fall\s*:\s*([\d.]+)", 30.0),
-        "slew_upper_fall": _num(r"slew_upper_threshold_pct_fall\s*:\s*([\d.]+)", 70.0),
-        "input_threshold_rise": _num(r"input_threshold_pct_rise\s*:\s*([\d.]+)", 50.0),
-        "input_threshold_fall": _num(r"input_threshold_pct_fall\s*:\s*([\d.]+)", 50.0),
-        "output_threshold_rise": _num(r"output_threshold_pct_rise\s*:\s*([\d.]+)", 50.0),
-        "output_threshold_fall": _num(r"output_threshold_pct_fall\s*:\s*([\d.]+)", 50.0),
-        "slew_derate": _num(r"slew_derate_from_library\s*:\s*([\d.]+)", 1.0),
-        "nom_voltage": _num(r"nom_voltage\s*:\s*([\d.]+)", 1.8),
-        "nom_temperature": _num(r"nom_temperature\s*:\s*([\d.\-]+)", 25.0),
+        "time_unit_ns": time_scale,
+        "cap_unit_pf": cap_scale,
+        **{field: float(attributes.get(attribute, default))
+           for field, attribute, default in (
+               ("slew_lower_rise", "slew_lower_threshold_pct_rise", 30.0),
+               ("slew_upper_rise", "slew_upper_threshold_pct_rise", 70.0),
+               ("slew_lower_fall", "slew_lower_threshold_pct_fall", 30.0),
+               ("slew_upper_fall", "slew_upper_threshold_pct_fall", 70.0),
+               ("input_threshold_rise", "input_threshold_pct_rise", 50.0),
+               ("input_threshold_fall", "input_threshold_pct_fall", 50.0),
+               ("output_threshold_rise", "output_threshold_pct_rise", 50.0),
+               ("output_threshold_fall", "output_threshold_pct_fall", 50.0),
+               ("slew_derate", "slew_derate_from_library", 1.0),
+               ("nom_voltage", "nom_voltage", 1.8),
+               ("nom_temperature", "nom_temperature", 25.0))},
     }
 
 
-def _match_brace_block(text: str, start: int) -> str:
-    """Return the substring from the '{' at/after `start` to its match."""
-    i = text.index("{", start)
-    depth, j = 0, i
-    while j < len(text):
-        if text[j] == "{":
-            depth += 1
-        elif text[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[i:j + 1]
-        j += 1
-    return text[i:]
+def _signal_pins(cell):
+    groups = list(cell.children)
+    while groups:
+        node = groups.pop(0)
+        if node.id == "pin":
+            for name in node.args:
+                yield name.strip().strip('"'), node
+        elif node.id in ("bus", "bundle"):
+            groups[0:0] = node.children
 
 
-def extract_cell_block(text: str, cell: str) -> Optional[str]:
-    """Return the `cell (CELL) { ... }` block text (pure)."""
-    from _pad_ring import _liberty_group_body
-
-    name = re.escape(cell)
-    tokens = re.finditer(
-        r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|'
-        r'(?P<cell>\bcell\s*\(\s*(?:"' + name + r'"|' + name + r')\s*\)\s*\{)',
-        text, re.S)
-    m = next((token for token in tokens if token.lastgroup == 'cell'), None)
-    if not m:
+def _nldm_grid(table) -> Optional[dict]:
+    """Numeric samples for the existing interpolation, from a native table."""
+    samples = {child.id: [[float(value) for value in row.strip().strip('"').replace("\\\n", "").split(',')
+                          if value.strip()] for row in child.args]
+               for child in table.children if child.id in ("index_1", "index_2", "values")}
+    if not all(samples.get(key) for key in ("index_1", "index_2", "values")):
         return None
-    return '{' + _liberty_group_body(text, m.end() - 1) + '}'
+    return {"index_1": samples["index_1"][0], "index_2": samples["index_2"][0],
+            "values": samples["values"]}
 
 
-def _parse_index(block: str, name: str) -> Optional[List[float]]:
-    m = re.search(name + r'\s*\(\s*"([^"]*)"\s*\)', block)
-    if not m:
-        return None
-    return [float(x) for x in m.group(1).split(",") if x.strip()]
-
-
-def parse_nldm_table(block: str, table: str) -> Optional[dict]:
-    """Parse a `<table>(...) { index_1(..) index_2(..) values(..) }` NLDM
-    lookup table into {index_1, index_2, values:[[...]]}. `block` is a
-    timing()/cell block substring. Values are in the liberty time unit (pure)."""
-    m = re.search(table + r"\s*\([^)]*\)\s*\{", block)
-    if not m:
-        return None
-    tb = _match_brace_block(block, m.start())
-    idx1 = _parse_index(tb, "index_1")
-    idx2 = _parse_index(tb, "index_2")
-    vm = re.search(r"values\s*\((.*?)\)\s*;", tb, re.DOTALL)
-    if not (idx1 and idx2 and vm):
-        return None
-    rows = re.findall(r'"([^"]*)"', vm.group(1))
-    values = [[float(x) for x in r.split(",") if x.strip()] for r in rows]
-    return {"index_1": idx1, "index_2": idx2, "values": values}
-
-
-def liberty_pins(block: str) -> Tuple[List[str], List[str]]:
-    """(input_pins, output_pins) from a cell block (pure)."""
-    ins, outs = [], []
-    for pm in re.finditer(r'\bpin\s*\(\s*(?:"([^"\n]+)"|(\w+))\s*\)\s*\{', block):
-        pb = _match_brace_block(block, pm.start())
-        d = re.search(r'\bdirection\s*:\s*(?:"(\w+)"|(\w+))\s*;', pb)
-        direction = (d.group(1) or d.group(2)) if d else None
-        name = pm.group(1) or pm.group(2)
-        if direction == "input":
-            ins.append(name)
-        elif direction == "output":
-            outs.append(name)
-    return ins, outs
+def cell_interface(cell) -> Tuple[List[str], List[str]]:
+    """The input and output pins the native cell declares."""
+    pins = [(name, next((child.value.strip().strip('"') for child in pin.children
+                        if child.id == "direction"), None))
+            for name, pin in _signal_pins(cell)]
+    return ([name for name, direction in pins if direction == "input"],
+            [name for name, direction in pins if direction == "output"])
 
 
 def bilinear(index_1: List[float], index_2: List[float],
@@ -735,14 +696,8 @@ def _local_grid_values(table: dict, x: float, y: float) -> List[float]:
             values[i1][j0], values[i1][j1]]
 
 
-def _timing_blocks(cell_block: str) -> List[str]:
-    out = []
-    for m in re.finditer(r"\btiming\s*\([^)]*\)\s*\{", cell_block or ""):
-        out.append(_match_brace_block(cell_block, m.start()))
-    return out
 
-
-def derive_liberty_path_tolerance(liberty_text: str, stages: List[dict],
+def derive_liberty_path_tolerance(libraries, stages: List[dict],
                                   expected_ns: float) -> Optional[dict]:
     """Derive path tolerance from the exact NLDM grid cells STA sampled.
 
@@ -753,25 +708,33 @@ def derive_liberty_path_tolerance(liberty_text: str, stages: List[dict],
     """
     if expected_ns <= 0 or not stages:
         return None
-    hdr = parse_liberty_header(liberty_text)
+    hdr = correlation_conditions(libraries[0])
     contributions = []
     total_uncertainty_ns = 0.0
     for stage in stages:
-        cell_block = extract_cell_block(liberty_text, stage["cell"])
+        cell_block = next((cell for library in libraries for cell in library.children
+                           if cell.id == "cell" and cell.args[0].strip().strip('"') == stage["cell"]), None)
         if not cell_block:
             return None
         related = stage["toggle_pin"]
         timing = None
-        for block in _timing_blocks(cell_block):
-            rel = re.search(r'related_pin\s*:\s*"?([^";]+)', block)
-            if rel and related in rel.group(1).split():
-                timing = block
+        for _, pin in _signal_pins(cell_block):
+            for block in pin.children:
+                if block.id != "timing":
+                    continue
+                rel = next((child.value.strip().strip('"') for child in block.children
+                            if child.id == "related_pin"), "")
+                if related in rel.split():
+                    timing = block
+                    break
+            if timing is not None:
                 break
         if timing is None:
             return None
         table_name = "cell_fall" if stage.get("transition") == "fall" \
             else "cell_rise"
-        table = parse_nldm_table(timing, table_name)
+        table_node = next((child for child in timing.children if child.id == table_name), None)
+        table = _nldm_grid(table_node) if table_node is not None else None
         if not table:
             return None
         slew = stage.get("input_slew_ns")
@@ -968,7 +931,7 @@ def deck_side_input_state(stage: dict, cell_block: str) -> Dict[str, int]:
     deck and this reader cannot disagree about what was simulated. Only liberty
     INPUT pins are in the result: supplies are not part of a `when`.
     """
-    ins, _outs = liberty_pins(cell_block)
+    ins, _outs = cell_interface(cell_block)
     state: Dict[str, int] = {}
     for pin in ins:
         if pin == stage.get("toggle_pin"):
@@ -981,7 +944,7 @@ def deck_side_input_state(stage: dict, cell_block: str) -> Dict[str, int]:
     return state
 
 
-def stage_nldm_table(liberty_text: str, stage: dict
+def stage_nldm_table(libraries, stage: dict
                      ) -> Optional[Tuple[str, dict]]:
     """(table_name, table) for the arc this stage's toggling pin drives.
 
@@ -1024,7 +987,8 @@ def stage_nldm_table(liberty_text: str, stage: dict
     the first-match behaviour is kept unchanged, which is every cell the old
     code was right about.
     """
-    cell_block = extract_cell_block(liberty_text, stage["cell"])
+    cell_block = next((cell for library in libraries for cell in library.children
+                           if cell.id == "cell" and cell.args[0].strip().strip('"') == stage["cell"]), None)
     if not cell_block:
         return None
     related = stage["toggle_pin"]
@@ -1032,81 +996,80 @@ def stage_nldm_table(liberty_text: str, stage: dict
                   else "cell_rise")
     state = deck_side_input_state(stage, cell_block)
     candidates: List[Tuple[str, dict]] = []
-    for block in _timing_blocks(cell_block):
-        rel = re.search(r'related_pin\s*:\s*"?([^";]+)', block)
-        if not (rel and related in rel.group(1).split()):
-            continue
-        table = parse_nldm_table(block, table_name)
-        if not table:
-            continue
-        when = re.search(r'when\s*:\s*"([^"]*)"', block)
-        if when is not None and state:
-            if evaluate_when(when.group(1), state) is True:
-                return table_name, table      # the arc the deck stimulated
-        candidates.append((table_name, table))
+    for _, pin in _signal_pins(cell_block):
+        for block in pin.children:
+            if block.id != "timing":
+                continue
+            attributes = {child.id: child.value.strip().strip('"')
+                          for child in block.children if child.value}
+            if related not in attributes.get("related_pin", "").split():
+                continue
+            node = next((child for child in block.children if child.id == table_name), None)
+            table = _nldm_grid(node) if node is not None else None
+            if not table:
+                continue
+            when = attributes.get("when")
+            if when is not None and state:
+                if evaluate_when(when, state) is True:
+                    return table_name, table
+            candidates.append((table_name, table))
     return candidates[0] if candidates else None
 
 
-def native_reference_grid(liberty_text: str, stage: dict, hdr: dict) -> dict:
+def native_reference_grid(library, stage: dict, hdr: dict) -> dict:
     """The exact output/condition arc and nonzero original bilinear points.
 
     The side state comes from the executed WPS deck, never the legacy
     reference builder's tie heuristic. Unknown or conflicting arcs are not
     a basis on which to change a design comparison.
     """
-    cell = extract_cell_block(liberty_text, stage['cell'])
+    cell = next((cell for cell in library.children if cell.id == 'cell'
+                 and cell.args[0].strip().strip('"') == stage['cell']), None)
     if not cell:
         raise ValueError('reference cell absent from selected Liberty')
-    inputs, outputs = liberty_pins(cell)
+    inputs, outputs = cell_interface(cell)
     related, output = stage['toggle_pin'], stage['out_pin']
     state = stage['side_inputs']
     if (related not in inputs or output not in outputs
             or set(state) != set(inputs) - {related}
             or any(type(v) is not int or v not in (0, 1) for v in state.values())):
         raise ValueError('reference input/output or side-input state is incomplete')
-    input_name = re.escape(related)
-    input_match = re.search(r'\bpin\s*\(\s*(?:"' + input_name + r'"|' + input_name
-                            + r')\s*\)\s*\{', cell)
-    input_block = _match_brace_block(cell, input_match.start())
-    attribute = r'\bdriver_waveform_' + stage['input_transition'] + r'\s*:'
-    binding = re.search(attribute + r'\s*(?:"([^"\n]+)"|([^"\s;]+))\s*;', input_block)
+    pins = dict(_signal_pins(cell))
+    binding = next((child.value.strip().strip('"') for child in pins[related].children
+                    if child.id == 'driver_waveform_' + stage['input_transition']), None)
     ndw = None
-    if binding:
-        name = binding.group(1) or binding.group(2)
-        for match in re.finditer(r'\bnormalized_driver_waveform\s*\([^)]*\)\s*\{', liberty_text):
-            block = _match_brace_block(liberty_text, match.start())
-            if re.search(r'\bdriver_waveform_name\s*:\s*(?:"' + re.escape(name)
-                         + r'"|' + re.escape(name) + r')\s*;', block):
-                ndw = name
+    if binding is not None:
+        for group in library.children:
+            if group.id == 'normalized_driver_waveform' and any(
+                    child.id == 'driver_waveform_name' and child.value.strip().strip('"') == binding
+                    for child in group.children):
+                ndw = binding
                 break
-    if re.search(attribute, input_block) and ndw is None:
-        raise ValueError('selected input pin/edge driver waveform is unresolved')
-    # A missing optional pin binding selects WritePathSpice's native ramp.
-    # The native reference runner owns that stimulus and its Liberty slew rules.
-    output_name = re.escape(output)
-    match = re.search(r'\bpin\s*\(\s*(?:"' + output_name + r'"|' + output_name
-                      + r')\s*\)\s*\{', cell)
-    pin_block = _match_brace_block(cell, match.start())
+        if ndw is None:
+            raise ValueError('selected input pin/edge driver waveform is unresolved')
     table_name = 'cell_' + stage['transition']
     wanted_sense = ('positive_unate' if stage['input_transition'] == stage['transition']
                     else 'negative_unate')
     conditional, defaults = [], []
-    for block in _timing_blocks(pin_block):
-        rel = re.search(r'related_pin\s*:\s*"?([^";]+)', block)
-        sense = re.search(r'\btiming_sense\s*:\s*(?:"(\w+)"|(\w+))\s*;', block)
-        if not (rel and rel.group(1).split() == [related] and sense
-                and (sense.group(1) or sense.group(2)) in (wanted_sense, 'non_unate')):
+    for block in pins[output].children:
+        if block.id != 'timing':
             continue
-        table = parse_nldm_table(block, table_name)
+        attributes = {child.id: child.value.strip().strip('"')
+                      for child in block.children if child.value}
+        if (attributes.get('related_pin', '').split() != [related]
+                or attributes.get('timing_sense') not in (wanted_sense, 'non_unate')):
+            continue
+        node = next((child for child in block.children if child.id == table_name), None)
+        table = _nldm_grid(node) if node is not None else None
         if not table:
             continue
-        when = re.search(r'when\s*:\s*"([^"]*)"', block)
-        if when:
-            active = evaluate_when(when.group(1), state)
+        when = attributes.get('when')
+        if when is not None:
+            active = evaluate_when(when, state)
             if active is None:
                 raise ValueError('reference conditional arc is undecidable')
             if active:
-                conditional.append((when.group(1), table))
+                conditional.append((when, table))
         else:
             defaults.append(('', table))
     choices = conditional or defaults
@@ -1162,8 +1125,8 @@ def _native_pdk_characterisation(sources: dict, stages: List[dict], runner) -> d
     for index, stage in enumerate(stages):
         try:
             source = sources[index]
-            hdr = parse_liberty_header(source['text'])
-            grid = native_reference_grid(source['text'], stage, hdr)
+            hdr = correlation_conditions(source['library'])
+            grid = native_reference_grid(source['library'], stage, hdr)
             measured_points = []
             point_records = []
             for point in grid['points']:
@@ -1250,7 +1213,7 @@ def native_path_comparison(row: dict) -> dict:
 
 
 def measure_pdk_characterisation(
-        container: str, sources: dict, subckts: dict, liberty_text: str,
+        container: str, sources: dict, subckts: dict, libraries,
         stages: List[dict], out_dir: Path, hdr: dict, *, reference_runner=None) -> dict:
     """Measure the PDK's liberty<->model characterisation ratio per distinct
     cell of the path, each on its OWN single-stage deck at a liberty grid point.
@@ -1275,7 +1238,7 @@ def measure_pdk_characterisation(
         if cell in seen:
             continue
         seen.add(cell)
-        found = stage_nldm_table(liberty_text, stage)
+        found = stage_nldm_table(libraries, stage)
         if not found:
             incomplete.append({"cell": cell,
                                "reason": "no NLDM table for this arc"})
@@ -1667,16 +1630,27 @@ def run_commercial_pdk_cell_correlation(
     if _resolve_ngspice(container) is None:
         return None
 
-    lib_text = liberty.read_text(errors="replace")
-    hdr = parse_liberty_header(lib_text)
-    cblock = extract_cell_block(lib_text, cell)
+    from libparse import LibertyParser
+    with liberty.open() as stream:
+        library = LibertyParser(stream).ast
+    libraries = [library]
+    hdr = correlation_conditions(library)
+    cblock = next((node for node in library.children if node.id == "cell"
+                   and node.args[0].strip().strip('"') == cell), None)
     if not cblock:
         return None
-    cell_rise = parse_nldm_table(cblock, "cell_rise")
-    cell_fall = parse_nldm_table(cblock, "cell_fall")
+    tables = {}
+    for _, pin in _signal_pins(cblock):
+        for timing in pin.children:
+            if timing.id == "timing":
+                for child in timing.children:
+                    if child.id in ("cell_rise", "cell_fall"):
+                        tables.setdefault(child.id, child)
+    cell_rise = _nldm_grid(tables["cell_rise"]) if "cell_rise" in tables else None
+    cell_fall = _nldm_grid(tables["cell_fall"]) if "cell_fall" in tables else None
     if not (cell_rise and cell_fall):
         return None
-    ins, outs = liberty_pins(cblock)
+    ins, outs = cell_interface(cblock)
     in_pin = ins[0] if ins else "A"
     out_pin = outs[0] if outs else "Y"
 
@@ -1874,23 +1848,14 @@ def cell_inverts(cell: str) -> bool:
     return bool(_INVERTING_RE.match(_cell_family(cell)))
 
 
-def is_sequential_cell(cell: str, liberty_text: str) -> bool:
-    """Read state declarations from this corner's cell, never its spelling."""
-    block = extract_cell_block(liberty_text, cell)
-    if block is None:
-        raise Refusal('LL_SPICE_LIBERTY_CELL_MISSING', cell)
-    depth = 0
-    for token in re.finditer(
-            r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|[{}]|'
-            r'(?P<state>\b(?:ff|latch|statetable)\s*\(|'
-            r'\bclock_gating_integrated_cell\s*:)', block, re.S):
-        if token[0] == '{':
-            depth += 1
-        elif token[0] == '}':
-            depth -= 1
-        elif depth == 1 and token.lastgroup == 'state':
-            return True
-    return False
+def is_sequential_cell(name: str, libraries) -> bool:
+    """Read state declarations from this corner's native cell."""
+    cell = next((cell for library in libraries for cell in library.children
+                 if cell.id == "cell" and cell.args[0].strip().strip('"') == name), None)
+    if cell is None:
+        raise Refusal('LL_SPICE_LIBERTY_CELL_MISSING', name)
+    return any(child.id in ("ff", "latch", "statetable", "clock_gating_integrated_cell")
+               for child in cell.children)
 
 
 def tie_value_for_cell(cell: str) -> str:
@@ -1968,7 +1933,7 @@ def parse_sta_path(text: str) -> Optional[dict]:
     }
 
 
-def sta_path_stitch_score(text: str, subckt_names: set, liberty_text: str) -> int:
+def sta_path_stitch_score(text: str, subckt_names: set, libraries) -> int:
     """How many stitchable COMBINATIONAL stages a report's critical path yields
     (pure) — used to pick, among candidate STA reports, the one that exposes the
     richest combinational path (a bare flop→port path scores 0)."""
@@ -1978,7 +1943,7 @@ def sta_path_stitch_score(text: str, subckt_names: set, liberty_text: str) -> in
     n = 0
     for r in p["rows"]:
         c = r["cell"]
-        if c in subckt_names and not is_sequential_cell(c, liberty_text) \
+        if c in subckt_names and not is_sequential_cell(c, libraries) \
                 and c.lower() not in ("in", "out"):
             n += 1
     return n
@@ -2065,15 +2030,10 @@ def parse_spef_caps(spef_text: str) -> dict:
     return caps
 
 
-def liberty_pin_cap(block: str, pin: str) -> Optional[float]:
-    """Input-pin `capacitance` (in the liberty cap unit, typ pF) from a cell
-    block (pure)."""
-    m = re.search(r"pin\s*\(\s*" + re.escape(pin) + r"\s*\)\s*\{", block)
-    if not m:
-        return None
-    pb = _match_brace_block(block, m.start())
-    cm = re.search(r"\bcapacitance\s*:\s*([\d.]+)", pb)
-    return float(cm.group(1)) if cm else None
+def input_capacitance(cell, name: str) -> Optional[float]:
+    """The declared physical input capacitance in its library's cap unit."""
+    return next((float(child.value) for pin, node in _signal_pins(cell) if pin == name
+                 for child in node.children if child.id == "capacitance"), None)
 
 
 def _find_pin_for_net(conns: dict, net: str) -> Optional[str]:
@@ -2085,7 +2045,7 @@ def _find_pin_for_net(conns: dict, net: str) -> Optional[str]:
 
 
 def resolve_path_stages(sta_path: dict, inst_map: dict, spef_caps: dict,
-                        subckt_names: set, liberty_text: str,
+                        subckt_names: set, libraries,
                         max_stages: int = 12) -> Optional[dict]:
     """Resolve the STA path into an ordered list of stitchable combinational
     stages with the FAITHFUL toggling input pin, output net, and net parasitic
@@ -2097,7 +2057,7 @@ def resolve_path_stages(sta_path: dict, inst_map: dict, spef_caps: dict,
     of stage i>0 the pin on stage-(i-1)'s output net (real fanin chaining)."""
     comb_rows = [r for r in sta_path["rows"]
                  if r["cell"] in subckt_names
-                 and not is_sequential_cell(r["cell"], liberty_text)
+                 and not is_sequential_cell(r["cell"], libraries)
                  and r["cell"].lower() not in ("in", "out")]
     total_comb = len(comb_rows)
     if total_comb == 0:
@@ -2168,9 +2128,10 @@ def resolve_path_stages(sta_path: dict, inst_map: dict, spef_caps: dict,
     ep_entry = inst_map.get(ep_tok)
     if ep_entry:
         ep_pin = _find_pin_for_net(ep_entry["conns"], stages[-1]["out_net"])
-        cblock = extract_cell_block(liberty_text, ep_entry["cell"]) \
+        cblock = next((cell for library in libraries for cell in library.children
+                       if cell.id == "cell" and cell.args[0].strip().strip('"') == ep_entry["cell"]), None) \
             if ep_pin else None
-        pc = liberty_pin_cap(cblock, ep_pin) if cblock else None
+        pc = input_capacitance(cblock, ep_pin) if cblock else None
         if pc:
             endpoint_load_pf += pc
     return {
@@ -2753,7 +2714,7 @@ def _is_fresh(path: Path, not_before: Optional[float]) -> bool:
 
 
 def _pick_sta_report(project: Path, subckt_names: set,
-                     not_before: Optional[float] = None, *, liberty_text: str) -> Optional[Path]:
+                     not_before: Optional[float] = None, *, libraries) -> Optional[Path]:
     """Pick the STA report whose critical path exposes the most stitchable
     combinational stages, and — AMONG REPORTS THAT TIE — the one that STATES
     the operating point it timed at.
@@ -2831,7 +2792,7 @@ def _pick_sta_report(project: Path, subckt_names: set,
         # 2026-09-21: three arms published a number no arm computed).
         if not _is_fresh(c, not_before):
             continue
-        score = (sta_path_stitch_score(text, subckt_names, liberty_text),
+        score = (sta_path_stitch_score(text, subckt_names, libraries),
                  sta_path_states_its_operating_point(text))
         if score[0] > 0 and score > best_score:
             best, best_score = c, score
@@ -2840,7 +2801,7 @@ def _pick_sta_report(project: Path, subckt_names: set,
 
 def post_route_basis_refusal(project: Path,
                              subckt_names: set,
-                             not_before: Optional[float] = None, *, liberty_text: str) -> Optional[str]:
+                             not_before: Optional[float] = None, *, libraries) -> Optional[str]:
     """Why no report was eligible, in the run's own terms — or None when one
     was.
 
@@ -2893,7 +2854,7 @@ def post_route_basis_refusal(project: Path,
                 f"{listing}. Refusing rather than falling back on a pre-layout "
                 f"estimate, which would correlate a post-layout deck against a "
                 f"no-parasitics basis and charge the difference to the design")
-    if not any(sta_path_stitch_score(t, subckt_names, liberty_text) > 0 for _c, t in eligible):
+    if not any(sta_path_stitch_score(t, subckt_names, libraries) > 0 for _c, t in eligible):
         names = ", ".join(c.name for c, _t in eligible)
         return (f"no post-route STA basis with a stitchable path: "
                 f"{len(eligible)} post-route report(s) carry the right basis "
@@ -2941,9 +2902,12 @@ def run_commercial_pdk_path_correlation(
 
     cells_text = cells_spice.read_text(errors="replace")
     subckt_names = set(re.findall(r"(?im)^\.SUBCKT\s+(\S+)", cells_text))
-    lib_text = liberty.read_text(errors="replace")
+    from libparse import LibertyParser
+    with liberty.open() as stream:
+        library = LibertyParser(stream).ast
+    libraries = [library]
     sta_rpt = _pick_sta_report(project, subckt_names,
-                               this_run_layout_mtime(project), liberty_text=lib_text)
+                               this_run_layout_mtime(project), libraries=libraries)
     if not sta_rpt:
         return None
     sta_path = parse_sta_path(sta_rpt.read_text(errors="replace"))
@@ -2953,7 +2917,7 @@ def run_commercial_pdk_path_correlation(
     inst_map = parse_verilog_instances(netlist.read_text(errors="replace"))
     spef_caps = parse_spef_caps(spef.read_text(errors="replace"))
     resolved = resolve_path_stages(sta_path, inst_map, spef_caps,
-                                   subckt_names, lib_text, max_stages)
+                                   subckt_names, libraries, max_stages)
     if not resolved:
         return None
 
@@ -2966,7 +2930,7 @@ def run_commercial_pdk_path_correlation(
                 return None
             subckts[st["cell"]] = sub
 
-    hdr = parse_liberty_header(lib_text)
+    hdr = correlation_conditions(library)
     vdd = hdr["nom_voltage"] or 1.8
     vth = vdd * (hdr["output_threshold_fall"] / 100.0)
     temp_c = hdr["nom_temperature"]
@@ -3203,7 +3167,7 @@ def run_installed_pdk_path_correlation(project: Path, liberty_path: str,
         doc = pst.run_current_step30(project, image, Path(root), pdk, paths=paths,
                                     sta_step_dir=folder)
         return {'status': 'RAN', 'verdict': doc['verdict'], 'report': doc}
-    except (lc.Refusal, OSError, ValueError, KeyError, TypeError) as exc:
+    except (lc.Refusal, OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         reason = str(exc)
         if getattr(exc, 'code', None) == 'LL_STAPOSTPNR_STATE_ABSENT':
             excluded = _unverified_session_candidates(project)
@@ -3390,7 +3354,7 @@ def _run_opensta_in(container: str, cwd_dir: str, tcl_path: str,
 
 def _stitch_sim_correlate_path(
     sta_path: dict, inst_map: dict, spef_caps: dict, subckt_names: set,
-    cells_text: str, lib_text: str, hdr: dict, shim: Path, container: str,
+    cells_text: str, libraries, hdr: dict, shim: Path, container: str,
     corner: str, slew_ns: float, max_stages: int, hspice_dir: Path,
     out_dir: Path, tag: str,
 ) -> dict:
@@ -3409,7 +3373,7 @@ def _stitch_sim_correlate_path(
         return {**base, "verdict": "SKIP",
                 "skip_reason": "non_positive_sta_delay"}
     resolved = resolve_path_stages(sta_path, inst_map, spef_caps,
-                                   subckt_names, lib_text, max_stages)
+                                   subckt_names, libraries, max_stages)
     if not resolved:
         return {**base, "verdict": "SKIP",
                 "skip_reason": "no_stitchable_combinational_stage"}
@@ -3527,8 +3491,11 @@ def run_commercial_pdk_topN_path_correlation(
 
     cells_text = cells_spice.read_text(errors="replace")
     subckt_names = set(re.findall(r"(?im)^\.SUBCKT\s+(\S+)", cells_text))
-    lib_text = liberty.read_text(errors="replace")
-    hdr = parse_liberty_header(lib_text)
+    from libparse import LibertyParser
+    with liberty.open() as stream:
+        library = LibertyParser(stream).ast
+    libraries = [library]
+    hdr = correlation_conditions(library)
     netlist_text = netlist.read_text(errors="replace")
     inst_map = parse_verilog_instances(netlist_text)
     spef_caps = parse_spef_caps(spef.read_text(errors="replace"))
@@ -3558,7 +3525,7 @@ def run_commercial_pdk_topN_path_correlation(
     # ── fallback: single best pre-existing report (opensta absent) ──
     if not sta_paths:
         rpt = _pick_sta_report(project, subckt_names,
-                               this_run_layout_mtime(project), liberty_text=lib_text)
+                               this_run_layout_mtime(project), libraries=libraries)
         if rpt:
             p = parse_sta_path(rpt.read_text(errors="replace"))
             if p and p["path_delay_ns"] > 0:
@@ -3571,7 +3538,7 @@ def run_commercial_pdk_topN_path_correlation(
     per_path: List[dict] = []
     for i, sp in enumerate(sta_paths):
         res = _stitch_sim_correlate_path(
-            sp, inst_map, spef_caps, subckt_names, cells_text, lib_text, hdr,
+            sp, inst_map, spef_caps, subckt_names, cells_text, libraries, hdr,
             shim, container, corner, slew_ns, max_stages, hspice_dir, out_dir,
             tag=f"top{i}")
         res["rank"] = i
@@ -3723,7 +3690,7 @@ def run_audit(project: Path, run_spice: bool = True,
             result.passed = False
             result.summary.update({'pass': False, 'verdict': 'FAIL',
                                    'correlation_verdict': verdict})
-    except (pst.Refusal, OSError, ValueError, KeyError, TypeError) as exc:
+    except (pst.Refusal, OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         result.passed = False
         result.summary = {'skipped': False, 'pass': False, 'measurement': 'NOT_MEASURED',
                           'current_binding': 'REFUSED', 'reason': str(exc)}

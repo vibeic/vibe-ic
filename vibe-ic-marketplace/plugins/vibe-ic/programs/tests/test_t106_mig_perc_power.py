@@ -19,6 +19,7 @@ contract = importlib.import_module('librelane_contract')
 postroute = importlib.import_module('librelane_postroute')
 sgs = importlib.import_module('sdf_gate_sim')
 pst = importlib.import_module('path_spice_tool')
+from programs.tests._native_liberty_fixture import library as native_library
 power = importlib.import_module('_ppa.power')
 
 CORNERS = ('nom_tt_025C_5v00', 'max_ss_125C_4v50', 'max_ff_n40C_5v50')
@@ -511,9 +512,9 @@ d57 VSS n0 diode_pd2nw_06v0 m=1.0 area=230.4e-15
 
 def test_supply_ports_fold_only_at_the_declared_voltage_and_rail_only_elements_go(tmp_path):
     src = write(tmp_path / 'cells.spice', CELL_SPICE)
-    volts = pst.supply_voltages(['voltage_map(VNW, 5);\nvoltage_map(VDD, 5);\n'
-                                 'voltage_map(VSS, 0);\nvoltage_map(VPW, 0);',
-                                 'power_rail("DVDD",5.000000);\npower_rail("DVSS",0.000000);'])
+    volts = pst.supply_voltages([native_library('library(main) { voltage_map(VNW, 5);\nvoltage_map(VDD, 5);\n'
+                                 'voltage_map(VSS, 0);\nvoltage_map(VPW, 0); }'),
+                                 native_library('library(extra) { operating_conditions(nom) { power_rail("DVDD",5.000000);\npower_rail("DVSS",0.000000); } }')])
     out = pst.fold_subckts([src], volts, 'VDD', 'VSS', tmp_path / 'folded.spice')
     text = (tmp_path / 'folded.spice').read_text()
     assert '.subckt cells__inv_1 I ZN VDD VSS' in text

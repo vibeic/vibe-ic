@@ -865,43 +865,6 @@ def _parse_netlist_instances(text: str) -> Dict[str, Tuple[str, Dict[str, str]]]
     return out
 
 
-def _brace_block(text: str, start: int) -> Tuple[str, int]:
-    """Body of the `{ ... }` block whose opening brace precedes `start`."""
-    depth, i, n = 1, start, len(text)
-    while i < n and depth:
-        c = text[i]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-        i += 1
-    return text[start:i - 1 if depth == 0 else i], i
-
-
-_LIB_CELL_RE = re.compile(r"\bcell\s*\(\s*\"?([\w$.]+)\"?\s*\)\s*\{")
-_LIB_PIN_RE = re.compile(r"\bpin\s*\(\s*\"?([\w$\[\]]+)\"?\s*\)\s*\{")
-
-
-def _parse_liberty_pins(text: str) -> Dict[str, Dict[str, object]]:
-    """{cell: {"inputs": [pin, ...], "outputs": {pin: function_or_None}}}."""
-    cells: Dict[str, Dict[str, object]] = {}
-    for m in _LIB_CELL_RE.finditer(text or ""):
-        body, _ = _brace_block(text, m.end())
-        inputs: List[str] = []
-        outputs: Dict[str, Optional[str]] = {}
-        for pm in _LIB_PIN_RE.finditer(body):
-            pbody, _ = _brace_block(body, pm.end())
-            dm = re.search(r"\bdirection\s*:\s*\"?(\w+)", pbody)
-            d = dm.group(1).lower() if dm else ""
-            if d == "input":
-                inputs.append(pm.group(1))
-            elif d == "output":
-                fm = re.search(r"\bfunction\s*:\s*\"([^\"]*)\"", pbody)
-                outputs[pm.group(1)] = fm.group(1) if fm else None
-        cells[m.group(1)] = {"inputs": inputs, "outputs": outputs}
-    return cells
-
-
 class _LibertyFn:
     """Evaluate a Liberty boolean `function` string under a pin->bool env.
     Precedence (low -> high): `|`/`+`, `&`/`*`/juxtaposition, `^`, `!`/`'`.
@@ -978,7 +941,7 @@ class _LibertyFn:
         return bool(env[t])                      # KeyError on a state variable
 
 
-def transparent_buffer_cells(lib: Dict[str, Dict[str, object]]
+def transparent_buffer_cells(lib: Dict[str, object]
                              ) -> Dict[str, Tuple[str, str]]:
     """{cell: (in_pin, out_pin)} for every Liberty cell PROVEN to be a
     non-inverting buffer.
@@ -990,8 +953,23 @@ def transparent_buffer_cells(lib: Dict[str, Dict[str, object]]
     PDK-agnostic).  An inverter fails the truth table and is never returned."""
     out: Dict[str, Tuple[str, str]] = {}
     for cell, d in (lib or {}).items():
-        ins = list(d.get("inputs") or [])
-        outs = dict(d.get("outputs") or {})
+        ins, outs = [], {}
+        pending = list(reversed(d.children))
+        pins = []
+        while pending:
+            node = pending.pop()
+            if node.id == "pin":
+                pins.append(node)
+            elif node.id in ("bus", "bundle"):
+                pending.extend(reversed(node.children))
+        for pin in pins:
+            attrs = {attr.id: attr.value.strip('"') for attr in pin.children
+                     if attr.id in ("direction", "function")}
+            name = str(pin.args[0]).strip('"')
+            if attrs.get("direction") == "input":
+                ins.append(name)
+            elif attrs.get("direction") == "output":
+                outs[name] = attrs.get("function")
         if len(ins) != 1 or len(outs) != 1:
             continue
         ip = ins[0]
@@ -1170,7 +1148,7 @@ def build_pin_correspondence_renames(
 
 def output_buffer_path(downstream: str, upstream: str,
                        instances: Dict[str, Tuple[str, Dict[str, str]]],
-                       lib: Dict[str, Dict[str, object]],
+                       lib: Dict[str, object],
                        buffers: Dict[str, Tuple[str, str]]
                        ) -> Optional[List[Dict[str, str]]]:
     """Prove an output attachment through a unique transparent driver chain.
@@ -1185,7 +1163,17 @@ def output_buffer_path(downstream: str, upstream: str,
         return None
     drivers: Dict[str, List[Tuple[str, str, Dict[str, str]]]] = {}
     for inst, (cell, pins) in instances.items():
-        outputs = lib[cell].get("outputs", {}) if cell in lib else pins
+        if cell in lib:
+            outputs, pending = [], list(reversed(lib[cell].children))
+            while pending:
+                node = pending.pop()
+                if node.id == "pin" and any(attr.id == "direction" and attr.value.strip('"') == "output"
+                                            for attr in node.children):
+                    outputs.append(str(node.args[0]).strip('"'))
+                elif node.id in ("bus", "bundle"):
+                    pending.extend(reversed(node.children))
+        else:
+            outputs = pins
         for pin in outputs:
             net = pins.get(pin)
             if net:
@@ -1264,7 +1252,7 @@ def _gold_instances_flattened(gold_text: str,
 
 
 def classify_pin_permutation_points(names: List[str], gold_text: str,
-                                    gate_text: str, liberty_text: str,
+                                    gate_text: str, library,
                                     gold_core_flatten: Optional[Tuple[str, str, str]] = None
                                     ) -> Dict[str, List[Dict[str, object]]]:
     """Split UNPROVEN point names into `accepted` (a proven symmetry of the
@@ -1291,7 +1279,9 @@ def classify_pin_permutation_points(names: List[str], gold_text: str,
     gold_i = (_gold_instances_flattened(gold_text, gold_core_flatten)
               if gold_core_flatten else _parse_netlist_instances(gold_text))
     gate_i = _parse_netlist_instances(gate_text)
-    lib = _parse_liberty_pins(liberty_text)
+    lib = {str(cell.args[0]).strip('"'): cell
+           for cell in ([library] if library.id == "cell" else library.children)
+           if cell.id == "cell"}
     # A post-route repair may PERMUTE a cell's commutative inputs AND REBUFFER
     # one of them in the same move, so the gate instance reads the buffer's
     # output where the gold instance reads the buffer's input.  Compared by NAME
@@ -1328,6 +1318,27 @@ def classify_pin_permutation_points(names: List[str], gold_text: str,
             _no(rec, "cell "
                 + (gcell if gl is None else tcell) + " has no Liberty model")
             continue
+        models = []
+        for cell in (gl, tl):
+            inputs, outputs = [], {}
+            pending = list(reversed(cell.children))
+            terminals = []
+            while pending:
+                node = pending.pop()
+                if node.id == "pin":
+                    terminals.append(node)
+                elif node.id in ("bus", "bundle"):
+                    pending.extend(reversed(node.children))
+            for terminal in terminals:
+                attrs = {attr.id: attr.value.strip('"') for attr in terminal.children
+                         if attr.id in ("direction", "function")}
+                terminal_name = str(terminal.args[0]).strip('"')
+                if attrs.get("direction") == "input":
+                    inputs.append(terminal_name)
+                elif attrs.get("direction") == "output":
+                    outputs[terminal_name] = attrs.get("function")
+            models.append({"inputs": inputs, "outputs": outputs})
+        gl, tl = models
         if pin not in gl["inputs"] or pin not in tl["inputs"]:
             _no(rec, f"pin {pin} is not an INPUT of the cell on both sides")
             continue

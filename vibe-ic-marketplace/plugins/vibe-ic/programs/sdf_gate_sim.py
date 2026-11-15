@@ -2966,13 +2966,12 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
                     timed = contract.post_pnr_timing_inputs(project, sta_step_dir / 'state_out.json',
                                                            config['DEFAULT_CORNER'])
                     libraries = [Path(path) for path in timed['liberties']]
-                liberty = '\n'.join(p.read_text() for p in sorted(set(libraries)))
             except (OSError, KeyError, ValueError, TypeError) as exc:
                 raise ValueError(f'{mapping_error}; selected synthesis/library evidence unavailable') from exc
             targets = arith.mapped_reset_state_targets(
                 plan, netlist.read_text(), cores[0], synthesis=synthesis,
                 source_text=contract.project_path(project, plan['reset_observation']['source_reference']['path']).read_text(),
-                liberty_text=liberty, wrapper_text=wrapper.read_text(),
+                liberty_files=sorted(set(libraries)), wrapper_text=wrapper.read_text(),
                 pad_instances=record.get('pad_instances'), port_map=declared.get('port_map'))
         plan['observation']['reset_state_targets'] = targets
     # Keep the physical subject in the plan; the normal binder below owns

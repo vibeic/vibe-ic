@@ -47,7 +47,8 @@ import pytest
 PROGS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROGS))
 
-import spice_correlation_check as scc  # noqa: E402
+import spice_correlation_check as scc
+from programs.tests._native_liberty_fixture import library as native_library  # noqa: E402
 
 
 # ── the repair block itself ──────────────────────────────────────────────────
@@ -158,7 +159,7 @@ def _stub_driver(monkeypatch, tmp_path, sta_text, calls):
                 calls["models"] = fixture.PST.model_file(
                     model.parent, "/pdk/neutral/libs.tech/ngspice", "ngspice",
                     Path(observed["inputs"]["liberties"][0]).name,
-                    {"neutral"}, scc.parse_liberty_header(lib.read_text())["nom_temperature"],
+                    {"neutral"}, scc.correlation_conditions(native_library(lib.read_text()))["nom_temperature"],
                     project / "SOURCE_FIXTURE_ONLY/models.sp")
             raise
 
@@ -235,7 +236,7 @@ def test_driver_divides_out_the_ocv_derate_the_spice_side_does_not_carry(
     native = ("Startpoint: in\nEndpoint: out\n"
               " 0.02 0.00 0.00 ^ in (in)\n"
               " 0.03 13.40 13.40 ^ out (BUF)\n")
-    parsed = pst.parse_path_report(native, liberty_text="cell (BUF) { }")
+    parsed = pst.parse_path_report(native, libraries=[native_library("cell (BUF) { }")])
     assert parsed["path_delay_ns"] == pytest.approx(13.40)
     assert parsed["path_delay_ns"] != pytest.approx(13.40 / 1.05)
 

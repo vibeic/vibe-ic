@@ -37,6 +37,9 @@ No EDA tool: these grade the role algebra and the emitted netlist text.
 from __future__ import annotations
 
 import re
+from pathlib import Path
+
+from vibeic_temp import TemporaryDirectory
 
 import pytest
 
@@ -91,8 +94,13 @@ library (fixture) {
 """
 
 
-def _cells():
-    return PR.parse_liberty_pad_cells(_LIB)
+def _cells(text=_LIB):
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "pads.lib"
+        path.write_text(text)
+        cells, conflicts = G.merge_liberty_pad_cells([path])
+        assert not conflicts
+        return cells
 
 
 def test_the_terminal_is_the_is_pad_pin_not_a_name():
@@ -113,7 +121,8 @@ def test_an_input_port_takes_the_face_that_repeats_the_terminal():
     ('core_rail', 'receiver_core'), ('io_rail', 'receiver_io'),
 ])
 def test_receiver_selection_uses_its_actual_supply_and_active_low_enable(rail, expected):
-    pins = PR.parse_liberty_pad_cells('''
+    pins = _cells('''
+library (fixture) {
 cell (dual_receiver) {
   pin (BOND) {
     is_pad : true;
@@ -140,6 +149,7 @@ cell (dual_receiver) {
     function : "BOND&!RECEIVER_DISABLE";
     related_power_pin : "io_rail";
   }
+}
 }
 ''')['dual_receiver']
     faces = PR.pad_cell_faces(pins, 'input', core_power_pins=[rail] if rail else None)
@@ -180,7 +190,7 @@ def test_a_pin_with_no_declared_role_refuses_the_port_by_name():
     """CONTROL (c). A role the library does not state is not inferred."""
     lib = _LIB.replace('pin ("PU") {\n      direction : "input";',
                        'pin ("PU") {', 1)
-    cells = PR.parse_liberty_pad_cells(lib)
+    cells = _cells(lib)
     faces = PR.pad_cell_faces(cells["fixture_io__in_c"], "input")
     assert faces.core_pin == ""
     assert "PU" in faces.refused and "not guessed" in faces.refused
@@ -188,7 +198,7 @@ def test_a_pin_with_no_declared_role_refuses_the_port_by_name():
 
 def test_an_unreadable_expression_refuses_rather_than_approximating():
     lib = _LIB.replace('three_state : "((!OE))"', 'three_state : "((!OE)+CS)"')
-    cells = PR.parse_liberty_pad_cells(lib)
+    cells = _cells(lib)
     faces = PR.pad_cell_faces(cells["fixture_io__bi"], "output")
     assert faces.core_pin == "" and "three_state" in faces.refused
 
@@ -201,7 +211,7 @@ def test_a_bidirectional_port_with_no_declared_direction_is_refused():
 
 def test_a_master_with_no_is_pad_is_refused():
     lib = _LIB.replace("      is_pad : true;\n", "", 1)
-    cells = PR.parse_liberty_pad_cells(lib)
+    cells = _cells(lib)
     faces = PR.pad_cell_faces(cells["fixture_io__in_c"], "input")
     assert "bond terminal must be exactly one" in faces.refused
 

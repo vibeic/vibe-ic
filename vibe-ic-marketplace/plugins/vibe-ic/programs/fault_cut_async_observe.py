@@ -71,40 +71,6 @@ _NON_ASYNC_ROLES = ("clocked_on", "next_state")
 
 
 # ── liberty ───────────────────────────────────────────────────────────────
-def parse_liberty_ff(liberty_text: str) -> dict:
-    """Map ``cell name -> {clear, preset, clocked_on, next_state}`` for every
-    cell that declares an ``ff`` group. Values are the raw liberty boolean
-    expressions (e.g. ``"!RESET_B"``); missing keys are absent.
-
-    Deliberately tolerant: liberty is huge and we only need four scalars per
-    sequential cell, so we slice each ``cell (...)`` block textually rather
-    than building a full liberty AST."""
-    out: dict = {}
-    # Cell blocks start at column 2 in every liberty we ship; anchor on the
-    # keyword instead of on indentation so hand-edited files still parse.
-    starts = [(m.start(), m.group(1))
-              for m in re.finditer(r"\bcell\s*\(\s*([A-Za-z_][\w$]*)\s*\)\s*\{",
-                                   liberty_text)]
-    for idx, (pos, name) in enumerate(starts):
-        end = starts[idx + 1][0] if idx + 1 < len(starts) else len(liberty_text)
-        block = liberty_text[pos:end]
-        # The ff group body holds only simple `key : "expr";` statements — no
-        # nested braces — so bound the match on the FIRST closing brace rather
-        # than on any layout convention (a one-line ff group must parse too).
-        ff = re.search(r"\bff\s*\([^)]*\)\s*\{([^{}]*)\}", block, re.S)
-        if not ff:
-            continue
-        body = ff.group(1)
-        rec: dict = {}
-        for key in ("clear", "preset", "clocked_on", "next_state"):
-            m = re.search(key + r"\s*:\s*\"([^\"]*)\"\s*;", body)
-            if m:
-                rec[key] = m.group(1).strip()
-        if rec:
-            out[name] = rec
-    return out
-
-
 def async_pin_and_polarity(expr: str) -> "tuple[str, bool] | None":
     """Parse a liberty clear/preset expression into ``(pin, active_low)``.
 
@@ -196,10 +162,19 @@ def augment_cut(cut_text: str, additions: list) -> str:
     return cut_text[:idx] + body + cut_text[idx:]
 
 
-def build_additions(netlist_text: str, cut_text: str, liberty_text: str) -> tuple:
+def build_additions(netlist_text: str, cut_text: str, library) -> tuple:
     """Return ``(additions, report)``. Pure — no I/O — so it is directly
     testable."""
-    ffs = parse_liberty_ff(liberty_text)
+    ffs = {}
+    for cell in ([library] if library.id == "cell" else library.children):
+        if cell.id != "cell":
+            continue
+        ff = next((node for node in cell.children if node.id == "ff"), None)
+        if ff is not None:
+            roles = {attr.id: attr.value.strip('"') for attr in ff.children
+                     if attr.id in ("clear", "preset", "clocked_on", "next_state")}
+            if roles:
+                ffs[str(cell.args[0]).strip('"')] = roles
     seq_cells = set(ffs)
     insts = parse_instances(netlist_text, seq_cells)
     additions: list = []
@@ -263,11 +238,14 @@ def main(argv=None) -> int:
     p.add_argument("--json", dest="json_out", help="write a JSON report here")
     a = p.parse_args(argv)
 
+    from libparse import LibertyParser
+    with Path(a.liberty).open(encoding="utf8") as stream:
+        library = LibertyParser(stream).ast
     cut_text = Path(a.cut).read_text(errors="replace")
     additions, report = build_additions(
         Path(a.netlist).read_text(errors="replace"),
         cut_text,
-        Path(a.liberty).read_text(errors="replace"),
+        library,
     )
     out_text = augment_cut(cut_text, additions)
     out_path = Path(a.output or a.cut)
