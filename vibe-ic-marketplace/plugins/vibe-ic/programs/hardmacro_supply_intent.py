@@ -312,10 +312,39 @@ def project_liberty_pg_pins(project) -> Dict[str, Dict[str, str]]:
             seen.add(lib)
             try:
                 size = lib.stat().st_size
-                if size > _MAX_LIB_BYTES or size > budget:
-                    continue
-                budget -= size
+            except OSError:
+                continue
+            if size > _MAX_LIB_BYTES or size > budget:
+                continue
+            budget -= size
+            try:
                 from libparse import LibertyParser
+            except ModuleNotFoundError as exc:
+                if exc.name != "libparse":
+                    raise
+                import librelane_contract as native
+                import vibeic_temp
+                plugin = Path(__file__).resolve().parent.parent
+                root = root.resolve()
+                image = native.resolve_image(root)
+                code = (
+                    "import json,sys,libparse; from pathlib import Path; "
+                    "from hardmacro_supply_intent import project_liberty_pg_pins; "
+                    "print(json.dumps(project_liberty_pg_pins(Path(sys.argv[1]))))"
+                )
+                network, command = native.native_tool_command(
+                    image, ["python3", "-c", code, str(root)])
+                result = native.run_container([
+                    "docker", "run", *vibeic_temp.docker_mounts(), "--rm",
+                    "--network", network, "-e", "PYTHONDONTWRITEBYTECODE=1",
+                    "-e", f"PYTHONPATH={plugin / 'programs'}",
+                    "-v", f"{plugin}:{plugin}:ro",
+                    "-v", f"{root}:{root}:ro",
+                    "--entrypoint", command[0], image, *command[1:]], supervised=True)
+                if result.returncode:
+                    raise RuntimeError(f"native project Liberty supply read failed: {result.stderr}")
+                return json.loads(result.stdout)
+            try:
                 with lib.open(encoding="utf8") as stream:
                     library = LibertyParser(stream).ast
             except OSError:
