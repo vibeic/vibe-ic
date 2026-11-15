@@ -644,7 +644,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     models.extend(path for name, views in macros.items()
                   for path in parameterized_macro_netlist(directory, name, views, config))
     stubs = macro_physical_cell_stubs(directory, [path for views in macros.values() for path in views],
-                                      classes, [*liberty, *models])
+                                      classes, liberty_files=liberty, model_files=models)
     if stubs:
         models.append(stubs)
     pad_types = set().union(*(cell_rosters[path] for path in pad_liberty))
@@ -880,23 +880,28 @@ def parameterized_macro_netlist(directory, name, views, config):
     return bound
 
 
-def macro_physical_cell_stubs(directory, netlists, classes, definitions):
+def macro_physical_cell_stubs(directory, netlists, classes, *, liberty_files, model_files):
     """Empty modules for the physical-only cells inside hard macro netlists.
 
     A hardened child's netlist keeps its taps, fill and end caps. They have no
     logic and no model; a parent that reads the child needs their names
     defined, or reading stops at the first tap.
     """
-    from lec_post_layout_check import _LIB_CELL_RE, _NETLIST_MODULE_RE
+    from lec_post_layout_check import _NETLIST_MODULE_RE
     from sdf_gate_sim import netlist_used_cells
 
     used = set().union(*(netlist_used_cells(Path(path).read_text()) for path in netlists)) if netlists else set()
     physical = {name for name in used if (kind := classes.get(name, ""))
                 in {"PAD SPACER", "CORE SPACER", "CORE WELLTAP"} or kind.startswith("ENDCAP ")}
-    for path in definitions:
+    for path in liberty_files:
         if physical:
-            text = Path(path).read_text()
-            physical -= set(_LIB_CELL_RE.findall(text)) | {match["name"] for match in _NETLIST_MODULE_RE.finditer(text)}
+            from libparse import LibertyParser
+            with Path(path).open(encoding="utf8") as stream:
+                library = LibertyParser(stream).ast
+            physical -= {str(cell.args[0]).strip('"') for cell in library.children if cell.id == "cell"}
+    for path in model_files:
+        if physical:
+            physical -= {match["name"] for match in _NETLIST_MODULE_RE.finditer(Path(path).read_text())}
     if not physical:
         return None
     output = Path(directory) / "macro_physical_cells.v"

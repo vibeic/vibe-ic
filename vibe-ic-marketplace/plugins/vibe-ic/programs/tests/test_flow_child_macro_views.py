@@ -372,11 +372,12 @@ def test_equivalence_defines_the_physical_only_cells_inside_a_macro_netlist(tmp_
     liberty.write_text("library (l) {\n  cell (buf_1) {\n  }\n  cell (fill_2) {\n  }\n}\n")
     model = tmp_path / "models.v"
     model.write_text("module fill_2 (); endmodule\nmodule buf_1 (); endmodule\n")
-    definitions = [liberty] if definition_kind == "liberty" else [model]
+    libraries = [liberty] if definition_kind == "liberty" else []
+    models = [model] if definition_kind == "verilog" else []
     classes = {"tap_1": "CORE WELLTAP", "fill_2": "CORE SPACER", "buf_1": "CORE"}
-    stubs = macro_physical_cell_stubs(tmp_path, [netlist], classes, definitions)
+    stubs = macro_physical_cell_stubs(tmp_path, [netlist], classes, liberty_files=libraries, model_files=models)
     assert stubs.read_text() == "module tap_1 (); endmodule\n"
-    assert macro_physical_cell_stubs(tmp_path, [], classes, definitions) is None
+    assert macro_physical_cell_stubs(tmp_path, [], classes, liberty_files=libraries, model_files=models) is None
 
 
 def test_unknown_native_option_is_not_removed_to_prepare_views(tmp_path):
