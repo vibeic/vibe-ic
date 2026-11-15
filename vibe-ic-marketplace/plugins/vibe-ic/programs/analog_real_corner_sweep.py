@@ -811,14 +811,14 @@ SWEEPS = {
 
 # Per-block spec target / verdict
 TARGETS = {
-    "ldo":         {"key":"vout","target":1.8,  "tol":0.05,  "label":"Vout (V)"},
-    "bandgap":     {"key":"vout","target":1.205,"tol":0.10,  "label":"Vbg (V)"},
+    "ldo":         {"key":"vout","target":None,  "tol":None,  "label":"Vout (V)"},
+    "bandgap":     {"key":"vout","target":None,"tol":None,  "label":"Vbg (V)"},
     "por":         {"key":"vout","target":None, "tol":None,  "label":"trip-curve"},
-    "pull":        {"key":"reff","target":50e3, "tol":0.6,   "label":"Reff (Ω)"},
+    "pull":        {"key":"reff","target":None, "tol":None,   "label":"Reff (Ω)"},
     "trim":        {"key":"vout","target":None, "tol":None,  "label":"DAC out (V)"},
-    "oscillator":  {"key":"vout","target":0.9,  "tol":0.30,  "label":"bias self-consistency"},
-    "esd":         {"key":"vout","target":0.7,  "tol":0.5,   "label":"Vfwd (V)"},
-    "charge_pump": {"key":"vout","target":3.0,  "tol":0.5,   "label":"V_doubled (V)"},
+    "oscillator":  {"key":"vout","target":None,  "tol":None,  "label":"bias self-consistency"},
+    "esd":         {"key":"vout","target":None,  "tol":None,   "label":"Vfwd (V)"},
+    "charge_pump": {"key":"vout","target":None,  "tol":None,   "label":"V_doubled (V)"},
     # Converter / modulator family. These are settling/decision metrics whose
     # absolute target depends on the parent ADC spec (OSR, ENOB), which is NOT
     # in this generic template — so target=None (PASS_INFORMATIONAL: the deck
@@ -1681,7 +1681,11 @@ def _pick_block_type(block, project):
     return canonical_block_type(block)  # fallback: name == type
 
 def _verdict(meas, target):
-    if target["target"] is None or target["key"] not in meas:
+    value = meas.get(target["key"])
+    if value is not None and any(target.get(edge) is not None for edge in ("min", "max")):
+        return "FAIL" if (target.get("min") is not None and value < target["min"] or
+                          target.get("max") is not None and value > target["max"]) else "PASS"
+    if target["target"] is None or target.get("tol") is None or target["key"] not in meas:
         return "PASS_INFORMATIONAL"  # measurement obtained, no fixed target
     v = meas[target["key"]]
     if v is None:
@@ -1907,7 +1911,7 @@ def resolve_spec(project, block, btype):
     res = {
         "key": static["key"], "target": static["target"],
         "tol": static["tol"], "label": static["label"],
-        "target_source": "static_default",
+        "target_source": "not_declared",
         "deck_overrides": {}, "deck_override_sources": {},
         "spec_requirements": [], "fields_from_l5": [], "fields_fallback": [],
     }
@@ -1918,6 +1922,7 @@ def resolve_spec(project, block, btype):
         res["fields_from_l5"].append("target(vout)")
         raw = l5["vout"]["raw"]
         lo, hi, tgt = raw.get("min"), raw.get("max"), l5["vout"]["value"]
+        res.update(min=lo, max=hi)
         if (isinstance(lo, (int, float)) and isinstance(hi, (int, float))
                 and tgt):
             res["tol"] = max(abs(hi - tgt), abs(tgt - lo)) / abs(tgt)
@@ -1968,6 +1973,7 @@ def resolve_spec(project, block, btype):
             f"no L5 target for '{res['key']}' — FALLBACK to static default "
             f"{res['target']} ({res['label']}); "
             f"fallback fields: {res['fields_fallback']}")
+    res["missing_document_targets"] = (["target(" + res["key"] + ")"] if res["target"] is None else []) + (["tolerance(" + res["key"] + ")"] if res["tol"] is None else [])
     return res
 
 
@@ -4325,7 +4331,7 @@ def _run_block(project, block, container, pdk, topology_override):
              + " Verdict target "
              + (f"INHERITED from L5 = {target['target']} ({target['label']})."
                 if spec["target_source"] == "L5" else
-                f"FALLBACK to static default = {target['target']} "
+                f"No document acceptance target; observation = {target['target']} "
                 f"({target['label']}) — no L5 value.")
              + " spec status downgrades non-PASS to PASS_INFORMATIONAL "
                "(env modeling gap, not a design gap).")

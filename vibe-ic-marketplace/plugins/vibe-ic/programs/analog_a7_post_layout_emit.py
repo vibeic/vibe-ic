@@ -1361,7 +1361,7 @@ def run(project: Path, block: str, container: str, image: str,
         import analog_a7_post_layout_resim_check as _gate
         deltas, _pairs = _gate._check_specs(specs)
         worst = max(deltas) if deltas else 0.0
-        if worst > _gate.DEFAULT_MAX_DELTA_PCT:
+        if _gate.DEFAULT_MAX_DELTA_PCT is not None and worst > _gate.DEFAULT_MAX_DELTA_PCT:
             bad = sorted(s["name"] for s in specs
                          if any(d > _gate.DEFAULT_MAX_DELTA_PCT
                                 for d in _gate._check_specs([s])[0]))
@@ -1405,7 +1405,7 @@ def run(project: Path, block: str, container: str, image: str,
         deltas, _pairs = _gate._check_specs(specs)
         worst = max(deltas) if deltas else 0.0
         record["stopped_styles"] = [e[0] for e in exhausted]
-        if worst > _gate.DEFAULT_MAX_DELTA_PCT:
+        if _gate.DEFAULT_MAX_DELTA_PCT is not None and worst > _gate.DEFAULT_MAX_DELTA_PCT:
             bad = sorted((s.get("name") for s in specs
                           if abs(s.get("delta_pct", float("inf"))) >
                           _gate.DEFAULT_MAX_DELTA_PCT), key=str)

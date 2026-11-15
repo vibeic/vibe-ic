@@ -704,3 +704,11 @@ An unconditional native limit check must run even when the caller has not
 materialized an `always` feature. Fix a reporting crash without skipping its
 checks or turning native violations into a pass. Unknown design features
 remain explicit input errors.
+
+## Captured rule
+
+Prepare hierarchical views with the same native-flow constructor that owns
+the implementation configuration variables. Plain stock-flow construction
+can reject valid routed-sizing inputs before a native view is produced.
+Preserve the supplied values and native validation; do not strip keys or
+accept unregistered options to make preparation proceed.

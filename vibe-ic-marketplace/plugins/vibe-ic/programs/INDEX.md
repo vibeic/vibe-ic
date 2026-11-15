@@ -88,7 +88,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `analog_macro_top_gen` | any | — | A18 macro-only chip producer. Missing declarations/views are BLOCKING. |
 | `analog_macro_top_pdn` | any | — | Native macro-top PDN geometry. All nets/pins come from the declaration/ODB. |
 | `analog_macro_top_run` | any | — | Execute A18's declared macro-only LibreLane flow; native errors are BLOCKING. |
-| `analog_mc_yield_run` | any | — | REAL Monte-Carlo yield execution for the analog track (flow-completeness review P1-1). |
+| `analog_mc_yield_run` | any | — | Run native Monte Carlo samples and report measured per-output yield. Only a document-declared yield target is an acceptance limit; reques... |
 | `analog_meas_from_spec_gen` | any | — | deterministic `.meas` statement generator from an analog block spec.json. |
 | `analog_model_smoke_emit` | any | — | Model qualification decks that follow from a delivered block netlist. |
 | `analog_mos_geometry` | any | — | Source-bound calibrated MOS geometry and declared wrapper finger counts. |
@@ -204,8 +204,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `dff_edge_synth` | any | — | Emit input-specified clocked register structures, or return None. |
 | `dff_primitive_synth` | any | — | Emit input-specified single-bit register structures, or return None. |
 | `dfm_screen_check` | any | — | Step 35 DFM screen (v2.3). |
-| `dft_atpg_coverage_check` | any | — | REAL stuck-at coverage gate (Step 11 DFT/ATPG). |
-| `dft_signoff_check` | any | — | aggregate DFT sign-off gate (foundry / ATE bar). |
+| `dft_atpg_coverage_check` | any | — | Read native stuck-at coverage and compare only a supplied document target. Historical producer targets are observations; native failures ... |
+| `dft_signoff_check` | any | — | Read native DFT measurements against document-declared targets. Coverage without a target is reported, with no plugin floor. |
 | `dft_signoff_common` | any | — | shared helper for the DFT sign-off gates. |
 | `dft_test_coverage` | any | — | raw FAULT coverage vs sign-off TEST coverage (#603). |
 | `dice_roller_synth` | any | — | DETERMINISTIC solver for the CVDP digital dice-roller. |
@@ -303,7 +303,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_spare_cells` | any | — | flow_spare_cells |
 | `flow_system_scenarios` | any | — | Run produced full-stack HDL scenarios through the existing Icarus helper. |
 | `fmeda_coverage_check` | any | — | Read native FMEDA injection counts against the requested ASIL/DC floor. |
-| `fmeda_fault_injection_coverage` | any | — | REAL ISO-26262 FMEDA diagnostic-coverage (DC) measurement by single-stuck-at FAULT INJECTION against a declared safety mechanism (ECC / p... |
+| `fmeda_fault_injection_coverage` | any | — | Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is... |
 | `formal_harness_gen` | any | — | Step 5 DETERMINISTIC formal-property authoring. |
 | `formal_invariant_lemmas` | any | — | Check PDR control invariants as extra native assertions on the complete model. |
 | `formal_proof_evidence_check` | any | — | Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448). |
@@ -362,7 +362,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `ip_catalog_query` | any | — | IP catalog query + match + pull engine. |
 | `ip_integration_check` | any | — | hard-macro / IP integration checklist gate (flow v2.3.1, external review R3). |
 | `ip_release_docs_gen` | any | — | the release documents for a delivered hard IP. |
-| `ir_drop_budget_check` | any | — | numeric IR-drop budget gate for tapeout sign-off. |
+| `ir_drop_budget_check` | any | — | Read static IR drop; compare a document-declared budget when supplied. The plugin supplies no default IR acceptance limit. |
 | `ir_drop_report_check` | any | — | IR-drop report check — wrapper for eda_report_audit --mode ir_drop. |
 | `isa_suite_producer` | any | — | run the pinned public ISA suites on a processor design's own RTL and judge each program by the suite's OWN criterion. |
 | `jesd204_protocol_synth` | any | v0.1.91 | JESD204B / JESD204C converter-to-logic serial-interface protocol synth. |
@@ -616,7 +616,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sort_synth` | any | — | DETERMINISTIC solver for the CVDP bubble-sort engine family. |
 | `soundwire_protocol_synth` | any | v0.1.84 | MIPI SoundWire-class protocol synth helper. |
 | `spacewire_protocol_synth` | any | — | SpaceWire protocol synth helper (ECSS-E-ST-50-12C). |
-| `spare_cell_coverage_check` | any | — | Design-for-ECO READINESS gate (Step 18). |
+| `spare_cell_coverage_check` | any | — | Read spare density and distribution as observations; check native tie connectivity and planned insertion. Only a declared density target ... |
 | `sparse_fsm_detect` | any | — | find SPARSE FSM state registers in the design INPUT. |
 | `spdif_protocol_synth` | any | v0.1.84 | S/PDIF-class protocol synth helper. |
 | `spec_analog_iface_extract` | any | — | PROGRAM-FIRST structural extractor for the L5 ANALOG/DIGITAL INTERFACE (ADI) facet of a design doc / prompt (chip-AGNOSTIC, §4.05 no-leak). |
@@ -808,7 +808,7 @@ _(no programs in this group)_
 - `analog_macro_top_gen` — A18 macro-only chip producer. Missing declarations/views are BLOCKING.
 - `analog_macro_top_pdn` — Native macro-top PDN geometry. All nets/pins come from the declaration/ODB.
 - `analog_macro_top_run` — Execute A18's declared macro-only LibreLane flow; native errors are BLOCKING.
-- `analog_mc_yield_run` — REAL Monte-Carlo yield execution for the analog track (flow-completeness review P1-1).
+- `analog_mc_yield_run` — Run native Monte Carlo samples and report measured per-output yield. Only a document-declared yield target is an acceptance limit; reques...
 - `analog_meas_from_spec_gen` — deterministic `.meas` statement generator from an analog block spec.json.
 - `analog_model_smoke_emit` — Model qualification decks that follow from a delivered block netlist.
 - `analog_mos_geometry` — Source-bound calibrated MOS geometry and declared wrapper finger counts.
@@ -924,8 +924,8 @@ _(no programs in this group)_
 - `dff_edge_synth` — Emit input-specified clocked register structures, or return None.
 - `dff_primitive_synth` — Emit input-specified single-bit register structures, or return None.
 - `dfm_screen_check` — Step 35 DFM screen (v2.3).
-- `dft_atpg_coverage_check` — REAL stuck-at coverage gate (Step 11 DFT/ATPG).
-- `dft_signoff_check` — aggregate DFT sign-off gate (foundry / ATE bar).
+- `dft_atpg_coverage_check` — Read native stuck-at coverage and compare only a supplied document target. Historical producer targets are observations; native failures ...
+- `dft_signoff_check` — Read native DFT measurements against document-declared targets. Coverage without a target is reported, with no plugin floor.
 - `dft_signoff_common` — shared helper for the DFT sign-off gates.
 - `dft_test_coverage` — raw FAULT coverage vs sign-off TEST coverage (#603).
 - `dice_roller_synth` — DETERMINISTIC solver for the CVDP digital dice-roller.
@@ -1023,7 +1023,7 @@ _(no programs in this group)_
 - `flow_spare_cells` — flow_spare_cells
 - `flow_system_scenarios` — Run produced full-stack HDL scenarios through the existing Icarus helper.
 - `fmeda_coverage_check` — Read native FMEDA injection counts against the requested ASIL/DC floor.
-- `fmeda_fault_injection_coverage` — REAL ISO-26262 FMEDA diagnostic-coverage (DC) measurement by single-stuck-at FAULT INJECTION against a declared safety mechanism (ECC / p...
+- `fmeda_fault_injection_coverage` — Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is...
 - `formal_harness_gen` — Step 5 DETERMINISTIC formal-property authoring.
 - `formal_invariant_lemmas` — Check PDR control invariants as extra native assertions on the complete model.
 - `formal_proof_evidence_check` — Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448).
@@ -1082,7 +1082,7 @@ _(no programs in this group)_
 - `ip_catalog_query` — IP catalog query + match + pull engine.
 - `ip_integration_check` — hard-macro / IP integration checklist gate (flow v2.3.1, external review R3).
 - `ip_release_docs_gen` — the release documents for a delivered hard IP.
-- `ir_drop_budget_check` — numeric IR-drop budget gate for tapeout sign-off.
+- `ir_drop_budget_check` — Read static IR drop; compare a document-declared budget when supplied. The plugin supplies no default IR acceptance limit.
 - `ir_drop_report_check` — IR-drop report check — wrapper for eda_report_audit --mode ir_drop.
 - `isa_suite_producer` — run the pinned public ISA suites on a processor design's own RTL and judge each program by the suite's OWN criterion.
 - `jesd204_protocol_synth` — JESD204B / JESD204C converter-to-logic serial-interface protocol synth.  _[v0.1.91]_
@@ -1336,7 +1336,7 @@ _(no programs in this group)_
 - `sort_synth` — DETERMINISTIC solver for the CVDP bubble-sort engine family.
 - `soundwire_protocol_synth` — MIPI SoundWire-class protocol synth helper.  _[v0.1.84]_
 - `spacewire_protocol_synth` — SpaceWire protocol synth helper (ECSS-E-ST-50-12C).
-- `spare_cell_coverage_check` — Design-for-ECO READINESS gate (Step 18).
+- `spare_cell_coverage_check` — Read spare density and distribution as observations; check native tie connectivity and planned insertion. Only a declared density target ...
 - `sparse_fsm_detect` — find SPARSE FSM state registers in the design INPUT.
 - `spdif_protocol_synth` — S/PDIF-class protocol synth helper.  _[v0.1.84]_
 - `spec_analog_iface_extract` — PROGRAM-FIRST structural extractor for the L5 ANALOG/DIGITAL INTERFACE (ADI) facet of a design doc / prompt (chip-AGNOSTIC, §4.05 no-leak).

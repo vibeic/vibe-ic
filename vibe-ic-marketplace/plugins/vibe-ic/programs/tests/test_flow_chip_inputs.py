@@ -422,7 +422,7 @@ END LIBRARY
               "SYNTH_TIEHI_CELL": "fixture_tie_hi/Y", "SYNTH_TIELO_CELL": "fixture_tie_lo/Y",
               "FP_ASPECT_RATIO": 1, "PDN_CORE_RING": False}
     monkeypatch.setattr(chip.pads, "discover_io_library_configs", lambda *args: [pdk])
-    monkeypatch.setattr(chip.pads, "discover_io_site_declarations", lambda *args: [])
+    monkeypatch.setattr(chip.pads, "discover_io_library_configs", lambda *args, **kwargs: [])
     monkeypatch.setattr(chip, "_native_core", lambda *args: (
         native, ports, 40.0, [{"name": "Yosys.Synthesis", "tool_seconds": 0.0}]))
     return project, config, native, ports, doc

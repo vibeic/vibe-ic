@@ -671,7 +671,7 @@ def _select_master(direction: str,
                   "brought out")
 
 
-def declared_rotations(configs: Sequence[Path]) -> Dict[str, Tuple[str, str]]:
+def declared_rotations(configs: Sequence[Path], context: Optional[dict] = None) -> Dict[str, Tuple[str, str]]:
     """`{var: (value, "<file>:<line>")}` for the three PAD_ROTATION_* vars.
 
     READ HERE AND NOT FROM `PdkDeclarations`, on that class's own grounds:
@@ -679,9 +679,7 @@ def declared_rotations(configs: Sequence[Path]) -> Dict[str, Tuple[str, str]]:
     that tuple answers "what may the RING STEP adopt into a config somebody
     else wrote". This producer is asking the other question -- what does the
     library declare -- which `pad_assignment_gen.PDK_DELEGATED_VARS` already
-    treats as delegable. Same parser either way: `parse_pad_env_declarations`
-    is the single `set ::env(PAD_*)` reader in this codebase and it carries the
-    line number a reader needs to find the declaration among the others.
+    treats as delegable. Native Tcl supplies the evaluated value and its source line.
 
     sky130's `sky130_ef_io/config.tcl` declares all three; gf180mcuD's
     `gf180mcu_fd_io/config.tcl` declares none. Both measured.
@@ -691,20 +689,20 @@ def declared_rotations(configs: Sequence[Path]) -> Dict[str, Tuple[str, str]]:
     out: Dict[str, Tuple[str, str]] = {}
     for cfg in configs:
         try:
-            text = cfg.read_text(errors="replace")
+            declarations = PR.pad_config(cfg, context)
         except OSError:
             continue
-        for var, (value, line) in PR.parse_pad_env_declarations(text).items():
+        for var, (value, line) in declarations["values"].items():
             if var in want and var not in out:
-                out[var] = (value, f"{cfg}:{line}")
+                out[var] = (value, f"{declarations['sources'][var]}:{line}")
     return out
 
 
-def _rotations(configs: Sequence[Path]) -> Tuple[Dict[str, str], Dict[str, str]]:
+def _rotations(configs: Sequence[Path], context: Optional[dict] = None) -> Tuple[Dict[str, str], Dict[str, str]]:
     """(the three rotations, the basis of each)."""
     out: Dict[str, str] = {}
     basis: Dict[str, str] = {}
-    found = declared_rotations(configs)
+    found = declared_rotations(configs, context)
     names = {"horizontal": "PAD_ROTATION_HORIZONTAL",
              "vertical": "PAD_ROTATION_VERTICAL",
              "corner": "PAD_ROTATION_CORNER"}
@@ -2013,7 +2011,7 @@ def _condition_tuple(model: Dict[str, object]
 
 def bind_io_timing_scenes(
         pdk_root: str, pdk: str, timing_scenes: Dict[str, str],
-        required_masters: Sequence[str], discovered: Sequence[Path]
+        required_masters: Sequence[str], discovered: Sequence[Path], *, context: Optional[dict] = None
         ) -> Dict[str, object]:
     """Bind each active core scene to the PDK-declared PAD_LIBS roster.
 
@@ -2022,7 +2020,7 @@ def bind_io_timing_scenes(
     that every wrapper-reachable master has exactly one model owner. A
     scene-invariant stub may omit PVT, but it remains byte- and unit-bound.
     """
-    rows = PR.discover_pad_liberty_rosters(pdk_root, pdk)
+    rows = PR.discover_pad_liberty_rosters(pdk_root, pdk, context=context)
     if not rows:
         raise Refusal(
             "IO_TIMING_SCENE_UNDECLARED",
@@ -2383,8 +2381,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
     rec["io_library_lefs"] = [str(p) for p in lefs]
     rec["io_master_count"] = len(classes)
 
-    cfgs = PR.discover_io_library_configs(pdk_root, pdk)
-    decls = PR.PdkDeclarations(cfgs, masters=sizes)
+    cfgs = PR.discover_io_library_configs(pdk_root, pdk, context=native_config)
+    decls = PR.PdkDeclarations(cfgs, masters=sizes, context=native_config)
     rec["pdk_declared"] = {k: v for k, v in decls.values.items()}
     rec["pdk_declared_sources"] = dict(decls.sources)
     edge_um, edge_source = _effective_pad_edge_spacing(project, decls)
@@ -2403,7 +2401,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         "the PDK names no corner master, so master selection is not scoped "
         "to one library")
 
-    terminals = io_terminals(cfgs, prefix)
+    terminals = io_terminals(cfgs, prefix, context=native_config)
     rec["io_terminals"] = terminals
 
     chosen: Dict[str, Dict[str, object]] = {}
@@ -2486,7 +2484,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                        + list(plan.get("ring_connectors") or []))
         connect_bonded_ring_rails(supply_group, plan, pin_roles,
                                   power_net, ground_net, signal_pads=list(chosen.values()))
-        rotations, rotation_basis = _rotations(cfgs)
+        rotations, rotation_basis = _rotations(cfgs, native_config)
         strap_reach = _supply_pad_strap_reach(pair, pin_ports, sizes,
                                               pad_connect_layers, rotations)
         # Without a measured current, one pair is the exploration baseline.
@@ -2554,7 +2552,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                               f"requested_pairs={pair_count}, plan_die_um={die:g}, "
                               f"prior_floorplan_die_um={[(prior_box[2] - prior_box[0]) / units, (prior_box[3] - prior_box[1]) / units]}")
             library = PR.IoLibrary(
-                lefs, PR.discover_io_site_declarations(pdk_root, pdk), tech_lefs=tech_lefs)
+                lefs, cfgs, tech_lefs=tech_lefs, context=native_config)
             site = library.resolve_site(str(decls.values.get("PAD_SITE_NAME") or ""))
             if not site or not site.get("size") or site.get("class") != "PAD":
                 raise Refusal("SUPPLY_ENTRY_SITE_UNRESOLVED",
@@ -2696,7 +2694,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
         rec["io_timing_scene_receipt"] = bind_io_timing_scenes(
             str(pdk_root), str(pdk), timing_scenes,
             [str(value.get("master") or "") for value in chosen.values()],
-            lib_paths)
+            lib_paths, context=native_config)
     lib_cells, lib_conflicts = merge_liberty_pad_cells(lib_paths)
     faces_refused: Dict[str, str] = {}
     aux_defaulted: List[Dict[str, object]] = []
@@ -2779,7 +2777,7 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                                if liberty_path.is_file() else None),
         }
 
-    rotations, rotation_basis = _rotations(cfgs)
+    rotations, rotation_basis = _rotations(cfgs, native_config)
 
     top = str(placement.source and "chip_top" or "chip_top")
     core_doc = project / "phase1" / "generated_docs" / "L9_INTEGRATION_SPEC.json"
@@ -2822,18 +2820,6 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                               "north": ordered["N"], "west": ordered["W"]},
         "pad_signal_map": {i: r["port"] for i, r in chosen.items()},
         "pad_rotations": rotations,
-        # THE TWO THE OTHER READERS CANNOT SEE, AND WHY THIS ONE CAN.
-        # `pad_assignment_gen` reads the PDK config through
-        # `parse_pad_env_declarations`, which deliberately returns NO value
-        # carrying a Tcl substitution -- and gf180mcuD spells both of these as
-        # `$::env(PAD_CELL_LIBRARY)__cor` / `...__fill10 ...`. That refusal is
-        # right for a reader with no way to expand the name. This producer HAS
-        # one: `PdkDeclarations` resolved it against the library the LEFs were
-        # actually read from, the same resolution `io_library_prefix` is built
-        # on and the same corner master whose LEF width sized the die below.
-        # So the value is a transcription checked against the LEF, not a guess,
-        # and it is published here rather than left owed. A name the library
-        # does not carry is not published at all.
         "pad_corner_master": (decls.values.get("PAD_CORNER")
                               if decls.values.get("PAD_CORNER") in classes
                               else None),
@@ -3010,6 +2996,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     import _container_exec as cex
     container = os.environ.get("EDA_CONTAINER") or os.environ.get("VIBEIC_EDA_CONTAINER")
     if (importlib.util.find_spec("odb") is None or importlib.util.find_spec("pyosys") is None
+            or importlib.util.find_spec("tkinter") is None
+            or importlib.util.find_spec("librelane") is None
             or (container and not cex.no_container_route())):
         import librelane_contract as native
         import vibeic_temp
@@ -3040,7 +3028,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 forwarded.extend(["--" + key, str(value)])
         for lef in args.tech_lef:
             forwarded.extend(["--tech-lef", str(selected_path(lef) if selected else lef)])
-        code = "import odb,pyosys,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        code = "import odb,pyosys,tkinter,librelane,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
         if selected:
             import shutil
             import subprocess
@@ -3146,6 +3134,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except Unavailable as exc:
         rc, rec = 2, {"program": PROGRAM, "verdict": "NOT_AVAILABLE",
                       "rule": exc.rule, "findings": [exc.message]}
+    except PR.AssignmentError as exc:
+        rc, rec = 1, {"program": PROGRAM, "verdict": "REFUSE",
+                      "rule": exc.rule, "findings": [str(exc)]}
     except Refusal as exc:
         rc, rec = 1, {"program": PROGRAM, "verdict": "REFUSE",
                       "rule": exc.rule, "findings": [exc.message],

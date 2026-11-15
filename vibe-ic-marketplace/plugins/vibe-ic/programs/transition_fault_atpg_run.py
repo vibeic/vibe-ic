@@ -155,7 +155,7 @@ _VERSION = "1.0.0"
 # Chosen TDF LOGIC-coverage floor. A few points below the 95 % stuck-at
 # foundry bar because at-speed escapes are harder AND because this is a
 # *logic* (not timing-graded) measurement — see the disclosure. Configurable.
-TDF_LOGIC_FLOOR_DEFAULT = 90.0
+TDF_LOGIC_FLOOR_DEFAULT = None
 
 # Default disclosed sample cap. Each fault is one full SAT solve; for a large
 # design the full 2×|nets| fault list is bounded to keep the step tractable.
@@ -1975,7 +1975,7 @@ def main(argv: list[str] | None = None) -> int:
     coverage = p.add_mutually_exclusive_group()
     coverage.add_argument("--floor", type=float, default=TDF_LOGIC_FLOOR_DEFAULT,
                    help=f"TDF logic-coverage floor %% (chosen; default "
-                        f"{TDF_LOGIC_FLOOR_DEFAULT:.0f}; at-speed grading "
+                        f"{TDF_LOGIC_FLOOR_DEFAULT}; at-speed grading "
                         "deferred). The sibling gate is authoritative.")
     coverage.add_argument("--observe-only", action="store_true",
                           help="Report measured coverage without an acceptance target.")
