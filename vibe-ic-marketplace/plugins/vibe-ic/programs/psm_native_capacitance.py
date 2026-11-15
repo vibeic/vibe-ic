@@ -9,9 +9,10 @@ import gzip
 import json
 import re
 from pathlib import Path
+from subprocess import CalledProcessError
 
 from librelane.common import GenericDictEncoder
-from librelane.steps import StepError, StepException
+from librelane.steps import StepException
 
 from ate_pattern_gen import _extend, vcd_header, vcd_changes
 from path_spice_tool import device_names, model_file, supply_voltages
@@ -200,7 +201,7 @@ def measure(directory, config, activity, period_ns, sources, liberties, run):
         log = directory / (name + ".log")
         try:
             run(["ngspice", "-b", str(deck)], log_to=str(log))
-        except StepError:
+        except CalledProcessError:
             refusal = re.search(r"(?im)^.*unknown parameter \(e9\).*$", log.read_text()) if log.is_file() else None
             if refusal:
                 raise StepException(f"NOT_MEASURED: ngspice: {refusal[0].strip()}; see {log}") from None
