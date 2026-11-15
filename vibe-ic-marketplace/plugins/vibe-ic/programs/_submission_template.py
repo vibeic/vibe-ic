@@ -290,7 +290,7 @@ def _walk(root: Path) -> Tuple[List[Path], Dict[str, Any]]:
             bounds["truncated_reason"] = f"cannot read {d}: {exc}"
             continue
         for e in entries:
-            if e.is_symlink():
+            if e.is_symlink() and not e.is_file():
                 continue
             if e.is_dir():
                 stack.append((e, depth + 1))

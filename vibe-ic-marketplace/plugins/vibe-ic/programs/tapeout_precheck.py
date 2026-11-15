@@ -1137,6 +1137,64 @@ def _seal_frame(project: Path, gds, geometry: dict, deliverable) -> dict:
     return {"seal_frame": frame} if frame else {}
 
 
+def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dict:
+    import shutil
+    import vibeic_temp as tempfile
+    from die_finishing_gen import provider_target
+    from flow_native_adapters import Commands, container_cpus
+
+    result = {"check": "operator_precheck", "name": "Provider precheck",
+              "status": "NOT_MEASURED", "ran": False, "exit_code": None}
+    try:
+        profile = provider_target(project)
+    except (OSError, ValueError) as exc:
+        return {**result, "detail": str(exc)}
+    if profile is None:
+        return {**result, "detail": "The supplied operator slot has no declared provider."}
+    if profile["provider"] != "wafer.space":
+        return {**result, "detail": f"No native precheck is available for {profile['provider']!r}."}
+    target = profile["technical_target"]
+    packaging = target.get("packaging")
+    if packaging is not None and not isinstance(packaging, str):
+        return {**result, "detail": "The provider packaging must be a string."}
+    command = shutil.which("gf180mcu-precheck")
+    if command is None:
+        return {**result, "detail": "Native provider command gf180mcu-precheck is unavailable."}
+    slot = profile["technical_target"].get("slot")
+    if not isinstance(slot, str) or not slot.strip():
+        return {**result, "detail": "The declared provider has no selected slot."}
+    if gds is not None:
+        gds = Path(gds)
+        if not gds.is_absolute():
+            gds = project / gds
+    if gds is None or not gds.is_file():
+        return {**result, "detail": "The final native GDS is unavailable."}
+    directory.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix="provider_", dir=directory))
+    argv = ["env", *[f"{key}={config[key]}" for key in ("PDK_ROOT", "PDK") if config.get(key)],
+            command, "--input", str(gds), "--slot", slot, "--dir", str(output),
+            "--run-tag", "native", "--threads", str(container_cpus()), "--workers", "1"]
+    if config.get("DESIGN_NAME"):
+        argv += ["--top", str(config["DESIGN_NAME"])]
+    if packaging and packaging.strip().casefold() == "cob":
+        argv.append("--cob")
+    if target.get("assigned_id") is not None:
+        argv += ["--id", str(target["assigned_id"])]
+    commands = Commands(output)
+    try:
+        process = commands.run(argv)
+    except OSError as exc:
+        return {**result, "command": argv, "detail": f"Native provider launch failed: {exc}"}
+    if process is None:
+        return {**result, "command": argv, "detail": "Native provider command could not be launched."}
+    return {**result, "name": "gf180mcu-precheck", "ran": True,
+            "status": "NOT_MEASURED" if process.returncode < 0 else
+                      "PASS" if process.returncode == 0 else "FAIL",
+            "exit_code": process.returncode, "command": argv,
+            "log": commands.records[-1]["log"], "reports": str(output),
+            "tool_seconds": commands.seconds}
+
+
 def execute(project: Path, context: Optional[dict] = None, *,
             gds: Optional[Path] = None, config: Optional[dict] = None,
             directory: Optional[Path] = None) -> dict:
@@ -1188,11 +1246,18 @@ def execute(project: Path, context: Optional[dict] = None, *,
             checks.append({"check": name,
                            "status": "NOT_MEASURED" if evidence.verdict == NOT_DETERMINED else evidence.verdict,
                            "detail": evidence.as_dict()})
+    geometry_statuses = [row["status"] for row in checks]
+    geometry_status = ("FAIL" if "FAIL" in geometry_statuses else "PASS"
+                       if all(value == "PASS" for value in geometry_statuses) else "NOT_MEASURED")
+    native_steps = [{"name": "KLayout tapeout precheck", "status": geometry_status,
+                     "ran": measured.get("exit_code") is not None,
+                     "exit_code": measured.get("exit_code"), "checks": list(checks)}]
     provider = project / "input/submission_template/provider_target.json"
     if provider.is_file() or template_was_fetched(project):
-        checks.append({"check": "operator_precheck", "status": "NOT_MEASURED",
-                       "detail": "The declared provider precheck needs its native DEF input and provider deck; "
-                                 "the legacy checker also publishes release views and cannot run as an independent stream check."})
+        native = _provider_precheck(project, gds or measured.get("gds"), config,
+                                   Path(directory) if directory is not None else project / "reports/phase3/provider_precheck")
+        checks.append(native)
+        native_steps.append(native)
     statuses = [row["status"] for row in checks]
     status = ("FAIL" if "FAIL" in statuses else "PASS"
               if all(value == "PASS" for value in statuses) else "NOT_MEASURED")
@@ -1202,6 +1267,7 @@ def execute(project: Path, context: Optional[dict] = None, *,
               "measurement": measured.get("measurement"),
               "exit_code": measured.get("exit_code"),
               "command": measured.get("command"), "log": measured.get("log"),
+              "native_steps": native_steps,
               "reason": measured.get("reason", ""),
               "final_declaration": measured.get("report", declaration_gen.FINAL_REL)}
     output = Path(directory) / "tapeout_precheck.json" if directory is not None else project / MERGED_ARTEFACT

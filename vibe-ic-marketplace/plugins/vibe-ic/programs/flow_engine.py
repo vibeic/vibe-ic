@@ -297,6 +297,9 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     if features["ic"]:
         features["requires_perc"] = True
         sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
+    provider = read_json(project / "input/submission_template/provider_target.json")
+    features["provider_deck_declared"] = isinstance(provider, dict) and present(provider.get("provider"))
+    sources["provider_deck_declared"] = "input/submission_template/provider_target.json#/provider"
     return features
 
 

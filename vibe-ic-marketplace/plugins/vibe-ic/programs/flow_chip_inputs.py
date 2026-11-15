@@ -400,6 +400,13 @@ def _slot_geometry(native: dict, slot: dict) -> dict:
 
 def _slot_pads(project: Path, chosen: dict, ordered: dict, slot: dict):
     """Resolve the slot's pad instances against this generated wrapper."""
+    from die_finishing_gen import provider_target
+
+    profile = provider_target(project)
+    if (profile and profile.get("provider") == "wafer.space"
+            and profile["technical_target"].get("packaging") in
+            ("bare_die", "non-CoB bare-die technical profile")):
+        return chosen, ordered
     lists = (slot.get("pads") or {}).get("lists") or []
     if not lists:
         return chosen, ordered
