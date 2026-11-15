@@ -1627,7 +1627,6 @@ def scan_fsm_mapping(encfile: Optional[str], gate_netlist: str,
                      top: str, scan_mode: Optional[Dict], *,
                      pre_scan_netlist: Optional[str] = None,
                      liberty_outputs: Optional[Dict[str, List[str]]] = None,
-                     liberty_sha256: Optional[str] = None,
                      dff_cells: Optional[List[str]] = None) -> Optional[Dict]:
     """Restore producer-recorded FSM words lost to scan scalarization.
 
@@ -1734,8 +1733,7 @@ def scan_fsm_mapping(encfile: Optional[str], gate_netlist: str,
             "source_encoding_sha256": hashlib.sha256(encoding.encode()).hexdigest(),
             "gate_netlist_sha256": hashlib.sha256(netlist.encode()).hexdigest(),
             "pre_scan_netlist_sha256": (hashlib.sha256(pre_text.encode()).hexdigest()
-                                         if pre_text else None),
-            "liberty_sha256": liberty_sha256}
+                                         if pre_text else None)}
 
 
 _STAT_MODULE_RE = re.compile(r"(?m)^\s*===\s+(\S+)\s+===\s*$")
@@ -5661,7 +5659,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if _scan_fsm_restore is None and scan_mode and isinstance(_meta, dict) and liberty:
         _pre_rel = _meta.get("fault_input_netlist") or _meta.get("input_netlist")
         if isinstance(_pre_rel, str):
-            query = """import hashlib,json,sys
+            query = """import json,sys
 from pathlib import Path
 from libparse import LibertyParser
 path = Path(sys.argv[1])
@@ -5673,7 +5671,7 @@ for cell in ([library] if library.id == 'cell' else library.children):
  outputs[str(cell.args[0]).strip('"')] = [str(pin.args[0]).strip('"')
   for pin in cell.children if pin.id == 'pin'
   and any(attr.id == 'direction' and attr.value.strip('"') == 'output' for attr in pin.children)]
-print(json.dumps({'outputs':outputs,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}))
+print(json.dumps({'outputs':outputs}))
 """
             _lib_rc, _lib_result, _lib_err = _docker_exec_raw(
                 container, "python3 -c " + shlex.quote(query) + " " + shlex.quote(liberty))
@@ -5684,7 +5682,6 @@ print(json.dumps({'outputs':outputs,'sha256':hashlib.sha256(path.read_bytes()).h
                     resolved_top, scan_mode,
                     pre_scan_netlist=str(project / _pre_rel),
                     liberty_outputs=_lib_result["outputs"],
-                    liberty_sha256=_lib_result["sha256"],
                     dff_cells=str(_meta.get("dff_cells", "")).split(","))
     if _scan_fsm_restore:
         _scan_enc_path = project / "reports" / "lec_scan_fsm_encoding.enc"

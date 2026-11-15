@@ -1468,6 +1468,7 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
         return value
     config = materials(config)
     inputs['liberties'] = [str(host(path)) for path in inputs['liberties']]
+    lib_texts = [host(p).read_text(errors='replace') for p in inputs['liberties']]
     from libparse import LibertyParser
     import gzip
     libraries = []
@@ -1571,8 +1572,9 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
             'power': power, 'ground': ground,
             'clock_periods_ns': ([float(value) for value in (out_dir / 'reference_clocks.txt').read_text().split()]
                                 if (out_dir / 'reference_clocks.txt').is_file() else []),
-            'liberty_sources': [{'path': str(host(path)), 'library': library, 'sha256': digest(host(path))}
-                                for path, library in zip(inputs['liberties'], libraries)],
+            'liberty_sources': [{'path': str(host(path)), 'text': text, 'sha256': digest(host(path))}
+                                | {'library': library}
+                                for path, text, library in zip(inputs['liberties'], lib_texts, libraries)],
             'libraries': libraries}
 
 
