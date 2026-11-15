@@ -73,3 +73,14 @@ def test_grid_remains_unavailable_without_required_track_data(tmp_path, missing)
 def test_missing_lef_is_not_hidden_by_missing_tracks(tmp_path):
     with pytest.raises(FileNotFoundError):
         routing_grid({"TECH_LEFS": [str(tmp_path / "missing.lef")]})
+
+
+def test_grid_uses_native_database_units_when_lef_units_are_undeclared(tmp_path):
+    native = technology(tmp_path, "LAYER M1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n"
+                        " PITCH 0.2 ;\n WIDTH 0.1 ;\nEND M1")
+    path = Path(native["TECH_LEFS"][0])
+    path.write_text(path.read_text().replace("UNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\n", ""))
+    with lef_database(native["TECH_LEFS"]) as database:
+        assert database.getTech().getLefUnits() == 0
+        assert database.getTech().getDbUnitsPerMicron() == 1000
+    assert routing_grid(native) == (1000, 3000, ["M1"])
