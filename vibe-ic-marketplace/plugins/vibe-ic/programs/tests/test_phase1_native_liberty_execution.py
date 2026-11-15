@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+import tempfile
 
 import pytest
 
@@ -33,6 +34,56 @@ def test_host_reads_staged_libraries_in_one_native_batch(tmp_path, monkeypatch):
         (files[0], "native_family_a"), (files[1], "native_family_b")]
     assert len(calls) == 1
     assert files[0] in calls[0][-1] and files[1] in calls[0][-1]
+
+
+@pytest.mark.parametrize("directory_alias", [False, True], ids=["file-links", "directory-links"])
+def test_host_batch_reads_all_external_library_targets(tmp_path, monkeypatch, directory_alias):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    import librelane_contract
+    import vibeic_temp
+
+    project = tmp_path / "project"
+    regular = project / "input/pdk/cells-a.lib"
+    regular.parent.mkdir(parents=True)
+    regular.write_text('library ("native_family_a") { delay_model : table_lookup; }\n')
+    files = [str(regular.relative_to(project))]
+    expected = [(files[0], "native_family_a")]
+    calls = []
+    original = librelane_contract.run_container
+
+    def measured(argv, **kwargs):
+        calls.append(argv)
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(librelane_contract, "run_container", measured)
+    with tempfile.TemporaryDirectory(prefix="phase1-library-targets-",
+                                     dir=vibeic_temp.root().resolve().parent) as outside:
+        external = Path(outside)
+        targets = []
+        for index, name in enumerate(("native_family_b", "native_family_c")):
+            target = external / str(index) / "cells.lib"
+            target.parent.mkdir()
+            target.write_text(f'library ("{name}") {{ delay_model : table_lookup; }}\n')
+            alias = project / "input/pdk" / (f"alias-{index}" if directory_alias else f"cells-{index}.lib")
+            alias.symlink_to(target.parent if directory_alias else target,
+                             target_is_directory=directory_alias)
+            selected = alias / target.name if directory_alias else alias
+            files.append(str(selected.relative_to(project)))
+            expected.append((files[-1], name))
+            targets.append(target)
+        duplicate = project / "input/pdk/repeated.lib"
+        duplicate.symlink_to(targets[0])
+        files.append(str(duplicate.relative_to(project)))
+        expected.append((files[-1], "native_family_b"))
+        before = {path: path.read_bytes() for path in [regular, *targets]}
+
+        assert phase1._declared_library_names(project, files) == expected
+        assert len(calls) == 1
+        mounts = [calls[0][index + 1] for index, value in enumerate(calls[0]) if value == "-v"]
+        for target in targets:
+            assert mounts.count(f"{target}:{target}:ro") == 1
+        assert {path: path.read_bytes() for path in before} == before
 
 
 def test_host_l21_producer_recovers_independent_liberty_supplies(tmp_path):
