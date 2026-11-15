@@ -558,12 +558,14 @@ def test_ppa_clone_preserves_authored_child_sources_without_prior_run_state(tmp_
         Path("input/docs/design.md"): "Original design requirements.",
         Path("phase2/stage1/rtl/wrapper.v"): "module wrapper; endmodule\n",
         child / "phase2/stage1/rtl/tile.v": "module tile; endmodule\n",
+        child / "work/flow/native_overrides.json": json.dumps({"CTS_SINK_CLUSTERING_SIZE": 6}),
         child / "phase2/stage1/sim_professional" / name / "expert_reference_tb.py":
             "def expected(value): return value + 1\n",
     }
     runtime = [Path("reports/flow_engine.json"), Path("steps/native/state_out.json"),
                child / "run_old/steps/native/state_out.json",
-               child / "work/flow/native_overrides.json", child / "reports/flow_engine.json"]
+               child / "run_old/work/flow/native_overrides.json",
+               child / "work/flow/state_out.json", child / "reports/flow_engine.json"]
     for path, text in {**inputs, **dict.fromkeys(runtime, "stale runtime output")}.items():
         target = source / path
         target.parent.mkdir(parents=True, exist_ok=True)

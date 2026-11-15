@@ -33,6 +33,10 @@ def copy_project(source, destination):
         name in {"steps", "reports", "work", "runs", ".git"}})
     for authored in source.glob("work/flow/children/*/phase2"):
         shutil.copytree(authored, destination / authored.relative_to(source))
+    for config in source.glob("work/flow/children/*/work/flow/native_overrides.json"):
+        target = destination / config.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(config, target)
 
 
 def librelane_search(project, output, config, *, cpus, flow_kind="Classic"):
