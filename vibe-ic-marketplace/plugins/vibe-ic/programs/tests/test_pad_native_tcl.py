@@ -112,3 +112,21 @@ def test_native_array_recreation_retains_new_assignment_provenance(tmp_path):
                       'set ::env(PAD_CORNER) final\n')
     result = pads.pad_config(config)
     assert result['values']['PAD_CORNER'] == ('final', 3)
+
+
+def test_selected_pad_config_retains_pdk_and_cell_library_context(tmp_path):
+    flow = tmp_path / 'pdk' / 'proc' / 'libs.tech' / 'librelane'
+    pad = flow / 'selected_io' / 'config.tcl'
+    cell = flow / 'core' / 'config.tcl'
+    pad.parent.mkdir(parents=True)
+    cell.parent.mkdir()
+    (flow / 'config.tcl').write_text(
+        'set ::env(PAD_CELL_LIBRARY) selected_io\n'
+        'set ::env(STD_CELL_LIBRARY) core\nset ::env(IO_HEIGHT) 200\n')
+    cell.write_text('set ::env(DEFAULT_FILLER) filler\n')
+    pad.write_text('set ::env(PAD_SITE_NAME) "site_$::env(IO_HEIGHT)"\n'
+                   'set ::env(PAD_FILLERS) "$::env(DEFAULT_FILLER)"\n')
+    result = pads.PdkDeclarations([pad])
+    assert result.values['PAD_SITE_NAME'] == 'site_200'
+    assert result.values['PAD_FILLERS'] == ['filler']
+    assert result.sources['PAD_FILLERS'] == f'{pad}:2'
