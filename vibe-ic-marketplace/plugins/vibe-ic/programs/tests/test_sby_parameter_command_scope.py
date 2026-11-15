@@ -191,3 +191,41 @@ prep -top word_buffer
     assert result["metrics"]["unproved_required_properties"] == 0, result
     for index in (1, 2):
         assert (directory / f"proof_1_{index}/status").read_text().startswith("PASS")
+
+
+def test_parameter_binding_is_restored_after_explicit_design_reload(tmp_path):
+    from flow_native_adapters import Commands, formal
+
+    project = project_with_parameters(tmp_path, [{"name": "WIDTH", "value": "4", "override": True}])
+    source = project / "phase2/stage1/rtl/word_buffer.sv"
+    source.write_text("""module word_buffer #(parameter WIDTH=8)(input clk);
+reg valid=0;
+always @(posedge clk) begin
+ valid<=1;
+ if(valid) Good: assert(WIDTH==4);
+end
+endmodule
+""")
+    deck = project / "reload.sby"
+    deck.write_text(f"""[options]
+mode prove
+depth 8
+timeout 60
+multiclock on
+[engines]
+abc pdr
+[script]
+read_verilog -formal -sv word_buffer.sv
+prep -top word_buffer
+design -reset
+read_verilog -formal -sv word_buffer.sv
+prep -top word_buffer
+[files]
+{source}
+""")
+    directory = project / "native"
+    directory.mkdir()
+    result = formal(project, directory, {"properties": [str(deck)]}, Commands(directory))
+    assert result["exit_code"] == 0, result
+    assert result["metrics"]["unproved_required_properties"] == 0, result
+    assert (directory / "proof_1_1/status").read_text().startswith("PASS")
