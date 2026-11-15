@@ -325,7 +325,9 @@ core of 19,208 µm² inside a 26,360.1 µm² die.
 
 ## Captured rule
 
-A fresh PPA trial must retain authored child RTL, benches and reference hooks
-from each canonical child Phase 2 workspace. Excluding implementation work
-must not discard these source inputs. Keep prior native States, run folders
-and reports out of the clone; measure the trial from its supplied sources.
+A fresh PPA trial must retain authored child RTL, benches, reference hooks
+and native configuration from each canonical child workspace. Excluding
+implementation work must not discard these source inputs. The canonical
+child native override is an authored input; overrides inside prior run
+folders are runtime outputs. Keep prior native States, run folders and
+reports out of the clone; measure the trial from its supplied sources.
