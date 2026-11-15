@@ -978,7 +978,10 @@ def main(argv=None, *, native_config=None, native_metrics=None) -> int:
         pdk_name = native_config.get('PDK')
         process_nm = _process_nm_from_pdk_text(pdk_name)
         spec_pdk_target = None
+    encoder = json.JSONEncoder
     if native_metrics is not None:
+        from librelane.common import GenericDictEncoder
+        encoder = GenericDictEncoder
         cells = native_metrics.get('design__instance__count')
         area = {'die_area_um2': native_metrics.get('design__die__area'),
                 'core_area_um2': native_metrics.get('design__core__area'), 'utilization_pct': None}
@@ -1050,7 +1053,7 @@ def main(argv=None, *, native_config=None, native_metrics=None) -> int:
     if _layout["written"]:
         print(f"[handoff] layout member(s) (re)derived from the signed-off GDS: "
               f"{', '.join(_layout['written'])}")
-    mask_json = json.dumps(mask_spec, indent=2, ensure_ascii=False) + "\n"
+    mask_json = json.dumps(mask_spec, indent=2, ensure_ascii=False, cls=encoder) + "\n"
     mask_path = handoff_dir / "mask_spec.json"
     _aa.write_text(mask_path, mask_json)
     if args.json is not None:
@@ -1353,10 +1356,10 @@ def main(argv=None, *, native_config=None, native_metrics=None) -> int:
     for kind, raw in audit['artefacts'].items():
         path = handoff_dir / Path(raw).name
         audit['artefacts'][kind] = str(path.relative_to(project)) if path.is_relative_to(project) else str(path)
-    audit_path.write_text(json.dumps(audit, indent=2, ensure_ascii=False) + "\n")
+    audit_path.write_text(json.dumps(audit, indent=2, ensure_ascii=False, cls=encoder) + "\n")
     package_audit = handoff_dir / "archive/project/reports/phase3/foundry_handoff_audit.json"
     if package_audit.resolve() != audit_path.resolve():
-        _aa.write_text(package_audit, json.dumps(audit, indent=2, ensure_ascii=False) + "\n")
+        _aa.write_text(package_audit, json.dumps(audit, indent=2, ensure_ascii=False, cls=encoder) + "\n")
     print(json.dumps({
         "verdict": audit["verdict"],
         "out_dir": str(handoff_dir),
