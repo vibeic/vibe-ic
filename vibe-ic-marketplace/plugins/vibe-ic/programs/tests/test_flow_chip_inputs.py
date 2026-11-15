@@ -2373,3 +2373,20 @@ def test_unparseable_pdk_fanout_does_not_override_global_declaration(inputs, mon
     l19.write_text(json.dumps(doc))
     sdc = Path(chip.prepare(project, config)["PNR_SDC_FILE"]).read_text()
     assert "set_max_fanout 8 [current_design]" in sdc
+
+
+def test_chip_magic_rc_sources_installed_io_recipe_after_pdk_rc(inputs, tmp_path):
+    project, config, native, _, _ = inputs
+    rc = _write(tmp_path / "PDK directory/sky130A.magicrc", "# native startup\n")
+    native["MAGICRC"] = str(rc)
+    prepared = chip.prepare(project, config)
+    without_recipe = Path(prepared["MAGICRC"]).read_text()
+    native_source = "source " + chip._tcl_word(str(rc)) + "\n"
+    assert native_source in without_recipe
+    assert "gds_import_io.tcl" not in without_recipe
+
+    recipe = _write(rc.parent / "gds_import_io.tcl", "# installed PDK recipe\n")
+    prepared = chip.prepare(project, config)
+    with_recipe = Path(prepared["MAGICRC"]).read_text()
+    assert with_recipe == without_recipe.replace(
+        native_source, native_source + "source " + chip._tcl_word(str(recipe)) + "\n", 1)
