@@ -43,3 +43,11 @@ def test_cvc_zero_does_not_claim_unmeasured_esd_latchup(tmp_path):
     assert engine.evaluate(tool, checks) == 'NOT_MEASURED'
     checks = engine.measure(row['checks'], {'cvc_electrical_errors': 3}, {}, f, tmp_path)
     assert engine.evaluate(tool, checks) == 'FAIL'
+
+
+def test_explicit_eco_opt_out_does_not_select_spare_step(tmp_path):
+    table = engine.read_json(engine.TABLE)
+    f = features(tmp_path, {'eco_readiness': {'required': False, 'min_spare_cells': 5}})
+    assert not f['requires_spares']
+    row = next(r for r in table['steps'] if r['name'] == 'spare_cells_and_eco_preparation')
+    assert not engine.predicate(row['when'], f)
