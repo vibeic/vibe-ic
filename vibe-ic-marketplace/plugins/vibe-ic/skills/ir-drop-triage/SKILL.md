@@ -122,3 +122,14 @@ solution or waive an unmeasured result.
 
 An unloaded-grid result does not establish loaded-grid performance. Include
 the design's actual power demand when evaluating loaded IR drop and EM.
+
+## Captured rule
+
+A reduced macro timing model may omit power groups while its native child
+State already contains corner power. Pass that measured watt value to the
+native PSM instance-power input for the matching parent instance and corner.
+Let PSM convert power to current through the actual supply connections. Do not
+invent a load, reuse a different corner, or substitute zero for missing power.
+A repeated handoff must use the current child State rather than an earlier
+generated power input. Keep actual loaded analysis open until the native
+report includes the design's demand.
