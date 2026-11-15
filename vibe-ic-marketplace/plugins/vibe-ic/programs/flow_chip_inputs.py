@@ -393,7 +393,8 @@ def _slot_geometry(native: dict, slot: dict) -> dict:
         if value is None and field == "core_area":
             continue
         rect = submission.parse_rect((value or {}).get("rect") or (value or {}).get("raw"))
-        if rect is None or min(submission.rect_wh(rect)) <= 0:
+        if (rect is None or not all(number.is_finite() for number in rect)
+                or min(submission.rect_wh(rect)) <= 0):
             raise ValueError(f"Selected operator slot {slot['slot']!r} has no usable {key}")
         native[key] = [float(number) for number in rect]
     return native
@@ -708,6 +709,8 @@ def recommend_provider_slot(project: Path, records: list[dict], directory: Path,
     from flow_pdn_current import current_settings
     from flow_chip_seal_geometry import declared_edge
     from flow_config import build_config
+    from die_finishing_gen import provider_declaration, PROVIDER_TARGET_REL
+    from decimal import Decimal
 
     originals = {}
     for record in records:
@@ -722,7 +725,7 @@ def recommend_provider_slot(project: Path, records: list[dict], directory: Path,
         die = record.get("die_area") or {}
         rect = submission.parse_rect(die.get("rect") or die.get("raw"))
         area = None
-        if rect is not None:
+        if rect is not None and all(number.is_finite() for number in rect):
             width, height = submission.rect_wh(rect)
             if width.is_finite() and height.is_finite() and width > 0 and height > 0:
                 area = width * height
@@ -747,6 +750,9 @@ def recommend_provider_slot(project: Path, records: list[dict], directory: Path,
         return {**result, "reason": "No original provider slot records are available", "tool_seconds": 0}
     directory.mkdir(parents=True, exist_ok=True)
     try:
+        declaration = provider_declaration(project)
+        dimensions = (declaration or {}).get("technical_target", {}).get("dimensions_um")
+        required_dimensions = [Decimal(str(value)) for value in dimensions] if dimensions is not None else None
         core_config = build_config(project, route="ic", pdk=pdk)
         native, core_ports, area, runs = _native_core(project, core_config, directory, observe)
         native = copy.deepcopy(native)
@@ -770,6 +776,14 @@ def recommend_provider_slot(project: Path, records: list[dict], directory: Path,
                 continue
             try:
                 current = _slot_geometry(native, candidate["_record"])
+                if required_dimensions is not None:
+                    die = candidate["_record"]["die_area"]
+                    spans = submission.rect_wh(submission.parse_rect(die.get("rect") or die.get("raw")))
+                    if list(spans) != required_dimensions:
+                        candidate.update(fits=False, reason=(
+                            f"{PROVIDER_TARGET_REL}: authored dimensions_um {dimensions} do not match "
+                            f"DIE_AREA spans {list(map(str, spans))} in {candidate['source_file']}"))
+                        continue
                 current_pads, current_sides = _slot_pads(project, copy.deepcopy(chosen),
                     copy.deepcopy(ordered), candidate["_record"])
                 current.update(settings)

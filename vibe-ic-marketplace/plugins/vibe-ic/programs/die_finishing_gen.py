@@ -676,7 +676,7 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
         from flow_chip_inputs import _selected_slot
 
         selected = _selected_slot(project)
-        if selected is None and "dimensions_um" not in target:
+        if selected is None:
             inputs = _provider_slot_inputs(project, operator)
             if not inputs.get("slot"):
                 raise ValueError("The provider technical target has no selected slot")
@@ -691,13 +691,20 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
         if selected is not None:
             if target.get("slot") and selected["slot"] != target["slot"]:
                 raise ValueError("Conflicting selected operator and provider slots")
+            die = selected.get("die_area") or {}
+            rect = submission.parse_rect(die.get("rect") or die.get("raw"))
+            if rect is None or not all(number.is_finite() for number in rect):
+                raise ValueError("Selected provider slot has no usable DIE_AREA")
+            spans = submission.rect_wh(rect)
+            if not target.get("slot") and "dimensions_um" in target:
+                from decimal import Decimal
+                if [Decimal(str(value)) for value in target["dimensions_um"]] != list(spans):
+                    raise ValueError(f"{PROVIDER_TARGET_REL}: authored dimensions_um "
+                                     f"{target['dimensions_um']} conflict with selected DIE_AREA "
+                                     f"spans {list(map(str, spans))} in {selected['source_file']}")
             target = {**target, "slot": selected["slot"]}
             if "dimensions_um" not in target:
-                die = selected.get("die_area") or {}
-                rect = submission.parse_rect(die.get("rect") or die.get("raw"))
-                if rect is None:
-                    raise ValueError("Selected provider slot has no usable DIE_AREA")
-                target["dimensions_um"] = [float(span) for span in submission.rect_wh(rect)]
+                target["dimensions_um"] = [float(span) for span in spans]
             value = {**value, "technical_target": target}
     _provider_dimensions(Path(project) / PROVIDER_TARGET_REL, target.get("dimensions_um"))
     return value
