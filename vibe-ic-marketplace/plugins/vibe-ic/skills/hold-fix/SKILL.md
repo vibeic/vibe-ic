@@ -249,3 +249,22 @@ The matched SPM IC proof changes 48/51 to 51/51 PASS, with final fanout
 violations changing from 2 to 0 in all nine views under the original 4.
 Maximum-view power changes 15.852427 to 15.904458 mW, worst setup slack
 6.636359 to 6.553290 ns, and hold slack 0.214652 to 0.246161 ns.
+
+## Captured rule — Reserve CTS fanout for inserted loads
+
+When clustering runs correctly but final routed clock fanout exceeds the
+input-declared limit, inspect the native connected loads. The functional sink
+count omits CTS dummy loads and antenna-diode pins added during implementation.
+Use the existing native `CTS_SINK_CLUSTERING_SIZE` option to leave room for those
+loads, preserving explicit design intent. Choose the size from the actual library
+fanout loads and native reports; a successful size on another circuit is not a
+global default. Do not compensate for failed clustering this way.
+
+For a neutral native STA control with unit fanout loads and a limit of 16,
+14 functional sinks plus one dummy and two diode loads report fanout 17,
+VIOLATED; reserving those three loads leaves 13 functional sinks and reports
+fanout 16, MET. These counts illustrate budgeting, not a fixed reserve for all
+libraries. After changing clustering, continue from the new CTS state through
+routing, extraction and original electrical/setup/hold checks. Read native
+insertion-delay and skew reports as well; clearing fanout alone does not establish
+unchanged clock quality. Keep the declared limits and report remaining failures.
