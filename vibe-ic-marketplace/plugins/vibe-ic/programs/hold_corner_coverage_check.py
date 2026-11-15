@@ -556,7 +556,7 @@ def _liberty_declared_corners(path: Path) -> List[str]:
     try:
         with path.open(encoding="utf8") as stream:
             library = LibertyParser(stream).ast
-    except OSError:
+    except (OSError, RuntimeError):
         return []
     default = next((node.value for node in library.children
                     if node.id == "default_operating_conditions"), None)
