@@ -691,12 +691,6 @@ def test_lef_pin_block_does_not_run_past_its_own_end():
     assert parsed["pg"] == {"vpwr", "vgnd"}
 
 
-def test_liberty_pin_kinds_are_separated():
-    parsed = mod.parse_liberty(LIB_OK)
-    assert parsed["cell"] == "macro_a"
-    assert parsed["signal"] == {"clk", "dout"}
-    assert parsed["pg"] == {"vpwr", "vgnd"}
-
 
 def test_verilog_reader_handles_both_header_styles():
     ansi = mod.parse_verilog(V_OK)

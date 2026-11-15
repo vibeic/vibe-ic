@@ -65,7 +65,7 @@ def test_generated_sta_script_uses_local_input_paths(tmp_path, monkeypatch):
 def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypatch, complete, code, floor, grade, expected, coverage):
     for name in ("netlist.v", "clock.sdc", "routed.spef", "flat.v"):
         (tmp_path / name).write_text("create_clock -period 20 [get_ports clk]\n")
-    monkeypatch.setattr(pdf._tdf, "_liberty_structure_text", lambda *a, **k: ("", "unit"))
+    monkeypatch.setattr(pdf._tdf, "_selected_sequential_cells", lambda *a, **k: (None, "unit"))
     monkeypatch.setattr(pdf._tdf, "_ensure_cut", lambda *a, **k: (True, "unit"))
     monkeypatch.setattr(pdf._tdf, "parse_cut_ports", lambda *a: ("core", [("a", 1)], [("z", 1)], [("ff0", "d", "q")]))
     monkeypatch.setattr(pdf, "_run_opensta_paths", lambda *a, **k: (True, "", "unit"))

@@ -2325,11 +2325,6 @@ def _read_pdk_text(path: Optional[str],
     container. Chip- and PDK-AGNOSTIC."""
     if not path:
         return None
-    if isinstance(path, (list, tuple)):
-        texts = [_read_pdk_text(item, container) for item in _liberty_paths(path)]
-        if not all(texts):
-            return None
-        return _merge_liberty_texts(texts[0], texts[1:], 'registry_library')
     try:
         return Path(path).read_text(errors="ignore")
     except OSError:
@@ -2338,89 +2333,11 @@ def _read_pdk_text(path: Optional[str],
     return _container_file_text(_c, path) if _c else None
 
 
-def _merge_liberty_texts(base_text: str, group_texts: List[str],
-                         lib_name: str = "merged") -> str:
-    """PR-A1 — merge split Liberty group files into one ``library{}``.
-
-    Header from ``base_text`` (library renamed), then the union of every
-    top-level ``cell (...)`` block across all groups (balanced-brace
-    extraction, dedup by cell name). Pure text transform — ASAP7 ships
-    its RVT-TT Liberty split in 5 functional groups while the flow
-    consumes ONE liberty path. Chip-AGNOSTIC."""
-    import re as _re_m
-
-    def _split_top(t: str):
-        m = _re_m.search(r"^\s*cell\s*\(", t, _re_m.MULTILINE)
-        if not m:
-            return t, []
-        header, rest = t[:m.start()], t[m.start():]
-        blocks, cur, depth, started = [], [], 0, False
-        for ch in rest:
-            cur.append(ch)
-            if ch == "{":
-                depth += 1
-                started = True
-            elif ch == "}":
-                depth -= 1
-                if started and depth == 0:
-                    blocks.append("".join(cur))
-                    cur = []
-                    started = False
-        return header, blocks
-
-    header, base_blocks = _split_top(base_text)
-    header = _re_m.sub(r"library\s*\([^\)]+\)",
-                       f"library ({lib_name})", header, count=1)
-    seen, out = set(), []
-    for b in base_blocks + [blk for t in group_texts
-                            for blk in _split_top(t)[1]]:
-        nm = _re_m.match(r"\s*cell\s*\(\s*([^\s\)]+)", b)
-        key = nm.group(1) if nm else b[:64]
-        if key not in seen:
-            seen.add(key)
-            out.append(b)
-    return header + "\n" + "\n".join(out) + "\n}\n"
-
-
 def _liberty_paths(value) -> List[str]:
     """The complete logical library; scalar callers retain their literal path."""
     if not value:
         return []
     return sorted(set(map(str, value))) if isinstance(value, (list, tuple)) else [str(value)]
-
-
-def _read_liberty_tcl(value) -> str:
-    return '\n'.join(f'read_liberty {path}' for path in _liberty_paths(value))
-
-
-def _liberty_model_path(value, container: str = '', project: Optional[Path] = None,
-                        *, corner: str = '') -> str:
-    """Adapt a complete split library for an API that accepts one model file.
-
-    Native list APIs consume the original paths. Legacy single-file tools
-    receive every cell in a content-addressed union, never a selected group.
-    Single-file inputs are returned verbatim, without staging or rewriting.
-    """
-    paths = _liberty_paths(value)
-    if len(paths) < 2:
-        return paths[0] if paths else ''
-    import hashlib
-    import vibeic_temp as tempfile
-
-    text = _read_pdk_text(paths, container)
-    if text is None:
-        raise ValueError(f'PDK_LIBERTY_UNRESOLVED: {paths}')
-    identity = hashlib.sha256(('\0'.join(paths) + '\0' + text).encode()).hexdigest()
-    directory = (Path(project) / 'phase3/pdk_stage' if project is not None else
-                 Path(tempfile.gettempdir()) / 'vibeic-liberty-bundles')
-    directory.mkdir(parents=True, exist_ok=True)
-    prefix = f'corner_{corner}-' if corner else ''
-    target = directory / f'{prefix}library-{identity}.lib'
-    if not target.is_file():
-        with tempfile.atomic_file(mode='w', dir=directory, delete=False) as staged:
-            staged.write(text)
-        os.replace(staged.name, target)
-    return str(target)
 
 
 _V1_6_596_TIE_HI_PAT = re.compile(
@@ -2432,12 +2349,6 @@ _V1_6_596_TIE_HI_PAT = re.compile(
 _V1_6_596_TIE_LO_PAT = re.compile(
     r"(?:^|_)(?:conb|conp|tielo|tie_lo|tiel|tien|logic0)(?:[_x]?\d|_|$)",
     re.IGNORECASE,
-)
-
-
-_V1_6_596_RE_CELL_DECL = re.compile(
-    r'^\s*cell\s*\(\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)',
-    re.MULTILINE,
 )
 
 
@@ -2515,14 +2426,42 @@ def _v1_6_596_discover_tie_cells(liberty_path: Union[str, List[str]],
     """
     out = {"hi_cell": None, "lo_cell": None,
            "hi_pin": "HI", "lo_pin": "LO"}
-    text = (_read_pdk_text(liberty_path, container)
-            if isinstance(liberty_path, (list, tuple)) else
-            _v1_6_604_read_text_or_container_cat(liberty_path, container))
-    if text is None:
-        return out
-    cellnames = _V1_6_596_RE_CELL_DECL.findall(text)
-    if not cellnames:
-        return out
+    cells = {}
+    for path in _liberty_paths(liberty_path):
+        if Path(path).is_file():
+            from libparse import LibertyParser
+            try:
+                if not Path(path).stat().st_size:
+                    return out
+                with Path(path).open(encoding="utf8") as stream:
+                    library = LibertyParser(stream).ast
+            except (OSError, RuntimeError):
+                return out
+            for cell in ([library] if library.id == "cell" else library.children):
+                if cell.id == "cell":
+                    cells.setdefault(str(cell.args[0]).strip('"'),
+                        [str(pin.args[0]).strip('"') for pin in cell.children if pin.id == "pin"])
+        else:
+            if not container:
+                return out
+            query = """import json,sys
+from libparse import LibertyParser
+with open(sys.argv[1], encoding='utf8') as stream:
+ library = LibertyParser(stream).ast
+print(json.dumps({str(cell.args[0]).strip('"'):
+ [str(pin.args[0]).strip('"') for pin in cell.children if pin.id == 'pin']
+ for cell in ([library] if library.id == 'cell' else library.children) if cell.id == 'cell'}))
+"""
+            try:
+                result = subprocess.run(_cex.docker_exec_argv(container, "python3", "-c", query, path),
+                                        capture_output=True, text=True, timeout=120)
+                if result.returncode:
+                    return out
+                for name, pins in json.loads(result.stdout).items():
+                    cells.setdefault(name, pins)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return out
+    cellnames = list(cells)
     # Sky130-style: conb_1 is the dual tie cell (HI + LO outputs);
     # conp_1 also exists in some variants. For other PDKs split into
     # separate tie_h / tie_l cells. Use the first match for each.
@@ -2562,30 +2501,7 @@ def _v1_6_596_discover_tie_cells(liberty_path: Union[str, List[str]],
             # Already processed (same_cell path picks both pins below)
             continue
         cells_handled.add(cell_name)
-        block_re = re.compile(
-            r"cell\s*\(\s*" + re.escape(cell_name) + r"\s*\)\s*\{",
-            re.IGNORECASE,
-        )
-        m = block_re.search(text)
-        if not m:
-            out[key.replace("cell", "pin")] = default_pin
-            continue
-        # Walk forward to find pin declarations. Cap window at 4KB
-        # so we don't scan the entire liberty.
-        window = text[m.end(): m.end() + 4096]
-        # v1.6.598 — for #404 R2. The prior regex matched the
-        # literal `pin` substring inside `pg_pin(VDD)` because no
-        # word-boundary anchor preceded it. Real PDK Liberty
-        # files always declare power/ground rails via
-        # `pg_pin(VDD)` / `pg_pin(VSS)` BEFORE the signal pins,
-        # so the discoverer locked on `VDD` (a power input rail)
-        # instead of the true output pin (`Z` / `ZN` / `Y`).
-        # Negative lookbehind on identifier characters fixes it.
-        # Chip-AGNOSTIC: pure Liberty grammar fix; no chip-class
-        # literal.
-        pin_names = re.findall(
-            r"(?<![A-Za-z_])pin\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)",
-            window)
+        pin_names = cells[cell_name]
         if not pin_names:
             continue
         if same_cell:

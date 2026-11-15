@@ -9455,15 +9455,9 @@ def _staged_pdk_enablement_files(project: Path) -> List[str]:
 # Chip-AGNOSTIC: the vocabulary here is the Liberty grammar's `library`
 # keyword and a structural stop-list of words every PDK on earth uses
 # ("cells", "tech", "typ"). No vendor, foundry, SKU or part appears.
-_LIBERTY_LIBRARY_HEADER_RE = re.compile(
-    rb"(?im)^[ \t]*library[ \t]*\([ \t]*[\"']?([A-Za-z0-9_.+\-]{2,120})")
 # Only a Liberty-carrying suffix is opened. The path tiers still cover
 # every suffix in `_STAGED_PDK_SUFFIXES`.
 _STAGED_CONTENT_SUFFIXES = (".lib",)
-# The `library(...)` header is the first declaration in a Liberty file by
-# grammar, so a bounded head read always reaches it. Measured: found in
-# the first 256 KiB of every Liberty file on the fleet.
-_STAGED_CONTENT_HEAD_BYTES = 262_144
 # Bounded by the same 64 the enablement listing is bounded by, so no
 # staged file the disclosure names is one the header read skipped: a cap
 # lower than the listing would make "read but not named" ambiguous
@@ -9483,10 +9477,7 @@ _STAGED_FAMILY_STOPWORDS = frozenset({
 
 
 def _declared_library_names(project: Path, files: List[str]):
-    """(rel, declared_name) for every staged file that DECLARES a Liberty
-    library name in its own header. Deterministic (input order kept),
-    bounded per file and in file count. A file whose header is not
-    Liberty contributes nothing — no guess is made from its name."""
+    """Read staged library declarations through the installed native reader."""
     out: List[Tuple[str, str]] = []
     opened = 0
     for rel in files:
@@ -9496,22 +9487,74 @@ def _declared_library_names(project: Path, files: List[str]):
             continue
         f = project / rel
         try:
-            with f.open("rb") as fh:
-                head = fh.read(_STAGED_CONTENT_HEAD_BYTES)
+            with f.open(encoding="utf8") as stream:
+                opened += 1
+                if not f.stat().st_size:
+                    continue
+                try:
+                    from libparse import LibertyParser
+                except ModuleNotFoundError as exc:
+                    if exc.name != "libparse":
+                        raise
+                    import librelane_contract as native
+                    import vibeic_temp
+                    plugin = Path(__file__).resolve().parent.parent
+                    try:
+                        image = native.resolve_image(project.resolve())
+                        with vibeic_temp.TemporaryDirectory(prefix="phase1-liberty-inputs-") as owned:
+                            staged = Path(owned) / "project"
+                            staged.mkdir()
+                            staged_files, labels = [], {}
+                            source_opened = 0
+                            for index, supplied in enumerate(files):
+                                if source_opened >= _STAGED_CONTENT_MAX_FILES:
+                                    break
+                                if not supplied.lower().endswith(_STAGED_CONTENT_SUFFIXES):
+                                    continue
+                                source_path = project / supplied
+                                try:
+                                    with source_path.open("rb") as source:
+                                        source_opened += 1
+                                        source_path.stat()
+                                        payload = source.read()
+                                except OSError:
+                                    continue
+                                relpath = f"input-{index:04d}.lib"
+                                (staged / relpath).write_bytes(payload)
+                                staged_files.append(relpath)
+                                labels[relpath] = supplied
+                            code = (
+                                "import json,sys,libparse; from pathlib import Path; "
+                                "from phase1_doc_one_shot_runner import _declared_library_names; "
+                                "print(json.dumps(_declared_library_names(Path(sys.argv[1]), "
+                                "json.loads(sys.argv[2]))))"
+                            )
+                            network, command = native.native_tool_command(
+                                image, ["python3", "-c", code, str(staged), json.dumps(staged_files)])
+                            result = native.run_container([
+                                "docker", "run", *vibeic_temp.docker_mounts(), "--rm",
+                                "--network", network, "-e", "PYTHONDONTWRITEBYTECODE=1",
+                                "-e", f"PYTHONPATH={plugin / 'programs'}",
+                                "-v", f"{plugin}:{plugin}:ro",
+                                "-v", f"{staged}:{staged}:ro",
+                                "--entrypoint", command[0], image, *command[1:]], supervised=True)
+                            if result.returncode:
+                                raise RuntimeError(
+                                    f"native staged Liberty read failed: {result.stderr}")
+                            return [(labels[relpath], name) for relpath, name in json.loads(result.stdout)]
+                    except OSError as error:
+                        raise RuntimeError(f"native staged Liberty input staging failed: {error}") from error
+                try:
+                    library = LibertyParser(stream).ast
+                except RuntimeError:
+                    continue
         except OSError:
             continue
-        opened += 1
-        m = _LIBERTY_LIBRARY_HEADER_RE.search(head)
-        if not m:
-            continue                    # not Liberty (e.g. a SPICE model lib)
-        try:
-            name = m.group(1).decode("ascii", "replace").strip()
-        except Exception:               # noqa: BLE001
-            continue
-        if name:
-            out.append((rel, name))
+        if library.id == "library" and library.args:
+            name = str(library.args[0]).strip('"')
+            if name:
+                out.append((rel, name))
     return out
-
 
 def _token_boundary_common_prefix(names: List[str]) -> str:
     """The longest prefix all `names` share, cut back to a TOKEN
@@ -42590,16 +42633,24 @@ def _emit_typed_clock_domains(project, clock_domains, timing_constants):
             if isinstance(domain, dict) and domain.get("reset_strategy") in (None, "unspecified"):
                 domain["reset_strategy"] = "power_on_reset"
                 domain["reset_strategy_evidence"] = por_strategy["evidence"]
-    # The prose fmax walker calls an unnamed primary domain "clk". Bind that
-    # placeholder only when the design declares exactly one input clock.
-    # Never spread one frequency mention over several independent inputs.
+    # Bind an unnamed prose clock to its cited input row. Multiple independent
+    # inputs may exist; a row naming both still does not identify one owner.
     for domain in clock_domains:
-        if (isinstance(domain, dict) and len(clk_pins) == 1
+        if (isinstance(domain, dict)
                 and domain.get("extraction_strategy") == "clock_domain_doc_prose_fmax"
                 and str(domain.get("name") or "").lower() in ("clk", "clock")
                 and domain.get("name") not in clk_pins):
-            domain["name"] = clk_pins[0]
-            domain["source_pin"] = clk_pins[0]
+            evidence = domain.get("evidence") or {}
+            lines = event_sources.get(evidence.get("file"), "").splitlines()
+            lineno = evidence.get("line")
+            row = lines[lineno - 1] if isinstance(lineno, int) and 0 < lineno <= len(lines) else ""
+            named = [pin for pin in clk_pins
+                     if re.search(r"(?<!\w)" + re.escape(pin) + r"(?!\w)", row)]
+            targets = named if named else clk_pins
+            if len(targets) != 1:
+                continue
+            domain["name"] = targets[0]
+            domain["source_pin"] = targets[0]
             domain["domain_kind"] = "primary"
     # Augment existing entries.
     for d in clock_domains:

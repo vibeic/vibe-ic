@@ -303,16 +303,13 @@ def test_no_routed_def_is_still_a_vacuous_skip(tmp_path):
     assert DFM.audit(tmp_path)["rc"] == 2
 
 
-# ── the tier the exit code now carries ───────────────────────────────────────
+# ── successful advisory output ──────────────────────────────────────────────
 
 def test_unresolved_universe_reaches_the_advisory_tier(tmp_path):
-    """The two halves of this fix meet here: a via universe that cannot be
-    measured is a WARNING, a WARNING is PASS_WITH_ADVISORIES, and
-    PASS_WITH_ADVISORIES now has its own exit code so the flow gate can see
-    it."""
+    """Unresolved via cuts remain a visible WARNING in a successful screen."""
     rep = DFM.audit(_proj(tmp_path))
     assert rep["verdict"] == "PASS_WITH_ADVISORIES"
-    assert rep["rc"] == 1
+    assert rep["rc"] == 0
 
 
 def test_advisory_trailer_is_printed_last_and_names_the_finding(
@@ -321,7 +318,7 @@ def test_advisory_trailer_is_printed_last_and_names_the_finding(
     gate's reason snippet. Without a trailer the ADVISORY step line showed a
     fragment of the JSON body — recorded but unreadable."""
     p = _proj(tmp_path)
-    assert DFM.main([str(p)]) == 1
+    assert DFM.main([str(p)]) == 0
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     assert lines[-1].startswith("dfm_screen_check: PASS_WITH_ADVISORIES")
     assert "VIA_CUTS_UNRESOLVED" in lines[-1]

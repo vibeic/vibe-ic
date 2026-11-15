@@ -30,6 +30,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import lec_post_layout_check as L  # noqa: E402
+from programs.tests._native_liberty_fixture import library as native_library  # noqa: E402
 
 
 _LIB = """
@@ -124,7 +125,7 @@ def test_parse_unproven_points_reads_the_final_status_list():
 
 def test_symmetric_swap_with_upsize_is_accepted():
     r = L.classify_pin_permutation_points(
-        ["u.g1.A2", "u.g1.A1"], _GOLD, _gate(), _LIB)
+        ["u.g1.A2", "u.g1.A1"], _GOLD, _gate(), native_library(_LIB))
     assert not r["rejected"], r["rejected"]
     assert [a["point"] for a in r["accepted"]] == ["u.g1.A2", "u.g1.A1"]
     a = r["accepted"][0]
@@ -134,7 +135,7 @@ def test_symmetric_swap_with_upsize_is_accepted():
 
 
 def _only_rejected(names, gate, reason_fragment):
-    r = L.classify_pin_permutation_points(names, _GOLD, gate, _LIB)
+    r = L.classify_pin_permutation_points(names, _GOLD, gate, native_library(_LIB))
     assert not r["accepted"], r["accepted"]
     assert len(r["rejected"]) == len(names)
     for x in r["rejected"]:
@@ -179,7 +180,7 @@ def test_control_register_pin_is_never_blacklisted():
 
 def test_control_non_pin_names_are_rejected():
     r = L.classify_pin_permutation_points(
-        ["y", "u.nope.A1"], _GOLD, _gate(), _LIB)
+        ["y", "u.nope.A1"], _GOLD, _gate(), native_library(_LIB))
     assert not r["accepted"]
     reasons = [x["reason"] for x in r["rejected"]]
     assert any("not an <instance>.<pin>" in s for s in reasons)

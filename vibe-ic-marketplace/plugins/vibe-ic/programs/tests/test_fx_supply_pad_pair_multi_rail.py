@@ -32,6 +32,8 @@ PROG = Path(__file__).resolve().parents[1]
 if str(PROG) not in sys.path:
     sys.path.insert(0, str(PROG))
 
+from programs.tests._native_liberty_fixture import library
+
 import _pad_ring as PR                  # noqa: E402
 import io_pad_chip_top_gen as G         # noqa: E402
 
@@ -109,7 +111,7 @@ def _resolve(lef_text, prefix, power, ground, terminals, libs, netlists,
         return pair, plan, None
     return resolve(
         classes, sizes, roles, prefix, power, ground, {}, terminals,
-        liberty_texts=libs, netlist_texts=netlists, core_liberty_text=core)
+        liberty_libraries=lambda: [library(text) for text in libs], netlist_texts=netlists, core_library=lambda: library(core) if core else None)
 
 
 # ── sky130A-shaped library (measured structure, transcribed) ──────────────
@@ -320,7 +322,7 @@ def test_the_multi_rail_inputs_are_not_loaded_when_the_same_domain_rule_decides(
     classes, sizes, roles = _inputs(_lef(GF_MACROS))
     pair, _plan, _core = G.resolve_supply_pad_pair(
         classes, sizes, roles, "gf__", "VDD", "VSS", {}, {},
-        liberty_texts=never, netlist_texts=never, core_liberty_text=never)
+        liberty_libraries=never, netlist_texts=never, core_library=never)
     assert {e["master"] for e in pair} == {"gf__dvdd", "gf__dvss"}
 
 
@@ -373,19 +375,6 @@ def test_bond_fed_rails_reads_one_level_down_through_a_resistor():
                              "VSSIO_PAD")[0] == ["VSSIO"]
 
 
-def test_the_not_prose_claim_for_the_liberty_supply_view_is_falsifiable():
-    """The `_NOT_PROSE` claim: only Liberty productions are read. A commented
-    `is_pad` or `voltage_map` -- the one place prose can sit in a Liberty
-    file -- must lend no value. Remove the comment blanking and this fails."""
-    lib = ('library (io) {\n  voltage_map ("VA", 1.8);\n'
-           '/*\n  voltage_map ("VB", 1.8);\n*/\n'
-           '  cell ("c") {\n    pin ("P") {\n      direction : "inout";\n'
-           '/* this pin is NOT the pad:\n      is_pad : "true";\n*/\n'
-           '    }\n  }\n}\n')
-    view = PR.parse_liberty_supply_view(lib)
-    assert view["voltage_map"] == {"VA": 1.8}
-    assert view["cells"]["c"]["pins"]["P"] == {"direction": "inout"}
-
 
 def _implemented_ring(*, quiet_resistor=True):
     macros = dict(SKY_MACROS)
@@ -432,7 +421,7 @@ def _resolve_implemented_ring(*, quiet_resistor=True, edit=None):
         path.write_text(model)
         return G.resolve_supply_pad_pair(
             classes, sizes, roles, "lib__", "VPWR", "VGND", {}, SKY_TERMINALS,
-            liberty_texts=[lib], netlist_texts=[spice], core_liberty_text=SKY_CORE,
+            liberty_libraries=[library(lib)], netlist_texts=[spice], core_library=library(SKY_CORE),
             ring_implementation=choices, verilog_models=[path])
 
 
@@ -588,7 +577,7 @@ def test_selected_connector_models_share_preprocessor_context(tmp_path, shared_h
     classes, sizes, roles = _inputs(lef)
     _, plan, _ = G.resolve_supply_pad_pair(
         classes, sizes, roles, 'lib__', 'VPWR', 'VGND', {}, SKY_TERMINALS,
-        liberty_texts=[liberty], netlist_texts=[spice], core_liberty_text=SKY_CORE,
+        liberty_libraries=[library(liberty)], netlist_texts=[spice], core_library=library(SKY_CORE),
         ring_implementation=choices, verilog_models=[definitions, connector])
     assert plan['ring_rail_bond_paths']['VCCHIB']['connector_master'] == 'lib__bridge'
     assert plan['ring_rail_bond_paths']['VSWITCH']['connector_master'] == 'lib__bridge'

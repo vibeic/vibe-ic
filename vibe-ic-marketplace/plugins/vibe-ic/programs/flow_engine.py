@@ -22,6 +22,7 @@ from typing import Any
 import vibeic_temp
 
 from flow_engine_timing import timing_summary
+from flow_engine_evidence import evidence_summary, milestone_readiness
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -82,7 +83,7 @@ def write_json(path: Path, value: Any) -> None:
 def predicate(expression: str, features: dict) -> bool:
     def visit(node):
         if isinstance(node, ast.Name):
-            return features[node.id]
+            return True if node.id == "always" else features[node.id]
         if isinstance(node, ast.Constant) and type(node.value) is bool:
             return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
@@ -195,7 +196,13 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         if name not in explicit and not features.get(name):
             sources[name] = "No positive declaration in " + path + "#/" + prefix + ",".join(fields)
         for field in fields:
-            if name not in explicit and present(payload.get(field)):
+            value = payload.get(field)
+            if name == "requires_spares" and field == "eco_readiness" and isinstance(value, dict):
+                from _ppa.feasibility import eco_requirement_state, ECO_NOT_REQUIRED, ECO_NOT_DECLARED
+                state, _, _ = eco_requirement_state(value)
+                if state in {ECO_NOT_REQUIRED, ECO_NOT_DECLARED}:
+                    continue
+            if name not in explicit and present(value):
                 features[name] = True
                 sources[name] = path + "#/" + prefix + field
 
@@ -217,6 +224,9 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     observe("has_power_intent", "L21", "power_intent_present", "power_domains", "upf_path",
             "isolation_cells", "level_shifters")
     observe("requires_scan", "L20", "scan_required", "scan_chains")
+    for layer in layers:
+        observe("requires_spares", layer, "eco_readiness", "eco_ready", "spare_cells_required")
+        observe("requires_spice", layer, "post_layout_spice_required", "postlayout_spice_required")
     observe("requires_dft", "L20", "dft_present", "scan_chains", "bist_mbist", "jtag_tap", "test_compression")
     if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "PLANNED_UNMEASURED":
         observe("requires_dft", "L20", "dft_intent_status")
@@ -274,6 +284,23 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                 if features[key] != default["value"]:
                     sources[key] = "Native tool default: " + json.dumps(default.get("source", {}))
                 features[key] = default["value"]
+    # Safety applies to a declared ASIL, never a default ASIL D. A generic
+    # safety flag or an empty/unknown target is not an ASIL declaration.
+    declared_asil = [(payload.get(key), path + "#/" + prefix + key)
+                     for payload, path, prefix in layers.values()
+                     for key in ("asil", "asil_target", "safety_asil")
+                     if str(payload.get(key, "")).strip().upper() in {"A", "B", "C", "D"}]
+    features["requires_functional_safety"] = bool(declared_asil)
+    sources["requires_functional_safety"] = (declared_asil[0][1] if declared_asil else
+                                            "No design-declared ASIL")
+    # A shippable chip includes its pad ring. Extracted false flags cannot
+    # remove the delivery's ESD/latch-up obligation when no deck exists.
+    if features["ic"]:
+        features["requires_perc"] = True
+        sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
+    provider = read_json(project / "input/submission_template/provider_target.json")
+    features["provider_deck_declared"] = isinstance(provider, dict) and present(provider.get("provider"))
+    sources["provider_deck_declared"] = "input/submission_template/provider_target.json#/provider"
     return features
 
 
@@ -582,10 +609,13 @@ class NativeChain:
             shutil.copyfile(str(value), destination / (self.config["DESIGN_NAME"] + extension))
             if name == "lib" and self.state.get("def"):
                 from digital_hardmacro_gen import liberty_with_pg_pins, read_interface
-                from hardmacro_supply_intent import liberty_pg_pins
+                from libparse import LibertyParser
                 library = destination / (self.config["DESIGN_NAME"] + extension)
                 text = library.read_text()
-                if not liberty_pg_pins(text):
+                with library.open(encoding="utf8") as stream:
+                    ast = LibertyParser(stream).ast
+                if not any(pin.id == "pg_pin" for cell in ast.children
+                           if cell.id == "cell" for pin in cell.children):
                     pins = read_interface(Path(str(self.state["def"])).read_text())
                     exported_library = liberty_with_pg_pins(text, self.config["DESIGN_NAME"], pins)
                     if exported_library is not None:
@@ -867,7 +897,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             item.get("name", "").startswith("OpenROAD.STA") for item in native.native_steps):
         from sdc_environment import _design_input_transition
         if _design_input_transition(project) is None:
-            native.detail += " Off-chip input edge is undeclared in L9."
+            reason = "Pad-input timing NOT_MEASURED: no external edge declared in design/package documents."
+            native.detail += " " + reason
+            observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
     elapsed += time.perf_counter() - finishing
     status = evaluate(native, observed)
     if (kind == "native_report" and not observed
@@ -900,7 +932,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
               "ai_review": "PENDING",
               "review_skills": review_skills(row["name"]),
               "wall_seconds": elapsed,
-              "tool_kind": kind}
+              "tool_kind": kind,
+              **({"reused_from": tool.get("from", "selected prior results")}
+                 if kind in {"native_report", "aggregate"} else {})}
     if not native.ran:
         result.update(ai_seconds=0.0, ai_review="NO_NATIVE_RESULT")
     elif kind == "native_report":
@@ -1040,6 +1074,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                       for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))},
                    }
         summary.update(timing_summary(summary))
+        summary["evidence_summary"] = evidence_summary(summary, table)
+        summary["milestone_readiness"] = milestone_readiness(summary, table, predicate)
         write_json(project / "reports/flow_engine.json", summary)
         return summary
 
@@ -1177,6 +1213,9 @@ def refresh_report(project: Path) -> dict:
                   **{key: sum(row["status"] == value for row in rows)
                      for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))})
     report.update(timing_summary(report))
+    table = read_json(TABLE)
+    report["evidence_summary"] = evidence_summary(report, table)
+    report["milestone_readiness"] = milestone_readiness(report, table, predicate)
     report["missing_document_targets"] = {row["name"]: row["missing_document_targets"]
         for row in rows if row.get("missing_document_targets")}
     report["slowest_steps"] = [row["name"] for row in sorted(rows, key=lambda row: row.get("tool_seconds", 0), reverse=True)[:5]]

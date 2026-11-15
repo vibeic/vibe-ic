@@ -759,8 +759,18 @@ def _explicit_ip_supplies(project: Path, release: str,
             raise ValueError("explicit IP views must be project-contained regular files")
     lef = {row["pin"]: row["use"] for row in supply.lef_pg_pins(
         views[".lef"].read_text()) if row["master"] == release}
-    lib = {row["pin"]: row["use"] for row in supply.liberty_pg_pins(
-        views[".lib"].read_text()) if row["cell"] == release}
+    from libparse import LibertyParser
+    with views[".lib"].open(encoding="utf8") as stream:
+        library = LibertyParser(stream).ast
+    lib = {}
+    for cell in library.children:
+        if cell.id != "cell" or str(cell.args[0]).strip('"') != release:
+            continue
+        for pin in cell.children:
+            if pin.id == "pg_pin":
+                pg_type = next((attr.value.strip('"') for attr in pin.children
+                                if attr.id == "pg_type"), "")
+                lib[str(pin.args[0]).strip('"')] = supply.pg_type_to_use(pg_type)
     if lef != lib or any(value not in ("POWER", "GROUND") for value in lef.values()):
         raise ValueError("LEF and Liberty disagree on PG names or polarity")
     return lef

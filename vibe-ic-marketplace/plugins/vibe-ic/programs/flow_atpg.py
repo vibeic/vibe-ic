@@ -144,9 +144,6 @@ class _LibrarySelectionError(ValueError):
 
 
 def _atpg_libraries(config, netlist) -> tuple[str, ...]:
-    from _pad_ring import _liberty_group_body
-    from digital_hardmacro_check import _LIB_PIN_RE
-    from lec_post_layout_check import _LIB_CELL_RE
     from sdf_gate_sim import netlist_used_cells
 
     corner = config.get("DEFAULT_CORNER") or ""
@@ -184,45 +181,49 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     except (OSError, TypeError):
         used = None
     facts_by_path = {}
-    opaque = r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*'
-    cell_heads = re.compile(opaque + "|" + _LIB_CELL_RE.pattern, re.S)
-    pin_heads = re.compile(opaque + "|" + _LIB_PIN_RE.pattern, re.S | re.I)
-    pad_attributes = re.compile(
-        opaque + r'|\b(?P<attribute>pad_cell|is_pad)\s*:\s*(?:true|"true")\s*;|[{}]', re.S | re.I)
-
-    def declares(body, attribute):
-        depth = 0
-        for token in pad_attributes.finditer(body):
-            if depth == 0 and (token.group("attribute") or "").lower() == attribute:
-                return True
-            if token.group() == "{":
-                depth += 1
-            elif token.group() == "}":
-                depth -= 1
-        return False
-
     def facts(path):
         identity = os.path.realpath(path)
         if identity not in facts_by_path:
+            from libparse import LibertyParser
+            import gzip
+            import shutil
+            from contextlib import ExitStack
+            from vibeic_temp import TemporaryFile
             try:
-                text = Path(path).read_text(errors="replace")
-            except OSError:
+                with ExitStack() as stack:
+                    file = Path(path)
+                    if not file.stat().st_size:
+                        facts_by_path[identity] = (None, None)
+                        return facts_by_path[identity]
+                    source = stack.enter_context(gzip.open(file, "rt") if file.suffix == ".gz"
+                                                 else file.open(encoding="utf8"))
+                    if file.suffix == ".gz":
+                        stream = stack.enter_context(TemporaryFile(mode="w+"))
+                        shutil.copyfileobj(source, stream)
+                        stream.seek(0)
+                    else:
+                        stream = source
+                    library = LibertyParser(stream).ast
+            except (OSError, RuntimeError):
                 facts_by_path[identity] = (None, None)
             else:
-                text = re.sub(
-                    opaque, lambda token: token.group() if token.group().startswith('"')
-                    else re.sub(r"[^\r\n]", " ", token.group()), text, flags=re.S)
                 masters, pads = set(), set()
-                for head in cell_heads.finditer(text):
-                    master = head.group(1)
-                    if master is None:
+                for cell in ([library] if library.id == "cell" else library.children):
+                    if cell.id != "cell":
                         continue
+                    master = str(cell.args[0]).strip('"')
                     masters.add(master)
-                    body = _liberty_group_body(text, head.end() - 1)
-                    if declares(body, "pad_cell") or any(
-                            declares(_liberty_group_body(body, pin.end() - 1), "is_pad")
-                            for pin in pin_heads.finditer(body)
-                            if (pin.group("kind") or "").lower() in ("pin", "pg_pin")):
+                    stack = list(cell.children)
+                    is_pad = any(attr.id == "pad_cell" and attr.value.strip('"') == "true"
+                                 for attr in cell.children)
+                    while stack:
+                        node = stack.pop()
+                        if node.id in ("pin", "pg_pin"):
+                            is_pad |= any(attr.id == "is_pad" and attr.value.strip('"') == "true"
+                                          for attr in node.children)
+                        elif node.id in ("bus", "bundle"):
+                            stack.extend(node.children)
+                    if is_pad:
                         pads.add(master)
                 facts_by_path[identity] = (
                     (frozenset(masters), frozenset(pads)) if masters else (None, None))
@@ -390,7 +391,7 @@ def stuck_at(project, directory, *, state, config):
     argv = [sys.executable, Path(__file__).with_name("fault_atpg_run.py"), project,
         "--netlist", os.path.relpath(state["nl"], project), "--clock", clocks[0], "--pdk", "custom",
         "--reset", reset["signal"], "--capture-reset-level", str(reset["shift_value"]),
-        "--cell-model-path", " ".join(map(str, models)), "--json", report]
+        "--cell-model-path", " ".join(map(str, models)), "--no-transition", "--json", report]
     argv += ["--min-coverage", str(max(targets))] if targets else ["--observe-only"]
     argv += ["--bypassing", chain["scan_enable"] + "=0",
              "--bypassing", chain["scan_in"] + "=0"]
@@ -529,6 +530,32 @@ def small_delay(project, directory, *, config):
                       + "; ".join(data.get("reasons", []))}
 
 
+def _stuck_at_stil_export(project, directory, *, state, config):
+    from flow_dft_steps import scan_intent
+    from flow_native_adapters import Commands
+    from librelane.steps import StepException
+    from sdc_constraints import bench_output_deadline
+
+    output = directory / "stuck_at.stil"
+    try:
+        controls, _reset = scan_intent(project)
+        timing = bench_output_deadline(Path(str(state["sdc"])).read_text(),
+            controls["scan_out"], controls["clock"], float(config["CLOCK_PERIOD"]))
+        logs = directory / "native_stil_export"
+        logs.mkdir(exist_ok=True)
+        process = Commands(logs).run(["fault", "export", project / "phase2/stage2/dft/tv.json",
+            "--output-stil", output, "--period-ns", str(timing["clock_period_ns"]),
+            "--sample-offset-ns", str(timing["sample_offset_ns"])])
+        if process is not None and process.returncode == 0 and output.is_file():
+            return "Native stuck-at STIL exported as cut parallel stimulus/response."
+        reason = ("Fault executable unavailable" if process is None else
+                  f"native command exited {process.returncode} without a completed STIL export")
+        output.unlink(missing_ok=True)
+    except (StepException, OSError, ValueError, TypeError, KeyError) as exc:
+        reason = str(exc)
+    return "STIL export not produced for stuck_at: " + reason + "."
+
+
 def _native_pattern_manifest(project, directory, *, state, config):
     import atpg_pattern_replay as producer
     from l_doc_consumer_contract import l_doc_fields
@@ -573,6 +600,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
                     "detail": "Native ATPG generation verdict " + str(verdict)})
             if model == "stuck_at":
                 path = producer.prepare_stuck_at_replay(project, folder, state=state, config=config)
+                details.append(_stuck_at_stil_export(project, folder, state=state, config=config))
             else:
                 path = producer.prepare_two_pattern_replay(project, folder, state=state, config=config,
                                                           report=report, model_name=model)
@@ -645,7 +673,8 @@ def final_patterns(project, directory, *, state, config):
             metrics["final_pattern_good_machine_errors"] = data["good_machine_errors"]
     ran = report.is_file()
     return {"ran": ran, "exit_code": code, "metrics": metrics,
-            "reports": [str(manifest), *map(str, directory.rglob("*.json")), *map(str, directory.rglob("*.log"))],
+            "reports": [str(manifest), *map(str, directory.rglob("*.json")),
+                        *map(str, directory.rglob("*.log")), *map(str, directory.rglob("*.stil"))],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}, *missing],
             "detail": detail + " Native pattern-bench results only; export roundtrip errors have no native measurement."}

@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import fnmatch
 import gzip
+import shutil
 import json
 from pathlib import Path
 import re
 
 from _analog_a8_extraction_wrapper import logical_lines
-from _pad_ring import (bond_fed_rails, lef_database,
-                       parse_liberty_supply_view, parse_spice_subckts)
+from _pad_ring import bond_fed_rails, lef_database, parse_spice_subckts
 
 
 ASSIGN = re.compile(r"\$?\b([A-Za-z_]\w*)\s*=\s*(\{[^}]*\}|'[^']*'|\"[^\"]*\"|[^\s]+)")
@@ -253,8 +253,8 @@ def pad_power_setup(netlist, config, views):
                     roles[cell.getName()] = {
                         pin.getName(): (str(pin.getIoType()), str(pin.getSigType()))
                         for pin in cell.getMTerms()}
-    cells = {master: [(view, view["cells"][master]) for view in views
-                     if master in view["cells"]]
+    cells = {master: [(library, cell) for library in views for cell in library.children
+                      if cell.id == "cell" and cell.args[0].strip('"') == master]
              for master in roles}
     prepared = (Path(config["DESIGN_DIR"]) / "work/flow/chip/preparation.json"
                 if config.get("DESIGN_DIR") else None)
@@ -278,30 +278,41 @@ def pad_power_setup(netlist, config, views):
             continue  # Keep a native terminal-count error visible.
         nets = dict(zip(terminals, words[1:-1]))
         declared = pads.get(words[0][1:], {})
-        for view, cell in cells[master]:
-            if view["nom_voltage"] is None:
+        for library, cell in cells[master]:
+            if not any(node.id == "nom_voltage" for node in library.children):
                 continue
-            for pin, attrs in cell["pg_pins"].items():
+            voltages = {node.args[0].strip('"'): float(node.args[1].strip('"'))
+                        for node in library.children if node.id == "voltage_map"}
+            pg_pins = {node.args[0].strip('"'): node for node in cell.children
+                       if node.id == "pg_pin"}
+            pg_voltages = {}
+            for pin, node in pg_pins.items():
+                attrs = {attr.id: attr.value.strip('"') for attr in node.children}
                 if (pin in nets and attrs.get("pg_type") in {"primary_power", "primary_ground"}
-                        and attrs.get("voltage_name") in view["voltage_map"]):
-                    # CVC distinguishes a top port from a local top-cell net
-                    # by its leading hierarchy delimiter.
+                        and attrs.get("voltage_name") in voltages):
                     name = nets[pin] if nets[pin] in ports else "/" + nets[pin]
-                    declare(name, view["voltage_map"][attrs["voltage_name"]])
-            for kind in ("pins", "pg_pins"):
-                for pin, attrs in cell[kind].items():
+                    declare(name, voltages[attrs["voltage_name"]])
+                if attrs.get("voltage_name") in voltages:
+                    pg_voltages[pin] = (attrs.get("pg_type"), voltages[attrs["voltage_name"]])
+            pin_nodes = list(cell.children)
+            for node in pin_nodes:
+                if node.id in {"bus", "bundle"}:
+                    pin_nodes.extend(node.children)
+                if node.id not in {"pin", "pg_pin"}:
+                    continue
+                attrs = {attr.id: attr.value.strip('"') for attr in node.children}
+                for argument in node.args:
+                    pin = argument.strip('"')
                     use = roles[master].get(pin, (None, None))[1]
                     name = nets.get(pin)
-                    if (kind == "pins" and attrs.get("is_pad") == "true" and name in ports
+                    if (node.id == "pin" and attrs.get("is_pad") == "true" and name in ports
                             and declared.get("direction") == "input"
                             and declared.get("master") == master and declared.get("port") == name
                             and declared.get("terminal") == pin):
-                        # Chip preparation owns the selected logical direction;
-                        # an inout bond is not automatically an external input.
-                        bounds = [cell["pg_pins"].get(attrs.get(key), {}).get("voltage_name")
+                        bounds = [pg_voltages.get(attrs.get(key))
                                   for key in ("related_ground_pin", "related_power_pin")]
-                        if all(rail in view["voltage_map"] for rail in bounds):
-                            levels = tuple(view["voltage_map"][rail] for rail in bounds)
+                        if all(bound is not None for bound in bounds):
+                            levels = tuple(bound[1] for bound in bounds)
                             if name in inputs and inputs[name] != levels:
                                 raise ValueError(f"Conflicting active PDK Liberty input levels for {name}")
                             inputs[name] = levels
@@ -309,13 +320,11 @@ def pad_power_setup(netlist, config, views):
                             or use not in {"POWER", "GROUND"}):
                         continue
                     if nets[pin] in configured:
-                        continue  # This bond already has the configured native supply definition.
-                    fed = [pin] if kind == "pg_pins" else bond_fed_rails(subckts, master, pin)[0]
+                        continue
+                    fed = [pin] if node.id == "pg_pin" else bond_fed_rails(subckts, master, pin)[0]
                     polarity = "primary_power" if use == "POWER" else "primary_ground"
-                    values = {view["voltage_map"][pg["voltage_name"]]
-                              for rail in fed
-                              if (pg := cell["pg_pins"].get(rail, {})).get("pg_type") == polarity
-                              and pg.get("voltage_name") in view["voltage_map"]}
+                    values = {pg_voltages[rail][1] for rail in fed
+                              if rail in pg_voltages and pg_voltages[rail][0] == polarity}
                     if len(values) != 1:
                         raise ValueError(f"No unique PDK Liberty voltage for supply bond {master}/{pin}")
                     declare(nets[pin], values.pop())
@@ -331,23 +340,29 @@ def power_setup(text, config, netlist=None):
                          if fnmatch.fnmatchcase(config.get("DEFAULT_CORNER", ""), pattern)
                          for path in paths]
         for path in libraries:
+            from libparse import LibertyParser
             if str(path).endswith(".gz"):
-                with gzip.open(path, "rt") as stream:
-                    library_text = stream.read()
+                from vibeic_temp import TemporaryFile
+                with gzip.open(path, "rt") as source, TemporaryFile(mode="w+") as stream:
+                    shutil.copyfileobj(source, stream)
+                    stream.seek(0)
+                    views.append(LibertyParser(stream).ast)
             else:
-                library_text = Path(path).read_text()
-            views.append(parse_liberty_supply_view(library_text))
+                with Path(path).open() as stream:
+                    views.append(LibertyParser(stream).ast)
     voltages = {}
-    for view in views:
-        # Topology-only libraries can label supplies without characterizing
-        # an operating voltage. Their voltage_map is not a corner stimulus.
-        if view["nom_voltage"] is None:
+    for library in views:
+        if not any(node.id == "nom_voltage" for node in library.children):
             continue
-        for name, value in view["voltage_map"].items():
+        for node in library.children:
+            if node.id != "voltage_map":
+                continue
+            name, value = node.args[0].strip('"'), float(node.args[1].strip('"'))
             if name in voltages and voltages[name] != value:
                 raise ValueError(f"Conflicting active PDK Liberty voltages for {name}")
             voltages[name] = value
-    nominal = views[0]["nom_voltage"] if views else None
+    nominal = (next((float(node.value.strip('"')) for node in views[0].children
+                     if node.id == "nom_voltage"), None) if views else None)
     supplies = config.get("VDD_NETS") or [config["VDD_PIN"]]
     grounds = config.get("GND_NETS") or [config["GND_PIN"]]
     lines = text.splitlines()

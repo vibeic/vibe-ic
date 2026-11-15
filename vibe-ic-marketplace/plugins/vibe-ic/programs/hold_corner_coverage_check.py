@@ -547,34 +547,29 @@ def _corners_in(text: str) -> List[str]:
 
 #: A Liberty path as it appears on a Tcl line, bare or quoted/braced.
 _LIB_PATH_RE = re.compile(r"[^\s\"'{}\[\]()=,;]+\.lib(?:\.gz)?\b", re.I)
-#: `operating_conditions (fast) {` — the group that names a corner.
-_OC_GROUP_RE = re.compile(
-    r"^[ \t]*operating_conditions\s*\(\s*([^)\s]+?)\s*\)", re.I | re.M)
-#: `default_operating_conditions : fast;` — which group is THE one.
-_DEFAULT_OC_RE = re.compile(
-    r"^[ \t]*default_operating_conditions\s*:\s*([^;\s]+)\s*;", re.I | re.M)
-#: Liberty files run to hundreds of MB of cell groups; every declaration we
-#: read lives in the library header, so bound the read instead of slurping.
-_LIB_HEAD_BYTES = 1 << 20
+
 
 
 def _liberty_declared_corners(path: Path) -> List[str]:
-    """The FF/SS/TT corners this Liberty DECLARES in its header. `[]` when the
-    file cannot be read or declares nothing we can classify — never a guess."""
+    """Classify corners from the library's selected or declared conditions."""
+    from libparse import LibertyParser
     try:
-        with path.open("r", errors="replace") as fh:
-            head = fh.read(_LIB_HEAD_BYTES)
-    except OSError:
+        with path.open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+    except (OSError, RuntimeError):
         return []
-    default = _DEFAULT_OC_RE.search(head)
-    if default:
-        got = _corners_in(default.group(1))
+    default = next((node.value for node in library.children
+                    if node.id == "default_operating_conditions"), None)
+    if default is not None:
+        got = _corners_in(str(default).strip('"'))
         if got:
             return got
     out: List[str] = []
-    for m in _OC_GROUP_RE.finditer(head):
-        out.extend(_corners_in(m.group(1)))
+    for condition in library.children:
+        if condition.id == "operating_conditions":
+            out.extend(_corners_in(str(condition.args[0]).strip('"')))
     return out
+
 
 
 #: Where a line's evidence came from. Published in the contradiction detail

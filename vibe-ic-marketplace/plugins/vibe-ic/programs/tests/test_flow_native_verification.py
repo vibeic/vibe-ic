@@ -12,6 +12,64 @@ from flow_native_adapters import Commands, formal
 from flow_native_verification import GLS_ARMS, eqy, eqy_partitions, gls, reset_boundary, xor
 
 
+def _fresh_formal_include_project(project, fragment):
+    from formal_harness_gen import EXPERT_PROPERTIES_SVH
+
+    rtl = project / "phase2/stage1/rtl/unit.sv"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit(input clk, rst_n, output reg q);\n"
+                   "always @(posedge clk) if (!rst_n) q <= 0; else q <= ~q;\n"
+                   "endmodule\n")
+    formal_dir = project / "phase2/stage1/formal"
+    formal_dir.mkdir(parents=True)
+    header = formal_dir / EXPERT_PROPERTIES_SVH
+    if fragment is not None:
+        header.write_text(fragment)
+    output = project / "native"
+    output.mkdir()
+    return header, output
+
+
+@pytest.mark.parametrize("fragment", [None, "always @* a_authored: assert(1'b1);\n",
+                                     "always @* a_authored: assert(1'b0);\n"])
+def test_fresh_formal_deck_stages_the_existing_author_fragment(tmp_path, monkeypatch, fragment):
+    header, output = _fresh_formal_include_project(tmp_path, fragment)
+    captured = []
+
+    def stop_at_native_listing(self, argv, cwd=None, **kwargs):
+        assert argv[:2] == ["sby", "--dumptasks"]
+        captured.append(Path(argv[-1]).read_text())
+        return None
+
+    monkeypatch.setattr(Commands, "run", stop_at_native_listing)
+    formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    assert len(captured) == 1
+    script, files = captured[0].split("[files]\n")
+    staged = [Path(line.strip()).name for line in files.splitlines() if line.strip()]
+    assert staged.count(header.name) == int(fragment is not None)
+    assert header.name not in "\n".join(line for line in script.splitlines()
+                                       if "read_verilog" in line)
+    if fragment is not None:
+        assert header.read_text() == fragment
+
+
+@pytest.mark.parametrize("bad", [False, True])
+def test_native_fresh_formal_author_fragment_keeps_false_properties_failing(tmp_path, bad):
+    if not all(shutil.which(name) for name in ("sby", "yosys", "yices-smt2")):
+        pytest.skip("Native formal tools are required")
+    _, output = _fresh_formal_include_project(
+        tmp_path, f"always @* a_authored: assert(1'b{int(not bad)});\n")
+    result = formal(tmp_path, output, {"top": "unit"}, Commands(output))
+    proofs = [row for row in result["native_steps"]
+              if row["name"] in {"SymbiYosys.prove", "SymbiYosys.bmc"}]
+    assert len(proofs) == 2
+    assert {row["status"] for row in proofs} == {"FAIL" if bad else "PASS"}, result
+    if bad:
+        assert result["metrics"]["unproved_required_properties"] > 0
+    else:
+        assert result["metrics"]["unproved_required_properties"] == 0
+
+
 @pytest.mark.parametrize("clock,set_level,reset_level", [
     (c,s,r) for c in (0,1) for s in (0,1) for r in (0,1)])
 def test_mapped_cdc_refuses_unmodeled_native_set_reset_state(tmp_path, clock, set_level, reset_level):
@@ -2211,6 +2269,123 @@ def gls_fixture(project, *, different=False, annotated=True, cocotb=False):
     state = NativeState(nl=str(netlist), sdf={"nom_tt": str(sdf)})
     config = {"DESIGN_NAME": "unit", "CELL_VERILOG_MODELS": [str(model)]}
     return state, config
+
+
+def fixed_parameter_gls(project, *, binding=".MODE(0)", different=False):
+    state, config = gls_fixture(project, different=different)
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit #(parameter MODE=0)(input a,output y);\n"
+                   "assign y=MODE ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=0"])
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text(bench.read_text().replace("unit dut", f"unit #({binding}) dut"))
+    return state, config
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+@pytest.mark.parametrize("binding", [".MODE(0)", ".MODE(1-1)", "0"])
+def test_gls_replays_realized_parameterized_hdl_case(tmp_path, arm, binding):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=binding)
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result
+    assert result["metrics"]["gls_failures"] == 0, result
+    if GLS_ARMS[arm].owns_timing:
+        assert result["metrics"]["sdf_delays_applied"] > 0
+        assert result["metrics"]["sdf_annotation_errors"] == 0
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_prepared_parameter_case_keeps_local_include(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project)
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    (bench.parent / "values.vh").write_text("`define EXPECTED_OUTPUT 1\n")
+    bench.write_text('`include "values.vh"\n' + bench.read_text()
+                     .replace("if(y!==1)", "if(y!==`EXPECTED_OUTPUT)"))
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result["detail"]
+    assert result["metrics"]["gls_failures"] == 0
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_realized_parameters_keep_actual_gate_failure(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, different=True)
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "FAIL", result
+    assert result["metrics"]["gls_failures"] == 1, result
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_different_same_width_parameter_is_unmeasured(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=".MODE(1)")
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
+    assert "gls_failures" not in result["metrics"], result
+
+
+def test_gls_root_localparam_cannot_force_a_matching_gate_binding(tmp_path):
+    if not all(shutil.which(name) for name in ("yosys", "verilator")):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=".MODE(MODE)", different=True)
+    config["SYNTH_PARAMETERS"] = ["MODE=1"]
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text(bench.read_text().replace("module tb_unit;", "module tb_unit; localparam MODE=0;"))
+    result = gls(project, directory, {"simulator": "verilator"}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
+    assert "gls_failures" not in result["metrics"], result
+
+
+def test_gls_compares_the_native_physical_default_not_the_simulation_default(tmp_path):
+    if not all(shutil.which(name) for name in ("yosys", "iverilog", "vvp")):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, different=True)
+    config["SYNTH_PARAMETERS"] = []
+    Path(config["VERILOG_FILES"][0]).write_text(
+        "`ifdef SYNTHESIS\n`define UNIT_MODE 1\n`else\n`define UNIT_MODE 0\n`endif\n"
+        "module unit #(parameter MODE=`UNIT_MODE)(input a,output y);\n"
+        "assign y=MODE ? ~a : a; endmodule\n")
+    result = gls(project, directory, {"simulator": "icarus"}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
+    assert "gls_failures" not in result["metrics"], result
+
+
+@pytest.mark.parametrize("arm", GLS_ARMS)
+def test_gls_keeps_forwarded_root_binding_for_selected_valid_gate_case(tmp_path, arm):
+    if not all(shutil.which(name) for name in ("yosys", *GLS_ARMS[arm].executables)):
+        pytest.skip("Native elaboration and simulation tools are required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = fixed_parameter_gls(project, binding=".MODE(MODE)")
+    bench = project / "phase2/stage1/sim/tb_unit.v"
+    bench.write_text(bench.read_text().replace("module tb_unit;", "module tb_unit #(parameter MODE=1);")
+        .replace("unit #(.MODE(MODE)) dut(a,y);", "generate if (MODE != 0) begin\n"
+                 "missing_default unavailable();\nend endgenerate\n"
+                 "unit #(.MODE(MODE)) dut(a,y);"))
+    original = bench.read_bytes()
+    result = gls(project, directory, {"simulator": arm}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result
+    assert result["metrics"]["gls_failures"] == 0, result
+    assert bench.read_bytes() == original
 
 
 @pytest.mark.parametrize("simulator", ["icarus", "verilator"])

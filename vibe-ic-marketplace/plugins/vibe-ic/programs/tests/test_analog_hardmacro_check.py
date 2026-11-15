@@ -305,7 +305,7 @@ def _seed_with(tmp_path: Path, block: str, verilog: str, liberty: str) -> None:
     (hm / f"{block}.gds").write_bytes(build_real_gds())
     (hm / f"{block}.lef").write_text(
         f"MACRO {block}\n  PIN vout\n  END vout\nEND {block}\n")
-    (hm / f"{block}.lib").write_text(liberty)
+    (hm / f"{block}.lib").write_text(liberty.replace(r"\n", "\n"))
     (hm / f"{block}.v").write_text(verilog)
 
 
@@ -379,16 +379,30 @@ def test_fail_liberty_with_only_a_test_cell_group(tmp_path):
     'library (ldo_lib) {\n  cell (ldo) {}\n}\n',
     'library(ldo_lib){\ncell(ldo){\narea : 100.0;\n}\n}\n',
     'library (ldo_lib) {\n  /* comment */\n  cell ("ldo") {\n  }\n}\n',
-    'library (ldo_lib) {\n  CELL (ldo) {}\n}\n',
     'library (ldo_lib) {\n  cell ("1v8_ldo") {}\n}\n',
     'library (ldo_lib) {\n  test_cell (tc) {}\n  cell (ldo) {}\n}\n',
 ])
 def test_guard_real_liberty_cell_groups_still_pass(tmp_path, liberty):
-    """Direction-1 guard: the Liberty group header with/without spaces, quoted,
-    or upper-cased must keep passing."""
+    """Ordinary and quoted native cell declarations remain deliverable."""
     _seed_with(tmp_path, "ldo", verilog=_GOOD_V, liberty=liberty)
     r = _run(tmp_path)
     assert r.returncode == 0, r.stdout
+
+
+def test_uppercase_group_does_not_declare_a_liberty_cell(tmp_path):
+    _seed_with(tmp_path, "ldo", verilog=_GOOD_V,
+               liberty="library (ldo_lib) {\n CELL (ldo) {}\n}\n")
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "HARDMACRO_LIB_NO_CELL" in {row["rule"] for row in _load_report(tmp_path)["findings"]}
+
+
+@pytest.mark.parametrize("cell", ['cell("") {}', 'cell() {}'])
+def test_empty_liberty_cell_name_is_not_deliverable(tmp_path, cell):
+    _seed_with(tmp_path, "ldo", verilog=_GOOD_V, liberty="library(ldo_lib) {" + cell + "}")
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "HARDMACRO_LIB_NO_CELL" in {row["rule"] for row in _load_report(tmp_path)["findings"]}
 
 
 def test_guard_stub_hardmacro_still_bypasses_content_predicates(tmp_path):

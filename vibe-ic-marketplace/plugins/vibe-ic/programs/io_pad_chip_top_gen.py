@@ -786,17 +786,37 @@ def merge_liberty_pad_cells(paths: Sequence[Path]
     — so all are read and a master whose role fields differ between corners is
     REFUSED by name rather than resolved by file order.
     """
+    from libparse import LibertyParser
+
+    fields = ("direction", "function", "three_state", "is_pad",
+              "input_signal_level", "related_power_pin")
     seen: Dict[str, Dict[str, Dict[str, set]]] = {}
     for path in paths:
         try:
-            text = path.read_text(errors="replace")
+            with path.open(encoding="utf8", errors="replace") as stream:
+                library = LibertyParser(stream).ast
         except OSError:
             continue
-        for cell, pins in PR.parse_liberty_pad_cells(text).items():
-            for pin, rec in pins.items():
-                for key, value in rec.items():
-                    (seen.setdefault(cell, {}).setdefault(pin, {})
-                     .setdefault(key, set()).add(value))
+        except RuntimeError as exc:
+            raise Refusal("IO_TIMING_MODEL_UNREADABLE",
+                          f"cannot read selected Liberty {path}: {exc}") from exc
+        for cell in ([library] if library.id == "cell" else library.children):
+            if cell.id != "cell":
+                continue
+            pending = list(cell.children)
+            while pending:
+                pin = pending.pop(0)
+                if pin.id in ("bus", "bundle"):
+                    pending[0:0] = pin.children
+                if pin.id != "pin":
+                    continue
+                attributes = {attribute.id: attribute.value.strip().strip('"')
+                              for attribute in pin.children if attribute.id in fields}
+                for name in pin.args:
+                    for key in fields:
+                        (seen.setdefault(cell.args[0].strip('"'), {})
+                         .setdefault(name.strip('"'), {})
+                         .setdefault(key, set()).add(attributes.get(key)))
     table: Dict[str, Dict[str, Dict[str, object]]] = {}
     conflicts: Dict[str, str] = {}
     for cell, pins in seen.items():
@@ -1075,16 +1095,25 @@ def _supply_pad_strap_reach(pair: Sequence[Dict[str, object]],
     }
 
 
-def core_rail_voltage(liberty_text: str, power_net: str
+def _number_literal(value):
+    if not re.fullmatch(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", value.strip()):
+        return None
+    return float(value)
+
+
+def core_rail_voltage(library, power_net: str
                       ) -> Tuple[Optional[float], str]:
     """The core power rail's voltage from the ACTIVE standard-cell Liberty:
     its `voltage_map` entry for `power_net`, else the library `nom_voltage`."""
-    view = PR.parse_liberty_supply_view(liberty_text)
-    vmap = view["voltage_map"]
+    vmap = {node.args[0].strip('"'): value
+            for node in library.children if node.id == "voltage_map" and len(node.args) == 2
+            and (value := _number_literal(node.args[1])) is not None}
     if power_net in vmap:
         return vmap[power_net], f"voltage_map({power_net})"
-    if view["nom_voltage"] is not None:
-        return view["nom_voltage"], "nom_voltage"
+    nominal = next((value for node in library.children if node.id == "nom_voltage"
+                    and (value := _number_literal(node.value)) is not None), None)
+    if nominal is not None:
+        return nominal, "nom_voltage"
     return None, f"the Liberty maps no voltage for {power_net} and states no nom_voltage"
 
 
@@ -1095,7 +1124,7 @@ def _derive_multi_rail_supply_pair(
         prefix: Optional[str], power_net: str, ground_net: str,
         macro_sources: Dict[str, List[Path]],
         terminals: Dict[str, str],
-        lib_views: Sequence[Dict[str, object]],
+        lib_views,
         subckts: Dict[str, Tuple[List[str], List[List[str]]]],
         core_voltage: Optional[float],
         extra_supply_masters: Sequence[str] = (),
@@ -1131,16 +1160,21 @@ def _derive_multi_rail_supply_pair(
                       f"implementation supply masters are not selected-library PAD POWER cells: {unknown}")
     pool = sorted(set(primary_pool) | set(extra_supply_masters))
 
-    def views_of(master: str) -> List[Dict[str, object]]:
-        return [v for v in lib_views if master in v["cells"]]
+    def views_of(master):
+        return [(library, cell) for library in lib_views for cell in library.children
+                if cell.id == "cell" and cell.args[0].strip('"') == master]
 
     def volts(master: str, rail: str) -> List[float]:
         out = set()
-        for v in views_of(master):
-            pg = v["cells"][master]["pg_pins"].get(rail) or {}
-            name = pg.get("voltage_name") or rail
-            if name in v["voltage_map"]:
-                out.add(v["voltage_map"][name])
+        for library, cell in views_of(master):
+            pg = next((pin for pin in cell.children
+                       if pin.id == "pg_pin" and rail in [name.strip('"') for name in pin.args]), None)
+            name = next((attribute.value.strip('"') for attribute in pg.children
+                         if attribute.id == "voltage_name"), rail) if pg is not None else rail
+            out.update(value for node in library.children
+                       if node.id == "voltage_map" and len(node.args) == 2
+                       and node.args[0].strip('"') == name
+                       and (value := _number_literal(node.args[1])) is not None)
         return sorted(out)
 
     cells: Dict[str, Dict[str, object]] = {}
@@ -1150,10 +1184,11 @@ def _derive_multi_rail_supply_pair(
                 if u in ("POWER", "GROUND")}
         bond = terminals.get(m)
         if not bond:
-            pads = sorted({p for v in views_of(m)
-                           for kind in ("pins", "pg_pins")
-                           for p, a in v["cells"][m][kind].items()
-                           if str(a.get("is_pad", "")).lower() == "true"})
+            pads = sorted({name.strip('"') for _, cell in views_of(m)
+                           for pin in cell.children if pin.id in ("pin", "pg_pin")
+                           for name in pin.args
+                           if any(attribute.id == "is_pad" and attribute.value.strip('"').lower() == "true"
+                                  for attribute in pin.children)})
             if len(pads) != 1:
                 why.append(f"{m}: bond terminal not determined (is_pad on "
                            f"{pads or 'no pin'})")
@@ -1163,7 +1198,8 @@ def _derive_multi_rail_supply_pair(
         if use is None:
             why.append(f"{m}: bond {bond} is not a POWER/GROUND pin in the LEF")
             continue
-        is_pg = any(bond in v["cells"][m]["pg_pins"] for v in views_of(m))
+        is_pg = any(bond in [name.strip('"') for name in pin.args]
+                    for _, cell in views_of(m) for pin in cell.children if pin.id == "pg_pin")
         if is_pg:
             fed, how = [bond], "the bond terminal is itself the ring rail (pg_pin)"
         else:
@@ -1195,11 +1231,22 @@ def _derive_multi_rail_supply_pair(
                      f"{power or [(m, c['fed'], volts(m, str(c['fed']))) for m, c in cells.items() if c['use'] == 'POWER']}")
     p_master = power[0]
     p_rail = str(cells[p_master]["fed"])
-    grounds = sorted({str(a.get("related_ground_pin"))
-                      for v in lib_views for cell in v["cells"].values()
-                      for a in cell["pins"].values()
-                      if a.get("related_power_pin") == p_rail
-                      and a.get("related_ground_pin")})
+    grounds = set()
+    for library in lib_views:
+        for cell in library.children:
+            if cell.id != "cell":
+                continue
+            pending = list(cell.children)
+            while pending:
+                pin = pending.pop(0)
+                if pin.id in ("bus", "bundle"):
+                    pending[0:0] = pin.children
+                if pin.id != "pin":
+                    continue
+                attributes = {attribute.id: attribute.value.strip('"') for attribute in pin.children}
+                if attributes.get("related_power_pin") == p_rail and attributes.get("related_ground_pin"):
+                    grounds.add(attributes["related_ground_pin"])
+    grounds = sorted(grounds)
     if len(grounds) != 1:
         raise refuse("ground", f"the IO library pairs power rail {p_rail} "
                      f"with {grounds or 'no'} ground rail(s)")
@@ -1320,10 +1367,18 @@ def _complete_ring_supply_paths(pair, plan, classes, pin_roles, prefix,
     needed = {rail for rails in plan["ring_rails_unbound"].values() for rail in rails}
 
     def volts(rail):
-        return {view["voltage_map"][attrs.get("voltage_name") or rail]
-                for view in lib_views for cell in view["cells"].values()
-                for pin, attrs in cell["pg_pins"].items()
-                if pin == rail and (attrs.get("voltage_name") or rail) in view["voltage_map"]}
+        values = set()
+        for library in lib_views:
+            names = {next((attribute.value.strip('"') for attribute in pin.children
+                           if attribute.id == "voltage_name"), rail)
+                     for cell in library.children if cell.id == "cell"
+                     for pin in cell.children if pin.id == "pg_pin"
+                     and rail in [name.strip('"') for name in pin.args]}
+            values.update(value for node in library.children
+                          if node.id == "voltage_map" and len(node.args) == 2
+                          and node.args[0].strip('"') in names
+                          and (value := _number_literal(node.args[1])) is not None)
+        return values
 
     for entry in scheduled:
         master, bond = str(entry["master"]), str(entry["terminal"])
@@ -1399,9 +1454,9 @@ def resolve_supply_pad_pair(
         prefix: Optional[str], power_net: str, ground_net: str,
         macro_sources: Dict[str, List[Path]],
         terminals: Dict[str, str],
-        liberty_texts,
+        liberty_libraries,
         netlist_texts,
-        core_liberty_text,
+        core_library,
         core_liberty: str = "",
         ring_implementation: Optional[Dict[str, object]] = None,
         verilog_models=(), verilog_defines=(), verilog_include_dirs=(),
@@ -1437,11 +1492,10 @@ def resolve_supply_pad_pair(
             raise
         core_v, core_v_basis = (None, "no active standard-cell Liberty was "
                                 "supplied (--tie-liberty)")
-        core_text = _value(core_liberty_text)
-        if core_text:
-            core_v, core_v_basis = core_rail_voltage(core_text, power_net)
-        views = [PR.parse_liberty_supply_view(t)
-                 for t in _value(liberty_texts)]
+        active_library = _value(core_library)
+        if active_library is not None:
+            core_v, core_v_basis = core_rail_voltage(active_library, power_net)
+        views = _value(liberty_libraries)
         subckts: Dict[str, Tuple[List[str], List[List[str]]]] = {}
         for text in _value(netlist_texts):
             for k, v in PR.parse_spice_subckts(text).items():
@@ -1975,13 +2029,71 @@ def _pdk_relative_identity(path: Path, pdk_tree: Path) -> Optional[str]:
 
 def _timing_model_record(path: Path, pdk_tree: Path) -> Dict[str, object]:
     """Exact bytes plus content declarations for one Liberty input."""
+    from libparse import LibertyParser
+
     try:
         raw = path.read_bytes()
-        text = raw.decode(errors="replace")
+        if not raw.strip():
+            raise Refusal("IO_TIMING_MODEL_UNDECLARED",
+                          f"selected Liberty {path} declares no library name")
+        with path.open(encoding="utf8", errors="replace") as stream:
+            library = LibertyParser(stream).ast
     except OSError as exc:
         raise Refusal("IO_TIMING_MODEL_UNREADABLE",
                       f"cannot read selected Liberty {path}: {exc}") from exc
-    metadata = PR.parse_liberty_model_metadata(text)
+    except RuntimeError as exc:
+        raise Refusal("IO_TIMING_MODEL_UNREADABLE",
+                      f"cannot read selected Liberty {path}: {exc}") from exc
+    header = {node.id: node.value.strip().strip('"') for node in library.children
+              if node.value}
+    conditions = []
+    for node in library.children:
+        if node.id != "operating_conditions":
+            continue
+        attributes = {attribute.id: attribute.value.strip('"') for attribute in node.children
+                      if attribute.id in ("process", "voltage", "temperature")}
+        conditions.append({
+            "name": node.args[0].strip('"'),
+            **{key: _number_literal(attributes[key]) if key in attributes else None
+               for key in ("process", "voltage", "temperature")},
+            "power_rails": dict(sorted((rail.args[0].strip('"'), value)
+                                       for rail in node.children if rail.id == "power_rail" and len(rail.args) == 2
+                                       and (value := _number_literal(rail.args[1])) is not None)),
+        })
+    default = header.get("default_operating_conditions")
+    matches = [condition for condition in conditions if condition["name"] == default]
+    selected = (matches[0] if len(matches) == 1 else None) if default else (
+        conditions[0] if len(conditions) == 1 else None)
+    effective = dict(selected or {"name": None, "process": None, "voltage": None,
+                                 "temperature": None, "power_rails": {}})
+    rails = {node.args[0].strip('"'): value
+             for node in library.children if node.id == "voltage_map" and len(node.args) == 2
+             and (value := _number_literal(node.args[1])) is not None}
+    rails.update(effective["power_rails"])
+    time = header.get("time_unit", "").lower()
+    time_unit = next(({"value": value, "unit": unit}
+                      for unit in ("fs", "ps", "ns", "us", "ms", "s")
+                      if time.endswith(unit) and (value := _number_literal(time[:-len(unit)])) is not None), None)
+    cap = next((node for node in library.children if node.id == "capacitive_load_unit"), None)
+    cap_unit = None
+    if (cap is not None and len(cap.args) == 2
+            and cap.args[1].strip('"').lower() in {"af", "ff", "pf", "nf", "uf"}
+            and (value := _number_literal(cap.args[0])) is not None):
+        cap_unit = {"value": value, "unit": cap.args[1].strip('"').lower()}
+    metadata = {
+        "library": library.args[0].strip('"') if library.id == "library" and library.args else None,
+        "time_unit": time_unit,
+        "capacitive_load_unit": cap_unit,
+        "default_operating_conditions": default,
+        "operating_conditions": conditions,
+        "nominal_header": {"name": None,
+                           **{key: _number_literal(header["nom_" + key]) if "nom_" + key in header else None
+                              for key in ("process", "voltage", "temperature")},
+                           "power_rails": {}},
+        "selected_condition": effective,
+        "named_rails": dict(sorted(rails.items())),
+        "cell_masters": sorted({node.args[0].strip('"') for node in library.children if node.id == "cell"}),
+    }
     if not metadata.get("library"):
         raise Refusal("IO_TIMING_MODEL_UNDECLARED",
                       f"selected Liberty {path} declares no library name")
@@ -2462,16 +2574,29 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
             rec["ring_implementation_source"] = {"path": str(ring_file), "sha256": _sha256(ring_file)}
         model_context = (model_inputs() if (ring_implementation or {}).get("connector_masters")
                          else ([], [], []))
+
+        def io_libraries():
+            from libparse import LibertyParser
+            libraries = []
+            for path in PR.discover_io_liberty(pdk_root, pdk):
+                with path.open(encoding="utf8", errors="replace") as stream:
+                    libraries.append(LibertyParser(stream).ast)
+            return libraries
+
+        def active_core_library():
+            from libparse import LibertyParser
+            if tie_liberty and Path(str(tie_liberty)).is_file():
+                with Path(str(tie_liberty)).open(encoding="utf8", errors="replace") as stream:
+                    return LibertyParser(stream).ast
+            return None
+
         pair, plan, _core_v = resolve_supply_pad_pair(
             classes, sizes, pin_roles, prefix, power_net, ground_net,
             macro_sources, terminals,
-            liberty_texts=lambda: [x.read_text(errors="replace") for x in
-                                   PR.discover_io_liberty(pdk_root, pdk)],
+            liberty_libraries=io_libraries,
             netlist_texts=lambda: [x.read_text(errors="replace") for x in
                                    PR.discover_io_netlists(pdk_root, pdk)],
-            core_liberty_text=lambda: (
-                Path(str(tie_liberty)).read_text(errors="replace")
-                if tie_liberty and Path(str(tie_liberty)).is_file() else None),
+            core_library=active_core_library,
             core_liberty=str(tie_liberty or ""),
             ring_implementation=ring_implementation,
             verilog_models=model_context[0],
@@ -2998,6 +3123,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if (importlib.util.find_spec("odb") is None or importlib.util.find_spec("pyosys") is None
             or importlib.util.find_spec("tkinter") is None
             or importlib.util.find_spec("librelane") is None
+            or importlib.util.find_spec("libparse") is None
             or (container and not cex.no_container_route())):
         import librelane_contract as native
         import vibeic_temp
@@ -3028,7 +3154,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 forwarded.extend(["--" + key, str(value)])
         for lef in args.tech_lef:
             forwarded.extend(["--tech-lef", str(selected_path(lef) if selected else lef)])
-        code = "import odb,pyosys,tkinter,librelane,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        code = "import odb,pyosys,tkinter,librelane,libparse,runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
         if selected:
             import shutil
             import subprocess

@@ -84,9 +84,9 @@ def run_variant(project, output, variant, cpus, flow_args, ppa_level=0, *, entry
            "state": "RUNNING", "resolved_settings": {}, "ppa_level": ppa_level}
     started = time.monotonic()
     try:
-        shutil.copytree(project, destination, ignore=lambda path, names: {
-            item for item in names if Path(path) == project
-            and item in {"steps", "reports", "work", "runs", ".git"}})
+        from flow_ppa_native import copy_project
+
+        copy_project(project, destination)
         (destination / OVERRIDES).parent.mkdir(parents=True, exist_ok=True)
         (destination / OVERRIDES).write_text(json.dumps(overrides, indent=2) + "\n")
         command = [sys.executable, str(ENTRY),

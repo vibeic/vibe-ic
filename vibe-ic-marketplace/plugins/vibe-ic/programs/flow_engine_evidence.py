@@ -1,0 +1,179 @@
+"""Describe measured evidence without changing native row verdicts or flow selection."""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import html
+import json
+from pathlib import Path
+
+GROUPS = ("measured_within_limit", "observed_only", "reused_another_step_report", "not_measured")
+MILESTONES = ("prototype", "shuttle", "volume")
+
+
+def row_evidence(result, definition=None):
+    kind = result.get("tool_kind")
+    if not kind and definition:
+        kind = definition.get("tool", {}).get("kind")
+    checks = [item for item in result.get("metrics", [])
+              if item.get("status") not in {"OBSERVED", "NOT_APPLICABLE"}]
+    ignored = []
+    if definition is not None:
+        retained = []
+        for check in checks:
+            # Declared targets retain their recorded bounds. Literal checks must
+            # still exist in the current table before a historical replay calls them limits.
+            declared = check.get("declared_limit_from") or check.get("limit_from") or check.get("limit_config")
+            current = any(fnmatch.fnmatchcase(check["metric"], item["metric"])
+                          and check.get("operator") == item.get("operator")
+                          and (item.get("limit") == check.get("limit") or item.get("required_from")
+                               or item.get("limit_from") or item.get("limit_config"))
+                          for item in definition.get("checks", []))
+            (retained if declared or current else ignored).append(check)
+        checks = retained
+    native_status = result.get("status", "NOT_MEASURED")
+    if not result.get("tool_ran") or native_status == "NOT_MEASURED" or any(
+            item.get("status") == "NOT_MEASURED" for item in checks):
+        group = "not_measured"
+    elif kind in {"native_report", "aggregate"}:
+        group = "reused_another_step_report"
+    elif native_status == "FAIL" or any(item.get("status") == "FAIL" for item in checks):
+        group = None
+    elif checks and all(item.get("status") == "PASS" for item in checks):
+        group = "measured_within_limit"
+    else:
+        group = "observed_only"
+    missing = [item["metric"] for item in checks if item.get("status") == "NOT_MEASURED"]
+    missing += [item["metric"] for item in result.get("observations", [])
+                if item.get("status") == "NOT_MEASURED"]
+    return {"name": result["name"], "title": result.get("title", result["name"]),
+            "milestone": (definition or {}).get("milestone"),
+            "milestone_reference": (definition or {}).get("milestone_reference"),
+            "group": group, "native_status": native_status,
+            "tool_ran": bool(result.get("tool_ran")), "tool_kind": kind,
+            "reused_from": result.get("reused_from") or result.get("review_from")
+                           or ((definition or {}).get("tool", {}).get("from") if kind == "native_report"
+                               else "selected prior results" if kind == "aggregate" else None),
+            "unmeasured_subchecks": missing,
+            "retained_checks": checks,
+            "historical_checks_not_in_current_table": ignored}
+
+
+def evidence_summary(report, table=None):
+    definitions = {item["name"]: item for item in (table or {}).get("steps", [])}
+    results = {item["name"]: item for item in report.get("steps", [])}
+    names = list(dict.fromkeys([*report.get("selected_names", []), *results]))
+    rows = [row_evidence(results.get(name, {"name": name}), definitions.get(name)) for name in names]
+    return {"counts": {group: sum(row["group"] == group for row in rows) for group in GROUPS},
+            "native_failures": [row["name"] for row in rows if row["native_status"] == "FAIL"],
+            "measured_outside_limit": [row["name"] for row in rows
+                                       if any(item.get("status") == "FAIL" for item in row["retained_checks"])],
+            "rows": rows,
+            "basis": "Captured native verdicts; literal checks absent from the supplied table are diagnostic only. No native result is regraded. Aliases and aggregates reuse reports, not independent measurements. Native FAIL is reported separately and can overlap an alias count."}
+
+
+def milestone_readiness(report, table, predicate):
+    definitions = table.get("steps", [])
+    results = {item["name"]: item for item in report.get("steps", [])}
+    applicable, unknown = [], []
+    for item in definitions:
+        try:
+            selected = predicate(item["when"], report.get("features", {}))
+        except KeyError:
+            unknown.append(item)
+            continue
+        if selected:
+            applicable.append(item)
+    stages = {}
+    for index, stage in enumerate(MILESTONES):
+        required = [item for item in applicable if item.get("milestone") in MILESTONES[:index + 1]]
+        rows = [row_evidence(results.get(item["name"], {"name": item["name"]}), item) for item in required]
+        unknown_scope = [item["name"] for item in unknown
+                         if item.get("milestone") in MILESTONES[:index + 1]
+                         or item.get("milestone") not in MILESTONES]
+        missing_tags = [item["name"] for item in applicable if item.get("milestone") not in MILESTONES]
+        missing = [row["name"] for row in rows if row["group"] == "not_measured"]
+        subchecks = {row["name"]: row["unmeasured_subchecks"] for row in rows if row["unmeasured_subchecks"]}
+        failures = [row["name"] for row in rows if row["native_status"] == "FAIL"]
+        stages[stage] = {"measurement_status": "INCOMPLETE" if missing or unknown_scope or missing_tags else "COMPLETE",
+                         "required_rows": [item["name"] for item in required],
+                         "not_measured": missing, "unmeasured_subchecks": subchecks,
+                         "native_failures": failures, "unknown_applicability": unknown_scope,
+                         "acceptance": "Native failures remain failures. Missing diagnostic observations do not create acceptance gates.",
+                         "missing_milestone_tags": missing_tags,
+                         "counts": {group: sum(row["group"] == group for row in rows) for group in GROUPS}}
+    return {"scope": "Cumulative row measurement readiness only. Not foundry acceptance, silicon qualification or permission to ship.",
+            "milestones": stages}
+
+
+def publishing_text(report):
+    summary = report["evidence_summary"]
+    lines = ["Flow evidence", "", *[f"{group.replace('_', '-')}: {summary['counts'][group]}" for group in GROUPS],
+             f"Native FAIL: {len(summary['native_failures'])}", "", summary["basis"], ""]
+    readiness = report.get("milestone_readiness", {})
+    for stage in ("shuttle", "volume"):
+        row = readiness.get("milestones", {}).get(stage)
+        if row:
+            lines += [f"{stage.capitalize()} row measurement readiness: {row['measurement_status']}",
+                      f"Not measured: {', '.join(row['not_measured']) or 'none'}",
+                      f"Native FAIL: {', '.join(row['native_failures']) or 'none'}",
+                      "Unmeasured subchecks: " + json.dumps(row["unmeasured_subchecks"], ensure_ascii=False), ""]
+    lines += [readiness.get("scope", "Milestone scope not supplied."), "",
+              "| Row | Evidence | Native status | Unmeasured subchecks |", "| --- | --- | --- | --- |"]
+    for row in summary["rows"]:
+        lines.append(f"| {row['name']} | {row['group'] or 'measured failure'} | {row['native_status']} | {', '.join(row['unmeasured_subchecks'])} |")
+    return "\n".join(lines) + "\n"
+
+
+def publishing_html(report):
+    esc = html.escape
+    summary = report["evidence_summary"]
+    parts = ['<section class="flow-evidence"><dl>']
+    for group in GROUPS:
+        parts.append(f'<dt>{esc(group.replace("_", "-"))}</dt><dd>{summary["counts"][group]}</dd>')
+    parts.append(f'</dl><p>Native FAIL: {len(summary["native_failures"])}</p>')
+    parts.append(f'<p>{esc(summary["basis"])}</p>')
+    readiness = report.get("milestone_readiness", {})
+    for stage in ("shuttle", "volume"):
+        value = readiness.get("milestones", {}).get(stage)
+        if value:
+            parts.append(f'<p>{stage.capitalize()} row measurement readiness: {esc(value["measurement_status"])}. '
+                         f'Unmeasured rows: {esc(", ".join(value["not_measured"]) or "none")}. '
+                         f'Native FAIL: {esc(", ".join(value["native_failures"]) or "none")}.</p>')
+    parts.append(f'<p>{esc(readiness.get("scope", "Milestone scope not supplied."))}</p>')
+    parts.append('<details><summary>Row evidence and milestone sources</summary><table><thead><tr>'
+                 '<th>Row</th><th>Evidence</th><th>Native status</th><th>Measure before</th>'
+                 '<th>Unmeasured subchecks</th></tr></thead><tbody>')
+    for row in summary["rows"]:
+        reference = row.get("milestone_reference") or {}
+        milestone = esc(row.get("milestone") or "not reported")
+        if reference.get("url", "").startswith("https://"):
+            milestone = f'<a href="{esc(reference["url"], quote=True)}">{milestone}</a>'
+        parts.append('<tr>' + ''.join(f'<td>{esc(str(value))}</td>' for value in
+                     (row["title"], row["group"] or "measured failure", row["native_status"]))
+                     + f'<td>{milestone}</td><td>{esc(", ".join(row["unmeasured_subchecks"]))}</td></tr>')
+    parts.append('</tbody></table></details></section>')
+    return "\n".join(parts) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--table", type=Path)
+    parser.add_argument("--format", choices=("json", "markdown", "html"), default="json")
+    args = parser.parse_args()
+    import flow_engine
+    table = json.loads((args.table or flow_engine.TABLE).read_text())
+    report = json.loads(args.report.read_text())
+    report["evidence_summary"] = evidence_summary(report, table)
+    report["milestone_readiness"] = milestone_readiness(report, table, flow_engine.predicate)
+    if args.format == "json":
+        print(json.dumps(report, indent=2))
+    elif args.format == "markdown":
+        print(publishing_text(report), end="")
+    else:
+        print(publishing_html(report), end="")
+
+
+if __name__ == "__main__":
+    main()

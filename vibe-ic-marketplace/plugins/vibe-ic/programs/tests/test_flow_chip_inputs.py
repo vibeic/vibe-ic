@@ -232,7 +232,7 @@ def receiver_ring(tmp_path, monkeypatch):
                              for master, (bond, _) in feeds.items()}},
                "libs": [liberty], "root": str(tmp_path), "pdk": "neutral",
                "verilog": [model], "conflicts": {},
-               "cells": chip.pads.parse_liberty_pad_cells(liberty.read_text())}
+               "cells": chip.electrical.merge_liberty_pad_cells([liberty])[0]}
     native = {"VDD_PIN": "VDD", "GND_PIN": "VSS", "LIB": {"*": [str(core)]},
               "PDK": "neutral", "STD_CELL_LIBRARY": "neutral_std", "PAD_VERILOG_MODELS": [str(model)]}
     ports = [{"name": "din", "direction": "input", "width": 1, "indexed": False}]
@@ -2234,3 +2234,142 @@ def test_ring_discovers_connector_across_selected_model_files(tmp_path, monkeypa
     native = {'VDD_PIN': 'VPWR', 'GND_PIN': 'VGND', 'LIB': ['core.lib']}
     chip._ring(tmp_path, native, [], library)
     assert calls == [[], ['lib__bridge']]
+
+@pytest.mark.parametrize("section,expect_sdc", [
+    ("Integration > Synthesis Constraints (non-SDC)", False),
+    ("Integration > Synthesis Constraints (非 SDC)", False),
+    ("Integration > Constraints", True),
+    ("Integration > not non-SDC", True),
+    ("Integration > non-SDC > Design SDC", True),
+    ("Integration > non-SDC > Limits", False),
+])
+def test_prepare_respects_source_fanout_scope(inputs, section, expect_sdc, monkeypatch):
+    project, config, _, _, _ = inputs
+    monkeypatch.setattr(chip, "_platform_fanout_default", lambda *_: None, raising=False)
+    config["MAX_FANOUT_CONSTRAINT"] = 8
+    l19 = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    l19.write_text(json.dumps({"constraints": {"io_delay": {"default_fraction_percent": 20}},
+        "fields": {"constraint_declarations": [{
+            "kind": "flow_setting", "token": "SYNTH_MAX_FANOUT", "value": "8",
+            "scope": None, "section": section,
+        }]}}))
+    result = chip.prepare(project, config)
+    sdc = Path(result["PNR_SDC_FILE"]).read_text()
+    assert result["MAX_FANOUT_CONSTRAINT"] == 8
+    assert ("set_max_fanout 8 [current_design]" in sdc) is expect_sdc
+    if not expect_sdc:
+        assert "set_max_fanout" not in sdc
+
+
+def test_synthesis_only_fanout_retains_platform_limit(inputs, monkeypatch):
+    project, config, _, _, _ = inputs
+    monkeypatch.setattr(chip, "_platform_fanout_default", lambda *_: 10, raising=False)
+    config["MAX_FANOUT_CONSTRAINT"] = 8
+    l19 = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    doc = json.loads(l19.read_text())
+    doc["fields"] = {"constraint_declarations": [{
+        "kind": "flow_setting", "token": "SYNTH_MAX_FANOUT", "value": "8",
+        "scope": None, "section": "Synthesis (non-SDC)",
+    }]}
+    l19.write_text(json.dumps(doc))
+    result = chip.prepare(project, config)
+    sdc = Path(result["PNR_SDC_FILE"]).read_text()
+    assert result["MAX_FANOUT_CONSTRAINT"] == 8
+    assert "set_max_fanout 10 $_chip_core_objects" in sdc
+    assert "set_max_fanout 8 [current_design]" not in sdc
+
+
+def test_native_platform_fanout_default_does_not_use_synthesis_override(tmp_path, native_inputs):
+    native_inputs["MAX_FANOUT_CONSTRAINT"] = 8
+    assert chip._platform_fanout_default(tmp_path, native_inputs) == 10
+    assert native_inputs["MAX_FANOUT_CONSTRAINT"] == 8
+
+
+def test_native_chip_fanout_scope_preserves_pdk_default(tmp_path, native_inputs):
+    from flow_config import _chip_pdn
+
+    Path(native_inputs["VERILOG_FILES"][0]).write_text(
+        "module unit(input clk, output reg q); always @(posedge clk) q <= ~q; endmodule\n")
+    native_inputs.update(MAX_FANOUT_CONSTRAINT=8, IO_DELAY_CONSTRAINT=20)
+    l19 = tmp_path / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    _write(l19, json.dumps({"fields": {"constraint_declarations": [{
+        "kind": "flow_setting", "token": "SYNTH_MAX_FANOUT", "value": 8,
+        "scope": None, "section": "Synthesis (non-SDC)",
+    }]}}))
+    config = {**native_inputs, **_chip_pdn(tmp_path, native_inputs["PDK"])}
+    result = chip.prepare(tmp_path, config)
+    sdc = Path(result["PNR_SDC_FILE"]).read_text()
+    assert result["MAX_FANOUT_CONSTRAINT"] == 8
+    assert "set_max_fanout 10 $_chip_core_objects" in sdc
+    assert "set_max_fanout 8 [current_design]" not in sdc
+
+
+def test_explicit_global_fanout_survives_synthesis_only_declaration(inputs, monkeypatch):
+    project, config, _, _, _ = inputs
+    monkeypatch.setattr(chip, "_platform_fanout_default", lambda *_: None, raising=False)
+    config["MAX_FANOUT_CONSTRAINT"] = 8
+    l19 = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    doc = json.loads(l19.read_text())
+    doc["fields"] = {"constraint_declarations": [
+        {"kind": "flow_setting", "token": "SYNTH_MAX_FANOUT", "value": 8,
+         "scope": None, "section": "Synthesis (non-SDC)"},
+        {"kind": "flow_setting", "token": "MAX_FANOUT_CONSTRAINT", "value": 8,
+         "scope": None, "section": "Design-wide"},
+    ]}
+    l19.write_text(json.dumps(doc))
+    result = chip.prepare(project, config)
+    assert "set_max_fanout 8 [current_design]" in Path(result["PNR_SDC_FILE"]).read_text()
+
+
+def test_synthesis_only_setting_keeps_supplied_sdc_without_platform_reload(inputs, monkeypatch):
+    project, config, _, _, _ = inputs
+    def unexpected_reload(*_):
+        raise AssertionError("supplied SDC does not need a platform fanout default")
+    monkeypatch.setattr(chip, "_platform_fanout_default", unexpected_reload, raising=False)
+    config["MAX_FANOUT_CONSTRAINT"] = 8
+    original = _write(project / "input/explicit.sdc", "set_max_fanout 5 [current_design]\n")
+    config["PNR_SDC_FILE"] = str(original)
+    l19 = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    doc = json.loads(l19.read_text())
+    doc["fields"] = {"constraint_declarations": [{
+        "kind": "flow_setting", "token": "SYNTH_MAX_FANOUT", "value": 8,
+        "scope": None, "section": "Synthesis (non-SDC)",
+    }]}
+    l19.write_text(json.dumps(doc))
+    result = chip.prepare(project, config)
+    assert "set_max_fanout 5 [current_design]" in Path(result["PNR_SDC_FILE"]).read_text()
+
+
+@pytest.mark.parametrize("scoped_global", [True, False])
+def test_fanout_scope_uses_the_effective_pdk_declaration(inputs, monkeypatch, scoped_global):
+    project, config, _, _, _ = inputs
+    monkeypatch.setattr(chip, "_platform_fanout_default", lambda *_: None, raising=False)
+    config["MAX_FANOUT_CONSTRAINT"] = 8
+    l19 = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    doc = json.loads(l19.read_text())
+    doc["fields"] = {"constraint_declarations": [
+        {"kind": "flow_setting", "token": "SYNTH_MAX_FANOUT", "value": 8,
+         "scope": None if scoped_global else "fixture*", "section": "Synthesis (non-SDC)"},
+        {"kind": "flow_setting", "token": "MAX_FANOUT_CONSTRAINT", "value": 8,
+         "scope": "fixture*" if scoped_global else None, "section": "Design-wide"},
+    ]}
+    l19.write_text(json.dumps(doc))
+    sdc = Path(chip.prepare(project, config)["PNR_SDC_FILE"]).read_text()
+    assert ("set_max_fanout 8 [current_design]" in sdc) is scoped_global
+
+
+def test_unparseable_pdk_fanout_does_not_override_global_declaration(inputs, monkeypatch):
+    project, config, _, _, _ = inputs
+    monkeypatch.setattr(chip, "_platform_fanout_default", lambda *_: None, raising=False)
+    config["MAX_FANOUT_CONSTRAINT"] = 8
+    l19 = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    doc = json.loads(l19.read_text())
+    doc["fields"] = {"constraint_declarations": [
+        {"kind": "flow_setting", "token": "MAX_FANOUT_CONSTRAINT", "value": 8,
+         "scope": None, "section": "Design-wide"},
+        {"kind": "flow_setting", "token": "SYNTH_MAX_FANOUT", "value": "unknown",
+         "scope": "fixture*", "section": "Synthesis (non-SDC)"},
+    ]}
+    l19.write_text(json.dumps(doc))
+    sdc = Path(chip.prepare(project, config)["PNR_SDC_FILE"]).read_text()
+    assert "set_max_fanout 8 [current_design]" in sdc

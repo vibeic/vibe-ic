@@ -177,15 +177,7 @@
       "when": "physical",
       "source": {
         "file": "programs/flow_em_corners.py",
-        "note": "Ruling220: retain the IC native engineering tool and original limit for physical hard IP as well."
-      }
-    },
-    "requires_spares": {
-      "value": true,
-      "when": "ic and has_digital",
-      "source": {
-        "file": "programs/flow_spare_cells.py",
-        "note": "Ruling212 retains the published native IC spare-cell checks."
+        "note": "Native physical engineering measurement; applicability follows the selected delivery and design declarations."
       }
     },
     "requires_si": {
@@ -193,23 +185,14 @@
       "when": "physical",
       "source": {
         "file": "programs/flow_ic_checks.py",
-        "note": "Ruling220: retain the IC native engineering tool and original limit for physical hard IP as well."
-      }
-    },
-    "requires_spice": {
-      "value": true,
-      "when": "ic",
-      "source": {
-        "file": "programs/flow_ic_checks.py",
-        "note": "Retain the published IC native engineering measurement and its original numerical comparator."
+        "note": "Native physical engineering measurement; applicability follows the selected delivery and design declarations."
       }
     },
     "requires_perc": {
       "value": true,
       "when": "ic",
       "source": {
-        "file": "programs/flow_ic_checks.py",
-        "note": "Retain the published IC native engineering measurement and its original numerical comparator."
+        "note": "Chip pad-ring delivery requires ESD/latch-up electrical checks; an absent deck or producer remains NOT_MEASURED."
       }
     }
   },
@@ -230,6 +213,12 @@
         "native": [
           "D1"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -247,7 +236,13 @@
           "0.5ic"
         ]
       },
-      "applicability_reason": "Physical delivery evaluates supplied operator templates and declarations; document-only input needs no operator-absence answer."
+      "applicability_reason": "Physical delivery evaluates supplied operator templates and declarations; document-only input needs no operator-absence answer.",
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "pdk_library_deck_and_tool_use_qualification",
@@ -262,7 +257,13 @@
         "registry": "D03",
         "native": []
       },
-      "applicability_reason": "Resolve the declared technology with LibreLane and report its installed PDK revision before RTL."
+      "applicability_reason": "Resolve the declared technology with LibreLane and report its installed PDK revision before RTL.",
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "functional_safety_plan_and_tool_confidence",
@@ -279,7 +280,13 @@
         "registry": "D04",
         "native": []
       },
-      "applicability_reason": "Functional safety is declared by the design; no safety-plan tool is implemented, so the selected row is NOT_MEASURED."
+      "applicability_reason": "Functional safety is declared by the design; no safety-plan tool is implemented, so the selected row is NOT_MEASURED.",
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "power_intent_and_domain_rules",
@@ -306,6 +313,12 @@
       "legacy_id": {
         "registry": "D05",
         "native": []
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -333,7 +346,13 @@
         "registry": "D06",
         "native": []
       },
-      "applicability_reason": "Package/test interfaces apply to bare-die and packaged delivery; the existing program includes bare-die load and functional-access analysis. Package absence does not remove the interface obligation."
+      "applicability_reason": "Package/test interfaces apply to bare-die and packaged delivery; the existing program includes bare-die load and functional-access analysis. Package absence does not remove the interface obligation.",
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "multi_die_partition_and_interface_budget",
@@ -365,6 +384,12 @@
       "legacy_id": {
         "registry": "D07",
         "native": []
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -382,6 +407,12 @@
         "native": [
           "A1"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -416,6 +447,12 @@
           "M2",
           "M3"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -447,6 +484,12 @@
       "legacy_id": {
         "registry": "A03",
         "native": []
+      },
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -480,6 +523,12 @@
         "native": [
           "A2"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -514,6 +563,12 @@
           "A2",
           "A3"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -531,6 +586,12 @@
         "native": [
           "A1"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -589,6 +650,12 @@
           "A3",
           "A4"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -639,6 +706,12 @@
         "native": [
           "A4"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -654,7 +727,13 @@
         "registry": "D08",
         "native": []
       },
-      "applicability_reason": "Macro designs require logical, physical and timing views. Before a netlist exists, the existing ip_integration_check evaluates supplied macro views; OpenROAD.CheckMacroInstances also checks instances during Pre-layout timing."
+      "applicability_reason": "Macro designs require logical, physical and timing views. Before a netlist exists, the existing ip_integration_check evaluates supplied macro views; OpenROAD.CheckMacroInstances also checks instances during Pre-layout timing.",
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "rtl_authoring",
@@ -672,6 +751,12 @@
         "native": [
           "1"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -690,6 +775,12 @@
         "native": [
           "P0"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -774,6 +865,12 @@
         "native": [
           "2"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -810,6 +907,12 @@
         "native": [
           "3"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -872,7 +975,13 @@
           "limit": null,
           "when": "has_digital"
         }
-      ]
+      ],
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "formal_verification",
@@ -921,6 +1030,12 @@
         "native": [
           "5"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -948,6 +1063,12 @@
       "legacy_id": {
         "registry": "D15",
         "native": []
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -987,6 +1108,12 @@
       "legacy_id": {
         "registry": "D16",
         "native": []
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1035,6 +1162,12 @@
       "legacy_id": {
         "registry": "D17",
         "native": []
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1053,6 +1186,12 @@
         "native": [
           "6"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1102,6 +1241,12 @@
           "A9",
           "M3"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1137,6 +1282,12 @@
         "native": [
           "A4"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1173,7 +1324,13 @@
           "when": "analog_statistics",
           "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "calibration_algorithm_verification",
@@ -1231,6 +1388,12 @@
       "legacy_id": {
         "registry": "A10",
         "native": []
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1249,6 +1412,12 @@
         "native": [
           "7"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1271,7 +1440,13 @@
       "applicability_reason": "SDC validation runs with native pre-layout STA, where the synthesis netlist exists; duplicate pre-netlist wrapper removed.",
       "merged_into": [
         "pre_layout_timing"
-      ]
+      ],
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "soft_ip_synthesis_and_constraints",
@@ -1300,6 +1475,12 @@
       "legacy_id": {
         "registry": "D21",
         "native": []
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1377,7 +1558,13 @@
           "limit": null,
           "when": "digital_netlist"
         }
-      ]
+      ],
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "dft_architecture_and_insertion",
@@ -1412,6 +1599,12 @@
           "11",
           "FS1"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1447,6 +1640,12 @@
         "native": [
           "12"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1478,6 +1677,12 @@
         "native": [
           "13"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1560,7 +1765,13 @@
           "limit": null,
           "when": "digital_netlist"
         }
-      ]
+      ],
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "safety_fault_injection_and_diagnostic_coverage",
@@ -1609,7 +1820,13 @@
           "when": "requires_functional_safety",
           "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "early_transition_atpg",
@@ -1648,7 +1865,13 @@
           },
           "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "final_fpga_verification",
@@ -1666,6 +1889,12 @@
         "native": [
           "39"
         ]
+      },
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1690,7 +1919,13 @@
         "synthesis",
         "netlist_equivalence",
         "pre_layout_timing"
-      ]
+      ],
+      "milestone": "prototype",
+      "milestone_reference": {
+        "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
+        "section": "Design and verification development stages",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "analog_layout",
@@ -1723,6 +1958,12 @@
         "native": [
           "A5"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_05_4.html",
+        "section": "Analog layout and matching guidance",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1792,6 +2033,12 @@
         "native": [
           "A6"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_05_4.html",
+        "section": "Analog layout and matching guidance",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1809,6 +2056,12 @@
         "native": [
           "A7"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1863,7 +2116,13 @@
           "when": "analog_physical",
           "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "analog_post_layout_statistics",
@@ -1915,7 +2174,13 @@
           "when": "analog_physical and analog_statistics",
           "reason": "Measured value is reported. Only a design-declared target is an acceptance limit."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "analog_reliability",
@@ -1965,6 +2230,12 @@
           "25",
           "28"
         ]
+      },
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14.html",
+        "section": "Reliability rules and guidelines",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -1999,6 +2270,12 @@
           "A8",
           "A9"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_05_4.html",
+        "section": "Analog layout and matching guidance",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2030,6 +2307,12 @@
           "A8",
           "M1"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_05_4.html",
+        "section": "Analog layout and matching guidance",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2107,7 +2390,13 @@
           "limit": null,
           "when": "die_physical"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "io_pad_ring_and_power_distribution",
@@ -2155,6 +2444,12 @@
         "native": [
           "15.5ic"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2186,6 +2481,12 @@
           "M1",
           "M2"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_05_4.html",
+        "section": "Analog layout and matching guidance",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2242,6 +2543,12 @@
       "legacy_id": {
         "registry": "D33",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2279,7 +2586,13 @@
           "limit": null,
           "when": "digital_physical"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "placement_and_optimization",
@@ -2410,7 +2723,13 @@
           "limit": null,
           "when": "digital_physical"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "physical_scan_stitching",
@@ -2442,6 +2761,12 @@
       "legacy_id": {
         "registry": "D36",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2555,7 +2880,13 @@
           "when": "digital_physical and requires_spares",
           "reason": "Legacy 50% distinct-position screen is diagnostic only; it never decides ECO acceptance."
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "clock_tree_synthesis",
@@ -2626,7 +2957,13 @@
           "limit": null,
           "when": "digital_physical and requires_cts"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "post_cts_timing_repair",
@@ -2684,7 +3021,13 @@
           "limit": null,
           "when": "digital_physical and requires_cts"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "routing_and_cell_filler",
@@ -2726,6 +3069,12 @@
         "native": [
           "21"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2769,6 +3118,12 @@
       "legacy_id": {
         "registry": "A18",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_05_4.html",
+        "section": "Analog layout and matching guidance",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -2781,54 +3136,54 @@
           "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
         ],
         "steps": [
-         "Vibeic.RCXBeforeRepair",
-         "Vibeic.PostRouteSizing",
-         "OpenROAD.DetailedPlacement",
-         "OpenROAD.GlobalRouting",
-         "OpenROAD.RepairDesignPostGRT",
-         "OpenROAD.ResizerTimingPostGRT",
-         "OpenROAD.DetailedRouting",
-         "OpenROAD.FillInsertion",
-         "OpenROAD.RCX",
-         "Vibeic.RoutedDesignRuleRepair",
-         "Vibeic.GlobalRoutingAfterRuleRepair",
-         "Vibeic.DetailedRoutingAfterRuleRepair",
-         "Vibeic.FillInsertionAfterRuleRepair",
-         "Vibeic.RCXAfterRuleRepair",
-         "OpenROAD.STAPostPNR"
-        ],
-        "skip_when_unchanged": [
-         {
-          "metric": "vibeic__postroute__changed",
-          "steps": [
-           "OpenROAD.DetailedPlacement",
-           "OpenROAD.GlobalRouting",
-           "OpenROAD.RepairDesignPostGRT",
-           "OpenROAD.ResizerTimingPostGRT",
-           "OpenROAD.DetailedRouting",
-           "OpenROAD.FillInsertion",
-           "OpenROAD.RCX"
-          ]
-         },
-         {
-          "metric": "vibeic__postroute__design_rules_changed",
-          "steps": [
-           "Vibeic.GlobalRoutingAfterRuleRepair",
-           "Vibeic.DetailedRoutingAfterRuleRepair",
-           "Vibeic.FillInsertionAfterRuleRepair",
-           "Vibeic.RCXAfterRuleRepair"
-          ]
-         }
-        ],
-        "repeat_while_changed": {
-         "metric": "vibeic__postroute__design_rules_changed",
-         "steps": [
+          "Vibeic.RCXBeforeRepair",
+          "Vibeic.PostRouteSizing",
+          "OpenROAD.DetailedPlacement",
+          "OpenROAD.GlobalRouting",
+          "OpenROAD.RepairDesignPostGRT",
+          "OpenROAD.ResizerTimingPostGRT",
+          "OpenROAD.DetailedRouting",
+          "OpenROAD.FillInsertion",
+          "OpenROAD.RCX",
           "Vibeic.RoutedDesignRuleRepair",
           "Vibeic.GlobalRoutingAfterRuleRepair",
           "Vibeic.DetailedRoutingAfterRuleRepair",
           "Vibeic.FillInsertionAfterRuleRepair",
-          "Vibeic.RCXAfterRuleRepair"
-         ]
+          "Vibeic.RCXAfterRuleRepair",
+          "OpenROAD.STAPostPNR"
+        ],
+        "skip_when_unchanged": [
+          {
+            "metric": "vibeic__postroute__changed",
+            "steps": [
+              "OpenROAD.DetailedPlacement",
+              "OpenROAD.GlobalRouting",
+              "OpenROAD.RepairDesignPostGRT",
+              "OpenROAD.ResizerTimingPostGRT",
+              "OpenROAD.DetailedRouting",
+              "OpenROAD.FillInsertion",
+              "OpenROAD.RCX"
+            ]
+          },
+          {
+            "metric": "vibeic__postroute__design_rules_changed",
+            "steps": [
+              "Vibeic.GlobalRoutingAfterRuleRepair",
+              "Vibeic.DetailedRoutingAfterRuleRepair",
+              "Vibeic.FillInsertionAfterRuleRepair",
+              "Vibeic.RCXAfterRuleRepair"
+            ]
+          }
+        ],
+        "repeat_while_changed": {
+          "metric": "vibeic__postroute__design_rules_changed",
+          "steps": [
+            "Vibeic.RoutedDesignRuleRepair",
+            "Vibeic.GlobalRoutingAfterRuleRepair",
+            "Vibeic.DetailedRoutingAfterRuleRepair",
+            "Vibeic.FillInsertionAfterRuleRepair",
+            "Vibeic.RCXAfterRuleRepair"
+          ]
         },
         "restore_input_on_failure": true
       },
@@ -2877,7 +3232,13 @@
           "limit": null,
           "when": "digital_physical"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "routed_candidate_physical_checks",
@@ -2975,7 +3336,13 @@
           "limit_config": "WIRE_LENGTH_THRESHOLD",
           "when": "otherwise"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "antenna_checks",
@@ -3058,6 +3425,12 @@
         "native": [
           "26"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3087,6 +3460,12 @@
       "legacy_id": {
         "registry": "D44",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3115,6 +3494,12 @@
       "legacy_id": {
         "registry": "D45",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3169,6 +3554,12 @@
       "legacy_id": {
         "registry": "D46",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3228,7 +3619,13 @@
           "limit": null,
           "when": "physical"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "candidate_signal_integrity",
@@ -3312,6 +3709,12 @@
         "native": [
           "27"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3328,6 +3731,12 @@
         "native": [
           "23"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3367,7 +3776,13 @@
           },
           "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "small_delay_defect_atpg",
@@ -3416,7 +3831,13 @@
           "when": "requires_sdd",
           "reason": "The default 10% delay model is diagnostic only. A document coverage target can be compared only after its declared defect model was measured."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "final_test_patterns_and_test_activity",
@@ -3466,7 +3887,13 @@
           },
           "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "candidate_gate_level_simulation",
@@ -3519,6 +3946,12 @@
         "native": [
           "29"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3588,21 +4021,37 @@
         },
         {
           "metric": "postlayout_spice_targets",
-          "native_metrics": ["postlayout_spice_targets"],
+          "native_metrics": [
+            "postlayout_spice_targets"
+          ],
           "operator": "within_declared_bounds",
           "when": "not ic or analog_physical",
-          "declared_limit_from": {"kind": "design_or_pdk", "metric": "postlayout_spice_targets"},
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "postlayout_spice_targets"
+          },
           "reason": "A declared post-layout SPICE limit remains binding; its measurement is required."
         },
         {
           "metric": "critical_path_correlation",
-          "native_metrics": ["critical_path_correlation"],
+          "native_metrics": [
+            "critical_path_correlation"
+          ],
           "operator": "within_declared_bounds",
           "when": "not ic or analog_physical",
-          "declared_limit_from": {"kind": "design_or_pdk", "metric": "critical_path_correlation"},
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "critical_path_correlation"
+          },
           "reason": "A declared correlation limit remains binding; an uncited percentage is diagnostic only."
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "functional_activity_and_external_loads",
@@ -3617,7 +4066,13 @@
         "registry": "D55",
         "native": []
       },
-      "applicability_reason": "Physical delivery requires functional activity and external-load analysis. Run scoped simulation and native OpenSTA vector power beside the physical chain; absent scenarios or views remain NOT_MEASURED."
+      "applicability_reason": "Physical delivery requires functional activity and external-load analysis. Run scoped simulation and native OpenSTA vector power beside the physical chain; absent scenarios or views remain NOT_MEASURED.",
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "candidate_power_analysis",
@@ -3684,7 +4139,13 @@
           "limit": null,
           "when": "physical"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "candidate_ir_drop",
@@ -3765,6 +4226,12 @@
         "native": [
           "24"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14.html",
+        "section": "Reliability rules and guidelines",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3845,6 +4312,12 @@
         "native": [
           "25"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14.html",
+        "section": "Reliability rules and guidelines",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3925,6 +4398,12 @@
         "native": [
           "28"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14.html",
+        "section": "Reliability rules and guidelines",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3956,6 +4435,12 @@
       "legacy_id": {
         "registry": "M05",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -3990,6 +4475,12 @@
           "A9",
           "M3"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4087,6 +4578,12 @@
         "native": [
           "37"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4104,6 +4601,12 @@
         "native": [
           "M1"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4156,7 +4659,13 @@
           "limit": null,
           "when": "ic and owner_die"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "metal_density_fill",
@@ -4229,6 +4738,12 @@
         "native": [
           "34"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4260,6 +4775,12 @@
         "native": [
           "37.3"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4354,12 +4875,20 @@
         "native": [
           "31"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
       "name": "final_perc_esd_and_latch_up",
       "title": "Final PERC ESD and latch-up",
       "when": "physical and requires_perc",
+      "applicability_reason": "Chip pad-ring delivery requires ESD and latch-up checks. This row has a tool_gap: the delivered electrical and necessary-only tap geometry checks do not supply a full native ESD/latch-up result. The selected row remains NOT_MEASURED until a native producer, its rule scope and original limit are available.",
+      "tool_gap": "No delivered native producer emits final_perc_latchup_errors. CVC electrical checks and PDK DRC geometry subsets do not establish full ESD/latch-up coverage; their results must not be substituted for this missing measurement.",
       "tool": {
         "kind": "librelane",
         "imports": [
@@ -4379,8 +4908,8 @@
           "source": {
             "note": "none: no current producer emits final_perc_latchup_errors, and its original PDK/tool rule source is not established."
           },
-          "when": "not ic or analog_physical",
-          "tool_gap": "The IC digital profile retains its actual published native numerical scope; broader or non-IC engineering measurements still need their native tool."
+          "when": "physical and requires_perc",
+          "tool_gap": "No producer currently emits the required PDK ESD/latch-up result. CVC electrical checks and necessary-only tap screens do not measure this obligation."
         },
         {
           "metric": "cvc_electrical_errors",
@@ -4395,6 +4924,12 @@
       "legacy_id": {
         "registry": "D66",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14.html",
+        "section": "Reliability rules and guidelines",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4427,6 +4962,12 @@
       "legacy_id": {
         "registry": "D67",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4474,6 +5015,12 @@
       "legacy_id": {
         "registry": "D68",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4530,7 +5077,13 @@
           "limit": null,
           "when": "physical"
         }
-      ]
+      ],
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "final_electrical_analysis",
@@ -4708,6 +5261,12 @@
       "legacy_id": {
         "registry": "D70",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4761,7 +5320,13 @@
           "limit": null,
           "when": "physical and requires_advanced_dfm"
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_05.html",
+        "section": "Manufacturability and yield guidance",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "final_sdf_gate_level_replay",
@@ -4812,6 +5377,12 @@
       "legacy_id": {
         "registry": "D71",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4843,6 +5414,12 @@
       "legacy_id": {
         "registry": "M08",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4885,7 +5462,13 @@
           "unit": "count",
           "reason": "The native replay tool reports good-machine mismatches but produces no export/import roundtrip measurement. Report that item as NOT_MEASURED; native pattern replay remains required."
         }
-      ]
+      ],
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "implemented_security_and_debug_access",
@@ -4942,6 +5525,12 @@
       "legacy_id": {
         "registry": "D73",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4977,6 +5566,12 @@
         "native": [
           "A8"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -4995,7 +5590,13 @@
           "M4"
         ]
       },
-      "applicability_reason": "Mixed analog/digital designs require mixed-signal signoff. Its native State integration is not implemented, so the selected row is NOT_MEASURED."
+      "applicability_reason": "Mixed analog/digital designs require mixed-signal signoff. Its native State integration is not implemented, so the selected row is NOT_MEASURED.",
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "assembly_physical_and_cross_die_signoff",
@@ -5066,6 +5667,12 @@
       "legacy_id": {
         "registry": "D74",
         "native": []
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -5097,7 +5704,13 @@
         "registry": "D75",
         "native": []
       },
-      "applicability_reason": "Package/test readiness includes bare-die pad, bond geometry and test access in the existing program; no package declaration is required for row applicability."
+      "applicability_reason": "Package/test readiness includes bare-die pad, bond geometry and test access in the existing program; no package declaration is required for row applicability.",
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "design_safety_case",
@@ -5127,6 +5740,12 @@
       "legacy_id": {
         "registry": "D76",
         "native": []
+      },
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://europractice-ic.com/services/fabrication/volume-production/",
+        "section": "ASIC design; test development; characterization; qualification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -5152,6 +5771,12 @@
         "native": [
           "37.4"
         ]
+      },
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -5177,6 +5802,12 @@
         "native": [
           "36"
         ]
+      },
+      "milestone": "volume",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -5215,6 +5846,12 @@
         "native": [
           "37.5ip"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
+        "section": "Library QA; documentation; physical verification",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     },
     {
@@ -5226,27 +5863,20 @@
         "adapter": "tapeout_precheck",
         "program": "tapeout_precheck.py"
       },
-      "checks": [
-        {
-          "metric": "provider_design_rule_errors",
-          "operator": "==",
-          "limit": 0,
-          "when": "provider_deck_declared",
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 18870
-          },
-          "unit": "count",
-          "tool_gap": "Without a provider deck this duplicates final native DRC (D). A declared provider deck requires its native DRC run."
-        }
-      ],
+      "checks": [],
       "legacy_id": {
         "registry": "D80",
         "native": [
           "37.5ic"
         ]
       },
-      "applicability_reason": "IC delivery requires precheck. A provider-specific deck can select additional checks but its absence does not remove the IC precheck obligation."
+      "applicability_reason": "IC delivery requires the final-GDS precheck. A declared provider runs its full native precheck and owns the result against its original rules.",
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://github.com/wafer-space/gf180mcu-precheck",
+        "section": "MPW provider precheck",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
+      }
     },
     {
       "name": "design_release",
@@ -5285,7 +5915,25 @@
         "native": [
           "38"
         ]
+      },
+      "milestone": "shuttle",
+      "milestone_reference": {
+        "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
+        "section": "Essential Tapeout Checklist; GDS handoff",
+        "basis": "engineering mapping of published practice, not a universal provider requirement"
       }
     }
-  ]
+  ],
+  "milestone_reporting": {
+    "order": [
+      "prototype",
+      "shuttle",
+      "volume"
+    ],
+    "meaning": "Earliest cumulative milestone before which an applicable row must be measured. Reporting only; does not change selection, native verdicts, limits or execution order.",
+    "prototype": "Pre-silicon functional prototype and integration evidence.",
+    "shuttle": "Fabrication submission evidence, including applicable physical checks and provider precheck.",
+    "volume": "Additional applicable manufacturing test, yield and release evidence. Row completeness is not silicon qualification.",
+    "references": "Per-row references motivate the engineering mapping. The applicable design, PDK and selected provider still own actual limits and delivery obligations."
+  }
 }

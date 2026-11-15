@@ -321,3 +321,22 @@ area — the macro footprint an integrator places — next to instance area. A s
 area inside the same die is not a smaller macro. The Level 3 report prints the die line as
 reported, not scored; the adoption rule is unchanged. On SPM IP the LibreLane best result had a
 core of 19,208 µm² inside a 26,360.1 µm² die.
+
+
+## Captured rule
+
+A fresh PPA trial must retain authored child RTL, benches, reference hooks
+and native configuration from each canonical child workspace. Excluding
+implementation work must not discard these source inputs. The canonical
+child native override is an authored input; overrides inside prior run
+folders are runtime outputs. Keep prior native States, run folders and
+reports out of the clone; measure the trial from its supplied sources.
+
+
+## Captured rule
+
+Verify authored child inputs at the public reference and candidate consumers,
+including the child's resolved native configuration. A packet or a standalone
+clone-helper check does not establish that the public variant path carries
+those inputs. Use the same source-copy owner for public variants and native
+baselines so their input exclusions cannot diverge.

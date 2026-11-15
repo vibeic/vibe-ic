@@ -21,7 +21,9 @@ def pad_direction_facts(directory: Path, config: dict, state: dict, declarations
     """
     from flow_activity import _paths, _word
     from flow_native_adapters import Commands
-    from _pad_ring import parse_liberty_pad_cells, _product_literals
+    from _pad_ring import _product_literals
+    from vibeic_temp import TemporaryFile
+    import shutil
     import gzip
 
     corner = config.get("DEFAULT_CORNER", "")
@@ -31,13 +33,34 @@ def pad_direction_facts(directory: Path, config: dict, state: dict, declarations
     if (not config.get("DESIGN_NAME") or len(netlists) != 1 or not netlists[0].is_file()
             or not libraries or any(not path.is_file() for path in libraries)):
         return {}, {}
+    from libparse import LibertyParser
+
     plans, ambiguous = {}, set()
     for path in libraries:
         try:
-            text = gzip.open(path, "rt").read() if path.suffix == ".gz" else path.read_text()
-        except (OSError, UnicodeError):
+            if path.suffix == ".gz":
+                with gzip.open(path, "rt") as source, TemporaryFile(mode="w+") as stream:
+                    shutil.copyfileobj(source, stream)
+                    stream.seek(0)
+                    library = LibertyParser(stream).ast
+            else:
+                with path.open() as stream:
+                    library = LibertyParser(stream).ast
+        except (OSError, UnicodeError, RuntimeError):
             continue
-        for master, pins in parse_liberty_pad_cells(text).items():
+        for cell in library.children:
+            if cell.id != "cell":
+                continue
+            master = cell.args[0].strip('"')
+            pin_nodes = list(cell.children)
+            pins = {}
+            for node in pin_nodes:
+                if node.id in {"bus", "bundle"}:
+                    pin_nodes.extend(node.children)
+                if node.id == "pin":
+                    for argument in node.args:
+                        pins[argument.strip('"')] = {attr.id: attr.value.strip('"')
+                                                     for attr in node.children}
             terminals = [p for p, value in pins.items() if str(value.get("is_pad") or "").lower() == "true"]
             if len(terminals) != 1:
                 continue

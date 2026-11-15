@@ -338,3 +338,20 @@ a keyword, or an optional or prohibited operation. Confirm that the native
 sequence actually exercises the reverse operation and checks the recovered
 source data. Missing input-declared operation encodings remain unresolved;
 neither a forward-only PASS nor code coverage supplies the missing evidence.
+
+## Captured rule — Completion follows all functional checks
+
+For generated and authored benches, emit the existing completion marker only
+from the terminal path after every required check has executed and its result
+has been recorded. The marker is completion evidence, not a replacement for
+assertions, failure exits or the declared check population. A successful marker
+must describe the actual completed passing checks; never print a success count
+at startup, from a timeout, or before pending checks finish. Preserve failure
+reporting when any comparison fails. If the simulation passes its comparisons
+but the consumer reports missing completion evidence, repair the bench's final
+reporting path rather than relaxing the consumer or changing the checks.
+
+Inspect the native simulator transcript and the bench sequence together: all
+check outcomes must precede the marker. A transcript with five completed checks,
+three misses and `pass=2/5` remains a failure even though it reached completion.
+Use the existing producer and consumer convention; add no second marker or gate.

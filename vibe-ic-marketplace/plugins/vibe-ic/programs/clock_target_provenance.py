@@ -187,11 +187,14 @@ def _f(v) -> Optional[float]:
 
 
 def _sdc_period(paths: Sequence[Path]) -> Optional[Dict[str, object]]:
+    from sdc_constraints import _collect_tcl_vars, _substitute_vars
+
     for p in paths:
         try:
             text = p.read_text(errors="replace")
         except OSError:
             continue
+        text = _substitute_vars(text, _collect_tcl_vars(text))
         for m in _CREATE_CLOCK_PERIOD_RE.finditer(text):
             val = _f(m.group(1))
             if val is None:

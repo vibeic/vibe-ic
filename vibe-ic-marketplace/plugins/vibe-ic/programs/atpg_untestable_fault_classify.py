@@ -78,15 +78,6 @@ RC_OK, RC_CANNOT_CLASSIFY = 0, 2
 _ASSIGN_CELL = "__assign__" 
 
 # `cell (NAME) {` ... `pin (P) {` ... `direction : output;`
-_CELL_RE = re.compile(r'\bcell\s*\(\s*"?([\w$\\\[\]/.-]+)"?\s*\)\s*\{')
-_PIN_RE = re.compile(r'\b(?:pin|bus)\s*\(\s*"?([\w$\\\[\]:.-]+)"?\s*\)\s*\{')
-#: `direction : input;` AND `direction : "input";` — sky130's liberty quotes
-#: the value (it quotes `clock : "false";` the same way), and a pattern that
-#: only accepted the bare form found all 428 cells and ZERO pins in it. The
-#: failure was silent: no pin direction meant no edge, and no edge meant an
-#: empty untestable set that reads exactly like a clean one.
-_DIR_RE = re.compile(r'\bdirection\s*:\s*"?(\w+)"?\s*;')
-
 #: `AOI21D1 _178_ ( .A1(n5), .B(n6), .ZN(n7) );` — shared with
 #: `fault_cut_async_observe`, which reads the same netlists.
 _INST_RE = re.compile(
@@ -111,38 +102,6 @@ _IDENT_RE = re.compile(r'\\[^\s,{}]+\s|[A-Za-z_][\w$]*(?:\s*\[[^\]]*\])?')
 
 
 # ── liberty ────────────────────────────────────────────────────────────────
-def parse_liberty_pin_directions(text: str) -> Dict[str, Dict[str, str]]:
-    """``{cell: {pin: 'input'|'output'|'inout'}}``.
-
-    Sliced on `cell (` boundaries and scanned within each slice. The first
-    version walked the file brace by brace tracking which cell and pin were
-    open; it found all 428 cells in a real sky130 liberty and attributed ZERO
-    pins to any of them, and 12.8 MB of char-at-a-time backtracking is the
-    wrong shape for this anyway. A cell's pins are all inside its own slice, so
-    the slice is the scope and no depth bookkeeping is needed.
-
-    `pg_pin` blocks (power/ground) declare no `direction` and simply contribute
-    nothing.
-    """
-    out: dict = {}
-    bounds = [m.start() for m in _CELL_RE.finditer(text)]
-    for k, start in enumerate(bounds):
-        m = _CELL_RE.match(text, start)
-        if not m:
-            continue
-        name = m.group(1)
-        end = bounds[k + 1] if k + 1 < len(bounds) else len(text)
-        chunk = text[m.end():end]
-        pins: dict = {}
-        for pm in _PIN_RE.finditer(chunk):
-            dm = _DIR_RE.search(chunk, pm.end(),
-                                min(pm.end() + 4000, len(chunk)))
-            if dm:
-                pins[pm.group(1)] = dm.group(1).lower()
-        out[name] = pins
-    return out
-
-
 def constant_cells(directions: dict) -> set:
     """Cells that declare NO input pin — structurally, a tie cell.
 
@@ -315,24 +274,31 @@ def main(argv=None) -> int:
               file=sys.stderr)
         return RC_CANNOT_CLASSIFY
 
-    # ONE LIBERTY PER SOURCE, and a cell two of them both name is NOT resolved
-    # by which file sorted last. `parse_liberty_pin_directions` returns `{}` for
-    # a cell whose pins carry no `direction` -- documented above: a `pg_pin`
-    # block declares none and contributes nothing. Under `dict.update` that
-    # empty map ERASES a populated one from another liberty, and then
-    # `classify()` hits `if not pins: unresolved_cells.add(cell); continue`,
-    # drops every instance of that cell out of the graph, and loses the
-    # observability edges THROUGH it -- so nets upstream come back
-    # "unobservable", get counted untestable, and test coverage goes UP.
-    # The run does not stop: the refusal at `>= len(lib_masters)` needs EVERY
-    # master unresolved, so a partial erase leaves only a [WARN] on stderr.
-    # That is the direction this file's own comment calls "the one failure mode
-    # this program must not have".
-    directions: Dict[str, Dict[str, str]] = merge_source_records(
-        (parse_liberty_pin_directions(p.read_text(errors="replace"))
-         for p in (Path(lp) for lp in a.liberty) if p.is_file()),
-        on_conflict="richer",
-    )[0]
+    from libparse import LibertyParser
+    sources = []
+    for path in map(Path, a.liberty):
+        if not path.is_file() or not path.stat().st_size:
+            continue
+        with path.open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+        directions = {}
+        for cell in ([library] if library.id == "cell" else library.children):
+            if cell.id != "cell":
+                continue
+            pins = {}
+            stack = list(cell.children)
+            while stack:
+                pin = stack.pop()
+                if pin.id in ("pin", "bus"):
+                    direction = next((attr.value.strip('"') for attr in pin.children
+                                      if attr.id == "direction"), None)
+                    if direction is not None:
+                        pins[str(pin.args[0]).strip('"')] = direction.lower()
+                if pin.id in ("bus", "bundle"):
+                    stack.extend(pin.children)
+            directions[str(cell.args[0]).strip('"')] = pins
+        sources.append(directions)
+    directions: Dict[str, Dict[str, str]] = merge_source_records(sources, on_conflict="richer")[0]
     if not directions:
         print("[SKIP] atpg_untestable_fault_classify: no liberty resolved, so "
               "no pin DIRECTION is known. Guessing them from pin names would "

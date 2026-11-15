@@ -47,7 +47,6 @@ __all__ = [
 
 _MODULE_DECL_RE = re.compile(r'(?m)^\s*module\s+([A-Za-z_]\w*)')
 _IDENT_RE = re.compile(r'\b([A-Za-z_]\w*)\b')
-_LIB_CELL_RE = re.compile(r'\bcell\s*\(\s*([A-Za-z_]\w*)\s*\)')
 
 
 def staged_pdk_roots(project: Path) -> List[Path]:
@@ -108,13 +107,10 @@ def emitted_hardmacro_roots(project: Path) -> List[Path]:
 
 
 def staged_hardmacro_models(project: Path, rtl_files) -> List[dict]:
-    """Discover instantiated-but-unstaged hard-macro models.
+    """Return name/v records for staged models referenced but undefined in RTL.
 
-    Returns one dict per macro that is (a) NOT defined in staged rtl/ and
-    (b) referenced by name in the staged rtl/ text (i.e. actually
-    instantiated). Each dict: ``{'name', 'v' (behavioral Path|None),
-    'lib' (Liberty Path|None)}``. A macro referenced but with no staged model
-    is still returned (v/lib None) so a caller can name the honest gap.
+    LEC uses these Verilog models to create identical interface stubs on both
+    proof sides. Its selected Liberty is read separately by the native proof.
     """
     # A macro view is resolvable from either the DESIGNER-staged PDK-local
     # tree or from THIS FLOW'S OWN emitted hard-macro output. Searching only
@@ -139,7 +135,6 @@ def staged_hardmacro_models(project: Path, rtl_files) -> List[dict]:
         return []
     referenced = set(_IDENT_RE.findall(rtl_text))
     model_by_name: dict = {}
-    lib_by_name: dict = {}
     for root in roots:
         for pat in ("*.v", "*.sv"):
             for mv in sorted(root.rglob(pat)):
@@ -149,12 +144,6 @@ def staged_hardmacro_models(project: Path, rtl_files) -> List[dict]:
                         model_by_name.setdefault(nm, mv)
                 except OSError:
                     continue
-        for lib in sorted(root.rglob("*.lib")):
-            try:
-                for nm in _LIB_CELL_RE.findall(lib.read_text(errors="replace")):
-                    lib_by_name.setdefault(nm, lib)
-            except OSError:
-                continue
     out: List[dict] = []
     for nm in sorted(model_by_name):
         if nm in defined:
@@ -162,8 +151,7 @@ def staged_hardmacro_models(project: Path, rtl_files) -> List[dict]:
         if nm not in referenced:
             continue          # staged but not instantiated — skip
         out.append({"name": nm,
-                    "v": model_by_name.get(nm),
-                    "lib": lib_by_name.get(nm)})
+                    "v": model_by_name.get(nm)})
     return out
 
 

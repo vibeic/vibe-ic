@@ -118,9 +118,9 @@ import _design_module_set as _dms  # noqa: E402
 # to pick one of those two mistakes.
 #
 # The same shape appears at the far end of the flow, which is why it is not a
-# benchmark quirk: step 37 emits the GDS you hand a foundry, and step 37.5ic
-# ("Tape-out Precheck") is what says that GDS is actually shippable.
-# answer_step=37, verify_through=37.5ic — identical structure to cid007.
+# benchmark quirk: step 37 emits the GDS you hand a foundry. Verification
+# continues through tape-out precheck at 37.5ic and design release at 38.
+# answer_step=37, verify_through=38 keeps the GDS as the returned artefact.
 
 # What the requester wants HANDED BACK. Distinct from the task's nature: the same
 # "design me this chip" nature ends at RTL, at a GDS, or at a foundry package
@@ -213,11 +213,10 @@ DELIVERY_TARGETS: Dict[str, Dict[str, Any]] = {
     },
     "shippable_gds": {
         "answer_step": "37",
-        "verify_through": "37.5ic",
+        "verify_through": "38",
         "artefact": "phase3/stage4/gds/*.gds + reports/phase3/tapeout_precheck.json",
-        "note": "step 37.5ic is literally named Tape-out Precheck and emits "
-                "shuttle_precheck.json + SIGNOFF_*.html; without it the GDS is "
-                "an artefact, not a sign-off",
+        "note": "verify the GDS through Tape-out Precheck at 37.5ic and "
+                "Design Release at 38; return the GDS artefact from step 37",
     },
     "ip_hardmacro": {
         "answer_step": "37.5ip",

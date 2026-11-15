@@ -52,7 +52,8 @@ import pytest
 PROGRAMS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROGRAMS))
 
-import spice_correlation_check as scc  # noqa: E402
+import spice_correlation_check as scc
+from programs.tests._native_liberty_fixture import library as native_library  # noqa: E402
 
 
 def _arc(*, when, sense, fall, rise, related="A3"):
@@ -84,23 +85,23 @@ XOR3 = """\
     pin(A1) { direction : input ; }
     pin(A2) { direction : input ; }
     pin(A3) { direction : input ; }
-    pin(Z)  { direction : output ; function : "(A1^A2^A3)" ; }
+    pin(Z)  { direction : output ; function : "(A1^A2^A3)" ;
 """ + _arc(when="!A1&A2", sense="negative_unate", fall="0.1888", rise="0.6735") \
     + _arc(when="A1&!A2", sense="negative_unate", fall="0.1888", rise="0.6735") \
     + _arc(when=None,     sense="negative_unate", fall="0.1888", rise="0.6735") \
     + _arc(when="!A1&!A2", sense="positive_unate", fall="1.159", rise="0.7156") \
     + _arc(when="A1&A2",   sense="positive_unate", fall="1.159", rise="0.7172") \
     + _arc(when=None,      sense="positive_unate", fall="1.159", rise="0.7172") \
-    + "  }\n"
+    + "    }\n  }\n"
 
 # A single-arc cell: the shape the old code was right about.
 NAND2 = """\
   cell (gf180mcu_fd_sc_mcu7t5v0__nand2_1) {
     pin(A1) { direction : input ; }
     pin(A2) { direction : input ; }
-    pin(Z)  { direction : output ; function : "(!(A1 A2))" ; }
+    pin(Z)  { direction : output ; function : "(!(A1 A2))" ;
 """ + _arc(when=None, sense="negative_unate", fall="0.3763", rise="0.5",
-           related="A1") + "  }\n"
+           related="A1") + "    }\n  }\n"
 
 LIB = "library (x) {\n" + XOR3 + NAND2 + "}\n"
 
@@ -112,7 +113,7 @@ def _stage(cell, pin, transition):
 
 
 def _grid(stage, lib=LIB, i=1, j=0):
-    got = scc.stage_nldm_table(lib, stage)
+    got = scc.stage_nldm_table([native_library(lib)], stage)
     assert got is not None, f"no table selected for {stage}"
     name, table = got
     return name, table["values"][i][j]
@@ -136,7 +137,8 @@ def test_the_deck_tie_is_read_from_the_deck_builder_not_re_derived(tmp_path):
     if fn is None:
         pytest.skip("pre-fix tree has no deck_side_input_state")
     st = _stage("gf180mcu_fd_sc_mcu7t5v0__xor3_1", "A3", "fall")
-    state = fn(st, scc.extract_cell_block(LIB, st["cell"]))
+    state = fn(st, next(cell for cell in native_library(LIB).children
+                      if cell.id == "cell" and cell.args[0] == st["cell"]))
     assert state == {"A1": 0, "A2": 0}
     for pin, want in state.items():
         node = scc._installed_pin_node(pin, st, "IN", "OUT")
@@ -150,7 +152,8 @@ def test_a_nand2_whose_side_input_is_tied_HIGH_is_still_selected(tmp_path):
     if fn is None:
         pytest.skip("pre-fix tree has no deck_side_input_state")
     st = _stage("gf180mcu_fd_sc_mcu7t5v0__nand2_1", "A1", "fall")
-    assert fn(st, scc.extract_cell_block(LIB, st["cell"])) == {"A2": 1}
+    assert fn(st, next(cell for cell in native_library(LIB).children
+                      if cell.id == "cell" and cell.args[0] == st["cell"])) == {"A2": 1}
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +178,7 @@ def test_a_when_naming_a_pin_the_deck_does_not_fix_selects_nothing(tmp_path):
 
 
 def test_a_cell_the_liberty_does_not_carry_is_None(tmp_path):
-    assert scc.stage_nldm_table(LIB, _stage("nope", "A1", "fall")) is None
+    assert scc.stage_nldm_table([native_library(LIB)], _stage("nope", "A1", "fall")) is None
 
 
 def test_the_rise_transition_picks_the_rise_table_of_the_same_arc(tmp_path):
@@ -220,11 +223,11 @@ XOR2 = """\
   cell (lib__xor2_1) {
     pin(A1) { direction : input ; }
     pin(A2) { direction : input ; }
-    pin(Z)  { direction : output ; function : "(A1^A2)" ; }
+    pin(Z)  { direction : output ; function : "(A1^A2)" ;
 """ + _arc(when="A1", sense="negative_unate", fall="0.200", rise="0.300",
            related="A2") \
     + _arc(when="!A1", sense="positive_unate", fall="1.400", rise="1.500",
-           related="A2") + "  }\n"
+           related="A2") + "    }\n  }\n"
 
 # An AND-family cell whose side input is tied HIGH: the satisfied `when` is the
 # SECOND group, so the tie DIRECTION has to be read, not assumed to be zero.
@@ -232,11 +235,11 @@ AND2 = """\
   cell (lib__and2_1) {
     pin(A1) { direction : input ; }
     pin(A2) { direction : input ; }
-    pin(Z)  { direction : output ; function : "(A1 A2)" ; }
+    pin(Z)  { direction : output ; function : "(A1 A2)" ;
 """ + _arc(when="!A2", sense="positive_unate", fall="9.900", rise="9.900",
            related="A1") \
     + _arc(when="A2", sense="positive_unate", fall="0.4400", rise="0.5500",
-           related="A1") + "  }\n"
+           related="A1") + "    }\n  }\n"
 
 LIB2 = "library (y) {\n" + XOR2 + AND2 + "}\n"
 
@@ -327,10 +330,11 @@ Path Type: max
                            8.96   data arrival time
 """
 SUBCKTS = {"lib__dffq_1", "lib__buf_2", "lib__nand2_1"}
-STITCH_LIBERTY = """
+STITCH_LIBERTY = """library(stitch) {
 cell (lib__dffq_1) { ff (IQ, IQ_N) { } }
 cell (lib__buf_2) { }
 cell (lib__nand2_1) { }
+}
 """
 
 
@@ -367,7 +371,7 @@ def test_a_tie_goes_to_the_report_that_states_its_operating_point(tmp_path):
     proj = _sta_dir(tmp_path,
                     **{"post_route_timing.rpt": SUMMARY_RPT,
                        "sta_mcorner_ocv.rpt": DETAILED_RPT})
-    picked = scc._pick_sta_report(proj, SUBCKTS, liberty_text=STITCH_LIBERTY)
+    picked = scc._pick_sta_report(proj, SUBCKTS, libraries=[native_library(STITCH_LIBERTY)])
     assert picked is not None and picked.name == "sta_mcorner_ocv.rpt", picked
 
 
@@ -380,19 +384,19 @@ def test_the_stitch_score_still_dominates(tmp_path):
     proj = _sta_dir(tmp_path,
                     **{"post_route_timing.rpt": SUMMARY_RPT,
                        "sta_mcorner_ocv.rpt": thin})
-    picked = scc._pick_sta_report(proj, SUBCKTS, liberty_text=STITCH_LIBERTY)
+    picked = scc._pick_sta_report(proj, SUBCKTS, libraries=[native_library(STITCH_LIBERTY)])
     assert picked.name == "post_route_timing.rpt", picked
 
 
 def test_a_lone_summary_report_is_still_picked(tmp_path):
     """The tie-break must not make a summary-only tree unmeasurable."""
     proj = _sta_dir(tmp_path, **{"post_route_timing.rpt": SUMMARY_RPT})
-    assert scc._pick_sta_report(proj, SUBCKTS, liberty_text=STITCH_LIBERTY).name == "post_route_timing.rpt"
+    assert scc._pick_sta_report(proj, SUBCKTS, libraries=[native_library(STITCH_LIBERTY)]).name == "post_route_timing.rpt"
 
 
 def test_a_report_with_no_stitchable_stage_is_never_picked(tmp_path):
     proj = _sta_dir(tmp_path, **{"only.rpt": SUMMARY_RPT})
-    assert scc._pick_sta_report(proj, {"some__other_cell"}, liberty_text=STITCH_LIBERTY) is None
+    assert scc._pick_sta_report(proj, {"some__other_cell"}, libraries=[native_library(STITCH_LIBERTY)]) is None
 
 
 def test_the_operating_point_count_is_a_count_not_a_flag():

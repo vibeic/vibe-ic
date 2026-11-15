@@ -13,11 +13,13 @@ Both directions: the separator and instance are READ from the two netlists
 """
 from __future__ import annotations
 
+
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import lec_post_layout_check as L  # noqa: E402
+from _native_liberty_fixture import library as native_library
 
 WRAPPER = """module chip_top(input i_clk, output o);
   wire o__core;
@@ -81,19 +83,19 @@ POINTS = ["u_core/_2847_.A1", "u_core/_2847_.A2"]
 
 
 def test_a_permuted_core_pin_is_paired_with_the_flattened_gold():
-    cls = L.classify_pin_permutation_points(POINTS, GOLD_H, GATE_F, LIB,
+    cls = L.classify_pin_permutation_points(POINTS, GOLD_H, GATE_F, native_library(LIB),
                                             gold_core_flatten=("core", "u_core", "/"))
     assert len(cls["accepted"]) == 2 and not cls.get("not_applicable")
 
 
 def test_without_the_view_the_same_points_cannot_be_paired():
-    cls = L.classify_pin_permutation_points(POINTS, GOLD_H, GATE_F, LIB)
+    cls = L.classify_pin_permutation_points(POINTS, GOLD_H, GATE_F, native_library(LIB))
     assert cls["accepted"] == [] and cls["not_applicable"]["pairable_points"] == 0
 
 
 def test_a_real_rewire_is_still_rejected_under_the_view():
     rewired = GATE_F.replace(".A1(\\u_core/_1_ )", ".A1(b)")
     assert rewired != GATE_F
-    cls = L.classify_pin_permutation_points(POINTS, GOLD_H, rewired, LIB,
+    cls = L.classify_pin_permutation_points(POINTS, GOLD_H, rewired, native_library(LIB),
                                             gold_core_flatten=("core", "u_core", "/"))
     assert cls["accepted"] == [] and len(cls["rejected"]) == 2

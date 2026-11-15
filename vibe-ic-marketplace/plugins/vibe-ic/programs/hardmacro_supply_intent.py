@@ -246,13 +246,6 @@ def lef_untyped_masters(lef_text: str) -> Dict[str, List[str]]:
 # so EVERY gate that has to survive a tool-written abstract needs this walk. Four
 # private copies of it is how the LEF walk got a one-line-pin blind spot in one
 # copy and not the others (#316/#329).
-_LIB_CELL_RE = re.compile(
-    r"\bcell\s*\(\s*\"?([A-Za-z_][\w\.\$\[\]/]*)\"?\s*\)", re.IGNORECASE)
-_LIB_PG_PIN_RE = re.compile(
-    r"\bpg_pin\s*\(\s*\"?(?P<pin>[A-Za-z_][\w\.\$\[\]<>]*)\"?\s*\)"
-    r"\s*\{(?P<body>[^{}]*)\}", re.S | re.IGNORECASE)
-_LIB_PG_TYPE_RE = re.compile(r"\bpg_type\s*:\s*\"?([A-Za-z_]+)\"?", re.IGNORECASE)
-
 #: Bounds on a project-wide Liberty sweep. A hard macro's own view is kilobytes;
 #: a full std-cell library is not, and no consumer here needs it (those cells are
 #: CLASS CORE and already out of scope). Losing an oversized library costs a
@@ -278,22 +271,6 @@ def pg_type_to_use(pg_type: str) -> str:
     if "power" in v or v in ("nwell", "deepnwell"):
         return "POWER"
     return ""
-
-
-def liberty_pg_pins(lib_text: str) -> List[Dict[str, str]]:
-    """``[{"cell", "pin", "use"}]`` for every ``pg_pin`` group a Liberty view
-    declares. Pure Liberty grammar; no PDK, vendor or cell literal."""
-    out: List[Dict[str, str]] = []
-    if not lib_text:
-        return out
-    bounds = [(m.start(), m.group(1)) for m in _LIB_CELL_RE.finditer(lib_text)]
-    for i, (start, cell) in enumerate(bounds):
-        end = bounds[i + 1][0] if i + 1 < len(bounds) else len(lib_text)
-        for pm in _LIB_PG_PIN_RE.finditer(lib_text[start:end]):
-            tm = _LIB_PG_TYPE_RE.search(pm.group("body") or "")
-            out.append({"cell": cell, "pin": pm.group("pin"),
-                        "use": pg_type_to_use(tm.group(1) if tm else "")})
-    return out
 
 
 def macro_lib_globs() -> Tuple[str, ...]:
@@ -322,6 +299,7 @@ def project_liberty_pg_pins(project) -> Dict[str, Dict[str, str]]:
         return out
     if not root.is_dir():
         return out
+    libraries = []
     seen = set()
     budget = _MAX_LIB_TOTAL_BYTES
     for pat in macro_lib_globs():
@@ -335,15 +313,70 @@ def project_liberty_pg_pins(project) -> Dict[str, Dict[str, str]]:
             seen.add(lib)
             try:
                 size = lib.stat().st_size
-                if size > _MAX_LIB_BYTES or size > budget:
-                    continue
-                budget -= size
-                text = lib.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            for rec in liberty_pg_pins(text):
-                out.setdefault(rec["cell"], {}).setdefault(rec["pin"],
-                                                           rec["use"])
+            if size > _MAX_LIB_BYTES or size > budget:
+                continue
+            budget -= size
+            libraries.append(lib)
+    for lib in libraries:
+        try:
+            from libparse import LibertyParser
+        except ModuleNotFoundError as exc:
+            if exc.name != "libparse":
+                raise
+            import librelane_contract as native
+            import vibeic_temp
+            plugin = Path(__file__).resolve().parent.parent
+            image = native.resolve_image(root)
+            try:
+                with vibeic_temp.TemporaryDirectory(prefix="macro-liberty-pg-") as td:
+                    mirror = Path(td) / "project"
+                    staged = 0
+                    for selected in libraries:
+                        try:
+                            payload = selected.read_bytes()
+                        except OSError:
+                            continue
+                        target = mirror / selected.relative_to(root)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(payload)
+                        staged += 1
+                    if not staged:
+                        return {}
+                    code = (
+                        "import json,sys,libparse; from pathlib import Path; "
+                        "from hardmacro_supply_intent import project_liberty_pg_pins; "
+                        "print(json.dumps(project_liberty_pg_pins(Path(sys.argv[1]))))"
+                    )
+                    network, command = native.native_tool_command(
+                        image, ["python3", "-c", code, str(mirror)])
+                    result = native.run_container([
+                        "docker", "run", *vibeic_temp.docker_mounts(), "--rm",
+                        "--network", network, "-e", "PYTHONDONTWRITEBYTECODE=1",
+                        "-e", f"PYTHONPATH={plugin / 'programs'}",
+                        "-v", f"{plugin}:{plugin}:ro",
+                        "-v", f"{mirror}:{mirror}:ro",
+                        "--entrypoint", command[0], image, *command[1:]], supervised=True)
+                    if result.returncode:
+                        raise RuntimeError(f"native project Liberty supply read failed: {result.stderr}")
+                    return json.loads(result.stdout)
+            except OSError as error:
+                raise RuntimeError(f"native project Liberty supply staging failed: {error}") from error
+        try:
+            with lib.open(encoding="utf8") as stream:
+                library = LibertyParser(stream).ast
+        except OSError:
+            continue
+        for cell in library.children:
+            if cell.id != "cell":
+                continue
+            for pin in cell.children:
+                if pin.id == "pg_pin":
+                    pg_type = next((attr.value.strip('"') for attr in pin.children
+                                    if attr.id == "pg_type"), "")
+                    out.setdefault(str(cell.args[0]).strip('"'), {}).setdefault(
+                        str(pin.args[0]).strip('"'), pg_type_to_use(pg_type))
     return out
 
 

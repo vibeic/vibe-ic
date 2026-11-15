@@ -349,68 +349,12 @@ _DFF_INST_RE = re.compile(
 # that a design HAS flops may rest on either source, but a claim that a design
 # has NONE (the claim that licenses a NOT_APPLICABLE self-skip) requires the
 # authoritative one.
-_LIB_COMMENT_RE = re.compile(r'/\*.*?\*/', re.S)
-# One ordered token stream: cell headers, sequential-group headers, and braces.
-# `\bcell` requires a word boundary, so `test_cell` / `scaled_cell` /
-# `cell_footprint` never match as a cell header.
-_LIB_TOKEN_RE = re.compile(
-    r'\bcell\s*\(\s*"?(?P<name>[A-Za-z_][A-Za-z0-9_$.\-]*)"?\s*\)'
-    r'|(?P<ff>\bff(?:_bank)?\s*\()'
-    r'|(?P<latch>\blatch(?:_bank)?\s*\()'
-    r'|(?P<open>\{)|(?P<close>\})')
-
 # Any `<module> <instance> (` line. Deliberately UNCONSTRAINED: the result is
 # only ever INTERSECTED with a Liberty-declared cell set, so Verilog keywords
 # and other noise cannot survive the intersection. No cell-name vocabulary.
 _INST_RE = re.compile(
     r'^[ \t]*\\?([A-Za-z_$][A-Za-z0-9_$.\\/\[\]-]*)[ \t]+\\?[^\s();,]+[ \t]*\(',
     re.MULTILINE)
-
-
-def liberty_sequential_cells(liberty_text: str,
-                             include_latches: bool = False) -> set:
-    """Return the set of cell names a Liberty declares SEQUENTIAL, by reading
-    each `cell (NAME) { … }` group and asking whether it contains an `ff` /
-    `ff_bank` group (with `include_latches`, also `latch` / `latch_bank`).
-
-    This is the AUTHORITATIVE, PDK-agnostic answer to "is this cell a flop?" —
-    it consults the library's own declaration instead of guessing from the
-    spelling of the name. Pure; no I/O.
-
-    Single linear token walk (a std-cell Liberty is tens of megabytes, so
-    per-cell brace matching would be quadratic). A sequential group is
-    attributed to the innermost OPEN cell, which is why a scan flop declaring
-    its `ff` inside a nested `test_cell` group is still recognised.
-
-    Degrades in the SAFE direction: if the structure is damaged (e.g. a lossy
-    reduction), groups over-attribute, so a combinational cell may be called
-    sequential. That can only turn a would-be self-skip into a refusal to
-    self-skip — never the reverse."""
-    text = _LIB_COMMENT_RE.sub(" ", liberty_text or "")
-    out, stack, depth, pending = set(), [], 0, None
-    for m in _LIB_TOKEN_RE.finditer(text):
-        if m.group("name"):
-            pending = m.group("name")
-        elif m.group("open"):
-            depth += 1
-            if pending is not None:
-                stack.append([pending, depth])
-                pending = None
-        elif m.group("close"):
-            if stack and stack[-1][1] == depth:
-                stack.pop()
-            depth = max(0, depth - 1)
-        elif stack and (m.group("ff") or (include_latches and m.group("latch"))):
-            out.add(stack[-1][0])
-    return out
-
-
-# A std-cell Liberty is often only reachable inside the tool container. Reading
-# it whole across that boundary is wasteful and unnecessary: only the group
-# headers and the brace structure are load-bearing. This reduces a 20 MB Liberty
-# to something small that `liberty_sequential_cells` parses identically.
-LIBERTY_STRUCTURE_GREP = (
-    r"grep -aE '(^|[^A-Za-z0-9_])(cell|ff|ff_bank|latch|latch_bank)[[:space:]]*\(|[{}]'")
 
 
 def instantiated_modules(netlist_text: str) -> set:
@@ -427,8 +371,7 @@ def detect_dff_cells(netlist_text: str,
     Chip- and PDK-AGNOSTIC. Returns "" when none are found (caller keeps the
     PDK-config seed).
 
-    `liberty_sequential` — the AUTHORITATIVE cell set from
-    `liberty_sequential_cells()`. When supplied, any instantiated module the
+    `liberty_sequential` — the AUTHORITATIVE cell set from the native reader. When supplied, any instantiated module the
     Liberty declares to have an `ff` group is detected REGARDLESS of how it is
     spelled; the name pattern is unioned in on top as a superset safety net (it
     still catches the pre-techmap `\\$_DFF_P_` vocabulary, which appears in no
@@ -453,7 +396,7 @@ SEQ_UNKNOWN = "UNKNOWN"
 
 
 def sequential_evidence(netlist_text: str,
-                        liberty_text: "str | None" = None) -> dict:
+                        liberty_sequential: "set | None" = None) -> dict:
     """Decide, WITH ITS PROVENANCE, whether a netlist contains sequential
     elements. Returns a dict carrying the verdict, the method that produced it,
     and the counts behind it — the evidence a downstream gate needs in order to
@@ -478,7 +421,7 @@ def sequential_evidence(netlist_text: str,
         read downstream as a clean self-skip.
 
     Pure; no I/O. chip- and PDK-AGNOSTIC."""
-    lib_cells = liberty_sequential_cells(liberty_text) if liberty_text else set()
+    lib_cells = liberty_sequential or set()
     name_hits = {m.group(1) for m in _DFF_INST_RE.finditer(netlist_text or "")}
     lib_hits = (instantiated_modules(netlist_text) & lib_cells
                 if lib_cells else set())
@@ -2030,24 +1973,32 @@ def run_fault(
         import fault_cut_async_observe as _fcao      # local import: no cycle
         lib_ctr = _atpg_liberty_container_path(project, cell_model, pdk_dir)
         if lib_ctr:
-            ec_l, lib_text, _ = _run_docker(
-                project, ["cat", lib_ctr], timeout=180, pdk_dir=pdk_dir)
-            if ec_l == 0 and lib_text.strip():
-                cut_text = (project / cut_out).read_text(errors="replace")
-                adds, async_obs = _fcao.build_additions(
-                    (project / netlist_rel).read_text(errors="replace"),
-                    cut_text, lib_text)
-                async_obs["liberty"] = lib_ctr
-                if adds:
-                    obs_rel = str(Path(cut_out).with_name(
-                        Path(cut_out).stem + "_asyncobs.v"))
-                    (project / obs_rel).write_text(
-                        _fcao.augment_cut(cut_text, adds))
-                    cut_abs = f"/work/{obs_rel}"      # ATPG reads the augmented one
-                    async_obs["atpg_netlist"] = obs_rel
-                    async_obs["shared_cut_netlist_untouched"] = cut_out
-            else:
-                async_obs = {"skipped": f"liberty unreadable in container: {lib_ctr}"}
+            with _vtmp.TemporaryDirectory(prefix="async-observe-") as scratch:
+                scratch = Path(scratch)
+                script = scratch / "fault_cut_async_observe.py"
+                shutil.copyfile(_fcao.__file__, script)
+                measured = scratch / "report.json"
+                augmented = scratch / "observed.v"
+                ec_l, _out, err_l = _run_docker(
+                    project, ["python3", shlex.quote(str(script)),
+                              "--netlist", shlex.quote(f"/work/{netlist_rel}"),
+                              "--cut", shlex.quote(f"/work/{cut_out}"), "--liberty", shlex.quote(lib_ctr),
+                              "--output", shlex.quote(str(augmented)), "--json", shlex.quote(str(measured))],
+                    timeout=180, pdk_dir=pdk_dir)
+                if ec_l == 0 and measured.is_file():
+                    async_obs = json.loads(measured.read_text())
+                    async_obs.pop("output", None)
+                    async_obs["liberty"] = lib_ctr
+                    if async_obs["observation_ports_added"]:
+                        obs_rel = str(Path(cut_out).with_name(
+                            Path(cut_out).stem + "_asyncobs.v"))
+                        shutil.copyfile(augmented, project / obs_rel)
+                        cut_abs = f"/work/{obs_rel}"
+                        async_obs["atpg_netlist"] = obs_rel
+                        async_obs["shared_cut_netlist_untouched"] = cut_out
+                else:
+                    async_obs = {"skipped": f"liberty unreadable in container: {lib_ctr}",
+                                 "detail": err_l[-160:]}
         else:
             async_obs = {"skipped": "no std-cell liberty resolved from cell model"}
     except Exception as exc:                          # never fail the ATPG on this
@@ -2279,31 +2230,16 @@ def run_fault(
     json_out_path = (Path(json_out) if json_out is not None
                      else _pl.report_path(project, "dft/coverage.json"))
 
-    # ── TEST coverage (vibe-ic#603): raw FAULT coverage is what Fault reports;
-    # sign-off TEST coverage removes the ATPG-UNTESTABLE faults (the unused pad
-    # frame: unobservable inputs / constant-driven outputs) from the denominator.
-    # Both numbers are kept distinct so neither stands in for the other. The
-    # std-cell Liberty (pin directions) lives in the EDA container, so it is read
-    # out host-side, exactly as fault_cut_async_observe does. SOUND-only: the
-    # excluded set is UNCOVERED ∩ structurally-untestable, so a detected fault is
-    # never removed and test coverage can never exceed 100 %.
-    test_coverage = None
+    test_coverage = {
+        "computed": False,
+        "reason": "Native Fault metadata reports detected and undetected faults, "
+                  "not untestable or redundant fault classes.",
+    }
     try:
-        import dft_test_coverage as _dtc            # sibling; no import cycle
-        import atpg_untestable_fault_classify as _auc
-        if cov_file.exists() and (project / cut_out).exists():
-            _lib_ctr = _atpg_liberty_container_path(project, cell_model, pdk_dir)
-            if _lib_ctr:
-                _ec_l, _lib_text, _ = _run_docker(
-                    project, ["cat", _lib_ctr], timeout=120, pdk_dir=pdk_dir)
-                if _ec_l == 0 and _lib_text:
-                    _dirs = _auc.parse_liberty_pin_directions(_lib_text)
-                    test_coverage = _dtc.compute(
-                        project / cut_out, cov_file, directions=_dirs)
-                    (project / "phase2/stage2/dft/test_coverage.json").write_text(
-                        json.dumps(test_coverage, indent=2))
-    except Exception as _tc_exc:   # measurement-only: never fail the run on it
-        test_coverage = {"computed": False, "reason": f"exception: {_tc_exc}"}
+        (project / "phase2/stage2/dft/test_coverage.json").write_text(
+            json.dumps(test_coverage, indent=2))
+    except OSError:
+        pass
 
     output_activation_recovery = None
 
@@ -2325,34 +2261,12 @@ def run_fault(
             # Disclosed so a reader can see the PDK was DERIVED, and from what.
             "pdk_sniff_note": pdk_sniff_note,
             "pdk_used": pdk,
-            # vibe-ic#603 (PR #615) folded into PR #610's durable snapshot:
-            # raw FAULT coverage and sign-off TEST coverage are kept DISTINCT
-            # so neither stands in for the other, and the snapshot carries
-            # both from the moment stuck-at is first measured.
             "test_coverage": test_coverage,
             "output_activation_recovery": output_activation_recovery,
-            # THE COMPLETE #615 FIELD SET, taken from that PR verbatim
-            # rather than retyped: `dft_atpg_coverage_check` reads
-            # `test_coverage_pct` by NAME, and a hand-copied subset had
-            # already dropped two of them — a merge that compiles and
-            # leaves the consumer blind.
-            # vibe-ic#603 — RAW fault coverage above (coverage_pct) is Fault's ratio;
-            # TEST coverage below is detected / (total − ATPG-untestable). Distinct on
-            # purpose: the gate judges TEST coverage, the report keeps RAW visible.
-            "test_coverage_pct": (test_coverage.get("test_coverage_pct")
-                                  if test_coverage and test_coverage.get("computed")
-                                  else None),
-            "test_coverage_measured": bool(
-                test_coverage and test_coverage.get("computed")),
-            "test_coverage_untestable_excluded": (
-                test_coverage.get("untestable_faults_excluded")
-                if test_coverage and test_coverage.get("computed") else None),
-            "test_coverage_source": (
-                "dft_test_coverage: (unobservable|uncontrollable) \u2229 uncovered"
-                if test_coverage and test_coverage.get("computed")
-                else (test_coverage.get("reason") if test_coverage else
-                      "not computed (no liberty / no cut netlist / no "
-                      "coverage.yml)")),
+            "test_coverage_pct": None,
+            "test_coverage_measured": False,
+            "test_coverage_untestable_excluded": None,
+            "test_coverage_source": test_coverage["reason"],
             "coverage_pct": coverage_ratio,
             "faults_covered": faults_covered,
             "faults_total": faults_total,
@@ -2468,18 +2382,6 @@ def run_fault(
                         coverage_source = parsed["coverage_source"]
                         faults_total_source = parsed["faults_total_source"]
                         coverage_measured = parsed["coverage_measured"]
-                        # The old test-coverage number describes the old
-                        # vectors. Recompute it, or leave it unmeasured so
-                        # the gate judges the new raw >=95% measurement.
-                        test_coverage = None
-                        if "_dirs" in locals():
-                            try:
-                                test_coverage = _dtc.compute(
-                                    project / cut_out, cov_file, directions=_dirs)
-                                (project / "phase2/stage2/dft/test_coverage.json").write_text(
-                                    json.dumps(test_coverage, indent=2))
-                            except Exception as exc:
-                                test_coverage = {"computed": False, "reason": str(exc)}
         except Exception as exc:
             # A failed recovery cannot turn the completed original FAIL into
             # missing evidence or a passing result.

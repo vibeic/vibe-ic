@@ -45,7 +45,7 @@ def arm_fixture(tmp_path, monkeypatch, *, factor=1.05, complete=False):
                         'points': [{'weight': 1.0, 'identity': identity}]}]}
     monkeypatch.setattr(PST._scc, 'measure_pdk_characterisation', characterisation)
     arm = {'simulator': 'ngspice', 'header': {}, 'image': 'fixture',
-           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'liberty_text': '',
+           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': [],
            'ocv_late_derate': factor,
            'prepared': [{'path': 1, 'parsed': parsed, 'deck': deck,
                          'wps_fail': [], 'dcalc': {}}]}

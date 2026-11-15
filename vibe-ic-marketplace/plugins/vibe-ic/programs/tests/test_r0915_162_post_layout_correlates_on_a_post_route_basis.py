@@ -119,11 +119,11 @@ def test_a_richer_pre_layout_path_does_not_win_the_pick(tmp_path):
     root = _project(tmp_path, pre_pnr_timing=_PRE_LAYOUT,
                     sta_mcorner_ocv=_POST_ROUTE)
     # the fixture really does reproduce the inversion, or it proves nothing
-    assert (S.sta_path_stitch_score(_PRE_LAYOUT, _SUBCKT, liberty_text=STITCH_LIBERTY)
-            > S.sta_path_stitch_score(_POST_ROUTE, _SUBCKT, liberty_text=STITCH_LIBERTY)), (
+    assert (S.sta_path_stitch_score(_PRE_LAYOUT, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
+            > S.sta_path_stitch_score(_POST_ROUTE, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])), (
         "fixture does not reproduce run23: the pre-layout report must expose "
         "MORE stitchable stages than the post-route one")
-    picked = S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY)
+    picked = S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     assert picked is not None and picked.name == "sta_mcorner_ocv.rpt", picked
 
 
@@ -132,7 +132,7 @@ def test_the_picked_post_route_report_binds_one_real_corner(tmp_path):
     corner liberty, or the correlation swaps one refusal for another."""
     root = _project(tmp_path, pre_pnr_timing=_PRE_LAYOUT,
                     sta_mcorner_ocv=_POST_ROUTE)
-    picked = S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY)
+    picked = S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     basis = S.parse_sta_corner_basis(picked.read_text())
     assert basis["liberty"] == _LIB, basis
     assert len(basis["declared_liberties"]) == 1, basis["declared_liberties"]
@@ -146,7 +146,7 @@ def test_the_best_post_route_report_still_wins_on_the_existing_score(tmp_path):
                                  "  Delay    Time   Description")
     root = _project(tmp_path, sta_spef_based=silent,
                     sta_mcorner_ocv=_POST_ROUTE)
-    picked = S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY)
+    picked = S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     assert picked is not None and picked.name == "sta_mcorner_ocv.rpt", picked
 
 
@@ -156,8 +156,8 @@ def test_no_eligible_basis_refuses_by_name_and_names_what_it_saw(tmp_path):
     """NEVER a silent fallback. The refusal names the reports and the basis
     each declared, so a reader can act on it."""
     root = _project(tmp_path, pre_pnr_timing=_PRE_LAYOUT)
-    assert S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY) is None
-    why = S.post_route_basis_refusal(root, _SUBCKT, liberty_text=STITCH_LIBERTY)
+    assert S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is None
+    why = S.post_route_basis_refusal(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     assert why and why.startswith("no post-route STA basis:"), why
     assert "pre_pnr_timing.rpt [PRE_LAYOUT_ESTIMATE]" in why, why
     assert "POST_ROUTE_SPEF" in why
@@ -166,7 +166,7 @@ def test_no_eligible_basis_refuses_by_name_and_names_what_it_saw(tmp_path):
 def test_a_project_with_no_sta_report_says_that_instead(tmp_path):
     """Two different facts must not arrive wearing the same sentence."""
     root = _project(tmp_path)
-    why = S.post_route_basis_refusal(root, _SUBCKT, liberty_text=STITCH_LIBERTY)
+    why = S.post_route_basis_refusal(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     assert why and "holds no STA report at all" in why, why
 
 
@@ -182,8 +182,8 @@ def test_a_post_route_basis_with_no_stitchable_path_says_that_instead(
             "   0.00    0.00   clock clk (rise edge)\n"
             "                  data arrival time\n")
     root = _project(tmp_path, sta_spef_based=bare)
-    assert S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY) is None
-    why = S.post_route_basis_refusal(root, _SUBCKT, liberty_text=STITCH_LIBERTY)
+    assert S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is None
+    why = S.post_route_basis_refusal(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     assert why and why.startswith(
         "no post-route STA basis with a stitchable path:"), why
     assert "none exposes a combinational stage" in why, why
@@ -192,8 +192,8 @@ def test_a_post_route_basis_with_no_stitchable_path_says_that_instead(
 def test_an_eligible_pick_refuses_nothing(tmp_path):
     """The refusal is None exactly when a report was picked."""
     root = _project(tmp_path, sta_mcorner_ocv=_POST_ROUTE)
-    assert S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY) is not None
-    assert S.post_route_basis_refusal(root, _SUBCKT, liberty_text=STITCH_LIBERTY) is None
+    assert S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is not None
+    assert S.post_route_basis_refusal(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is None
 
 
 def test_the_basis_refusal_and_the_corner_refusal_stay_distinct(tmp_path):
@@ -209,8 +209,8 @@ def test_the_basis_refusal_and_the_corner_refusal_stay_distinct(tmp_path):
         and not ln.startswith("=== SETUP corner:")) + "\n"
     root = _project(tmp_path, sta_spef_based=no_corner)
     # eligible: the basis refusal does NOT fire
-    assert S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY) is not None
-    assert S.post_route_basis_refusal(root, _SUBCKT, liberty_text=STITCH_LIBERTY) is None
+    assert S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is not None
+    assert S.post_route_basis_refusal(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is None
     # ...and the corner question is then asked, and answered honestly
     basis = S.parse_sta_corner_basis(no_corner)
     assert basis["liberty"] == "", basis
@@ -228,7 +228,8 @@ def test_the_basis_refusal_and_the_corner_refusal_stay_distinct(tmp_path):
 # where main refused.
 # =========================================================================
 
-import os as _os  # noqa: E402
+import os as _os
+from programs.tests._native_liberty_fixture import library as native_library  # noqa: E402
 
 
 def _with_layout(root: Path, *, report_age: float = 0.0,
@@ -253,23 +254,23 @@ def test_a_post_route_report_older_than_the_layout_is_refused(tmp_path):
     routed netlist it would be timing, so it is a previous run's measurement."""
     root = _with_layout(tmp_path / "run23", report_age=600.0)
     assert S._pick_sta_report(root, _SUBCKT,
-                              S.this_run_layout_mtime(root), liberty_text=STITCH_LIBERTY) is None
+                              S.this_run_layout_mtime(root), libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is None
     why = S.post_route_basis_refusal(root, _SUBCKT,
-                                     S.this_run_layout_mtime(root), liberty_text=STITCH_LIBERTY)
+                                     S.this_run_layout_mtime(root), libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     assert why and why.startswith("no post-route STA basis from THIS layout:"), why
     assert "previous layout's measurement" in why, why
     # ...and WITHOUT the anchor it would have been credited — which is the
     # defect, stated as a measurement rather than as a worry.
-    assert S._pick_sta_report(root, _SUBCKT, liberty_text=STITCH_LIBERTY) is not None
+    assert S._pick_sta_report(root, _SUBCKT, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is not None
 
 
 def test_a_post_route_report_newer_than_the_layout_is_this_runs(tmp_path):
     """The other direction: STA written after the route is this run's."""
     root = _with_layout(tmp_path / "run23", netlist_age=600.0)
-    picked = S._pick_sta_report(root, _SUBCKT, S.this_run_layout_mtime(root), liberty_text=STITCH_LIBERTY)
+    picked = S._pick_sta_report(root, _SUBCKT, S.this_run_layout_mtime(root), libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")])
     assert picked is not None and picked.name == "sta_mcorner_ocv.rpt"
     assert S.post_route_basis_refusal(
-        root, _SUBCKT, S.this_run_layout_mtime(root), liberty_text=STITCH_LIBERTY) is None
+        root, _SUBCKT, S.this_run_layout_mtime(root), libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is None
 
 
 def test_the_freshness_rule_agrees_with_the_canonical_one(tmp_path):
@@ -296,4 +297,4 @@ def test_no_anchor_means_no_refusal_on_freshness(tmp_path):
     (root / "phase3" / "stage3" / "sta"
      / "sta_mcorner_ocv.rpt").write_text(_POST_ROUTE)
     assert S.this_run_layout_mtime(root) is None
-    assert S._pick_sta_report(root, _SUBCKT, None, liberty_text=STITCH_LIBERTY) is not None
+    assert S._pick_sta_report(root, _SUBCKT, None, libraries=[native_library("library(stitch){" + STITCH_LIBERTY + "}")]) is not None

@@ -300,3 +300,38 @@ def test_l19_dry_run_writes_nothing(tmp_path):
     l19e.run(proj, dry_run=True)
     assert (proj / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
             ).read_bytes() == before
+
+
+@pytest.mark.parametrize("directory,tier", [
+    ("input/constraints", "staged_sdc"),
+    ("phase2/stage2/constraints", "phase2_emitted_sdc"),
+])
+@pytest.mark.parametrize("declarations,period", [
+    ("set implementation_period 37.5\n", "$implementation_period"),
+    ("set implementation_period 37.5\n", "${implementation_period}"),
+    ("set implementation_period 37.5\nset selected_period $implementation_period\n",
+     "$selected_period"),
+])
+def test_variable_sdc_period_keeps_its_authority(tmp_path, directory, tier,
+                                               declarations, period):
+    proj = _project(tmp_path, "variable_clock")
+    constraints = proj / directory
+    constraints.mkdir(parents=True)
+    sdc = constraints / "timing.sdc"
+    sdc.write_text(declarations +
+                   f"create_clock -name core -period {period} [get_ports clk]\n")
+    gd = proj / "phase1/generated_docs"
+    gd.mkdir(parents=True)
+    (gd / "L8_RTL_CONSTANTS.json").write_text(json.dumps({
+        "clock_domains": [{"name": "clk", "period_ns": 6.0,
+                           "pdk_scoped_target": "reference_process"}]}))
+
+    rep = ctp.resolve(proj, pdk="implementation_process")
+    assert (rep["tier"], rep["period_ns"], rep["assumed"]) == (tier, 37.5, False)
+    assert rep["cite"] == f"{sdc}:{len(declarations.splitlines()) + 1}"
+
+    import l19_constraint_token_emit
+    record = l19_constraint_token_emit._clock_target_record(
+        proj, {"pdk_target": "implementation_process"})
+    assert (record["tier"], record["period_ns"]) == (tier, 37.5)
+    assert record["evidence"] == f"{directory}/timing.sdc:{len(declarations.splitlines()) + 1}"

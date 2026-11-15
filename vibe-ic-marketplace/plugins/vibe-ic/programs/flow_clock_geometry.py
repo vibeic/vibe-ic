@@ -7,40 +7,39 @@ import math
 import re
 
 from flow_pdn_current import matching, paths
-from sdc_environment import _liberty_blocks, _own_attrs
-from spice_correlation_check import parse_liberty_header
+from spice_correlation_check import correlation_conditions, _signal_pins
 
 
-def _attribute(body, name):
-    found = re.search(r"\b" + name + r'\s*:\s*(?:"([^"]*)"|([^;]+))\s*;', body)
-    return next((value.strip() for value in found.groups() if value is not None), None) if found else None
-
-
-def _buffer_input_caps(text, excluded):
-    text = re.sub(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\r\n]*',
-                  lambda token: token[0] if token[0].startswith('"') else " ", text, flags=re.S)
-    if not re.search(r"\bcapacitive_load_unit\s*\(\s*[\d.]+\s*,\s*(?:ff|pf|nf)\s*\)", text, re.I):
+def _buffer_input_caps(library, excluded):
+    unit = next((child for child in library.children if child.id == "capacitive_load_unit"), None)
+    if (unit is None or len(unit.args) != 2
+            or unit.args[1].strip().strip('"').lower() not in ("ff", "pf", "nf")):
         return None
-    scale = parse_liberty_header(text)["cap_unit_pf"]
+    scale = correlation_conditions(library)["cap_unit_pf"]
     values = []
-    for cell, body in _liberty_blocks(text, "cell"):
-        attributes = _own_attrs(body)
-        if (any(fnmatch.fnmatchcase(cell, pattern) for pattern in excluded)
-                or any(_attribute(attributes, name) == "true"
+    for cell in library.children:
+        if cell.id != "cell":
+            continue
+        name = cell.args[0].strip().strip('"')
+        attributes = {child.id: child.value.strip().strip('"')
+                      for child in cell.children if child.value}
+        if (any(fnmatch.fnmatchcase(name, pattern) for pattern in excluded)
+                or any(attributes.get(name) == "true"
                        for name in ("dont_use", "is_level_shifter", "is_pad"))):
             continue
-        pins = {name: _own_attrs(pin) for name, pin in _liberty_blocks(body, "pin")}
-        if any(_attribute(attrs, "direction") not in {"input", "output"}
-               for attrs in pins.values()):
+        pins = {name: {child.id: child.value.strip().strip('"')
+                       for child in pin.children if child.value}
+                for name, pin in _signal_pins(cell)}
+        if any(pin.get("direction") not in {"input", "output"} for pin in pins.values()):
             continue
-        inputs = [name for name, attrs in pins.items() if _attribute(attrs, "direction") == "input"]
-        outputs = [attrs for attrs in pins.values() if _attribute(attrs, "direction") == "output"]
+        inputs = [name for name, pin in pins.items() if pin.get("direction") == "input"]
+        outputs = [pin for pin in pins.values() if pin.get("direction") == "output"]
         if len(inputs) != 1 or len(outputs) != 1:
             continue
-        function = (_attribute(outputs[0], "function") or "").strip("() ")
-        if function != inputs[0] or _attribute(outputs[0], "three_state") is not None:
+        function = (outputs[0].get("function") or "").strip("() ")
+        if function != inputs[0] or outputs[0].get("three_state") is not None:
             continue
-        caps = [_attribute(pins[inputs[0]], name)
+        caps = [pins[inputs[0]].get(name)
                 for name in ("capacitance", "rise_capacitance", "fall_capacitance")]
         caps = [float(value) * scale for value in caps if value is not None]
         if not caps or any(not math.isfinite(value) or value < 0 for value in caps):
@@ -79,7 +78,16 @@ def clock_settings(config):
         for path in libraries:
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rt") as stream:
-                values = _buffer_input_caps(stream.read(), excluded)
+                from libparse import LibertyParser
+                if path.suffix == ".gz":
+                    import vibeic_temp
+                    with vibeic_temp.TemporaryFile(mode="w+") as native_stream:
+                        native_stream.write(stream.read())
+                        native_stream.seek(0)
+                        library = LibertyParser(native_stream).ast
+                else:
+                    library = LibertyParser(stream).ast
+                values = _buffer_input_caps(library, excluded)
             if values is None:
                 return {}
             input_caps.extend(values)

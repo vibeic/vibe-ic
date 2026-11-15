@@ -3324,15 +3324,6 @@ _STA_TIME_TO_NS = {"s": 1e9, "ms": 1e6, "us": 1e3, "ns": 1.0,
 _STA_BASIS_LIBERTY_RE = re.compile(
     r"^[ \t]*(?:#[ \t]*)?STA_BASIS_LIBERTY[ \t]*:[ \t]*(?P<path>\S+)",
     re.I | re.M)
-_LIBERTY_TIME_UNIT_RE = re.compile(
-    r"\btime_unit\s*:\s*\"?\s*1?\s*(?P<unit>[munpf]?s)\s*\"?\s*;", re.I)
-
-
-#: How many bytes of a liberty are read to find its `time_unit`. A liberty is
-#: tens of MB; the declaration is in its opening lines (MEASURED on
-#: gf180mcu_fd_sc_mcu7t5v0__ff_n40C_5v50.lib: byte offset 769 of 20,416,204).
-_LIBERTY_HEAD_BYTES = 65536
-
 #: The image a CALLER states this audit should read image-internal PDK files
 #: from, set by `sta_report_check --image`. `None` means "ask the run's own
 #: `reports/container_image.json`". It is never a default container name: a
@@ -3370,37 +3361,23 @@ def _run_image_ref(project: Optional[Path]) -> Tuple[Optional[str], str]:
     return ref.strip(), ""
 
 
-def _liberty_head_from_image(lib: Path, image: str) -> Tuple[Optional[str], str]:
-    """The liberty's opening bytes read FROM the image, or None with a reason.
-
-    THE PDK IS IMAGE CONTENT, NOT A MOUNT, and that is why the mount map alone
-    could not answer. MEASURED on this host: the EDA container reports mounts
-    for the lane and for `/foss/designs` and NONE covering `/foss/pdks`; the
-    liberty lives at `/foss/pdks/...` INSIDE the image (20,416,204 bytes) and
-    does not exist on the host at any spelling. So a host-side audit that only
-    translates mounts still cannot read it, and the review that found this was
-    right: the first cut's test faked a mount and proved nothing about the real
-    case.
-
-    Read-only and side-effect free: `--rm`, no volumes, no network use beyond
-    what docker already has locally, and the image is the one the RUN recorded.
-    """
+def _liberty_time_unit_from_image(lib: Path, image: str) -> Tuple[Optional[str], str]:
+    """Query the declared unit through the native reader in the run's image."""
     try:
         import shlex as _shlex
         try:
             import _docker_memory as _dmem
         except ImportError:                                  # pragma: no cover
             from . import _docker_memory as _dmem            # type: ignore
-        # EVERY `docker run` CARRIES THE CEILING. This one reads 64 KB out of a
-        # 20 MB liberty and will never approach it — but the rule is about the
-        # SITE, not this site's appetite: a container created without a ceiling
-        # is one the host cannot bound, and an audit is exactly the place a
-        # future edit would grow. Spliced in after the run verb, as
-        # `test_no_docker_run_escapes_the_ceiling` requires.
         argv = (["docker", "run", *_vtmp.docker_mounts()] + _dmem.docker_memory_flags()
                 + ["--rm", "--entrypoint", "/bin/sh", image,
                    "-c",
-                   f"head -c {_LIBERTY_HEAD_BYTES} {_shlex.quote(str(lib))}"])
+                   "python3 -c " + _shlex.quote("""import json,sys
+from libparse import LibertyParser
+with open(sys.argv[1], encoding='utf8') as stream:
+ library = LibertyParser(stream).ast
+print(json.dumps(next((node.value for node in library.children if node.id == 'time_unit'), None)))
+""") + " " + _shlex.quote(str(lib))])
         r = subprocess.run(argv, capture_output=True, text=True,
                            errors="replace", timeout=180)
     except Exception as exc:                                 # noqa: BLE001
@@ -3411,7 +3388,10 @@ def _liberty_head_from_image(lib: Path, image: str) -> Tuple[Optional[str], str]
         return None, (f"the image was reached but the path is not readable in "
                       f"it (rc={r.returncode}"
                       + (f": {_why[0][:120]}" if _why else "") + ")")
-    return r.stdout, ""
+    try:
+        return json.loads(r.stdout), ""
+    except ValueError:
+        return None, "the native Liberty reader returned no unit result"
 
 
 def _liberty_as_this_process_can_open_it(lib: Path) -> Tuple[Path, str]:
@@ -3476,16 +3456,18 @@ def _liberty_time_unit(text: str,
         return None, "the report names no STA_BASIS_LIBERTY"
     lib = Path(m.group("path"))
     lib, _mapped = _liberty_as_this_process_can_open_it(lib)
-    head = None
+    declared_unit = None
     try:
-        with lib.open("r", errors="replace") as fh:
-            head = fh.read(_LIBERTY_HEAD_BYTES)
-    except OSError as exc:
+        from libparse import LibertyParser
+        with lib.open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+        declared_unit = next((node.value for node in library.children if node.id == "time_unit"), None)
+    except (OSError, ImportError, RuntimeError) as exc:
         _local_why = f"{type(exc).__name__}"
         ref, _ref_why = (image, "") if image else _run_image_ref(project)
         if ref:
-            head, _img_why = _liberty_head_from_image(lib, ref)
-            if head is not None:
+            declared_unit, _img_why = _liberty_time_unit_from_image(lib, ref)
+            if declared_unit is not None:
                 _mapped = (f"; read from image {ref}:{lib} because the path is "
                            f"image content and no mount maps it onto this host")
             else:
@@ -3494,7 +3476,8 @@ def _liberty_time_unit(text: str,
         else:
             return None, (f"the report names liberty {lib.name} and it could "
                           f"not be read ({_local_why}); and {_ref_why}")
-    lm = _LIBERTY_TIME_UNIT_RE.search(head)
+    lm = re.fullmatch(r'\s*1?\s*(?P<unit>[munpf]?s)\s*',
+                      declared_unit.strip('"') if declared_unit is not None else "", re.I)
     if not lm:
         return None, f"liberty {lib.name} declares no time_unit{_mapped}"
     # THE TRANSLATION IS DISCLOSED ON THE SUCCESS PATH TOO. A reader comparing

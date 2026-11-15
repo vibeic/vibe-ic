@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+
 import copy
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import pytest
 PROGRAMS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROGRAMS))
 import reset_sync_structural_exception as S
+from _native_liberty_fixture import library as native_library
 import phase1_doc_one_shot_runner as D
 import _path_layout as PL
 import phase3_one_shot_runner as R
@@ -58,7 +60,7 @@ def _policies():
 
 
 def test_exact_two_domain_release_chains_emit_only_endpoint_exceptions():
-    text, report = S.build_structural_exception(NETLIST, LIBERTY, _policies())
+    text, report = S.build_structural_exception(NETLIST, native_library(LIBERTY), _policies())
     assert report['verdict'] == 'PASS'
     assert len(report['proven_domains']) == 2
     assert len(text.splitlines()) == 4
@@ -95,7 +97,7 @@ def test_changed_structure_or_contract_refuses(mutation):
     elif mutation == 'reset':
         policies = {'other_rst_n': policies.pop('rst_n')}
     with pytest.raises(S.StructuralResetRefusal):
-        S.build_structural_exception(netlist, LIBERTY, policies)
+        S.build_structural_exception(netlist, native_library(LIBERTY), policies)
 
 
 def _current_project(tmp_path):
@@ -148,7 +150,7 @@ def test_current_project_application_binds_source_netlist_and_liberty(tmp_path):
 def test_native_opensta_reads_only_the_proven_pin_scoped_exceptions(tmp_path):
     sta = shutil.which('sta')
     assert sta, 'the EDA image must provide OpenSTA'
-    exception, _ = S.build_structural_exception(NETLIST, LIBERTY, _policies())
+    exception, _ = S.build_structural_exception(NETLIST, native_library(LIBERTY), _policies())
     liberty = tmp_path / 'cells.lib'
     netlist = tmp_path / 'top.v'
     sdc = tmp_path / 'top.sdc'
@@ -187,15 +189,14 @@ def test_source_admission_does_not_require_mapped_netlist(tmp_path):
 @pytest.mark.parametrize('expression,active_low', [('!RESET_B', True), ('RESET_B', False)])
 def test_liberty_boolean_negation_is_material_to_structural_proof(expression, active_low):
     liberty = LIBERTY.replace('!RESET_B', expression)
-    assert S._liberty_ffs(liberty)['DFFRN']['clear'] == expression
     policies = copy.deepcopy(_policies())
     for policy in policies['rst_n']:
         policy['polarity'] = 'active_low' if active_low else 'active_high'
-    _, report = S.build_structural_exception(NETLIST, liberty, policies)
+    _, report = S.build_structural_exception(NETLIST, native_library(liberty), policies)
     assert report['verdict'] == 'PASS'
     for policy in policies['rst_n']:
         policy['polarity'] = 'active_high' if active_low else 'active_low'
     with pytest.raises(S.StructuralResetRefusal):
-        S.build_structural_exception(NETLIST, liberty, policies)
+        S.build_structural_exception(NETLIST, native_library(liberty), policies)
     with pytest.raises(S.StructuralResetRefusal):
-        S.build_structural_exception(NETLIST, LIBERTY.replace('!RESET_B', 'RESET_B & ENABLE'), policies)
+        S.build_structural_exception(NETLIST, native_library(LIBERTY.replace('!RESET_B', 'RESET_B & ENABLE')), policies)

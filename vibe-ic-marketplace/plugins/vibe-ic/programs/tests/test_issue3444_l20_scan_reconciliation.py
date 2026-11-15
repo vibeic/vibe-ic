@@ -331,7 +331,7 @@ def test_d09_internal_and_boundary_native_control_authority(damage):
     # Actual neutral 2DFF Fault output: internal2 + boundary2, auto boundary.
     retained = Path(__file__).parent / 'fixtures' / 'd23_native_controls'
     text = original = (retained / 'boundary_chained.v').read_text()
-    library = (retained / 'semantic.lib').read_text()
+    library = retained / 'semantic.lib'
     if damage == 'internal_clock':
         text = text.replace('.CLK(\\__uuf__.__clk_source__ )', '.CLK(clk)', 1)
     if damage == 'boundary_clock':

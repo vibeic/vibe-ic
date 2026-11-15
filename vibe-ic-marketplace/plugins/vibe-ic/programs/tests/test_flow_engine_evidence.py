@@ -1,0 +1,120 @@
+from copy import deepcopy
+import json
+
+import flow_engine as engine
+from flow_engine_evidence import evidence_summary, milestone_readiness, publishing_text, publishing_html
+
+
+def result(name, **kw):
+    return dict(name=name, status='PASS', tool_ran=True, metrics=[], **kw)
+
+
+def check(value=0, status='PASS', limit=0):
+    return dict(metric='errors', value=value, operator='==', limit=limit, status=status)
+
+
+def test_four_groups_keep_failures_pending_and_aliases_distinct():
+    rows=[result('bounded'),result('observation'),result('alias',tool_kind='native_report'),
+          result('aggregate',tool_kind='aggregate'),result('missing'),result('failed')]
+    rows[0]['metrics']=[check()]
+    rows[4]['tool_ran']=False
+    rows[5].update(status='FAIL', metrics=[check(1,'FAIL')])
+    report=dict(steps=rows, selected_names=[r['name'] for r in rows]+['pending'])
+    before=deepcopy(report)
+    summary=evidence_summary(report)
+    assert summary['counts']==dict(measured_within_limit=1,observed_only=1,reused_another_step_report=2,not_measured=2)
+    assert summary['native_failures']==summary['measured_outside_limit']==['failed']
+    assert report==before
+
+
+def test_partial_measurement_does_not_look_complete():
+    report={'steps':[result('partial')]}
+    report['steps'][0]['metrics']=[check(),dict(check(),metric='missing',value=None,status='NOT_MEASURED')]
+    s=evidence_summary(report)
+    assert s['counts']['not_measured']==1
+    assert s['rows'][0]['native_status']=='PASS'
+    assert s['rows'][0]['unmeasured_subchecks']==['missing']
+
+
+def test_obsolete_literals_do_not_qualify_as_original_limits():
+    report={'steps':[result('ir')]}
+    report['steps'][0]['metrics']=[check(limit=5)]
+    table={'steps':[dict(name='ir',checks=[])]}
+    s=evidence_summary(report,table)
+    assert s['counts']['observed_only']==1
+    assert len(s['rows'][0]['historical_checks_not_in_current_table'])==1
+    declared=dict(check(limit=3),declared_limit_from={'kind':'design_or_pdk'})
+    report['steps'][0]['metrics']=[declared]
+    assert evidence_summary(report,table)['counts']['measured_within_limit']==1
+
+
+def test_milestones_include_applicable_rows_outside_run_window_without_selecting_them():
+    table={'steps':[dict(name='design',when='always',milestone='prototype'),
+                    dict(name='precheck',when='ic',milestone='shuttle'),
+                    dict(name='release',when='always',milestone='volume'),
+                    dict(name='analog',when='analog',milestone='shuttle')]}
+    report={'features':dict(ic=True,analog=False),'steps':[result('design')],'selected_names':['design']}
+    before=deepcopy(report)
+    stages=milestone_readiness(report,table,engine.predicate)['milestones']
+    assert stages['prototype']['measurement_status']=='COMPLETE'
+    assert stages['shuttle']['not_measured']==['precheck']
+    assert stages['volume']['not_measured']==['precheck','release']
+    assert report==before
+
+
+def test_unknown_scope_and_unmeasured_subchecks_are_disclosed():
+    table={'steps':[dict(name='ir',when='always',milestone='shuttle'),
+                    dict(name='unknown',when='undeclared_feature',milestone='shuttle')]}
+    row=result('ir', observations=[dict(metric='dynamic_ir',status='NOT_MEASURED')])
+    r=milestone_readiness({'steps':[row]},table,engine.predicate)['milestones']['shuttle']
+    assert r['measurement_status']=='INCOMPLETE'
+    assert r['unmeasured_subchecks']=={'ir':['dynamic_ir']}
+    assert r['unknown_applicability']==['unknown']
+
+
+def test_all_real_rows_cite_milestone_mapping_and_change_no_limits():
+    table=engine.read_json(engine.TABLE)
+    for row in table['steps']:
+        assert row['milestone'] in {'prototype','shuttle','volume'}
+        assert row['milestone_reference']['url'].startswith('https://')
+        assert 'engineering mapping' in row['milestone_reference']['basis']
+
+
+def test_refresh_and_publishing_share_engine_summary(tmp_path):
+    name=engine.read_json(engine.TABLE)['steps'][0]['name']
+    row=result(name)
+    engine.write_json(tmp_path/'steps'/name/'result.json',row)
+    engine.write_json(tmp_path/'reports/flow_engine.json',dict(steps=[row],selected_names=[name],features={}))
+    report=engine.refresh_report(tmp_path)
+    assert report['evidence_summary']['counts']['observed_only']==1
+    text=publishing_text(report)
+    assert 'observed-only: 1' in text
+    assert 'Shuttle row measurement readiness: INCOMPLETE' in text
+    assert json.loads((tmp_path/'steps'/name/'result.json').read_text())==row
+
+
+def test_publishing_html_escapes_report_text_and_shows_milestone_sources():
+    row=result('unsafe', title='<script>alert(1)</script>')
+    report={'steps':[row]}
+    table={'steps':[dict(name='unsafe',milestone='shuttle',milestone_reference={'url':'https://example.org/practice'})]}
+    report['evidence_summary']=evidence_summary(report,table)
+    rendered=publishing_html(report)
+    assert '<script>' not in rendered
+    assert '&lt;script&gt;' in rendered
+    assert '<a href="https://example.org/practice">shuttle</a>' in rendered
+
+
+def test_diagnostic_absence_does_not_add_a_milestone_gate():
+    row=result('budget',observations=[dict(metric='repair_budget',status='NOT_MEASURED')])
+    table={'steps':[dict(name='budget',when='always',milestone='shuttle')]}
+    stage=milestone_readiness({'steps':[row]},table,engine.predicate)['milestones']['shuttle']
+    assert stage['measurement_status']=='COMPLETE'
+    assert stage['unmeasured_subchecks']=={'budget':['repair_budget']}
+
+
+def test_alias_cannot_hide_unmeasured_producer_result():
+    row=result('alias',tool_kind='native_report')
+    row['status']='NOT_MEASURED'
+    summary=evidence_summary({'steps':[row]})
+    assert summary['counts']['not_measured']==1
+    assert summary['counts']['reused_another_step_report']==0

@@ -66,7 +66,7 @@ def test_fault_request_is_not_reduced_to_a_time_budget(tmp_path, monkeypatch, ma
     }
     (tmp_path / "mapped.v").write_text("module core;endmodule\n")
     monkeypatch.setattr(tdf, "_ensure_cut", lambda *a, **k: (True, "native cut"))
-    monkeypatch.setattr(tdf, "_liberty_structure_text", lambda *a, **k: ("", "test library"))
+    monkeypatch.setattr(tdf, "_selected_sequential_cells", lambda *a, **k: (None, "test library"))
     monkeypatch.setattr(tdf, "_detect_sat_solver", lambda *a, **k: "")
 
     def flatten(project, cut, liberty, top, output, *args, **kwargs):
@@ -121,7 +121,7 @@ def test_native_fault_inventory_failure_never_reaches_the_sat_batch(tmp_path, mo
             "wire n;\nassign n=d&f0;\nassign q=~n;\nassign \\f0.d =d;\nendmodule\n")
     (tmp_path / "mapped.v").write_text("module core;endmodule\n")
     monkeypatch.setattr(tdf, "_ensure_cut", lambda *args, **kwargs: (True, "native cut"))
-    monkeypatch.setattr(tdf, "_liberty_structure_text", lambda *args, **kwargs: ("", "test library"))
+    monkeypatch.setattr(tdf, "_selected_sequential_cells", lambda *args, **kwargs: (None, "test library"))
 
     def flatten(project, cut, liberty, top, output, *args, **kwargs):
         path = project / output

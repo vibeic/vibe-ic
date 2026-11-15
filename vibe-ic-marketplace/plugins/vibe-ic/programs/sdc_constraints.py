@@ -325,6 +325,7 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
     SDC output delay is subtracted from its capturing edge. Clock uncertainty
     remains STA's margin; it does not move the external receiver's capture.
     """
+    from decimal import Decimal, ROUND_FLOOR
     text = _substitute_vars(text, _collect_tcl_vars(text))
     units = re.findall(r"set_units[^\n]*?-time\s+(?:([\d.]+)\s*)?(ns|ps|us|ms|s)\b", text)
     scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': .001}
@@ -336,6 +337,7 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
         clock_names.add(selected[0]['name'] or clock_port)
         if selected[0]['period_ns'] is not None:
             period_ns = selected[0]['period_ns'] * factor
+    period = Decimal(str(period_ns)).quantize(Decimal('.000000001'))
     values, base_values, bits = [], [], set()
     base = re.sub(r'\[\d+\]$', '', output)
     for line in text.splitlines():
@@ -352,19 +354,26 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
         clock = re.search(r"-clock\s+(?:\[get_clocks\s+)?\{?([\w$]+)", line)
         if clock and selected and clock[1] not in clock_names:
             raise ValueError('output delay uses a different capturing clock')
+        capture = period
         if '-clock_fall' in line:
-            raise ValueError('falling-edge output capture is not supported by this active-edge bench')
+            declaration = text.splitlines()[selected[0]['line'] - 1] if len(selected) == 1 else ''
+            waveform = re.search(r'-waveform\s+\{\s*([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s*\}', declaration)
+            if ('-waveform' in declaration and not waveform) or declaration.rstrip().endswith('\\'):
+                raise ValueError('capture clock waveform needs supported literal rise/fall edges')
+            capture = (Decimal(waveform[2]) - Decimal(waveform[1])) * Decimal(str(factor)) if waveform else period / 2
+            capture = (capture % period + period) % period
         numeric = re.sub(r'-clock\s+(?:\[get_clocks\s+\{?[^}\]]+\}?\]|\{?[^}\s]+\}?)', '', line)
-        numeric = re.sub(r'-(?:max|add_delay|rise|fall)\b', '', numeric)
+        numeric = re.sub(r'-(?:max|add_delay|rise|fall|clock_fall)\b', '', numeric)
         number = re.search(r'set_output_delay\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)', numeric)
         if not number:
             raise ValueError('output delay has no supported numeric maximum')
-        values.append(float(number[1]) * factor)
+        value = Decimal(str(float(number[1]) * factor))
+        if '-clock_fall' in line:
+            value += period - capture
+        values.append(value)
         if base in matching:
-            base_values.append(float(number[1]) * factor)
+            base_values.append(value)
         bits.update(int(p[len(base)+1:-1]) for p in matching if p.startswith(base+'['))
-    from decimal import Decimal, ROUND_FLOOR
-    period = Decimal(str(period_ns)).quantize(Decimal('.000000001'))
     if '[' not in output and bits:
         offsets = {str(bit): bench_output_deadline(text, f'{output}[{bit}]', clock_port,
                                                   period_ns)['sample_offset_ns'] for bit in sorted(bits)}
@@ -374,7 +383,7 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
                 'clock_period_ns': period_ns, 'clock': clock_port, 'output': output,
                 'basis': 'SDC capturing edge - each bit set_output_delay -max'}
     sample = period - (Decimal(str(max(values))) if values else Decimal('.001'))
-    if not 0 < sample < period:
+    if not 0 < sample <= period:
         raise ValueError('SDC output deadline is not inside the capture cycle')
     sample = sample.quantize(Decimal('.001'), rounding=ROUND_FLOOR)
     return {'sample_offset_ns': float(sample), 'clock_period_ns': period_ns,

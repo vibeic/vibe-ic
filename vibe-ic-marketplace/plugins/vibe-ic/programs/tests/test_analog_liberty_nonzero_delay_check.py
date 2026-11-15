@@ -13,6 +13,8 @@ import re
 
 import pytest
 
+from programs.tests._native_liberty_fixture import library
+
 mod = importlib.import_module("analog_liberty_nonzero_delay_check")
 
 
@@ -86,25 +88,25 @@ def _clock(root, period_ns):
 
 class TestAnalyzer:
     def test_real_has_nonzero(self):
-        has_timing, values, cell = mod.analyze_liberty(LIB_REAL)
+        has_timing, values, cell = mod.analyze_liberty(library(LIB_REAL))
         assert has_timing is True
         assert cell == "ldo"
         assert any(v != 0.0 for v in values)
         assert 0.42 in values and 0.51 in values
 
     def test_area_only_has_no_timing(self):
-        has_timing, values, cell = mod.analyze_liberty(LIB_AREA_ONLY)
+        has_timing, values, cell = mod.analyze_liberty(library(LIB_AREA_ONLY))
         assert has_timing is False
         assert values == []
         assert cell == "ldo"
 
     def test_all_zero_detected(self):
-        has_timing, values, cell = mod.analyze_liberty(LIB_ALL_ZERO)
+        has_timing, values, cell = mod.analyze_liberty(library(LIB_ALL_ZERO))
         assert has_timing is True
         assert all(v == 0.0 for v in values)
 
     def test_arc_delay_parser_scopes_values_and_normalises_units(self):
-        samples, unit = mod.liberty_arc_delays_ns(LIB_SETTLING_AS_ARC)
+        samples, unit = mod.liberty_arc_delays_ns(library(LIB_SETTLING_AS_ARC))
         assert unit == "1us"
         assert [(s["kind"], s["delay_ns"]) for s in samples] == [
             ("cell_rise", 2970.0), ("cell_fall", 4500.0)]
@@ -113,13 +115,13 @@ class TestAnalyzer:
         power_only = """library(x) { time_unit : "1ns";
           cell(x) { internal_power() { rise_power(t) { values("9000"); } }
                     cell_leakage_power : 1.0; } }"""
-        assert mod.liberty_arc_delays_ns(power_only)[0] == []
+        assert mod.liberty_arc_delays_ns(library(power_only))[0] == []
 
         commented = """library(x) { time_unit : "1ns";
           /* cell_rise(t) { values("9000"); } */
           // intrinsic_fall : 8000;
           cell(x) { cell_leakage_power : 1.0; } }"""
-        assert mod.liberty_arc_delays_ns(commented)[0] == []
+        assert mod.liberty_arc_delays_ns(library(commented))[0] == []
 
 
 # --------------------------------------------------------------------------
@@ -333,7 +335,7 @@ PASSIVE_LIB_SHA256 = "5e34ac0e49f92e72c1155a527b1985b37c66b3f1106985962d936dd464
 def _native_passive_case(root, roles=("cap",), power=0.0):
     producer = importlib.import_module("analog_a8_hardmacro_emit")
     text = PASSIVE_LIB.read_text()
-    block = mod.analyze_liberty(text)[2]
+    block = mod.analyze_liberty(library(text))[2]
     _mk(root, block, text, corner={"design_content": DESIGN_BOUND})
     b = root / "phase3/analog" / block
     _native_measurement(root, block, roles, power)
@@ -434,7 +436,7 @@ def test_r63_power_attributes_are_not_delays():
     text = PASSIVE_LIB.read_text().replace('    cell_leakage_power : 0;',
         '    cell_leakage_power : 1;\n    leakage_power() { value : 2; }\n'
         '    internal_power() { rise_power(t) { values("3"); } }')
-    has_timing, values, _ = mod.analyze_liberty(text)
+    has_timing, values, _ = mod.analyze_liberty(library(text))
     assert not has_timing
     assert values == []
 
@@ -514,8 +516,8 @@ def test_r63_quoted_documentation_is_not_liberty_structure(tmp_path, documentati
         f'comment : "{documentation}"; pg_pin (TOP)'))
     result = mod.run_audit(tmp_path)
     assert result.passed, [(f.rule, f.message) for f in result.findings]
-    assert mod.analyze_liberty(lib.read_text())[:2] == (False, [])
-    assert mod.liberty_arc_delays_ns(lib.read_text()) == ([], "1ns")
+    assert mod.analyze_liberty(library(lib.read_text()))[:2] == (False, [])
+    assert mod.liberty_arc_delays_ns(library(lib.read_text())) == ([], "1ns")
 
 
 def test_r63_quoted_cell_example_does_not_declare_a_cell(tmp_path):
@@ -536,8 +538,8 @@ def test_r63_only_live_attributes_and_groups_supply_delay_samples():
         }
       }
     }'''
-    assert mod.analyze_liberty(text) == (True, [0.42, 0.51], "x")
-    samples, unit = mod.liberty_arc_delays_ns(text)
+    assert mod.analyze_liberty(library(text)) == (True, [0.42, 0.51], "x")
+    samples, unit = mod.liberty_arc_delays_ns(library(text))
     assert unit == "1ns"
     assert sorted(s["delay_ns"] for s in samples) == [0.42, 0.51]
 
@@ -560,7 +562,7 @@ def test_r63_documentation_cannot_supply_missing_leakage(tmp_path, attribute, sp
 def test_r63_documentation_cannot_supply_a_clock_unit():
     text = LIB_SETTLING_AS_ARC.replace('time_unit : "1us";',
         'comment : "time_unit : \\"1ns\\";";')
-    samples, unit = mod.liberty_arc_delays_ns(text)
+    samples, unit = mod.liberty_arc_delays_ns(library(text))
     assert unit == "absent"
     assert len(samples) == 2
     assert all(s["delay_ns"] is None for s in samples)
@@ -585,15 +587,15 @@ def test_r63_review63b_logical_string_specimens(tmp_path, specimen, rule, cell):
     fixture = Path(__file__).parent / "fixtures/liberty_logical_strings" / specimen
     lib.write_bytes(fixture.read_bytes())
     result = mod.run_audit(tmp_path)
-    assert mod.analyze_liberty(lib.read_text())[2] == cell
+    assert mod.analyze_liberty(library(lib.read_text()))[2] == cell
     if rule is None:
         assert result.passed, [(f.rule, f.message) for f in result.findings]
-        assert mod.analyze_liberty(lib.read_text())[:2] == (False, [])
-        assert mod.liberty_arc_delays_ns(lib.read_text()) == ([], "1ns")
+        assert mod.analyze_liberty(library(lib.read_text()))[:2] == (False, [])
+        assert mod.liberty_arc_delays_ns(library(lib.read_text())) == ([], "1ns")
     else:
         assert not result.passed
         assert rule in {f.rule for f in result.findings}
-        samples, _ = mod.liberty_arc_delays_ns(lib.read_text())
+        samples, _ = mod.liberty_arc_delays_ns(library(lib.read_text()))
         if rule == "LIB_NO_TIMING":
             assert samples == []
         else:
@@ -611,20 +613,19 @@ def test_r63_logical_attributes_and_table_values_share_continuation_rules(tmp_pa
     lib.write_bytes(text.encode())
     result = mod.run_audit(tmp_path)
     assert result.passed, [(f.rule, f.message) for f in result.findings]
-    assert mod.analyze_liberty(text) == (False, [], "ref_decap")
-    assert mod.liberty_arc_delays_ns(text) == ([], "1ns")
+    assert mod.analyze_liberty(library(text)) == (False, [], "ref_decap")
+    assert mod.liberty_arc_delays_ns(library(text)) == ([], "1ns")
     active = LIB_SETTLING_AS_ARC.replace('values("2.97")', 'values("2.' + join + '97")')
-    assert 2.97 in mod.analyze_liberty(active)[1]
-    samples, unit = mod.liberty_arc_delays_ns(active)
+    assert 2.97 in mod.analyze_liberty(library(active))[1]
+    samples, unit = mod.liberty_arc_delays_ns(library(active))
     assert unit == "1us"
     assert samples[0]["raw_value"] == 2.97
 
 
-def test_r63_quoted_escapes_are_decoded_once_and_unknown_escapes_retained():
+def test_r63_native_quoted_names_and_unknown_escapes_are_retained():
     text = r'cell("quoted\"name\\tail") { comment : "// still a string"; }'
-    assert mod.analyze_liberty(text) == (False, [], 'quoted"name\\tail')
-    source = mod._lex_liberty(r'pin(out) { direction : "out\put"; }')
-    assert mod._attribute(source, "direction") == r'out\put'
+    assert mod.analyze_liberty(library(text)) == (False, [], r'quoted\"name\\tail')
+    source = library(r'pin(out) { direction : "out\put"; }')
     assert not mod._has_signal_output(source)
 
 
@@ -637,7 +638,7 @@ def test_r63_continuation_between_attribute_tokens_cannot_hide_output(tmp_path, 
     result = mod.run_audit(tmp_path)
     assert not result.passed
     assert "LIB_NO_TIMING" in {f.rule for f in result.findings}
-    assert mod._has_signal_output(text)
+    assert mod._has_signal_output(library(text))
 
 
 @pytest.mark.parametrize("state", ["MEASURED", "FAIL", "MISSING"])

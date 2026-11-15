@@ -227,20 +227,31 @@ def read_runner_context(project: Path,
 # ── reading the run's own kit ──────────────────────────────────────────────
 @dataclass
 class Kit:
-    """One delivered hardmacro package, parsed once, by the gate's own readers.
-
-    Every parse here is ``digital_hardmacro_check``'s, imported rather than
-    re-implemented. A second LEF reader in this tree would be a second answer to
-    "what pins does this kit have", and the document could then disagree with
-    the gate that guards the same kit.
-    """
+    """Delivered views, including the native Liberty tree used by the docs."""
     name: str
     views: Dict[str, Path]
     project: Path
     lef: Dict[str, object]
-    lib: Dict[str, object]
+    lib: object
     verilog: Dict[str, object]
     verdict_source: str = ""
+
+    def liberty_cell(self):
+        if self.lib is None:
+            return None
+        if self.lib.id == "cell":
+            return self.lib
+        return next((node for node in self.lib.children if node.id == "cell"), None)
+
+    def liberty_ports(self):
+        cell = self.liberty_cell()
+        pending = list(cell.children) if cell is not None else []
+        while pending:
+            node = pending.pop(0)
+            if node.id in ("bus", "bundle"):
+                pending[0:0] = node.children
+            if node.id in ("pin", "pg_pin", "bus", "bundle"):
+                yield node
 
     def rel(self, ext: str) -> str:
         """The project-relative path of one view, or "" when it is not shipped."""
@@ -261,12 +272,20 @@ def _read_view(views: Dict[str, Path], ext: str) -> str:
 def read_kit(project: Path, name: str, views: Dict[str, Path]) -> Kit:
     lef_text = _read_view(views, ".lef")
     bus = _hm.lef_bus_chars(lef_text) if lef_text else "[]<>"
-    lib_text = _read_view(views, ".lib")
+    library = None
+    path = views.get(".lib")
+    if path is not None:
+        from libparse import LibertyParser
+        try:
+            with path.open(encoding="utf8", errors="replace") as stream:
+                library = LibertyParser(stream).ast
+        except (OSError, RuntimeError):
+            pass
     v_text = _read_view(views, ".v")
     return Kit(
         name=name, views=views, project=project,
         lef=_hm.parse_lef(lef_text, name) if lef_text else {},
-        lib=_hm.parse_liberty(lib_text, bus) if lib_text else {},
+        lib=library,
         verilog=_hm.parse_verilog(v_text, bus) if v_text else {},
     )
 
@@ -455,8 +474,12 @@ def name_fields(kit: Kit) -> List[Field]:
                             ("cell", "Liberty cell name", ".lib"),
                             ("module", "Verilog module name", ".v")):
         rel = kit.rel(ext)
-        source = {".lef": kit.lef, ".lib": kit.lib, ".v": kit.verilog}[ext]
-        value = source.get(key) if rel else None
+        if ext == ".lib":
+            cell = kit.liberty_cell()
+            value = cell.args[0].strip('"') if rel and cell is not None and cell.args else None
+        else:
+            source = kit.lef if ext == ".lef" else kit.verilog
+            value = source.get(key) if rel else None
         if isinstance(value, str) and value:
             out.append(measured(label, value, rel))
         elif not rel:
@@ -548,7 +571,11 @@ def timing_fields(project: Path, kit: Kit) -> List[Field]:
     lib_rel = kit.rel(".lib")
     out: List[Field] = []
     if lib_rel:
-        pins = kit.lib.get("signal")
+        bus = str(kit.lef.get("bus_chars", "[]<>"))
+        pins = ({_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
+                 if pin.id != "pg_pin" for name in pin.args}
+                - {_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
+                   if pin.id == "pg_pin" for name in pin.args}) if kit.lib is not None else None
         out.append(measured("Timed signal pins", len(pins), lib_rel)
                    if isinstance(pins, set)
                    else unmeasured("Timed signal pins",
@@ -571,9 +598,13 @@ def timing_fields(project: Path, kit: Kit) -> List[Field]:
 def power_fields(project: Path, kit: Kit) -> List[Field]:
     lib_rel = kit.rel(".lib")
     out: List[Field] = []
-    pg_type = kit.lib.get("pg_type") if lib_rel else None
+    bus = str(kit.lef.get("bus_chars", "[]<>"))
+    pg_type = {_hm.base_name(name.strip('"'), bus): next(
+        (attribute.value.strip('"').lower() for attribute in pin.children if attribute.id == "pg_type"), "")
+        for pin in kit.liberty_ports() if pin.id == "pg_pin" for name in pin.args} if lib_rel else None
     if isinstance(pg_type, dict) and pg_type:
-        pg_name = kit.lib.get("pg_name")
+        pg_name = {_hm.base_name(name.strip('"'), bus): name.strip('"')
+                   for pin in kit.liberty_ports() if pin.id == "pg_pin" for name in pin.args}
         spellings = pg_name if isinstance(pg_name, dict) else {}
         rails = ", ".join(
             f"{spellings.get(name, name)} ({kind})"
@@ -623,9 +654,13 @@ def constraints_for(project: Path, kit: Kit) -> List[Constraint]:
             lef_rel))
 
     lib_rel = kit.rel(".lib")
-    pg_type = kit.lib.get("pg_type") if lib_rel else None
+    bus = str(kit.lef.get("bus_chars", "[]<>"))
+    pg_type = {_hm.base_name(name.strip('"'), bus): next(
+        (attribute.value.strip('"').lower() for attribute in pin.children if attribute.id == "pg_type"), "")
+        for pin in kit.liberty_ports() if pin.id == "pg_pin" for name in pin.args} if lib_rel else None
     if isinstance(pg_type, dict) and len(pg_type) > 1:
-        pg_name = kit.lib.get("pg_name")
+        pg_name = {_hm.base_name(name.strip('"'), bus): name.strip('"')
+                   for pin in kit.liberty_ports() if pin.id == "pg_pin" for name in pin.args}
         spellings = pg_name if isinstance(pg_name, dict) else {}
         rails = ", ".join(
             f"`{spellings.get(name, name)}` ({kind or 'rail type unstated'})"
@@ -722,8 +757,11 @@ def _kit_view_conflicts(kit: Kit) -> List[str]:
                 f"LEF vs Verilog signal pin set: only in `{kit.rel('.lef')}`: "
                 f"{only_lef or 'none'}; only in `{kit.rel('.v')}`: "
                 f"{only_v or 'none'}")
-    lib_signal = kit.lib.get("signal")
-    lib_pg = kit.lib.get("pg")
+    bus = str(kit.lef.get("bus_chars", "[]<>"))
+    lib_pg = ({_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
+               if pin.id == "pg_pin" for name in pin.args}) if kit.lib is not None else None
+    lib_signal = ({_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
+                   if pin.id != "pg_pin" for name in pin.args} - lib_pg) if lib_pg is not None else None
     if (kit.rel(".lef") and kit.rel(".lib")
             and isinstance(lib_signal, set) and isinstance(lib_pg, set)):
         lib_all = lib_signal | lib_pg
