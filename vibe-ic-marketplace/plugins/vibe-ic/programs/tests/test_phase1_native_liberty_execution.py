@@ -171,3 +171,112 @@ def test_host_l21_recovers_supplies_through_external_sources(tmp_path, case):
         (tmp_path / "external-inputs-after.json").write_text(json.dumps(after, indent=2))
         for path in external:
             shutil.rmtree(path)
+
+
+@pytest.mark.parametrize("execute", [False, True], ids=["capture-only", "native-reader"])
+def test_host_pg_source_alias_never_replaces_the_native_root(tmp_path, monkeypatch, execute):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    if not Path("/bin").is_symlink():
+        pytest.skip("requires the actual host bin directory alias")
+    import hashlib
+    import json
+    import hardmacro_supply_intent as supplies
+    import librelane_contract as native
+    import vibeic_temp
+    from test_issue785_absence_is_not_non_applicability import (
+        MACRO_LIB, UNTYPED_LEF, _project)
+
+    project = _project(tmp_path / "root alias project", lef=UNTYPED_LEF, lib=MACRO_LIB)
+    source = tmp_path / "source.lib"
+    source.write_bytes(MACRO_LIB.encode())
+    library = next(project.rglob("*.lib"))
+    library.unlink()
+    alias = Path("/bin/../..") / source.relative_to("/")
+    assert alias.is_file() and alias.resolve() == source.resolve()
+    library.symlink_to(alias)
+    original = native.run_container
+    baseline = vibeic_temp.docker_mounts()
+    owned_destinations = {baseline[i + 1].split(":")[1]
+                          for i, value in enumerate(baseline) if value == "-v"}
+    calls = []
+
+    def inspect(argv, **kwargs):
+        destinations = [argv[i + 1].split(":")[1]
+                        for i, value in enumerate(argv) if value == "-v"]
+        mirror = Path(argv[-1])
+        staged = {str(path.relative_to(mirror)): hashlib.sha256(path.read_bytes()).hexdigest()
+                  for path in mirror.glob("input/pdk_local/**/*.lib")}
+        row = {"argv": argv, "destinations": destinations, "staged": staged,
+               "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+        calls.append(row)
+        (tmp_path / "native-plan.json").write_text(json.dumps(calls, indent=2))
+        assert "/" not in destinations, "host filesystem root must never replace the native SDK"
+        assert mirror != project and mirror.is_relative_to(vibeic_temp.root())
+        assert set(destinations) <= owned_destinations | {
+            str(Path(phase1.__file__).resolve().parent.parent), str(mirror)}
+        assert staged == {str(library.relative_to(project)): hashlib.sha256(source.read_bytes()).hexdigest()}
+        if not execute:
+            raise RuntimeError("CAPTURE_ONLY_NATIVE_LAUNCH")
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(native, "run_container", inspect)
+    if execute:
+        assert supplies.project_liberty_pg_pins(project) == {
+            "NEUTRAL_BLOCK_A": {"SUPPLY_HI_A": "POWER", "SUPPLY_LO_A": "GROUND"}}
+    else:
+        with pytest.raises(RuntimeError, match="CAPTURE_ONLY_NATIVE_LAUNCH"):
+            supplies.project_liberty_pg_pins(project)
+    assert len(calls) == 1
+    assert source.read_bytes() == MACRO_LIB.encode()
+
+
+@pytest.mark.parametrize("failure", ["source-read", "staging-write", "cleanup"])
+def test_host_pg_mirror_preserves_the_source_and_staging_error_boundaries(
+        tmp_path, monkeypatch, failure):
+    if importlib.util.find_spec("libparse") is not None:
+        pytest.skip("host-only execution boundary: native reader is already installed")
+    import hardmacro_supply_intent as supplies
+    import librelane_contract as native
+    import vibeic_temp
+    from test_issue785_absence_is_not_non_applicability import (
+        MACRO_LIB, UNTYPED_LEF, _project)
+
+    project = _project(tmp_path, lef=UNTYPED_LEF, lib=MACRO_LIB)
+    source = next(project.rglob("*.lib"))
+    read_bytes, write_bytes = Path.read_bytes, Path.write_bytes
+    cleanup = vibeic_temp.TemporaryDirectory.cleanup
+    run_container = native.run_container
+    calls = []
+
+    def read(path):
+        if failure == "source-read" and path == source:
+            raise PermissionError("original source read denied")
+        return read_bytes(path)
+
+    def write(path, data):
+        if failure == "staging-write" and path.name == source.name and path != source:
+            raise PermissionError("native mirror write denied")
+        return write_bytes(path, data)
+
+    def clean(directory):
+        cleanup(directory)
+        if failure == "cleanup" and Path(directory.name).name.startswith("macro-liberty-pg-"):
+            raise PermissionError("native mirror cleanup denied")
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert failure != "source-read", "an unreadable source must not become a native input"
+        assert not any(value == "/:/:ro" for value in argv)
+        return run_container(argv, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(Path, "write_bytes", write)
+    monkeypatch.setattr(vibeic_temp.TemporaryDirectory, "cleanup", clean)
+    monkeypatch.setattr(native, "run_container", run)
+    if failure == "source-read":
+        assert supplies.project_liberty_pg_pins(project) == {}
+        assert calls == []
+    else:
+        with pytest.raises(RuntimeError, match="native mirror .* denied"):
+            supplies.project_liberty_pg_pins(project)
