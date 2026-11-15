@@ -307,9 +307,13 @@ def _bridge(project: Path) -> Dict[str, Any]:
     bridge = project / _BRIDGE_CFG
     if bridge.is_file():
         try:
-            declared = json.loads(bridge.read_text()).get(_BRIDGE_KEY)
+            document = json.loads(bridge.read_text())
         except (ValueError, OSError):
             declared = None
+        else:
+            if not isinstance(document, dict):
+                raise ValueError(f"{bridge}: finishing configuration must be an object")
+            declared = document.get(_BRIDGE_KEY)
         if isinstance(declared, dict):
             return declared
     found = _first(project, _CFG_GLOBS)
@@ -664,7 +668,16 @@ def provider_target(project: Path) -> Optional[Dict[str, Any]]:
                    or not math.isfinite(x) or x <= 0 for x in dims)):
         raise ValueError(f"{path}: engineering dimensions are not positive finite spans")
     if value["provider"] == "wafer.space" and target.get("packaging") is None:
-        value = {**value, "technical_target": {**target, "packaging": "bare_die"}}
+        declared = _bridge(project).get("die_id")
+        if declared is None:
+            declared = {}
+        if not isinstance(declared, dict):
+            raise ValueError("die_finishing.die_id must be an object")
+        packaging = declared.get("packaging")
+        if packaging is not None and not isinstance(packaging, str):
+            raise ValueError("die_finishing.die_id.packaging must be a string")
+        packaging = "CoB" if packaging and packaging.strip().casefold() == _COB else "bare_die"
+        value = {**value, "technical_target": {**target, "packaging": packaging}}
     return value
 
 
