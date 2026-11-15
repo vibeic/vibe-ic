@@ -189,11 +189,13 @@ class LatchupRules(Step):
                      for line in declaration.splitlines() if len(words := line.split()) == 3
                      and words[1] == "power" and not words[0].startswith("/")]
             _, pdk_entry = canonical_entry(self.config["PDK"], exact_distribution=True)
-            metal_level = int(pdk_entry["native_gds_lvs"]["parameters"]["metal_level"].removesuffix("LM"))
+            parameters = pdk_entry["native_gds_lvs"]["parameters"]
+            metal_level = int(parameters["metal_level"].removesuffix("LM"))
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             raise StepException(f"NOT_MEASURED: PDK latch-up supply context: {exc}") from exc
         context = root / "latchup_supplies.json"
-        context.write_text(json.dumps({"metal_level": metal_level, "supplies": rails}, indent=2) + "\n")
+        context.write_text(json.dumps({"metal_level": metal_level, "mim_option": parameters.get("mim_option"),
+                                       "supplies": rails}, indent=2) + "\n")
         report = root / "gf180_latchup.json"
         report.unlink(missing_ok=True)
         completed(commands.run(["env", f"PL_GDS={state_in[DesignFormat.GDS]}",

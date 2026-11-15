@@ -73,7 +73,7 @@ def test_step90_uses_native_count_and_actual_pdk_voltages(tmp_path, monkeypatch,
     _, metrics = checks.LatchupRules.run(step, state)
     assert metrics["final_perc_latchup_errors"] == count
     supplies = json.loads((tmp_path / "latchup_supplies.json").read_text())
-    assert supplies == {"metal_level": 5, "supplies": [
+    assert supplies == {"metal_level": 5, "mim_option": "B", "supplies": [
         {"net": "RETURN", "voltage": 0.0}, {"net": "SUPPLY", "voltage": 3.3}]}
     assert f"PL_GDS={state[DesignFormat.GDS]}" in calls[0]
     assert calls[0][-4:] == ["klayout", "-b", "-r", str(tmp_path / "native/gf180_latchup.py")]
@@ -172,3 +172,22 @@ def test_native_stack_requires_an_exact_pdk_distribution(tmp_path, monkeypatch):
     with pytest.raises(StepException, match="NOT_MEASURED"):
         checks.LatchupRules.run(step, state)
     assert calls == []
+
+
+@pytest.mark.parametrize("option", ["A", "B", None])
+def test_native_mim_option_comes_from_selected_pdk_declaration(tmp_path, monkeypatch, option):
+    from pdk_family_identity import load_registry
+
+    step, state, _, _ = native_case(tmp_path, monkeypatch, native_report("PASS", 0))
+    registry = load_registry()
+    entry = next(row for row in registry["pdks"] if row["name"] == step.config["PDK"])
+    parameters = entry["native_gds_lvs"]["parameters"]
+    if option is None:
+        parameters.pop("mim_option", None)
+    else:
+        parameters["mim_option"] = option
+    selected = tmp_path / "selected-registry.json"
+    selected.write_text(json.dumps(registry))
+    monkeypatch.setenv("VIBEIC_PDK_REGISTRY", str(selected))
+    checks.LatchupRules.run(step, state)
+    assert json.loads((tmp_path / "latchup_supplies.json").read_text())["mim_option"] == option
