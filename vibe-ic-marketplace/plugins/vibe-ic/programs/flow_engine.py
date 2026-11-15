@@ -195,7 +195,13 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         if name not in explicit and not features.get(name):
             sources[name] = "No positive declaration in " + path + "#/" + prefix + ",".join(fields)
         for field in fields:
-            if name not in explicit and present(payload.get(field)):
+            value = payload.get(field)
+            if name == "requires_spares" and field == "eco_readiness" and isinstance(value, dict):
+                from _ppa.feasibility import eco_requirement_state, ECO_NOT_REQUIRED, ECO_NOT_DECLARED
+                state, _, _ = eco_requirement_state(value)
+                if state in {ECO_NOT_REQUIRED, ECO_NOT_DECLARED}:
+                    continue
+            if name not in explicit and present(value):
                 features[name] = True
                 sources[name] = path + "#/" + prefix + field
 

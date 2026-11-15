@@ -11,6 +11,9 @@ def table():
 
 
 def test_ic_keeps_native_spare_floor_and_zero_defects(tmp_path):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L1.json").write_text(json.dumps({"eco_readiness": {"required": True}}))
     generated = table()
     features = design_features(tmp_path, {"delivery_target": "shippable_gds"}, generated)
     row = next(row for row in generated["steps"] if row["name"] == "spare_cells_and_eco_preparation")

@@ -128,12 +128,15 @@ def test_cvc_uses_native_report_not_process_success(tmp_path, monkeypatch, total
 def test_ic_profile_keeps_published_engineering_tools_and_original_limits(tmp_path):
     from flow_engine import choose_tool, design_features, predicate
     from flow_engine import TABLE, read_json
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L1.json").write_text(json.dumps({"post_layout_spice_required": True}))
     table = read_json(TABLE)
     ic = design_features(tmp_path, {"delivery_target": "shippable_gds"}, table)
     ip = design_features(tmp_path, {"delivery_target": "ip_hardmacro"}, table)
     for feature in ("requires_si", "requires_spice", "requires_perc"):
         assert ic[feature] is True
-        assert ip[feature] is (feature == "requires_si")
+        assert ip[feature] is (feature in {"requires_si", "requires_spice"})
     expected = {
         "post_layout_spice_correlation": ({"spice_correlation_errors": ("==", 0)}, "VibeIC.SpiceCorrelation"),
         "candidate_reliability_and_esd": ({"cvc_electrical_errors": ("==", 0)}, "VibeIC.ElectricalRules"),
@@ -146,4 +149,5 @@ def test_ic_profile_keeps_published_engineering_tools_and_original_limits(tmp_pa
         active = {check["metric"]: (check["operator"], check["limit"]) for check in row["checks"]
                   if predicate(check.get("when", "always"), ic)}
         assert limits.items() <= active.items()
-        assert "final_perc_latchup_errors" not in active
+        if name == "final_perc_esd_and_latch_up":
+            assert active["final_perc_latchup_errors"] == ("==", 0)
