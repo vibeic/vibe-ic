@@ -599,7 +599,7 @@ def test_co_mutated_run_root_cannot_replace_admitted_ai_route(tmp_path,monkeypat
     assert calls==[], f'run-root rewrite replaced admitted AI {mutation} without changing the owner anchor: {calls}'
 
 @pytest.mark.parametrize('prompt,target,route,terminal', [
-    (IC_PROMPTS[0], 'shippable_gds', 'ic', '37.5ic'),
+    (IC_PROMPTS[0], 'shippable_gds', 'ic', '38'),
     (IC_PROMPTS[2], 'gds', 'ic', '37'),
     ('Deliver a standalone IP hardmacro to be integrated into a host IC; produce GDS, LEF and Liberty views.', 'ip_hardmacro', 'ip', '37.5ip'),
 ])

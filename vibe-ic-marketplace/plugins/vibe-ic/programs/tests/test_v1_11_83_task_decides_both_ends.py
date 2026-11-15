@@ -100,7 +100,7 @@ def test_shippable_gds_separates_the_artefact_from_its_signoff():
     Identical structure to cid007 — which is why this is not a benchmark quirk."""
     d = T.DELIVERY_TARGETS["shippable_gds"]
     assert d["answer_step"] == "37"
-    assert d["verify_through"] == "37.5ic"
+    assert d["verify_through"] == "38"
     assert T.DELIVERY_TARGETS["gds"]["answer_step"] == "37"
     assert T.DELIVERY_TARGETS["gds"].get("verify_through", "37") == "37"
 
