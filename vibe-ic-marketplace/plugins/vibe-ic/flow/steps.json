@@ -3582,9 +3582,9 @@
             "when": "assembly_only",
             "tool": {
               "kind": "adapter",
-              "program": "librelane_signoff.py",
-              "function": null,
-              "gap": "Native invocation must be adapted without the old acceptance wrappers."
+              "adapter": "physical_state",
+              "step": "candidate_parasitic_extraction",
+              "steps": ["OpenROAD.RCX"]
             }
           },
           {
