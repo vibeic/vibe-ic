@@ -20177,7 +20177,7 @@ def _v1_6_295_clean_description_markdown(text: str) -> str:
 
 
 # v1.6.295 — for #186 ORGANIC. Tapeout metadata extractor for L1.
-# `die_dimensions` matches "1300 x 1300 um" / "1.3 x 1.3 mm" style.
+# Die dimensions require a chip/die label in the same source record.
 # `foundry / process_node` matches open-source foundry tokens and
 # generic `<vendor> NNN nm` form.
 # Chip-AGNOSTIC: open-standard semiconductor vocabulary.
@@ -20499,8 +20499,13 @@ def _v1_6_295_extract_tapeout_metadata(text: str
     if not isinstance(text, str) or not text:
         return None
     out: Dict[str, Any] = {}
+    def is_die_dimension(candidate):
+        start, end = candidate.start(1), candidate.end(2)
+        lo, hi = _fpc._die_statement_scope(text, start, end)
+        return (_fpc.die_dimensions_are_outer(text, start, end)
+                and re.search(r"\b(?:die|chip)\b", text[lo:hi], re.I) is not None)
     m = next((candidate for candidate in _V1_6_295_RE_DIE_DIMENSIONS.finditer(text)
-              if _fpc.die_dimensions_are_outer(text, candidate.start(1), candidate.end(2))), None)
+              if is_die_dimension(candidate)), None)
     if m:
         try:
             w = float(m.group(1))
@@ -20524,7 +20529,7 @@ def _v1_6_295_extract_tapeout_metadata(text: str
     # ones. Chip-AGNOSTIC: open-vocabulary prose anchor.
     if "die_size_um" not in out:
         m2 = next((candidate for candidate in _V1_6_333_RE_DIE_DIMENSIONS_NO_UNIT.finditer(text)
-                   if _fpc.die_dimensions_are_outer(text, candidate.start(1), candidate.end(2))), None)
+                   if is_die_dimension(candidate)), None)
         if m2:
             try:
                 w = float(m2.group(1))
