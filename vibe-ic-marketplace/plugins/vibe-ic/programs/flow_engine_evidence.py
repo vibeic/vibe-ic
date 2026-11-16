@@ -31,7 +31,7 @@ def row_evidence(result, definition=None):
                           for item in definition.get("checks", []))
             (retained if declared or current else ignored).append(check)
         checks = retained
-    native_status = result.get("status", "NOT_MEASURED")
+    native_status = result.get("native_result", {}).get("status", result.get("status", "NOT_MEASURED"))
     if not result.get("tool_ran") or native_status == "NOT_MEASURED" or any(
             item.get("status") == "NOT_MEASURED" for item in checks):
         group = "not_measured"
@@ -50,6 +50,9 @@ def row_evidence(result, definition=None):
             "milestone": (definition or {}).get("milestone"),
             "milestone_reference": (definition or {}).get("milestone_reference"),
             "group": group, "native_status": native_status,
+            "acceptance_status": result.get("status", "NOT_MEASURED"),
+            "waived_findings": result.get("waived_findings", 0),
+            "approved_waivers": result.get("approved_waivers", []),
             "tool_ran": bool(result.get("tool_ran")), "tool_kind": kind,
             "reused_from": result.get("reused_from") or result.get("review_from")
                            or ((definition or {}).get("tool", {}).get("from") if kind == "native_report"
@@ -95,14 +98,24 @@ def milestone_readiness(report, table, predicate):
         missing = [row["name"] for row in rows if row["group"] == "not_measured"]
         subchecks = {row["name"]: row["unmeasured_subchecks"] for row in rows if row["unmeasured_subchecks"]}
         failures = [row["name"] for row in rows if row["native_status"] == "FAIL"]
-        stages[stage] = {"measurement_status": "INCOMPLETE" if missing or unknown_scope or missing_tags else "COMPLETE",
+        unwaived = [row['name'] for row in rows if row['native_status'] == 'FAIL'
+                    and row['acceptance_status'] != 'PASS_WITH_WAIVERS']
+        from signoff_waivers import written_acknowledged
+        acknowledgements_missing = [dict(step=row['name'], waiver=entry) for row in rows
+                                    for entry in row['approved_waivers'] if not written_acknowledged(entry)] if stage == 'volume' else []
+        incomplete = bool(missing or unknown_scope or missing_tags or acknowledgements_missing)
+        stages[stage] = {"measurement_status": "INCOMPLETE" if incomplete else "COMPLETE",
+                         "readiness_status": "INCOMPLETE" if incomplete or unwaived else "READY_WITH_WAIVERS"
+                                             if any(row['waived_findings'] for row in rows) else "READY",
+                         "unwaived_failures": unwaived,
+                         "waivers_without_written_acknowledgement": acknowledgements_missing,
                          "required_rows": [item["name"] for item in required],
                          "not_measured": missing, "unmeasured_subchecks": subchecks,
                          "native_failures": failures, "unknown_applicability": unknown_scope,
-                         "acceptance": "Native failures remain failures. Missing diagnostic observations do not create acceptance gates.",
+                         "acceptance": "Native results remain visible. Owner-approved location-bound waivers permit shuttle readiness. Volume additionally needs foundry or IP-vendor written acknowledgement for every waiver.",
                          "missing_milestone_tags": missing_tags,
                          "counts": {group: sum(row["group"] == group for row in rows) for group in GROUPS}}
-    return {"scope": "Cumulative row measurement readiness only. Not foundry acceptance, silicon qualification or permission to ship.",
+    return {"scope": "Cumulative row readiness with owner-approved waivers. Not foundry acceptance, silicon qualification or permission to ship.",
             "milestones": stages}
 
 
@@ -115,13 +128,14 @@ def publishing_text(report):
         row = readiness.get("milestones", {}).get(stage)
         if row:
             lines += [f"{stage.capitalize()} row measurement readiness: {row['measurement_status']}",
+                      f"{stage.capitalize()} readiness with owner waivers: {row['readiness_status']}",
                       f"Not measured: {', '.join(row['not_measured']) or 'none'}",
                       f"Native FAIL: {', '.join(row['native_failures']) or 'none'}",
                       "Unmeasured subchecks: " + json.dumps(row["unmeasured_subchecks"], ensure_ascii=False), ""]
     lines += [readiness.get("scope", "Milestone scope not supplied."), "",
-              "| Row | Evidence | Native status | Unmeasured subchecks |", "| --- | --- | --- | --- |"]
+              "| Row | Evidence | Native status | Acceptance status | Waived findings | Unmeasured subchecks |", "| --- | --- | --- | --- | --- | --- |"]
     for row in summary["rows"]:
-        lines.append(f"| {row['name']} | {row['group'] or 'measured failure'} | {row['native_status']} | {', '.join(row['unmeasured_subchecks'])} |")
+        lines.append(f"| {row['name']} | {row['group'] or 'measured failure'} | {row['native_status']} | {row['acceptance_status']} | {row['waived_findings']} | {', '.join(row['unmeasured_subchecks'])} |")
     return "\n".join(lines) + "\n"
 
 
@@ -138,11 +152,12 @@ def publishing_html(report):
         value = readiness.get("milestones", {}).get(stage)
         if value:
             parts.append(f'<p>{stage.capitalize()} row measurement readiness: {esc(value["measurement_status"])}. '
+                         f'Owner-waiver readiness: {esc(value["readiness_status"])}. '
                          f'Unmeasured rows: {esc(", ".join(value["not_measured"]) or "none")}. '
                          f'Native FAIL: {esc(", ".join(value["native_failures"]) or "none")}.</p>')
     parts.append(f'<p>{esc(readiness.get("scope", "Milestone scope not supplied."))}</p>')
     parts.append('<details><summary>Row evidence and milestone sources</summary><table><thead><tr>'
-                 '<th>Row</th><th>Evidence</th><th>Native status</th><th>Measure before</th>'
+                 '<th>Row</th><th>Evidence</th><th>Native status</th><th>Acceptance status</th><th>Waived findings</th><th>Measure before</th>'
                  '<th>Unmeasured subchecks</th></tr></thead><tbody>')
     for row in summary["rows"]:
         reference = row.get("milestone_reference") or {}
@@ -150,7 +165,7 @@ def publishing_html(report):
         if reference.get("url", "").startswith("https://"):
             milestone = f'<a href="{esc(reference["url"], quote=True)}">{milestone}</a>'
         parts.append('<tr>' + ''.join(f'<td>{esc(str(value))}</td>' for value in
-                     (row["title"], row["group"] or "measured failure", row["native_status"]))
+                     (row["title"], row["group"] or "measured failure", row["native_status"], row['acceptance_status'], row['waived_findings']))
                      + f'<td>{milestone}</td><td>{esc(", ".join(row["unmeasured_subchecks"]))}</td></tr>')
     parts.append('</tbody></table></details></section>')
     return "\n".join(parts) + "\n"
