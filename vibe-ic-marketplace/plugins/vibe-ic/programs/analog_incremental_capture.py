@@ -1007,7 +1007,8 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
             raise ValueError("configured method template does not consume the current declared DUT")
         source_enob_min(spec)
         row.update(definitions=["enob"], analyses=[".tran"])
-        container, image = options.get("container"), options.get("image")
+        # The step table runs inside the tool image and names it only in the environment.
+        container, image = options.get("container"), options.get("image") or os.environ.get("VIBEIC_EDA_IMAGE", "")
         cpus = min(int(options.get("cpus", 1)), int(entry.get("cpus", options.get("cpus", 1))))
         workers = min(int(options.get("workers", 1)), int(entry.get("workers", options.get("workers", 1))))
         if not image or cpus < common["threads"] or workers < 1:
