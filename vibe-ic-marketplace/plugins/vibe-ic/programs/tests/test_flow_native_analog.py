@@ -278,6 +278,20 @@ def test_studies_run_at_one_extraction_style_are_graded_as_one_corner(tmp_path):
         ("Vout", "high-rc", "PASS"), ("Vout", "typical", "PASS")]
 
 
+def test_a_context_under_another_analysis_does_not_hold_open_the_rows_own_measurement(tmp_path):
+    project = project_at(tmp_path, [{"name": "Vout", "min": 1.1, "max": 1.3, "unit": "V"}])
+    own = {"name": "vout", "label": "vout", "value": 1.2, "native_value": 1.2,
+           "native_unit": "V", "analysis": "OP", "status": "PASS"}
+    sweep_point = {"name": "vout", "label": "regulated_vout", "value": None, "native_value": 1.19,
+                   "native_unit": "V", "analysis": "DC", "status": "NOT_MEASURED"}
+    def rows(contexts):
+        return analog.declared_spec_checks(project, metrics={"unit": {"native_executed": True,
+            "native_step": "A14", "corners": [{"style": "typical", "attributed_measurements": contexts}]}})
+    assert [(row["status"], row["measurement"]) for row in rows([own, sweep_point])] == [("PASS", "vout")]
+    # Without the row's own measurement the other context still leaves it NOT_MEASURED.
+    assert [row["status"] for row in rows([sweep_point])] == ["NOT_MEASURED"]
+
+
 @pytest.mark.parametrize("name", sorted(analog.BRANCHES))
 def test_each_analog_die_branch_reports_missing_native_products(tmp_path, name):
     project = project_at(tmp_path)
