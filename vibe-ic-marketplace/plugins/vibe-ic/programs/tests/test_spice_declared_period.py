@@ -117,7 +117,8 @@ def test_current_producer_uses_setup_not_correlation(tmp_path, monkeypatch, peri
     monkeypatch.setattr(pst, 'native_sta_folder', lambda *a: folder)
     monkeypatch.setattr(pst, 'worst_setup_corner', lambda *a: 'typ')
     monkeypatch.setattr(pst, 'prepare_arm', lambda *a, **k: {
-        'prepared': [{}], 'cells': {'cell_view': {'view': 'native'}}, 'spef': 'fixture.spef'})
+        'prepared': [{'parsed': {'start_row': {'pin': 'a', 'tr': '^'},
+                                'rows': [{'pin': 'z', 'tr': '^'}]}, 'deck': 'fixture.sp'}], 'cells': {'cell_view': {'view': 'native'}}, 'spef': 'fixture.spef'})
     monkeypatch.setattr(pst, 'mutate_spef', lambda *a: {'path': 'mutated.spef'})
     requalification = []
     def simulate(arm, *, characterize=True):
