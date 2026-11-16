@@ -1,0 +1,4620 @@
+{
+ "pdk": "ihp-sg13g2",
+ "manual": {
+  "title": "SG13G2 Process Layout Rules (IHP Open Source)",
+  "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf",
+  "revision": "Rev. 0.4 (2024-12-19)"
+ },
+ "decks": [
+  {
+   "name": "klayout",
+   "runset": "libs.tech/klayout/tech/drc/ihp-sg13g2.drc (+ rule_decks/density.drc via KLayout.Density)",
+   "selection_in_signoff": "LibreLane KLayout.DRC with PDK KLAYOUT_DRC_DEFINES {no_recommended: true, run_mode: deep}, tables=main (FEOL/BEOL/offgrid/angle/pin/forbidden on, RECOMMENDED off, sg13g2_maximal.drc and antenna.drc not run); KLayout.Density with density.drc (flow step 89 = flow109 D65)",
+   "image": "ghcr.io/vibeic/vibeic-eda:0.4.98"
+  },
+  {
+   "name": "magic",
+   "runset": "libs.tech/magic/ihp-sg13g2.tech (drc section from ihp-sg13g2-drc.tech)",
+   "selection_in_signoff": "drc style drc(full) (LibreLane Magic.DRC, MAGIC_DRC_USE_GDS=true)",
+   "image": "ghcr.io/vibeic/vibeic-eda:0.4.98"
+  }
+ ],
+ "summary": {
+  "total": 333,
+  "deck": 231,
+  "added": 0,
+  "review": 102
+ },
+ "status": "PARTIAL: stopped on coordinator directive; entries whose notes start with UNFINISHED are not final.",
+ "rules": [
+  {
+   "id": "NW.a",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell width",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.a@L73"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.b",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell space or notch (same net). NWell regions separated by less than this value will be merged.",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NW.b",
+    "magic:NW.b@L76"
+   ]
+  },
+  {
+   "id": "NW.b1",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. PWell width between NWell regions (different net) (Note 3)",
+   "value": "1.80",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NW.b1"
+   ]
+  },
+  {
+   "id": "NW.c",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell enclosure of P+Activ not inside ThickGateOx",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.c@L80",
+    "magic:NW.c@L87"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.c1",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell enclosure of P+Activ inside ThickGateOx",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.c1@L93"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Section 8.1.1 re-prints NW.c1: 'Min. NWell enclosure of P+Activ inside ThickGateOx inside DigiBnd' value 0.31 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.c1, NW.c1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.d",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell space to external N+Activ not inside ThickGateOx",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.d@L83",
+    "magic:NW.d@L89"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.d1",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell space to external N+Activ inside ThickGateOx",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.d1@L95"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Section 8.1.1 re-prints NW.d1: 'Min. NWell space to external N+Activ inside ThickGateOx inside DigiBnd' value 0.31 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.d1, NW.d1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.e",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell enclosure of NWell tie surrounded entirely by NWell in N+Activ not inside ThickGateOx",
+   "value": "0.24",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.e@L97"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.e1",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell enclosure of NWell tie surrounded entirely by NWell in N+Activ inside ThickGateOx",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.e1@L105",
+    "magic:NW.e1@L112"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Section 8.1.1 re-prints NW.e1: 'Min. NWell enclosure of NWell tie surrounded entirely by NWell in N+Activ inside ThickGateOx inside DigiBnd' value 0.24 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.e1, NW.e1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.f",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell space to substrate tie in P+Activ not inside ThickGateOx",
+   "value": "0.24",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NW.f@L101"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NW.f1",
+   "section": "5.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=19",
+   "text": "Min. NWell space to substrate tie in P+Activ inside ThickGateOx",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NW.f1",
+    "klayout:NW.f1.digibnd",
+    "magic:NW.f1@L103"
+   ],
+   "notes": "Section 8.1.1 re-prints NW.f1: 'Min. NWell space to substrate tie in P+Activ inside ThickGateOx inside DigiBnd' value 0.24 (defining table 5.1 value 0.62)."
+  },
+  {
+   "id": "PWB.a",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Min. PWell:block width",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:PWB.a@L118",
+    "magic:PWB.a@L119"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits PWB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "PWB.b",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Min. PWell:block space or notch",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits PWB.b; manual: 'Min. PWell:block space or notch'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits PWB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "PWB.c",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Min. PWell:block space to NWell",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:PWB.c@L120"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits PWB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "PWB.d",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Overlap of PWell:block and NWell is allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "ambiguous",
+    "reason": "No signoff deck emits PWB.d; manual: 'Overlap of PWell:block and NWell is allowed'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged."
+  },
+  {
+   "id": "PWB.e",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Min. PWell:block space to (N+Activ not inside ThickGateOx) in PWell",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:PWB.e",
+    "magic:PWB.e@L122"
+   ]
+  },
+  {
+   "id": "PWB.e1",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Min. PWell:block space to (N+Activ inside ThickGateOx) in PWell",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:PWB.e1",
+    "magic:PWB.e1@L124"
+   ]
+  },
+  {
+   "id": "PWB.f",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Min. PWell:block space to (P+Activ not inside ThickGateOx) in PWell",
+   "value": "0.24",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:PWB.f",
+    "magic:PWB.f@L126",
+    "magic:PWB.f@L128"
+   ]
+  },
+  {
+   "id": "PWB.f1",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=21",
+   "text": "Min. PWell:block space to (P+Activ inside ThickGateOx) in PWell",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:PWB.f1"
+   ]
+  },
+  {
+   "id": "NBL.a",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=22",
+   "text": "Min. nBuLay width",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:NBL.a@L35"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NBL.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NBL.b",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=22",
+   "text": "Min. nBuLay space or notch (same net)",
+   "value": "1.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NBL.b",
+    "magic:NBL.b@L36"
+   ]
+  },
+  {
+   "id": "NBL.c",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=22",
+   "text": "Min. PWell width between nBuLay regions (different net) (Note 1)",
+   "value": "3.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NBL.c"
+   ]
+  },
+  {
+   "id": "NBL.d",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=22",
+   "text": "Min. PWell width between nBuLay and NWell (different net) (Note 1)",
+   "value": "2.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NBL.d",
+    "magic:NBL.d@L40"
+   ]
+  },
+  {
+   "id": "NBL.e",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=22",
+   "text": "Min. nBuLay space to unrelated N+Activ",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NBL.e",
+    "magic:NBL.e@L42"
+   ]
+  },
+  {
+   "id": "NBL.f",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=22",
+   "text": "Min. nBuLay space to unrelated P+Activ",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:NBL.f",
+    "magic:NBL.f@L44"
+   ]
+  },
+  {
+   "id": "NBLB.a",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=23",
+   "text": "Min. nBuLay:block width",
+   "value": "1.50",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits NBLB.a; manual: 'Min. nBuLay:block width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NBLB.b",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=23",
+   "text": "Min. nBuLay:block space or notch",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits NBLB.b; manual: 'Min. nBuLay:block space or notch'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NBLB.c",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=23",
+   "text": "Min. nBuLay enclosure of nBuLay:block",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits NBLB.c; manual: 'Min. nBuLay enclosure of nBuLay:block'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "NBLB.d",
+   "section": "5.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=23",
+   "text": "Min. nBuLay:block space to unrelated nBuLay",
+   "value": "1.50",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits NBLB.d; manual: 'Min. nBuLay:block space to unrelated nBuLay'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Act.a",
+   "section": "5.5",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=24",
+   "text": "Min. Activ width",
+   "value": "0.15",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Act.a",
+    "magic:Act.a@L139"
+   ]
+  },
+  {
+   "id": "Act.b",
+   "section": "5.5",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=24",
+   "text": "Min. Activ space or notch",
+   "value": "0.21",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Act.b",
+    "magic:Act.b@L140"
+   ]
+  },
+  {
+   "id": "Act.c",
+   "section": "5.5",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=24",
+   "text": "Min. Activ drain/source extension",
+   "value": "0.23",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Act.c@L143",
+    "magic:Act.c@L144",
+    "magic:Act.c@L145",
+    "magic:Act.c@L146"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Act.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Act.d",
+   "section": "5.5",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=24",
+   "text": "Min. Activ area (µm²)",
+   "value": "0.122",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Act.d@L148"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Act.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Act.e",
+   "section": "5.5",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=24",
+   "text": "Min. Activ enclosed area (µm²)",
+   "value": "0.15",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Act.e@L151"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Act.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "AFil.a",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Max. Activ:filler width",
+   "value": "5.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:AFil.a@L167"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "AFil.a1",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ:filler width",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:AFil.a1@L166"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "AFil.b",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ:filler space",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:AFil.b@L168"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "AFil.c",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ:filler space to Cont, GatPoly",
+   "value": "1.10",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.c",
+    "magic:AFil.c@L172",
+    "magic:AFil.c@L174",
+    "magic:AFil.c@L176"
+   ]
+  },
+  {
+   "id": "AFil.c1",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ:filler space to Activ",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.c1",
+    "magic:AFil.c1@L170"
+   ]
+  },
+  {
+   "id": "AFil.d",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ:filler space to NWell, nBuLay",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.d",
+    "magic:AFil.d@L178",
+    "magic:AFil.d@L180"
+   ]
+  },
+  {
+   "id": "AFil.e",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ:filler space to TRANS",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.e",
+    "magic:AFil.e@L182"
+   ]
+  },
+  {
+   "id": "AFil.g",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. global Activ density [%]",
+   "value": "35.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.g (density.drc)"
+   ]
+  },
+  {
+   "id": "AFil.g1",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Max. global Activ density [%]",
+   "value": "55.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.g1 (density.drc)"
+   ]
+  },
+  {
+   "id": "AFil.g2",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ coverage ratio for any 800 x 800 µm2 chip area [%]",
+   "value": "25.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.g2 (density.drc)"
+   ]
+  },
+  {
+   "id": "AFil.g3",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Max. Activ coverage ratio for any 800 x 800 µm2 chip area [%]",
+   "value": "65.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.g3 (density.drc)"
+   ]
+  },
+  {
+   "id": "AFil.i",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. Activ:filler space to edges of PWell:block",
+   "value": "1.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:AFil.i@L130",
+    "magic:AFil.i@L132",
+    "magic:AFil.i@L184"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.i; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "AFil.j",
+   "section": "5.6",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=25",
+   "text": "Min. nSD:block and SalBlock enclosure of Activ:filler inside PWell:block",
+   "value": "0.25",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:AFil.j"
+   ]
+  },
+  {
+   "id": "TGO.a",
+   "section": "5.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=26",
+   "text": "Min. ThickGateOx extension over Activ",
+   "value": "0.27",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits TGO.a; manual: 'Min. ThickGateOx extension over Activ'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits TGO.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TGO.b",
+   "section": "5.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=26",
+   "text": "Min. space between ThickGateOx and Activ outside thick gate oxide region",
+   "value": "0.27",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits TGO.b; manual: 'Min. space between ThickGateOx and Activ outside thick gate oxide region'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits TGO.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TGO.c",
+   "section": "5.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=26",
+   "text": "Min. ThickGateOx extension over GatPoly over Activ",
+   "value": "0.34",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TGO.c@L816",
+    "magic:TGO.c@L818"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TGO.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TGO.d",
+   "section": "5.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=26",
+   "text": "Min. space between ThickGateOx and GatPoly over Activ outside thick gate oxide region",
+   "value": "0.34",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TGO.d@L820",
+    "magic:TGO.d@L822"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TGO.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TGO.e",
+   "section": "5.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=26",
+   "text": "Min. ThickGateOx space (merge if less than this value)",
+   "value": "0.86",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits TGO.e; manual: 'Min. ThickGateOx space (merge if less than this value)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits TGO.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TGO.f",
+   "section": "5.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=26",
+   "text": "Min. ThickGateOx width",
+   "value": "0.86",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TGO.f"
+   ]
+  },
+  {
+   "id": "Gat.a",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly width",
+   "value": "0.13",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Gat.a",
+    "magic:Gat.a@L238"
+   ]
+  },
+  {
+   "id": "Gat.a1",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly width for channel length of 1.2 V NFET",
+   "value": "0.13",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Gat.a1"
+   ]
+  },
+  {
+   "id": "Gat.a2",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly width for channel length of 1.2 V PFET",
+   "value": "0.13",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Gat.a2"
+   ]
+  },
+  {
+   "id": "Gat.a3",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly width for channel length of 3.3 V NFET",
+   "value": "0.45",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Gat.a3@L219",
+    "magic:Gat.a3@L798",
+    "magic:Gat.a3@L801",
+    "magic:Gat.a3@L807"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.a3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Gat.a4",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly width for channel length of 3.3 V PFET",
+   "value": "0.40",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Gat.a4@L810"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.a4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Gat.b",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly space or notch",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Gat.b",
+    "magic:Gat.b@L239"
+   ]
+  },
+  {
+   "id": "Gat.b1",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. space between unrelated 3.3 V GatPoly over Activ regions",
+   "value": "0.25",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Gat.b1; manual: 'Min. space between unrelated 3.3 V GatPoly over Activ regions'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Gat.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Gat.c",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly extension over Activ (end cap)",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Gat.c@L247",
+    "magic:Gat.c@L249",
+    "magic:Gat.c@L251"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Gat.d",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly space to Activ",
+   "value": "0.07",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Gat.d",
+    "magic:Gat.d@L241"
+   ]
+  },
+  {
+   "id": "Gat.e",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly area (µm²)",
+   "value": "0.09",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Gat.e@L259"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Gat.f",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "45-degree and 90-degree angles for GatPoly on Activ area are not allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Gat.f@L244"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Gat.g",
+   "section": "5.8",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=27",
+   "text": "Min. GatPoly width for 45-degree bent shapes if the bend GatPoly length is > 0.39 µm",
+   "value": "0.16",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Gat.g",
+    "magic:Gat.g@L257"
+   ]
+  },
+  {
+   "id": "GFil.a",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Max. GatPoly:filler width",
+   "value": "5.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:GFil.a@L264"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "GFil.b",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Min. GatPoly:filler width",
+   "value": "0.70",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:GFil.b@L263"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "GFil.c",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Min. GatPoly:filler space",
+   "value": "0.80",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:GFil.c@L265"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "GFil.d",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Min. GatPoly:filler space to Activ, GatPoly, Cont, pSD, nSD:block, SalBlock",
+   "value": "1.10",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:GFil.d",
+    "magic:GFil.d@L268"
+   ]
+  },
+  {
+   "id": "GFil.e",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Min. GatPoly:filler space to NWell, nBuLay",
+   "value": "1.10",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:GFil.e",
+    "magic:GFil.e@L270",
+    "magic:GFil.e@L272",
+    "magic:GFil.e@L274",
+    "magic:GFil.e@L276"
+   ]
+  },
+  {
+   "id": "GFil.f",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Min. GatPoly:filler space to TRANS",
+   "value": "1.10",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:GFil.f@L278"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "GFil.g",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Min. global GatPoly density [%]",
+   "value": "15.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:GFil.g (density.drc)"
+   ]
+  },
+  {
+   "id": "GFil.i",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Max. GatPoly:nofill area (µm²)",
+   "value": "400 x 400",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:GFil.i"
+   ]
+  },
+  {
+   "id": "GFil.j",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=28",
+   "text": "Min. GatPoly:filler extension over Activ:filler (end cap)",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:GFil.j@L280"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.a",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD width",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.a; manual: 'Min. pSD width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.b",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD space or notch (Note 1)",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.b; manual: 'Min. pSD space or notch (Note 1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.c",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD enclosure of P+Activ in NWell",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.c; manual: 'Min. pSD enclosure of P+Activ in NWell'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.c1",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD enclosure of P+Activ in PWell",
+   "value": "0.03",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:pSD.c1"
+   ]
+  },
+  {
+   "id": "pSD.d",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD space to unrelated N+Activ in PWell",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.d; manual: 'Min. pSD space to unrelated N+Activ in PWell'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.d1",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD space to N+Activ in NWell",
+   "value": "0.03",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.d1; manual: 'Min. pSD space to N+Activ in NWell'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.e",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD overlap of Activ at one position when forming abutted substrate tie (Note 2)",
+   "value": "0.30",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:pSD.e@L190",
+    "magic:pSD.e@L193"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.f",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. Activ extension over pSD at one position when forming abutted NWell tie (Note 2)",
+   "value": "0.30",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.f; manual: 'Min. Activ extension over pSD at one position when forming abutted NWell tie (Note 2)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.g",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. N+Activ or P+Activ area (µm²) when forming abutted tie (Note 2)",
+   "value": "0.09",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:pSD.g@L189"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.i",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD enclosure of PFET gate not inside ThickGateOx",
+   "value": "0.30",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:pSD.i@L197",
+    "magic:pSD.i@L199",
+    "magic:pSD.i@L202",
+    "magic:pSD.i@L212"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.i; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.i1",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD enclosure of PFET gate inside ThickGateOx",
+   "value": "0.40",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:pSD.i1@L200",
+    "magic:pSD.i1@L213"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.i1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.j",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD space to NFET gate not inside ThickGateOx",
+   "value": "0.30",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:pSD.j@L204",
+    "magic:pSD.j@L206",
+    "magic:pSD.j@L215"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.j1",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD space to NFET gate inside ThickGateOx",
+   "value": "0.40",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:pSD.j1@L208",
+    "magic:pSD.j1@L216"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.j1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.k",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD area (µm²)",
+   "value": "0.25",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.k; manual: 'Min. pSD area (µm²)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.k; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.l",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD enclosed area (µm²)",
+   "value": "0.25",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.l; manual: 'Min. pSD enclosed area (µm²)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.l; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.m",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD space to n-type poly resistors",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:pSD.m@L854"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.m; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "pSD.n",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=29",
+   "text": "Min. pSD enclosure of p-type poly resistors",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits pSD.n; manual: 'Min. pSD enclosure of p-type poly resistors'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.n; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nSDB.a",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=31",
+   "text": "Min. nSD:block width",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits nSDB.a; manual: 'Min. nSD:block width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nSDB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nSDB.b",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=31",
+   "text": "Min. nSD:block space or notch",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits nSDB.b; manual: 'Min. nSD:block space or notch'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nSDB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nSDB.c",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=31",
+   "text": "Min. nSD:block space to pSD",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:nSDB.c@L224",
+    "magic:nSDB.c@L226",
+    "magic:nSDB.c@L228",
+    "magic:nSDB.c@L230"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nSDB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nSDB.d",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=31",
+   "text": "Overlap of nSD:block and pSD is allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "ambiguous",
+    "reason": "No signoff deck emits nSDB.d; manual: 'Overlap of nSD:block and pSD is allowed'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged."
+  },
+  {
+   "id": "nSDB.e",
+   "section": "5.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=31",
+   "text": "Min. nSD:block space to Cont (Note 1)",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits nSDB.e; manual: 'Min. nSD:block space to Cont (Note 1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nSDB.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "EXTB.a",
+   "section": "5.12",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=32",
+   "text": "Min. EXTBlock width",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits EXTB.a; manual: 'Min. EXTBlock width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits EXTB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "EXTB.b",
+   "section": "5.12",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=32",
+   "text": "Min. EXTBlock space or notch",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits EXTB.b; manual: 'Min. EXTBlock space or notch'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits EXTB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "EXTB.c",
+   "section": "5.12",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=32",
+   "text": "Min. EXTBlock space to pSD",
+   "value": "0.31",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:EXTB.c@L862"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits EXTB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Sal.a",
+   "section": "5.13",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=33",
+   "text": "Min. SalBlock width",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Sal.a; manual: 'Min. SalBlock width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Sal.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Sal.b",
+   "section": "5.13",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=33",
+   "text": "Min. SalBlock space or notch",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Sal.b@L856"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Sal.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Sal.c",
+   "section": "5.13",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=33",
+   "text": "Min. SalBlock extension over Activ or GatPoly",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Sal.c@L873",
+    "magic:Sal.c@L875",
+    "magic:Sal.c@L878",
+    "magic:Sal.c@L880",
+    "magic:Sal.c@L883",
+    "magic:Sal.c@L885",
+    "magic:Sal.c@L891",
+    "magic:Sal.c@L893"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Sal.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Sal.d",
+   "section": "5.13",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=33",
+   "text": "Min. SalBlock space to unrelated Activ or GatPoly",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Sal.d@L888"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Sal.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Sal.e",
+   "section": "5.13",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=33",
+   "text": "Min. SalBlock space to Cont",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Sal.e; manual: 'Min. SalBlock space to Cont'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Sal.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Cnt.a",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. and max. Cont width",
+   "value": "0.16",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Cnt.a",
+    "magic:Cnt.a@L289",
+    "magic:Cnt.a@L290",
+    "magic:Cnt.a@L291",
+    "magic:Cnt.a@L292",
+    "magic:Cnt.a@L293",
+    "magic:Cnt.a@L294",
+    "magic:Cnt.a@L295",
+    "magic:Cnt.a@L296",
+    "magic:Cnt.a@L298",
+    "magic:Cnt.a@L299",
+    "magic:Cnt.a@L300",
+    "magic:Cnt.a@L301",
+    "magic:Cnt.a@L303",
+    "magic:Cnt.a@L304",
+    "magic:Cnt.a@L305",
+    "magic:Cnt.a@L306",
+    "magic:Cnt.a@L308"
+   ]
+  },
+  {
+   "id": "Cnt.b",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. Cont space",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Cnt.b",
+    "magic:Cnt.b@L319",
+    "magic:Cnt.b@L321",
+    "magic:Cnt.b@L323",
+    "magic:Cnt.b@L325"
+   ]
+  },
+  {
+   "id": "Cnt.b1",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. Cont space in a contact array of more than 4 rows and more then 4 columns (Note 1)",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Cnt.b1; manual: 'Min. Cont space in a contact array of more than 4 rows and more then 4 columns (Note 1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Cnt.c",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. Activ enclosure of Cont",
+   "value": "0.07",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Cnt.c",
+    "klayout:Cnt.c.digibnd",
+    "magic:Cnt.c@L337",
+    "magic:Cnt.c@L339",
+    "magic:Cnt.c@L341",
+    "magic:Cnt.c@L344",
+    "magic:Cnt.c@L346",
+    "magic:Cnt.c@L348",
+    "magic:Cnt.c@L350",
+    "magic:Cnt.c@L352",
+    "magic:Cnt.c@L354",
+    "magic:Cnt.c@L358",
+    "magic:Cnt.c@L360",
+    "magic:Cnt.c@L362",
+    "magic:Cnt.c@L365",
+    "magic:Cnt.c@L367",
+    "magic:Cnt.c@L369",
+    "magic:Cnt.c@L371"
+   ],
+   "notes": "Section 8.1.2 re-prints Cnt.c: 'Min. Activ enclosure of Cont inside DigiBnd' value 0.05 (defining table 5.14 value 0.07)."
+  },
+  {
+   "id": "Cnt.d",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. GatPoly enclosure of Cont",
+   "value": "0.07",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Cnt.d"
+   ]
+  },
+  {
+   "id": "Cnt.e",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. Cont on GatPoly space to Activ",
+   "value": "0.14",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Cnt.e",
+    "magic:Cnt.e@L328"
+   ]
+  },
+  {
+   "id": "Cnt.f",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. Cont on Activ space to GatPoly",
+   "value": "0.11",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Cnt.f@L331",
+    "magic:Cnt.f@L333"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Cnt.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Cnt.g",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Cont must be within Activ or GatPoly",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Cnt.g; manual: 'Cont must be within Activ or GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Cnt.g1",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. pSD space to Cont on nSD-Activ",
+   "value": "0.09",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Cnt.g1",
+    "magic:Cnt.g1@L392"
+   ]
+  },
+  {
+   "id": "Cnt.g2",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Min. pSD overlap of Cont on pSD-Activ",
+   "value": "0.09",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Cnt.g2",
+    "magic:Cnt.g2@L394"
+   ]
+  },
+  {
+   "id": "Cnt.h",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Cont must be covered with Metal1",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Cnt.h; manual: 'Cont must be covered with Metal1'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Cnt.j",
+   "section": "5.14",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=34",
+   "text": "Cont on GatPoly over Activ is not allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Cnt.j; manual: 'Cont on GatPoly over Activ is not allowed'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.a",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. and max. ContBar width",
+   "value": "0.16",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:CntB.a"
+   ]
+  },
+  {
+   "id": "CntB.a1",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. ContBar length",
+   "value": "0.34",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:CntB.a1"
+   ]
+  },
+  {
+   "id": "CntB.b",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. ContBar space",
+   "value": "0.28",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:CntB.b@L415"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits CntB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.b1",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. ContBar space with common run > 5 µm",
+   "value": "0.36",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:CntB.b1"
+   ]
+  },
+  {
+   "id": "CntB.b2",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. ContBar space to Cont",
+   "value": "0.22",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.b2; manual: 'Min. ContBar space to Cont'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.b2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.c",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. Activ enclosure of ContBar",
+   "value": "0.07",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.c; manual: 'Min. Activ enclosure of ContBar'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.d",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. GatPoly enclosure of ContBar",
+   "value": "0.07",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.d; manual: 'Min. GatPoly enclosure of ContBar'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.e",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. ContBar on GatPoly space to Activ",
+   "value": "0.14",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.e; manual: 'Min. ContBar on GatPoly space to Activ'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.f",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. ContBar on Activ space to GatPoly",
+   "value": "0.11",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.f; manual: 'Min. ContBar on Activ space to GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.g",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "ContBar must be within Activ or GatPoly",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.g; manual: 'ContBar must be within Activ or GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.g1",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. pSD space to ContBar on nSD-Activ",
+   "value": "0.09",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.g1; manual: 'Min. pSD space to ContBar on nSD-Activ'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.g1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.g2",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. pSD overlap of ContBar on pSD-Activ",
+   "value": "0.09",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.g2; manual: 'Min. pSD overlap of ContBar on pSD-Activ'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.g2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.h",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "ContBar must be covered with Metal1",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.h; manual: 'ContBar must be covered with Metal1'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "CntB.h1",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "Min. Metal1 enclosure of ContBar",
+   "value": "0.05",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:CntB.h1",
+    "magic:CntB.h1@L413"
+   ]
+  },
+  {
+   "id": "CntB.j",
+   "section": "5.15",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=35",
+   "text": "ContBar on GatPoly over Activ is not allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits CntB.j; manual: 'ContBar on GatPoly over Activ is not allowed'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "M1.a",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. Metal1 width",
+   "value": "0.16",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.a",
+    "magic:M1.a@L423"
+   ]
+  },
+  {
+   "id": "M1.b",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. Metal1 space or notch",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.b",
+    "magic:M1.b@L424"
+   ]
+  },
+  {
+   "id": "M1.c",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. Metal1 enclosure of Cont",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits M1.c; manual: 'Min. Metal1 enclosure of Cont'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "M1.c1",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. Metal1 endcap enclosure of Cont (Note 1)",
+   "value": "0.05",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:M1.c1@L377",
+    "magic:M1.c1@L379",
+    "magic:M1.c1@L381",
+    "magic:M1.c1@L383",
+    "magic:M1.c1@L385",
+    "magic:M1.c1@L387"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M1.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "M1.d",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. Metal1 area (µm²)",
+   "value": "0.09",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:M1.d@L426"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M1.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "M1.e",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. space of Metal1 lines if, at least one line is wider than 0.3 µm and the parallel run is more than 1.0 µm",
+   "value": "0.22",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.e",
+    "magic:M1.e@L436",
+    "magic:M1.e@L438"
+   ]
+  },
+  {
+   "id": "M1.f",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. space of Metal1 lines if, at least one line is wider than 10.0 µm and the parallel run is more than 10.0 µm",
+   "value": "0.60",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.f",
+    "magic:M1.f@L441",
+    "magic:M1.f@L443"
+   ]
+  },
+  {
+   "id": "M1.g",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. 45-degree bent Metal1 width if the bent metal length is > 0.5 µm",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.g",
+    "magic:M1.g@L430"
+   ]
+  },
+  {
+   "id": "M1.i",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. space of Metal1 lines of which at least one is bent by 45-degree",
+   "value": "0.22",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.i"
+   ]
+  },
+  {
+   "id": "M1.j",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Min. global Metal1 density [%]",
+   "value": "35.0",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.j (density.drc)"
+   ]
+  },
+  {
+   "id": "M1.k",
+   "section": "5.16",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=36",
+   "text": "Max. global Metal1 density [%]",
+   "value": "60.0",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1.k (density.drc)"
+   ]
+  },
+  {
+   "id": "Mn.a",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. Metal(n) width",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.a",
+    "klayout:M3.a",
+    "klayout:M4.a",
+    "klayout:M5.a",
+    "magic:M2.a@L482",
+    "magic:M3.a@L540",
+    "magic:M4.a@L598",
+    "magic:M5.a@L656"
+   ]
+  },
+  {
+   "id": "Mn.b",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. Metal(n) space or notch",
+   "value": "0.21",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.b",
+    "klayout:M3.b",
+    "klayout:M4.b",
+    "klayout:M5.b",
+    "magic:M2.b@L483",
+    "magic:M3.b@L541",
+    "magic:M4.b@L599",
+    "magic:M5.b@L657"
+   ]
+  },
+  {
+   "id": "Mn.c",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. Metal(n) enclosure of Via(n-1)",
+   "value": "0.005",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Mn.c; manual: 'Min. Metal(n) enclosure of Via(n-1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M2.c, M3.c, M4.c, M5.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Mn.c1",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. Metal(n) endcap enclosure of Via(n-1) (Note 1)",
+   "value": "0.05",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:M2.c1@L471",
+    "magic:M3.c1@L529",
+    "magic:M4.c1@L587",
+    "magic:M5.c1@L645"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M2.c1, M3.c1, M4.c1, M5.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Mn.d",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. Metal(n) area (µm²)",
+   "value": "0.144",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:M2.d@L484",
+    "magic:M3.d@L542",
+    "magic:M4.d@L600",
+    "magic:M5.d@L659"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M2.d, M3.d, M4.d, M5.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Mn.e",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. space of Metal(n) lines if, at least one line is wider than 0.39 µm and the parallel run is more than 1.0 µm",
+   "value": "0.24",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.e",
+    "klayout:M3.e",
+    "klayout:M4.e",
+    "klayout:M5.e",
+    "magic:M2.e@L494",
+    "magic:M2.e@L496",
+    "magic:M3.e@L552",
+    "magic:M3.e@L554",
+    "magic:M4.e@L610",
+    "magic:M4.e@L612",
+    "magic:M5.e@L669",
+    "magic:M5.e@L671"
+   ]
+  },
+  {
+   "id": "Mn.f",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. space of Metal(n) lines if, at least one line is wider than 10.0 µm and the parallel run is more than 10.0 µm",
+   "value": "0.60",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.f",
+    "klayout:M3.f",
+    "klayout:M4.f",
+    "klayout:M5.f",
+    "magic:M2.f@L499",
+    "magic:M2.f@L501",
+    "magic:M3.f@L557",
+    "magic:M3.f@L559",
+    "magic:M4.f@L615",
+    "magic:M4.f@L617",
+    "magic:M5.f@L674",
+    "magic:M5.f@L676"
+   ]
+  },
+  {
+   "id": "Mn.g",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. 45-degree bent Metal(n) width if the bent metal length is > 0.5 µm",
+   "value": "0.24",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.g",
+    "klayout:M3.g",
+    "klayout:M4.g",
+    "klayout:M5.g",
+    "magic:M2.g@L488",
+    "magic:M3.g@L546",
+    "magic:M4.g@L604",
+    "magic:M5.g@L663"
+   ]
+  },
+  {
+   "id": "Mn.i",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. space of Metal(n) lines of which at least one is bent by 45-degree",
+   "value": "0.24",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.i",
+    "klayout:M3.i",
+    "klayout:M4.i",
+    "klayout:M5.i"
+   ]
+  },
+  {
+   "id": "Mn.j",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Min. global Metal(n) density [%]",
+   "value": "35.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.j (density.drc)",
+    "klayout:M3.j (density.drc)",
+    "klayout:M4.j (density.drc)",
+    "klayout:M5.j (density.drc)"
+   ]
+  },
+  {
+   "id": "Mn.k",
+   "section": "5.17",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=37",
+   "text": "Max. global Metal(n) density [%]",
+   "value": "60.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M2.k (density.drc)",
+    "klayout:M3.k (density.drc)",
+    "klayout:M4.k (density.drc)",
+    "klayout:M5.k (density.drc)"
+   ]
+  },
+  {
+   "id": "MFil.a1",
+   "section": "5.18",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=38",
+   "text": "Min. Metal(n):filler width",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits MFil.a1; manual: 'Min. Metal(n):filler width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1Fil.a1, M2Fil.a1, M3Fil.a1, M4Fil.a1, M5Fil.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MFil.a2",
+   "section": "5.18",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=38",
+   "text": "Max. Metal(n):filler width",
+   "value": "5.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1Fil.a2",
+    "klayout:M2Fil.a2",
+    "klayout:M3Fil.a2",
+    "klayout:M4Fil.a2",
+    "klayout:M5Fil.a2"
+   ]
+  },
+  {
+   "id": "MFil.b",
+   "section": "5.18",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=38",
+   "text": "Min. Metal(n):filler space",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits MFil.b; manual: 'Min. Metal(n):filler space'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1Fil.b, M2Fil.b, M3Fil.b, M4Fil.b, M5Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MFil.c",
+   "section": "5.18",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=38",
+   "text": "Min. Metal(n):filler space to Metal(n)",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1Fil.c",
+    "klayout:M2Fil.c",
+    "klayout:M3Fil.c",
+    "klayout:M4Fil.c",
+    "klayout:M5Fil.c"
+   ]
+  },
+  {
+   "id": "MFil.d",
+   "section": "5.18",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=38",
+   "text": "Min. Metal(n):filler space to TRANS",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits MFil.d; manual: 'Min. Metal(n):filler space to TRANS'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1Fil.d, M2Fil.d, M3Fil.d, M4Fil.d, M5Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MFil.h",
+   "section": "5.18",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=38",
+   "text": "Min. Metal(n) and Metal(n):filler coverage ratio for any 800 x 800 µm2 chip area [%]",
+   "value": "25.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1Fil.h (density.drc)",
+    "klayout:M2Fil.h (density.drc)",
+    "klayout:M3Fil.h (density.drc)",
+    "klayout:M4Fil.h (density.drc)",
+    "klayout:M5Fil.h (density.drc)"
+   ]
+  },
+  {
+   "id": "MFil.k",
+   "section": "5.18",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=38",
+   "text": "Max. Metal(n) and Metal(n):filler coverage ratio for any 800 x 800 µm2 chip area [%]",
+   "value": "75.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:M1Fil.k (density.drc)",
+    "klayout:M2Fil.k (density.drc)",
+    "klayout:M3Fil.k (density.drc)",
+    "klayout:M4Fil.k (density.drc)",
+    "klayout:M5Fil.k (density.drc)"
+   ]
+  },
+  {
+   "id": "V1.a",
+   "section": "5.19",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=39",
+   "text": "Min. and max. Via1 width",
+   "value": "0.19",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:V1.a",
+    "magic:V1.a@L465"
+   ]
+  },
+  {
+   "id": "V1.b",
+   "section": "5.19",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=39",
+   "text": "Min. Via1 space",
+   "value": "0.22",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:V1.b",
+    "magic:V1.b@L466"
+   ]
+  },
+  {
+   "id": "V1.b1",
+   "section": "5.19",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=39",
+   "text": "Min. Via1 space in an array of more than 3 rows and more then 3 columns (Note 1)",
+   "value": "0.29",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits V1.b1; manual: 'Min. Via1 space in an array of more than 3 rows and more then 3 columns (Note 1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits V1.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "V1.c",
+   "section": "5.19",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=39",
+   "text": "Min. Metal1 enclosure of Via1",
+   "value": "0.01",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:V1.c",
+    "magic:V1.c@L467"
+   ]
+  },
+  {
+   "id": "V1.c1",
+   "section": "5.19",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=39",
+   "text": "Min. Metal1 endcap enclosure of Via1 (Note 2)",
+   "value": "0.05",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:V1.c1@L469"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits V1.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Vn.a",
+   "section": "5.20",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=40",
+   "text": "Min. and max. Via(n) width",
+   "value": "0.19",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:V2.a",
+    "klayout:V3.a",
+    "klayout:V4.a",
+    "magic:V2.a@L523",
+    "magic:V3.a@L581",
+    "magic:V4.a@L639"
+   ]
+  },
+  {
+   "id": "Vn.b",
+   "section": "5.20",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=40",
+   "text": "Min. Via(n) space",
+   "value": "0.22",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:V2.b",
+    "klayout:V3.b",
+    "klayout:V4.b",
+    "magic:V2.b@L525",
+    "magic:V3.b@L583",
+    "magic:V4.b@L641"
+   ]
+  },
+  {
+   "id": "Vn.b1",
+   "section": "5.20",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=40",
+   "text": "Min. Via(n) space in an array of more than 3 rows and more then 3 columns (Note 1)",
+   "value": "0.29",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Vn.b1; manual: 'Min. Via(n) space in an array of more than 3 rows and more then 3 columns (Note 1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits V2.b1, V3.b1, V4.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Vn.c",
+   "section": "5.20",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=40",
+   "text": "Min. Metal(n) enclosure of Via(n)",
+   "value": "0.005",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:V2.c",
+    "klayout:V3.c",
+    "klayout:V4.c"
+   ]
+  },
+  {
+   "id": "Vn.c1",
+   "section": "5.20",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=40",
+   "text": "Min. Metal(n) endcap enclosure of Via(n) (Note 2)",
+   "value": "0.05",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:V2.c1@L527",
+    "magic:V3.c1@L585",
+    "magic:V4.c1@L643"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits V2.c1, V3.c1, V4.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TV1.a",
+   "section": "5.21",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=41",
+   "text": "Min. and max. TopVia1 width",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV1.a",
+    "magic:TV1.a@L699",
+    "magic:TV1.a@L913"
+   ]
+  },
+  {
+   "id": "TV1.b",
+   "section": "5.21",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=41",
+   "text": "Min. TopVia1 space",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV1.b",
+    "magic:TV1.b@L701"
+   ]
+  },
+  {
+   "id": "TV1.c",
+   "section": "5.21",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=41",
+   "text": "Min. Metal5 enclosure of TopVia1",
+   "value": "0.10",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV1.c"
+   ]
+  },
+  {
+   "id": "TV1.d",
+   "section": "5.21",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=41",
+   "text": "Min. TopMetal1 enclosure of TopVia1",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV1.d",
+    "magic:TV1.d@L703"
+   ]
+  },
+  {
+   "id": "TM1.a",
+   "section": "5.22",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=42",
+   "text": "Min. TopMetal1 width",
+   "value": "1.64",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM1.a",
+    "magic:TM1.a@L714"
+   ]
+  },
+  {
+   "id": "TM1.b",
+   "section": "5.22",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=42",
+   "text": "Min. TopMetal1 space or notch",
+   "value": "1.64",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM1.b",
+    "magic:TM1.b@L715"
+   ]
+  },
+  {
+   "id": "TM1.c",
+   "section": "5.22",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=42",
+   "text": "Min. global TopMetal1 density [%]",
+   "value": "25.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM1.c (density.drc)"
+   ]
+  },
+  {
+   "id": "TM1.d",
+   "section": "5.22",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=42",
+   "text": "Max. global TopMetal1 density [%]",
+   "value": "70.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM1.d (density.drc)"
+   ]
+  },
+  {
+   "id": "TM1Fil.a",
+   "section": "5.23",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=43",
+   "text": "Min. TopMetal1:filler width",
+   "value": "5.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TM1Fil.a@L719"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TM1Fil.a1",
+   "section": "5.23",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=43",
+   "text": "Max. TopMetal1:filler width",
+   "value": "10.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM1Fil.a1",
+    "magic:TM1Fil.a1@L720"
+   ]
+  },
+  {
+   "id": "TM1Fil.b",
+   "section": "5.23",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=43",
+   "text": "Min. TopMetal1:filler space",
+   "value": "3.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TM1Fil.b@L721"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TM1Fil.c",
+   "section": "5.23",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=43",
+   "text": "Min. TopMetal1:filler space to TopMetal1",
+   "value": "3.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM1Fil.c",
+    "magic:TM1Fil.c@L722"
+   ]
+  },
+  {
+   "id": "TM1Fil.d",
+   "section": "5.23",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=43",
+   "text": "Min. TopMetal1:filler space to TRANS",
+   "value": "4.90",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TM1Fil.d@L724"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TV2.a",
+   "section": "5.24",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=44",
+   "text": "Min. and max. TopVia2 width",
+   "value": "0.90",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV2.a",
+    "magic:TV2.a@L737"
+   ]
+  },
+  {
+   "id": "TV2.b",
+   "section": "5.24",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=44",
+   "text": "Min. TopVia2 space",
+   "value": "1.06",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV2.b",
+    "magic:TV2.b@L739"
+   ]
+  },
+  {
+   "id": "TV2.c",
+   "section": "5.24",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=44",
+   "text": "Min. TopMetal1 enclosure of TopVia2",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV2.c"
+   ]
+  },
+  {
+   "id": "TV2.d",
+   "section": "5.24",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=44",
+   "text": "Min. TopMetal2 enclosure of TopVia2",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TV2.d"
+   ]
+  },
+  {
+   "id": "TM2.a",
+   "section": "5.25",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=45",
+   "text": "Min. TopMetal2 width",
+   "value": "2.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM2.a",
+    "magic:TM2.a@L749"
+   ]
+  },
+  {
+   "id": "TM2.b",
+   "section": "5.25",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=45",
+   "text": "Min. TopMetal2 space or notch",
+   "value": "2.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM2.b",
+    "magic:TM2.b@L752"
+   ]
+  },
+  {
+   "id": "TM2.bR",
+   "section": "5.25",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=45",
+   "text": "Min. space of TopMetal2 lines if, at least one line is wider than 5.0 µm and the parallel run is more than 50.0 µm (Note 1)",
+   "value": "5.00",
+   "kind": "guideline",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TM2.bR@L758"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. KLayout outputs TM2.bR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+  },
+  {
+   "id": "TM2.c",
+   "section": "5.25",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=45",
+   "text": "Min. global TopMetal2 density [%]",
+   "value": "25.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM2.c (density.drc)"
+   ]
+  },
+  {
+   "id": "TM2.d",
+   "section": "5.25",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=45",
+   "text": "Max. global TopMetal2 density [%]",
+   "value": "70.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM2.d (density.drc)"
+   ]
+  },
+  {
+   "id": "TM2Fil.a",
+   "section": "5.26",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=46",
+   "text": "Min. TopMetal2:filler width",
+   "value": "5.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TM2Fil.a@L765"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TM2Fil.a1",
+   "section": "5.26",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=46",
+   "text": "Max. TopMetal2:filler width",
+   "value": "10.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM2Fil.a1",
+    "magic:TM2Fil.a1@L766"
+   ]
+  },
+  {
+   "id": "TM2Fil.b",
+   "section": "5.26",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=46",
+   "text": "Min. TopMetal2:filler space",
+   "value": "3.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TM2Fil.b@L767"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "TM2Fil.c",
+   "section": "5.26",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=46",
+   "text": "Min. TopMetal2:filler space to TopMetal2",
+   "value": "3.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:TM2Fil.c",
+    "magic:TM2Fil.c@L768"
+   ]
+  },
+  {
+   "id": "TM2Fil.d",
+   "section": "5.26",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=46",
+   "text": "Min. TopMetal2:filler space to TRANS",
+   "value": "4.90",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:TM2Fil.d@L770"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pas.a",
+   "section": "5.27",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=47",
+   "text": "Min. Passiv width",
+   "value": "2.10",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pas.a"
+   ]
+  },
+  {
+   "id": "Pas.b",
+   "section": "5.27",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=47",
+   "text": "Min. Passiv space or notch",
+   "value": "3.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pas.b"
+   ]
+  },
+  {
+   "id": "Pas.c",
+   "section": "5.27",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=47",
+   "text": "Min. TopMetal2 enclosure of Passiv (Note 1)",
+   "value": "2.10",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pas.c",
+    "magic:Pas.c@L779"
+   ]
+  },
+  {
+   "id": "npnG2.a",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "NPN Substrate-Tie = Activ AND pSD",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "ambiguous",
+    "reason": "No signoff deck emits npnG2.a; manual: 'NPN Substrate-Tie = Activ AND pSD'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged."
+  },
+  {
+   "id": "npnG2.b",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "NPN Substrate-Tie must enclose TRANS",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits npnG2.b; manual: 'NPN Substrate-Tie must enclose TRANS'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npnG2.c",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "pSD enclosure of Activ inside NPN Substrate-Tie",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits npnG2.c; manual: 'pSD enclosure of Activ inside NPN Substrate-Tie'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npnG2.d",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Min. unrelated N+Activ, NWell, PWell:block, nBuLay, nSD:block space to TRANS",
+   "value": "1.21",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:npnG2.d@L957"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npnG2.d.NWell, npnG2.d.N_Activ, npnG2.d.PWell_block, npnG2.d.nBuLay, npnG2.d.nSD_block; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npnG2.d1",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Min. unrelated GatPoly space to TRANS",
+   "value": "0.90",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:npnG2.d1@L959",
+    "magic:npnG2.d1@L961"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npnG2.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npnG2.d2",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Min. unrelated SalBlock space to TRANS",
+   "value": "0.90",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits npnG2.d2; manual: 'Min. unrelated SalBlock space to TRANS'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.d2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npnG2.e",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Min. unrelated Cont space to TRANS",
+   "value": "0.27",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits npnG2.e; manual: 'Min. unrelated Cont space to TRANS'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npnG2.f",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "NPN Substrate-Ties are allowed to overlap each other",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "ambiguous",
+    "reason": "No signoff deck emits npnG2.f; manual: 'NPN Substrate-Ties are allowed to overlap each other'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged."
+  },
+  {
+   "id": "npn13G2.a",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Min. and max. npn13G2 emitter length",
+   "value": "0.90",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:npn13G2.a@L941",
+    "magic:npn13G2.a@L942"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npn13G2.bR",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Max. recommended total number of npn13G2 emitters per chip",
+   "value": "4000",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits npn13G2.bR; manual: 'Max. recommended total number of npn13G2 emitters per chip'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs npn13G2.bR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+  },
+  {
+   "id": "npn13G2L.a",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Min. npn13G2L emitter length",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:npn13G2L.a@L948"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2L.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npn13G2L.b",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Max. npn13G2L emitter length",
+   "value": "2.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:npn13G2L.b@L947"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2L.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npn13G2L.cR",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Max. recommended total number of npn13G2L emitters per chip",
+   "value": "800",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits npn13G2L.cR; manual: 'Max. recommended total number of npn13G2L emitters per chip'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs npn13G2L.cR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+  },
+  {
+   "id": "npn13G2V.a",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Min. npn13G2V emitter length",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:npn13G2V.a@L954"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2V.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npn13G2V.b",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Max. npn13G2V emitter length",
+   "value": "5.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:npn13G2V.b@L953"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2V.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "npn13G2V.cR",
+   "section": "6.1.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=49",
+   "text": "Max. recommended total number of npn13G2V emitters per chip",
+   "value": "800",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits npn13G2V.cR; manual: 'Max. recommended total number of npn13G2V emitters per chip'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs npn13G2V.cR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+  },
+  {
+   "id": "Rsil.a",
+   "section": "6.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=51",
+   "text": "Min. GatPoly width",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rsil.a@L829"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rsil.b",
+   "section": "6.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=51",
+   "text": "Min. RES space to Cont",
+   "value": "0.12",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rsil.b@L830"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rsil.c",
+   "section": "6.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=51",
+   "text": "Min. RES extension over GatPoly",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Rsil.c; manual: 'Min. RES extension over GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rsil.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rsil.d",
+   "section": "6.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=51",
+   "text": "Min. pSD space to GatPoly",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rsil.d@L834",
+    "magic:Rsil.d@L836"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rsil.e",
+   "section": "6.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=51",
+   "text": "Min. EXTBlock enclosure of GatPoly",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Rsil.e; manual: 'Min. EXTBlock enclosure of GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rsil.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rsil.f",
+   "section": "6.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=51",
+   "text": "Min. RES length",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rsil.f@L832"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rppd.a",
+   "section": "6.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=52",
+   "text": "Min. GatPoly width",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rppd.a@L844"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rppd.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rppd.b",
+   "section": "6.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=52",
+   "text": "Min. pSD enclosure of GatPoly",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Rppd.b; manual: 'Min. pSD enclosure of GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rppd.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rppd.c",
+   "section": "6.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=52",
+   "text": "Min. and max. SalBlock space to Cont",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rppd.c@L845"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rppd.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rppd.d",
+   "section": "6.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=52",
+   "text": "Min. EXTBlock enclosure of GatPoly",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Rppd.d; manual: 'Min. EXTBlock enclosure of GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rppd.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rppd.e",
+   "section": "6.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=52",
+   "text": "Min. SalBlock length",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rppd.e@L847"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rppd.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rhi.a",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=53",
+   "text": "Min. GatPoly width",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rhi.a@L849"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rhi.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rhi.b",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=53",
+   "text": "pSD and nSD are identical (Note 1)",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Rhi.b; manual: 'pSD and nSD are identical (Note 1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rhi.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rhi.c",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=53",
+   "text": "Min. pSD and nSD enclosure of GatPoly",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Rhi.c; manual: 'Min. pSD and nSD enclosure of GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rhi.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rhi.d",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=53",
+   "text": "Min. and max. SalBlock space to Cont",
+   "value": "0.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rhi.d@L850"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rhi.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rhi.e",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=53",
+   "text": "Min. EXTBlock enclosure of GatPoly",
+   "value": "0.18",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Rhi.e; manual: 'Min. EXTBlock enclosure of GatPoly'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rhi.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Rhi.f",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=53",
+   "text": "Min. SalBlock length",
+   "value": "0.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Rhi.f@L852"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rhi.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nmosi.b",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=54",
+   "text": "Min. nBuLay enclosure of Iso-PWell-Activ (Note 1)",
+   "value": "1.24",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:nmosi.b@L52"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nmosi.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nmosi.c",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=54",
+   "text": "Min. NWell space to Iso-PWell-Activ",
+   "value": "0.39",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:nmosi.c@L54"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nmosi.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nmosi.d",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=54",
+   "text": "Min. NWell-nBuLay width forming an unbroken ring around any Iso-PWell-Activ (Note 2)",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:nmosi.d@L60"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nmosi.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nmosi.f",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=54",
+   "text": "Min. nSD:block width to separate ptap in nmosi",
+   "value": "0.62",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits nmosi.f; manual: 'Min. nSD:block width to separate ptap in nmosi'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nmosi.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "nmosi.g",
+   "section": "6.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=54",
+   "text": "Min. SalBlock overlap of nSD:block over Activ",
+   "value": "0.15",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits nmosi.g; manual: 'Min. SalBlock overlap of nSD:block over Activ'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nmosi.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Sdiod.a",
+   "section": "6.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=56",
+   "text": "Min. and max. PWell:block enclosure of ContBar",
+   "value": "0.25",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Sdiod.a; manual: 'Min. and max. PWell:block enclosure of ContBar'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Sdiod.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Sdiod.b",
+   "section": "6.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=56",
+   "text": "Min. and max. nSD:block enclosure of ContBar",
+   "value": "0.40",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Sdiod.b"
+   ]
+  },
+  {
+   "id": "Sdiod.c",
+   "section": "6.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=56",
+   "text": "Min. and max. SalBlock enclosure of ContBar",
+   "value": "0.45",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Sdiod.c",
+    "magic:Sdiod.c@L976"
+   ]
+  },
+  {
+   "id": "Sdiod.d",
+   "section": "6.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=56",
+   "text": "Min. and max. ContBar width inside nBuLay",
+   "value": "0.30",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Sdiod.d",
+    "magic:Sdiod.d@L971",
+    "magic:Sdiod.d@L972"
+   ]
+  },
+  {
+   "id": "Sdiod.e",
+   "section": "6.7",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=56",
+   "text": "Min. and max. ContBar length inside nBuLay",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Sdiod.e",
+    "magic:Sdiod.e@L973",
+    "magic:Sdiod.e@L974"
+   ]
+  },
+  {
+   "id": "Pad.aR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. recommended Pad width",
+   "value": "30.00",
+   "kind": "guideline",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Pad.aR@L988"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.aR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.a1",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Max. Pad width",
+   "value": "150.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Pad.a1@L989"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.bR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. recommended Pad space",
+   "value": "8.40",
+   "kind": "guideline",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Pad.bR@L990"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.bR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.d",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. Pad space to EdgeSeal",
+   "value": "7.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Pad.d@L991"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.dR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. recommended Pad to EdgeSeal space (Note 1)",
+   "value": "25.00",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Pad.dR; manual: 'Min. recommended Pad to EdgeSeal space (Note 1)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.dR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.d1R",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. recommended Pad to Activ (inside chip area) space",
+   "value": "11.20",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Pad.d1R; manual: 'Min. recommended Pad to Activ (inside chip area) space'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.d1R; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.eR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. recommended Metal(n), TopMetal1, TopMetal2 exit width",
+   "value": "7.00",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Pad.eR; manual: 'Min. recommended Metal(n), TopMetal1, TopMetal2 exit width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged."
+  },
+  {
+   "id": "Pad.fR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. recommended Metal(n), TopMetal1, TopMetal2 exit length",
+   "value": "7.00",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Pad.fR; manual: 'Min. recommended Metal(n), TopMetal1, TopMetal2 exit length'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs Pad.fR_M1, Pad.fR_M2, Pad.fR_M3, Pad.fR_M4, Pad.fR_M5, Pad.fR_TM1, Pad.fR_TM2 exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+  },
+  {
+   "id": "Pad.gR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "Min. recommended TopMetal1 (within dfpad) enclosure of TopVia2",
+   "value": "1.40",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Pad.gR; manual: 'Min. recommended TopMetal1 (within dfpad) enclosure of TopVia2'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.gR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.i",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "dfpad without TopMetal2 not allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pad.i"
+   ]
+  },
+  {
+   "id": "Pad.jR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "No devices under Pad allowed (Note 2)",
+   "value": "",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Pad.jR; manual: 'No devices under Pad allowed (Note 2)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.jR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Pad.kR",
+   "section": "6.9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=58",
+   "text": "TopVia2 under Pad not allowed (Note 3)",
+   "value": "",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Pad.kR; manual: 'TopVia2 under Pad not allowed (Note 3)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.kR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Padb.a",
+   "section": "6.9.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=59",
+   "text": "SBumpPad size",
+   "value": "60.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padb.a",
+    "magic:Padb.a@L993",
+    "magic:Padb.a@L994"
+   ]
+  },
+  {
+   "id": "Padb.b",
+   "section": "6.9.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=59",
+   "text": "Min. SBumpPad space",
+   "value": "70.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padb.b",
+    "magic:Padb.b@L995"
+   ]
+  },
+  {
+   "id": "Padb.c",
+   "section": "6.9.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=59",
+   "text": "Min. TopMetal2 (within dfpad) enclosure of SBumpPad",
+   "value": "10.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padb.c",
+    "magic:Padb.c@L777"
+   ]
+  },
+  {
+   "id": "Padb.d",
+   "section": "6.9.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=59",
+   "text": "Min. SBumpPad space to EdgeSeal",
+   "value": "50.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padb.d",
+    "magic:Padb.d@L996"
+   ]
+  },
+  {
+   "id": "Padb.e",
+   "section": "6.9.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=59",
+   "text": "Min. SBumpPad pitch (Note 1)",
+   "value": "130.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Manual prints 'Min. SBumpPad pitch' 130.00 with Note 1 'This rule is not checked during DRC'; no signoff deck emits Padb.e."
+   }
+  },
+  {
+   "id": "Padb.f",
+   "section": "6.9.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=59",
+   "text": "Allowed passivation opening shape (Note 1)",
+   "value": "Octagon Circle",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padb.f"
+   ],
+   "notes": "Manual Note 1 says 'This rule is not checked during DRC', but the KLayout deck emits Padb.f (non-circle/non-octagon SBumpPad)."
+  },
+  {
+   "id": "Padc.a",
+   "section": "6.9.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=61",
+   "text": "CuPillarPad size",
+   "value": "Table 6.1",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padc.a",
+    "magic:Padc.a@L1000",
+    "magic:Padc.a@L999"
+   ],
+   "notes": "KLayout Padc.a checks only the minimum size 35 um (smallest Table 6.1 column), not that the opening is one of the tabulated sizes."
+  },
+  {
+   "id": "Padc.b",
+   "section": "6.9.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=61",
+   "text": "Min. CuPillarPad space",
+   "value": "Table 6.1",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padc.b"
+   ],
+   "notes": "KLayout Padc.b checks 40 um minimum space for every pad; Table 6.1 requires 50 um for the 45 um opening."
+  },
+  {
+   "id": "Padc.c",
+   "section": "6.9.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=61",
+   "text": "Min. TopMetal2 (within dfpad) enclosure of CuPillarPad",
+   "value": "Table 6.1",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padc.c",
+    "magic:Padc.c@L775"
+   ]
+  },
+  {
+   "id": "Padc.d",
+   "section": "6.9.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=61",
+   "text": "Min. CuPillarPad space to EdgeSeal",
+   "value": "30.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Padc.d@L1002"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Padc.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Padc.e",
+   "section": "6.9.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=61",
+   "text": "Min. CuPillarPad pitch (Note 1)",
+   "value": "Table 6.1",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Manual prints 'Min. CuPillarPad pitch' = Table 6.1 (75/80/95) and Note 1 'This rule is not checked during DRC'; the Magic message tagged Padc.e checks pad spacing 40 um, not pitch."
+   }
+  },
+  {
+   "id": "Padc.f",
+   "section": "6.9.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=61",
+   "text": "Allowed passivation opening shape (Note 1)",
+   "value": "Circle",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Padc.f"
+   ],
+   "notes": "Manual Note 1 says 'This rule is not checked during DRC', but the KLayout deck emits Padc.f (non-circular CuPillarPad)."
+  },
+  {
+   "id": "Seal.a",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Min. EdgeSeal-Activ, EdgeSeal-pSD, EdgeSeal-Metal(n=1-5), EdgeSeal-TopMetal1, EdgeSeal-TopMetal2 width",
+   "value": "3.50",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.a@L398",
+    "magic:Seal.a@L458",
+    "magic:Seal.a@L516",
+    "magic:Seal.a@L574",
+    "magic:Seal.a@L632",
+    "magic:Seal.a@L692",
+    "magic:Seal.a@L730",
+    "magic:Seal.a@L788"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.a_Activ, Seal.a_Metal1, Seal.a_Metal2, Seal.a_Metal3, Seal.a_Metal4, Seal.a_Metal5, Seal.a_TopMetal1, Seal.a_TopMetal2, Seal.a_pSD; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.b",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Min. Activ space to EdgeSeal-Activ, EdgeSeal-pSD, EdgeSeal-Metal(n=1-5), EdgeSeal-TopMetal1, EdgeSeal-TopMetal2",
+   "value": "4.90",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Seal.b_activ",
+    "klayout:Seal.b_metal1",
+    "klayout:Seal.b_metal2",
+    "klayout:Seal.b_metal3",
+    "klayout:Seal.b_metal4",
+    "klayout:Seal.b_metal5",
+    "klayout:Seal.b_psd",
+    "klayout:Seal.b_topmetal1",
+    "klayout:Seal.b_topmetal2",
+    "magic:Seal.b@L399",
+    "magic:Seal.b@L401"
+   ]
+  },
+  {
+   "id": "Seal.c",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "EdgeSeal-Cont ring width",
+   "value": "0.16",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.c@L310"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.c1",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "EdgeSeal-Via(n=1-4) ring width",
+   "value": "0.19",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.c1@L476",
+    "magic:Seal.c1@L534",
+    "magic:Seal.c1@L592",
+    "magic:Seal.c1@L650"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c1.Via1, Seal.c1.Via2, Seal.c1.Via3, Seal.c1.Via4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.c2",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "EdgeSeal-TopVia1 ring width",
+   "value": "0.42",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.c2@L708"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.c3",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "EdgeSeal-TopVia2 ring width",
+   "value": "0.90",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.c3@L743"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.d",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Min. EdgeSeal-Activ enclosure of EdgeSeal-Cont, EdgeSeal-Via(n=1-4), EdgeSeal-TopVia1, EdgeSeal-TopVia2 ring",
+   "value": "1.30",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.d@L312"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.d.Cont, Seal.d.TopVia1, Seal.d.TopVia2, Seal.d.Via1, Seal.d.Via2, Seal.d.Via3, Seal.d.Via4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.e",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Min. Passiv ring width outside of sealring",
+   "value": "4.20",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.e@L983"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.f",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Min. Passiv ring outside of sealring space to EdgeSeal-Activ, EdgeSeal-Metal(n=1-5), EdgeSeal-TopMetal1, EdgeSeal-TopMetal2",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Seal.f@L984"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.f.Activ, Seal.f.Metal1, Seal.f.Metal2, Seal.f.Metal3, Seal.f.Metal4, Seal.f.Metal5, Seal.f.TopMetal1, Seal.f.TopMetal2, Seal.f.pSD; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Seal.k",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Min. EdgeSeal 45-degree corner length (Note 1)",
+   "value": "21.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Seal.k"
+   ],
+   "notes": "Manual Note 1 says 'Not checked during DRC', but the open KLayout deck emits Seal.k (6_10_sealring.drc: EdgeSeal 45-degree edges shorter than 21 um)."
+  },
+  {
+   "id": "Seal.l",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "No structures outside sealring boundary allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Seal.l"
+   ]
+  },
+  {
+   "id": "Seal.m",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Only one sealring per chip allowed (Note 1)",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Seal.m"
+   ],
+   "notes": "Manual Note 1 says 'Not checked during DRC', but the open KLayout deck emits Seal.m (6_10_sealring.drc: chip extent interacting with >= 2 EdgeSeal polygons)."
+  },
+  {
+   "id": "Seal.n",
+   "section": "6.10",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=62",
+   "text": "Sealring must be enclosed by an unbroken Passiv ring",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Seal.n"
+   ]
+  },
+  {
+   "id": "MIM.a",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Min. MIM width",
+   "value": "1.14",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:MIM.a@L900"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MIM.b",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Min. MIM space",
+   "value": "0.60",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:MIM.b@L901"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MIM.c",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Min. Metal5 enclosure of MIM",
+   "value": "0.60",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:MIM.c",
+    "magic:MIM.c@L904",
+    "magic:MIM.c@L918"
+   ]
+  },
+  {
+   "id": "MIM.d",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Min. MIM enclosure of TopVia1",
+   "value": "0.36",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:MIM.d"
+   ]
+  },
+  {
+   "id": "MIM.e",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Min. TopMetal1 space to MIM",
+   "value": "0.60",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:MIM.e@L930"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MIM.f",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Min. MIM area per MIM device (µm²)",
+   "value": "1.30",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:MIM.f@L907"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MIM.g",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Max. MIM area per MIM device (µm²)",
+   "value": "5625.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits MIM.g; manual: 'Max. MIM area per MIM device (µm²)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits MIM.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "MIM.gR",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "Max. recommended total MIM area per chip (µm²)",
+   "value": "174800.00",
+   "kind": "guideline",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits MIM.gR; manual: 'Max. recommended total MIM area per chip (µm²)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs MIM.gR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+  },
+  {
+   "id": "MIM.h",
+   "section": "6.11",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=64",
+   "text": "TopVia1 must be over MIM",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:MIM.h@L927"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Ant.a",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "Max. ratio of GatPoly over field oxide area to connected Gate area",
+   "value": "200.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Ant.a; manual: 'Max. ratio of GatPoly over field oxide area to connected Gate area'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.a; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.b",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "Max. ratio of cumulative metal area (from Metal1 to TopMetal2) to connected Gate area (without protection diode)",
+   "value": "200.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Ant.b; manual: 'Max. ratio of cumulative metal area (from Metal1 to TopMetal2) to connected Gate area (without protection diode)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.b_#{met_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.c",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "Max. ratio of Cont area to connected Gate area",
+   "value": "20.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Ant.c; manual: 'Max. ratio of Cont area to connected Gate area'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.c; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.d",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "Max. ratio of cumulative via area (from Via1 to TopVia2) to connected Gate area (without protection diode)",
+   "value": "20.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Ant.d; manual: 'Max. ratio of cumulative via area (from Via1 to TopVia2) to connected Gate area (without protection diode)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.d_#{via_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.e",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "Max. ratio of cumulative metal area (from Metal1 to TopMetal2) to connected Gate area (with protection diode)",
+   "value": "20000.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Ant.e; manual: 'Max. ratio of cumulative metal area (from Metal1 to TopMetal2) to connected Gate area (with protection diode)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.e_#{met_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.f",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "Max. ratio of cumulative via area (from Via1 to TopVia2) to connected Gate area (with protection diode)",
+   "value": "500.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Ant.f; manual: 'Max. ratio of cumulative via area (from Via1 to TopVia2) to connected Gate area (with protection diode)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.f_#{via_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.g",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "Size of protection diode (µm²) (Note 4)",
+   "value": "0.16",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Ant.g; manual: 'Size of protection diode (µm²) (Note 4)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.g; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.h",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "dantenna in NWell not allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "ambiguous",
+    "reason": "No signoff deck emits Ant.h; manual: 'dantenna in NWell not allowed'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.h; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "Ant.i",
+   "section": "7.1",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=66",
+   "text": "dpantenna in PWell not allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "ambiguous",
+    "reason": "No signoff deck emits Ant.i; manual: 'dpantenna in PWell not allowed'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.i; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+  },
+  {
+   "id": "LU.a",
+   "section": "7.2.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=68",
+   "text": "Max. space from any portion of P+Activ inside NWell to an nSD-NWell tie",
+   "value": "20.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:LU.a@L159"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits LU.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "LU.b",
+   "section": "7.2.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=68",
+   "text": "Max. space from any portion of N+Activ inside PWell to an pSD-PWell tie",
+   "value": "20.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LU.b",
+    "magic:LU.b@L155",
+    "magic:LU.b@L157"
+   ]
+  },
+  {
+   "id": "LU.c",
+   "section": "7.2.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=68",
+   "text": "Max. extension of an abutted NWell tie beyond Cont",
+   "value": "6.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:LU.c@L161"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits LU.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "LU.c1",
+   "section": "7.2.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=68",
+   "text": "Max. extension of an abutted substrate tie beyond Cont",
+   "value": "6.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits LU.c1; manual: 'Max. extension of an abutted substrate tie beyond Cont'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LU.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "LU.d",
+   "section": "7.2.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=68",
+   "text": "Max. extension of NWell tie Activ tie beyond Cont",
+   "value": "6.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:LU.d@L163"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits LU.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "LU.d1",
+   "section": "7.2.2",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=68",
+   "text": "Max. extension of an substrate tie Activ beyond Cont",
+   "value": "6.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits LU.d1; manual: 'Max. extension of an substrate tie Activ beyond Cont'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LU.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.a",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. Metal:slit width",
+   "value": "2.80",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.a; manual: 'Min. Metal:slit width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.a.M1, Slt.a.M2, Slt.a.M3, Slt.a.M4, Slt.a.M5, Slt.a.TM1, Slt.a.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.b",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Max. Metal:slit width",
+   "value": "20.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.b; manual: 'Max. Metal:slit width'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.b.M1, Slt.b.M2, Slt.b.M3, Slt.b.M4, Slt.b.M5, Slt.b.TM1, Slt.b.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.c",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Max. Metal width without requiring a slit",
+   "value": "30.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "magic:Slt.c@L457",
+    "magic:Slt.c@L515",
+    "magic:Slt.c@L573",
+    "magic:Slt.c@L631",
+    "magic:Slt.c@L729",
+    "magic:Slt.c@L786"
+   ],
+   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Slt.c.M1, Slt.c.M2, Slt.c.M3, Slt.c.M4, Slt.c.M5, Slt.c.TM1, Slt.c.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.e",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "No slits required on pads",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.e; manual: 'No slits required on pads'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.e.M1, Slt.e.M2, Slt.e.M3, Slt.e.M4, Slt.e.M5, Slt.e.TM1, Slt.e.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.e1",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "No slits required on MIM",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Slt.e1_M1",
+    "klayout:Slt.e1_M2",
+    "klayout:Slt.e1_M3",
+    "klayout:Slt.e1_M4",
+    "klayout:Slt.e1_M5",
+    "klayout:Slt.e1_TM1",
+    "klayout:Slt.e1_TM2"
+   ]
+  },
+  {
+   "id": "Slt.e2",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "No slits required inside IND",
+   "value": "",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "ambiguous",
+    "reason": "No signoff deck emits Slt.e2; manual: 'No slits required inside IND'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged."
+  },
+  {
+   "id": "Slt.f",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. Metal enclosure of Metal:slit",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.f; manual: 'Min. Metal enclosure of Metal:slit'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.f.M1, Slt.f.M2, Slt.f.M3, Slt.f.M4, Slt.f.M5, Slt.f.TM1, Slt.f.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.g",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. Metal5:slit and TopMetal1:slit space to MIM",
+   "value": "0.60",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.g; manual: 'Min. Metal5:slit and TopMetal1:slit space to MIM'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.g.M5, Slt.g.TM1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.h1",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. Metal1:slit space to Cont and Via1",
+   "value": "0.30",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.h1; manual: 'Min. Metal1:slit space to Cont and Via1'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.h2",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. Metal(n):slit space to Via(n-1) and Via(n)",
+   "value": "0.30",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.h2; manual: 'Min. Metal(n):slit space to Via(n-1) and Via(n)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h2.M2, Slt.h2.M3, Slt.h2.M4, Slt.h2.M5; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.h3",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. TopMetal1:slit space to TopVia1 and TopVia2",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.h3; manual: 'Min. TopMetal1:slit space to TopVia1 and TopVia2'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.h4",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. TopMetal2:slit space to TopVia2",
+   "value": "1.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits Slt.h4; manual: 'Min. TopMetal2:slit space to TopVia2'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "Slt.i",
+   "section": "7.3",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=70",
+   "text": "Min. Metal:slit density for any Metal plate bigger than 35 µm x 35 µm [%]",
+   "value": "6.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Slt.i_M1 (density.drc)",
+    "klayout:Slt.i_M2 (density.drc)",
+    "klayout:Slt.i_M3 (density.drc)",
+    "klayout:Slt.i_M4 (density.drc)",
+    "klayout:Slt.i_M5 (density.drc)",
+    "klayout:Slt.i_TM1 (density.drc)",
+    "klayout:Slt.i_TM2 (density.drc)"
+   ]
+  },
+  {
+   "id": "Pin.a",
+   "section": "7.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=71",
+   "text": "Min. Activ enclosure of Activ:pin",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pin.a"
+   ]
+  },
+  {
+   "id": "Pin.b",
+   "section": "7.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=71",
+   "text": "Min. GatPoly enclosure of GatPoly:pin",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pin.b"
+   ]
+  },
+  {
+   "id": "Pin.e",
+   "section": "7.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=71",
+   "text": "Min. Metal1 enclosure of Metal1:pin",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pin.e"
+   ]
+  },
+  {
+   "id": "Pin.f",
+   "section": "7.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=71",
+   "text": "Min. Metal(n=2-5) enclosure of Metal(n=2-5):pin",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pin.f_M2",
+    "klayout:Pin.f_M3",
+    "klayout:Pin.f_M4",
+    "klayout:Pin.f_M5"
+   ]
+  },
+  {
+   "id": "Pin.g",
+   "section": "7.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=71",
+   "text": "Min. TopMetal1 enclosure of TopMetal1:pin",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pin.g"
+   ]
+  },
+  {
+   "id": "Pin.h",
+   "section": "7.4",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=71",
+   "text": "Min. TopMetal2 enclosure of TopMetal2:pin",
+   "value": "0.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:Pin.h"
+   ]
+  },
+  {
+   "id": "LBE.a",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Min. LBE width",
+   "value": "100.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LBE.a"
+   ]
+  },
+  {
+   "id": "LBE.b",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Max. LBE width",
+   "value": "1500.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LBE.b"
+   ]
+  },
+  {
+   "id": "LBE.b1",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Max. LBE area (µm²)",
+   "value": "250000.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LBE.b1"
+   ]
+  },
+  {
+   "id": "LBE.b2",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Min. LBE area (µm²)",
+   "value": "30000.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits LBE.b2; manual: 'Min. LBE area (µm²)'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LBE.b2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "LBE.c",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Min. LBE space or notch",
+   "value": "100.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LBE.c"
+   ]
+  },
+  {
+   "id": "LBE.d",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Min. LBE space to inner edge of EdgeSeal",
+   "value": "150.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LBE.d"
+   ]
+  },
+  {
+   "id": "LBE.e",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Min. LBE space to dfpad and Passiv",
+   "value": "50.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits LBE.e; manual: 'Min. LBE space to dfpad and Passiv'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LBE.e.Passiv, LBE.e.dfPad; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "LBE.f",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Min. LBE space to Activ",
+   "value": "30.00",
+   "kind": "rule",
+   "coverage": "review",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "No signoff deck emits LBE.f; manual: 'Min. LBE space to Activ'."
+   },
+   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LBE.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+  },
+  {
+   "id": "LBE.h",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "No LBE ring allowed",
+   "value": "",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LBE.h"
+   ]
+  },
+  {
+   "id": "LBE.i",
+   "section": "9",
+   "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.doc/doc/SG13G2_os_layout_rules.pdf#page=73",
+   "text": "Max. global LBE density [%]",
+   "value": "20.00",
+   "kind": "rule",
+   "coverage": "deck",
+   "deck_rules": [
+    "klayout:LBE.i (density.drc)"
+   ]
+  }
+ ]
+}
