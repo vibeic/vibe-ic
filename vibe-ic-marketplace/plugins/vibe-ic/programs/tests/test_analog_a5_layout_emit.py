@@ -1570,6 +1570,41 @@ def test_a_device_no_bank_claims_is_refused():
         A5E.floorplan_banks({"banks": [{"name": "a", "devices": ["m*"]}]}, ["m1", "c1"])
 
 
+def test_native_floorplan_receives_a_height_bounded_series_resistor(tmp_path, monkeypatch):
+    project = _project(tmp_path, ".subckt blk d g s b\n"
+                       "xm1 d g s b xx_lv_nmos w=1u l=0.5u\n"
+                       "xr1 d s b rr w=0.5u l=2000u\n.ends blk\n")
+
+    def drawn(stage, magicrc, devs, facts, tag="a5probe"):
+        cells = {}
+        for dev in devs:
+            cell = A5E.parse_cell(CHILD_MAG)
+            height = (round(dev["pars"]["l"] * 100) + 290
+                      if dev["class"] == "resistor" else 3118)
+            cell.update(cell=dev["name"], bbox=(0, 0, 254, height))
+            cells[A5E.config_key(dev)] = cell
+        return 100, cells
+
+    def native(project, block, blockname, stage, magicrc, facts, args,
+               devs, ports, cells, pin_spec, floorplan, report, bdir, lam, geo, refuse):
+        chain = [dev for dev in devs if dev.get("folded_from") == "r1"]
+        assert len(chain) > 1
+        assert sum(round(dev["pars"]["l"] * lam) for dev in chain) == 200000
+        assert all(cells[A5E.config_key(dev)]["bbox"][3] <= 3118 for dev in chain)
+        assert chain[0]["nets"][0] == "d" and chain[-1]["nets"][1] == "s"
+        assert all(a["nets"][1] == b["nets"][0] for a, b in zip(chain, chain[1:]))
+        assert report["resistor_folds"][0]["folded"]
+        report["result"] = "OK"
+        return A5E.RC_OK, report
+
+    monkeypatch.setattr(A5E, "probe", drawn)
+    monkeypatch.setattr(A5E, "join_gates_that_need_it", lambda *args: [])
+    monkeypatch.setattr(A5E, "_emit_native_routed", native)
+    rc, doc = _run(monkeypatch, project, FakeStage(), "--floorplan", "{}")
+    assert rc == A5E.RC_OK, doc
+    assert "l=2000u" in (project / "phase3/analog/blk/blk.sp").read_text()
+
+
 def _gate_join_fixture(monkeypatch, separate, joined):
     facts = A5E.PdkFacts()
     facts.gencells['unit'] = {'namespace': 'pdk', 'params': ['w', 'l', 'm', 'ng', 'conn_gates']}
