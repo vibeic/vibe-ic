@@ -1,5 +1,6 @@
 """Declared children must run before the wrapper can consume native views."""
 import json
+import shutil
 from pathlib import Path
 import subprocess
 
@@ -9,6 +10,18 @@ import flow_engine as engine
 import flow_native_adapters as adapters
 
 
+def run_power_input(path, corner):
+    from librelane.common import TclUtils
+
+    interpreter = shutil.which("tclsh")
+    if interpreter is None:
+        pytest.fail("The native Tcl interpreter is required to check emitted power inputs")
+    driver = path.with_name("exercise_power_input.tcl")
+    driver.write_text("namespace eval lln {proc get_corner_names {} {return "
+        + TclUtils.escape(corner) + "}}\n"
+        + 'proc set_pdnsim_inst_power {args} {puts [list POWER {*}$args]}\n'
+        + "source " + TclUtils.escape(str(path)) + "\n")
+    return subprocess.run([interpreter, str(driver)], capture_output=True, text=True)
 
 @pytest.fixture(autouse=True)
 def isolate_child_scheduling_from_view_reader(monkeypatch):
@@ -106,6 +119,8 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
                 for corner in corners:
                     path = final / f"tile.{corner}.{ext}"; path.write_text(f"native {key} {corner}\n")
                     state[key][corner] = str(path)
+            state["metrics"] = {"power__total__corner:nom_neutral": 0.0027 * len(calls),
+                                "power__total__corner:min_neutral": 0.0031 * len(calls)}
             native_step = child / "steps/synthesis"
             native_step.mkdir(parents=True)
             (native_step / "state_out.json").write_text(json.dumps(state))
@@ -132,6 +147,10 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         if preexisting == "native-sizing":
             assert {key: config[key] for key in options} == options
         macro = config["MACROS"]["compute_tile"]
+        power_input = Path(config["OPENROAD_POST_READ_TCL_FILE"])
+        applied = run_power_input(power_input, "nom_neutral")
+        assert applied.returncode == 0, applied.stderr
+        assert applied.stdout.strip() == "POWER -corner nom_neutral -inst u_tile -power 0.0027"
         old_gds = Path(macro["gds"][0])
         assert old_gds.is_file() and not old_gds.is_symlink()
         assert old_gds.is_relative_to(tmp_path / "work/flow/children/compute_tile")
@@ -149,6 +168,10 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         assert set(updated["lib"]) == {"nom_neutral", "min_neutral"}
         assert Path(updated["gds"][0]) != old_gds
         assert Path(updated["gds"][0]).read_bytes() != old_gds.read_bytes()
+        config = engine.read_json(tmp_path / "work/flow/native_overrides.json")
+        applied = run_power_input(Path(config["OPENROAD_POST_READ_TCL_FILE"]), "nom_neutral")
+        assert applied.returncode == 0, applied.stderr
+        assert applied.stdout.strip() == "POWER -corner nom_neutral -inst u_tile -power 0.0054"
         assert {p.relative_to(tmp_path / "input"): p.read_bytes()
                 for p in (tmp_path / "input").rglob("*") if p.is_file()} == changed_input
 
@@ -389,6 +412,34 @@ def test_equivalence_defines_the_physical_only_cells_inside_a_macro_netlist(tmp_
     stubs = macro_physical_cell_stubs(tmp_path, [netlist], classes, liberty_files=libraries, model_files=models)
     assert stubs.read_text() == "module tap_1 (); endmodule\n"
     assert macro_physical_cell_stubs(tmp_path, [], classes, liberty_files=libraries, model_files=models) is None
+
+
+def test_native_power_input_preserves_corner_instances_and_authored_commands(tmp_path):
+    import flow_macro_views as macros
+
+    authored = tmp_path / 'original hook.tcl'
+    authored.write_text('puts AUTHORED\n')
+    states = {'tile': {'metrics': {'power__total__corner:fast_corner': 0.0034,
+                                  'power__total__corner:slow_corner': 0.0019}}}
+    definitions = {'tile': {'instances': {'left': {}, 'right': {}}}}
+    path = macros.native_macro_power_input(tmp_path, states, definitions, authored)
+    applied = run_power_input(path, 'slow_corner')
+    assert applied.returncode == 0, applied.stderr
+    assert applied.stdout.splitlines() == [
+        'POWER -corner slow_corner -inst left -power 0.0019',
+        'POWER -corner slow_corner -inst right -power 0.0019', 'AUTHORED']
+
+
+def test_native_power_input_cannot_substitute_zero_for_a_missing_corner(tmp_path):
+    import flow_macro_views as macros
+
+    path = macros.native_macro_power_input(tmp_path,
+        {'tile': {'metrics': {'power__total__corner:fast_corner': 0.0034}}},
+        {'tile': {'instances': {'left': {}}}})
+    applied = run_power_input(path, 'absent_corner')
+    assert applied.returncode != 0
+    assert 'has no native STA power for the loaded corner' in applied.stderr
+    assert 'POWER' not in applied.stdout
 
 
 def test_unknown_native_option_is_not_removed_to_prepare_views(tmp_path):

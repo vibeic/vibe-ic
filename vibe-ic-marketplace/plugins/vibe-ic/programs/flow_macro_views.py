@@ -224,6 +224,33 @@ def interface_header(name, definition, parameters, directory, power_define):
     definition["vh"] = [str(header)]
 
 
+def native_macro_power_input(directory, states, macros, authored=None):
+    """Apply the child's native corner power to its actual parent instances."""
+    from librelane.common import TclUtils
+
+    lines = []
+    for name, state in states.items():
+        powers = {key.removeprefix("power__total__corner:"): value
+                  for key, value in state.get("metrics", {}).items()
+                  if key.startswith("power__total__corner:")}
+        lines.append("foreach corner [lln::get_corner_names] {")
+        lines.append("  switch -exact -- $corner {")
+        for corner, power in powers.items():
+            lines.append(f"    {TclUtils.escape(corner)} {{")
+            for instance in macros[name].get("instances", {}):
+                lines.append("      set_pdnsim_inst_power -corner $corner -inst "
+                             f"{TclUtils.escape(instance)} -power {TclUtils.escape(str(power))}")
+            lines.append("    }")
+        lines.append("    default {error " + TclUtils.escape(
+            f"Child {name} has no native STA power for the loaded corner") + "}")
+        lines.extend(["  }", "}"])
+    if authored:
+        lines.append(f"source {TclUtils.escape(str(authored))}")
+    path = directory / "macro_power.tcl"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
 def parent_context_rows(rows):
     """Child rows the parent's own simulation rows measure on the child netlist.
 
@@ -394,7 +421,7 @@ def produce(project, directory, commands, route):
     current.pop("MACROS", None)
     if overrides.is_file():
         overrides.write_text(json.dumps(current, indent=2) + "\n")
-    packages, reports, native_steps, tool_seconds, deferred = {}, [], [], 0.0, {}
+    packages, reports, native_steps, tool_seconds, deferred, child_states = {}, [], [], 0.0, {}, {}
     for macro in declared:
         name = macro["name"]
         if not wrapper.get("MACROS", {}).get(name):
@@ -475,12 +502,17 @@ def produce(project, directory, commands, route):
                       if (child / "steps" / row["name"] / "state_out.json").is_file()), None)
         if final is None:
             raise FileNotFoundError(f"Child {name} has no native final State")
-        handover(json.loads(final.read_text()), definition)
+        child_states[name] = json.loads(final.read_text())
+        handover(child_states[name], definition)
         interface_header(name, definition, parameters[name], directory,
                          wrapper.get("VERILOG_POWER_DEFINE") or "USE_POWER_PINS")
         packages[name] = view_files(definition)
     overrides.parent.mkdir(parents=True, exist_ok=True)
     implemented = {**wrapper, **current, "MACROS": wrapper["MACROS"]}
+    power_input = native_macro_power_input(directory, child_states, implemented["MACROS"],
+        wrapper.get("OPENROAD_POST_READ_TCL_FILE"))
+    implemented["OPENROAD_POST_READ_TCL_FILE"] = str(power_input)
+    reports.append(power_input)
     if produced:
         # The produced RTL is the design; a hardened child is read from MACROS,
         # so its produced implementation files leave the parent's source list
