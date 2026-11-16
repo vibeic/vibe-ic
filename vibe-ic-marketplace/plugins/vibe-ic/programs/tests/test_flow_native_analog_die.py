@@ -78,3 +78,33 @@ def test_ir_uses_the_existing_native_consumer(tmp_path, monkeypatch, code, statu
                          route={'delivery_target': 'ip_hardmacro'})
     assert result['status'] == status and result['native_ran']
     assert result['metrics']['ir__drop__worst__pct'] == (6 if code else 2)
+
+
+@pytest.mark.parametrize('kind,target', [('Chip', 'shippable_gds'), ('Classic', 'ip_hardmacro')])
+def test_state_from_another_native_flow_takes_this_flows_step_switch_defaults(tmp_path, monkeypatch, kind, target):
+    from librelane.flows import Flow
+    import flow_engine
+    seen = {}
+    def execute(self, directory, tool):
+        seen.update(self.config)
+        return flow_engine.ToolResult(True, 0, {}, [])
+    monkeypatch.setattr(flow_engine.NativeChain, 'execute', execute)
+    flow = Flow.factory.get(kind)
+    gates = sorted({key for keys in flow.gating_config_vars.values() for key in keys})
+    defaults = {var.name: var.default for var in flow.config_vars if var.name in gates}
+    produced = {'PDK': 'native-process', gates[0]: not defaults[gates[0]]}
+    die._native(tmp_path, tmp_path / 'work', {'steps': []}, {'delivery_target': target}, object(), produced)
+    assert seen[gates[0]] is (not defaults[gates[0]])
+    assert {key: seen[key] for key in gates[1:]} == {key: defaults[key] for key in gates[1:]}
+    assert seen['PDK'] == 'native-process'
+
+
+@pytest.mark.parametrize('producer,checker', [('KLayout.DRC', 'Checker.KLayoutDRC'),
+                                              ('Magic.SpiceExtraction', 'Checker.IllegalOverlap'),
+                                              ('Netgen.LVS', 'Checker.LVS')])
+def test_die_physical_counts_are_judged_by_librelanes_own_checker(producer, checker):
+    from librelane.flows import Flow
+    stock = [step.id for step in Flow.factory.get('Chip').Steps]
+    assert stock.index(producer) < stock.index(checker)
+    steps = die.NATIVE['routed_candidate_physical_checks']['steps']
+    assert steps.index(checker) == steps.index(producer) + 1

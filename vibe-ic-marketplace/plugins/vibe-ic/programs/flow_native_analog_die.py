@@ -10,7 +10,8 @@ import vibeic_temp
 NATIVE = {
     "die_floorplan_and_macros": {"steps": ["OpenROAD.Floorplan", "Odb.ManualMacroPlacement"]},
     "io_pad_ring_and_power_distribution": {"steps": ["OpenROAD.PadRing", "OpenROAD.GeneratePDN"]},
-    "routed_candidate_physical_checks": {"steps": ["KLayout.DRC", "Magic.SpiceExtraction", "Netgen.LVS"]},
+    "routed_candidate_physical_checks": {"steps": ["KLayout.DRC", "Checker.KLayoutDRC", "Magic.SpiceExtraction",
+                                                 "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS"]},
     "antenna_checks": {"steps": ["OpenROAD.CheckAntennas"]},
     "candidate_parasitic_extraction": {"steps": ["Magic.RCX"]},
     "candidate_electromigration": {"steps": ["VibeIC.EMCorners"], "imports": ["flow_em_corners"]},
@@ -53,8 +54,12 @@ def _native(project, directory, tool, route, state, config):
 
     chain = NativeChain(project, route)
     kind = "Chip" if route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"} else "Classic"
-    chain.owner = SimpleNamespace(config=Config(config),
-        gating_config_vars=Flow.factory.get(kind).gating_config_vars)
+    flow = Flow.factory.get(kind)
+    # A State produced by another native flow may not declare this flow's
+    # step switches; those take the flow's own declared defaults.
+    gates = {key for keys in flow.gating_config_vars.values() for key in keys}
+    config = {**{var.name: var.default for var in flow.config_vars if var.name in gates}, **config}
+    chain.owner = SimpleNamespace(config=Config(config), gating_config_vars=flow.gating_config_vars)
     chain.state, chain.config = state, dict(config)
     chain.toolbox = Toolbox(str(directory / "tool_tmp"))
     result = chain.execute(directory, tool)

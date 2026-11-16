@@ -229,7 +229,8 @@ def _views(step, project, block, options, run):
                 return result
             receipt = project / RUN_RECORD
             receipt.unlink(missing_ok=True)
-            execution = run("analog_macro_top_run.py", [str(project)], outputs=[str(receipt)])
+            state_dir = ["--state-dir", options["attempt_dir"]] if options.get("attempt_dir") else []
+            execution = run("analog_macro_top_run.py", [str(project), *state_dir], outputs=[str(receipt)])
             evidence = _read(receipt, {})
             if not isinstance(evidence, dict):
                 evidence = {}
