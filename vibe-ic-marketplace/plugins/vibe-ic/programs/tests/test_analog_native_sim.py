@@ -53,6 +53,26 @@ def test_a06_rejects_include_without_dut_instantiation(project):
     assert "never instantiates" in result["detail"]
 
 
+@pytest.mark.parametrize("window_end,errors,status", [("1u", 0, "PASS"), ("2u", 1, "FAIL")])
+def test_a06_publishes_its_measurement_window_error_count(project, window_end, errors, status):
+    deck = project / "phase3/analog/stage/tb_stage.sp"
+    deck.write_text(deck.read_text().replace("to=1u", "to=" + window_end))
+    result = sim.run_step("A06", project, {"name": "stage"}, _options(), _never)
+    assert result["status"] == status
+    assert result["metrics"]["measurement_window_errors"] == errors
+
+
+def test_attributed_measurement_marks_a_native_unit_that_cannot_reach_the_source_unit(project):
+    spec = project / "phase3/analog/stage/spec.json"
+    spec.write_text(json.dumps({"specs": [{"name": "vout", "min": 1.1, "max": 1.3, "unit": "V"}]}))
+    rows = sim.attributed_study_measurements(spec, {"measurements": {
+        "vout": {"analysis": "OP", "unit": "dB"}}}, {"vout": 1.2})
+    assert rows[0]["unit_mismatch"] is True and rows[0]["status"] == "NOT_MEASURED"
+    rows = sim.attributed_study_measurements(spec, {"measurements": {
+        "vout": {"analysis": "OP", "unit": "mV"}}}, {"vout": 1200.0})
+    assert rows[0]["unit_mismatch"] is False and rows[0]["value"] == pytest.approx(1.2)
+
+
 def test_a06_missing_measurement_is_unmeasured(project):
     options = _options(config={"blocks": {"stage": {"required_measurements": ["level", "resolution"]}}})
     result = sim.run_step("A06", project, {"name": "stage"}, options, _never)
