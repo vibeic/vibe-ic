@@ -222,6 +222,25 @@ def test_declared_spec_checks_keep_all_corners_unknown_specs_and_missing_numbers
     assert rows[0]["source"] == str(project / "phase1/generated_docs/L5_ADI_SPEC.json")
 
 
+def test_a06_step_publishes_block_counts_only_when_every_block_reports_them(tmp_path, monkeypatch):
+    import analog_native_flow as native
+    project = project_at(tmp_path)
+    docs = project / "phase1/generated_docs/L5_ADI_SPEC.json"
+    docs.write_text(json.dumps({"analog_blocks": [
+        {"name": "one", "type": "ldo", "spec": {"specs": [{"name": "Vout", "min": 1.1, "max": 1.3}]}},
+        {"name": "two", "type": "ldo", "spec": {"specs": [{"name": "Vout", "min": 1.1, "max": 1.3}]}}]}))
+    reported = {"one": {"measurement_window_errors": 0, "unit_mismatches": 0},
+                "two": {"measurement_window_errors": 1}}
+    monkeypatch.setattr(native, "_dispatch", lambda step, project, block, options, run: {
+        "status": "PASS", "detail": "", "metrics": reported[block["name"]], "native_ran": True})
+    output = tmp_path / "output"
+    output.mkdir()
+    step = next(name for name, native_step in analog.NATIVE_STEPS.items() if native_step == "A06")
+    result = analog.execute(project, output, {"step": step}, Commands(output))
+    assert result["metrics"]["measurement_window_errors"] == 1
+    assert "unit_mismatches" not in result["metrics"]
+
+
 @pytest.mark.parametrize("name", sorted(analog.BRANCHES))
 def test_each_analog_die_branch_reports_missing_native_products(tmp_path, name):
     project = project_at(tmp_path)

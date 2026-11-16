@@ -336,14 +336,24 @@ def _measurement_names(text, *, raw_labels=False):
     return sorted({row["label"] for row in _measurement_methods(text, raw_labels=raw_labels) if row["native"]})
 
 
+def _top_text(deck):
+    return re.sub(r"(?ims)^\s*\.subckt\b.*?^\s*\.ends\b[^\n]*", "", _deck_text(deck))
+
+
+def _measurement_window_errors(top_text):
+    """Windowed measurements that end after the deck's own declared transient stop."""
+    span = sweep.measurement_span(top_text)
+    stop = span.get("declared_stop_s")
+    return 0 if stop is None else sum(row["end_s"] > stop for row in span["windowed"])
+
+
 def _validate_deck(netlist, deck, config):
     if not netlist.is_file() or not deck.is_file():
         return "NOT_MEASURED", "delivered DUT netlist or testbench is absent", []
-    text = _deck_text(deck)
     if netlist.resolve() not in _included_paths(deck.resolve()):
         return "FAIL", "testbench does not include the delivered DUT netlist", []
     subckts = {name.casefold() for name in _SUBCKT.findall(_deck_text(netlist))}
-    top_text = re.sub(r"(?ims)^\s*\.subckt\b.*?^\s*\.ends\b[^\n]*", "", text)
+    top_text = _top_text(deck)
     instances = [line.split() for line in top_text.splitlines()
                  if re.match(r"(?i)^\s*x\S+\s", line)]
     if subckts and not any(subckts.intersection(token.casefold() for token in row[1:])
@@ -351,9 +361,7 @@ def _validate_deck(netlist, deck, config):
         return "FAIL", "testbench includes a subcircuit library but never instantiates its DUT", []
     if not _ANALYSIS.search(top_text):
         return "NOT_MEASURED", "testbench contains no native analysis", []
-    span = sweep.measurement_span(top_text)
-    stop = span.get("declared_stop_s")
-    if stop is not None and any(row["end_s"] > stop for row in span["windowed"]):
+    if _measurement_window_errors(top_text):
         return "FAIL", "measurement window extends beyond the declared transient record", []
     measures = _measurement_names(top_text, raw_labels=config.get("raw_measurement_labels") is True)
     required = config.get("required_measurements", measures)
@@ -557,12 +565,13 @@ def attributed_study_measurements(spec_path, bindings, values):
                          if numeric and isinstance(binding.get("unit"), str) and binding["unit"].strip()
                          else (None, "native measurement is not finite or has no unit"))
         compatible = not reason
+        unit_mismatch = numeric and isinstance(binding.get("unit"), str) and bool(binding["unit"].strip()) and not compatible
         edges = [bound[edge] for edge in ("min", "max") if edge in bound]
         valid_limits = bool(edges) and all(isinstance(limit, (int, float)) and
             not isinstance(limit, bool) and math.isfinite(limit) for limit in edges)
         row = {**binding, "name": key, "label": label, "value": value, "unit": bound.get("unit") or binding.get("unit"),
                "native_value": native_value, "native_unit": binding.get("unit"),
-               "analysis": binding.get("analysis"),
+               "analysis": binding.get("analysis"), "unit_mismatch": unit_mismatch,
                "status": "PASS" if numeric and compatible and valid_limits else "NOT_MEASURED"}
         if binding.get("interpretation") == "upper_bound_when_regulated":
             paired = binding.get("regulation_measurement")
@@ -1144,12 +1153,18 @@ def run_step(step_id, project, block, options, run):
         status, detail, required = _validate_deck(netlist, deck, config)
         executions, outputs = [], [str(deck)] if deck.is_file() else []
         metrics = {"required_measurements": required}
+        if deck.is_file():
+            metrics["measurement_window_errors"] = _measurement_window_errors(_top_text(deck))
+        def counted(values):
+            # Units compared on this block's graded native measurements.
+            rows = values.get("attributed_measurements") or []
+            return {**values, "unit_mismatches": sum(bool(row.get("unit_mismatch")) for row in rows)} if rows else values
         if status != "PASS":
             studies = _bound_studies(project, name, config, options, run, step_id) if (
                 status == "NOT_MEASURED" and netlist.is_file()) else None
             if studies is not None:
                 result = _result(studies["status"], studies["detail"], outputs=studies["outputs"],
-                    metrics=studies["metrics"], executions=studies["executions"])
+                    metrics=counted({**metrics, **studies["metrics"]}), executions=studies["executions"])
                 result["native_inputs"] = studies.get("native_inputs", {})
                 if studies.get("reused_native"):
                     result["reused_native"] = True
@@ -1174,7 +1189,7 @@ def run_step(step_id, project, block, options, run):
                 studies = _bound_studies(project, name, config, options, run, step_id)
             if studies is not None:
                 status, detail = studies["status"], studies["detail"]
-                metrics.update(studies["metrics"])
+                metrics = counted({**metrics, **studies["metrics"]})
                 outputs += studies["outputs"]
                 executions += studies["executions"]
         result = _result(status, detail, outputs=outputs, metrics=metrics, executions=executions)

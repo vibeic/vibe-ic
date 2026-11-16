@@ -427,6 +427,14 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
             if not population:
                 native_steps.append({"name": step, "ran": False, "exit_code": None,
                                      "status": "NOT_MEASURED", "reason": "declared analog blocks are absent"})
+            if step == "A06" and population:
+                # The step's own checks name these two counts; publish their sum
+                # only when every block reported it.
+                for key in ("measurement_window_errors", "unit_mismatches"):
+                    counts = [metrics.get(block.get("name") or block.get("block"), {}).get(key)
+                              for block in population]
+                    if all(type(value) is int and value >= 0 for value in counts):
+                        metrics[key] = sum(counts)
             if step == "A12" and population:
                 counts = []
                 for block in population:
