@@ -57,6 +57,22 @@ def test_original_core_and_seal_rows_are_not_an_outer_die_limit(tmp_path):
     assert {'Field': 'With seal ring', 'Value': '~1480 × 1480 µm'} in rows
 
 
+def test_capacitor_dimensions_do_not_replace_the_chip_boundary(tmp_path):
+    text = require_repo('vibe-ic-marketplace', 'plugins', 'vibe-ic', 'programs',
+                        'tests', 'fixtures', 'phase1_local',
+                        'component_geometry_not_die', 'L5_CAP_BUDGET.md').read_text()
+    actual, l1, _ = normal_projection(tmp_path, text + '\n' + fixture_text())
+    assert actual['l1_die'] is None
+    assert actual['l19_die'] is None
+    rows = [row for table in l1['comparison_tables'] for row in table['rows']]
+    assert {'Field': 'Core die (no seal ring)', 'Value': '1300 × 1300 µm'} in rows
+
+
+def test_explicit_chip_dimensions_still_convert_millimeters():
+    result = runner._v1_6_295_extract_tapeout_metadata('Chip dimensions are 1.8 x 1.6 mm.')
+    assert result['die_size_um'] == [1800, 1600]
+
+
 @pytest.mark.parametrize('text', [
     '| Core die (no seal ring) | 1170 x 960 um |\n',
     '| Pad die envelope | 1190 x 980 um |\n',
