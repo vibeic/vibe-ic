@@ -973,6 +973,8 @@ def physical_state(project, directory, tool, commands, route, *, state=None, con
             return commands.result(detail='No earlier native physical State was produced for extraction.')
         if not config:
             return commands.result(detail='The native State has no accompanying PDK/tool configuration.')
+        if 'OpenROAD.RCX' in tool.get('steps', []) and not config.get('RCX_RULESETS'):
+            return commands.result(detail='No PDK RCX_RULESETS configured; native parasitic extraction has not run.')
         result = _native(project, directory, tool, route, state, config)
         return {'ran': result['native_ran'], 'exit_code': result.get('exit_code'),
                 'metrics': result.get('metrics', {}), 'reports': result.get('outputs', []),

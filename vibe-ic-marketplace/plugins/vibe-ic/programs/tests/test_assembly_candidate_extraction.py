@@ -63,7 +63,7 @@ def test_assembly_without_native_products_is_honestly_unmeasured(tmp_path):
 
 @pytest.mark.skipif(not shutil.which('openroad'),reason='native OpenROAD unavailable')
 @pytest.mark.parametrize('target',['ip_hardmacro','shippable_gds'])
-@pytest.mark.parametrize('condition',['valid','malformed','missing_def'])
+@pytest.mark.parametrize('condition',['valid','malformed','missing_def','missing_models'])
 def test_native_assembly_rcx_uses_captured_def_and_all_pdk_rulesets(tmp_path,condition,target):
     from flow_config import create_native_flow
     from librelane.state import State,DesignFormat
@@ -73,6 +73,8 @@ def test_native_assembly_rcx_uses_captured_def_and_all_pdk_rulesets(tmp_path,con
     def_file.write_text('VERSION not_a_def ;' if condition=='malformed' else DEF)
     config=create_native_flow('Classic',{'DESIGN_NAME':'assembly_fixture','PDK':'sky130A',
         'VERILOG_FILES':[]},design_dir=str(p),pdk_root=os.environ['PDK_ROOT']).config
+    if condition=='missing_models':
+        config=config.copy(RCX_RULESETS={})
     native=p/'steps/routed_candidate_physical_checks/native_fixture'
     native.mkdir(parents=True)
     (native/'config.json').write_text(config.dumps())
@@ -81,9 +83,13 @@ def test_native_assembly_rcx_uses_captured_def_and_all_pdk_rulesets(tmp_path,con
     report=invoke(p,target)
     assert report['selected_names']==[NAME]
     row=report['steps'][0]
-    expected={'valid':'PASS','malformed':'FAIL','missing_def':'NOT_MEASURED'}[condition]
+    expected={'valid':'PASS','malformed':'FAIL','missing_def':'NOT_MEASURED','missing_models':'NOT_MEASURED'}[condition]
     assert row['status']==expected,row
-    assert row['tool_ran']==(condition!='missing_def')
+    assert row['tool_ran']==(condition not in {'missing_def','missing_models'})
+    if condition=='missing_models':
+        assert 'RCX_RULESETS' in row['detail']
+        assert not row['native_steps']
+        return
     native_step=next(s for s in row['native_steps'] if s['name']=='OpenROAD.RCX')
     assert native_step['status']==expected
     if condition=='valid':
@@ -103,7 +109,7 @@ def test_native_assembly_rcx_uses_captured_def_and_all_pdk_rulesets(tmp_path,con
 def test_supplied_state_preserves_native_status_and_reports(tmp_path,monkeypatch,status,ran,code):
     import flow_native_adapters as adapters
     import flow_native_analog_die as native
-    state,config=object(),{'PDK':'declared'}
+    state,config=object(),{'PDK':'declared','RCX_RULESETS':{'nom_*':'declared.rules'}}
     def no_recovery(*args):
         pytest.fail('An in-flight native State must not be replaced by a stored State')
     monkeypatch.setattr(native,'_earlier_state',no_recovery)
