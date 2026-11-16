@@ -45,13 +45,13 @@ def eqy_partitions(scratch):
     if failed:
         return ("FAIL", len(failed) + len(unproved), f"EQY disproved {len(failed)} partition(s)"
                 + (f" and left {len(unproved)} unproved." if unproved else "."), reports)
-    if unproved:
-        return ("FAIL", len(unproved), f"EQY left {len(unproved)} partition(s) UNKNOWN after every "
-                "strategy completed: not proven.", reports)
     complete = (bool(declared) and len(declared) == len(heads)
                 and len(set(declared)) == len(declared) and set(declared) == set(parts))
     if not complete:
         return "NOT_MEASURED", None, "EQY partition declarations or strategy statuses are incomplete.", reports
+    if unproved:
+        return ("FAIL", len(unproved), f"EQY left {len(unproved)} partition(s) UNKNOWN after every "
+                "strategy completed: not proven.", reports)
     unknown = [name for name, words in parts.items() if "PASS" not in words]
     if unknown:
         return ("NOT_MEASURED", None,
