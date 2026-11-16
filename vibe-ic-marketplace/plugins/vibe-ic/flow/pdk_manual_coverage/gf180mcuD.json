@@ -32,7 +32,7 @@
   "review": 232,
   "review_by_category": {
    "ambiguous": 24,
-   "codeable_not_yet": 169,
+   "codeable_not_yet": 170,
    "drawing_only": 12,
    "electrical": 14,
    "lvs": 4,
@@ -40,7 +40,7 @@
    "not_geometric": 22
   },
   "unfinished_entries": 0,
-  "partial_entries": 25
+  "partial_entries": 26
  },
  "rules": [
   {
@@ -8651,7 +8651,12 @@
    "deck_rules": [
     "DM.9"
    ],
-   "notes": "printed as \"DM.9*\" | Appendix B (rules not coded): \"Do not use exact replicates of dummy metal fill patterns for consecutive metal layers to avoid dielectric and metal stress problems. (Offsets value: 0.5)\""
+   "notes": "printed as \"DM.9*\" | Appendix B (rules not coded): \"Do not use exact replicates of dummy metal fill patterns for consecutive metal layers to avoid dielectric and metal stress problems. (Offsets value: 0.5)\"",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "The native DM.9 output detects exact replicas on consecutive dummy-metal layers. It does not measure the printed 0.5 µm offset value. That offset guidance remains a manual review obligation."
+   }
   },
   {
    "id": "DM.10",
