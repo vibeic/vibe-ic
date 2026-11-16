@@ -74,30 +74,27 @@ def stuck_at_signoff_passes(verdict: Optional[str]) -> bool:
     about the same tree (vibe-ic#603). chip-AGNOSTIC — a pure string check."""
     return str(verdict).strip().upper() in NON_BLOCKING_STUCK_AT_VERDICTS
 
-# Field names that may hold the REAL measured stuck-at coverage (%) — in
-# priority order. vibe-ic#603: `test_coverage_pct` (detected / (total −
-# ATPG-untestable)) is the sign-off number and is preferred when present; a
-# design wrapped in an unused pad frame whose TESTABLE logic is covered would
-# otherwise FAIL on the raw ratio alone. fault_atpg_run writes `coverage_pct`
-# (raw) + `test_coverage_pct`; the runner/skill JSON writes
-# `stuck_at_coverage_percent`. We never read `stuck_at_ge_target` for the number.
+# Native Fault percentages decide declared targets. The structural helper's
+# test_coverage_pct excludes faults without native redundancy classifications.
 _MEASURED_FIELDS = (
-    "test_coverage_pct",
     "coverage_pct",
     "stuck_at_coverage_percent",
     "stuck_at_coverage_pct",
     "coverage_percent",
     "stuck_at_pct",
+    "fault_reported_ratio_pct",
+    "raw_coverage_pct",
 )
 
-# The RAW fault-coverage field(s), reported ALONGSIDE the (possibly test-based)
-# measured number so the two never collapse into one — the core of #603.
+# Raw native coverage aliases, retained for callers of the reporting reader.
 _RAW_FIELDS = (
     "coverage_pct",
     "stuck_at_coverage_percent",
     "stuck_at_coverage_pct",
     "coverage_percent",
     "stuck_at_pct",
+    "fault_reported_ratio_pct",
+    "raw_coverage_pct",
 )
 
 # Field names that may hold the REAL target/min coverage (%) — priority order.
@@ -256,9 +253,7 @@ def evaluate(coverage_json: Optional[dict],
         "measured_coverage_pct": (round(measured, 4)
                                   if measured is not None else None),
         "measured_source": measured_src,
-        # RAW fault coverage, reported alongside so the sign-off (test) number
-        # never silently stands in for it — vibe-ic#603. `measured_is_test`
-        # tells a reader which number the verdict was computed on.
+        # Preserve the existing report shape for callers.
         "raw_coverage_pct": (round(raw_measured, 4)
                              if raw_measured is not None else None),
         "raw_source": raw_src,
