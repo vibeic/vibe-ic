@@ -720,8 +720,23 @@
       "title": "Macro logical and timing views",
       "when": "uses_macros",
       "tool": {
-        "kind": "adapter",
-        "adapter": "macro_views"
+        "kind": "profiles",
+        "profiles": [
+          {
+            "when": "analog_physical and not digital_physical",
+            "tool": {
+              "kind": "native_report",
+              "from": "analog_characterized_views"
+            }
+          },
+          {
+            "when": "otherwise",
+            "tool": {
+              "kind": "adapter",
+              "adapter": "macro_views"
+            }
+          }
+        ]
       },
       "checks": [],
       "legacy_id": {
