@@ -16,6 +16,10 @@ from psm_native_capacitance import _normal, _vcd_slots
 from psm_native_pg_characterization import _attributes, _groups, characterize
 
 
+class UnknownActivityInput(StepException):
+    """A native input has no complete electrical voltage stimulus."""
+
+
 def replay_inputs(native, library, activity, instance, profile=None):
     """Build electrical stimuli from known VCD bits and native pin conditions."""
     with (gzip.open(library, 'rt') if str(library).endswith('.gz') else open(library)) as stream:
@@ -54,7 +58,7 @@ def replay_inputs(native, library, activity, instance, profile=None):
     required = {pin for pin, a in pins.items() if a.get('direction') == 'input'}
     for pin in required:
         if initial.get(pin) not in ('0', '1'):
-            raise StepException(f'NOT_MEASURED: GLS has no known initial electrical input {instance}/{pin} on {terminals[pin]}; native SPICE replay cannot replace X/Z with a voltage')
+            raise UnknownActivityInput(f'NOT_MEASURED: GLS has no known initial electrical input {instance}/{pin} on {terminals[pin]}; native SPICE replay cannot replace X/Z with a voltage')
     external = set()
     for pin, a in pins.items():
         if a.get('direction') == 'inout' and a.get('three_state'):
@@ -73,7 +77,7 @@ def replay_inputs(native, library, activity, instance, profile=None):
     for pin in required | external:
         values = histories.get(pin, [])
         if not values or values[0][0] != 0 or any(bit not in ('0', '1') for _, bit in values):
-            raise StepException(f'NOT_MEASURED: GLS has unknown electrical input {instance}/{pin} on {terminals[pin]}; no complete native voltage waveform')
+            raise UnknownActivityInput(f'NOT_MEASURED: GLS has unknown electrical input {instance}/{pin} on {terminals[pin]}; no complete native voltage waveform')
     if profile is None:
         return
     conditions = {}
