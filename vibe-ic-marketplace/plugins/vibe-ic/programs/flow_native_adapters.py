@@ -942,7 +942,7 @@ def formal(project, directory, tool, commands):
 def macro_views(project, directory, tool, commands, route=None):
     """Use the existing pre-netlist macro integration component's own verdict."""
     from ip_integration_check import audit
-    from flow_macro_views import produce
+    from flow_macro_views import produce, read_native_views
     try:
         produced = produce(project, directory, commands, route or {})
     except (OSError, ValueError, ImportError) as exc:
@@ -954,10 +954,12 @@ def macro_views(project, directory, tool, commands, route=None):
     path = directory / "macro_views.json"
     path.write_text(json.dumps(report, indent=2) + "\n")
     ran = report["rc"] != 2
-    return {"ran": ran, "exit_code": report["rc"] if ran else None,
+    result = {"ran": ran, "exit_code": report["rc"] if ran else None,
             "metrics": {"macro_count": len(report.get("macros", {}))} if ran else {},
             "reports": [str(path)], "tool_seconds": time.perf_counter() - started,
             "detail": report.get("reason", "Existing macro view-set integration audit; native PV and STA remain separate.")}
+
+    return read_native_views(project, directory, commands, result) if report["rc"] == 0 else result
 
 
 def technology(project, directory, tool, commands):
