@@ -27,10 +27,15 @@ foreach {nets voltage} [list $::env(VDD_NETS) $::env(LIB_VOLTAGE) $::env(GND_NET
             lappend arg_list -steps $::env(VIBEIC_TRANSIENT_STEPS)
         }
         if { [info exists ::env(_VIBEIC_ACTIVITY_CURRENT_FILE)] } {
+            set current_file $::env(_VIBEIC_ACTIVITY_CURRENT_FILE)
+            if {[info exists ::env(_VIBEIC_NET_CURRENT_FILES)]} {
+                set current_file [dict get $::env(_VIBEIC_NET_CURRENT_FILES) $net]
+                source [dict get $::env(_VIBEIC_NET_MEAN_POWER) $net]
+            }
             # One analysis period covers the entire VCD, at the sampled step count.
             set arg_list [list -net $net -transient -period $::env(_VIBEIC_ACTIVITY_PERIOD) \
                 -steps $::env(_VIBEIC_ACTIVITY_STEPS) \
-                -instance_current_file $::env(_VIBEIC_ACTIVITY_CURRENT_FILE)]
+                -instance_current_file $current_file]
         }
         if { [dict exists $vsrc_files $net] } {
             lappend arg_list -vsrc [dict get $vsrc_files $net]

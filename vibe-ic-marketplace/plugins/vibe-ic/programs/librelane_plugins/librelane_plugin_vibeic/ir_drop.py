@@ -140,14 +140,14 @@ class TransientIR(OpenROADStep):
             activity = json.loads(Path(str(activity_file)).read_text())
             if activity.get("status") != "PASS" or not activity.get("scope_verified"):
                 raise StepException("NOT_MEASURED: gate-level activity has no passing DUT-scoped VCD")
-            from psm_activity_current import require_pg_current_data
+            from psm_activity_current import pg_current_cells
             current_libraries = list(libs)
             for key in ("PAD_LIBS", "EXTRA_LIBS"):
                 value = self.config.get(key)
                 if value:
                     current_libraries.extend(self.toolbox.filter_views(self.config, value)
                                              if isinstance(value, Mapping) else value)
-            require_pg_current_data(state_in.get("pnl"), current_libraries)
+            pg_cells = pg_current_cells(state_in.get("pnl"), current_libraries)
             if activity.get("sdc"):
                 period, period_source = dyn.derive_period_ns(Path(activity["sdc"]))
             if period_source == "default_fallback":
@@ -160,20 +160,61 @@ class TransientIR(OpenROADStep):
                 with gzip.open(waveform, "rb") as source, uncompressed.open("wb") as output:
                     shutil.copyfileobj(source, output)
                 waveform = uncompressed
-            if self.config.get("VIBEIC_DECAP_CAP") is None:
+            need_capacitance = self.config.get("VIBEIC_DECAP_CAP") is None
+            native_directory = Path(self.step_dir) / "native_capacitance"
+            if need_capacitance or pg_cells:
                 from .native_capacitance import NativeCapacitance
+                from librelane_contract import Refusal
 
                 native = NativeCapacitance(self.config, state_in)
-                measured = native.start(toolbox=self.toolbox,
-                    step_dir=str(Path(self.step_dir) / "native_capacitance"),
-                    activity=dict(activity, vcd=str(waveform)), period_ns=period)
-                capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
-                self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
-                env["VIBEIC_DECAP_CAP"] = str(capacitance)
+                options = {"pg_instances": list(pg_cells), "prepare_only": True} if pg_cells else {}
+                try:
+                    measured = native.start(toolbox=self.toolbox,
+                        step_dir=str(native_directory),
+                        activity=dict(activity, vcd=str(waveform)), period_ns=period, **options)
+                except Refusal as exc:
+                    if pg_cells and exc.code == "LL_SPICE_DEVICE_UNMODELLED":
+                        raise StepException(f"NOT_MEASURED: {exc}") from exc
+                    raise
+                if pg_cells:
+                    from psm_pg_current import replay_inputs
+                    for instance, cell in pg_cells.items():
+                        replay_inputs(native_directory, cell["library"], dict(activity, vcd=str(waveform)), instance)
+                if need_capacitance:
+                    if pg_cells:
+                        from psm_native_capacitance import measure
+                        sources = [str(path) for key in ("CELL_SPICE_MODELS", "PAD_SPICE_MODELS", "EXTRA_SPICE_MODELS")
+                                   for path in self.config.get(key) or []]
+                        capacitance = Decimal(str(measure(native_directory, self.config,
+                            dict(activity, vcd=str(waveform)), period, sources, current_libraries,
+                            self.run_subprocess)["total_capacitance_f"]))
+                    else:
+                        capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
+                    self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
+                    env["VIBEIC_DECAP_CAP"] = str(capacitance)
             steps = self.config.get("VIBEIC_TRANSIENT_STEPS")
+            options = {"exclude_instances": pg_cells} if pg_cells else {}
             profile_script, profile = window_power_tcl(
                 waveform, activity["scope"], float(voltage), period,
-                100 if steps is None else steps, Path(self.step_dir))
+                100 if steps is None else steps, Path(self.step_dir), **options)
+            if pg_cells:
+                from psm_pg_current import characterize_currents
+                from librelane.common import TclUtils
+                nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
+                files = characterize_currents(native_directory, pg_cells, dict(activity, vcd=str(waveform)),
+                    profile, nets, Path(self.step_dir) / "per_supply", float(voltage), self.run_subprocess)
+                mapping = []
+                for index, (net, paths) in enumerate(files.items()):
+                    destination = Path(self.step_dir) / f"instance-current-{index}.txt"
+                    mapping += [TclUtils.escape(net), TclUtils.escape(str(destination))]
+                    profile_script += f"\nfile copy -force {TclUtils.escape(str(Path(self.step_dir) / 'instance-current.txt'))} {TclUtils.escape(str(destination))}\n"
+                    profile_script += (f"set extra [open {TclUtils.escape(paths['current'])} r]\n"
+                        f"set combined [open {TclUtils.escape(str(destination))} a]\n"
+                        "puts -nonewline $combined [read $extra]\nclose $extra\nclose $combined\n")
+                env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(mapping)
+                env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
+                    TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
+                profile["per_supply"] = files
             producer = Path(self.step_dir) / "activity-current.tcl"
             producer.write_text(profile_script)
             (Path(self.step_dir) / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")

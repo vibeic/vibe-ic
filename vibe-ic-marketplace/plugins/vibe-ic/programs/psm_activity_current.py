@@ -13,12 +13,11 @@ import re
 from ate_pattern_gen import vcd_header, vcd_changes
 
 
-def require_pg_current_data(powered_netlist, libraries):
-    """Reject whole-cell power when native connected supplies need a split."""
+def pg_current_cells(powered_netlist, libraries):
+    """Identify cells whose whole-cell power lacks a multi-net allocation."""
     if powered_netlist is None:
-        return
+        return {}
     from libparse import LibertyParser
-    from librelane.steps import StepException
     from sdf_gate_sim import _instances
 
     instances = _instances(Path(powered_netlist).read_text())
@@ -40,12 +39,22 @@ def require_pg_current_data(powered_netlist, libraries):
                     and any(child.id == "pg_type" and child.value.strip().strip('"').endswith("_power")
                             for child in pin.children)}
             models[cell.args[0].strip('"')] = (pins, whole_cell_power(cell), str(path))
+    unresolved = {}
     for instance, (master, connected) in instances.items():
         pins, whole, source = models.get(master, (set(), False, None))
         nets = {connected[pin].strip().lstrip("\\") for pin in pins if connected.get(pin)}
         if len(nets) > 1 and whole:
-            raise StepException(f"NOT_MEASURED: Liberty {source} has whole-cell power without related_pg_pin; "
-                                f"no per-supply current allocation for {instance} ({master}) on {sorted(nets)}")
+            unresolved[instance] = {"master": master, "library": source, "nets": sorted(nets)}
+    return unresolved
+
+
+def require_pg_current_data(powered_netlist, libraries):
+    """Reject whole-cell power when native connected supplies need a split."""
+    from librelane.steps import StepException
+
+    for instance, cell in pg_current_cells(powered_netlist, libraries).items():
+        raise StepException(f"NOT_MEASURED: Liberty {cell['library']} has whole-cell power without related_pg_pin; "
+                            f"no per-supply current allocation for {instance} ({cell['master']}) on {cell['nets']}")
 
 
 def previous_gls_activity(project, corner):
@@ -63,7 +72,7 @@ def previous_gls_activity(project, corner):
     return None
 
 
-def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination):
+def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination, *, exclude_instances=()):
     """Return Tcl for an already linked, constrained, parasitic-annotated design.
 
     `steps` is the native PSM steps-per-period setting. The entire VCD interval
@@ -102,6 +111,8 @@ def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination):
         boundaries[index] = boundary
     windows = " ".join(f"{begin} {end}" for begin, end in zip(boundaries, boundaries[1:]))
     quote = TclUtils.escape
+    excluded = " ".join(quote(name) for name in exclude_instances)
+    exclude_command = f"    if {{$name in {{{excluded}}}}} {{continue}}\n" if excluded else ""
     script = f"""
 read_vcd -scope {quote(scope)} {quote(str(vcd))}
 report_activity_annotation -report_annotated
@@ -114,7 +125,7 @@ set currents [open {quote(str(destination / 'instance-current.txt'))} w]
 puts $currents "# instance begin_seconds end_seconds amperes; native OpenSTA window power / supply voltage"
 foreach inst [sta::network_leaf_instances] {{
     set name [get_full_name $inst]
-    set power [lindex [sta::instance_power $inst $scene] 3]
+{exclude_command}    set power [lindex [sta::instance_power $inst $scene] 3]
     set outputs [get_pins -of_objects [get_cells $name] -filter {{direction == output || direction == inout}}]
     if {{$power != 0.0 || [llength $outputs]}} {{
         set db_inst [[ord::get_db_block] findInst $name]
