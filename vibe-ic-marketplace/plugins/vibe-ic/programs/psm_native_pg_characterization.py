@@ -153,7 +153,10 @@ def characterize(native_directory, liberty, activity, instance, directory, run,
     if replay:
         for index, (pin, capacitance) in enumerate(replay["loads_f"].items()):
             if pin not in driven and capacitance > 0:
-                base += f"Cload{index} {nodes[pin]} 0 {capacitance:.17g}\n"
+                ground = signals[pin].get("related_ground_pin")
+                if ground not in supplies:
+                    raise StepException(f"NOT_MEASURED: native Liberty gives no load-reference ground for {pin}")
+                base += f"Cload{index} {nodes[pin]} {nodes[ground]} {capacitance:.17g}\n"
     for pin in signals.keys() - driven.keys():
         if bits.get(pin) in ("0", "1") and pin in nodes:
             voltage = high_voltage(pin) if bits[pin] == "1" else 0.0

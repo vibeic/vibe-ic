@@ -53,7 +53,7 @@ $enddefinitions $end
         (native / "pin-conditions.tsv").write_text("unit/A\t2e-12\t2e-12\t0\t0\n")
         if replay == "loaded":
             cells.write_text(".subckt CELL P1 P2 G A Q\nR2 P2 G 2000\nBinv INV G V=v(P1,G)-v(A,G)\nS1 P1 Q A G SW\nS2 Q G INV G SW\nCself Q G 1p\n.model SW SW(Ron=10 Roff=1e12 Vt=0.9 Vh=0)\n.ends\n")
-            library.write_text(library.read_text().replace("cell(CELL) {", "cell(CELL) {pin(Q) {direction:output;related_power_pin:P1;capacitance:1;}"))
+            library.write_text(library.read_text().replace("cell(CELL) {", "cell(CELL) {pin(Q) {direction:output;related_power_pin:P1;related_ground_pin:G;capacitance:1;}"))
             terminals.write_text(terminals.read_text() + "unit\tCELL\tQ\tSIGNAL\tout\n")
             with (native / "pin-conditions.tsv").open('a') as stream:
                 stream.write("unit/Q\t0\t0\t2e-12\t1e-12\n")
@@ -118,6 +118,9 @@ def test_native_replay_charges_external_load_without_duplicating_intrinsic_capac
     windows = [list(map(float, row.split()[1:])) for row in Path(files['core']['current']).read_text().splitlines()]
     charge = sum((end - begin) * current for begin, end, current in windows)
     assert charge == pytest.approx(2e-12 * 1.8, rel=1e-3)
+    ground = [list(map(float, row.split()[1:])) for row in Path(files['ground']['current']).read_text().splitlines()]
+    return_charge = sum((end - begin) * current for begin, end, current in ground)
+    assert return_charge == pytest.approx(charge + 3.3 / 2000 * 1e-8, rel=1e-3)
 
 
 @pytest.mark.skipif(not shutil.which("ngspice"), reason="native ngspice required")
