@@ -143,6 +143,33 @@ def test_missing_native_reader_dependencies_are_unmeasured(subject, tmp_path, mo
     assert "unavailable" in report["reason"]
 
 
+def test_native_readback_needs_only_the_reader(subject, tmp_path, monkeypatch):
+    source, stil = _export(tmp_path, _document())
+    reader = subject.shutil.which("openstil-read")
+    assert reader is not None
+    monkeypatch.setattr(subject.shutil, "which", lambda name: reader if name == "openstil-read" else None)
+    report = _measure(subject, tmp_path, source, stil)
+    assert report["measured"] is True, report
+    assert report["errors"] == 0
+
+
+def test_missing_reader_has_no_compilation_fallback(subject, tmp_path, monkeypatch):
+    from flow_native_adapters import Commands
+
+    source, stil = _export(tmp_path, _document())
+    which = subject.shutil.which
+    monkeypatch.setattr(subject.shutil, "which", lambda name: None if name == "openstil-read" else which(name))
+
+    def unexpected_command(*args, **kwargs):
+        pytest.fail("Missing native reader must not launch a compilation fallback")
+
+    monkeypatch.setattr(Commands, "run", unexpected_command)
+    report = _measure(subject, tmp_path, source, stil)
+    assert report["measured"] is False
+    assert "errors" not in report
+    assert "unavailable" in report["reason"]
+
+
 def test_native_timing_corruption_is_a_measured_difference(subject, tmp_path):
     source, stil = _export(tmp_path, _document())
     text, count = re.subn(r"30\s*ns", "29ns", stil.read_text())
