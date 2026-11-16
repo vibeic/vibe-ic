@@ -181,9 +181,18 @@ class TransientIR(OpenROADStep):
                         raise StepException(f"NOT_MEASURED: {exc}") from exc
                     raise
                 if pg_cells:
-                    from psm_pg_current import replay_inputs
-                    for instance, cell in pg_cells.items():
-                        replay_inputs(native_directory, cell["library"], dict(activity, vcd=str(waveform)), instance)
+                    from psm_pg_current import replay_inputs, UnknownActivityInput
+                    try:
+                        for instance, cell in pg_cells.items():
+                            replay_inputs(native_directory, cell["library"], dict(activity, vcd=str(waveform)), instance)
+                    except UnknownActivityInput:
+                        from psm_activity_interval import after_initial_reset
+                        activity = after_initial_reset(self.config["DESIGN_DIR"], dict(activity, vcd=str(waveform)),
+                            Path(self.step_dir) / "operating-activity.vcd")
+                        waveform = Path(activity["vcd"])
+                        (Path(self.step_dir) / "analysis-interval.json").write_text(json.dumps(activity["analysis_interval"], indent=2) + "\n")
+                        for instance, cell in pg_cells.items():
+                            replay_inputs(native_directory, cell["library"], activity, instance)
                 if need_capacitance:
                     if pg_cells:
                         from psm_native_capacitance import measure
@@ -201,6 +210,8 @@ class TransientIR(OpenROADStep):
             profile_script, profile = window_power_tcl(
                 waveform, activity["scope"], float(voltage), period,
                 100 if steps is None else steps, Path(self.step_dir), **options)
+            if activity.get("analysis_interval"):
+                profile["analysis_interval"] = activity["analysis_interval"]
             if pg_cells:
                 from psm_pg_current import characterize_currents, merge_current_tcl
                 from librelane.common import TclUtils
@@ -222,7 +233,8 @@ class TransientIR(OpenROADStep):
             env["_VIBEIC_ACTIVITY_MEAN_POWER"] = str(Path(self.step_dir) / "mean-power.tcl")
             env["_VIBEIC_ACTIVITY_STEPS"] = str(profile["windows"])
             period = Decimal(profile["duration_s"]) * Decimal("1e9")
-            period_source = "full gate-level VCD duration"
+            period_source = ("input-declared operating VCD interval" if activity.get("analysis_interval")
+                             else "full gate-level VCD duration")
             env["_VIBEIC_PERIOD"] = str(period)
         try:
             views, metrics = super().run(state_in, env=env, **kwargs)
@@ -236,6 +248,8 @@ class TransientIR(OpenROADStep):
         decap = self.config.get("VIBEIC_DECAP_CAP")
         doc = transient_findings(report, nets, float(voltage), period, period_source,
                                  decap_f=float(decap) if decap is not None else None)
+        if activity_file and activity.get("analysis_interval"):
+            doc["analysis_interval"] = activity["analysis_interval"]
         with open(os.path.join(self.step_dir, "transient_ir.json"), "w") as stream:
             json.dump(doc, stream, indent=2, cls=GenericDictEncoder)
         if doc["verdict"] != "MEASURED":
