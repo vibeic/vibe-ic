@@ -770,14 +770,14 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,
             "exit_code": 0, "status": "FAIL" if wrapper_count else "PASS"})
     if tool.get("metric") == "final_lec_unproved":
-        kepler_lec(project, directory, Path(state.get("nl")), liberty, [*pad_models, *models],
-                   scan_mode, commands, result, status)
+        kepler_lec(project, directory, Path(state.get("nl")), liberty, models,
+                   scan_mode, commands, result, status, physical=physical, config=config)
     else:
         result["detail"] += " kepler-formal NOT_MEASURED here: it has no RTL-to-gate mode; row 66 runs it."
     return result
 
 
-def kepler_lec(project, directory, gate, liberty, models, scan_mode, commands, result, eqy_status):
+def kepler_lec(project, directory, gate, liberty, models, scan_mode, commands, result, eqy_status, *, physical=(), config=None):
     """Independent second engine: kepler-formal gate-level LEC of the netlist the RTL
     equivalence row proved against this final netlist. A counterexample fails the row;
     a run without a verdict leaves the second-engine observation NOT_MEASURED."""
@@ -795,14 +795,38 @@ def kepler_lec(project, directory, gate, liberty, models, scan_mode, commands, r
     folder = directory / "kepler"
     folder.mkdir(exist_ok=True)
     views = []
-    if models:
-        from pdk_udp_synth_shim_gen import _strip_specials
-        views = [folder / "models.v"]
-        # kepler-formal 1.0.0 aborts (std::bad_alloc) on a (* blackbox *) attribute;
-        # a module with ports and no body is its black box.
-        views[0].write_text("\n".join(_strip_specials(Path(path).read_text()).replace("(* blackbox *)", "")
-                                      for path in models))
     first = len(commands.records)
+    interfaces = directory / "pad_interfaces.json"
+    if models or interfaces.is_file():
+        from pdk_udp_synth_shim_gen import _strip_specials
+        prepared = folder / "models.input.v"
+        prepared.write_text("\n".join(_strip_specials(Path(path).read_text()) for path in models))
+        views = [folder / "models.v"]
+        # Yosys resolves vendor preprocessing; empty modules remain kepler black boxes.
+        script = folder / "models.ys"
+        reads = f'read_json "{interfaces}"\n' if interfaces.is_file() else ""
+        if models:
+            defines = " ".join("-D" + str(value) for value in (config or {}).get("VERILOG_DEFINES") or [])
+            includes = " ".join("-I " + str(path) for path in sorted({Path(path).parent for path in models}))
+            reads += f'read_verilog -formal -sv -icells {defines} {includes} "{prepared}"\n'
+        script.write_text(reads + 'proc\nsetattr -mod -unset blackbox =*\n'
+                          + f'write_verilog -noattr "{views[0]}"\n')
+        normalized = commands.run(["yosys", "-q", "-s", script], cwd=folder)
+        if normalized is None or normalized.returncode:
+            result["reports"].extend(record["log"] for record in commands.records[first:])
+            return unmeasured("Yosys could not normalize the declared model views; see its log.")
+    if physical:
+        removal = "".join(f"delete */t:{master}\n" for master in sorted(physical))
+        script = folder / "physical_cells.ys"
+        paths = [folder / "gold.v", folder / "gate.v"]
+        script.write_text("design -reset\n".join(
+            f'read_verilog -sv "{original}"\n' + removal + f'write_verilog -noattr "{target}"\n'
+            for original, target in zip([gold, gate], paths)))
+        normalized = commands.run(["yosys", "-q", "-s", script], cwd=folder)
+        if normalized is None or normalized.returncode:
+            result["reports"].extend(record["log"] for record in commands.records[first:])
+            return unmeasured("Yosys could not remove the LEF-classified physical-only cells; see its log.")
+        gold, gate = paths
     completed = commands.run(["kepler-formal", "-verilog", "--design1", *views, gold,
                               "--design2", *views, gate, "--liberty", *liberty], cwd=folder)
     if completed is None:
@@ -823,7 +847,7 @@ def kepler_lec(project, directory, gate, liberty, models, scan_mode, commands, r
     if differing:
         result["metrics"]["final_lec_unproved"] = (result["metrics"].get("final_lec_unproved") or 0) + differing
     result["native_steps"].append({"name": "kepler-formal.LEC", "ran": True,
-        "exit_code": completed.returncode, "status": status, "gold": gold, "gate": str(gate),
+        "exit_code": completed.returncode, "status": status, "gold": str(gold), "gate": str(gate),
         "agrees_with_eqy": status == eqy_status})
     result["detail"] += (f" kepler-formal LEC of the netlist row 37 proved against this one: "
                          + (f"{differing} differing output(s)." if differing else "no difference.")
