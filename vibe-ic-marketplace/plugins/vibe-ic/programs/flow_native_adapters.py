@@ -970,11 +970,16 @@ def physical_state(project, directory, tool, commands, route, *, state=None, con
         if state is None:
             state, config = _earlier_state(project, tool['step'])
         if state is None:
-            return commands.result(detail='No earlier native physical State was produced for extraction.')
+            return commands.result(detail='No earlier native physical State was produced for this physical step.')
         if not config:
             return commands.result(detail='The native State has no accompanying PDK/tool configuration.')
         if 'OpenROAD.RCX' in tool.get('steps', []) and not config.get('RCX_RULESETS'):
             return commands.result(detail='No PDK RCX_RULESETS configured; native parasitic extraction has not run.')
+        if 'OpenROAD.STAPostPNR' in tool.get('steps', []) and not config.get('STA_CORNERS'):
+            return commands.result(detail='No native STA_CORNERS configured; post-route power analysis has not run.')
+        if 'OpenROAD.STAPostPNR' in tool.get('steps', []) and 'odb' not in state:
+            from librelane.state import State
+            state = State(state, overrides={'odb': None}, metrics=state.metrics)
         result = _native(project, directory, tool, route, state, config)
         return {'ran': result['native_ran'], 'exit_code': result.get('exit_code'),
                 'metrics': result.get('metrics', {}), 'reports': result.get('outputs', []),

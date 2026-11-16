@@ -2,7 +2,6 @@
 import json
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 import flow_engine as engine
@@ -15,9 +14,10 @@ SPEF='''*SPEF "IEEE 1481-1998"
 *VENDOR "fixture"
 *PROGRAM "fixture"
 *VERSION "1"
+*DESIGN_FLOW "NAME_SCOPE LOCAL" "PIN_CAP NONE"
 *DIVIDER /
 *DELIMITER :
-*BUS_DELIMITER [ ]
+*BUS_DELIMITER []
 *T_UNIT 1 NS
 *C_UNIT 1 PF
 *R_UNIT 1 OHM
@@ -86,13 +86,17 @@ def test_native_power_uses_all_corners_and_original_declared_limit(tmp_path,targ
     limit=0 if condition=='declared_fail' else 100 if condition=='declared_pass' else None
     p=project(tmp_path,limit)
     netlist=p/'routed.v';netlist.write_text('not a Verilog module' if condition=='bad_nl' else NL)
-    spef=p/'routed.spef';spef.write_text(SPEF)
     sdc=p/'constraints.sdc';sdc.write_text('create_clock -name virtual -period 10\nset_input_delay 0 -clock virtual [get_ports a]\nset_output_delay 0 -clock virtual [get_ports z]\n')
     config=create_native_flow('Classic',{'DESIGN_NAME':'assembly_power','PDK':'sky130A',
         'VERILOG_FILES':[],'SIGNOFF_SDC_FILE':str(sdc)},design_dir=str(p),pdk_root=os.environ['PDK_ROOT']).config
     if condition=='missing_corners':config=config.copy(STA_CORNERS=[])
     views={DesignFormat.NETLIST:NativePath(str(netlist))}
-    if condition!='missing_spef':views[DesignFormat.SPEF]={key:NativePath(str(spef)) for key in config['RCX_RULESETS']}
+    if condition!='missing_spef':
+        corners={}
+        for key in config['RCX_RULESETS']:
+            path=p/(key.strip('*_')+'.spef');path.write_text(SPEF)
+            corners[key]=NativePath(str(path))
+        views[DesignFormat.SPEF]=corners
     native=p/'steps/candidate_parasitic_extraction/native_fixture';native.mkdir(parents=True)
     (native/'config.json').write_text(config.dumps())
     (native/'state_out.json').write_text(State(views).dumps())
