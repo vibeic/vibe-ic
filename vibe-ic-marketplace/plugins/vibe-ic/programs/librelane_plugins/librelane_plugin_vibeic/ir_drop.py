@@ -14,10 +14,12 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+from librelane.common import GenericDictEncoder
 from librelane.config import Variable
 from librelane.state import DesignFormat, State
 from librelane.steps.openroad import OpenROADStep
@@ -79,11 +81,11 @@ class IRDropChecker(Step):
 class TransientIR(OpenROADStep):
     """The vibeic/OpenROAD fork's `analyze_power_grid -transient` on every
     VDD and GND net, on IRDropReport's basis (ODB, SDC, SPEF, resistance,
-    sources).  The period is the design's own SDC clock.  With no on-die
-    capacitance the solve is quasi-static -- a fixed scaling of the static
-    drop -- and the record says so (`scaled_static_bound`).  With a decap it
-    is genuine only when every net's droop is measurably below its
-    quasi-static reference (`decap_effect`). Missing dynamic data or a decap
+    sources). Native GLS activity supplies sampled instance currents and
+    the simulation duration; otherwise the solver uses the SDC clock and
+    its vectorless profile. With no on-die capacitance the solve is
+    quasi-static. With a decap it is genuine only when every net's droop is
+    measurably below its quasi-static reference (`decap_effect`). Missing dynamic data or a decap
     the solve did not model as declared stays NOT_MEASURED.
     """
 
@@ -94,6 +96,9 @@ class TransientIR(OpenROADStep):
     outputs = []
 
     config_vars = OpenROADStep.config_vars + [
+        Variable("VIBEIC_ACTIVITY_MANIFEST", Optional[Path],
+                 "Native gate-level activity.json with a passing VCD and DUT scope. "
+                 "When supplied, estimate instance currents with OpenSTA over the full trace."),
         Variable("VSRC_LOC_FILES", Optional[Dict[str, Path]],
                  "Map of power and ground nets to PSM location files."),
         Variable("VIBEIC_TRANSIENT_STEPS", Optional[int],
@@ -102,8 +107,13 @@ class TransientIR(OpenROADStep):
                  "On-die decoupling capacitance in farads, passed to the tool "
                  "in the session's capacitance unit and read back; each net "
                  "is also solved quasi-static as the reference its effect is "
-                 "measured against.  None -> quasi-static only."),
+                 "measured against. None prepares native cell/model capacitance "
+                 "when gate-level activity is available; otherwise quasi-static."),
     ]
+
+    def run_subprocess(self, cmd, *args, **kwargs):
+        from psm_activity_current import run_psm_subprocess
+        return run_psm_subprocess(self, super().run_subprocess, cmd, *args, **kwargs)
 
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "transient_ir.tcl")
@@ -123,15 +133,125 @@ class TransientIR(OpenROADStep):
         env["LIB_VOLTAGE"] = str(voltage)
         env["CURRENT_SPEF_DEFAULT_CORNER"] = str(spefs[0])
         env["_VIBEIC_PERIOD"] = str(period)
-        views, metrics = super().run(state_in, env=env, **kwargs)
+        from psm_activity_current import previous_gls_activity
+        activity_file = self.config.get("VIBEIC_ACTIVITY_MANIFEST") or previous_gls_activity(
+            self.config.get("DESIGN_DIR"), self.config.get("DEFAULT_CORNER"))
+        if activity_file:
+            import gzip
+            import shutil
+            from psm_activity_current import window_power_tcl
+
+            activity = json.loads(Path(str(activity_file)).read_text())
+            if activity.get("status") != "PASS" or not activity.get("scope_verified"):
+                raise StepException("NOT_MEASURED: gate-level activity has no passing DUT-scoped VCD")
+            from psm_activity_current import pg_current_cells
+            current_libraries = list(libs)
+            for key in ("PAD_LIBS", "EXTRA_LIBS"):
+                value = self.config.get(key)
+                if value:
+                    current_libraries.extend(self.toolbox.filter_views(self.config, value)
+                                             if isinstance(value, Mapping) else value)
+            pg_cells = pg_current_cells(state_in.get("pnl"), current_libraries)
+            if activity.get("sdc"):
+                period, period_source = dyn.derive_period_ns(Path(activity["sdc"]))
+            if period_source == "default_fallback":
+                raise StepException("NOT_MEASURED: native GLS activity has no resolved SDC clock period")
+            waveform = Path(activity["vcd"])
+            if not waveform.is_absolute():
+                waveform = Path(str(activity_file)).parent / waveform
+            if waveform.suffix == ".gz":
+                uncompressed = Path(self.step_dir) / "activity.vcd"
+                with gzip.open(waveform, "rb") as source, uncompressed.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+                waveform = uncompressed
+            need_capacitance = self.config.get("VIBEIC_DECAP_CAP") is None
+            native_directory = Path(self.step_dir) / "native_capacitance"
+            if need_capacitance or pg_cells:
+                from .native_capacitance import NativeCapacitance
+                from librelane_contract import Refusal
+
+                native = NativeCapacitance(self.config, state_in)
+                options = {"pg_instances": list(pg_cells), "prepare_only": True} if pg_cells else {}
+                try:
+                    measured = native.start(toolbox=self.toolbox,
+                        step_dir=str(native_directory),
+                        activity=dict(activity, vcd=str(waveform)), period_ns=period, **options)
+                except Refusal as exc:
+                    if pg_cells and exc.code == "LL_SPICE_DEVICE_UNMODELLED":
+                        raise StepException(f"NOT_MEASURED: {exc}") from exc
+                    raise
+                if pg_cells:
+                    from psm_pg_current import replay_inputs, UnknownActivityInput
+                    try:
+                        for instance, cell in pg_cells.items():
+                            replay_inputs(native_directory, cell["library"], dict(activity, vcd=str(waveform)), instance)
+                    except UnknownActivityInput:
+                        from psm_activity_interval import after_initial_reset
+                        activity = after_initial_reset(self.config["DESIGN_DIR"], dict(activity, vcd=str(waveform)),
+                            Path(self.step_dir) / "operating-activity.vcd")
+                        waveform = Path(activity["vcd"])
+                        (Path(self.step_dir) / "analysis-interval.json").write_text(json.dumps(activity["analysis_interval"], indent=2) + "\n")
+                        for instance, cell in pg_cells.items():
+                            replay_inputs(native_directory, cell["library"], activity, instance)
+                if need_capacitance:
+                    if pg_cells:
+                        from psm_native_capacitance import measure
+                        sources = [str(path) for key in ("CELL_SPICE_MODELS", "PAD_SPICE_MODELS", "EXTRA_SPICE_MODELS")
+                                   for path in self.config.get(key) or []]
+                        capacitance = Decimal(str(measure(native_directory, self.config,
+                            dict(activity, vcd=str(waveform)), period, sources, current_libraries,
+                            self.run_subprocess)["total_capacitance_f"]))
+                    else:
+                        capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
+                    self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
+                    env["VIBEIC_DECAP_CAP"] = str(capacitance)
+            steps = self.config.get("VIBEIC_TRANSIENT_STEPS")
+            options = {"exclude_instances": pg_cells} if pg_cells else {}
+            profile_script, profile = window_power_tcl(
+                waveform, activity["scope"], float(voltage), period,
+                100 if steps is None else steps, Path(self.step_dir), **options)
+            if activity.get("analysis_interval"):
+                profile["analysis_interval"] = activity["analysis_interval"]
+            if pg_cells:
+                from psm_pg_current import characterize_currents, merge_current_tcl
+                from librelane.common import TclUtils
+                nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
+                files = characterize_currents(native_directory, pg_cells, dict(activity, vcd=str(waveform)),
+                    profile, nets, Path(self.step_dir) / "per_supply", float(voltage), self.run_subprocess)
+                merge_script, mapping = merge_current_tcl(files, Path(self.step_dir) / "instance-current.txt", self.step_dir)
+                profile_script += merge_script
+                env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(TclUtils.escape(item) for pair in mapping.items() for item in pair)
+                env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
+                    TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
+                profile["per_supply"] = files
+                profile["model"] = "OpenSTA Liberty window power with native per-supply SPICE charge for multi-supply cells"
+            producer = Path(self.step_dir) / "activity-current.tcl"
+            producer.write_text(profile_script)
+            (Path(self.step_dir) / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")
+            env["_VIBEIC_ACTIVITY_CURRENT_TCL"] = str(producer)
+            env["_VIBEIC_ACTIVITY_CURRENT_FILE"] = str(Path(self.step_dir) / "instance-current.txt")
+            env["_VIBEIC_ACTIVITY_MEAN_POWER"] = str(Path(self.step_dir) / "mean-power.tcl")
+            env["_VIBEIC_ACTIVITY_STEPS"] = str(profile["windows"])
+            period = Decimal(profile["duration_s"]) * Decimal("1e9")
+            period_source = ("input-declared operating VCD interval" if activity.get("analysis_interval")
+                             else "full gate-level VCD duration")
+            env["_VIBEIC_PERIOD"] = str(period)
+        try:
+            views, metrics = super().run(state_in, env=env, **kwargs)
+        except StepError as exc:
+            if "analyze_power_grid -instance_current_file is not a known keyword or flag." in str(exc):
+                raise StepException(f"NOT_MEASURED: {exc}") from exc
+            raise
         report = open(os.path.join(self.step_dir, "transient_ir.rpt")).read()
         nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
         nets = list(dict.fromkeys([*nets, *(net for kind, net in transient_blocks(report) if kind == "psm")]))
         decap = self.config.get("VIBEIC_DECAP_CAP")
         doc = transient_findings(report, nets, float(voltage), period, period_source,
                                  decap_f=float(decap) if decap is not None else None)
+        if activity_file and activity.get("analysis_interval"):
+            doc["analysis_interval"] = activity["analysis_interval"]
         with open(os.path.join(self.step_dir, "transient_ir.json"), "w") as stream:
-            json.dump(doc, stream, indent=2)
+            json.dump(doc, stream, indent=2, cls=GenericDictEncoder)
         if doc["verdict"] != "MEASURED":
             self.err(f"transient IR: {doc['reason']}")
             raise StepException(f"NOT_MEASURED: vibe-ic transient IR: {doc['reason']}")

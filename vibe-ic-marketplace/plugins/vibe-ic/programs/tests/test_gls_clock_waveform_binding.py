@@ -1,5 +1,6 @@
 """Native DUT-port clock observation preserves procedural stimulus."""
 import json
+import gzip
 import shutil
 
 import pytest
@@ -8,6 +9,7 @@ from flow_native_adapters import Commands
 from flow_native_verification import gls
 
 
+@pytest.mark.parametrize('dump_activity', [False, True])
 @pytest.mark.parametrize('case,expected,period', [
     ('task', 'PASS', 24),
     ('asymmetric_valid', 'PASS', 24),
@@ -21,7 +23,7 @@ from flow_native_verification import gls
     ('literal', 'PASS', 24),
     ('too_few_edges', 'NOT_MEASURED', 24),
 ])
-def test_native_procedural_clock_is_measured_at_dut_port(tmp_path, case, expected, period):
+def test_native_procedural_clock_is_measured_at_dut_port(tmp_path, case, expected, period, dump_activity):
     if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
         pytest.skip('Native Icarus is required')
     project, directory = tmp_path / 'project', tmp_path / 'run'
@@ -86,7 +88,7 @@ endmodule
                 + generator + driver + 'endmodule\n')
     bench = project / 'tb_clock.v'
     bench.write_text(original)
-    result = gls(project, directory, {'testbenches': [str(bench)]}, Commands(directory),
+    result = gls(project, directory, {'testbenches': [str(bench)], 'dump_activity': dump_activity}, Commands(directory),
                  state={'nl': str(netlist), 'sdf': {'nom_tt': str(sdf)}, 'sdc': str(sdc)},
                  config={'DESIGN_NAME': 'unit', 'CELL_VERILOG_MODELS': [str(models)]})
     (tmp_path / 'native-result.json').write_text(json.dumps(result, indent=2))
@@ -95,6 +97,14 @@ endmodule
     assert bench.read_text() == original
     assert row['ran'], row
     assert row['sdf_errors'] == 0 and row['sdf_delays_applied'] == 1, row
+    if dump_activity and expected == 'PASS':
+        activity = row['activity']
+        assert activity['status'] == 'PASS' and activity['scope_verified']
+        with gzip.open(activity['vcd'], 'rt') as stream:
+            waveform = stream.read()
+        assert '$scope module dut $end' in waveform
+        assert ' payload ' in waveform and ' q ' in waveform
+        assert (directory / 'corner_1/activity.json').is_file()
     prepared = (directory / 'corner_1/annotated_tb.v').read_text()
     if case != 'literal':
         assert declarations in prepared

@@ -1009,7 +1009,7 @@ def test_a16_supplied_thermal_violation_survives_unrequested_feature(project):
     put(project / "native_power.json", {"total_power_w": 2.0})
     result = physical._reliability(project, "unit", "container", "image", "process", {
         "_features": {"requires_thermal": False, "requires_aging": False},
-        "thermal": {"report": "native_power.json", "arguments": {"die_area_mm2": 1.0}}})
+        "thermal": {"report": "native_power.json", "arguments": {"die_area_mm2": 1.0, "limit_w_per_mm2": 1.0}}})
     assert result["status"] == "FAIL"
     assert result["metrics"]["thermal"]["result"]["verdict"] == "FAIL"
     assert result["metrics"]["aging"]["status"] == "NOT_APPLICABLE"
@@ -1293,3 +1293,15 @@ def test_default_local_pv_runs_available_librelane_without_image(project, monkey
     assert calls == ["librelane", "lvs"]
     assert result["status"] == "FAIL"
     assert result["metrics"]["drc"]["native"]["engines"]["KLayout.DRC"]["violations"]["rule_x"] == 3
+
+
+def test_a16_supplied_unbounded_thermal_report_is_observed(project):
+    put(project/'native_power.json',{'total_power_w':2.0})
+    result=physical._reliability(project,'unit','container','image','process',{
+        '_features':{'requires_thermal':False,'requires_aging':False},
+        'thermal':{'report':'native_power.json','arguments':{'die_area_mm2':1.0}}})
+    thermal=result['metrics']['thermal']['result']
+    assert thermal['verdict']=='PASS'
+    assert thermal['limit_w_per_mm2'] is None
+    assert thermal['measured']['power_density_w_per_mm2']==2.0
+    assert result['status']=='NOT_MEASURED'

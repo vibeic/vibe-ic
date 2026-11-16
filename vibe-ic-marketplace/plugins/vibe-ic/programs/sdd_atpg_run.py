@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """sdd_atpg_run.py — REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA
 per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation
-so that at-speed transition-fault detection is graded by the TIGHTNESS of the
-path it is detected through — exactly what a commercial SDD flow
-(TetraMAX/Tessent) reports, and the tier DT1 (logic-graded TDF) and DT2
-(binary path-delay coverage) each stop short of.
+to report a plugin slack-weight estimate. The margin/slack weighting is not
+native SDD fault coverage, including when a design declares the margin.
 
 THE SDD INSIGHT (why binary "is the transition detected" is not enough):
   the QUALITY of a transition-fault detection depends on the SLACK of the path
@@ -139,7 +137,7 @@ SDD_MARGIN_FRACTION_DEFAULT = 0.10
 SDD_MARGIN_FRACTION_CAP = 1.0
 
 _DISCLOSURE = (
-    "SDD (small-delay-defect) grade: each DT2 top-K sensitisable timing path is "
+    "Plugin SDD estimate, not native fault coverage: each DT2 sensitisable timing path is "
     "graded by its REAL OpenSTA post-layout SLACK against a DISCLOSED small-"
     "delay margin (margin_ns = margin_fraction × clock_period). STRONG = "
     "sensitisable AND slack <= margin (a small delay is observable at-speed); "
@@ -206,7 +204,7 @@ def sdd_weight(slack, sensitizable: bool, margin_ns) -> float:
     s = float(slack)
     if s <= float(margin_ns):
         return 1.0
-    return round(float(margin_ns) / s, 6)
+    return float(margin_ns) / s
 
 
 def grade_path_records(dt2_records: list, margin_ns) -> list:
@@ -269,8 +267,7 @@ def sdd_coverage_math(sdd_records: list, margin_ns, period_ns) -> dict:
         "undetected_at_speed": len(undet),
         "sdd_binary_strong_coverage_pct": (round(strong_pct, 4)
                                            if strong_pct is not None else None),
-        "sdd_slack_weighted_coverage_pct": (round(weighted_pct, 4)
-                                            if weighted_pct is not None else None),
+        "sdd_slack_weighted_coverage_pct": weighted_pct,
         "margin_ns": margin_ns,
         "clock_period_ns": period_ns,
         "tightest_path": ({
@@ -401,8 +398,7 @@ def run_sdd_atpg(project: Path, args, pdk_dir) -> tuple[int, dict]:
                           SDD_MARGIN_FRACTION_CAP)
     base = {
         "program": _PROGRAM, "version": _VERSION,
-        "tool": "OpenSTA slack (DT2 K-longest) ⊗ vibeic/yosys LOC SAT "
-                "(DT2 per-path sensitisation)",
+        "tool": "plugin SDD estimate from OpenSTA slack and vibeic/yosys LOC SAT records",
         "fault_model": "small-delay-defect (slack-graded at-speed transition)",
         "clock": args.clock, "top": args.top,
         "margin_fraction": margin_fraction,
@@ -482,7 +478,7 @@ def run_sdd_atpg(project: Path, args, pdk_dir) -> tuple[int, dict]:
 
     base.update({
         "verdict": "PASS", "status": "PASS", "reasons": [],
-        "note": ("descriptive SDD grade — a low coverage on a slack-rich design "
+        "note": ("plugin SDD estimate — a low grade on a slack-rich design "
                  "is the HONEST result, not a failure (no floor). The gate "
                  "verifies self-consistency (anti-fabrication)."),
     })

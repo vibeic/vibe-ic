@@ -6,6 +6,7 @@ from pathlib import Path
 
 from librelane.state import DesignFormat
 from librelane.steps import Step, StepError, StepException
+from librelane.steps.magic import DRC as MagicDRC
 
 
 def timing_folder(state):
@@ -151,3 +152,159 @@ class PercGeometry(Step):
             if native in report["spacing"]:
                 metrics[metric] = report["spacing"][native]
         return {}, metrics
+
+
+def ihp_lu_rules(step, state):
+    from flow_native_adapters import Commands
+    from _a6_drc_authority import lyrdb_text_rules
+
+    root = Path(step.step_dir).resolve()
+    drc = Path(str(step.config["PDK_ROOT"])) / step.config["PDK"] / "libs.tech/klayout/tech/drc"
+    decks = (
+        ("ihp_lu_b", drc / "ihp-sg13g2.drc", ("LU.b",),
+         ["-rd", "tables=latchup", "-rd", "no_feol=true", "-rd", "no_beol=true",
+          "-rd", "no_offgrid=true", "-rd", "no_angle=true", "-rd", "precheck_drc=false"],
+         "KLayout DRC run for tables 'latchup' completed"),
+        ("ihp_lu_maximal", drc / "rule_decks/sg13g2_maximal.drc",
+         ("LU.a", "LU.c", "LU.c1", "LU.d", "LU.d1"),
+         ["-rd", "latchUpRules=true"], "KLayout DRC run for maximum ruleSet completed"),
+    )
+    if any(not deck.is_file() for _, deck, _, _, _ in decks):
+        raise StepException("NOT_MEASURED: the installed IHP latch-up decks are unavailable")
+    commands, count = Commands(root), 0
+    for name, deck, rules, options, completion in decks:
+        report = root / f"{name}.lyrdb"
+        report.unlink(missing_ok=True)
+        process = completed(commands.run(["klayout", "-b", "-r", deck,
+            "-rd", f"input={state[DesignFormat.GDS]}", "-rd", f"topcell={step.config['DESIGN_NAME']}",
+            "-rd", "threads=1", "-rd", "run_mode=deep", "-rd", f"report={report}",
+            "-rd", f"log={root / (name + '.log')}", *options]), "IHP latch-up")
+        try:
+            measured = lyrdb_text_rules(report.read_text())
+        except OSError as exc:
+            raise StepException(f"NOT_MEASURED: IHP latch-up left no readable native RDB: {exc}") from exc
+        if completion not in process.stdout or not set(rules).issubset(measured["graded"]):
+            raise StepException(f"NOT_MEASURED: IHP latch-up did not complete all native rules: {rules}")
+        count += sum(measured["violations"].get(rule, 0) for rule in rules)
+    return {}, {"final_perc_latchup_errors": count}
+
+
+def sky130_latchup_rules(step, state):
+    import xml.etree.ElementTree as ET
+    from flow_native_adapters import Commands
+    from _klayout_launch import find_engine
+    from analog_a6_librelane_drc import lyrdb_rules
+    from sealring.latchup_abstract import matching_views
+
+    engine = find_engine("perc_latchup", "sky130_latchup.py")
+    if engine is None:
+        raise StepException("NOT_MEASURED: the SKY130 native KLayout latch-up engine is unavailable")
+    root = Path(step.step_dir).resolve()
+    views = list(step.config.get("MAGIC_DRC_MAGLEFS") or []) + matching_views(step, state)
+    magic = MagicDRC(step.config.copy(MAGIC_DRC_USE_GDS=True, MAGIC_DRC_MAGLEFS=views or None), state)
+    checked = magic.start(toolbox=step.toolbox, step_dir=str(root / "magic"))
+    if type(checked.metrics.get("magic__drc_error__count")) is not int:
+        raise StepException("NOT_MEASURED: native Magic DRC left no measurement")
+    try:
+        measured = lyrdb_rules(root / "magic/reports/drc.magic.lyrdb")
+    except (OSError, ET.ParseError) as exc:
+        raise StepException(f"NOT_MEASURED: native Magic DRC left no readable report: {exc}") from exc
+    magic_errors = sum(measured["violations"].get(rule, 0) for rule in ("LU.2", "LU.2.1", "LU.3"))
+    report = root / "sky130_latchup.json"
+    report.unlink(missing_ok=True)
+    completed(Commands(root).run(["env", f"PL_GDS={state[DesignFormat.GDS]}",
+        f"PL_CELL={step.config['DESIGN_NAME']}", f"PL_OUT={report}",
+        f"PL_RVE={root / 'sky130_latchup.lyrdb'}", "klayout", "-b", "-r", engine]), "KLayout latch-up")
+    try:
+        measured = json.loads(report.read_text())
+    except (OSError, ValueError) as exc:
+        raise StepException(f"NOT_MEASURED: SKY130 KLayout left no readable native report: {exc}") from exc
+    if not isinstance(measured, dict):
+        raise StepException("NOT_MEASURED: SKY130 latch-up native report is not an object")
+    rules = measured.get("rules") or {}
+    if not isinstance(rules, dict) or any(not isinstance(row, dict) for row in rules.values()):
+        raise StepException("NOT_MEASURED: SKY130 latch-up native rule counts are missing")
+    rows = [rules.get(rule, {}) for rule in ("chipint.1", "chipint.2")]
+    values = [row.get(field) for row in rows for field in ("checked", "violations")]
+    count = measured.get("violations")
+    if (measured.get("verdict") not in {"PASS", "FAIL"} or measured.get("errors")
+            or type(count) is not int or count < 0
+            or any(type(value) is not int or value < 0 for value in values)
+            or sum(row["violations"] for row in rows) != count
+            or (measured["verdict"] == "PASS") != (count == 0)):
+        raise StepException(f"NOT_MEASURED: SKY130 latch-up did not complete: {measured}")
+    return {}, {"final_perc_latchup_errors": magic_errors + count}
+
+
+@Step.factory.register()
+class LatchupRules(Step):
+    id = "VibeIC.LatchupRules"
+    name = "Native PDK latch-up and IO rules"
+    config_vars = MagicDRC.config_vars
+    inputs = [DesignFormat.GDS, DesignFormat.SPICE, DesignFormat.NETLIST]
+    outputs = []
+
+    def run(self, state_in, **kwargs):
+        from flow_native_adapters import Commands
+        from _cvc_pdk import assemble_cdl, power_setup
+        from _klayout_launch import find_engine
+        from pdk_family_identity import canonical_entry
+
+        if self.config["PDK"] == "ihp-sg13g2":
+            return ihp_lu_rules(self, state_in)
+        if self.config["PDK"] == "sky130A":
+            return sky130_latchup_rules(self, state_in)
+        if not self.config["PDK"].startswith("gf180mcu"):
+            raise StepException("NOT_MEASURED: the native latch-up profile currently implements GF180 DRM LU/IO rules")
+        engine = find_engine("perc_latchup", "gf180_latchup.py")
+        if engine is None:
+            raise StepException("NOT_MEASURED: the GF180 native KLayout latch-up engine is unavailable")
+        root = Path(self.step_dir).resolve()
+        pdk = Path(str(self.config["PDK_ROOT"])) / self.config["PDK"]
+        recipe = pdk / "libs.tech/librelane/cvc"
+        if any(not (recipe / name).is_file() for name in ("cdl.awk", "power.awk")):
+            raise StepException("NOT_MEASURED: the selected PDK power declaration recipe is unavailable")
+        commands = Commands(root)
+        power = self.config.get("VDD_NETS") or [self.config["VDD_PIN"]]
+        ground = self.config.get("GND_NETS") or [self.config["GND_PIN"]]
+        cleaned = completed(commands.run(["awk", "-f", recipe / "cdl.awk", state_in[DesignFormat.SPICE]]), "CDL conversion")
+        supplies = completed(commands.run(["awk", "-v", f"vdd={power[0]}", "-v", f"gnd={ground[0]}",
+            "-f", recipe / "power.awk", state_in[DesignFormat.NETLIST]]), "PDK power declaration")
+        try:
+            netlist = assemble_cdl(cleaned.stdout, self.config, pdk, "", state_in[DesignFormat.SPICE])
+            declaration = power_setup(supplies.stdout, self.config, netlist)
+            rails = [{"net": words[0], "voltage": float(words[2])}
+                     for line in declaration.splitlines() if len(words := line.split()) == 3
+                     and words[1] == "power" and not words[0].startswith("/")]
+            _, pdk_entry = canonical_entry(self.config["PDK"], exact_distribution=True)
+            parameters = pdk_entry["native_gds_lvs"]["parameters"]
+            metal_level = int(parameters["metal_level"].removesuffix("LM"))
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            raise StepException(f"NOT_MEASURED: PDK latch-up supply context: {exc}") from exc
+        context = root / "latchup_supplies.json"
+        context.write_text(json.dumps({"metal_level": metal_level, "mim_option": parameters.get("mim_option"),
+                                       "supplies": rails}, indent=2) + "\n")
+        report = root / "gf180_latchup.json"
+        report.unlink(missing_ok=True)
+        completed(commands.run(["env", f"PL_GDS={state_in[DesignFormat.GDS]}",
+            f"PL_CELL={self.config['DESIGN_NAME']}", f"PL_SUPPLIES={context}",
+            f"PL_OUT={report}", f"PL_RVE={root / 'gf180_latchup.lyrdb'}",
+            "klayout", "-b", "-r", engine]), "KLayout latch-up")
+        try:
+            measured = json.loads(report.read_text())
+        except (OSError, ValueError) as exc:
+            raise StepException(f"NOT_MEASURED: KLayout latch-up left no readable native report: {exc}") from exc
+        if not isinstance(measured, dict):
+            raise StepException("NOT_MEASURED: KLayout latch-up native report is not an object")
+        count = measured.get("violations")
+        rules = measured.get("rules") or {}
+        if not isinstance(rules, dict) or any(not isinstance(row, dict) for row in rules.values()):
+            raise StepException("NOT_MEASURED: KLayout latch-up native rule counts are missing")
+        counts = [rules.get(rule, {}).get("violations")
+                  for rule in ("LU.1", "LU.2", "LU.3", "LU.4", "LU.5", "IO.1", "IO.2", "IO.3", "IO.4")]
+        if (measured.get("verdict") not in {"PASS", "FAIL"} or measured.get("errors")
+                or type(count) is not int or count < 0
+                or any(type(value) is not int or value < 0 for value in counts)
+                or sum(counts) != count or (measured["verdict"] == "PASS") != (count == 0)):
+            raise StepException(f"NOT_MEASURED: KLayout latch-up did not complete: {measured}")
+        return {}, {"final_perc_latchup_errors": count}

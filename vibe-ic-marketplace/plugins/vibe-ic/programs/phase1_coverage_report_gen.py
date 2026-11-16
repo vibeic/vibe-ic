@@ -854,7 +854,7 @@ def _emit_md(report: dict) -> str:
     lines.append("| Source doc | Hit / Total | % | Status |")
     lines.append("|------------|-------------|---|--------|")
     for d in report["per_doc"]:
-        status = "OK" if d["pct"] >= LL38_THRESHOLD * 100 else "GAP"
+        status = "OK" if _ll38_verdict([d]) == "PASS" else "GAP"
         lines.append(
             f"| `{d['doc']}` | {d['hit']} / {d['total']} | "
             f"{d['pct']}% | {status} |"

@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 693
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 693)
+- **Total programs (excluding helpers / shims):** 699
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 699)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 692 |
+| `any` | 698 |
 
 ## Alphabetical listing
 
@@ -207,7 +207,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `dft_atpg_coverage_check` | any | — | Read native stuck-at coverage and compare only a supplied document target. Historical producer targets are observations; native failures ... |
 | `dft_signoff_check` | any | — | Read native DFT measurements against document-declared targets. Coverage without a target is reported, with no plugin floor. |
 | `dft_signoff_common` | any | — | shared helper for the DFT sign-off gates. |
-| `dft_test_coverage` | any | — | raw FAULT coverage vs sign-off TEST coverage (#603). |
+| `dft_test_coverage` | any | — | raw Fault coverage and a structural test estimate. |
 | `dice_roller_synth` | any | — | DETERMINISTIC solver for the CVDP digital dice-roller. |
 | `die_density_ratio_emit` | any | — | Measure PDK-resolved die-density layers in a streamed GDS with KLayout. |
 | `die_finishing_check` | any | — | the Step 26.5ic gate. |
@@ -543,6 +543,11 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `provenance_logger` | any | — | Wrap a tool invocation, record hashed provenance. |
 | `provider_bond_pad_edge` | any | — | Read-only provider assembly measurement, consumed by its existing precheck. |
 | `psi5_protocol_synth` | any | — | Peripheral Sensor Interface 5 (PSI5) protocol synth helper. |
+| `psm_activity_current` | any | — | Prepare native OpenSTA window-power commands for PSM instance currents. |
+| `psm_activity_interval` | any | — | Retain operating activity after the input-declared initial reset release. |
+| `psm_native_capacitance` | any | — | Prepare ngspice rail-admittance decks from native routed and PDK inputs. |
+| `psm_native_pg_characterization` | any | — | Characterize native cell supply pins with ngspice, without a power split. |
+| `psm_pg_current` | any | — | Replay multi-supply cells and map native branch charge onto PSM windows. |
 | `ptp_protocol_synth` | any | — | IEEE 1588 Precision Time Protocol (PTP) synth helper (protocol #76). |
 | `pulse_width_rearm_contract` | any | — | Source-bound pulse-width timeout/rearm contract extraction. |
 | `qsf_gen` | any | Wave 72 | auto-generate Quartus QSF (FPGA pin assignments). |
@@ -590,7 +595,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sdc_environment` | any | — | Design-declared input transitions. |
 | `sdc_gen` | any | Wave 72 | auto-generate Synopsys Design Constraints (SDC). |
 | `sdc_syntax_check` | any | — | Deterministic compliance check for constraint-gen. |
-| `sdd_atpg_run` | any | — | REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation so... |
+| `sdd_atpg_run` | any | — | REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to... |
 | `sdf_gate_sim` | any | — | REAL SDF-annotated gate-level simulation (canonical Step 29). |
 | `sdmmc_protocol_synth` | any | v0.1.84 | SD/MMC storage-protocol synth helper. |
 | `semantic_spec_floor_check` | any | — | SEMANTIC dataset-defect floor detection. |
@@ -680,6 +685,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `tb_vcs_only_construct_detect` | any | — | identify simulator feature gaps. |
 | `tb_vcs_only_construct_remediate` | any | — | ORGANIC #717 |
 | `testbench_gen` | any | — | emit unit testbenches from L10 test_cases. |
+| `thermal_original_limits` | any | — | Read quantity-specific thermal bounds from L-docs and the selected PDK. |
 | `thermal_screen_check` | any | — | power-density / junction-temperature screen. |
 | `threshold_ladder_synth` | any | — | Threshold ladders with source-bound direction, reset state and clock events. |
 | `tier_d_interconnect_detect` | any | v0.1.90 | Tier-D advanced-interconnect detection predicates (v0.1.90). |
@@ -745,7 +751,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (692 programs)
+### `any` (698 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -928,7 +934,7 @@ _(no programs in this group)_
 - `dft_atpg_coverage_check` — Read native stuck-at coverage and compare only a supplied document target. Historical producer targets are observations; native failures ...
 - `dft_signoff_check` — Read native DFT measurements against document-declared targets. Coverage without a target is reported, with no plugin floor.
 - `dft_signoff_common` — shared helper for the DFT sign-off gates.
-- `dft_test_coverage` — raw FAULT coverage vs sign-off TEST coverage (#603).
+- `dft_test_coverage` — raw Fault coverage and a structural test estimate.
 - `dice_roller_synth` — DETERMINISTIC solver for the CVDP digital dice-roller.
 - `die_density_ratio_emit` — Measure PDK-resolved die-density layers in a streamed GDS with KLayout.
 - `die_finishing_check` — the Step 26.5ic gate.
@@ -1264,6 +1270,11 @@ _(no programs in this group)_
 - `provenance_logger` — Wrap a tool invocation, record hashed provenance.
 - `provider_bond_pad_edge` — Read-only provider assembly measurement, consumed by its existing precheck.
 - `psi5_protocol_synth` — Peripheral Sensor Interface 5 (PSI5) protocol synth helper.
+- `psm_activity_current` — Prepare native OpenSTA window-power commands for PSM instance currents.
+- `psm_activity_interval` — Retain operating activity after the input-declared initial reset release.
+- `psm_native_capacitance` — Prepare ngspice rail-admittance decks from native routed and PDK inputs.
+- `psm_native_pg_characterization` — Characterize native cell supply pins with ngspice, without a power split.
+- `psm_pg_current` — Replay multi-supply cells and map native branch charge onto PSM windows.
 - `ptp_protocol_synth` — IEEE 1588 Precision Time Protocol (PTP) synth helper (protocol #76).
 - `pulse_width_rearm_contract` — Source-bound pulse-width timeout/rearm contract extraction.
 - `qsf_gen` — auto-generate Quartus QSF (FPGA pin assignments).  _[Wave 72]_
@@ -1311,7 +1322,7 @@ _(no programs in this group)_
 - `sdc_environment` — Design-declared input transitions.
 - `sdc_gen` — auto-generate Synopsys Design Constraints (SDC).  _[Wave 72]_
 - `sdc_syntax_check` — Deterministic compliance check for constraint-gen.
-- `sdd_atpg_run` — REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation so...
+- `sdd_atpg_run` — REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to...
 - `sdf_gate_sim` — REAL SDF-annotated gate-level simulation (canonical Step 29).
 - `sdmmc_protocol_synth` — SD/MMC storage-protocol synth helper.  _[v0.1.84]_
 - `semantic_spec_floor_check` — SEMANTIC dataset-defect floor detection.
@@ -1401,6 +1412,7 @@ _(no programs in this group)_
 - `tb_vcs_only_construct_detect` — identify simulator feature gaps.
 - `tb_vcs_only_construct_remediate` — ORGANIC #717
 - `testbench_gen` — emit unit testbenches from L10 test_cases.
+- `thermal_original_limits` — Read quantity-specific thermal bounds from L-docs and the selected PDK.
 - `thermal_screen_check` — power-density / junction-temperature screen.
 - `threshold_ladder_synth` — Threshold ladders with source-bound direction, reset state and clock events.
 - `tier_d_interconnect_detect` — Tier-D advanced-interconnect detection predicates (v0.1.90).  _[v0.1.90]_

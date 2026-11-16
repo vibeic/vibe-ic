@@ -62,11 +62,11 @@ _COV = {"tool": "fault", "coverage_pct": 60.53, "test_coverage_pct": 89.59,
         "test_coverage_measured": True, "target_pct": 95.0}
 
 
-def test_prefers_test_coverage_over_raw(tmp_path):
+def test_prefers_native_raw_coverage_over_structural_estimate(tmp_path):
     proj = _project(tmp_path, _COV, l20_fields=_DFT_L20)
     r = G.audit(proj)
-    assert r["measured_coverage_pct"] == 89.59
-    assert r["measured_is_test_coverage"] is True
+    assert r["measured_coverage_pct"] == 60.53
+    assert r["measured_is_test_coverage"] is False
     assert r["raw_coverage_pct"] == 60.53   # raw still reported, never dropped
 
 
@@ -100,7 +100,7 @@ def test_unextracted_no_dft_skeleton_is_unknown_and_keeps_the_floor(tmp_path):
     assert r["l20_applicability"]["asserts_dft"] is None
     assert "UNKNOWN" in (r["l20_applicability"]["reason"] or "")
     # both numbers still survive into the record — degrade loudly, not silently
-    assert r["measured_coverage_pct"] == 89.59 and r["raw_coverage_pct"] == 60.53
+    assert r["measured_coverage_pct"] == 60.53 and r["raw_coverage_pct"] == 60.53
     assert G.main([str(proj), "--json", str(tmp_path / "o.json")]) == 1
 
 
@@ -135,4 +135,4 @@ def test_test_coverage_at_floor_passes_regardless(tmp_path):
     proj = _project(tmp_path, cov, l20_fields=_DFT_L20)
     r = G.audit(proj)
     assert r["verdict"] == "PASS"          # 96 >= 95, DFT-declaring, floor met
-    assert r["measured_is_test_coverage"] is True
+    assert r["measured_is_test_coverage"] is False

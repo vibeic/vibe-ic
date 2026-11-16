@@ -75,7 +75,7 @@ def test_pass_openroad_report_power_text(tmp_path):
 def test_pass_tj_from_report_under_max(tmp_path):
     rpt = _write(tmp_path / "power.json",
                  {"total_power_w": 0.1, "tj_c": 85.0})
-    r = _run(rpt, "--die-area-mm2", "1.0")
+    r = _run(rpt, "--die-area-mm2", "1.0", "--tj-max", "125")
     assert r.returncode == 0
     assert json.loads(r.stdout)["measured"]["tj_c"] == 85.0
 
@@ -94,16 +94,16 @@ def test_pass_directory_discovery(tmp_path):
 
 def test_fail_over_power_density(tmp_path):
     rpt = _write(tmp_path / "power.json", {"total_power_w": 2.0})
-    r = _run(rpt, "--die-area-mm2", "1.0")   # 2 W/mm^2 >= 1.0
+    r = _run(rpt, "--die-area-mm2", "1.0", "--limit-w-per-mm2", "1")   # 2 W/mm^2 >= 1.0
     assert r.returncode == 1
     rep = json.loads(r.stdout)
     assert rep["verdict"] == "FAIL"
-    assert any("HOTSPOT power density" in f["message"] for f in rep["findings"])
+    assert any("power density" in f["message"] for f in rep["findings"])
 
 
 def test_fail_tight_custom_limit(tmp_path):
     rpt = _write(tmp_path / "power.json", {"total_power_w": 0.3})
-    assert _run(rpt, "--die-area-mm2", "1.0").returncode == 0            # 0.3 < 1.0
+    assert _run(rpt, "--die-area-mm2", "1.0").returncode == 0            # observation without a supplied bound
     assert _run(rpt, "--die-area-mm2", "1.0",
                 "--limit-w-per-mm2", "0.2").returncode == 1              # 0.3 >= 0.2
 
@@ -111,7 +111,7 @@ def test_fail_tight_custom_limit(tmp_path):
 def test_fail_tj_from_report_over_max(tmp_path):
     rpt = _write(tmp_path / "power.json",
                  {"total_power_w": 0.05, "junction_temp_c": 140.0})
-    r = _run(rpt, "--die-area-mm2", "1.0")   # density ok, Tj 140 >= 125
+    r = _run(rpt, "--die-area-mm2", "1.0", "--tj-max", "125")   # density ok, Tj 140 >= 125
     assert r.returncode == 1
     rep = json.loads(r.stdout)
     assert any("junction temperature" in f["message"] for f in rep["findings"])
@@ -220,3 +220,53 @@ def test_explicit_target_preserves_reported_temperature_comparison(tmp_path):
         result=_run(rpt,'--die-area-mm2','1','--tj-max','125')
         assert result.returncode==expected
         assert json.loads(result.stdout)['measured']['tj_c']==temperature
+
+
+def test_undeclared_thermal_bounds_are_observations(tmp_path):
+    rpt=_write(tmp_path/'power.json',{'total_power_w':2.0,'tj_c':140.0})
+    result=_run(rpt,'--die-area-mm2','1')
+    assert result.returncode==0
+    report=json.loads(result.stdout)
+    assert report['limit_w_per_mm2'] is None
+    assert report['tj_max_c'] is None
+    assert report['measured']['power_density_w_per_mm2']==2.0
+    assert report['measured']['tj_c']==140.0
+    assert any('observ' in finding['message'].lower() for finding in report['findings'])
+
+
+def test_reported_temperature_failure_is_not_hidden_by_missing_density(tmp_path):
+    rpt=_write(tmp_path/'thermal.json',{'tj_c':140.0})
+    result=_run(rpt,'--limit-w-per-mm2','1','--tj-max','125')
+    assert result.returncode==1
+    report=json.loads(result.stdout)
+    assert report['measured']['tj_c']==140.0
+    assert report['measured']['power_density_w_per_mm2'] is None
+
+
+def test_missing_declared_density_preserves_available_temperature(tmp_path):
+    rpt=_write(tmp_path/'thermal.json',{'tj_c':85.0})
+    result=_run(rpt,'--limit-w-per-mm2','1','--tj-max','125')
+    assert result.returncode==3
+    assert json.loads(result.stdout)['measured']['tj_c']==85.0
+
+
+def test_partial_power_components_do_not_become_total_power(tmp_path):
+    rpt=_write(tmp_path/'thermal.json',{'dynamic_power_w':0.5,'tj_c':85.0})
+    result=_run(rpt,'--tj-max','125')
+    assert result.returncode==0
+    report=json.loads(result.stdout)
+    assert report['measured']['total_power_w'] is None
+    assert report['measured']['power_density_w_per_mm2'] is None
+    assert report['measured']['tj_c']==85.0
+
+
+def test_native_zero_power_is_retained_as_a_measurement(tmp_path):
+    rpt=_write(tmp_path/'power.json',{'total_power_w':0.0})
+    result=_run(rpt,'--die-area-mm2','1','--limit-w-per-mm2','1')
+    assert result.returncode==0
+    assert json.loads(result.stdout)['measured']['power_density_w_per_mm2']==0.0
+
+
+def test_boolean_power_is_not_reinterpreted_as_native_zero(tmp_path):
+    rpt=_write(tmp_path/'power.json',{'total_power_w':False})
+    assert _run(rpt,'--die-area-mm2','1').returncode==3

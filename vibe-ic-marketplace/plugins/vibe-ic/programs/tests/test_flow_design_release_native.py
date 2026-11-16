@@ -80,3 +80,39 @@ def test_design_release_exports_missing_lef_with_native_step(tmp_path, monkeypat
     assert calls == ['Magic.WriteLEF']
     assert result.exit_code == 0, result
     assert (project / row['tool']['destination'] / (name + '.lef')).is_file()
+
+
+@pytest.mark.parametrize('new_destination', [False, True])
+def test_retained_native_metrics_survive_release_json_outputs(tmp_path, monkeypatch, new_destination):
+    from decimal import Decimal
+    from pathlib import Path
+    import foundry_handoff_pack_gen as generator
+
+    project, name, state, _ = native_release(tmp_path, monkeypatch)
+    retained = json.loads((Path(__file__).parent / 'fixtures' /
+        'foundry_handoff_retained_native_metrics.json').read_text())
+    native = State.loads(json.dumps({'metrics': retained['metrics']}))
+    assert isinstance(native.metrics['design__die__area'], Decimal)
+    assert isinstance(native.metrics['design__core__area'], Decimal)
+    destination = project / 'release' if new_destination else project / 'phase3/stage4/foundry_handoff'
+    args = [str(project), '--gds', str(state.get('gds')), '--top', name,
+        '--json', 'selected_mask.json']
+    if new_destination:
+        args.extend(['--out-dir', str(destination)])
+    assert generator.main(args, native_config={'PDK': 'gf180mcuD', 'LIB': {}},
+        native_metrics=dict(native.metrics)) == 0
+    expected = {'cell_count': retained['metrics']['design__instance__count'],
+        'die_area_um2': retained['metrics']['design__die__area'],
+        'core_area_um2': retained['metrics']['design__core__area']}
+    mask_path = destination / 'mask_spec.json'
+    selected = (destination if new_destination else project) / 'selected_mask.json'
+    assert selected.read_bytes() == mask_path.read_bytes()
+    mask = json.loads(mask_path.read_text(), parse_int=Decimal, parse_float=Decimal)
+    for field, value in expected.items():
+        assert mask[field] == value
+    audit_path = destination / 'archive/project/reports/phase3/foundry_handoff_audit.json'
+    audit = json.loads(audit_path.read_text(), parse_int=Decimal, parse_float=Decimal)
+    for field, value in expected.items():
+        assert audit['design_facts'][field] == value
+    if not new_destination:
+        assert (project / 'reports/phase3/foundry_handoff_audit.json').read_bytes() == audit_path.read_bytes()

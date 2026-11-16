@@ -23,6 +23,15 @@ def run_power_input(path, corner):
         + "source " + TclUtils.escape(str(path)) + "\n")
     return subprocess.run([interpreter, str(driver)], capture_output=True, text=True)
 
+@pytest.fixture(autouse=True)
+def isolate_child_scheduling_from_view_reader(monkeypatch):
+    # These scheduling tests emit synthetic view contents. The native reader
+    # has separate real-tool controls in test_macro_native_view_reads.py.
+    import flow_macro_views
+    monkeypatch.setattr(flow_macro_views, 'read_native_views',
+        lambda project, directory, commands, result, packages=None, *, config=None: result,
+        raising=False)
+
 
 def project(root, child_config=True, hardening=True):
     docs = root / "phase1/generated_docs"

@@ -528,12 +528,16 @@ def test_a_measured_zero_still_leaves_the_status_a_pass(tmp_path):
     assert o["status"] == "PASS", o
 
 
-def test_a_real_coverage_fail_outranks_the_unexamined_disclosure(tmp_path):
-    """Gated on `_status == "PASS"`, exactly like the sibling
-    `FAIL_LAYER_DEMANDED_BUT_EMPTY` assignment. A disclosure may degrade a
-    PASS; it may never upgrade a FAIL into something softer."""
+def test_an_unread_document_failure_outranks_the_unexamined_disclosure(tmp_path):
+    import _input_ingest as ingest
+
+    skip = tmp_path / ingest.SKIP_LOG_RELPATHS[0]
+    skip.parent.mkdir(parents=True, exist_ok=True)
+    skip.write_text(json.dumps({"skipped": [{"path": "input/docs/spec.pdf",
+        "reason": "document extractor returned empty"}]}))
     o = _overall(tmp_path, with_input_docs=False,
-                 extracted={"spec": "opcode 0xZZ9 and 0xCD are never cited"})
-    assert o["pct"] < 80.0, o
+                 extracted={"spec": "opcode 0xCD is never cited"})
+    assert o["pct"] == 0.0, o
     assert o["layers_zero_unexamined"] == ["L21_POWER_INTENT"], o
-    assert o["status"] == "FAIL", o
+    assert o["input_documents_unread"] == 1, o
+    assert o["status"] == "FAIL_INPUT_NOT_FULLY_READ", o

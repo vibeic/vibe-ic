@@ -159,6 +159,12 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     from librelane.config import Config
     from flow_engine import NativeChain, ToolResult
 
+    if state is None:
+        from flow_native_analog_die import _earlier_state
+        try:
+            state, config = _earlier_state(Path(project), "candidate_ir_drop")
+        except (OSError, ValueError) as exc:
+            return ToolResult(detail=str(exc)).__dict__
     if state is None or not config:
         return ToolResult(detail="IR analysis needs captured native State and configuration.").__dict__
     directory = Path(directory)

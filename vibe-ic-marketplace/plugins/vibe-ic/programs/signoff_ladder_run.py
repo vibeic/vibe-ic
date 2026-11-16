@@ -132,8 +132,8 @@ BLOCKING_TIER_VERDICTS = ("FAIL", "WAIVED_PENDING", "INCOMPLETE", "WARN")
 _DYNAMIC_IR_BUDGET_PCT = None        # transient droop budget as % of Vdd
 _METAL_DENSITY_MIN = 0.30            # generic per-layer CMP density window
 _METAL_DENSITY_MAX = 0.70
-_THERMAL_LIMIT_W_PER_MM2 = 1.0       # first-order air-cooled package screen
-_THERMAL_TJ_MAX_C = 125.0            # commercial-grade junction ceiling
+_THERMAL_LIMIT_W_PER_MM2 = None      # no undocumented package limit
+_THERMAL_TJ_MAX_C = None             # no undocumented junction ceiling
 
 
 @dataclass
@@ -1314,8 +1314,8 @@ def check_tier_aging_sta(project_dir: Path,
 
 
 def check_tier_thermal(project_dir: Path,
-                       limit_w_per_mm2: float = _THERMAL_LIMIT_W_PER_MM2,
-                       tj_max_c: float = _THERMAL_TJ_MAX_C) -> TierResult:
+                       limit_w_per_mm2: Optional[float] = _THERMAL_LIMIT_W_PER_MM2,
+                       tj_max_c: Optional[float] = _THERMAL_TJ_MAX_C) -> TierResult:
     """Thermal power-density screen (W/mm², + Tj when available).
 
     Delegates to `thermal_screen_check.evaluate`, discovering the power report
@@ -1335,7 +1335,7 @@ def check_tier_thermal(project_dir: Path,
             notes="no power report found — §4.05: absent → SKIP")
     die_source = th._discover_die_source(project_dir)
     verdict, rep = th.evaluate(power_path, die_source, None, None,
-                               limit_w_per_mm2, tj_max_c, None, None)
+                               limit_w_per_mm2, tj_max_c, None, None, project=project_dir)
     ladder = {"PASS": "PASS", "FAIL": "FAIL",
               "SKIP": "NOT_RUN"}.get(verdict, "FAIL")
     notes = ""
@@ -1346,10 +1346,13 @@ def check_tier_thermal(project_dir: Path,
         errs = [f["message"] for f in rep.get("findings", [])
                 if f.get("severity") == "ERROR"]
         notes = errs[0] if errs else "power density / Tj over limit"
+    elif verdict == "PASS":
+        notes = "; ".join(f["message"] for f in rep.get("findings", []) if f.get("severity") == "INFO")
     return TierResult(
         "T_THERMAL", "Thermal power-density screen", ladder,
-        details=(rep.get("measured")
-                 or {"skip_reason": rep.get("skip_reason")}),
+        details={**(rep.get("measured") or {}),
+                 "original_limit_checks": rep.get("original_limit_checks", []),
+                 "skip_reason": rep.get("skip_reason")},
         artifact_path=str(power_path), notes=notes)
 
 

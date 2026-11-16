@@ -546,7 +546,7 @@ def scope_totals(cov: Dict[str, Any],
                        sum(len(lines) for lines in line_map.values())]
 
     def pct(pair: List[int]) -> float:
-        return round(100.0 * pair[0] / pair[1], 2) if pair[1] > 0 else 0.0
+        return 100.0 * pair[0] / pair[1] if pair[1] > 0 else 0.0
 
     return {
         "totals": {c: {"covered": agg[c][0], "total": agg[c][1],
@@ -775,7 +775,7 @@ def parse_coverage_dat(
     line_host_of, _ = host_path_namespace(list(line_map), mounts)
 
     def pct(pair: List[int]) -> float:
-        return round(100.0 * pair[0] / pair[1], 2) if pair[1] > 0 else 0.0
+        return 100.0 * pair[0] / pair[1] if pair[1] > 0 else 0.0
 
     return {
         "totals": {
@@ -891,7 +891,7 @@ def union_coverage_dats(
     line_host_of, _ = host_path_namespace(list(line_map), mounts)
 
     def pct(pair: List[int]) -> float:
-        return round(100.0 * pair[0] / pair[1], 2) if pair[1] > 0 else 0.0
+        return 100.0 * pair[0] / pair[1] if pair[1] > 0 else 0.0
 
     return {
         "unionisable": True,
@@ -1038,7 +1038,7 @@ def cross_check_line_union(ours: Optional[Dict[str, Dict[int, int]]],
     return {"status": "MEASURED", "agree": not mismatches,
             "lcov_line_totals": {
                 "covered": covered, "total": total,
-                "pct": round(100.0 * covered / total, 2) if total else 0.0},
+                "pct": 100.0 * covered / total if total else 0.0},
             "mismatches": mismatches}
 
 

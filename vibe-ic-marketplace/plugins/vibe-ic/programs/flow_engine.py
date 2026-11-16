@@ -293,6 +293,11 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     features["requires_functional_safety"] = bool(declared_asil)
     sources["requires_functional_safety"] = (declared_asil[0][1] if declared_asil else
                                             "No design-declared ASIL")
+    from flow_safety import plan_declarations
+    safety_plan = plan_declarations(layers.values())
+    features["requires_safety_plan"] = bool(safety_plan)
+    sources["requires_safety_plan"] = ("; ".join(item["source"] for item in safety_plan)
+        or "Design input declares no functional safety standard, ASIL, or SIL target.")
     # A shippable chip includes its pad ring. Extracted false flags cannot
     # remove the delivery's ESD/latch-up obligation when no deck exists.
     if features["ic"]:
@@ -515,6 +520,12 @@ class NativeChain:
             entered_run = False
 
             class ObservedStep(step_class):
+                def run_subprocess(self, cmd, *args, **kwargs):
+                    if cmd and Path(cmd[0]).name == "openroad":
+                        from psm_activity_current import run_psm_subprocess
+                        return run_psm_subprocess(self, super().run_subprocess, cmd, *args, **kwargs)
+                    return super().run_subprocess(cmd, *args, **kwargs)
+
                 def run(self, *args, **kwargs):
                     nonlocal entered_run
                     entered_run = True
@@ -1066,7 +1077,10 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                    "not_selected": [{"name": row["name"], "condition": row["when"],
                        "features": {node.id: features[node.id] for node in ast.walk(ast.parse(row["when"], mode="eval")) if isinstance(node, ast.Name)},
                        "feature_sources": {node.id: feature_sources[node.id] for node in ast.walk(ast.parse(row["when"], mode="eval")) if isinstance(node, ast.Name)},
-                       "reason": row.get("applicability_reason")} for row in table["steps"] if row["name"] not in selected_names],
+                       "reason": row.get("applicability_reason"),
+                       **({"status": "NOT_APPLICABLE", "reason": row["not_applicable_reason"]}
+                          if row.get("not_applicable_reason") and not predicate(row["when"], features) else {})}
+                       for row in table["steps"] if row["name"] not in selected_names],
                    "run": len(rows), "steps": rows,
                    "missing_document_targets": {row["name"]: row["missing_document_targets"]
                        for row in rows if row.get("missing_document_targets")},

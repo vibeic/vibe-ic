@@ -1209,8 +1209,10 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
         if Path(native["MAGICRC"]) != magicrc:
             # Magic reads its rc before LibreLane's wrapper loads the step environment.
             # Preload pad LEFs only for extraction; other Magic steps keep full views.
+            io_recipe = Path(native["MAGICRC"]).with_name("gds_import_io.tcl")
             magicrc.write_text("if {[info exists ::env(_TCL_ENV_IN)]} {source $::env(_TCL_ENV_IN)}\n"
-                + "source " + _tcl_word(native["MAGICRC"]) + "\n" + r'''
+                + "source " + _tcl_word(native["MAGICRC"]) + "\n"
+                + ("source " + _tcl_word(str(io_recipe)) + "\n" if io_recipe.is_file() else "") + r'''
 if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
     && [info exists ::env(PAD_LEFS)]} {
     ext2spice port makeall off

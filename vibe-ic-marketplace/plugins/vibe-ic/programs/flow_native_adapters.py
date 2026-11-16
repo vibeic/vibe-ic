@@ -942,7 +942,7 @@ def formal(project, directory, tool, commands):
 def macro_views(project, directory, tool, commands, route=None):
     """Use the existing pre-netlist macro integration component's own verdict."""
     from ip_integration_check import audit
-    from flow_macro_views import produce
+    from flow_macro_views import produce, read_native_views
     try:
         produced = produce(project, directory, commands, route or {})
     except (OSError, ValueError, ImportError) as exc:
@@ -954,10 +954,39 @@ def macro_views(project, directory, tool, commands, route=None):
     path = directory / "macro_views.json"
     path.write_text(json.dumps(report, indent=2) + "\n")
     ran = report["rc"] != 2
-    return {"ran": ran, "exit_code": report["rc"] if ran else None,
+    result = {"ran": ran, "exit_code": report["rc"] if ran else None,
             "metrics": {"macro_count": len(report.get("macros", {}))} if ran else {},
             "reports": [str(path)], "tool_seconds": time.perf_counter() - started,
             "detail": report.get("reason", "Existing macro view-set integration audit; native PV and STA remain separate.")}
+
+    return read_native_views(project, directory, commands, result) if report["rc"] == 0 else result
+
+
+def physical_state(project, directory, tool, commands, route, *, state=None, config=None):
+    """Execute native physical steps on the supplied or previously emitted State."""
+    from flow_native_analog_die import _earlier_state, _native
+
+    try:
+        if state is None:
+            state, config = _earlier_state(project, tool['step'])
+        if state is None:
+            return commands.result(detail='No earlier native physical State was produced for this physical step.')
+        if not config:
+            return commands.result(detail='The native State has no accompanying PDK/tool configuration.')
+        if 'OpenROAD.RCX' in tool.get('steps', []) and not config.get('RCX_RULESETS'):
+            return commands.result(detail='No PDK RCX_RULESETS configured; native parasitic extraction has not run.')
+        if 'OpenROAD.STAPostPNR' in tool.get('steps', []) and not config.get('STA_CORNERS'):
+            return commands.result(detail='No native STA_CORNERS configured; post-route power analysis has not run.')
+        if 'OpenROAD.STAPostPNR' in tool.get('steps', []) and 'odb' not in state:
+            from librelane.state import State
+            state = State(state, overrides={'odb': None}, metrics=state.metrics)
+        result = _native(project, directory, tool, route, state, config)
+        return {'ran': result['native_ran'], 'exit_code': result.get('exit_code'),
+                'metrics': result.get('metrics', {}), 'reports': result.get('outputs', []),
+                'native_steps': result.get('native_steps', []),
+                'tool_seconds': result.get('tool_seconds', 0), 'detail': result['detail']}
+    except (ImportError, OSError, ValueError, KeyError) as exc:
+        return commands.result(detail=str(exc))
 
 
 def technology(project, directory, tool, commands):
@@ -1239,6 +1268,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if tool.get("adapter") == "dfm":
         from dfm_screen_check import execute as dfm
         return dfm(project, work, tool, route, state=state, config=config)
+    if tool.get("adapter") == "physical_state":
+        return physical_state(project, work, tool, commands, route, state=state, config=config)
     if tool.get("adapter") == "ir_drop":
         from flow_ir_corners import execute as ir_drop
         return ir_drop(project, work, tool, route, state=state, config=config)

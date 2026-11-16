@@ -585,6 +585,11 @@ def build_result(worst_dyn_mv: float, vdd_v: Optional[float],
     scaled_static_bound = not _is_genuine
     _solver_desc = (
         "OpenROAD PSM `analyze_power_grid -transient` performs the static DC "
+        "operating point and a backward-Euler RC time-stepping solve under "
+        "per-instance vectored currents. Package R/L is included only when "
+        "declared and supplied to the solver."
+    ) if current_model == "vectored" else (
+        "OpenROAD PSM `analyze_power_grid -transient` performs the static DC "
         "operating point + a backward-Euler RC time-stepping solve under a "
         "vectorless per-clock triangular current model. The per-instance "
         "VECTORED DVD with a SAIF/VCD activity trace + package/board L·di/dt "
@@ -606,6 +611,13 @@ def build_result(worst_dyn_mv: float, vdd_v: Optional[float],
             f"reference ({(decap or {}).get('state', 'no reference solve')}), "
             "so this number is the static solve scaled by the quasi-static "
             "ratio — a conservative UPPER BOUND, not a genuine di/dt result.")
+    elif current_model == "vectored" and isinstance(cap_model, str) and cap_model.startswith("quasi-static"):
+        disclosure = (
+            "QUASI-STATIC ACTIVITY BOUND (no on-die capacitance supplied): " +
+            _solver_desc + " Each time step is an instantaneous resistive "
+            "solve of the supplied current profile. This measures activity "
+            "variation but does not measure capacitive rail dynamics."
+        )
     elif isinstance(cap_model, str) and cap_model.startswith("quasi-static"):
         disclosure = (
             "QUASI-STATIC SCALED-STATIC BOUND (no on-die decap supplied): " +

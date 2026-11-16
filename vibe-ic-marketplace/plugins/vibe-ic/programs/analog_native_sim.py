@@ -1310,8 +1310,10 @@ def run_step(step_id, project, block, options, run):
                 manifest_path, manifest = _incremental_source_manifest(project, name, config, options,
                     stats.get("manifest"), "incremental_capture_statistics")
                 samples = manifest.get("requested_samples")
-                if (count < 2 or not isinstance(samples, int) or isinstance(samples, bool)
-                        or samples != count):
+                if "n" not in stats:
+                    count = samples
+                if (not isinstance(samples, int) or isinstance(samples, bool)
+                        or samples < 2 or samples != count):
                     raise ValueError("incremental statistics require the requested >=2 native chip samples")
             except (OSError, ValueError, TypeError) as exc:
                 return _result("NOT_MEASURED", str(exc))

@@ -199,7 +199,7 @@ def make_kit(tmp_path: Path, lef: str = LEF_OK, lib: str = LIB_OK,
 
 def run(project: Path, *extra) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(PROG), str(project), *extra],
+        [sys.executable, str(PROG), str(project), "--tol-pct", "2", *extra],
         capture_output=True, text=True)
 
 

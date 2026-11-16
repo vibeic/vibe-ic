@@ -525,9 +525,99 @@ def produce(project, directory, commands, route):
     report = audit(project, packages=packages)
     path = directory / "macro_views.json"
     path.write_text(json.dumps(report, indent=2) + "\n")
-    return {**commands.result({"macro_count": len(packages)}, [*reports, path],
+    result = {**commands.result({"macro_count": len(packages)}, [*reports, path],
         "MACROS points directly at child native outputs; native corner views retained."
         + (f" Child rows left NOT_MEASURED for the parent's simulation of the child's own netlist: {deferred}."
            if deferred else "")),
         "ran": True, "exit_code": report["rc"], "native_steps": native_steps,
         "tool_seconds": tool_seconds + sum(row.get("tool_seconds", 0) for row in commands.records)}
+    return read_native_views(project, directory, commands, result, packages, config=parent_native)
+
+
+def read_native_views(project, directory, commands, result, packages=None, *, config=None):
+    """Run native LEF/Liberty readers; this is not characterization or STA closure."""
+    from ip_integration_check import _macro_roots
+
+    packages = _macro_roots(project) if packages is None else packages
+    steps = []
+    tech_lefs = []
+    if any(any(str(p).lower().endswith(('.lef', '.lef.gz')) for p in files)
+           and any(str(p).lower().endswith(('.lib', '.lib.gz')) for p in files)
+           for files in packages.values()):
+        try:
+            from librelane.common import Toolbox
+
+            if config is None:
+                from flow109_technology_qualification import execute
+
+                technology = execute(project, Path(directory) / 'technology')
+                result['reports'] = [*result.get('reports', []), *technology.get('reports', [])]
+                result['tool_seconds'] = result.get('tool_seconds', 0) + technology.get('tool_seconds', 0)
+                if not technology.get('ran') or technology.get('exit_code') != 0:
+                    result['native_steps'] = [*result.get('native_steps', []), {
+                        'name': 'Native macro technology resolution',
+                        'ran': technology.get('ran', False),
+                        'exit_code': technology.get('exit_code'),
+                        'status': 'FAIL' if technology.get('exit_code') else 'NOT_MEASURED',
+                        'detail': technology.get('detail', '')}]
+                    return result
+                config = json.loads((Path(directory) / 'technology/resolved.json').read_text())
+            tech_lefs = Toolbox(str(Path(directory) / 'toolbox')).filter_views(config, config['TECH_LEFS'])
+            if not tech_lefs:
+                raise FileNotFoundError('No technology LEF for the native DEFAULT_CORNER.')
+        except (ImportError, OSError, KeyError, ValueError) as exc:
+            result['native_steps'] = [*result.get('native_steps', []), {
+                'name': 'Native macro technology resolution', 'ran': False,
+                'exit_code': None, 'status': 'NOT_MEASURED', 'detail': str(exc)}]
+            return result
+    before = commands.seconds
+    first_record = len(commands.records)
+    reads = 0
+    def quote(path):
+        return '"' + re.sub(r'([\\$"\[\]])', r'\\\1', str(path)) + '"'
+
+    for name, files in packages.items():
+        lefs = [Path(p) for p in files if str(p).lower().endswith(('.lef', '.lef.gz'))]
+        libs = [Path(p) for p in files if str(p).lower().endswith(('.lib', '.lib.gz'))]
+        if not lefs or not libs:
+            steps.append({'name': 'Native macro view read: ' + name, 'ran': False,
+                          'exit_code': None, 'status': 'NOT_MEASURED',
+                          'detail': 'No supplied LEF/Liberty pair for native reading.'})
+        for library in libs:
+            if not lefs:
+                continue
+            work = Path(directory) / ('view_read_' + str(reads))
+            work.mkdir(parents=True, exist_ok=True)
+            script = work / 'read_views.tcl'
+            script.write_text('set exit_on_error 1\n' +
+                '\n'.join('read_lef ' + quote(Path(p).resolve()) for p in [*tech_lefs, *lefs]) + '\n' +
+                'read_liberty ' + quote(library.resolve()) + '\n' +
+                'set masters 0\nforeach lib [[ord::get_db] getLibs] {\n'
+                '  incr masters [llength [$lib getMasters]]\n}\n'
+                'puts "NATIVE_VIEW_MASTERS=$masters"\n'
+                'puts "NATIVE_VIEW_CELLS=[llength [get_lib_cells */*]]"\nexit\n')
+            completed = commands.run(['openroad', '-no_init', '-exit', script], cwd=work)
+            code = completed.returncode if completed is not None else None
+            text = completed.stdout if completed is not None else ''
+            counts = [re.search(r'(?m)^NATIVE_VIEW_' + key + r'=(\d+)$', text)
+                      for key in ('MASTERS', 'CELLS')]
+            measured = completed is not None and all(hit and int(hit[1]) > 0 for hit in counts)
+            status = ('NOT_MEASURED' if code is None or code < 0 else
+                      'FAIL' if code else 'PASS' if measured else 'NOT_MEASURED')
+            steps.append({'name': 'OpenROAD view read: ' + str(library),
+                          'ran': completed is not None, 'exit_code': code, 'status': status,
+                          'detail': 'Native LEF and Liberty read; no characterization or timing closure claim.'})
+            reads += 1
+    if not steps:
+        steps.append({'name': 'Native macro view read', 'ran': False,
+                      'exit_code': None, 'status': 'NOT_MEASURED',
+                      'detail': 'No macro views were supplied to the native readers.'})
+    result['reports'] = [*result.get('reports', []),
+                         *(r['log'] for r in commands.records[first_record:])]
+    result['native_steps'] = [*result.get('native_steps', []), *steps]
+    result['ran'] = result.get('ran', False) or any(row['ran'] for row in steps)
+    if any(row['status'] == 'FAIL' for row in steps):
+        result['exit_code'] = next(row['exit_code'] for row in steps if row['status'] == 'FAIL')
+    result['tool_seconds'] = result.get('tool_seconds', 0) + commands.seconds - before
+    result['detail'] = result.get('detail', '') + ' Native LEF/Liberty reader results are listed separately; GDS, characterization and STA closure are not qualified here.'
+    return result
