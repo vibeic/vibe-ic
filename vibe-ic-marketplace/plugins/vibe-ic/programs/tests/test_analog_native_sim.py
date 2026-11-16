@@ -106,6 +106,28 @@ def test_a07_native_op_echo_uses_spec_bounds_and_requires_actual_value(project, 
     assert result["status"] == expected
 
 
+def test_a07_compares_the_rendered_load_current_probe_the_deck_carries(project):
+    """The topology keeps a load-current placeholder; the delivered deck has its rendered probe."""
+    bdir = project / "phase3/analog/stage"
+    (bdir / "spec.json").write_text(json.dumps({"specs": [
+        {"name": "vout", "min": 1.1, "max": 1.3, "unit": "V"},
+        {"name": "iq", "max": 50, "unit": "uA"},
+        {"name": "iout", "target": 0.5, "unit": "mA"}]}))
+    (bdir / "topology.json").write_text(json.dumps({"block": "stage", "block_type": "ldo", "testbench": {
+        "current_load": {"spec": "iout", "instance": "i_load", "positive": "out", "negative": "0"},
+        "measurements": {"vout": {"analysis": "OP", "expression": "v(out)", "unit": "V"},
+                         "iq": {"analysis": "OP", "expression": "-i(v1)-({load_current})", "unit": "A"}}}}))
+    (bdir / "tb_stage.sp").write_text(
+        '* delivered OP stimulus\n.include "stage.sp"\nxdut in out stage\nv1 in 0 1\ni_load out 0 0.0005\n'
+        '.control\nop\nlet bound_vout = v(out)\necho "MEAS vout=" $&bound_vout\n'
+        'let bound_iq = -i(v1)-(@i_load[current])\necho "MEAS iq=" $&bound_iq\n.endc\n.end\n')
+    result = sim.run_step("A07", project, {"name": "stage"}, _options(),
+                          lambda *a, **k: {"returncode": 0, "stdout": "MEAS vout=1.2\nMEAS iq=3e-05\n"})
+    assert result["status"] == "PASS", result["detail"]
+    measured = {row["name"]: row["value"] for row in result["metrics"]["attributed_measurements"]}
+    assert measured["vout"] == 1.2 and abs(measured["iq"] - 30.0) < 1e-9
+
+
 def _source_performance_spec(project):
     spec = project / "phase3/analog/stage/spec.json"
     spec.write_text(json.dumps({"specs": [
