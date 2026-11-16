@@ -440,9 +440,13 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                 if not ran and status == "PASS":
                     status = "NOT_MEASURED"
                 native_steps.extend(result.get("native_steps", []))
+                exit_code = result.get("exit_code", next((r["exit_code"]
+                    for r in commands.records[before:] if r["exit_code"]), 0))
+                if step == "A06":
+                    exit_code = {"PASS": 0, "FAIL": exit_code or 1,
+                                 "NOT_MEASURED": 2}.get(status, exit_code)
                 native_steps.append({"name": f"{step}.{block_name}", "ran": ran, "status": status,
-                                     "exit_code": result.get("exit_code", next((r["exit_code"]
-                                         for r in commands.records[before:] if r["exit_code"]), 0)) if ran else None,
+                                     "exit_code": exit_code if ran else None,
                                      "reused": result.get("reused_native", False),
                                      "reason": result.get("detail", "")})
                 reports.extend(result.get("outputs") or [])
@@ -503,9 +507,6 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
     result["native_steps"] = native_steps
     result["tool_seconds"] += sum(row.get("tool_seconds", 0) for row in rows if row.get("native_steps"))
     result["ran"] = any(row["ran"] for row in native_steps)
-    if not result["ran"]:
-        result["exit_code"] = None
-    elif result["exit_code"] is None:
-        result["exit_code"] = 0
-    result["exit_code"] = next((row["exit_code"] for row in native_steps if row.get("exit_code")), result["exit_code"])
+    result["exit_code"] = next((row["exit_code"] for row in native_steps if row.get("exit_code")),
+                               0 if result["ran"] else None)
     return result
