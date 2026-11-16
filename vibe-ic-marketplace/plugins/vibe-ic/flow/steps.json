@@ -5132,6 +5132,12 @@
               ],
               "check_readers": [
                 "flow_config.declared_fanout_checks"
+              ],
+              "report_readers": [
+                {
+                  "reader": "flow_native_timing.test_mode_scenes",
+                  "native_step": "OpenROAD.STAPostPNR"
+                }
               ]
             }
           }
@@ -5205,6 +5211,74 @@
           "match": "all",
           "corner_config": "MAX_CAP_VIOLATION_CORNERS",
           "when": "otherwise"
+        },
+        {
+          "metric": "timing__setup_vio__count__mode:*__corner:*",
+          "operator": "<=",
+          "limit": 0,
+          "source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 113
+          },
+          "metric_source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 674
+          },
+          "unit": "count",
+          "match": "all",
+          "corner_config": "SETUP_VIOLATION_CORNERS",
+          "when": "requires_scan and digital_physical and not assembly_only"
+        },
+        {
+          "metric": "timing__hold_vio__count__mode:*__corner:*",
+          "operator": "<=",
+          "limit": 0,
+          "source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 113
+          },
+          "metric_source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 706
+          },
+          "unit": "count",
+          "match": "all",
+          "corner_config": "HOLD_VIOLATION_CORNERS",
+          "when": "requires_scan and digital_physical and not assembly_only"
+        },
+        {
+          "metric": "design__max_slew_violation__count__mode:*__corner:*",
+          "operator": "<=",
+          "limit": 0,
+          "source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 113
+          },
+          "metric_source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 695
+          },
+          "unit": "count",
+          "match": "all",
+          "corner_config": "MAX_SLEW_VIOLATION_CORNERS",
+          "when": "requires_scan and digital_physical and not assembly_only"
+        },
+        {
+          "metric": "design__max_cap_violation__count__mode:*__corner:*",
+          "operator": "<=",
+          "limit": 0,
+          "source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 113
+          },
+          "metric_source": {
+            "file": "/nix/store/r1rgcnnsnvcvznhx2lk9fh75kbbhj84k-python3-3.12.15-env/lib/python3.12/site-packages/librelane/steps/checker.py",
+            "line": 684
+          },
+          "unit": "count",
+          "match": "all",
+          "corner_config": "MAX_CAP_VIOLATION_CORNERS",
+          "when": "requires_scan and digital_physical and not assembly_only"
         },
         {
           "metric": "final_analog_mission_targets",
