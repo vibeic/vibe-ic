@@ -10392,6 +10392,16 @@ def _emit_l19_to_l23_skeletons(project: Path) -> List["LDocResult"]:
             _row["error"] = repr(e)
             print(f"      L21 {_label} FAILED (fail-open): {e}", file=sys.stderr)
         _prod_log.append(_row)
+    l21_path = project / "phase1/generated_docs/L21_POWER_INTENT.json"
+    if l21_path.is_file():
+        from phase1_declared_connectivity import apply_declared_fields
+        l21 = json.loads(l21_path.read_text())
+        apply_declared_fields(
+            l21.setdefault("fields", {}), _load_extracted_docs_for_post_pass(project),
+            _issue3234_position_is_current,
+            {"power_domains": list, "power_rails": list, "hard_macro_supplies": list},
+            l21.setdefault("extraction_evidence", {}))
+        _stamp.dump(l21_path, l21)
     try:
         _pp = _pl.report_path(project, "phase1/l21_rail_producers.json")
         _pp.parent.mkdir(parents=True, exist_ok=True)
@@ -55025,6 +55035,9 @@ def gen_l9_integration_spec(project: Path,
     # instantiation template. Chip-AGNOSTIC.
     _v1_6_511_emit_instantiation_template(content, extracted)
     _emit_declared_document_instances(content, extracted, l1_doc or {}, evidence)
+    from phase1_declared_connectivity import apply_declared_fields
+    apply_declared_fields(content, extracted, _issue3234_position_is_current,
+                          {"pad_instances": list, "macros": dict, "ties": dict}, evidence)
     _record_unresolved_analog_instances(content, _try_load_l_doc(project, "L5_ADI_SPEC"))
     _apply_declared_por_reset_strategy(content, extracted)
     # v1.6.463 — for #328 R2 ORGANIC. Cascade L1.pin_table[].description

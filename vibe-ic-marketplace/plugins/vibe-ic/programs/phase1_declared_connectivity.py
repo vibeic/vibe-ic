@@ -169,3 +169,28 @@ def project(extracted, is_current):
             projected = {k: copy.deepcopy(row[k]) for k in ("name", "clocks", "relationship")}
             accept(clocks, blocked_clocks, projected, clock_refusals, "L8_DECLARED_CLOCK_GROUP", evidence)
     return list(instances.values()), list(clocks.values()), nets, instance_refusals, clock_refusals
+
+
+def apply_declared_fields(content, extracted, is_current, fields, evidence_out):
+    """Project explicit owning-layer fields; contradictory documents stay unresolved."""
+    admitted, blocked = {}, set()
+    for data, evidence, error in documents(extracted, is_current):
+        if error:
+            continue
+        for key, shape in fields.items():
+            if key not in data or key in blocked:
+                continue
+            value = data[key]
+            if not isinstance(value, shape) or (key in admitted and admitted[key][0] != value):
+                admitted.pop(key, None)
+                blocked.add(key)
+                content.setdefault("declared_field_refusals", []).append({
+                    "field": key, "reason": "DECLARED_FIELD_UNRESOLVED", "evidence": evidence})
+            else:
+                admitted.setdefault(key, (copy.deepcopy(value), evidence))
+    for key in blocked:
+        content.pop(key, None)
+    for key, (value, evidence) in admitted.items():
+        content[key] = value
+        evidence_out.setdefault(evidence["doc"], []).append({
+            "literal": evidence["quote"], "label": "declared " + key})
