@@ -261,6 +261,23 @@ def test_only_bounded_measured_quantities_are_graded_other_rows_are_observed(tmp
     assert rows["Vin"]["limit"] == {"min": 1.6, "max": 2.0}  # and the document range is unchanged
 
 
+def test_studies_run_at_one_extraction_style_are_graded_as_one_corner(tmp_path):
+    project = project_at(tmp_path, [{"name": "Vout", "min": 1.1, "max": 1.3, "unit": "V"},
+                                    {"name": "PSRR", "min": 40, "unit": "dB"}])
+    def context(name, value, unit, analysis):
+        return {"name": name, "label": name, "value": value, "native_value": value,
+                "native_unit": unit, "analysis": analysis, "status": "PASS"}
+    corners = [{"style": style, "measurements": {key: value},
+                "attributed_measurements": [context(key, value, unit, analysis)]}
+               for style in ("typical", "high-rc")
+               for key, value, unit, analysis in (("vout", 1.2, "V", "OP"), ("psrr", 52.0, "dB", "AC"))]
+    rows = analog.declared_spec_checks(project, metrics={"unit": {
+        "corners": corners, "native_executed": True, "native_step": "A14"}})
+    assert sorted((row["name"], row["corner"], row["status"]) for row in rows) == [
+        ("PSRR", "high-rc", "PASS"), ("PSRR", "typical", "PASS"),
+        ("Vout", "high-rc", "PASS"), ("Vout", "typical", "PASS")]
+
+
 @pytest.mark.parametrize("name", sorted(analog.BRANCHES))
 def test_each_analog_die_branch_reports_missing_native_products(tmp_path, name):
     project = project_at(tmp_path)

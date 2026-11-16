@@ -206,6 +206,20 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
             if corners:
                 corners = [{"executed": current.get("native_executed") is True, **corner}
                            for corner in corners if isinstance(corner, dict)]
+                # Several measurement studies run at one extraction style are one
+                # corner: grade their attributed contexts together, not per study.
+                merged, by_label = [], {}
+                for corner in corners:
+                    label = corner.get("name") or corner.get("corner") or corner.get("style")
+                    first = by_label.get(label)
+                    if first is not None and isinstance(corner.get("attributed_measurements"), list):
+                        first["attributed_measurements"] = first["attributed_measurements"] + corner["attributed_measurements"]
+                        first["measurements"] = {**(corner.get("measurements") or {}), **(first.get("measurements") or {})}
+                        continue
+                    merged.append(dict(corner))
+                    if label is not None and isinstance(corner.get("attributed_measurements"), list):
+                        by_label[label] = merged[-1]
+                corners = merged
             else:
                 corners = [{"name": "native", "measurements": current,
                             "executed": current.get("native_executed") is True}]
