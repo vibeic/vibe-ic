@@ -1667,8 +1667,8 @@
           "unit": "count",
           "source": {
             "file": "programs/flow_native_verification.py",
-            "line": 544,
-            "note": "Native EQY partition result and wrapper comparison count; incomplete EQY results remain unmeasured."
+            "line": 565,
+            "note": "Native EQY partition result and wrapper comparison count; a partition every strategy left UNKNOWN is unproved; timed-out or unfinished strategies remain unmeasured."
           },
           "tool_gap": "Yosys.EQY native partition status; wire the report/input adapter without population emitters or requirement traces."
         }
@@ -1679,6 +1679,20 @@
           "13"
         ]
       },
+      "observations": [
+        {
+          "metric": "second_engine_equivalence",
+          "native_metrics": [
+            "kepler_lec_differing_outputs"
+          ],
+          "source": {
+            "file": "programs/flow_native_verification.py",
+            "line": 781
+          },
+          "reason": "kepler-formal 1.0.0 in the EDA image compares gate-level netlists only (its SystemVerilog SEC flow cannot read Liberty cells), so the independent engine runs at row 66 on this row's netlist against the final netlist.",
+          "limit": null
+        }
+      ],
       "milestone": "prototype",
       "milestone_reference": {
         "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",
@@ -3452,8 +3466,8 @@
           "unit": "count",
           "source": {
             "file": "programs/flow_native_verification.py",
-            "line": 544,
-            "note": "Final native EQY partition result and wrapper comparison count; incomplete EQY results remain unmeasured."
+            "line": 565,
+            "note": "Final native EQY partition result and wrapper comparison count; a partition every strategy left UNKNOWN is unproved; timed-out or unfinished strategies remain unmeasured."
           },
           "tool_gap": "Yosys.EQY native final partition status; wire the report/input adapter without population emitters or requirement traces."
         }
@@ -3462,6 +3476,20 @@
         "registry": "D44",
         "native": []
       },
+      "observations": [
+        {
+          "metric": "second_engine_equivalence",
+          "native_metrics": [
+            "kepler_lec_differing_outputs"
+          ],
+          "source": {
+            "file": "programs/flow_native_verification.py",
+            "line": 781
+          },
+          "reason": "Independent kepler-formal gate-level LEC of the netlist row 37 compared against this final netlist: its count of differing outputs. A difference fails the row; a run without a verdict, or a scan design (no test-mode constraint in this LEC), leaves this observation unmeasured.",
+          "limit": null
+        }
+      ],
       "milestone": "shuttle",
       "milestone_reference": {
         "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
