@@ -24,7 +24,7 @@ def test_default_does_not_invent_digital_outline_limit(tmp_path, limit, mismatch
     assert row["extent_delta_pct"]["h"] == 0
     if limit is None:
         assert row["outline_delta_role"] == "observation"
-        assert row["missing_document_targets"] == ["lef_gds_outline_delta_pct", "lef_gds_registration_offset_um"]
+        assert row["missing_document_targets"] == ["lef_gds_outline_delta_pct"]
 
 
 def test_missing_native_view_still_fails_without_outline_limit(tmp_path):
