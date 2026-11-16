@@ -98,11 +98,11 @@ endmodule
 """
 
 
-def final_row(tmp_path, gate_text, scan_mode=None):
+def final_row(tmp_path, gate_text, scan_mode=None, model_text=None, physical=(), config=None, gold_text=None):
     project, directory = tmp_path / "project", tmp_path / "final"
     directory.mkdir(parents=True)
     gold, gate, liberty = tmp_path / "gold.v", tmp_path / "gate.v", tmp_path / "cells.lib"
-    gold.write_text(NETLIST.replace("  BUF g2 (.A(q), .Y(m));\n  BUF g3 (.A(m), .Y(y));", "  BUF g2 (.A(q), .Y(y));"))
+    gold.write_text((gold_text or NETLIST).replace("  BUF g2 (.A(q), .Y(m));\n  BUF g3 (.A(m), .Y(y));", "  BUF g2 (.A(q), .Y(y));"))
     gate.write_text(gate_text)
     liberty.write_text(LIB)
     earlier = project / "steps/netlist_equivalence/result.json"
@@ -111,7 +111,12 @@ def final_row(tmp_path, gate_text, scan_mode=None):
     commands = Commands(directory)
     result = commands.result({"final_lec_unproved": 0}, [], "EQY proved all 1 partition(s).")
     result["native_steps"] = [{"name": "Yosys.EQY", "status": "PASS"}]
-    kepler_lec(project, directory, gate, [str(liberty)], [], scan_mode, commands, result, "PASS")
+    models = []
+    if model_text is not None:
+        model = tmp_path / "pad.v"
+        model.write_text(model_text)
+        models.append(model)
+    kepler_lec(project, directory, gate, [str(liberty)], models, scan_mode, commands, result, "PASS", physical=physical, config=config)
     return result
 
 
@@ -132,3 +137,51 @@ def test_kepler_is_not_measured_for_a_scan_design(tmp_path):
     assert [step["name"] for step in result["native_steps"]] == ["Yosys.EQY"]
     assert "kepler_lec_differing_outputs" not in result["metrics"]
     assert "kepler-formal NOT_MEASURED" in result["detail"]
+
+
+def test_kepler_reads_preprocessed_vendor_blackboxes(tmp_path):
+    if not shutil.which("kepler-formal") or not shutil.which("yosys"):
+        pytest.skip("Native kepler-formal and Yosys are required")
+    result = final_row(tmp_path, NETLIST, model_text="""`ifndef PAD_V
+`define PAD_V
+`timescale 1ns / 1ps
+(* blackbox *) module pad(input A, output Y); endmodule
+`endif
+""")
+    assert result["native_steps"][-1]["name"] == "kepler-formal.LEC"
+    assert result["metrics"]["kepler_lec_differing_outputs"] == 0
+
+
+@pytest.mark.parametrize("mutate", [False, True])
+def test_kepler_removes_only_declared_physical_cells(tmp_path, mutate):
+    if not shutil.which("kepler-formal") or not shutil.which("yosys"):
+        pytest.skip("Native kepler-formal and Yosys are required")
+    gate = NETLIST.replace("endmodule", "PHYS mark(.analog(a)); endmodule")
+    if mutate:
+        gate = gate.replace("AND2 g1", "OR2 g1")
+    result = final_row(tmp_path, gate, physical={"PHYS"})
+    assert (result["metrics"]["kepler_lec_differing_outputs"] > 0) is mutate, result
+    assert (result["metrics"]["final_lec_unproved"] > 0) is mutate, result
+
+
+@pytest.mark.parametrize("mutate", [False, True])
+def test_kepler_model_reads_keep_defines_and_include_paths(tmp_path, mutate):
+    if not shutil.which("kepler-formal") or not shutil.which("yosys"):
+        pytest.skip("Native kepler-formal and Yosys are required")
+    (tmp_path / "model_header.vh").write_text("`define MODEL_HEADER_OK\n")
+    model = """`include "model_header.vh"
+module MODEL(input A, output Y);
+`ifdef MODEL_HEADER_OK
+`ifdef MODEL_PASSTHROUGH
+assign Y = A;
+`else
+assign Y = 0;
+`endif
+`endif
+endmodule
+"""
+    gold = NETLIST.replace("BUF g", "MODEL g")
+    gate = gold.replace("AND2 g1", "OR2 g1") if mutate else gold
+    result = final_row(tmp_path, gate, model_text=model,
+                       config={"VERILOG_DEFINES": ["MODEL_PASSTHROUGH"]}, gold_text=gold)
+    assert (result["metrics"]["kepler_lec_differing_outputs"] > 0) is mutate, result
