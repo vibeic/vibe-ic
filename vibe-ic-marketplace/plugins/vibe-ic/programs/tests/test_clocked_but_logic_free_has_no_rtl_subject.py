@@ -492,3 +492,47 @@ def test_actual_supplied_or_retained_rtl_keeps_the_digital_subject(tmp_path, ret
     result = DOR.step_rtl_gen(project, "data_converter")
     assert result.status == "PASS", result.detail
     assert result.extras.get("deferred_to") != "analog_track"
+
+
+def _typed_analog_interconnect(tmp_path):
+    docs = {k: dict(v) for k, v in _EMPTY_DOCS.items()}
+    docs['L5_ADI_SPEC']['analog_blocks'] = [{'name': 'front_end', 'type': 'amplifier', 'spec': {'specs': []}}]
+    l9 = docs['L9_INTEGRATION_SPEC']
+    l9['instances'] = [{'name': 'u_front', 'block': 'front_end', 'block_type': 'amplifier',
+                        'ports': [{'name': 'inp', 'net': 'in1', 'type': 'analog',
+                                   'direction': 'input'}]}]
+    l9['internal_wires'] = [{'parent': '<TOP>', 'child_inst': 'u_front',
+                             'child_module': 'amplifier', 'child_port': 'inp', 'net': 'in1'}]
+    return _mk_project(tmp_path, _CLOCKED_LOGIC_FREE, docs=docs)
+
+
+def test_analog_macro_terminal_bindings_do_not_create_an_rtl_subject(tmp_path):
+    project = _typed_analog_interconnect(tmp_path)
+    absent, why, evidence = CEN.digital_rtl_subject_absent(project)
+    assert absent is True, why
+    assert evidence['content_census']['fields']['L9_INTEGRATION_SPEC.internal_wires'] == 0
+    l9 = json.loads((project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json').read_text())
+    assert len(l9['internal_wires']) == 1
+
+
+@pytest.mark.parametrize('field,value', [('child_inst', 'u_logic'), ('child_port', 'unknown'),
+                                         ('net', 'digital_net'), ('parent', 'u_nested')])
+def test_other_wiring_still_requires_rtl(tmp_path, field, value):
+    project = _typed_analog_interconnect(tmp_path)
+    path = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    l9 = json.loads(path.read_text())
+    l9['internal_wires'][0][field] = value
+    path.write_text(json.dumps(l9))
+    absent, why, _ = CEN.digital_rtl_subject_absent(project)
+    assert absent is False, why
+    assert 'L9_INTEGRATION_SPEC.internal_wires' in why
+
+
+def test_analog_name_without_a_declared_typed_binding_does_not_drop_rtl(tmp_path):
+    project = _typed_analog_interconnect(tmp_path)
+    path = project / 'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+    l9 = json.loads(path.read_text())
+    l9['instances'][0]['ports'][0].pop('type')
+    path.write_text(json.dumps(l9))
+    absent, why, _ = CEN.digital_rtl_subject_absent(project)
+    assert absent is False, why

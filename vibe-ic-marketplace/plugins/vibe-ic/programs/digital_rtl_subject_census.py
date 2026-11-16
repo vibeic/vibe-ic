@@ -141,6 +141,31 @@ def _read_doc(project: Path, stem: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _digital_wires(project: Path, l9: Dict[str, Any], wires: list) -> list:
+    """Analog macro terminal bindings are interconnect, not an RTL subject."""
+    from phase1_declared_connectivity import port_contract
+
+    l5 = _read_doc(project, "L5_ADI_SPEC") or {}
+    blocks = l5.get("analog_blocks")
+    if not isinstance(blocks, list):
+        return wires
+    analog = {(block["name"], block["type"])
+              for block in blocks if isinstance(block, dict)
+              and isinstance(block.get("name"), str) and isinstance(block.get("type"), str)}
+    bindings = set()
+    for instance in l9.get("instances", []):
+        if (not isinstance(instance, dict)
+                or (instance.get("block"), instance.get("block_type")) not in analog
+                or port_contract(instance.get("ports")) is None):
+            continue
+        bindings.update((instance.get("name"), instance.get("block_type"), port["name"], port["net"])
+                        for port in instance["ports"])
+    return [wire for wire in wires
+            if not isinstance(wire, dict) or wire.get("parent") != "<TOP>"
+            or (wire.get("child_inst"), wire.get("child_module"),
+                wire.get("child_port"), wire.get("net")) not in bindings]
+
+
 def digital_content_census(project: Path) -> Dict[str, Any]:
     """Per-field census of DIGITAL behaviour in the flow's own Phase-1 L docs.
 
@@ -166,6 +191,8 @@ def digital_content_census(project: Path) -> Dict[str, Any]:
             fields[key] = None
             unreadable.append(key)
             continue
+        if stem == "L9_INTEGRATION_SPEC" and field == "internal_wires":
+            val = _digital_wires(project, doc, val)
         n = len(val)
         fields[key] = n
         if n:
