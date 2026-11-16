@@ -39,6 +39,7 @@ def test_native_geometry_promotion(tmp_path, width, windowed, promotes):
               "_derivation": {"density_floor_pct": 30.0}}
     promotion = emit._clears_foundry_floor(
         {"verdict": "PARTIAL", "layers": [report]}, config)
+    assert emit._is_monotone_improvement({"layers": [report]}) is None
     assert (promotion is not None) == promotes
     assert report["worst_window_after"] == width / 1000000
     assert report["density_after"] == ((width + 400000) / 2000000
