@@ -455,8 +455,7 @@ def coverage_math(detected: int, redundant: int, aborted: int) -> dict:
         "redundant": redundant,
         "aborted": aborted,
         "testable_faults": testable,
-        "tdf_test_coverage_pct": (round(test_cov, 4)
-                                  if test_cov is not None else None),
+        "tdf_test_coverage_pct": test_cov,
         "tdf_fault_coverage_pct": (round(fault_cov, 4)
                                    if fault_cov is not None else None),
     }
