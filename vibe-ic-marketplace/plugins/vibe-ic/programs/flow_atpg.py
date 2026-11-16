@@ -512,21 +512,16 @@ def small_delay(project, directory, *, config):
     metrics = {key: data[key] for key in ("graded_faults", "strong", "weak", "undetected_at_speed",
                "sdd_binary_strong_coverage_pct", "sdd_slack_weighted_coverage_pct", "margin_ns", "clock_period_ns")
                if data.get(key) is not None}
-    declared_model_measured = (margin is not None and data.get("margin_ns") == margin
-        or margin is None and fraction is not None and data.get("margin_fraction") == fraction)
-    metrics["missing_document_targets"] = (["SDD defect margin/model"]
+    metrics["missing_document_targets"] = (["SDD defect margin"]
         if fraction is None and margin is None else [])
-    metrics["sdd_model_scope"] = ("document model" if declared_model_measured else
-        "diagnostic model only; requested model is undeclared or not measured")
-    if declared_model_measured and _coverage_number(data.get("sdd_slack_weighted_coverage_pct")):
-        metrics["sdd_graded_fault_coverage"] = data["sdd_slack_weighted_coverage_pct"]
+    metrics["sdd_model_scope"] = "plugin estimate only; margin/slack is not native fault coverage"
     missing = (code == 2 or data.get("verdict") in {"NOT_APPLICABLE", "NOT_MEASURED", "BLOCKED"}
                or code == 0 and not _coverage_number(data.get("sdd_slack_weighted_coverage_pct")))
-    status = "NOT_MEASURED" if missing else "FAIL" if code else "PASS"
+    status = "NOT_MEASURED" if missing or code == 0 else "FAIL"
     return {"ran": True, "exit_code": code, "metrics": metrics, "reports": [str(source), str(report)],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": "sdd_atpg_run", "ran": True, "exit_code": code, "status": status}],
-            "detail": "Native descriptive SDD grade; optional absent DT1 context is not regenerated. "
+            "detail": "Plugin margin/slack estimate only; native SDD fault coverage NOT_MEASURED. "
                       + "; ".join(data.get("reasons", []))}
 
 

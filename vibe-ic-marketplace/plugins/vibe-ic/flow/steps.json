@@ -3820,7 +3820,7 @@
             "kind": "design_or_pdk",
             "metric": "sdd_graded_fault_coverage"
           },
-          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
+          "reason": "Native SDD fault coverage stays unmeasured when only the plugin slack-weight estimate exists. Retain declared targets and native tool failures."
         },
         {
           "metric": "diagnostic_sdd_model",
@@ -3830,7 +3830,7 @@
             "sdd_model_scope"
           ],
           "when": "requires_sdd",
-          "reason": "The default 10% delay model is diagnostic only. A document coverage target can be compared only after its declared defect model was measured."
+          "reason": "The margin/slack grade is a plugin estimate, including with a document-declared margin. It does not supply native SDD fault coverage."
         }
       ],
       "milestone": "volume",
