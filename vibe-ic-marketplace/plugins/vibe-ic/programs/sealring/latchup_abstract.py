@@ -1,5 +1,4 @@
 """Select the PDK seal view only after native, zero-tolerance identity checking."""
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -37,7 +36,7 @@ def matching_views(step, state):
             raise ValueError("PDK reference has no unique top")
         top = reference.top_cell()
         actual = layout.cell(top.name)
-        receipt.update(cell=top.name, reference_sha256=hashlib.sha256(outputs[0].read_bytes()).hexdigest())
+        receipt.update(cell=top.name)
         if actual is not None and reference.dbu == layout.dbu:
             isolated = pya.Layout()
             isolated.dbu = layout.dbu
