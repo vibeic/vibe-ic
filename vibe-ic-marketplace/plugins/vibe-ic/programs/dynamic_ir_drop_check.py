@@ -269,6 +269,16 @@ def check(report: Path, vdd: Optional[float],
                           "(report present but carries no dynamic-IR measurement)"}
 
     v = vdd if vdd is not None else rpt_vdd
+    if parsed is not None and parsed.get("scaled_static_bound") is True:
+        return {"verdict": "NOT_MEASURED" if budget_pct is not None else "PASS",
+                "scaled_static_bound": True, "scaled_static_bound_mv": droop_mv,
+                "vdd_v": v, "budget_pct": budget_pct,
+                "missing_document_targets": ["dynamic_ir_drop_pct"] if budget_pct is None else [],
+                "report": str(report),
+                "detail": ("The reported scaled-static bound is not a genuine dynamic measurement; "
+                           "the requested dynamic budget has not been measured."
+                           if budget_pct is not None else
+                           "Scaled-static bound observed; no document dynamic budget declared.")}
     if budget_pct is None:
         return {"verdict": "PASS", "worst_transient_droop_mv": droop_mv,
                 "vdd_v": v, "budget_pct": None,
