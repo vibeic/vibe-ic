@@ -167,3 +167,24 @@ def test_unreadable_units_are_not_measured(tmp_path, digital, monkeypatch):
         assert rc == 2
         assert report["verdict"] == "NOT_MEASURED"
     assert row["registration_status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("digital", [False, True])
+def test_fractional_native_unit_frame_cannot_round_to_identity(tmp_path, digital):
+    if digital:
+        from test_digital_hardmacro_check import LEF_OK
+        project = make_kit(tmp_path, lef=LEF_OK.replace("ORIGIN 0 0 ;", "ORIGIN 0 0 ;\n  FOREIGN macro_a 0.0005 0 ;"))
+        program = DIGITAL
+    else:
+        project = tmp_path
+        _block_list(project, ["amp"])
+        _lef(project, "amp", 100, 100, foreign=(0.0005, 0))
+        _gds(project, "amp", build_gds(100, 100))
+        program = ANALOG
+    output = project / "registration.json"
+    subprocess.run([sys.executable, str(program), str(project), "--json", str(output)],
+                   capture_output=True)
+    report = json.loads(output.read_text())
+    row = report["summary"]["packages"][0] if digital else report["blocks"][0]
+    assert row["registration_status"] == "FAIL"
+    assert row["registration_offset_dbu"] == pytest.approx([-0.5, 0])
