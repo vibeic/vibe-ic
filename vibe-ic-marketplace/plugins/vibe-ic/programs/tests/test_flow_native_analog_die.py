@@ -99,14 +99,16 @@ def test_state_from_another_native_flow_takes_this_flows_step_switch_defaults(tm
     assert seen['PDK'] == 'native-process'
 
 
-@pytest.mark.parametrize('producer,checker', [('KLayout.DRC', 'Checker.KLayoutDRC'),
-                                              ('Magic.SpiceExtraction', 'Checker.IllegalOverlap'),
-                                              ('Netgen.LVS', 'Checker.LVS')])
-def test_die_physical_counts_are_judged_by_librelanes_own_checker(producer, checker):
+@pytest.mark.parametrize('row,producer,checker', [
+    ('routed_candidate_physical_checks', 'KLayout.DRC', 'Checker.KLayoutDRC'),
+    ('routed_candidate_physical_checks', 'Magic.SpiceExtraction', 'Checker.IllegalOverlap'),
+    ('routed_candidate_physical_checks', 'Netgen.LVS', 'Checker.LVS'),
+    ('antenna_checks', 'KLayout.Antenna', 'Checker.KLayoutAntenna')])
+def test_die_physical_counts_are_judged_by_librelanes_own_checker(row, producer, checker):
     from librelane.flows import Flow
     stock = [step.id for step in Flow.factory.get('Chip').Steps]
     assert stock.index(producer) < stock.index(checker)
-    steps = die.NATIVE['routed_candidate_physical_checks']['steps']
+    steps = die.NATIVE[row]['steps']
     assert steps.index(checker) == steps.index(producer) + 1
 
 

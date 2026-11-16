@@ -14,7 +14,7 @@ NATIVE = {
     "io_pad_ring_and_power_distribution": {"steps": ["OpenROAD.PadRing", "OpenROAD.GeneratePDN"]},
     "routed_candidate_physical_checks": {"steps": ["KLayout.DRC", "Checker.KLayoutDRC", "Magic.SpiceExtraction",
                                                  "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS"]},
-    "antenna_checks": {"steps": ["OpenROAD.CheckAntennas"]},
+    "antenna_checks": {"steps": ["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]},
     "candidate_parasitic_extraction": {"steps": ["Magic.RCX"]},
     "candidate_electromigration": {"steps": ["VibeIC.EMCorners"], "imports": ["flow_em_corners"]},
     "stream_out": {"steps": ["Magic.StreamOut", "KLayout.StreamOut", "KLayout.XOR", "Checker.XOR"]},
