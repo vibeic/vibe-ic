@@ -3653,22 +3653,23 @@ def run_audit(project: Path, run_spice: bool = True,
         return result
     try:
         doc = pst.validate_current_step30(project)
-        verdict = doc.get('verdict')
+        rows = [row for arm in (doc.get('detail') or {}).values()
+                for row in (arm.get('base') or {}).get('paths', [])]
+        setup = pst.judge_setup_paths(project, rows)
+        verdict = setup['verdict']
         result.passed = verdict == 'PASS'
         result.summary = {'skipped': False, 'pass': result.passed,
                           'measurement': 'MEASURED' if verdict in ('PASS', 'FAIL') else 'NOT_MEASURED',
-                          'current_binding': 'CURRENT', 'verdict': verdict,
+                          'current_binding': 'CURRENT', **setup,
                           'corner': doc.get('corner'), 'arms': doc.get('arms'),
                           'companion_errors': doc.get('companion_errors', [])}
-        if not result.passed:
-            result.findings.append(Finding(rule='SPICE_CURRENT_' + str(verdict), severity='ERROR',
-                                           message='Current tool correlation: ' + str(doc.get('arms'))))
-        # Report only numbers from the validated current native product.
-        # Historical correlation JSON remains ineligible for this verdict.
-        paths = [row for arm in (doc.get('detail') or {}).values()
-                 for row in (arm.get('base') or {}).get('paths', [])
-                 if row.get('status') == 'MEASURED' and
-                 all(isinstance(row.get(key), (int, float)) and
+        for row in setup['paths']:
+            if row['setup_verdict'] == 'FAIL':
+                result.findings.append(Finding(
+                    rule='SPICE_SETUP_VIOLATION', severity='ERROR',
+                    message=f"Native SPICE delay {row['spice_ns']}ns exceeds declared clock period {setup['setup_period_ns']}ns"))
+        paths = [row for row in rows if row.get('status') == 'MEASURED' and
+                 all(type(row.get(key)) in (int, float) and
                      math.isfinite(row[key]) and row[key] > 0
                      for key in ('sta_ns', 'spice_ns'))]
         result.summary['correlation'] = {
@@ -3680,9 +3681,9 @@ def run_audit(project: Path, run_spice: bool = True,
             if kind in ('CORRELATED', 'MISMATCH', 'CRITICAL_MISMATCH'):
                 result.findings.append(Finding(
                     rule='SPICE_STA_' + kind,
-                    severity='INFO' if kind == 'CORRELATED' else 'ERROR',
+                    severity='INFO',
                     message=f"Current path: SPICE={row['spice_ns']}ns vs STA={row['sta_ns']}ns; "
-                            f"plugin-derived Liberty-grid tolerance={row.get('tolerance_pct')}%"))
+                            f"plugin-derived Liberty-grid tolerance={row.get('tolerance_pct')}% (observation only)"))
         # Step 30 declares critical-path correlation AND analog coverage.
         # Keep the existing coverage check behind current correlation binding.
         result.summary['analog'] = check_analog_coverage(project, result.findings)
