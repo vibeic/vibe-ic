@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 700
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 700)
+- **Total programs (excluding helpers / shims):** 701
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 701)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 699 |
+| `any` | 700 |
 
 ## Alphabetical listing
 
@@ -616,6 +616,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `signal_gen_synth` | any | — | Signal generators with explicit initialization and complete counting or clock equations. |
 | `signoff_ladder_run` | any | — | Chip-level sign-off ladder runner (B1 from spm pilot) — REAL-gate wired. |
 | `signoff_waiver_emit` | any | v0.1.49 | Chipignite/foundry signoff-waiver scaffold emitter. |
+| `signoff_waivers` | any | — | Match owner-approved DRC waivers while preserving native tool verdicts. |
 | `sim_activity_dump` | any | — | a DUT-scoped VCD for vector power, with its scope. |
 | `sim_hang_detect` | any | — | emit-side hang-predict heuristics (v1.2.45→v1.2.46). |
 | `slot_pad_budget_check` | any | — | does this design's interface FIT the purchased slot? |
@@ -752,7 +753,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (699 programs)
+### `any` (700 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1344,6 +1345,7 @@ _(no programs in this group)_
 - `signal_gen_synth` — Signal generators with explicit initialization and complete counting or clock equations.
 - `signoff_ladder_run` — Chip-level sign-off ladder runner (B1 from spm pilot) — REAL-gate wired.
 - `signoff_waiver_emit` — Chipignite/foundry signoff-waiver scaffold emitter.  _[v0.1.49]_
+- `signoff_waivers` — Match owner-approved DRC waivers while preserving native tool verdicts.
 - `sim_activity_dump` — a DUT-scoped VCD for vector power, with its scope.
 - `sim_hang_detect` — emit-side hang-predict heuristics (v1.2.45→v1.2.46).
 - `slot_pad_budget_check` — does this design's interface FIT the purchased slot?

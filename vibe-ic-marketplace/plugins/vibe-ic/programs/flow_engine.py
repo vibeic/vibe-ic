@@ -895,6 +895,11 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
                 checks.append(check)
     observations, declared_checks = report_observations(row, directory, native, config, features, project)
     observations.extend(reader_observations)
+    if kind == "aggregate":
+        from signoff_waivers import COUNTS
+        observations.extend({"metric": key, "value": native.metrics.get(key), "limit": None,
+                             "status": "OBSERVED" if key in native.metrics else "NOT_MEASURED"}
+                            for key in COUNTS)
     checks.extend(declared_checks)
     if "Checker.SetupViolations" in tool.get("steps", []):
         from flow_native_adapters import declared_electrical_checks
@@ -950,6 +955,34 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         result.update(ai_seconds=0.0, ai_review="NO_NATIVE_RESULT")
     elif kind == "native_report":
         result.update(ai_seconds=0.0, ai_review="REUSES_PRODUCER_REVIEW", review_from=tool["from"])
+    if row["name"] == "final_physical_verification":
+        from signoff_waivers import aggregate, accepted_drc_waivers
+        try:
+            waiver_path, waiver = aggregate(project, config, destination=directory / "waiver_match.json")
+            result["reports"].append(str(waiver_path))
+            result["native_result"] = {"status": status, "metrics": observed,
+                                       "native_steps": native.native_steps, "tool_exit_code": native.exit_code}
+            approved = accepted_drc_waivers(result, waiver)
+            if approved:
+                result.update(status="PASS_WITH_WAIVERS", waived_findings=waiver["waived_findings"],
+                              approved_waivers=approved)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            result["observations"].append({"metric": "waiver_match", "status": "NOT_MEASURED", "reason": str(exc)})
+    if kind == "aggregate" and status == "PASS" and native.metrics.get("waived_findings"):
+        result.update(status="PASS_WITH_WAIVERS", waived_findings=native.metrics["waived_findings"],
+                      approved_waivers=native.metrics.get("approved_waivers", []),
+                      native_result={"status": status, "metrics": observed,
+                                     "native_steps": native.native_steps, "tool_exit_code": native.exit_code})
+    if row["name"] == "design_release" and tool.get("destination"):
+        from signoff_waivers import release_record
+        destination = project / tool["destination"]
+        gds = destination / (config.get("DESIGN_NAME", "") + ".gds")
+        try:
+            release_record(project, destination, config, gds, current=result)
+            result["reports"].extend(str(destination / name) for name in
+                                     ("signoff_record.json", "manual_rule_review.json"))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            result["observations"].append({"metric": "signoff_record", "status": "NOT_MEASURED", "reason": str(exc)})
     return result
 
 
@@ -1085,7 +1118,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                    "missing_document_targets": {row["name"]: row["missing_document_targets"]
                        for row in rows if row.get("missing_document_targets")},
                    **{key: sum(item["status"] == value for item in rows)
-                      for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))},
+                      for key, value in (("pass", "PASS"), ("pass_with_waivers", "PASS_WITH_WAIVERS"),
+                                         ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))},
                    }
         summary.update(timing_summary(summary))
         summary["evidence_summary"] = evidence_summary(summary, table)
@@ -1101,7 +1135,8 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         write_json(step_root / row["name"] / "result.json", result)
         if row["name"] in selected_names:
             results[row["name"]] = result
-        print(f"第 {positions[row['name']]} 步 {row['title']}: {result['status']}", flush=True)
+        waived = f" ({result['waived_findings']} waived findings)" if result['status'] == 'PASS_WITH_WAIVERS' else ''
+        print(f"第 {positions[row['name']]} 步 {row['title']}: {result['status']}{waived}", flush=True)
         write_summary()
 
     def previous_result(tool):
@@ -1131,11 +1166,41 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                 else:
                     earlier = [item for item in complete_selection
                                if positions[item["name"]] < positions[row["name"]]]
-                    statuses = {item["name"]: read_json(step_root / item["name"] / "result.json").get("status", "NOT_MEASURED")
-                                for item in earlier}
+                    previous = {item["name"]: read_json(step_root / item["name"] / "result.json") for item in earlier}
+                    statuses = {name: (item.get("native_result", {}).get("status", "NOT_MEASURED")
+                                       if item.get("status") == "PASS_WITH_WAIVERS" else item.get("status", "NOT_MEASURED"))
+                                for name, item in previous.items()}
                     path = step_root / row["name"] / "aggregate.json"
+                    native = ToolResult(True, 0, {"non_passing_steps": sum(value not in {"PASS", "PASS_WITH_WAIVERS"}
+                                                                         for value in statuses.values())}, [str(path)])
+                    if tool["kind"] == "aggregate":
+                        from signoff_waivers import aggregate, accepted_drc_waivers, COUNTS
+                        try:
+                            waiver_path, waiver = aggregate(project, chain.config,
+                                destination=step_root / row["name"] / "waiver_match.json")
+                            native.reports.append(str(waiver_path))
+                            if waiver["status"] == "OBSERVED":
+                                native.metrics.update({key: waiver[key] for key in COUNTS})
+                            with_waivers = []
+                            for name, item in previous.items():
+                                if item.get("status") != "PASS_WITH_WAIVERS":
+                                    continue
+                                current = {**item, "status": statuses[name]}
+                                approved = accepted_drc_waivers(current, waiver)
+                                if approved:
+                                    statuses[name] = "PASS_WITH_WAIVERS"
+                                    with_waivers.append({"waived_findings": waiver["waived_findings"],
+                                                         "approved_waivers": approved})
+                            native.metrics["waived_findings"] = 0
+                            if with_waivers:
+                                native.metrics["waived_findings"] = sum(item.get("waived_findings", 0) for item in with_waivers)
+                                native.metrics["approved_waivers"] = [
+                                    entry for item in with_waivers for entry in item.get("approved_waivers", [])]
+                        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                            native.detail += f" Waiver observations unavailable: {exc}"
+                    native.metrics["non_passing_steps"] = sum(value not in {"PASS", "PASS_WITH_WAIVERS"}
+                                                             for value in statuses.values())
                     write_json(path, statuses)
-                    native = ToolResult(True, 0, {"non_passing_steps": sum(value != "PASS" for value in statuses.values())}, [str(path)])
                 context.update(config=chain.config, elapsed=context["elapsed"] + time.perf_counter() - beginning)
                 publish(context, native)
 
@@ -1225,7 +1290,8 @@ def refresh_report(project: Path) -> dict:
     rows = [row for row in rows if row]
     report.update(steps=rows, run=len(rows),
                   **{key: sum(row["status"] == value for row in rows)
-                     for key, value in (("pass", "PASS"), ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))})
+                     for key, value in (("pass", "PASS"), ("pass_with_waivers", "PASS_WITH_WAIVERS"),
+                                        ("fail", "FAIL"), ("not_measured", "NOT_MEASURED"))})
     report.update(timing_summary(report))
     table = read_json(TABLE)
     report["evidence_summary"] = evidence_summary(report, table)
