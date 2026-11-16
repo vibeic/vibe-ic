@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import time
 
 import librelane_prelayout as native
 
@@ -320,6 +321,167 @@ def read_sta_reports(directory: Path, config: dict, *, project: Path | None = No
                               "status": ("PASS" if mode_measurement.get("exit_code") == 0 else
                                          "FAIL" if mode_measurement.get("ran") else "NOT_MEASURED")}]
                              if mode_measurement else []}
+
+
+
+TEST_MODE_METRICS = ("timing__", "design__max_slew_violation__count", "design__max_cap_violation__count",
+                     "design__max_fanout_violation__count")
+
+
+def _sdc_word(name):
+    if not isinstance(name, str) or not name.strip() or any(ch in name for ch in "{}\\\n\r"):
+        return None
+    return "{" + name.strip() + "}"
+
+
+def documented_test_modes(project: Path):
+    """Functional, scan-shift and scan-capture terminal values the L20 documents declare."""
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+
+    path, document = load_l_doc(Path(project), "L20")
+    fields = l_doc_fields(document) if isinstance(document, dict) else {}
+    chains = fields.get("scan_chains")
+    if not chains:
+        return None, "L20 requires scan but names no scan chain." if fields.get("scan_required") else ""
+    mode = fields.get("test_mode") if isinstance(fields.get("test_mode"), dict) else {}
+    functional = mode.get("functional_values") if isinstance(mode.get("functional_values"), dict) else {}
+    enables, clocks = {}, {}
+    for chain in chains if isinstance(chains, list) else [None]:
+        if not isinstance(chain, dict) or any(_sdc_word(chain.get(key)) is None for key in ("scan_enable", "clock")):
+            return None, "L20 scan chain lacks a usable scan-enable or clock terminal."
+        value = functional.get(chain["scan_enable"])
+        if type(value) is not int or value not in (0, 1):
+            return None, f"L20 does not declare the functional level of {chain['scan_enable']}."
+        enables[chain["scan_enable"]] = value
+        if chain.get("frequency_mhz") is not None:
+            clocks.setdefault(chain["clock"], set()).add(str(chain["frequency_mhz"]))
+    if any(len(values) != 1 for values in clocks.values()):
+        return None, "L20 declares conflicting shift frequencies for one clock."
+    shift = [(port, 1 - value) for port, value in enables.items()]
+    reset = mode.get("reset")
+    if reset is not None:
+        if (not isinstance(reset, dict) or reset.get("shift_value") not in (0, 1)
+                or _sdc_word(reset.get("signal")) is None):
+            return None, "L20 reset level during scan shift is malformed."
+        shift.append((reset["signal"], reset["shift_value"]))
+    from scan_mode_constraint import frequency_period
+    periods = {clock: frequency_period(next(iter(values)))[1] for clock, values in clocks.items()}
+    if any(period is None for period in periods.values()):
+        return None, "L20 declares an unusable shift frequency."
+    capture = list(enables.items())
+    return {"source": str(path),
+            "modes": {"functional": {"case": capture, "clocks": {}},
+                      "scan_shift": {"case": shift, "clocks": periods},
+                      "scan_capture": {"case": capture, "clocks": {}}}}, ""
+
+
+def _mode_sdc(base: str, name: str, mode: dict, source: str) -> str:
+    lines = [base.rstrip("\n"), "", f"# Vibe-IC test mode {name}: terminal values declared in {source}"]
+    for port, value in mode["case"]:
+        lines += [f"set _vibeic_ports [get_ports -quiet {_sdc_word(port)}]",
+                  "if {[llength $_vibeic_ports] != 1} {error " + _sdc_word(f"test mode {name}: port {port} is not a timed top port") + "}",
+                  f"set_case_analysis {value} $_vibeic_ports"]
+    for port, period in sorted(mode["clocks"].items()):
+        lines += [f"set _vibeic_source [get_ports -quiet {_sdc_word(port)}]",
+                  "set _vibeic_names {}",
+                  "foreach _vibeic_clock [all_clocks] {",
+                  "  foreach _vibeic_pin [get_property $_vibeic_clock sources] {",
+                  "    if {[llength $_vibeic_source] == 1 && [get_full_name $_vibeic_pin] eq [get_full_name $_vibeic_source]} {",
+                  "      lappend _vibeic_names [get_property $_vibeic_clock name]}}}",
+                  "if {[llength $_vibeic_names] != 1} {error " + _sdc_word(f"test mode {name}: no single clock on {port}") + "}",
+                  f"create_clock -name [lindex $_vibeic_names 0] -period {period} $_vibeic_source"]
+    return "\n".join(lines) + "\n"
+
+
+def test_mode_scenes(directory: Path, config: dict, *, project: Path | None = None) -> dict:
+    """Time each documented test mode as its own scene set with LibreLane's native STA.
+
+    One merged SDC times functional and scan paths together without the test
+    controls. The documents name the scan enable, its functional level and the
+    reset level during shift, so each mode is the signoff SDC plus those case
+    values, timed at every STA corner by the same native step and counted by
+    the same LibreLane metrics the step-94 checkers read.
+    """
+    directory = Path(directory)
+    if project is None or not (directory / "state_in.json").is_file():
+        return {}
+    declared, problem = documented_test_modes(project)
+    if declared is None and not problem:
+        return {}
+    resolved = dict(config)
+    try:
+        resolved.update(json.loads((directory / "config.json").read_text()))
+        state_in = json.loads((directory / "state_in.json").read_text())
+        reported = json.loads((directory / "state_out.json").read_text()).get("metrics", {})
+    except (OSError, ValueError) as exc:
+        problem = problem or f"Native STA metadata could not be read: {exc}"
+        state_in, reported = {}, {}
+    corners = sorted(key.split("__corner:", 1)[1] for key in reported
+                     if key.startswith("timing__setup__ws__corner:"))
+    base_path = resolved.get("SIGNOFF_SDC_FILE") or resolved.get("PNR_SDC_FILE")
+    if not problem and (not corners or not base_path or not Path(base_path).is_file()):
+        problem = "The signoff STA left no corner population or SDC to derive the test modes from."
+    names = ("functional", "scan_shift", "scan_capture")
+    gated = ("timing__setup_vio__count", "timing__hold_vio__count",
+             "design__max_slew_violation__count", "design__max_cap_violation__count")
+    metrics = {f"{metric}__mode:{name}__corner:{corner}": None
+               for name in names for corner in corners for metric in gated}
+    if problem:
+        return {"metrics": metrics, "detail": f"Test-mode scenes NOT_MEASURED: {problem}",
+                "native_steps": [{"name": "OpenROAD.STAPostPNR[test modes]", "ran": False,
+                                  "exit_code": None, "status": "NOT_MEASURED", "detail": problem}]}
+    from librelane.config import Config
+    from librelane.state import State
+    from librelane.steps import Step, StepError, StepException
+
+    base = Path(base_path).read_text()
+    root = directory.parent / "test_mode_scenes"
+    root.mkdir(exist_ok=True)
+    reports, steps, details, seconds, timed = [], [], [], 0.0, {}
+    for name in names:
+        mode = declared["modes"][name]
+        same = next((other for other, value in timed.items() if value == mode), None)
+        timed[name] = mode
+        if same is not None:
+            metrics.update({key.replace(f"__mode:{same}__", f"__mode:{name}__", 1): value
+                            for key, value in list(metrics.items()) if f"__mode:{same}__" in key})
+            details.append(f"{name} has the same documented constraints as {same}; timed once.")
+            continue
+        target = root / name
+        target.mkdir(exist_ok=True)
+        sdc = target / f"{name}.sdc"
+        sdc.write_text(_mode_sdc(base, name, mode, declared["source"]))
+        reports.append(str(sdc))
+        emitted = {}
+
+        class Scene(Step.factory.get("OpenROAD.STAPostPNR")):
+            def run(self, *args, **kwargs):
+                views, values = super().run(*args, **kwargs)
+                emitted.update(values)
+                return views, values
+
+        started = time.perf_counter()
+        record = {"name": f"OpenROAD.STAPostPNR[{name}]", "ran": True, "exit_code": 0, "status": "PASS",
+                  "sdc": str(sdc), "reports": str(target)}
+        try:
+            Scene(Config(resolved).copy(SIGNOFF_SDC_FILE=str(sdc)),
+                  State.load(state_in, validate_path=False)).start(step_dir=str(target))
+        except (StepError, StepException, FileNotFoundError) as exc:
+            record.update(ran=isinstance(exc, StepError), exit_code=1 if isinstance(exc, StepError) else None,
+                          status="NOT_MEASURED", detail=str(exc))
+            details.append(f"{name}: native STA did not complete: {exc}")
+        seconds += time.perf_counter() - started
+        steps.append(record)
+        reports.extend(str(path) for path in sorted(target.glob("*/*.rpt")))
+        metrics.update({key.replace("__corner:", f"__mode:{name}__corner:", 1): value
+                        for key, value in emitted.items()
+                        if "__corner:" in key and key.startswith(TEST_MODE_METRICS)})
+    measured = sum(metrics[f"{metric}__mode:{name}__corner:{corner}"] is not None
+                   for name in names for corner in corners for metric in gated)
+    details.insert(0, f"Test-mode scenes from {declared['source']}: {len(names)} modes x {len(corners)} corners, "
+                      f"{measured}/{len(names) * len(corners) * len(gated)} native violation counts.")
+    return {"metrics": metrics, "reports": reports, "detail": " ".join(details),
+            "tool_seconds": seconds, "native_steps": steps}
 
 
 if __name__ == "__main__":
