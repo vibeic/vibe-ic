@@ -25,12 +25,12 @@
   "added": 0,
   "review": 94,
   "review_by_category": {
-   "codeable_not_yet": 106,
+   "codeable_not_yet": 104,
    "drawing_only": 1,
    "not_geometric": 5
   },
   "unfinished_entries": 0,
-  "partial_entries": 18
+  "partial_entries": 16
  },
  "status": "PARTIAL: uncovered and partially implemented manual obligations require review. Magic statements have been inspected, with source-name coincidences corrected. Native mapping is not foundry approval or a signed chip manual review.",
  "rules": [
@@ -641,12 +641,7 @@
     "magic:AFil.i@L130",
     "magic:AFil.i@L132"
    ],
-   "notes": "Only the maximal set (sg13g2_maximal.drc) emits AFil.i; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
-   "coverage_scope": "partial",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "The spacing and surround statements at Magic lines 130/132 check 1.50 µm. The angle check at line 184 is mislabeled AFil.i and is not evidence of this spacing."
-   }
+   "notes": "Magic lines 130/132 check exterior spacing and interior surround to PWell:block edges at 1.50 µm. The unrelated angle check at line 184 is mislabeled AFil.i and is excluded from deck_rules."
   },
   {
    "id": "AFil.j",
@@ -2217,15 +2212,14 @@
    "value": "1.00",
    "kind": "rule",
    "coverage": "deck",
-   "notes": "Source statement checked against the manual condition and value. ",
+   "notes": "The active Magic statements check Metal1 through Metal5 at the manual value. Repeated generic MFil category names are expanded by their source line, rather than being limited to the first match.",
    "deck_rules": [
-    "magic:MFil.a1@L447"
-   ],
-   "coverage_scope": "partial",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "The unnumbered Magic MFil statement checks Metal1 only. The manual Metal(n) family also covers Metal2 through Metal5, whose corresponding filler condition is not implemented by this statement."
-   }
+    "magic:MFil.a1@L447",
+    "magic:MFil.a1@L505",
+    "magic:MFil.a1@L563",
+    "magic:MFil.a1@L621",
+    "magic:MFil.a1@L680"
+   ]
   },
   {
    "id": "MFil.a2",
@@ -2251,15 +2245,14 @@
    "value": "0.42",
    "kind": "rule",
    "coverage": "deck",
-   "notes": "Source statement checked against the manual condition and value. ",
+   "notes": "The active Magic statements check Metal1 through Metal5 at the manual value. Repeated generic MFil category names are expanded by their source line, rather than being limited to the first match.",
    "deck_rules": [
-    "magic:MFil.b@L449"
-   ],
-   "coverage_scope": "partial",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "The unnumbered Magic MFil statement checks Metal1 only. The manual Metal(n) family also covers Metal2 through Metal5, whose corresponding filler condition is not implemented by this statement."
-   }
+    "magic:MFil.b@L449",
+    "magic:MFil.b@L507",
+    "magic:MFil.b@L565",
+    "magic:MFil.b@L623",
+    "magic:MFil.b@L682"
+   ]
   },
   {
    "id": "MFil.c",
@@ -2285,15 +2278,14 @@
    "value": "1.00",
    "kind": "rule",
    "coverage": "deck",
-   "notes": "Source statement checked against the manual condition and value. ",
+   "notes": "The active Magic statements check Metal1 through Metal5 at the manual value. Repeated generic MFil category names are expanded by their source line, rather than being limited to the first match.",
    "deck_rules": [
-    "magic:MFil.d@L452"
-   ],
-   "coverage_scope": "partial",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "The unnumbered Magic MFil statement checks Metal1 only. The manual Metal(n) family also covers Metal2 through Metal5, whose corresponding filler condition is not implemented by this statement."
-   }
+    "magic:MFil.d@L452",
+    "magic:MFil.d@L510",
+    "magic:MFil.d@L568",
+    "magic:MFil.d@L626",
+    "magic:MFil.d@L685"
+   ]
   },
   {
    "id": "MFil.h",
@@ -2905,7 +2897,12 @@
    "deck_rules": [
     "magic:npnG2.d@L957"
    ],
-   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npnG2.d.NWell, npnG2.d.N_Activ, npnG2.d.PWell_block, npnG2.d.nBuLay, npnG2.d.nSD_block; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npnG2.d.NWell, npnG2.d.N_Activ, npnG2.d.PWell_block, npnG2.d.nBuLay, npnG2.d.nSD_block; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 957 checks transkeepout against TRANS. The cifout transkeepout definition at lines 1160-1162 omits nSD:block and explicitly notes that omission. Its required spacing remains unchecked."
+   }
   },
   {
    "id": "npnG2.d1",
@@ -2945,7 +2942,12 @@
    "notes": "Source statement checked against the manual condition and value.  | The 270 nm contact-to-TRANS statement is mislabeled npnG2.d1.",
    "deck_rules": [
     "magic:npnG2.d1@L961"
-   ]
+   ],
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 961 checks psdcont against TRANS at 0.27 µm. The cifout definition at line 1158 contains psc only. Other unrelated Cont types remain unchecked by this expression."
+   }
   },
   {
    "id": "npnG2.f",

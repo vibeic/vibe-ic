@@ -32,7 +32,7 @@ not coded" -- every manual rule must have a check or a reviewed entry.
                                           // "review" = not checked by any deck -> needs a review record entry
       "deck_rules": ["GR.7"],             // deck output/category names that check it ("deck"/"added")
       "deck_tag": "all",                  // for "added" only: the deck tag that selects it
-      "review": {                         // for "review" only
+      "review": {                         // for review-only and partially implemented entries
         "category": "electrical",         // one of: electrical | assembly | process | lvs |
                                           // drawing_only | not_geometric | not_applicable | ambiguous |
                                           // codeable_not_yet  (codeable_not_yet = geometric + manual gives
