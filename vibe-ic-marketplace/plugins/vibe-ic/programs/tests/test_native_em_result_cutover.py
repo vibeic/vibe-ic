@@ -171,3 +171,33 @@ def test_sky130_cut_limit_is_the_foundry_current_per_via():
     assert "via per_cut 0.00029\n" in em.native_limits(lef, 0.0, "sky130A")
     # Without a named PDK the raw LEF scalar keeps its literal areal reading.
     assert "via 0.00029\n" in em.native_limits(lef, 0.0)
+
+
+def test_ihp_sg13g2_cut_limit_is_the_foundry_current_per_via():
+    # SG13G2 process spec 2.15 states Via1 as 0.4 mA/Via; the tech LEF carries
+    # the same number as DCCURRENTDENSITY AVERAGE on a 0.19 um cut.
+    lef = ("LAYER Metal1\n TYPE ROUTING ;\n WIDTH 0.16 ;\n THICKNESS 0.40 ;\n"
+           " DCCURRENTDENSITY AVERAGE 1 ;\nEND Metal1\n"
+           "LAYER Via1\n TYPE CUT ;\n DCCURRENTDENSITY AVERAGE 0.4 ;\nEND Via1\n"
+           "LAYER Metal2\n TYPE ROUTING ;\n WIDTH 0.20 ;\n THICKNESS 0.45 ;\n"
+           " DCCURRENTDENSITY AVERAGE 2 ;\nEND Metal2\n"
+           "VIA Via1_XX DEFAULT\n LAYER Metal1 ;\n  RECT -0.145 -0.105 0.145 0.105 ;\n"
+           " LAYER Via1 ;\n  RECT -0.095 -0.095 0.095 0.095 ;\n"
+           " LAYER Metal2 ;\n  RECT -0.145 -0.1 0.145 0.1 ;\nEND Via1_XX\n")
+    table, authority = em.native_jmax_table(lef, "ihp-sg13g2")
+    assert table["via1"]["jmax_per_cut_A"] == pytest.approx(0.4e-3)
+    assert "jmax_areal_A_per_um2" not in table["via1"]
+    assert authority["temperature_c"] == 105 and authority["source"]["sha256"]
+    assert "Via1 per_cut 0.0004\n" in em.native_limits(lef, 0.0, "ihp-sg13g2")
+    assert "Via1 0.0004\n" in em.native_limits(lef, 0.0)
+    # 0.1 mA through one cut: 25 % of the per-via limit, not 0.1/0.0361 mA/um^2
+    # against 0.4 mA/um^2 (693 %), which the areal reading would report.
+    segment = {"net": "VPWR", "layer0": "metal1", "layer1": "metal2", "current_A": 1e-4,
+               "native_basis": "PER_CUT", "native_cuts": 1}
+    row = em._screen_segment(segment, table, 0.0, 2.0)
+    assert row["status"] == "ok" and row["basis"] == "per_cut"
+    assert row["utilization"] == pytest.approx(0.25)
+    areal, _ = em.native_jmax_table(lef)
+    old = em._screen_segment(dict(segment, native_layer="via1", native_area_um2=0.0361),
+                             areal, 0.0, 2.0)
+    assert old["status"] == "offender" and old["utilization"] == pytest.approx(1e-4 / 0.0361 / 0.4e-3)
