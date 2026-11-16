@@ -72,6 +72,31 @@ def previous_gls_activity(project, corner):
     return None
 
 
+def _finer_vcd(path, coefficient, unit, destination):
+    from librelane.steps import StepException
+
+    units = ("s", "ms", "us", "ns", "ps", "fs")
+    if coefficient not in (1, 10, 100):
+        raise ValueError("VCD timebase coefficient is not a standard 1, 10 or 100")
+    if coefficient == 1 and unit == "fs":
+        raise StepException("NOT_MEASURED: VCD has no finer standard timebase for native inclusive power windows")
+    scale = (f"{coefficient // 10}{unit}" if coefficient > 1
+             else "100" + units[units.index(unit) + 1])
+    refined = destination / (path.stem + "-finer.vcd")
+    with path.open() as source, refined.open("w") as output:
+        header = []
+        for line in source:
+            header.append(line)
+            if line.lstrip().startswith("$enddefinitions"):
+                break
+        output.write(re.sub(r"(\$timescale\s*)\d+\s*(?:s|ms|us|ns|ps|fs)(\s*\$end)",
+                            lambda match: match[1] + scale + match[2], ''.join(header)))
+        for line in source:
+            output.write(re.sub(r"^(\s*#)(\d+)",
+                                lambda match: match[1] + str(int(match[2]) * 10), line))
+    return refined
+
+
 def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination, *, exclude_instances=()):
     """Return Tcl for an already linked, constrained, parasitic-annotated design.
 
@@ -99,7 +124,9 @@ def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination, *, excl
     interval_ticks = Decimal(str(period_ns)) * Decimal("1e-9") / steps / tick_s
     count = math.ceil(Decimal(last) / interval_ticks)
     if count > last:
-        raise ValueError("VCD resolution cannot represent the requested native PSM time step")
+        refined = _finer_vcd(vcd, int(match[1]), match[2], destination)
+        return window_power_tcl(refined, scope, voltage, period_ns, steps, destination,
+                                exclude_instances=exclude_instances)
     boundaries = [round(Decimal(last) * index / count) for index in range(count + 1)]
     # OpenSTA includes both filter endpoints; shared cuts must carry no event.
     for index in range(1, count):
@@ -107,7 +134,9 @@ def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination, *, excl
         while boundary in timestamps and boundary < boundaries[index + 1]:
             boundary += 1
         if boundary >= boundaries[index + 1]:
-            raise ValueError("VCD resolution leaves no event-free boundary for native inclusive power windows")
+            refined = _finer_vcd(vcd, int(match[1]), match[2], destination)
+            return window_power_tcl(refined, scope, voltage, period_ns, steps, destination,
+                                    exclude_instances=exclude_instances)
         boundaries[index] = boundary
     windows = " ".join(f"{begin} {end}" for begin, end in zip(boundaries, boundaries[1:]))
     quote = TclUtils.escape
