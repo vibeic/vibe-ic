@@ -253,10 +253,8 @@ def _native_sources(project, config):
 def aggregate(project, config, *, destination=None):
     project = Path(project)
     register_path = project / 'input/waiver_register.json'
-    if not register_path.exists():
-        write_json(register_path, {'waivers': []})
     try:
-        register = read_json(register_path)
+        register = read_json(register_path) if register_path.exists() else {'waivers': []}
     except (OSError, ValueError) as exc:
         register = {'error': str(exc)}
     entries = register.get('waivers', []) if isinstance(register, dict) else []

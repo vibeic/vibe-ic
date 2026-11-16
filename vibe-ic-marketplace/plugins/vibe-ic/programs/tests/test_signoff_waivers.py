@@ -211,6 +211,9 @@ def test_aggregate_preserves_native_verdict_with_register(tmp_path, errors):
     measure = command_row('native_measure', errors)
     row = next(item for item in engine.read_json(engine.TABLE)['steps'] if item['name'] == 'signoff_aggregation')
     first = execute(tmp_path, [measure, row])
+    assert not (tmp_path / 'input/waiver_register.json').exists()
+    absent = json.loads((tmp_path / 'steps/signoff_aggregation/waiver_match.json').read_text())
+    assert absent['invalid_waivers'] == absent['stale_waivers'] == absent['waived_findings'] == 0
     waiver.write_json(tmp_path / 'input/waiver_register.json', {'waivers': [entry()]})
     second = execute(tmp_path, [measure, row])
     a, b = first['steps'][-1], second['steps'][-1]
