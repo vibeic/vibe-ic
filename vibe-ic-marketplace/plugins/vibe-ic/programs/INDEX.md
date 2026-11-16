@@ -207,7 +207,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `dft_atpg_coverage_check` | any | — | Read native stuck-at coverage and compare only a supplied document target. Historical producer targets are observations; native failures ... |
 | `dft_signoff_check` | any | — | Read native DFT measurements against document-declared targets. Coverage without a target is reported, with no plugin floor. |
 | `dft_signoff_common` | any | — | shared helper for the DFT sign-off gates. |
-| `dft_test_coverage` | any | — | raw FAULT coverage vs sign-off TEST coverage (#603). |
+| `dft_test_coverage` | any | — | raw Fault coverage and a structural test estimate. |
 | `dice_roller_synth` | any | — | DETERMINISTIC solver for the CVDP digital dice-roller. |
 | `die_density_ratio_emit` | any | — | Measure PDK-resolved die-density layers in a streamed GDS with KLayout. |
 | `die_finishing_check` | any | — | the Step 26.5ic gate. |
@@ -934,7 +934,7 @@ _(no programs in this group)_
 - `dft_atpg_coverage_check` — Read native stuck-at coverage and compare only a supplied document target. Historical producer targets are observations; native failures ...
 - `dft_signoff_check` — Read native DFT measurements against document-declared targets. Coverage without a target is reported, with no plugin floor.
 - `dft_signoff_common` — shared helper for the DFT sign-off gates.
-- `dft_test_coverage` — raw FAULT coverage vs sign-off TEST coverage (#603).
+- `dft_test_coverage` — raw Fault coverage and a structural test estimate.
 - `dice_roller_synth` — DETERMINISTIC solver for the CVDP digital dice-roller.
 - `die_density_ratio_emit` — Measure PDK-resolved die-density layers in a streamed GDS with KLayout.
 - `die_finishing_check` — the Step 26.5ic gate.

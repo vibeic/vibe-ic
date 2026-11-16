@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dft_test_coverage.py — raw FAULT coverage vs sign-off TEST coverage (#603).
+"""dft_test_coverage.py — raw Fault coverage and a structural test estimate.
 
 WHY (vibe-ic#603)
 =================
@@ -61,9 +61,9 @@ EXIT CODES
     0 = computed        2 = could not compute (unreadable input, no liberty
                             resolved, no fault points, classifier refused)
 
-There is no exit 1: this program MEASURES, it does not judge. The gate
-(dft_atpg_coverage_check) that consumes ``test_coverage_pct`` is where a verdict
-belongs.
+There is no exit 1: this program reports native raw coverage and a plugin
+structural exclusion estimate. dft_atpg_coverage_check judges native raw
+coverage only; the structural estimate does not decide an acceptance target.
 """
 from __future__ import annotations
 
@@ -384,11 +384,12 @@ def compute(cut_netlist: Path, coverage_yml: Path, liberties=None, top=None,
         # Raw FAULT coverage — Fault's own ratio is authoritative and reported
         # verbatim; the unique-point recomputation is carried alongside so the
         # test/raw comparison uses one consistent basis.
-        "fault_reported_ratio_pct": (round(cyaml["ratio"] * 100.0, 4)
+        "fault_reported_ratio_pct": (cyaml["ratio"] * 100.0
                                      if cyaml["ratio"] is not None else None),
-        "raw_coverage_pct": round(raw_pct, 4),
-        # Sign-off TEST coverage — the number sign-off is judged on.
+        "raw_coverage_pct": raw_pct,
+        # Structural exclusion estimate, not native ATPG test coverage.
         "test_coverage_pct": round(test_pct, 4),
+        "test_coverage_role": "plugin structural estimate; not native ATPG test coverage",
         "untestable_faults_excluded": excluded_effective,
         "untestable_faults_excluded_raw": excluded,
         "untestable_nets": len(uncontrollable | unobservable),
