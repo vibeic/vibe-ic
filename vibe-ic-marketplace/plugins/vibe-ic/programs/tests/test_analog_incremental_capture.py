@@ -575,6 +575,21 @@ def test_native_method_pass_does_not_manufacture_enob(tmp_path):
     assert row["native_inputs"]["netlist"]["path"].endswith("converter.sp")
 
 
+@pytest.mark.parametrize("environment,expected", [("tool-image", "PASS"), (None, "NOT_MEASURED")])
+def test_step_table_image_comes_from_the_running_tool_environment(tmp_path, monkeypatch, environment, expected):
+    project, settings, directory, _record = _method_record(tmp_path)
+    if environment is None:
+        monkeypatch.delenv("VIBEIC_EDA_IMAGE", raising=False)
+    else:
+        monkeypatch.setenv("VIBEIC_EDA_IMAGE", environment)
+    entry = {"kind": "incremental_capture", "settings": str(settings), "result": str(directory.parent / "score.json")}
+    def forbidden(*args):
+        pytest.fail("valid retained native control should be reused")
+    row = capture.consume_study(project, "converter", entry,
+        {"container": "", "image": "", "cpus": 2, "workers": 1}, forbidden, "A06")
+    assert row["status"] == expected, row
+
+
 def test_a07_requests_full_series_only_after_valid_control_and_keeps_missing_score_unmeasured(tmp_path):
     project, settings, directory, _record = _method_record(tmp_path)
     calls = []

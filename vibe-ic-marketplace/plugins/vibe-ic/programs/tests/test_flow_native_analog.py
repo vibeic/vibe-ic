@@ -87,6 +87,23 @@ def test_missing_executable_does_not_claim_a_tool_ran(tmp_path, monkeypatch):
     assert commands.result()["ran"] is False
 
 
+@pytest.mark.parametrize("status", ["PASS", "FAIL", "NOT_MEASURED"])
+def test_method_result_owns_its_exit_code_after_partial_series(tmp_path, monkeypatch, status):
+    from flow_engine import ToolResult, evaluate
+    project = project_at(tmp_path)
+    output = tmp_path / "output"
+    output.mkdir()
+    commands = Commands(output)
+
+    def dispatch(*args):
+        commands.records.append({"command": ["partial-series"], "exit_code": 2, "log": "partial.log"})
+        return {"status": status, "native_ran": True}
+
+    monkeypatch.setattr(analog_native_flow, "_dispatch", dispatch)
+    result = analog.execute(project, output, {"step": "analog_measurement_testbench"}, commands)
+    assert evaluate(ToolResult(**result), []) == status
+
+
 @pytest.mark.parametrize("program,arguments", [
     ("@ngspice", ["-b", "unit.sp"]),
     ("@env", ["MEASUREMENT_INPUT=unit", "ngspice", "-b", "unit.sp"]),
