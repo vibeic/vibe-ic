@@ -4169,9 +4169,9 @@
             "when": "assembly_only",
             "tool": {
               "kind": "adapter",
-              "program": "ir_drop_report_check.py",
-              "function": null,
-              "gap": "Native invocation must be adapted without the old acceptance wrappers."
+              "steps": ["VibeIC.IRDropCorners", "VibeIC.TransientIRCorners"],
+              "imports": ["flow_ir_corners"],
+              "adapter": "ir_drop"
             }
           },
           {
