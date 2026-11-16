@@ -402,8 +402,7 @@ def pdf_coverage_math(records: list[dict], period_ns: float | None,
         "false_or_held_paths": n_false,
         "aborted_paths": len(aborted),
         "at_speed_meaningful_paths": len(at_speed),
-        "pdf_sensitised_coverage_pct": (round(sens_pct, 4)
-                                        if sens_pct is not None else None),
+        "pdf_sensitised_coverage_pct": sens_pct,
         "pdf_robust_coverage_pct": (round(robust_pct, 4)
                                     if robust_pct is not None else None),
         "pdf_sensitised_fault_coverage_pct": (round(sens_fault_pct, 4)
