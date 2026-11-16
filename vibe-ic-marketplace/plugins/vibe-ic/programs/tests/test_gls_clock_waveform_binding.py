@@ -9,6 +9,52 @@ from flow_native_adapters import Commands
 from flow_native_verification import gls
 
 
+@pytest.mark.parametrize('probe_status', ['PASS', 'NOT_MEASURED', 'FAIL'])
+@pytest.mark.parametrize('stop_on_failure', [False, True])
+def test_completed_probe_activity_replaces_only_unused_later_dumps(tmp_path, probe_status, stop_on_failure):
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp')):
+        pytest.skip('Native Icarus is required')
+    from test_flow_native_verification import gls_fixture
+
+    project = tmp_path / 'project'
+    state, config = gls_fixture(project)
+    state['sdf']['max_ss'] = state['sdf']['nom_tt']
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+    second = bench.with_name('tb_second.v')
+    second.write_text(bench.read_text())
+    if probe_status == 'NOT_MEASURED':
+        bench.write_text(bench.read_text().replace('ORACLE_TB_DONE pass=1/1', 'completed without a verdict'))
+    elif probe_status == 'FAIL':
+        bench.write_text(bench.read_text().replace('ORACLE_TB_DONE pass=1/1', 'ORACLE_TB_DONE pass=0/1'))
+    outputs = []
+    for name, stopped in [('all_activity', False), ('selected_activity', stop_on_failure)]:
+        directory = tmp_path / name
+        directory.mkdir()
+        tool = {'testbenches': [str(bench), str(second)], 'corners': 'all',
+                'dump_activity': True, 'stop_on_failure': stopped}
+        outputs.append(gls(project, directory, tool, Commands(directory), state=state, config=config))
+    baseline, result = outputs
+    if probe_status != 'FAIL' or not stop_on_failure:
+        assert result['metrics'] == baseline['metrics']
+        assert [(row['corner'], row['status'], row['tests'], row['passed'], row['sdf_delays_applied'])
+                for row in result['native_steps']] == [
+            (row['corner'], row['status'], row['tests'], row['passed'], row['sdf_delays_applied'])
+            for row in baseline['native_steps']]
+    for index, (before, after) in enumerate(zip(baseline['native_steps'], result['native_steps']), 1):
+        if stop_on_failure and probe_status == 'FAIL' and after['testbench'] == str(second):
+            assert after['status'] == 'NOT_MEASURED' and not after['ran']
+            assert 'activity' not in after
+            continue
+        required = not (stop_on_failure and probe_status == 'PASS' and after['testbench'] == str(second))
+        assert ('activity' in after) == required
+        if required:
+            with gzip.open(before['activity']['vcd'], 'rt') as original, gzip.open(after['activity']['vcd'], 'rt') as selected:
+                assert original.read().split('$enddefinitions', 1)[1] == selected.read().split('$enddefinitions', 1)[1]
+        else:
+            case_dir = tmp_path / 'selected_activity' / ('corner_' + str(index))
+            assert not list(case_dir.glob('flow_clocks.vcd*'))
+
+
 @pytest.mark.parametrize('dump_activity', [False, True])
 @pytest.mark.parametrize('case,expected,period', [
     ('task', 'PASS', 24),
