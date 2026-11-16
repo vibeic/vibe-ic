@@ -206,6 +206,20 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
             if corners:
                 corners = [{"executed": current.get("native_executed") is True, **corner}
                            for corner in corners if isinstance(corner, dict)]
+                # Several measurement studies run at one extraction style are one
+                # corner: grade their attributed contexts together, not per study.
+                merged, by_label = [], {}
+                for corner in corners:
+                    label = corner.get("name") or corner.get("corner") or corner.get("style")
+                    first = by_label.get(label)
+                    if first is not None and isinstance(corner.get("attributed_measurements"), list):
+                        first["attributed_measurements"] = first["attributed_measurements"] + corner["attributed_measurements"]
+                        first["measurements"] = {**(corner.get("measurements") or {}), **(first.get("measurements") or {})}
+                        continue
+                    merged.append(dict(corner))
+                    if label is not None and isinstance(corner.get("attributed_measurements"), list):
+                        by_label[label] = merged[-1]
+                corners = merged
             else:
                 corners = [{"name": "native", "measurements": current,
                             "executed": current.get("native_executed") is True}]
@@ -228,7 +242,8 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
             # operating condition, an architecture fact, a description, a
             # best-effort report) is observed with its native number, if any.
             from ams_analysis_select import _classify as _measured_class, _data_converter
-            measured_quantity = _measured_class(key, converter=_data_converter({"block_type": kind})) is not None
+            required_analysis = _measured_class(key, converter=_data_converter({"block_type": kind}))
+            measured_quantity = required_analysis is not None
             ungraded = ("" if measured_quantity and any(_number(spec.get(edge)) for edge in ("min", "max", "target"))
                         else "document row declares no numeric bound for its measured quantity" if measured_quantity
                         else "document row is an operating condition, architecture fact, description "
@@ -240,6 +255,12 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                 attributed = corner.get("attributed_measurements")
                 contexts = ([row for row in attributed if isinstance(row, dict) and
                              row.get("name") == key] if isinstance(attributed, list) else [])
+                # A context taken under another analysis (e.g. an output read at a
+                # DC-sweep point to qualify a dropout bound) does not stand in for,
+                # or hold open, the row's own measurement when that one exists.
+                own = [row for row in contexts if required_analysis
+                       and "." + str(row.get("analysis") or "").lower() == required_analysis]
+                contexts = own or contexts
                 for context in (contexts or [None]) if has_attribution else [None]:
                     actual = _corner_measured(corner)
                     for field in ("measurements", "meas"):

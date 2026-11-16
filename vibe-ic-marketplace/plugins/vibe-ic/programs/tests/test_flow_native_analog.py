@@ -261,6 +261,37 @@ def test_only_bounded_measured_quantities_are_graded_other_rows_are_observed(tmp
     assert rows["Vin"]["limit"] == {"min": 1.6, "max": 2.0}  # and the document range is unchanged
 
 
+def test_studies_run_at_one_extraction_style_are_graded_as_one_corner(tmp_path):
+    project = project_at(tmp_path, [{"name": "Vout", "min": 1.1, "max": 1.3, "unit": "V"},
+                                    {"name": "PSRR", "min": 40, "unit": "dB"}])
+    def context(name, value, unit, analysis):
+        return {"name": name, "label": name, "value": value, "native_value": value,
+                "native_unit": unit, "analysis": analysis, "status": "PASS"}
+    corners = [{"style": style, "measurements": {key: value},
+                "attributed_measurements": [context(key, value, unit, analysis)]}
+               for style in ("typical", "high-rc")
+               for key, value, unit, analysis in (("vout", 1.2, "V", "OP"), ("psrr", 52.0, "dB", "AC"))]
+    rows = analog.declared_spec_checks(project, metrics={"unit": {
+        "corners": corners, "native_executed": True, "native_step": "A14"}})
+    assert sorted((row["name"], row["corner"], row["status"]) for row in rows) == [
+        ("PSRR", "high-rc", "PASS"), ("PSRR", "typical", "PASS"),
+        ("Vout", "high-rc", "PASS"), ("Vout", "typical", "PASS")]
+
+
+def test_a_context_under_another_analysis_does_not_hold_open_the_rows_own_measurement(tmp_path):
+    project = project_at(tmp_path, [{"name": "Vout", "min": 1.1, "max": 1.3, "unit": "V"}])
+    own = {"name": "vout", "label": "vout", "value": 1.2, "native_value": 1.2,
+           "native_unit": "V", "analysis": "OP", "status": "PASS"}
+    sweep_point = {"name": "vout", "label": "regulated_vout", "value": None, "native_value": 1.19,
+                   "native_unit": "V", "analysis": "DC", "status": "NOT_MEASURED"}
+    def rows(contexts):
+        return analog.declared_spec_checks(project, metrics={"unit": {"native_executed": True,
+            "native_step": "A14", "corners": [{"style": "typical", "attributed_measurements": contexts}]}})
+    assert [(row["status"], row["measurement"]) for row in rows([own, sweep_point])] == [("PASS", "vout")]
+    # Without the row's own measurement the other context still leaves it NOT_MEASURED.
+    assert [row["status"] for row in rows([sweep_point])] == ["NOT_MEASURED"]
+
+
 @pytest.mark.parametrize("name", sorted(analog.BRANCHES))
 def test_each_analog_die_branch_reports_missing_native_products(tmp_path, name):
     project = project_at(tmp_path)
