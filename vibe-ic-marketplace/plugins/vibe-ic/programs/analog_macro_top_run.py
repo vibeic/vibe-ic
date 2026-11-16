@@ -25,7 +25,7 @@ STEPS = (
 RUN_RECORD = "reports/phase3/analog_macro_top_run.json"
 
 
-def execute(project):
+def execute(project, state_dir=None):
     # Imports stay inside the native runtime; generation has no EDA dependency.
     from librelane.flows import SequentialFlow
     from librelane.steps import Step
@@ -105,6 +105,11 @@ def execute(project):
     final = project / DEST / "final_state.json"
     final.write_text(state.dumps())
     outputs.append(str(final))
+    if state_dir is not None:
+        # Later physical rows read the calling row's completed native State.
+        Path(state_dir).mkdir(parents=True, exist_ok=True)
+        (Path(state_dir) / "state_out.json").write_text(state.dumps())
+        (Path(state_dir) / "config.json").write_text(flow.config.dumps())
     measured = {k: v for k, v in state.metrics.items()
                 if k in ("design__power_grid_violation__count", "route__drc_errors",
                          "design__disconnected_pin__count")}
@@ -129,11 +134,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("--generate", action="store_true")
+    parser.add_argument("--state-dir", type=Path)
     args = parser.parse_args()
     try:
         if args.generate:
             generate(args.project)
-        result = execute(args.project)
+        result = execute(args.project, args.state_dir)
     except Exception as exc:
         # LibreLane exceptions vary by native release. Preserve the native
         # failure in the receipt and nonzero CLI status, never a PASS fallback.

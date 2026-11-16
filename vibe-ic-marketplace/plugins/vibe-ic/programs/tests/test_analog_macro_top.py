@@ -830,3 +830,30 @@ def test_generator_keeps_regulator_output_internal_in_pdn_intent(tmp_path):
     assert all(pad["port"] != "regulated" for pad in intent["pads"])
     flat = (tmp_path / "phase3/analog_top/chip_top.physical.v").read_text()
     assert ".Y(regulated)" in flat and ".VP(regulated)" in flat
+
+
+def test_completed_chip_state_is_read_by_the_later_die_rows(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import vibeic_temp
+    import flow_native_analog_die as die
+    declaration(tmp_path)
+    run_root = tmp_path / "run"
+    attempt = run_root / "analog_top_interconnect_pads_and_power" / "native_0"
+    monkeypatch.setattr(vibeic_temp, "current_run", lambda *args, **kwargs: run_root)
+
+    def run(program, argv, **kwargs):
+        # The producer publishes its completed native State in the directory it is given.
+        published = Path(argv[argv.index("--state-dir") + 1])
+        put(published, "state_out.json", {"odb": "chip_top.odb"})
+        put(published, "config.json", {"DESIGN_NAME": "chip_top"})
+        put(tmp_path, "reports/phase3/analog_macro_top_run.json", {
+            "producer": "analog_macro_top_run", "component_status": "PASS", "outputs": []})
+        return {"returncode": 0, "missing_outputs": [], "outputs": []}
+
+    options = {"features": {"digital_physical": False}, "config": {}, "attempt_dir": str(attempt)}
+    native._views("A18", tmp_path, {"name": "neutral"}, options, run)
+    monkeypatch.setitem(sys.modules, "librelane.state",
+                        SimpleNamespace(State=SimpleNamespace(load=lambda data: data)))
+    for later in ("routed_candidate_physical_checks", "stream_out", "final_geometry_rc_and_pex"):
+        assert die._earlier_state(tmp_path, later) == ({"odb": "chip_top.odb"}, {"DESIGN_NAME": "chip_top"})
