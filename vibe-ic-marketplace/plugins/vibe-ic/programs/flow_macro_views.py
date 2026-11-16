@@ -499,15 +499,45 @@ def produce(project, directory, commands, route):
            if deferred else "")),
         "ran": True, "exit_code": report["rc"], "native_steps": native_steps,
         "tool_seconds": tool_seconds + sum(row.get("tool_seconds", 0) for row in commands.records)}
-    return read_native_views(project, directory, commands, result, packages)
+    return read_native_views(project, directory, commands, result, packages, config=parent_native)
 
 
-def read_native_views(project, directory, commands, result, packages=None):
+def read_native_views(project, directory, commands, result, packages=None, *, config=None):
     """Run native LEF/Liberty readers; this is not characterization or STA closure."""
     from ip_integration_check import _macro_roots
 
     packages = _macro_roots(project) if packages is None else packages
     steps = []
+    tech_lefs = []
+    if any(any(str(p).lower().endswith(('.lef', '.lef.gz')) for p in files)
+           and any(str(p).lower().endswith(('.lib', '.lib.gz')) for p in files)
+           for files in packages.values()):
+        try:
+            from librelane.common import Toolbox
+
+            if config is None:
+                from flow109_technology_qualification import execute
+
+                technology = execute(project, Path(directory) / 'technology')
+                result['reports'] = [*result.get('reports', []), *technology.get('reports', [])]
+                result['tool_seconds'] = result.get('tool_seconds', 0) + technology.get('tool_seconds', 0)
+                if not technology.get('ran') or technology.get('exit_code') != 0:
+                    result['native_steps'] = [*result.get('native_steps', []), {
+                        'name': 'Native macro technology resolution',
+                        'ran': technology.get('ran', False),
+                        'exit_code': technology.get('exit_code'),
+                        'status': 'FAIL' if technology.get('exit_code') else 'NOT_MEASURED',
+                        'detail': technology.get('detail', '')}]
+                    return result
+                config = json.loads((Path(directory) / 'technology/resolved.json').read_text())
+            tech_lefs = Toolbox(str(Path(directory) / 'toolbox')).filter_views(config, config['TECH_LEFS'])
+            if not tech_lefs:
+                raise FileNotFoundError('No technology LEF for the native DEFAULT_CORNER.')
+        except (ImportError, OSError, KeyError, ValueError) as exc:
+            result['native_steps'] = [*result.get('native_steps', []), {
+                'name': 'Native macro technology resolution', 'ran': False,
+                'exit_code': None, 'status': 'NOT_MEASURED', 'detail': str(exc)}]
+            return result
     before = commands.seconds
     first_record = len(commands.records)
     reads = 0
@@ -528,7 +558,7 @@ def read_native_views(project, directory, commands, result, packages=None):
             work.mkdir(parents=True, exist_ok=True)
             script = work / 'read_views.tcl'
             script.write_text('set exit_on_error 1\n' +
-                '\n'.join('read_lef ' + quote(p.resolve()) for p in lefs) + '\n' +
+                '\n'.join('read_lef ' + quote(Path(p).resolve()) for p in [*tech_lefs, *lefs]) + '\n' +
                 'read_liberty ' + quote(library.resolve()) + '\n' +
                 'set masters 0\nforeach lib [[ord::get_db] getLibs] {\n'
                 '  incr masters [llength [$lib getMasters]]\n}\n'
