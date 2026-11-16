@@ -1,0 +1,164 @@
+"""X-after-reset proof of the produced RTL with Yosys xprop and SymbiYosys.
+
+Every flip-flop starts unknown (X). The documented resets are held at their
+active level for the documented number of cycles; afterwards every input is
+free but defined. SymbiYosys then proves that no flip-flop and no primary
+output is X on any cycle after release. The verdict is SBY's own status.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+KEY = "x_after_reset:prove"
+NAME = "SymbiYosys.x_after_reset"
+WRAPPER = "vibeic_x_after_reset"
+
+
+def documented_reset(project):
+    """({port: active level}, cycles or None) from the generated L8/L9 documents."""
+    from l8_clock_reset_waveform_emit import _records, _scopes
+
+    levels, cycles = {}, None
+    for pattern in ("L8*.json", "L9*.json"):
+        for path in sorted((Path(project) / "phase1/generated_docs").glob(pattern)):
+            document = json.loads(path.read_text())
+            for scope in _scopes(document):
+                containers = [scope]
+                if isinstance(scope.get("clock_and_reset_waveform"), dict):
+                    containers.append(scope["clock_and_reset_waveform"])
+                for container in containers:
+                    for row in _records(container, "resets", "reset_domains"):
+                        name, polarity = row.get("source_pin") or row.get("name"), row.get("polarity")
+                        if name and polarity in {"active_low", "active_high"}:
+                            levels.setdefault(name, set()).add(int(polarity == "active_high"))
+                constants = scope.get("timing_constants")
+                value = constants.get("reset_release_cycles") if isinstance(constants, dict) else None
+                if type(value) is int and value > 0:
+                    cycles = max(cycles or 0, value)
+    return levels, cycles
+
+
+def _ports(document):
+    modules = document.get("modules", {})
+    tops = [name for name, body in modules.items() if str(body.get("attributes", {}).get("top", "0")).strip("0")]
+    top = tops[0] if len(tops) == 1 else next(iter(modules)) if len(modules) == 1 else None
+    if top is None:
+        return None, [], []
+    ports = modules[top].get("ports", {})
+    inputs = [(name, len(port["bits"])) for name, port in ports.items() if port["direction"] == "input"]
+    unknown = [(name[:-2], len(port["bits"])) for name, port in ports.items()
+               if port["direction"] == "output" and name.endswith("_x") and name[:-2] + "_d" in ports]
+    return top, inputs, unknown
+
+
+def _id(name):
+    return "\\" + name + " "
+
+
+def wrapper(top, inputs, unknown, levels, cycles):
+    """The reset sequence and one assertion per X mask (outputs and exposed flops)."""
+    width = max(1, cycles.bit_length())
+    lines = [f"module {WRAPPER} (" + ", ".join(_id(name) for name, _ in inputs) + ");"]
+    lines += [f"  input [{width_ - 1}:0] {_id(name)};" for name, width_ in inputs]
+    lines += [f"  reg [{width - 1}:0] vibeic_xr_cycles = 0;",
+              f"  wire vibeic_xr_released = vibeic_xr_cycles >= {cycles};",
+              "  always @($global_clock) if (!vibeic_xr_released) vibeic_xr_cycles <= vibeic_xr_cycles + 1;"]
+    connections = []
+    for name, width_ in inputs:
+        if name in levels:
+            lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_reset_{len(connections)} = "
+                         f"vibeic_xr_released ? {_id(name)} : {{{width_}{{1'b{levels[name]}}}}};")
+            connections.append(f".{_id(name)}(vibeic_xr_reset_{len(connections)})")
+        else:
+            connections.append(f".{_id(name)}({_id(name)})")
+    labels = {}
+    for index, (name, width_) in enumerate(unknown):
+        lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_x_{index};")
+        connections.append(f".{_id(name + '_x')}(vibeic_xr_x_{index})")
+        labels[f"known_{index}"] = name
+    lines.append(f"  {_id(top)}vibeic_xr_dut (" + ", ".join(connections) + ");")
+    lines.append("  always @* if (vibeic_xr_released) begin")
+    lines += [f"    known_{index}: assert (vibeic_xr_x_{index} == 0);" for index in range(len(unknown))]
+    lines += ["  end", "endmodule", ""]
+    return "\n".join(lines), labels
+
+
+def prove(project, directory, commands, rtl_inputs):
+    """Run the proof on rtl_inputs() = (files, top, parameters).
+
+    Returns {"row": native step or None, "detail": str, "reports": [...]}.
+    """
+    from flow_config import parameter_args
+
+    levels, cycles = documented_reset(project)
+    if not levels:
+        return {"row": None, "reports": [],
+                "detail": "X-after-reset proof not formed: the documents declare no reset."}
+    files, top, parameters = rtl_inputs()
+    if not top or not files:
+        return {"row": None, "reports": [],
+                "detail": "X-after-reset proof not formed: no produced RTL and declared top."}
+    if any(len(level) != 1 for level in levels.values()):
+        return {"row": None, "reports": [],
+                "detail": "X-after-reset proof not formed: a reset has conflicting documented polarities."}
+    levels = {name: next(iter(level)) for name, level in levels.items()}
+    cycles = cycles or 1
+    output = Path(directory) / "x_after_reset"
+    output.mkdir(parents=True, exist_ok=True)
+    model, script = output / "design_xprop.il", output / "xprop.ys"
+    includes = " ".join(f"-I {path}" for path in sorted({Path(path).parent for path in files}))
+    sources = " ".join(map(str, files))
+    frontends = [f"read_verilog -sv {includes} {sources}\nhierarchy -top {top} "
+                 + " ".join(parameter_args(parameters or {}, "yosys")),
+                 f"read_slang --single-unit --ignore-timing --top {top} "
+                 + " ".join(parameter_args(parameters or {}, "slang")) + f" {includes} {sources}"]
+    row = {"name": NAME, "ran": True, "exit_code": None, "status": "NOT_MEASURED", "task": KEY,
+           "mode": "prove", "reset": {"levels": levels, "cycles": cycles}}
+    reports = [script]
+    for frontend in frontends:
+        script.write_text(frontend + f"\nprep -top {top} -flatten\n"
+            "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
+            "expose -dff\nmemory_map\nasync2sync\n"
+            "xprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
+            f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
+        elaborated = commands.run(["yosys", "-q", "-s", script], cwd=output)
+        if elaborated is None:
+            return {"row": None, "reports": [], "detail": "X-after-reset proof not formed: Yosys is unavailable."}
+        if elaborated.returncode == 0 and model.is_file():
+            break
+    else:
+        row.update(exit_code=elaborated.returncode, detail="Yosys xprop could not encode the RTL.")
+        return {"row": row, "reports": reports, "detail": "X-after-reset: " + row["detail"]}
+    module, inputs, unknown = _ports(json.loads(model.with_suffix(".json").read_text()))
+    missing = sorted(set(levels) - {name for name, _ in inputs})
+    if module is None or missing:
+        row["detail"] = ("The xprop model has no top module." if module is None else
+                         "Documented reset ports are not top inputs: " + ", ".join(missing))
+        return {"row": row, "reports": [script, model.with_suffix(".json")], "detail": "X-after-reset: " + row["detail"]}
+    text, labels = wrapper(module, inputs, unknown, levels, cycles)
+    (output / "wrapper.sv").write_text(text)
+    (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
+    deck = output / "x_after_reset.sby"
+    deck.write_text("[options]\nmode prove\n\n[engines]\nsmtbmc yices\nabc pdr\n\n[script]\n"
+                    f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n\n"
+                    f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
+    proof = output / "proof"
+    completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=output)
+    words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
+    status = words[0] if words else ""
+    failed = sorted({labels[label] for label in re.findall(
+        r"Assert failed in \S+: (known_\d+)", (proof / "logfile.txt").read_text(errors="replace"))
+        if label in labels}) if (proof / "logfile.txt").is_file() else []
+    row.update(exit_code=completed.returncode if completed is not None else None,
+               status=status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+               native_status=status, deck_path=str(deck), status_file=str(proof / "status"),
+               checked_signals=len(labels), unknown_after_reset=failed)
+    reports += [model.with_suffix(".json"), output / "wrapper.sv", output / "known_signals.json", deck,
+                *sorted(proof.glob("*.txt")), *sorted(proof.rglob("trace*.vcd"))]
+    detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} flop/output signals checked after "
+              f"{cycles} reset cycle(s) on {', '.join(sorted(levels))}"
+              + (f"; X after reset: {', '.join(failed)}" if failed else "") + ".")
+    row["detail"] = detail
+    return {"row": row, "reports": reports, "detail": detail}

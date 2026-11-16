@@ -1,0 +1,113 @@
+"""Step 22 proves every flop and output known after the documented reset (Yosys xprop + SBY)."""
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+RTL = """module dut(input clk, input rst_n, input d, output reg q, output o);
+  reg [1:0] s;
+  reg spare;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin q <= 0; s <= 0; end
+    else begin q <= d ^ s[0]; s <= {s[0], d}; end
+  always @(posedge clk) if (rst_n) spare <= d;
+  assign o = q & s[1] SPARE;
+endmodule
+"""
+
+
+def _project(tmp_path, *, defect, cycles=None):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    waveform = {"clock_and_reset_waveform": {"resets": [{"name": "rst_n", "polarity": "active_low"}]}}
+    if cycles is not None:
+        waveform["timing_constants"] = {"reset_release_cycles": cycles}
+    (docs / "L8_TIMING_WAVEFORM.json").write_text(json.dumps(waveform))
+    rtl = tmp_path / "dut.v"
+    rtl.write_text(RTL.replace("SPARE", "^ spare" if defect else ""))
+    return rtl
+
+
+def _native():
+    if any(shutil.which(tool) is None for tool in ("yosys", "sby")):
+        from _tool_probes import skip_not_verified
+        skip_not_verified("X-after-reset proof needs yosys/sby", "Run in the pinned EDA image")
+
+
+def test_documented_reset_levels_and_cycles(tmp_path):
+    from formal_x_after_reset import documented_reset
+
+    _project(tmp_path, defect=False, cycles=3)
+    assert documented_reset(tmp_path) == ({"rst_n": {0}}, 3)
+
+
+def test_wrapper_holds_reset_then_asserts_every_mask():
+    from formal_x_after_reset import wrapper
+
+    text, labels = wrapper("dut", [("clk", 1), ("rst_n", 1), ("d", 1)], [("q", 1), ("s", 2)], {"rst_n": 0}, 2)
+    assert "vibeic_xr_cycles >= 2" in text
+    assert "vibeic_xr_released ? \\rst_n  : {1{1'b0}}" in text
+    assert ".\\clk (\\clk )" in text and ".\\s_x (vibeic_xr_x_1)" in text
+    assert labels == {"known_0": "q", "known_1": "s"}
+    assert text.count("assert (") == 2
+
+
+@pytest.mark.parametrize("defect", [False, True])
+def test_native_x_after_reset(tmp_path, defect):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=defect)
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["status"] == ("FAIL" if defect else "PASS"), result
+    assert row["native_status"] == row["status"]
+    assert row["reset"] == {"levels": {"rst_n": 0}, "cycles": 1}
+    if defect:
+        assert row["unknown_after_reset"] and set(row["unknown_after_reset"]) <= {"o", "spare"}, row
+
+
+def test_no_documented_reset_forms_no_proof(tmp_path):
+    from formal_x_after_reset import prove
+
+    called = []
+    result = prove(tmp_path, tmp_path, None, lambda: called.append(1))
+    assert result["row"] is None and not called
+    assert "declare no reset" in result["detail"]
+
+
+def test_formal_row_counts_x_after_reset(tmp_path):
+    _native()
+    from flow_native_adapters import Commands, formal
+    from formal_x_after_reset import KEY
+
+    rtl = _project(tmp_path, defect=True)
+    deck = tmp_path / "dut.sby"
+    deck.write_text(f"""[options]
+mode prove
+
+[engines]
+abc pdr
+
+[script]
+read_verilog -formal dut.v
+prep -top dut
+
+[files]
+{rtl}
+""")
+    directory = tmp_path / "native"
+    directory.mkdir()
+    result = formal(tmp_path, directory, {"top": "dut", "rtl": [str(rtl)], "properties": [str(deck)]},
+                    Commands(directory))
+    rows = {row["name"]: row for row in result["native_steps"]}
+    assert rows["SymbiYosys.x_after_reset"]["status"] == "FAIL", result
+    assert result["metrics"]["unproved_required_properties"] == 1, result
+    assert KEY in result["metrics"]["proof_partition_coverage"]["observed"], result

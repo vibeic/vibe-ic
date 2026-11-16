@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 701
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 701)
+- **Total programs (excluding helpers / shims):** 702
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 702)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 700 |
+| `any` | 701 |
 
 ## Alphabetical listing
 
@@ -311,6 +311,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `formal_property_run` | any | — | Step 5 formal-property RUNNER. |
 | `formal_sampling_lemmas` | any | — | Add checked sampling identities without changing any original RTLIL byte. |
 | `formal_structural_check` | any | — | Step 5: discharge STRUCTURAL clock/reset declarations with a deterministic structural check (R-0915-144). |
+| `formal_x_after_reset` | any | — | X-after-reset proof of the produced RTL with Yosys xprop and SymbiYosys. |
 | `foundry_handoff_pack_gen` | any | — | assemble the Step38 design-release package. |
 | `foundry_handoff_package_check` | any | Wave 88 | gate (v1.6.13 Wave 88, integerised in v1.6.14 Wave 90, renumbered Step 34 → 35 in v1.6.15 Wave 91, and Step 35 → 38 by the later renumber... |
 | `fpga_on_board_attestation_check` | any | — | Step 28 hardening. |
@@ -753,7 +754,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (700 programs)
+### `any` (701 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1040,6 +1041,7 @@ _(no programs in this group)_
 - `formal_property_run` — Step 5 formal-property RUNNER.
 - `formal_sampling_lemmas` — Add checked sampling identities without changing any original RTLIL byte.
 - `formal_structural_check` — Step 5: discharge STRUCTURAL clock/reset declarations with a deterministic structural check (R-0915-144).
+- `formal_x_after_reset` — X-after-reset proof of the produced RTL with Yosys xprop and SymbiYosys.
 - `foundry_handoff_pack_gen` — assemble the Step38 design-release package.
 - `foundry_handoff_package_check` — gate (v1.6.13 Wave 88, integerised in v1.6.14 Wave 90, renumbered Step 34 → 35 in v1.6.15 Wave 91, and Step 35 → 38 by the later renumber...  _[Wave 88]_
 - `fpga_on_board_attestation_check` — Step 28 hardening.
