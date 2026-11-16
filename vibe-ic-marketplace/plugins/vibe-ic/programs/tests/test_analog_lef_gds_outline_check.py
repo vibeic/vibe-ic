@@ -111,7 +111,7 @@ def _run(project: Path, *extra):
     out = project / "rep.json"
     rc = subprocess.run(
         [sys.executable, str(PROG), str(project), "--json", str(out),
-         "--tol-pct", "2", *extra],
+         "--tol-pct", "2", "--tol-um", "0.01", *extra],
         capture_output=True, text=True)
     rep = json.loads(out.read_text()) if out.exists() else {}
     return rc.returncode, rep, rc.stderr
@@ -395,13 +395,13 @@ def test_lef_with_no_origin_at_all_defaults_to_zero(tmp_path):
     assert rep["blocks"][0]["lef_frame_source"] == "LEF-default"
 
 
-def test_registration_tolerance_band(tmp_path):
-    """Inside --tol-um is a grid artefact; outside it is a displacement."""
+def test_registration_identity_ignores_legacy_tolerance(tmp_path):
+    """A five-DBU displacement fails for either legacy tolerance argument."""
     _block_list(tmp_path, ["ds"])
     _lef(tmp_path, "ds", 80.0, 60.0)
     _gds(tmp_path, "ds", build_gds(80.0, 60.0, origin_um=(0.0, 0.005)))
     rc, rep, _ = _run(tmp_path)
-    assert rc == 0 and rep["verdict"] == "PASS"
+    assert rc == 1 and rep["verdict"] == "FAIL"
     rc, rep, _ = _run(tmp_path, "--tol-um", "0.001")
     assert rc == 1
     assert [f["rule"] for f in rep["blocks"][0]["findings"]] == [

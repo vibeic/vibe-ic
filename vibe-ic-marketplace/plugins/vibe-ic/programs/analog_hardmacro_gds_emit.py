@@ -122,7 +122,6 @@ from analog_a5_layout_check import _gds_geometry_count  # noqa: E402
 # these ever disagree the gate is right by construction and the producer is
 # broken — importing them makes that impossible rather than unlikely.
 from analog_lef_gds_outline_check import (  # noqa: E402
-    DEFAULT_TOL_UM,
     offset_on_grid,
     parse_gds_bbox_extent,
     parse_lef_frame_ll,
@@ -485,12 +484,20 @@ def align_to_lef_frame(project: Path, block: str, gds_path: Path,
             "gds_bbox_ll_um": [round(llx, 6), round(lly, 6)],
             "offset_um": [round(dx_um, 6), round(dy_um, 6)]}
 
-    if abs(dx_um) <= DEFAULT_TOL_UM and abs(dy_um) <= DEFAULT_TOL_UM:
+    encodable, _ = offset_on_grid(dx_um, dy_um, upd)
+    if encodable is not True:
+        return {**base, "status": "NOT_ALIGNED",
+                "rule": "A8GDS_FRAME_NOT_ALIGNED",
+                "detail": ("declared LEF frame is not representable in GDS "
+                           "database units; nothing moved")}
+
+    dx_dbu = int(round(dx_um / upd))
+    dy_dbu = int(round(dy_um / upd))
+    if dx_dbu == 0 and dy_dbu == 0:
         return {**base, "status": "ALREADY_ALIGNED",
                 "rule": "A8GDS_FRAME_ALREADY_ALIGNED",
-                "detail": (f"body lower-left ({llx:.3f},{lly:.3f})um already "
-                           f"sits on the {src} frame ({fx:.3f},{fy:.3f})um "
-                           f"within {DEFAULT_TOL_UM}um; nothing moved")}
+                "detail": ("body and declared LEF frame have the same GDS "
+                           "database-unit coordinates; nothing moved")}
 
     grid = pdk_manufacturing_grid_um(stage, pdk_root, tech)
     on_grid, grid_detail = offset_on_grid(dx_um, dy_um, grid)
@@ -517,16 +524,14 @@ def align_to_lef_frame(project: Path, block: str, gds_path: Path,
                            f"there is no one body the abstract describes; "
                            f"nothing was moved")}
 
-    dx_dbu = int(round(dx_um / upd))
-    dy_dbu = int(round(dy_um / upd))
     moved = translate_structure(raw, sname, dx_dbu, dy_dbu)
 
     # Re-MEASURE rather than assume. A translation that did not land on the
     # declared frame is not a fix, and the unmoved file is better than a file
     # moved somewhere nobody predicted.
     ext2 = parse_gds_bbox_extent(moved)
-    if ext2 is None or abs(ext2[0] - fx) > DEFAULT_TOL_UM \
-            or abs(ext2[1] - fy) > DEFAULT_TOL_UM:
+    if ext2 is None or int(round((ext2[0] - fx) / upd)) != 0 \
+            or int(round((ext2[1] - fy) / upd)) != 0:
         return {**base, "status": "NOT_ALIGNED",
                 "rule": "A8GDS_FRAME_MOVE_DID_NOT_LAND",
                 "detail": (f"translating top structure {sname!r} by "

@@ -25,8 +25,8 @@ This gate, per hardmacro block:
   3. compares LEF width/height against GDS width/height; FAIL when
      either exceeds an explicitly supplied `--tol-pct`; otherwise report it.
   4. compares the GDS top-cell bounding-box LOWER-LEFT against the frame
-     the LEF declares; FAIL when they differ by more than `--tol-um`
-     (default 0.01 um) and no `ORIGIN` / `FOREIGN` offset declares it.
+     the LEF declares; FAIL on a nonzero offset in native GDS database units
+     after applying declared ORIGIN/FOREIGN. Unreadable units are NOT_MEASURED.
 
 REGISTRATION — why step 4 exists (MEASURED, 2026-08-01, IHP SG13G2):
 
@@ -151,11 +151,8 @@ except ImportError:  # pragma: no cover - allow direct import in tests
 
 GATE = "analog_lef_gds_outline_check"
 DEFAULT_TOL_PCT = None
-# Registration tolerance in microns. Absolute, not a percentage: a frame
-# offset is a displacement, and a percentage of a big macro would license a
-# displacement bigger than a standard-cell row on a big macro and forbid a
-# legal grid rounding on a small one.
-DEFAULT_TOL_UM = 0.01
+# Retained only for caller compatibility; registration uses native GDS identity.
+DEFAULT_TOL_UM = None
 
 # LEF SIZE line:  SIZE 100 BY 100 ;   /  SIZE 12.5 BY 8.0 ;
 _LEF_SIZE_RE = re.compile(
@@ -463,6 +460,14 @@ def parse_gds_bbox_extent(raw: bytes) -> Optional[Tuple[float, float,
             max_x * um_per_dbu, max_y * um_per_dbu)
 
 
+def gds_database_unit_um(raw: bytes) -> Optional[float]:
+    """Read the stream's own database unit; never substitute a unit."""
+    _structs, meters_per_dbu, seen_header = _parse_structures(raw)
+    if not seen_header or not meters_per_dbu or meters_per_dbu <= 0:
+        return None
+    return meters_per_dbu * 1e6
+
+
 def parse_gds_bbox(raw: bytes) -> Optional[Tuple[float, float]]:
     """Return (width_um, height_um) of the TOP-LEVEL bounding box of a GDSII
     stream. Width/height projection of `parse_gds_bbox_extent`; unchanged
@@ -618,8 +623,19 @@ def offset_on_grid(off_x: float, off_y: float, grid_um: "float | None"):
                 f"the {grid_um:g}um manufacturing grid")
 
 
+def registration_in_gds_units(unit_um: float, off_x: float, off_y: float) -> dict:
+    """Registration is identity, at the stream's coordinate resolution."""
+    offset = [off_x / unit_um, off_y / unit_um]
+    encodable, _ = offset_on_grid(off_x, off_y, unit_um)
+    matches = encodable is True and all(int(round(v)) == 0 for v in offset)
+    return {"gds_database_unit_um": unit_um,
+            "registration_offset_dbu": offset,
+            "registration_offset_role": "geometric identity in GDS database units",
+            "registration_status": "PASS" if matches else "FAIL"}
+
+
 def check_block(project: Path, block: str, tol_pct: Optional[float],
-                tol_um: float = DEFAULT_TOL_UM, tech_lef: Optional[str] = None) -> dict:
+                tol_um: Optional[float] = DEFAULT_TOL_UM, tech_lef: Optional[str] = None) -> dict:
     """Return a verdict dict for one block:
       status ∈ {PASS, FAIL, NOT_PACKAGED, STUB_NOT_PACKAGED}
     Only FAIL is a violation; NOT_PACKAGED and STUB_NOT_PACKAGED are DISCLOSED
@@ -682,6 +698,18 @@ def check_block(project: Path, block: str, tol_pct: Optional[float],
     except OSError as e:
         return {"block": block, "status": "FAIL", "findings": [{
             "rule": "A8_GDS_UNREADABLE", "detail": str(e)}]}
+    unit_um = gds_database_unit_um(raw)
+    if unit_um is None:
+        structs, _, seen_header = _parse_structures(raw)
+        if not seen_header or not structs:
+            return {"block": block, "status": "FAIL",
+                    "registration_status": "NOT_MEASURED",
+                    "findings": [{"rule": "A8_GDS_NO_GEOMETRY",
+                                  "detail": f"{gds_path.name} is not a parseable GDS cell hierarchy"}]}
+        return {"block": block, "status": "NOT_MEASURED",
+                "registration_status": "NOT_MEASURED",
+                "findings": [{"rule": "A8_GDS_UNITS_NOT_MEASURED",
+                              "detail": f"{gds_path.name} has no readable positive GDS database unit"}]}
     gds_extent = parse_gds_bbox_extent(raw)
     if gds_extent is None:
         return {"block": block, "status": "FAIL", "findings": [{
@@ -717,6 +745,7 @@ def check_block(project: Path, block: str, tol_pct: Optional[float],
         "tol_pct": tol_pct,
         "tol_um": tol_um,
         "outline_delta_role": "observation" if tol_pct is None else "explicit caller limit",
+        **registration_in_gds_units(unit_um, off_x, off_y),
         "missing_document_targets": ["lef_gds_outline_delta_pct"] if tol_pct is None else [],
     }
     findings = []
@@ -728,14 +757,15 @@ def check_block(project: Path, block: str, tol_pct: Optional[float],
                        f"(tol {tol_pct}%)"),
         })
     # Registration: the SIZE can be exact and the pair still unusable.
-    if abs(off_x) > tol_um or abs(off_y) > tol_um:
+    if rec["registration_status"] == "FAIL":
         findings.append({
             "rule": "A8_LEF_GDS_REGISTRATION_MISMATCH",
             "detail": (
                 f"GDS top-cell bbox lower-left is ({gllx:.3f},{glly:.3f})um "
                 f"but the LEF frame ({frame_src}) puts it at "
                 f"({exp_llx:.3f},{exp_lly:.3f})um: offset "
-                f"({off_x:+.3f},{off_y:+.3f})um exceeds tol {tol_um}um. "
+                f"({off_x:+.3f},{off_y:+.3f})um is "
+                f"{rec['registration_offset_dbu']} GDS database units, not zero. "
                 f"The abstract and the layout are in DIFFERENT coordinate "
                 f"frames — every PIN rect in the LEF is {-off_x:+.3f},"
                 f"{-off_y:+.3f}um away from the metal it names, and the "
@@ -763,7 +793,7 @@ def check_block(project: Path, block: str, tol_pct: Optional[float],
 
 def build_report(project: Path, block_filter: Optional[str],
                  tol_pct: Optional[float],
-                 tol_um: float = DEFAULT_TOL_UM,
+                 tol_um: Optional[float] = DEFAULT_TOL_UM,
                  tech_lef: Optional[str] = None) -> Tuple[int, dict]:
     blocks = _load_block_list(project)
     if blocks is None:
@@ -801,7 +831,8 @@ def build_report(project: Path, block_filter: Optional[str],
     not_pkg = [r for r in results if r["status"] == "NOT_PACKAGED"]
     stub = [r for r in results if r["status"] == "STUB_NOT_PACKAGED"]
 
-    verdict = "FAIL" if failed else "PASS"
+    unmeasured = [r for r in results if r["status"] == "NOT_MEASURED"]
+    verdict = "FAIL" if failed else "NOT_MEASURED" if unmeasured else "PASS"
     report = {
         "gate": GATE,
         "verdict": verdict,
@@ -810,13 +841,14 @@ def build_report(project: Path, block_filter: Optional[str],
         "blocks_checked": len(results),
         "blocks_pass": len(passed),
         "blocks_fail": len(failed),
+        "blocks_not_measured": len(unmeasured),
         "blocks_not_packaged": len(not_pkg),
         # DISCLOSED, not silent: blocks whose outline was not compared because
         # the hardmacro is a deterministic stub with no .gds.
         "blocks_stub_not_packaged": len(stub),
         "blocks": results,
     }
-    return (1 if failed else 0), report
+    return (1 if failed else 2 if unmeasured else 0), report
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -837,8 +869,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "under the project when omitted, and reported as "
                          "UNKNOWN rather than defaulted when neither works.")
     ap.add_argument("--tol-um", type=float, default=DEFAULT_TOL_UM,
-                    help=("max LEF-frame-vs-GDS-bbox registration offset in "
-                          f"microns (default {DEFAULT_TOL_UM})"))
+                    help="deprecated compatibility argument; registration always uses native GDS identity")
     args = ap.parse_args(argv)
 
     try:
@@ -869,6 +900,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                                                     "detail": r.get("detail",
                                                                     "")}]:
                     print(f"  [SKIP {r['block']}] {f['rule']}: {f['detail']}")
+    elif verdict == "NOT_MEASURED":
+        print(f"NOT_MEASURED: {GATE} — GDS units unreadable")
+        for r in report["blocks"]:
+            if r["status"] == "NOT_MEASURED":
+                for finding in r.get("findings", []):
+                    print(f"  [{r['block']}] {finding['rule']}: {finding['detail']}")
     else:
         print(f"FAIL: {GATE} — {report['blocks_fail']} block(s) mismatch:",
               file=sys.stderr)

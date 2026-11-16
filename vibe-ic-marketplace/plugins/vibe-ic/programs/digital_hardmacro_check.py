@@ -121,7 +121,7 @@ and it asks it along the four axes on which they can disagree:
     IDENTITY   LEF `MACRO n` == LIB `cell (n)` == V `module n` == GDS top cell
     EXTENT     LEF `SIZE w BY h ;` == GDS bounding box (within --tol-pct)
     FRAME      the lower-left the LEF declares (FOREIGN / ORIGIN / LEF default)
-               == the GDS top-cell bounding-box lower-left (within --tol-um)
+               == the GDS top-cell bounding-box lower-left in native GDS database units
     INTERFACE  LEF PIN set == LIB pin set == V port set
 
 SHARED PARSERS, NOT COPIED ONES
@@ -252,12 +252,16 @@ try:
         parse_lef_size,
         parse_lef_frame_ll,
         parse_gds_bbox_extent,
+        gds_database_unit_um,
+        registration_in_gds_units,
         _parse_structures,
     )
 except ImportError:  # pragma: no cover - programs/ is always on sys.path
     parse_lef_size = None       # type: ignore[assignment]
     parse_lef_frame_ll = None   # type: ignore[assignment]
     parse_gds_bbox_extent = None  # type: ignore[assignment]
+    gds_database_unit_um = None  # type: ignore[assignment]
+    registration_in_gds_units = None  # type: ignore[assignment]
     _parse_structures = None    # type: ignore[assignment]
 
 try:
@@ -276,11 +280,8 @@ VERSION = "1.0.0"
 
 #: No implicit bound for measured LEF/GDS outline differences.
 DEFAULT_TOL_PCT = None
-#: LEF frame vs GDS bounding-box lower-left, microns. ABSOLUTE, not a
-#: percentage: a frame offset is a displacement, and a percentage would
-#: license a displacement bigger than a standard-cell row on a big macro
-#: while forbidding a legal grid rounding on a small one.
-DEFAULT_TOL_UM = 0.01
+# Retained only for caller compatibility; registration uses native GDS identity.
+DEFAULT_TOL_UM = None
 
 VIEW_EXTS = (".lef", ".lib", ".gds", ".v")
 
@@ -710,7 +711,7 @@ def _pct_delta(a: float, b: float) -> float:
 
 
 def check_package(name: str, views: Dict[str, Path], project: Path,
-                  tol_pct: Optional[float], tol_um: float) -> Tuple[bool, List[Finding],
+                  tol_pct: Optional[float], tol_um: Optional[float]) -> Tuple[bool, List[Finding],
                                                           dict]:
     """Verdict for ONE delivered kit. Returns (ok, findings, detail)."""
     F: List[Finding] = []
@@ -872,7 +873,14 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
 
     # ── 4. EXTENT — LEF SIZE vs GDS bounding box ──────────────────────────
     size = lef["size"]
+    unit_um = _require(gds_database_unit_um, "GDS units parser")(gds_raw)
     box = parse_gds_bbox_extent(gds_raw) if geom_records > 0 else None
+    if unit_um is None:
+        detail["registration_status"] = "NOT_MEASURED"
+        F.append(Finding(
+            rule="GDS_UNITS_NOT_MEASURED", severity="WARNING", macro=name,
+            file=cite(gds_p),
+            message="No readable positive GDS database unit; registration NOT_MEASURED."))
     detail["lef_size_um"] = list(size) if size else None
     detail["gds_bbox_um"] = list(box) if box else None
     if size is None:
@@ -883,7 +891,7 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
                      f"outline is the area a placer RESERVES for this macro; "
                      f"a LEF that does not state one cannot be placed.")))
     elif box is None:
-        if geom_records > 0:
+        if geom_records > 0 and unit_um is not None:
             ok = False
             F.append(Finding(
                 rule="GDS_NO_BBOX", severity="ERROR", macro=name,
@@ -916,7 +924,8 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
                            "gds_ll_um": [llx, lly]}
         offx, offy = llx - ex, lly - ey
         detail["frame"]["offset_um"] = [round(offx, 6), round(offy, 6)]
-        if abs(offx) > tol_um or abs(offy) > tol_um:
+        detail.update(_require(registration_in_gds_units, "GDS registration check")(unit_um, offx, offy))
+        if detail["registration_status"] == "FAIL":
             ok = False
             F.append(Finding(
                 rule="REGISTRATION_MISMATCH", severity="ERROR", macro=name,
@@ -925,7 +934,8 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
                          f"lower-left at ({ex:.4f}, {ey:.4f}) um (per {src}) "
                          f"and the GDS bounding box starts at ({llx:.4f}, "
                          f"{lly:.4f}) um — offset ({offx:.4f}, {offy:.4f}) um "
-                         f"exceeds {tol_um} um. Width and height are the two "
+                         f"is {detail['registration_offset_dbu']} GDS database "
+                         f"units, not zero. Width and height are the two "
                          f"numbers a misregistered pair still agrees on: the "
                          f"outline is the right SIZE in the wrong PLACE, and "
                          f"the placer routes to LEF pin locations while the "
@@ -1292,14 +1302,15 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
                      f"so it can never violate setup or hold. Reported "
                      f"NOT_MEASURED (R-0915-87(3)), never as a PASS.")))
 
-    detail["status"] = "PASS" if ok else "FAIL"
+    detail["status"] = ("FAIL" if not ok else "NOT_MEASURED"
+                        if detail.get("registration_status") == "NOT_MEASURED" else "PASS")
     detail["timing_uncharacterised"] = not lib_ok
     detail["obstruction_not_determined"] = obs_undetermined
     return ok, F, detail
 
 
 def run_audit(project: Path, tol_pct: Optional[float] = DEFAULT_TOL_PCT,
-              tol_um: float = DEFAULT_TOL_UM) -> Result:
+              tol_um: Optional[float] = DEFAULT_TOL_UM) -> Result:
     result = Result()
     hm_dir = hardmacro_dir(project)
     packages = discover_packages(hm_dir)
@@ -1328,11 +1339,14 @@ def run_audit(project: Path, tol_pct: Optional[float] = DEFAULT_TOL_PCT,
         return result
 
     details, failed, uncharacterised, undetermined = [], [], [], []
+    registration_unmeasured = []
     for name in sorted(packages):
         ok, findings, detail = check_package(
             name, packages[name], project, tol_pct, tol_um)
         result.findings.extend(findings)
         details.append(detail)
+        if detail.get("registration_status") == "NOT_MEASURED":
+            registration_unmeasured.append(name)
         if not ok:
             failed.append(name)
             continue
@@ -1358,7 +1372,12 @@ def run_audit(project: Path, tol_pct: Optional[float] = DEFAULT_TOL_PCT,
     # DETERMINE is a stronger caveat than one it determined to be absent. A
     # kit whose obstruction policy is unknown may be wrong in somebody else's
     # router; a kit whose Liberty carries no delay is knowably uncharacterised.
-    if result.passed and undetermined:
+    if result.passed and registration_unmeasured:
+        result.passed = False
+        result.verdict_tier = "NOT_MEASURED"
+        result.verdict = "NOT_MEASURED"
+        result.reason_class = "EXECUTION_ERROR"
+    elif result.passed and undetermined:
         result.verdict_tier = "PASS_OBSTRUCTION_NOT_DETERMINED"
     elif result.passed and uncharacterised:
         # R-0915-87(3) — NOT A PASS. A Liberty with no timing arc is a timing
@@ -1388,6 +1407,7 @@ def run_audit(project: Path, tol_pct: Optional[float] = DEFAULT_TOL_PCT,
         "complete": len(packages) - len(failed),
         "failed": failed,
         "timing_uncharacterised": uncharacterised,
+        "registration_unmeasured": registration_unmeasured,
         "obstruction_not_determined": undetermined,
         "tol_pct": tol_pct,
         "tol_um": tol_um,
@@ -1408,8 +1428,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--tol-pct", type=float, default=DEFAULT_TOL_PCT,
                     help="supplied max LEF-SIZE-vs-GDS-bbox delta %%; absent means observation")
     ap.add_argument("--tol-um", type=float, default=DEFAULT_TOL_UM,
-                    help=(f"max LEF-frame-vs-GDS-bbox registration offset in "
-                          f"microns (default {DEFAULT_TOL_UM})"))
+                    help="deprecated compatibility argument; registration always uses native GDS identity")
     args = ap.parse_args(argv)
 
     if not args.project_dir.is_dir():
@@ -1446,9 +1465,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if result.verdict == "NOT_MEASURED":
         if not args.json:
-            print(f"[NOT_MEASURED] {GATE}: ({result.reason_class}) hardmacro "
-                  f"Liberty carries no timing arc: "
-                  f"{', '.join(result.summary.get('timing_uncharacterised') or [])}")
+            print(f"[NOT_MEASURED] {GATE}: ({result.reason_class}) "
+                  f"registration unmeasured: {result.summary.get('registration_unmeasured', [])}; "
+                  f"timing uncharacterised: {result.summary.get('timing_uncharacterised', [])}")
             for f in result.findings:
                 if f.severity in ("ERROR", "WARNING"):
                     print(f"  [{f.severity}] {f.rule}: {f.message}")
