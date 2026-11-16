@@ -209,6 +209,7 @@ class TransientIR(OpenROADStep):
                 env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
                     TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
                 profile["per_supply"] = files
+                profile["model"] = "OpenSTA Liberty window power with native per-supply SPICE charge for multi-supply cells"
             producer = Path(self.step_dir) / "activity-current.tcl"
             producer.write_text(profile_script)
             (Path(self.step_dir) / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")

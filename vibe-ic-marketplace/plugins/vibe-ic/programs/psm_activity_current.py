@@ -1,7 +1,7 @@
 """Prepare native OpenSTA window-power commands for PSM instance currents.
 
-The power model stays OpenSTA's Liberty model. These are sampled power estimates
-from gate-level VCD activity, not transistor current waveforms.
+Single-supply cells retain OpenSTA's Liberty model. Cells needing a per-supply
+allocation can be excluded for the native SPICE current producer.
 """
 from decimal import Decimal
 from pathlib import Path
