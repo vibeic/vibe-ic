@@ -268,7 +268,7 @@ def test_pdf_coverage_math_excludes_redundant_keeps_aborted():
     assert c["false_or_held_paths"] == 1
     assert c["aborted_paths"] == 1
     # test-coverage = sensitised / testable = 2/3 (redundant out, aborted in)
-    assert c["pdf_sensitised_coverage_pct"] == round(100.0 * 2 / 3, 4)
+    assert c["pdf_sensitised_coverage_pct"] == 100.0 * 2 / 3
     # fault-coverage (over all graded, redundant IN) reported for transparency
     assert c["pdf_sensitised_fault_coverage_pct"] == 50.0   # 2/4
     # of the 2 sensitised, only arrival 4.0/10=0.40 clears the 0.30 fraction
