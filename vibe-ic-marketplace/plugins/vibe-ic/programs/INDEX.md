@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 703
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 703)
+- **Total programs (excluding helpers / shims):** 704
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 704)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 702 |
+| `any` | 703 |
 
 ## Alphabetical listing
 
@@ -281,6 +281,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_ic_checks` | any | — | flow_ic_checks |
 | `flow_ir_corners` | any | — | flow_ir_corners |
 | `flow_macro_views` | any | — | Produce declared child macros through the public IP entry, then use native views. |
+| `flow_manual_guidelines` | any | — | flow_manual_guidelines |
 | `flow_native_adapters` | any | — | flow_native_adapters |
 | `flow_native_analog` | any | — | Connect the native analog producers to the current flow's command runner. |
 | `flow_native_analog_die` | any | — | Connect analog physical rows to native State and earlier tool products. |
@@ -755,7 +756,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (702 programs)
+### `any` (703 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1012,6 +1013,7 @@ _(no programs in this group)_
 - `flow_ic_checks` — flow_ic_checks
 - `flow_ir_corners` — flow_ir_corners
 - `flow_macro_views` — Produce declared child macros through the public IP entry, then use native views.
+- `flow_manual_guidelines` — flow_manual_guidelines
 - `flow_native_adapters` — flow_native_adapters
 - `flow_native_analog` — Connect the native analog producers to the current flow's command runner.
 - `flow_native_analog_die` — Connect analog physical rows to native State and earlier tool products.

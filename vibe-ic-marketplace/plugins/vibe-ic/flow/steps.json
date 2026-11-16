@@ -4666,7 +4666,11 @@
       "tool": {
         "kind": "librelane",
         "steps": [
-          "KLayout.SealRing"
+          "KLayout.SealRing",
+          "VibeIC.DieCornerGuidelines"
+        ],
+        "imports": [
+          "flow_manual_guidelines"
         ]
       },
       "checks": [
@@ -4708,6 +4712,33 @@
           "operator": "within_declared_bounds",
           "limit": null,
           "when": "ic and owner_die"
+        },
+        {
+          "metric": "seal_core_clearance_findings",
+          "native_metrics": [
+            "klayout__manual__guard_ring__GR.2__count"
+          ],
+          "limit": null,
+          "source": {
+            "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_12_4.html",
+            "section": "GR.2"
+          },
+          "reason": "Native GR.2 marker count at the manual minimum. This is not a measured minimum clearance and does not replace a declared clearance target.",
+          "manual_minimum_um": 10
+        },
+        {
+          "metric": "die_corner_guidelines",
+          "native_metrics": [
+            "klayout__manual__die_corner__*"
+          ],
+          "limit": null,
+          "source": {
+            "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14_6_2.html",
+            "section": "14.6.2"
+          },
+          "reason": "Manual die-corner guidelines are observations. Applicability to an MPW slot remains a foundry or owner review.",
+          "manual_active_keepout_um": 400,
+          "manual_metal_keepout_um": 300
         }
       ],
       "milestone": "shuttle",
@@ -4729,7 +4760,11 @@
             "tool": {
               "kind": "librelane",
               "steps": [
-                "KLayout.Filler"
+                "KLayout.Filler",
+                "VibeIC.FillGuidelines"
+              ],
+              "imports": [
+                "flow_manual_guidelines"
               ]
             }
           },
@@ -4738,7 +4773,11 @@
             "tool": {
               "kind": "librelane",
               "steps": [
-                "KLayout.Filler"
+                "KLayout.Filler",
+                "VibeIC.FillGuidelines"
+              ],
+              "imports": [
+                "flow_manual_guidelines"
               ]
             }
           },
@@ -4750,10 +4789,12 @@
                 "KLayout.Filler",
                 "KLayout.Density",
                 "VibeIC.MagicDensity",
-                "VibeIC.DensityTopUp"
+                "VibeIC.DensityTopUp",
+                "VibeIC.FillGuidelines"
               ],
               "imports": [
-                "flow_density_topup"
+                "flow_density_topup",
+                "flow_manual_guidelines"
               ]
             }
           },
@@ -4794,7 +4835,22 @@
         "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
         "section": "Essential Tapeout Checklist",
         "basis": "engineering mapping of published practice, not a universal provider requirement"
-      }
+      },
+      "observations": [
+        {
+          "metric": "dummy_fill_replication",
+          "native_metrics": [
+            "klayout__manual__fill_guideline__*"
+          ],
+          "limit": null,
+          "source": {
+            "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_13_3.html",
+            "section": "DM.9"
+          },
+          "reason": "Native DM.9 detects exact replicas on consecutive dummy metal layers. It does not measure nonzero offsets against the manual offset value. Findings are observations.",
+          "manual_offset_um": 0.5
+        }
+      ]
     },
     {
       "name": "finishing_geometry_fidelity",
@@ -4847,7 +4903,11 @@
           "Magic.SpiceExtraction",
           "Checker.IllegalOverlap",
           "Netgen.LVS",
-          "Checker.LVS"
+          "Checker.LVS",
+          "VibeIC.BondPadGuidelines"
+        ],
+        "imports": [
+          "flow_manual_guidelines"
         ]
       },
       "checks": [
@@ -4931,7 +4991,45 @@
         "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_06.html",
         "section": "Essential Tapeout Checklist",
         "basis": "engineering mapping of published practice, not a universal provider requirement"
-      }
+      },
+      "observations": [
+        {
+          "metric": "bond_pad_wedge",
+          "native_metrics": [
+            "klayout__manual__bond_pad_wedge__*"
+          ],
+          "limit": null,
+          "source": {
+            "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_09_2.html",
+            "section": "9.2, wedge column"
+          },
+          "reason": "Scenario observations against this manual bonding-technology column. No assembly technology is inferred and these counts never change native signoff. The native report descriptions state each manual value."
+        },
+        {
+          "metric": "bond_pad_ball",
+          "native_metrics": [
+            "klayout__manual__bond_pad_ball__*"
+          ],
+          "limit": null,
+          "source": {
+            "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_09_2.html",
+            "section": "9.2, ball column"
+          },
+          "reason": "Scenario observations against this manual bonding-technology column. No assembly technology is inferred and these counts never change native signoff. The native report descriptions state each manual value."
+        },
+        {
+          "metric": "bond_pad_bump",
+          "native_metrics": [
+            "klayout__manual__bond_pad_bump__*"
+          ],
+          "limit": null,
+          "source": {
+            "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_09_2.html",
+            "section": "9.2, bump column"
+          },
+          "reason": "Scenario observations against this manual bonding-technology column. No assembly technology is inferred and these counts never change native signoff. The native report descriptions state each manual value."
+        }
+      ]
     },
     {
       "name": "final_perc_esd_and_latch_up",
