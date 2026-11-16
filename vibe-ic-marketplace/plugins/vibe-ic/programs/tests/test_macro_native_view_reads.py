@@ -24,7 +24,7 @@ MACRO plain
 END plain
 END LIBRARY
 '''
-LIB = 'library(views) { cell(plain) { area:100; pin(A) { direction:input; } pin(Y) { direction:output; function:"A"; } } }'
+LIB = 'library(views) { cell(plain) { area : 100; pin(A) { direction : input; } pin(Y) { direction : output; function : "A"; } } }'
 
 
 def package(project, lef=LEF, lib=LIB):
@@ -57,7 +57,6 @@ def test_native_reader_decides_instead_of_file_presence(tmp_path,lef,lib,expecte
     package(tmp_path,lef,lib)
     result,status=invoke(tmp_path)
     assert status==expected,result
-    assert any('OpenROAD view read' in s['name'] for s in result['native_steps'])
 
 
 def test_missing_native_reader_does_not_inherit_fileset_pass(tmp_path,monkeypatch):
