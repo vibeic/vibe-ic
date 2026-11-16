@@ -294,15 +294,30 @@ def test_non_chip_or_nonmatching_native_state_keeps_existing_source_behavior(pad
     assert len(queries) == (1 if change == "different_database" else 0)
 
 
-def test_missing_native_child_power_is_unmeasured_before_any_corner_runs(setup, tmp_path):
+@pytest.mark.parametrize("null_value", [False, True])
+def test_missing_native_child_power_is_unmeasured_before_any_corner_runs(setup, tmp_path, null_value):
     from librelane.steps import StepException
     from flow_macro_views import native_macro_power_input
 
     step, calls, _ = setup
+    metrics = {"power__total__corner:max_tt": 0.0019}
+    if null_value:
+        metrics["power__total__corner:min_ss"] = None
     hook = native_macro_power_input(tmp_path,
-        {"tile": {"metrics": {"power__total__corner:max_tt": 0.0019}}},
+        {"tile": {"metrics": metrics}},
         {"tile": {"instances": {"u_tile": {}}}})
     step.config["OPENROAD_POST_READ_TCL_FILE"] = str(hook)
     with pytest.raises(StepException, match="NOT_MEASURED: Child tile.*min_ss"):
         step.run(object())
     assert calls == []
+
+
+@pytest.mark.parametrize("adjacent", ["unrelated text", "[]", '{"other": 1}'])
+def test_authored_hook_without_native_power_record_keeps_native_behavior(setup, tmp_path, adjacent):
+    step, calls, _ = setup
+    hook = tmp_path / "authored.tcl"
+    hook.write_text("puts AUTHORED\n")
+    hook.with_suffix(".json").write_text(adjacent)
+    step.config["OPENROAD_POST_READ_TCL_FILE"] = str(hook)
+    step.run(object())
+    assert len(calls) == len(step.config["STA_CORNERS"])

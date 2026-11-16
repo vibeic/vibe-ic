@@ -228,11 +228,12 @@ def native_macro_power_input(directory, states, macros, authored=None):
     """Apply the child's native corner power to its actual parent instances."""
     from librelane.common import TclUtils
 
-    lines = []
+    lines, powers_by_child = [], {}
     for name, state in states.items():
         powers = {key.removeprefix("power__total__corner:"): value
                   for key, value in state.get("metrics", {}).items()
-                  if key.startswith("power__total__corner:")}
+                  if key.startswith("power__total__corner:") and value is not None}
+        powers_by_child[name] = powers
         lines.append("foreach corner [lln::get_corner_names] {")
         lines.append("  switch -exact -- $corner {")
         for corner, power in powers.items():
@@ -241,14 +242,53 @@ def native_macro_power_input(directory, states, macros, authored=None):
                 lines.append("      set_pdnsim_inst_power -corner $corner -inst "
                              f"{TclUtils.escape(instance)} -power {TclUtils.escape(str(power))}")
             lines.append("    }")
-        lines.append("    default {error " + TclUtils.escape(
-            f"Child {name} has no native STA power for the loaded corner") + "}")
+        reason = TclUtils.escape(
+            f"NOT_MEASURED: Child {name} has no native STA power for the loaded corner")
+        lines.append(f'    default {{error [string cat {reason} " " $corner]}}')
         lines.extend(["  }", "}"])
     if authored:
         lines.append(f"source {TclUtils.escape(str(authored))}")
     path = directory / "macro_power.tcl"
     path.write_text("\n".join(lines) + "\n")
+    path.with_suffix(".json").write_text(json.dumps({
+        "kind": "native_macro_power_input", "generated": str(path),
+        "powers": powers_by_child}, indent=2, default=str) + "\n")
     return path
+
+
+def validate_native_macro_power_input(config, corners):
+    """Keep absent child power unmeasured before starting native IR/EM."""
+    from librelane.steps import StepException
+
+    hook = config.get("OPENROAD_POST_READ_TCL_FILE")
+    if hook is None:
+        return
+    path = Path(hook).with_suffix(".json")
+    if not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if (not isinstance(data, dict) or data.get("kind") != "native_macro_power_input"
+            or data.get("generated") != str(hook)):
+        return
+    for child, powers in data["powers"].items():
+        for corner in corners:
+            if corner not in powers:
+                raise StepException(f"NOT_MEASURED: Child {child} has no native STA power "
+                                    f"for the loaded corner {corner}")
+
+
+def authored_root_power_hook(project, current):
+    """Recover the authored setting, not the last generated power commands."""
+    key = "OPENROAD_POST_READ_TCL_FILE"
+    path = project / "work/flow/macro_power_source.json"
+    if path.is_file():
+        source = json.loads(path.read_text())
+        if current.get(key) == source["generated"]:
+            return source["root"]
+    return {key: current[key]} if key in current else {}
 
 
 def parent_context_rows(rows):
@@ -418,6 +458,9 @@ def produce(project, directory, commands, route):
     wrapper = resolve_config(wrapper_path, wrapper_raw, pdk, library)
     overrides = project / "work/flow/native_overrides.json"
     current = json.loads(overrides.read_text()) if overrides.is_file() else {}
+    root_hook = authored_root_power_hook(project, current)
+    current.pop("OPENROAD_POST_READ_TCL_FILE", None)
+    current.update(root_hook)
     current.pop("MACROS", None)
     if overrides.is_file():
         overrides.write_text(json.dumps(current, indent=2) + "\n")
@@ -510,9 +553,11 @@ def produce(project, directory, commands, route):
     overrides.parent.mkdir(parents=True, exist_ok=True)
     implemented = {**wrapper, **current, "MACROS": wrapper["MACROS"]}
     power_input = native_macro_power_input(directory, child_states, implemented["MACROS"],
-        wrapper.get("OPENROAD_POST_READ_TCL_FILE"))
+        {**wrapper, **root_hook}.get("OPENROAD_POST_READ_TCL_FILE"))
+    (overrides.parent / "macro_power_source.json").write_text(json.dumps({
+        "generated": str(power_input), "root": root_hook}, indent=2) + "\n")
     implemented["OPENROAD_POST_READ_TCL_FILE"] = str(power_input)
-    reports.append(power_input)
+    reports.extend([power_input, power_input.with_suffix(".json")])
     if produced:
         # The produced RTL is the design; a hardened child is read from MACROS,
         # so its produced implementation files leave the parent's source list
