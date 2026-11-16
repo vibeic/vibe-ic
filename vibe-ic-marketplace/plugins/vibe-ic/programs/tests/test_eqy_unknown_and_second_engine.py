@@ -123,6 +123,7 @@ def test_kepler_cross_checks_the_final_netlist(tmp_path, mutate, expected):
     assert step["name"] == "kepler-formal.LEC" and step["status"] == expected
     assert step["agrees_with_eqy"] is (expected == "PASS")
     assert (result["metrics"]["kepler_lec_differing_outputs"] > 0) is mutate
+    assert (result["metrics"]["final_lec_unproved"] > 0) is mutate
 
 
 def test_kepler_is_not_measured_for_a_scan_design(tmp_path):
