@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 696
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 696)
+- **Total programs (excluding helpers / shims):** 697
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 697)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 695 |
+| `any` | 696 |
 
 ## Alphabetical listing
 
@@ -545,6 +545,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `psi5_protocol_synth` | any | — | Peripheral Sensor Interface 5 (PSI5) protocol synth helper. |
 | `psm_activity_current` | any | — | Prepare native OpenSTA window-power commands for PSM instance currents. |
 | `psm_native_capacitance` | any | — | Prepare ngspice rail-admittance decks from native routed and PDK inputs. |
+| `psm_native_pg_characterization` | any | — | Characterize native cell supply pins with ngspice, without a power split. |
 | `ptp_protocol_synth` | any | — | IEEE 1588 Precision Time Protocol (PTP) synth helper (protocol #76). |
 | `pulse_width_rearm_contract` | any | — | Source-bound pulse-width timeout/rearm contract extraction. |
 | `qsf_gen` | any | Wave 72 | auto-generate Quartus QSF (FPGA pin assignments). |
@@ -748,7 +749,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (695 programs)
+### `any` (696 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1269,6 +1270,7 @@ _(no programs in this group)_
 - `psi5_protocol_synth` — Peripheral Sensor Interface 5 (PSI5) protocol synth helper.
 - `psm_activity_current` — Prepare native OpenSTA window-power commands for PSM instance currents.
 - `psm_native_capacitance` — Prepare ngspice rail-admittance decks from native routed and PDK inputs.
+- `psm_native_pg_characterization` — Characterize native cell supply pins with ngspice, without a power split.
 - `ptp_protocol_synth` — IEEE 1588 Precision Time Protocol (PTP) synth helper (protocol #76).
 - `pulse_width_rearm_contract` — Source-bound pulse-width timeout/rearm contract extraction.
 - `qsf_gen` — auto-generate Quartus QSF (FPGA pin assignments).  _[Wave 72]_
