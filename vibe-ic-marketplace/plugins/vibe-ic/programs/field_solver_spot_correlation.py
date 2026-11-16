@@ -85,7 +85,7 @@ def fastercap_total(path, net):
 
 def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
-    out = Path(cfg['out']); out.mkdir(parents=True, exist_ok=True)
+    out = Path(cfg['out']).resolve(); out.mkdir(parents=True, exist_ok=True)
     totals = spef_totals(cfg['spef'])
     clocks = def_clock_nets(cfg['def'])
     t = time.time(); ly = load(cfg['def'], cfg['lefs'], cfg['map'], cfg); print('load', time.time()-t)
