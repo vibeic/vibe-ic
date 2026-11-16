@@ -3,7 +3,6 @@ import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 import flow_engine as engine
@@ -48,7 +47,7 @@ def native_inputs(p,condition='valid',corners=None):
         f'UNITS DISTANCE MICRONS {units} ;','DIEAREA ( 0 0 ) ( 1000000 30000 ) ;',
         'COMPONENTS 1 ;','- u0 sky130_fd_sc_hd__inv_1 + PLACED ( 900000 10000 ) N ;','END COMPONENTS','PINS 4 ;']
     for name,geometry in nets.items():
-        use='POWER' if name=='VPWR' else 'GROUND';y=geometry['y'];width=geometry['width']
+        use='POWER' if name=='VPWR' else 'GROUND';y=geometry['y']
         defs.append(f'- {name} + NET {name} + DIRECTION INOUT + USE {use} + PORT + LAYER met1 ( -240 -240 ) ( 240 240 ) + FIXED ( 1000 {y} ) N ;')
     defs+=['- a + NET a + DIRECTION INPUT + USE SIGNAL + PORT + LAYER met2 ( -140 -140 ) ( 140 140 ) + FIXED ( 1000 20000 ) N ;',
         '- z + NET z + DIRECTION OUTPUT + USE SIGNAL + PORT + LAYER met2 ( -140 -140 ) ( 140 140 ) + FIXED ( 990000 20000 ) N ;','END PINS',
@@ -94,11 +93,45 @@ def test_missing_state_is_unmeasured_with_actual_input_reason(tmp_path):
     assert 'State' in row['detail']
 
 
+def test_unreadable_captured_state_is_unmeasured_before_native_execution(tmp_path):
+    p=project(tmp_path)
+    native=p/'steps/candidate_power_analysis/native_fixture';native.mkdir(parents=True)
+    (native/'state_out.json').write_text('{not JSON')
+    (native/'config.json').write_text('{}')
+    row=invoke(p)['steps'][0]
+    assert row['status']=='NOT_MEASURED' and not row['tool_ran']
+    assert 'Expecting property name' in row['detail']
+
+
 @pytest.mark.skipif(not shutil.which('openroad'),reason='native OpenROAD unavailable')
-def test_native_pg_grid_reaches_ir_solver_on_a_cold_window(tmp_path):
-    p=project(tmp_path);config=native_inputs(p,corners=['nom_tt_025C_1v80'])
-    report=invoke(p);assert report['selected_names']==[NAME]
+@pytest.mark.parametrize('target',['ip_hardmacro','shippable_gds'])
+@pytest.mark.parametrize('condition',['valid','declared_fail','declared_pass','dynamic_bound','bad_odb','missing_odb','missing_spef','missing_corners'])
+def test_native_pg_grid_reaches_ir_solver_on_a_cold_window(tmp_path,target,condition):
+    p=project(tmp_path)
+    corners=None if condition=='valid' else [] if condition=='missing_corners' else ['nom_tt_025C_1v80']
+    config=native_inputs(p,condition,corners)
+    docs=p/'phase1/generated_docs/L19_CONSTRAINTS_PDK.json'
+    limits=({'ir__drop__worst__pct':0} if condition=='declared_fail' else
+            {'ir__drop__worst__pct':100} if condition=='declared_pass' else
+            {'ir__drop__dynamic__worst__pct':{'max':100}} if condition=='dynamic_bound' else {})
+    if limits:docs.write_text(json.dumps({'fields':limits}))
+    report=invoke(p,target);assert report['selected_names']==[NAME]
     row=report['steps'][0]
-    assert row['status']=='PASS',row
+    expected=('NOT_MEASURED' if condition.startswith('missing_') or condition=='dynamic_bound' else
+              'FAIL' if condition in {'bad_odb','declared_fail'} else 'PASS')
+    assert row['status']==expected,row
+    if condition.startswith('missing_'):
+        assert not row['tool_ran'];return
     assert row['tool_ran']
-    assert 'ir__drop__worst__pct' in row['native_metrics']
+    native=next(s for s in row['native_steps'] if s['name']=='VibeIC.IRDropCorners')
+    assert native['exit_code']==(1 if condition=='bad_odb' else 0)
+    if condition=='bad_odb':return
+    drops={key.removeprefix('ir__drop__worst__pct__corner:'):value for key,value in row['native_metrics'].items() if key.startswith('ir__drop__worst__pct__corner:')}
+    assert set(drops)==set(config['STA_CORNERS'])
+    assert all(value>0 for value in drops.values())
+    assert row['native_metrics']['dynamic_model']=='scaled_static_bound'
+    assert 'ir__drop__dynamic__worst__pct' not in row['native_metrics']
+    if condition in {'declared_fail','declared_pass'}:
+        checks=[c for c in row['metrics'] if c.get('metric')=='ir__drop__worst__pct']
+        assert checks and checks[0]['status']==('FAIL' if condition=='declared_fail' else 'PASS')
+    assert not (p/'phase2').exists()
