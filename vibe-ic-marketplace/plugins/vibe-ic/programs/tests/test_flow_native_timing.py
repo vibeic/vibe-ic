@@ -119,6 +119,89 @@ def test_native_config_and_state_supply_the_actual_sdc_context(tmp_path):
     assert str(tmp_path / "state_in.json") in result["reports"]
 
 
+def _test_mode_document(project, *, functional=0, frequency=10):
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    fields = {"scan_required": True,
+              "scan_chains": [{"scan_enable": "shift", "clock": "clk",
+                               "frequency_mhz": frequency}],
+              "test_mode": {"functional_values": {"shift": functional},
+                            "reset": {"signal": "rst_n", "shift_value": 1}}}
+    (docs / "L20_DFT_SCAN.json").write_text(json.dumps({"fields": fields}))
+    return fields
+
+
+def test_documented_modes_include_shift_period_and_reset(tmp_path):
+    _test_mode_document(tmp_path)
+    declared, problem = reader.documented_test_modes(tmp_path)
+    assert problem == ""
+    assert declared["modes"] == {
+        "functional": {"case": [("shift", 0)], "clocks": {}},
+        "scan_shift": {"case": [("shift", 1), ("rst_n", 1)], "clocks": {"clk": "100.0"}},
+        "scan_capture": {"case": [("shift", 0)], "clocks": {}}}
+
+
+def test_undocumented_shift_frequency_keeps_signoff_clock(tmp_path):
+    _test_mode_document(tmp_path, frequency=None)
+    declared, problem = reader.documented_test_modes(tmp_path)
+    assert problem == ""
+    assert declared["modes"]["scan_shift"]["clocks"] == {}
+
+
+def test_no_scan_chain_leaves_native_sta_unchanged(tmp_path):
+    directory = tmp_path / "sta"
+    directory.mkdir()
+    (directory / "state_in.json").write_text("{}")
+    assert reader.test_mode_scenes(directory, {}, project=tmp_path) == {}
+
+
+def test_undocumented_functional_level_leaves_every_scene_unmeasured(tmp_path):
+    _test_mode_document(tmp_path, functional=None)
+    directory = tmp_path / "sta"
+    directory.mkdir()
+    (directory / "state_in.json").write_text("{}")
+    (directory / "state_out.json").write_text(json.dumps({"metrics": {
+        "timing__setup__ws__corner:tt": 1, "timing__setup__ws__corner:ss": 1}}))
+    (directory / "config.json").write_text("{}")
+    result = reader.test_mode_scenes(directory, {}, project=tmp_path)
+    assert len(result["metrics"]) == 3 * 2 * 4
+    assert set(result["metrics"].values()) == {None}
+    assert result["native_steps"][0]["status"] == "NOT_MEASURED"
+    assert "functional level of shift" in result["detail"]
+
+
+def test_mode_sdc_requires_exact_top_port_and_source_clock():
+    text = reader._mode_sdc("create_clock -period 8 [get_ports clk]\n", "scan_shift",
+                            {"case": [("shift", 1)], "clocks": {"clk": "100.0"}}, "L20")
+    assert text.startswith("create_clock -period 8 [get_ports clk]\n")
+    assert "get_ports -quiet {shift}" in text
+    assert "if {[llength $_vibeic_ports] != 1} {error" in text
+    assert "set_case_analysis 1 $_vibeic_ports" in text
+    assert "get_ports -quiet {clk}" in text
+    assert "if {[llength $_vibeic_names] != 1} {error" in text
+    assert "-period 100.0 $_vibeic_source" in text
+
+
+@pytest.mark.parametrize("functional", [0, 1])
+def test_scene_checks_grade_modes_without_matching_merged_patterns(functional):
+    import flow_engine
+    table = json.loads((Path(__file__).resolve().parents[2] / "flow/steps.json").read_text())
+    checks = next(row["checks"] for row in table["steps"] if row["name"] == "final_electrical_analysis")
+    checks = [check for check in checks if check["metric"].startswith("timing__setup_vio__count")]
+    features = {"requires_scan": True, "digital_physical": True, "assembly_only": False}
+    metrics = {"timing__setup_vio__count__corner:tt": 0,
+               "timing__setup_vio__count__mode:functional__corner:tt": 0,
+               "timing__setup_vio__count__mode:scan_shift__corner:tt": functional,
+               "timing__setup_vio__count__mode:scan_capture__corner:tt": None}
+    observed = flow_engine.measure(checks, metrics, {"SETUP_VIOLATION_CORNERS": ["tt"]}, features)
+    assert len(observed) == 4
+    assert {item["metric"]: item["status"] for item in observed} == {
+        "timing__setup_vio__count__corner:tt": "PASS",
+        "timing__setup_vio__count__mode:functional__corner:tt": "PASS",
+        "timing__setup_vio__count__mode:scan_shift__corner:tt": "FAIL" if functional else "PASS",
+        "timing__setup_vio__count__mode:scan_capture__corner:tt": "NOT_MEASURED"}
+
+
 
 
 if __name__ == "__main__":
