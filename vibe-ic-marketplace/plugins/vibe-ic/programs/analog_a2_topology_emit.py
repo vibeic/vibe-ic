@@ -1637,8 +1637,10 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
             {"name": "vin", "direction": "input", "type": "analog"},
             {"name": "vrefp", "direction": "input", "type": "analog"},
             {"name": "vrefn", "direction": "input", "type": "analog"},
-            {"name": "clk", "direction": "input", "type": "analog"},
-            {"name": "bit_out", "direction": "output", "type": "analog"}],
+            # The clock drives CMOS gates and the bitstream leaves through a
+            # CMOS inverter (`mp_obuf`/`mn_obuf`): both are logic pins.
+            {"name": "clk", "direction": "input", "type": "clock"},
+            {"name": "bit_out", "direction": "output", "type": "digital"}],
         "rails": {"vdd": "vdd", "vss": "vss"},
         # `vcm` and the last integrator's output `vint` are INTERNAL — they
         # were pins only for as long as nothing on the block generated the

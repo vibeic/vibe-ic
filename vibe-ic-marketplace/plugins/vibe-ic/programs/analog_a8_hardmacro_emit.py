@@ -30,7 +30,9 @@ WHAT IT EMITS, per block, into `phase3/analog/hardmacro/<block>/`:
 DIRECTIONS. An analog port has no digital direction, and inventing one would be
 a design claim this program is not entitled to make. Every non-rail port is
 therefore `inout`, which is what an analog macro's interface IS; the rails come
-from the block's own `rails` declaration and become PG pins.
+from the block's own `rails` declaration and become PG pins. The exception is a
+pin the block's interface itself declares as a clock or digital output: the
+Liberty gives it that direction and the clock-to-output arc ngspice measured.
 
 Exit codes: 0 emitted (or already complete), 1 a named precondition of the KIT
 is missing (no GDS / no port list), 2 a CAPABILITY is absent (no Magic, no
@@ -231,8 +233,24 @@ def interface_verilog(block: str, rails: List[str], signals: List[str]) -> str:
     return "\n".join(lines)
 
 
+def _liberty_timing_lines(port: str, record: Dict) -> List[str]:
+    """The measured clock-to-output arc of one digital output, in ns / pF."""
+    points = {(p["transition_ns"], p["load_pf"]): p["outputs"][port] for p in record["points"]}
+    transitions, loads = record["grid"]["transition_ns"], record["grid"]["load_pf"]
+    edge = points[(transitions[0], loads[0])]["clock_edge"]
+    out = [f'      timing () {{', f'        related_pin : "{record["clock"]}";',
+           f'        timing_type : {edge}_edge;']
+    for group, key in (("cell_rise", "delay_rise_ns"), ("rise_transition", "transition_rise_ns"),
+                       ("cell_fall", "delay_fall_ns"), ("fall_transition", "transition_fall_ns")):
+        rows = ", ".join('"%s"' % ", ".join("%.6g" % max(points[(t, c)][key]) for c in loads)
+                         for t in transitions)
+        out += [f'        {group} (a8_clock_to_output) {{', f'          values ({rows});', '        }']
+    return out + ['      }']
+
+
 def interface_liberty(block: str, rails: List[str], signals: List[str],
-                      measurement: Optional[Dict[str, object]] = None) -> str:
+                      measurement: Optional[Dict[str, object]] = None,
+                      timing: Optional[Dict] = None) -> str:
     """Interface Liberty: PG pins, analog pins, and an optional measured
     leakage value.
 
@@ -241,7 +259,8 @@ def interface_liberty(block: str, rails: List[str], signals: List[str],
     production hardmacro must carry a source-bound native measurement or
     refuse before writing the package.  Pure analog blocks do not acquire a
     fabricated synchronous timing arc; a measured leakage scalar is the
-    supported non-degenerate contract.
+    supported non-degenerate contract. A declared clock input and digital
+    outputs carry the native clock-to-output record (`timing`) instead.
     """
     out = [f'library ({block}_interface) {{',
            '  delay_model : table_lookup;',
@@ -249,6 +268,20 @@ def interface_liberty(block: str, rails: List[str], signals: List[str],
            '  voltage_unit : "1V";',
            '  current_unit : "1mA";',
            '  capacitive_load_unit (1, pf);']
+    if timing is not None:
+        low, high = (round(100 * f) for f in timing["thresholds"]["slew"])
+        delay = round(100 * timing["thresholds"]["delay"])
+        out += [f'  {kind}_threshold_pct_{edge} : {delay};'
+                for kind in ("input", "output") for edge in ("rise", "fall")]
+        out += [f'  slew_{bound}_threshold_pct_{edge} : {value};'
+                for bound, value in (("lower", low), ("upper", high)) for edge in ("rise", "fall")]
+        out += ['  slew_derate_from_library : 1;',
+                '  lu_table_template (a8_clock_to_output) {',
+                '    variable_1 : input_net_transition;',
+                '    variable_2 : total_output_net_capacitance;',
+                '    index_1 ("%s");' % ", ".join("%g" % v for v in timing["grid"]["transition_ns"]),
+                '    index_2 ("%s");' % ", ".join("%g" % v for v in timing["grid"]["load_pf"]),
+                '  }']
     if measurement is not None:
         out.append(f'  leakage_power_unit : "{measurement["liberty_power_unit"]}";')
     out += [f'  cell ({block}) {{',
@@ -262,10 +295,21 @@ def interface_liberty(block: str, rails: List[str], signals: List[str],
                 f'      voltage_name : "{p}";',
                 '    }']
     for p in signals:
-        out += [f'    pin ({p}) {{',
-                '      direction : inout;',
-                '      is_analog : true;',
-                '    }']
+        if timing is not None and p == timing["clock"]:
+            caps = {key: max(point["clock_pin_capacitance_pf"][key] for point in timing["points"])
+                    for key in ("rise", "fall")}
+            out += [f'    pin ({p}) {{', '      direction : input;', '      clock : true;',
+                    f'      capacitance : {max(caps.values()):.6g};',
+                    f'      rise_capacitance : {caps["rise"]:.6g};',
+                    f'      fall_capacitance : {caps["fall"]:.6g};', '    }']
+        elif timing is not None and p in timing["outputs"]:
+            out += [f'    pin ({p}) {{', '      direction : output;',
+                    *_liberty_timing_lines(p, timing), '    }']
+        else:
+            out += [f'    pin ({p}) {{',
+                    '      direction : inout;',
+                    '      is_analog : true;',
+                    '    }']
     out += ['  }', '}', '']
     return "\n".join(out)
 
@@ -676,8 +720,8 @@ def _block_pins(project: Path, block: str, ports: List[str], topology: Optional[
 def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
                                 ports: List[str], subckt: str,
                                 topology: Dict, wrapper: Optional[Path] = None, *,
-                                models: Optional[List[Dict]] = None
-                                ) -> Tuple[str, Dict]:
+                                models: Optional[List[Dict]] = None,
+                                operating_point: bool = True) -> Tuple[str, Dict]:
     """Replace the DUT in its delivered stimulus; run only native OP power.
 
     The A3 model bindings and external circuit cards remain the source of the
@@ -807,7 +851,8 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
                                 f"{fields[0]} {json.dumps(str(runtime))}" +
                                 (f" {fields[2]}" if len(fields) > 2 else ""))
     text = "\n".join(["* A8 native OP from delivered A3 stimulus and model bindings.",
-                        *runtime_bindings, *includes, *cards, *precision_cards, *method_cards, *probes,
+                        *runtime_bindings, *includes, *cards,
+                        *(precision_cards + method_cards if operating_point else []), *probes,
                         f"XU {' '.join(nodes)} {subckt}", ".control", "set noaskquit", "set num_threads=1", "op",
                         f"let idd = {current}", f"let pwr = {power}",
                         "print idd pwr", "quit", ".endc", ".end", ""])
@@ -1137,6 +1182,250 @@ def load_native_measurement(project: Path, block: str, gds: Path,
     return out, ""
 
 
+# ── native clock-to-output characterization ───────────────────────────────
+#
+# A block whose interface declares a CLOCK input and DIGITAL outputs drives
+# logic that STA must time. ngspice runs the same post-layout deck the A8
+# power measurement uses (delivered stimulus, extracted DUT), as a transient,
+# once per grid point; the delays and slews are read from its waveform. The
+# thresholds are the ones PDK standard-cell libraries declare (50 % delay,
+# 20/80 % slew), so STA puts this arc on the library's own scale. The grid is
+# a characterization choice, recorded in a8_timing.json beside the numbers.
+# Own code because the image ships no Liberty characterizer, and the open ones
+# (CharLib, lctime) characterize standard cells from a logic function, not a
+# macro's clock-to-output arc from its post-layout netlist.
+
+_A8_TIMING = "a8_timing.json"
+_DELAY_FRACTION = 0.5
+_SLEW_FRACTIONS = (0.2, 0.8)
+_TIMING_TRANSITIONS_NS = (0.1, 1.0)
+_TIMING_LOADS_PF = (0.005, 0.1)
+_TIMING_PERIODS = 8
+_PULSE_RE = re.compile(r"(?i)^pulse\s*\(([^)]*)\)\s*$")
+
+
+def digital_interface(pins: Dict[str, Dict], ports: List[str]) -> Tuple[List[str], List[str]]:
+    """(clock inputs, digital outputs) as the block's interface declares them."""
+    def kind(port):
+        pin = pins.get(port.casefold()) or {}
+        return pin.get("type"), pin.get("direction")
+    return ([p for p in ports if kind(p) == ("clock", "input")],
+            [p for p in ports if kind(p) == ("digital", "output")])
+
+
+def _crossings(times: List[float], values: List[float], level: float) -> List[Tuple[float, int]]:
+    """Linear-interpolated crossings of `level`: (time, +1 rising / -1 falling)."""
+    out = []
+    for i in range(1, len(times)):
+        a, b = values[i - 1] - level, values[i] - level
+        if a < 0 <= b or a >= 0 > b:
+            t = times[i - 1] + (times[i] - times[i - 1]) * (-a / (b - a))
+            out.append((t, 1 if b >= 0 else -1))
+    return out
+
+
+def _clock_edges(td: float, tr: float, tf: float, pw: float, per: float,
+                 stop: float) -> List[Tuple[float, int]]:
+    """50 % points of an ideal pulse source (exact; the source is ideal)."""
+    edges, k = [], 0
+    while td + k * per < stop:
+        start = td + k * per
+        edges += [(start + tr / 2, 1), (start + tr + pw + tf / 2, -1)]
+        k += 1
+    return [edge for edge in edges if edge[0] < stop]
+
+
+def _arc_samples(data: List[List[float]], edges: List[Tuple[float, int]],
+                 vdd: float) -> List[Dict[str, object]]:
+    """Clock-to-output delay and output slew for each output transition."""
+    times, values = data[0], data[1]
+    low, high = (vdd * f for f in _SLEW_FRACTIONS)
+    mid = vdd * _DELAY_FRACTION
+    rows, slews = [], {level: _crossings(times, values, level) for level in (low, high)}
+    for t50, sense in _crossings(times, values, mid):
+        before = [edge for edge in edges if edge[0] <= t50]
+        if not before:
+            continue
+        clock_time, clock_sense = before[-1]
+        start = [t for t, s in slews[low if sense > 0 else high] if s == sense and t <= t50]
+        end = [t for t, s in slews[high if sense > 0 else low] if s == sense and t >= t50]
+        if not start or not end:
+            continue
+        rows.append({"clock_edge": "rising" if clock_sense > 0 else "falling",
+                     "output": "rise" if sense > 0 else "fall",
+                     "delay_s": t50 - clock_time, "transition_s": end[0] - start[-1]})
+    return rows
+
+
+def _timing_deck(base: str, ports: List[str], clock: str, outputs: List[str],
+                 transition_ns: float, load_pf: float, data_file: str
+                 ) -> Tuple[str, Dict[str, float]]:
+    """Specialize the delivered A8 deck into one clock-to-output transient."""
+    head = base.split("\n.control\n", 1)[0].splitlines()
+    calls = [i for i, line in enumerate(head) if line.split()[:1] == ["XU"]]
+    if len(calls) != 1:
+        raise ValueError("A8 timing deck requires exactly one DUT call")
+    fields = head[calls[0]].split()
+    nodes = fields[1:-1]
+    if len(nodes) != len(ports):
+        raise ValueError("A8 timing deck DUT call does not match the declared ports")
+    used = {token.casefold() for token in re.findall(r"[^\s(),=]+", base)}
+    clock_node = nodes[ports.index(clock)]
+    probe, pin = "V_A8_clock_pin", "a8_clock_pin"
+    if {probe.casefold(), pin} & used:
+        raise ValueError("A8 timing probe names collide with the delivered deck")
+    sources = []
+    for i, line in enumerate(head):
+        parts = line.split(None, 3)
+        if (len(parts) == 4 and parts[0][:1] in "vV" and parts[1].casefold() == clock_node.casefold()
+                and parts[2] == "0"):
+            sources.append(i)
+    pulse = _PULSE_RE.match(head[sources[0]].split(None, 3)[3].strip()) if len(sources) == 1 else None
+    values = [_a7.spice_number(v) for v in re.split(r"[\s,]+", pulse.group(1).strip())] if pulse else []
+    if len(values) != 7 or any(v is None or not math.isfinite(v) for v in values):
+        raise ValueError("A8 timing requires one delivered periodic pulse source on the clock pin")
+    v1, v2, td, tr, tf, pw, per = values
+    ramp = transition_ns * 1e-9 / (_SLEW_FRACTIONS[1] - _SLEW_FRACTIONS[0])
+    width = pw + (tr + tf) / 2 - ramp
+    if v1 == v2 or per <= 0 or width <= 0 or 2 * ramp + width >= per:
+        raise ValueError("delivered clock pulse cannot carry the characterization transition")
+    name, positive, negative = head[sources[0]].split(None, 3)[:3]
+    head[sources[0]] = (f"{name} {positive} {negative} pulse({v1:.12g} {v2:.12g} {td:.12g} "
+                        f"{ramp:.12g} {ramp:.12g} {width:.12g} {per:.12g})")
+    nodes[ports.index(clock)] = pin
+    head[calls[0]] = " ".join([fields[0], *nodes, fields[-1]])
+    loads = [f"C_A8_load_{i} {nodes[ports.index(port)]} 0 {load_pf:.12g}p"
+             for i, port in enumerate(outputs)]
+    stop = td + _TIMING_PERIODS * per
+    vectors = " ".join([f"v({pin})", *(f"v({nodes[ports.index(port)]})" for port in outputs)])
+    last = td + (_TIMING_PERIODS - 1) * per
+    text = "\n".join([*head, f"{probe} {clock_node} {pin} 0", *loads, ".control",
+                      "set noaskquit", "set num_threads=1",
+                      f"tran {per / 200:.12g} {stop:.12g}",
+                      f"meas tran a8_qrise integ i({probe}) from={last:.12g} to={last + ramp + width:.12g}",
+                      f"meas tran a8_qfall integ i({probe}) from={last + ramp + width:.12g} to={last + per:.12g}",
+                      f"wrdata {data_file} {vectors}", "quit", ".endc", ".end", ""])
+    return text, {"v1": v1, "v2": v2, "td": td, "tr": ramp, "tf": ramp, "pw": width,
+                  "per": per, "stop": stop}
+
+
+def _native_timing_produce(project: Path, block: str, container: str, topology: Dict,
+                           measurement: Dict, clocks: List[str], outputs: List[str], *,
+                           ngspice_bin: Optional[str] = None, native_attempts=None
+                           ) -> Tuple[Optional[Dict], str, int]:
+    """Run the clock-to-output transients and record their native numbers."""
+    bdir = project / "phase3" / "analog" / block
+    if len(clocks) != 1:
+        return None, "clock-to-output characterization needs exactly one declared clock input", 1
+    supplies = measurement.get("power_sources") or []
+    vdd = _a7.spice_number(str(supplies[0].get("dc_plateau"))) if len(supplies) == 1 else None
+    if vdd is None or not math.isfinite(vdd) or vdd <= 0:
+        return None, "clock-to-output characterization needs one positive delivered supply", 1
+    native_binary, why = _selected_native_binary(container, ngspice_bin)
+    if native_binary is None:
+        return None, why, 2
+    ports = list(topology.get("ports") or [])
+    wrapper = measurement.get("extraction_wrapper")
+    try:
+        base, _ = _delivered_measurement_deck(
+            project, block, project / measurement["source_netlist"], ports,
+            wrapper["wrapper_subckt"] if isinstance(wrapper, dict) else block, topology,
+            project / wrapper["path"] if isinstance(wrapper, dict) else None,
+            models=measurement.get("model_bindings"), operating_point=False)
+        points, commands = [], []
+        for i, transition in enumerate(_TIMING_TRANSITIONS_NS):
+            for j, load in enumerate(_TIMING_LOADS_PF):
+                stem = f"a8_timing_{i}_{j}"
+                text, clock = _timing_deck(base, ports, clocks[0], outputs, transition, load,
+                                           str(bdir / f"{stem}.txt"))
+                (bdir / f"{stem}.sp").write_text(text)
+                (bdir / f"{stem}.txt").unlink(missing_ok=True)
+                points.append({"transition_ns": transition, "load_pf": load, "deck": stem, "clock": clock})
+                commands.append(f"{shlex.quote(native_binary['path'])} -b -o {stem}.log {stem}.sp")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"clock-to-output deck refused: {exc}", 1
+    startup = {}
+    if container in ("", "host"):
+        from analog_native_flow import _local_ngspice_startup
+        try:
+            startup, _ = _local_ngspice_startup(project, bdir, os.environ.get("VIBEIC_EDA_IMAGE"))
+        except ValueError as exc:
+            return None, str(exc), 2
+    if native_attempts is not None:
+        native_attempts.append({"tool": "ngspice", "operation": "post_layout_clock_to_output_tran"})
+    environment = " ".join(f"{key}={shlex.quote(str(value))}" for key, value in startup.items())
+    rc, out, err = _docker_exec(
+        container, f"cd {shlex.quote(str(bdir))} && export {environment} OMP_WAIT_POLICY=PASSIVE "
+        f"GOMP_SPINCOUNT=0; " + " & ".join(commands) + " & wait",
+        marker="a8_timing_")
+    import analog_real_corner_sweep as _ars
+    for point in points:
+        log, data = bdir / f"{point['deck']}.log", bdir / f"{point['deck']}.txt"
+        text = log.read_text(errors="replace") if log.is_file() else ""
+        if rc != 0 or not data.is_file() or any(_ars._scan_analysis_failures(text)):
+            return None, f"ngspice rc={rc} left no clock-to-output waveform; see {log.name}", 2
+        rows = [[float(v) for v in line.split()] for line in data.read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith(("#", "t"))]
+        if not rows:
+            return None, f"ngspice wrote an empty waveform: {data.name}", 2
+        columns = list(zip(*rows))
+        clock = point.pop("clock")
+        edges = _clock_edges(clock["td"], clock["tr"], clock["tf"], clock["pw"], clock["per"], clock["stop"])
+        charge = {key: re.search(rf"(?im)^\s*a8_q{key}\s*=\s*([-+0-9.eE]+)", text)
+                  for key in ("rise", "fall")}
+        if any(hit is None for hit in charge.values()):
+            return None, f"ngspice printed no clock-pin charge; see {log.name}", 2
+        point["clock_pin_capacitance_pf"] = {
+            key: abs(float(hit.group(1))) / abs(clock["v2"] - clock["v1"]) * 1e12
+            for key, hit in charge.items()}
+        point["log"] = str(log.relative_to(project))
+        point["waveform"] = str(data.relative_to(project))
+        point["outputs"] = {}
+        for k, port in enumerate(outputs):
+            samples = _arc_samples([list(columns[0]), list(columns[2 * k + 3])], edges, vdd)
+            sensed = {row["clock_edge"] for row in samples}
+            if {row["output"] for row in samples} != {"rise", "fall"}:
+                return None, (f"the delivered stimulus did not drive {port} both ways in "
+                              f"{_TIMING_PERIODS} clocks ({len(samples)} transition(s)); see {data.name}"), 2
+            if len(sensed) != 1:
+                return None, f"{port} transitions follow both clock edges; see {data.name}", 1
+            point["outputs"][port] = {
+                "clock_edge": sensed.pop(), "transitions": len(samples),
+                **{f"{key}_{edge}_ns": [1e9 * row[f"{key}_s"] for row in samples if row["output"] == edge]
+                   for key in ("delay", "transition") for edge in ("rise", "fall")}}
+    edges = {point["outputs"][port]["clock_edge"] for point in points for port in outputs}
+    if len(edges) != 1:
+        return None, "clock-to-output edge changes across the characterization grid", 1
+    record = {"block": block, "status": "MEASURED", "simulator": "ngspice native post-layout tran",
+              "source_netlist": measurement["source_netlist"], "clock": clocks[0], "outputs": outputs,
+              "native_binary": native_binary, "supply_v": vdd,
+              "thresholds": {"delay": _DELAY_FRACTION, "slew": list(_SLEW_FRACTIONS)},
+              "grid": {"transition_ns": list(_TIMING_TRANSITIONS_NS), "load_pf": list(_TIMING_LOADS_PF),
+                       "source": "characterization choice; STA interpolates inside it"},
+              "periods": _TIMING_PERIODS, "points": points,
+              "liberty_value": "max over the observed transitions at each grid point"}
+    write_json(bdir / _A8_TIMING, record)
+    return record, "", 0
+
+
+def load_native_timing(project: Path, block: str, measurement: Dict, clocks: List[str],
+                       outputs: List[str]) -> Optional[Dict]:
+    """The current clock-to-output record, when it describes this interface."""
+    try:
+        record = json.loads((project / "phase3/analog" / block / _A8_TIMING).read_text())
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(record, dict) or record.get("status") != "MEASURED"
+            or record.get("source_netlist") != measurement.get("source_netlist")
+            or record.get("clock") != (clocks[:1] or [None])[0] or record.get("outputs") != outputs
+            or record.get("grid", {}).get("transition_ns") != list(_TIMING_TRANSITIONS_NS)
+            or record.get("grid", {}).get("load_pf") != list(_TIMING_LOADS_PF)):
+        return None
+    if any(not (project / point.get("waveform", "")).is_file() for point in record.get("points", [])):
+        return None
+    return record
+
+
 def emit_block(project: Path, block: str, container: str, pdk_root: str, *, ngspice_bin: Optional[str] = None,
                native_attempts=None) -> Dict:
     """Publish attempts to an optional per-call sink even if later work raises."""
@@ -1194,6 +1483,22 @@ def _emit_block(project: Path, block: str, container: str, pdk_root: str, *,
             return {"block": block, "emitted": False, "rc": 1,
                     "reason": ("ordinary native producer wrote a record "
                                f"that could not be admitted: {measurement_reason}")}
+    try:
+        clocks, outputs = digital_interface(
+            _block_pins(project, block, rails + signals, topology), rails + signals)
+    except ValueError:
+        clocks, outputs = [], []
+    timing = None
+    if outputs:
+        timing = load_native_timing(project, block, measurement, clocks, outputs)
+        if timing is None:
+            timing, timing_reason, timing_rc = _native_timing_produce(
+                project, block, container, topology, measurement, clocks, outputs,
+                native_attempts=native_attempts,
+                **({"ngspice_bin": ngspice_bin} if ngspice_bin is not None else {}))
+            if timing is None:
+                return {"block": block, "emitted": False, "rc": timing_rc,
+                        "reason": f"declared digital outputs {outputs}: {timing_reason}"}
     tech = layout_tech(bdir)
     rcfile = magicrc_for(pdk_root, container, tech)
     hdir.mkdir(parents=True, exist_ok=True)
@@ -1247,12 +1552,12 @@ def _emit_block(project: Path, block: str, container: str, pdk_root: str, *,
     (hdir / f"{block}.gds").write_bytes(gds.read_bytes())
     (hdir / f"{block}.v").write_text(interface_verilog(block, rails, signals))
     (hdir / f"{block}.lib").write_text(
-        interface_liberty(block, rails, signals, measurement))
+        interface_liberty(block, rails, signals, measurement, timing))
     census = lef_pin_census(lef.read_text(errors="replace"))
     characterization_scope = {
         "interface": "ports_and_power_ground",
         "dc_power": "native_op_at_delivered_testbench_conditions",
-        "timing_arcs": "NOT_MEASURED",
+        "timing_arcs": ("native_tran_clock_to_output" if timing is not None else "NOT_MEASURED"),
         "full_timing_characterization": False,
     }
 
