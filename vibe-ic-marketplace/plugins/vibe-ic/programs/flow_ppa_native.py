@@ -37,6 +37,11 @@ def copy_project(source, destination):
         target = destination / config.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(config, target)
+    origin = source / "work/flow/macro_power_source.json"
+    if origin.is_file():
+        target = destination / origin.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(origin, target)
 
 
 def librelane_search(project, output, config, *, cpus, flow_kind="Classic"):

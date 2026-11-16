@@ -133,3 +133,9 @@ invent a load, reuse a different corner, or substitute zero for missing power.
 A repeated handoff must use the current child State rather than an earlier
 generated power input. Keep actual loaded analysis open until the native
 report includes the design's demand.
+
+If a requested child corner has no native power, report NOT_MEASURED with the
+child and corner before launching IR/EM. Preserve the effective authored
+post-read hook, including a root override. A repeated handoff regenerates
+power from the current child State and never sources an earlier generated
+power script.

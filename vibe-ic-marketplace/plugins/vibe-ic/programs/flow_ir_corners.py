@@ -68,6 +68,9 @@ def every_corner(step, report_class, state_in, kwargs):
     corners = list(step.config["STA_CORNERS"])
     if not corners:
         raise StepException("NOT_MEASURED: STA_CORNERS names no corner")
+    from flow_macro_views import validate_native_macro_power_input
+
+    validate_native_macro_power_input(step.config, corners)
     root = Path(step.step_dir).resolve()
     locations = chip_pad_locations(step, state_in, root)
     grounds = step.config.get("GND_NETS")
