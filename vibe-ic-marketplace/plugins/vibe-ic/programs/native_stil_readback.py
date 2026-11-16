@@ -1,7 +1,6 @@
 """Compare native OpenSTIL readback with the TVInfo that Fault exported."""
 from decimal import Decimal, InvalidOperation
 import json
-from pathlib import Path
 import re
 import shutil
 
@@ -145,21 +144,12 @@ def measure(source, stil, directory, *, period_ns, sample_ns):
     try:
         document = json.loads(source.read_text())
         _source(document)
-        writer = shutil.which("openstil-write")
-        compiler = shutil.which("c++") or shutil.which("g++")
-        if not writer or not compiler:
-            raise ValueError("Image OpenSTIL installation or C++ compiler unavailable")
-        prefix = Path(writer).resolve().parent.parent
-        include, library = prefix / "include/OpenSTIL", prefix / "lib/libstil.a"
-        if not (include / "stil.h").is_file() or not library.is_file():
-            raise ValueError("Image OpenSTIL headers or library unavailable")
+        reader = shutil.which("openstil-read")
+        if not reader:
+            raise ValueError("Image OpenSTIL reader unavailable")
         commands = Commands(directory)
-        binary, decoded = directory / "native_stil_readback", directory / "native_stil_decoded.json"
-        process = commands.run([compiler, "-std=gnu++98", "-O2", "-I" + str(include),
-            Path(__file__).with_suffix(".cpp"), library, "-lpthread", "-o", binary])
-        if process is None or process.returncode:
-            raise ValueError("Native OpenSTIL adapter compilation failed")
-        process = commands.run([binary, stil, decoded])
+        decoded = directory / "native_stil_decoded.json"
+        process = commands.run([reader, "--input", stil, "--output", decoded])
         if process is None or process.returncode or not decoded.is_file():
             raise ValueError("Native OpenSTIL parse/evaluation unavailable; see command log")
         report.update(compare(document, json.loads(decoded.read_text()), period_ns=period_ns, sample_ns=sample_ns))
