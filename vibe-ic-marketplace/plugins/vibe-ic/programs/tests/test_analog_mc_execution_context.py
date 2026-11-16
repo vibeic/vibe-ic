@@ -422,3 +422,66 @@ def test_native_success_without_outputs_clears_stale_aggregate_yield(tmp_path, m
     saved = json.loads((directory / 'corner_results.json').read_text())
     assert saved['mc_yield_pct'] is None
     assert saved['mc_verdict'] == 'NOT_MEASURED'
+
+
+@pytest.mark.parametrize('values,target,expected', [
+    ((1.2, 1.4, 1.5), 33.332, 'PASS'),
+    ((1.2, 1.4, 1.5), 33.334, 'FAIL'),
+    ((1.1, 1.2, 1.4), 66.668, 'FAIL'),
+    ((1.1, 1.2, 1.4), 66.666, 'PASS'),
+    ((1.2, 1.4, 1.5), 100 / 3, 'PASS'),
+    ((1.1, 1.2, 1.4), 200 / 3, 'PASS'),
+    ((1.2, 1.4, 1.5), None, 'PASS'),
+])
+def test_mc_document_target_uses_unrounded_sample_ratio(
+        tmp_path, monkeypatch, values, target, expected):
+    directory = _case(tmp_path, monkeypatch)
+    monkeypatch.setattr(mc._ars, '_container_path', lambda container, root, path: str(path))
+    if target is not None:
+        docs = tmp_path / 'phase1/generated_docs'
+        docs.mkdir(parents=True)
+        (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({
+            'fields': {'mc_yield_target_pct': target}}))
+    samples = iter(values)
+    monkeypatch.setattr(mc._ars, '_run_ngspice', lambda *args, **kwargs:
+                        (True, {'vout': next(samples)}, 'MEAS controlled source output\n'))
+    report = mc.run_block(tmp_path, 'cell_alpha', 'native_container', 'process_alpha', len(values))
+    passed = sum(1.1 <= value <= 1.3 for value in values)
+    ratio = 100.0 * passed / len(values)
+    assert report['verdict'] == expected, report
+    assert report['spec_yield']['vout']['passed'] == passed
+    assert report['spec_yield']['vout']['runs_scored'] == len(values)
+    assert report['spec_yield']['vout']['yield_pct'] == ratio
+    assert report['mc_yield_pct'] == ratio
+    assert report['mc_yield_target_pct'] == target
+    saved = json.loads((directory / 'corner_results.json').read_text())
+    assert saved['mc_yield_pct'] == ratio
+    assert saved['mc_spec_yield']['vout']['yield_pct'] == ratio
+    assert saved['mc_verdict'] == expected
+
+
+@pytest.mark.parametrize('condition,expected', [
+    ('identical', 'UNSCOREABLE'), ('missing_output', 'NOT_MEASURED'), ('native_failure', 'FAIL'),
+])
+def test_yield_precision_keeps_native_evidence_validity(tmp_path, monkeypatch, condition, expected):
+    _case(tmp_path, monkeypatch)
+    monkeypatch.setattr(mc._ars, '_container_path', lambda container, root, path: str(path))
+    samples = iter(({'vout': 1.17}, {'vout': 1.18}, {}))
+    def simulator(*args, **kwargs):
+        if condition == 'native_failure':
+            return False, {}, 'Error: controlled native failure\n'
+        if condition == 'identical':
+            return True, {'vout': 1.2}, 'MEAS vout=1.2\n'
+        return True, next(samples), 'MEAS controlled partial source output\n'
+    monkeypatch.setattr(mc._ars, '_run_ngspice', simulator)
+    report = mc.run_block(tmp_path, 'cell_alpha', 'native_container', 'process_alpha', 3)
+    assert report['verdict'] == expected, report
+    assert report.get('mc_yield_pct') is None
+    if condition == 'identical':
+        assert report['spec_yield']['vout']['degenerate'] is True
+    elif condition == 'missing_output':
+        assert report['spec_yield']['vout']['runs_scored'] == 2
+        assert report['mc_source_coverage']['missing'] == ['vout']
+    else:
+        assert report['rc'] == 1
+        assert report['mc_native_failed'] == 3

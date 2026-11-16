@@ -694,7 +694,7 @@ def _run_block(project: Path, block: str, container: str, pdk: str,
         spec_yield[name] = {
             "runs_scored": len(scored), "distinct_values": distinct,
             "passed": passed,
-            "yield_pct": round(100.0 * passed / len(scored), 2)}
+            "yield_pct": 100.0 * passed / len(scored)}
     scoreable = [v["yield_pct"] for v in spec_yield.values()
                  if v.get("yield_pct") is not None]
     if not scoreable:
