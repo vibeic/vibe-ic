@@ -164,12 +164,12 @@ def test_the_moved_body_satisfies_the_gate_that_judges_it(tmp_path):
     raw = flat_gds(ll=(-620, -30_320), wh=(556_810, 158_400))
     gds = _project(tmp_path, gds=raw, size=(556.81, 158.4))
     before = GATE.check_block(tmp_path, "blk", GATE.DEFAULT_TOL_PCT,
-                              GATE.DEFAULT_TOL_UM)
+                              0.01)
     assert before["status"] == "FAIL", before
     E.align_to_lef_frame(tmp_path, "blk", gds, FakeStage(),
                          "/foss/pdks", "ihp-sg13g2")
     after = GATE.check_block(tmp_path, "blk", GATE.DEFAULT_TOL_PCT,
-                             GATE.DEFAULT_TOL_UM)
+                             0.01)
     assert after["status"] == "PASS", after
 
 

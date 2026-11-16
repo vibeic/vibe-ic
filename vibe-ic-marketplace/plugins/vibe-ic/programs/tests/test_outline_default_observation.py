@@ -27,7 +27,7 @@ def test_only_supplied_outline_tolerance_decides(tmp_path, limit, expected):
     assert row["tol_pct"] == limit
     if limit is None:
         assert row["outline_delta_role"] == "observation"
-        assert row["missing_document_targets"] == ["lef_gds_outline_delta_pct"]
+        assert row["missing_document_targets"] == ["lef_gds_outline_delta_pct", "lef_gds_registration_offset_um"]
 
 
 def test_missing_native_geometry_still_fails_without_outline_limit(tmp_path):

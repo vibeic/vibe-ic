@@ -111,7 +111,7 @@ def _run(project: Path, *extra):
     out = project / "rep.json"
     rc = subprocess.run(
         [sys.executable, str(PROG), str(project), "--json", str(out),
-         "--tol-pct", "2", *extra],
+         "--tol-pct", "2", "--tol-um", "0.01", *extra],
         capture_output=True, text=True)
     rep = json.loads(out.read_text()) if out.exists() else {}
     return rc.returncode, rep, rc.stderr
