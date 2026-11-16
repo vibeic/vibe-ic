@@ -295,8 +295,9 @@ def test_the_emitted_loop_is_scaled_with_margin_at_the_declared_span(emitted):
     rec = ir["graded_range_choice"]
     assert rec["swing"]["record"] == "loop_swing"
     assert rec["chosen_over_swing_budget"] is False
-    # B5: `met` is still resolution-only
-    assert rec["met"] is False
+    # B5: `met` is still resolution-only (the model's post-transfer decision
+    # reads 14.13 bit at the chosen 512 window)
+    assert rec["met"] is True
 
 
 def test_the_drawn_capacitors_realise_the_scaled_loop(emitted):

@@ -1675,17 +1675,17 @@ LIBRARY: Dict[str, Dict[str, Any]] = {
         # decode over a 55-window coherent record:
         #
         #     window   recurrence model   SPICE-ideal harness   ceiling
-        #       64          6.31                 -              10.99
-        #      128          8.55                 -              13.00
-        #      256         10.66              12.654            14.99
-        #      512         12.70              14.358            17.00
+        #       64          7.93                 -              10.99
+        #      128         10.10                 -              13.00
+        #      256         12.10              12.654            14.99
+        #      512         14.13              14.358            17.00
         #
         # Both say 256 is short of 14 and 512 is the smallest candidate that
-        # is not. The model reads about 1.7 bit UNDER the harness and that gap
-        # is recorded as unexplained (lane icadc F168/F174) — it is in the
-        # conservative direction, so the model selects the ratio and refuses
-        # to certify it (`met` is false at every candidate); the REAL corner
-        # decides. `log2(N(N-1)/2)` would have said 256 was enough.
+        # is not. The model used to read 1.7 bit under the harness (12.70 at
+        # 512): it read the quantiser one clock before the transfer-phase
+        # strobe the emitted netlist actually decides on (measured, see
+        # `analog_incremental_resolution`). The REAL corner still decides.
+        # `log2(N(N-1)/2)` would have said 256 was enough.
         "graded_range_choice": {
             "free_spec": "osr", "graded_spec": "enob",
             "why": "L5 gives OSR as an estimate over a declared range and "

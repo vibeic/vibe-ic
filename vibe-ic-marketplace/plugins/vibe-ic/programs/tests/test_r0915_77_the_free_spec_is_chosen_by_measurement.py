@@ -29,15 +29,16 @@ input-weighted truth with no bin excluded), and the ideal-element SPICE
 harness of the same topology over a 55-window coherent record —
 
     window   recurrence model   SPICE-ideal harness   ceiling
-      64          6.31                  -             10.99
-     128          8.55                  -             13.00
-     256         10.66               12.654           14.99
-     512         12.70               14.358           17.00
+      64          7.93                  -             10.99
+     128         10.10                  -             13.00
+     256         12.10               12.654           14.99
+     512         14.13               14.358           17.00
 
 Both say 256 is short of the declared 14 and 512 is the smallest candidate
-that is not. The model reads ~1.7 bit UNDER the harness — recorded as
-unexplained, and in the CONSERVATIVE direction, so it selects the ratio and
-refuses to certify it.
+that is not. The model used to read ~1.7 bit UNDER the harness (12.70 at 512):
+it took a delayed branch's decision one clock before the transfer-phase strobe
+the emitted netlist decides on. With the post-transfer decision it reads
+within 0.6 bit of the harness at both windows the harness measured.
 
 AND ONE CHANGE THAT WAS MEASURED AND DROPPED. The same push originally moved
 the quantiser's strobe onto the SAMPLING phase, because the recurrence model
@@ -131,13 +132,12 @@ def test_the_choice_is_made_and_every_candidate_is_kept(ir):
         assert "bits" in row and "peak_per_stage" in row
 
 
-def test_the_largest_candidate_is_taken_and_the_target_is_NOT_certified(ir):
-    """The model reads ~1.7 bit under the SPICE-ideal harness, so it refuses
-    to certify the graded target at ANY candidate and takes the best one —
-    which is the honest behaviour for a conservative screen, and the flag a
-    consumer acts on. The harness, at the ratio it picks, reads 14.358."""
+def test_the_smallest_candidate_reaching_the_target_is_taken(ir):
+    """With the post-transfer decision the model reads within 0.6 bit of the
+    SPICE-ideal harness (14.358 at 512), so 512 is the first candidate that
+    reaches the graded target and it is taken."""
     rec = ir["graded_range_choice"]
-    assert rec["met"] is False
+    assert rec["met"] is True
     assert rec["target_bits"] == 14.0
     assert rec["chosen"]["window_clocks"] == 512
     # the choice is still monotone and still the best available
@@ -178,34 +178,35 @@ def test_the_swing_overage_is_reported_at_the_top_level(ir):
 # ── and the model itself, both directions ────────────────────────────────
 def test_the_model_reproduces_the_column_the_entry_cites():
     """The numbers in the entry's own comment are the ones this produces."""
-    for window, delayed in ((64, 6.31), (128, 8.55), (256, 10.66),
-                            (512, 12.70)):
+    for window, delayed in ((64, 7.93), (128, 10.10), (256, 12.10),
+                            (512, 14.13)):
         got = R.achievable(window, 2, 0.2499, 1)
         assert got["bits"] == pytest.approx(delayed, abs=0.05), got["bits"]
 
 
-def test_the_model_PREFERS_the_delay_free_loop_and_the_harness_does_not():
-    """Pinned because it is the interesting failure, not in spite of it. The
-    recurrence says a delay-free loop is worth +1.5 bit at every window; the
-    ideal-element SPICE harness of the emitted topology, one variable, says
-    it is worth -7.4. A difference equation has no notion of WHICH PHYSICAL
-    INSTANT a decision is taken at, and this test exists so that anyone who
-    reads the model's preference finds the measurement beside it."""
+def test_the_model_no_longer_prefers_the_delay_free_loop():
+    """The recurrence used to say a delay-free loop was worth +1.5 bit; the
+    ideal-element SPICE harness of the emitted topology, one variable, said
+    -7.4. The +1.5 came from reading a delayed branch's decision one clock
+    before the transfer-phase strobe. Read after the transfer, the delayed
+    loop matches the harness and is no worse than the delay-free one. The
+    harness's -7.4 for a sampling-phase strobe stays pinned: a decision race
+    is not something a difference equation can see."""
     got1 = R.achievable(512, 2, 0.2499, 1)
     got0 = R.achievable(512, 2, 0.2499, 0)
-    assert got0["bits"] > got1["bits"] + 1.0, (got0["bits"], got1["bits"])
-    # and the harness, which is what the entry is built to:
+    assert abs(got0["bits"] - got1["bits"]) < 0.3, (got0["bits"], got1["bits"])
     harness_transfer, harness_sampling = 14.358, 6.946
+    assert abs(got1["bits"] - harness_transfer) < 0.3, got1["bits"]
     assert harness_transfer - harness_sampling > 7.0
 
 
 def test_the_model_reports_the_excursion_with_the_bits():
-    """The delay is what forces the small coefficient: at delay 1 the SECOND
-    integrator swings 4.0 of the half reference span, at delay 0 it swings
-    0.75 — the same loop, the same coefficient."""
+    """The excursion is reported per stage. With the post-transfer decision
+    the delayed loop swings like the delay-free one (the second integrator
+    under one half reference span at a=0.25), not 4x it."""
     d1 = R.achievable(512, 2, 0.2499, 1)
     d0 = R.achievable(512, 2, 0.2499, 0)
-    assert d1["peak_per_stage"][1] > 3.5
+    assert d1["peak_per_stage"][1] < 1.0
     assert d0["peak_per_stage"][1] < 1.0
 
 

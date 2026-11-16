@@ -21,10 +21,14 @@ WHAT IT RUNS, AND WHY THAT IS NOT A SIMULATION. The model is the same
 difference equation `analog_incremental_decimator` derives its weights from,
 with the same per-stage coefficient and the same feedback delay:
 
-    v[n]   = +1 if I_last > 0 else -1          (a 1-bit quantiser)
     I_s[n] = I_s[n-1] + a * (I_{s-1}[n-1] - d[n])
     I_0[n] = I_0[n-1] + a * (u[n]         - d[n])
     d[n]   = v[n - feedback_delay]
+    v[n]   = +1 if I_last > 0 else -1          (a 1-bit quantiser)
+
+`v[n]` reads `I_last[n-1]` for a delay-free branch and `I_last[n]` for a
+delayed one: a delayed branch samples a decision strobed in the
+charge-transfer phase, after that phase's transfer.
 
 Arithmetic only: no device, no PDK, no simulator. It answers "what can this
 RECURRENCE resolve", which is the ceiling every device below it is then held
@@ -45,18 +49,24 @@ So this module chooses between things a DIFFERENCE EQUATION can distinguish —
 how many clocks a window holds, how many integrators, what coefficient — and
 NOT between things only a waveform can. On the one occasion it was asked to,
 it preferred a delay-free loop by 1.5 bit and the harness measured the same
-change at MINUS 7.4. Its preference for a smaller feedback delay is recorded
-here as a known blind spot rather than removed, because the delay is still a
-real input to the WEIGHTS and the model must run the loop it is decoding.
+change at MINUS 7.4. That preference came from reading the quantiser BEFORE
+the transfer for a delayed branch, one clock earlier than the emitted
+strobe. MEASURED on the emitted netlist (60 us transient, TT): the
+quantiser's tail strobes 5.6 ns into the transfer, its decision follows the
+sign of the last integrator AFTER the transfer in 53 of 54 clocks (40 of 54
+before it), and the strobe-instant output is -0.286 x before + 1.178 x after
+(residual 1.25 mV). A delayed branch now carries that post-transfer decision,
+and the model reads 14.13 bit at N=512 where the ideal-element harness read
+14.358 (it read 12.70 before). A decision race the harness can show is still
+invisible here.
 
 IT REPORTS THE EXCURSION WITH THE BITS, and that is load-bearing: a
 coefficient that resolves better by driving the integrators past the supply
 has not resolved better, it has clipped. `peak_per_stage` is in units of the
 half reference span, so the declared budget
 `integrator_swing_fraction_of_vdd * vdd / 2 / (vref / 2)` is directly
-comparable. MEASURED: at a feedback delay of 1 the SECOND integrator peaks at
-2.95 for a=0.25 and 74.6 for a=0.5; at delay 0, at 0.74 and 3.49. The delay is
-what forces the small coefficient.
+comparable. MEASURED: at a=0.25 the SECOND integrator peaks at 0.67, at
+a=0.5 at 2.68 (feedback delay 1, post-transfer decision).
 
 THE TONE IS COPRIME WITH THE WINDOWS, from `analog_resolution_stimulus`'s own
 rule and never a second copy: a tone whose period in conversion windows is a
@@ -136,6 +146,9 @@ def _run(window: int, order: int, coeff: float, feedback_delay: int,
                 if abs(st[s]) > peak[s]:
                     peak[s] = abs(st[s])
             if feedback_delay:
+                # A delayed branch carries a decision strobed in the
+                # charge-transfer phase: it reads THIS transfer's result.
+                v = 1.0 if st[order - 1] > 0.0 else -1.0
                 pipe = pipe[1:] + [v]
             decoded += weights[k] * v
             truth += in_w[k] * u
@@ -368,6 +381,12 @@ def run_loop(window: int, b1: float, a: Sequence[float], c: Sequence[float],
             for s in range(order):
                 if abs(st[s]) > peak[s]:
                     peak[s] = abs(st[s])
+            if feedback_delay and loop_model is None and not feedforward:
+                # The CIFB quantiser reads the last integrator live and is
+                # strobed in the charge-transfer phase, so a delayed branch
+                # carries THIS transfer's result. A declared model or a
+                # sampled feed-forward summer keeps its own decision instant.
+                v = 1.0 if st[order - 1] > 0.0 else -1.0
             if feedback_delay:
                 pipe = pipe[1:] + [v]
             previous = v
