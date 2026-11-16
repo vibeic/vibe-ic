@@ -160,13 +160,13 @@ def _view():
                 {"name": '"y"', "wfc": "H", "events": [{"event": "H", "time": "'30ns'"}]}]}]}
 
 
-@pytest.mark.parametrize("problem", ["missing_cycles", "unknown_wfc", "duplicate_pin", "missing_events", "bad_biguint"])
+@pytest.mark.parametrize("problem", ["missing_cycles", "missing_wfc", "duplicate_pin", "missing_events", "bad_biguint"])
 def test_missing_or_ambiguous_native_data_never_becomes_zero(subject, problem):
     source, native = _document(), _view()
     if problem == "missing_cycles":
         native.pop("cycles")
-    elif problem == "unknown_wfc":
-        native["cycles"][0]["pins"][0]["wfc"] = "N"
+    elif problem == "missing_wfc":
+        native["cycles"][0]["pins"][0]["wfc"] = ""
     elif problem == "duplicate_pin":
         native["cycles"][0]["pins"].append(copy.deepcopy(native["cycles"][0]["pins"][0]))
     elif problem == "missing_events":
@@ -229,3 +229,21 @@ def test_native_reader_counts_an_extra_empty_vector(subject, tmp_path):
     assert report["measured"] is True, report
     assert report["errors"] > 0
     assert report["vectors"] == 1 and report["readback_vectors"] == 2
+
+
+def test_native_waveform_aliases_preserve_resolved_boolean_values(subject, tmp_path):
+    source, stil = _export(tmp_path, _document())
+    text, zeros = re.subn(r"\b0(?=\s*\{)", "A", stil.read_text())
+    text, ones = re.subn(r"\b1(?=\s*\{)", "B", text)
+    assert zeros and ones
+    text = _change_group_vector(text, "__openstil_inputs", lambda value: value.translate(str.maketrans("01", "AB")))
+    stil.write_text(text)
+    report = _measure(subject, tmp_path, source, stil)
+    assert report["measured"] is True, report
+    assert report["errors"] == 0
+
+
+def test_resolved_event_changes_are_errors_even_with_the_same_waveform_label(subject):
+    native = _view()
+    native["cycles"][0]["pins"][0]["events"][0]["event"] = "D"
+    assert subject.compare(_document(), native, period_ns=40, sample_ns=30)["errors"] > 0

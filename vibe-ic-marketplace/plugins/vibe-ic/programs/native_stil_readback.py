@@ -113,15 +113,18 @@ def compare(document, native, *, period_ns, sample_ns):
         pins = {}
         for pin in cycle["pins"]:
             name, wfc, events = _name(pin["name"]), pin["wfc"], pin["events"]
-            if name in pins or name not in declared or wfc not in {"0", "1", "L", "H"}:
+            if (name in pins or name not in declared or not isinstance(wfc, str)
+                    or len(wfc) != 1 or ord(wfc) <= 32):
                 raise ValueError("Unknown or ambiguous native waveform data")
             if not isinstance(events, list) or not events:
                 raise ValueError("No native evaluated events")
             normalized = [(event["event"], _time(event["time"])) for event in events]
-            target = ({"0": "D", "1": "U", "L": "L", "H": "H"}[wfc],
-                      Decimal(0) if declared[name] == "In" else sample)
-            errors += normalized != [target]
-            pins[name] = wfc
+            allowed = {"D", "U"} if declared[name] == "In" else {"L", "H"}
+            target_time = Decimal(0) if declared[name] == "In" else sample
+            errors += (len(normalized) != 1 or normalized[0][0] not in allowed
+                       or normalized[0][1] != target_time)
+            pins[name] = ({"D": "0", "U": "1", "L": "L", "H": "H"}.get(normalized[0][0])
+                          if len(normalized) == 1 else None)
         actual.append(pins)
     errors += abs(len(expected) - len(actual))
     for index in range(max(len(expected), len(actual))):
