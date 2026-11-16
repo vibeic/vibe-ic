@@ -90,7 +90,7 @@ def _time(value):
 
 
 def compare(document, native, *, period_ns, sample_ns):
-    """Count differing source scalar records and native timing/role records."""
+    """Count vector-count differences plus scalar, timing and role differences."""
     signals, expected = _source(document)
     if not isinstance(native, dict) or not all(isinstance(native.get(key), list) for key in ("signals", "cycles")):
         raise ValueError("Incomplete native parser result")
@@ -123,6 +123,7 @@ def compare(document, native, *, period_ns, sample_ns):
             errors += normalized != [target]
             pins[name] = wfc
         actual.append(pins)
+    errors += abs(len(expected) - len(actual))
     for index in range(max(len(expected), len(actual))):
         old = expected[index] if index < len(expected) else {}
         new = actual[index] if index < len(actual) else {}

@@ -209,3 +209,23 @@ def test_only_a_real_document_bound_grades_roundtrip_errors(subject, tmp_path, b
         result = engine.measure(checks, native.metrics, {}, {"requires_dft": True}, tmp_path)
         assert result[0]["status"] == status
         assert result[0]["limit"] == bound
+
+
+def test_an_extra_empty_native_vector_is_not_a_zero_error_roundtrip(subject):
+    native = _view()
+    native["cycles"].append({"period": "'40ns'", "pins": []})
+    result = subject.compare(_document(), native, period_ns=40, sample_ns=30)
+    assert result["errors"] > 0
+    assert result["vectors"] == 1 and result["readback_vectors"] == 2
+
+
+def test_native_reader_counts_an_extra_empty_vector(subject, tmp_path):
+    source, stil = _export(tmp_path, _document())
+    text = stil.read_text()
+    end = text.rfind("}")
+    assert end >= 0
+    stil.write_text(text[:end] + "V {}\n" + text[end:])
+    report = _measure(subject, tmp_path, source, stil)
+    assert report["measured"] is True, report
+    assert report["errors"] > 0
+    assert report["vectors"] == 1 and report["readback_vectors"] == 2
