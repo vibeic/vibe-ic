@@ -47,10 +47,12 @@ int main(int argc, char **argv) {
              << json(signal.getUsage()==STILSignal::In ? "In" : "Out") << '}';
     }
     const STILPattern *pattern=0;
-    for (STILBlock::ConstIterator i=document.constIterator(); i.isValid(); i.next()) {
-      if ((*i).getType()==STILEntity::Pattern) {
-        require(pattern==0, "Multiple exported patterns are unsupported");
-        pattern=&static_cast<const STILPattern &>(*i);
+    STILBlock::ConstIterator top=document.constIterator();
+    for (; top.isValid(); top.next()) {
+      if ((*top).getType()==STILEntity::Pattern) {
+        // Advancing a top-level OpenSTIL iterator releases this pattern body.
+        pattern=&static_cast<const STILPattern &>(*top);
+        break;
       }
     }
     require(pattern!=0, "No native pattern");
@@ -102,6 +104,9 @@ int main(int argc, char **argv) {
       } else {
         require(statement.getType()==STILEntity::Ann, "Unsupported pattern execution statement");
       }
+    }
+    for (top.next(); top.isValid(); top.next()) {
+      require((*top).getType()!=STILEntity::Pattern, "Multiple exported patterns are unsupported");
     }
     require(!COM_RC, "Native parser/evaluator reported errors");
     result << "]}\n";
