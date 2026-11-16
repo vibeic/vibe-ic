@@ -36,8 +36,8 @@ def _measure(project, slacks, target, declared_model=True):
 @pytest.mark.parametrize("slacks,target,expected_grade", [
     ([0.5, None, None], 33.33332, 100 / 3),
     ([0.5, 0.5, None], 66.66668, 200 / 3),
-    ([3.0], 33.33332, 100 / 3),
-    ([1.5], 66.66668, 200 / 3),
+    ([3.0], 33.33332, (1 / 3) * 100),
+    ([1.5], 66.66668, (2 / 3) * 100),
     ([0.5], 100, 100),
     ([0.5, None], 50, 50),
 ])
