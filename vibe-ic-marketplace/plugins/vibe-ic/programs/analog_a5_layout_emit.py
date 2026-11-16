@@ -5140,13 +5140,13 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         routing, cuts, pitch = route.lef_stack(lef_text)
         numbers = route.layer_numbers(maps[0].read_text())
         work = Path(stage.path)
-        probes = [tag for tag in ("a5probe", "a5probe_join") if (work / f"{tag}.mag").is_file()]
+        masters = sorted({cells[config_key(dev)]["cell"] for dev in devs})
         magic_run(stage, magicrc, "\n".join(
-            ["drc off"] + [line for tag in probes for line in (f"load {tag}", f"gds write {tag}.gds")]
+            ["drc off"] + [line for name in masters for line in (f"load {name}", f"gds write {name}.gds")]
             + ['puts "A5_DEVICES_OK"', "quit -noprompt"]), "a5devices", "A5_DEVICES_OK")
         rules = {"min_area_dbu2": int(geo.area_lam2[2] * (1000 // lam) ** 2 * 1.05),
                  "space_dbu": geo.metal_space("metal2") * (1000 // lam) + 10}
-        builder = route.MacroBuilder(kdb, [str(work / f"{tag}.gds") for tag in probes], numbers, routing, cuts, rules)
+        builder = route.MacroBuilder(kdb, [str(work / f"{name}.gds") for name in masters], numbers, routing, cuts, rules)
 
         def member(name):
             dev = by_name[name]
@@ -5300,7 +5300,7 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         'puts "A5_ROUTED_MAG_OK"', "quit -noprompt"]), "a5routedmag", "A5_ROUTED_MAG_OK")
     bdir.mkdir(parents=True, exist_ok=True)
     for mag in sorted(work.glob("*.mag")):
-        if mag.stem in ("a5probe", "a5probe_join"):
+        if mag.stem in ("a5probe", "a5probe_join", "a5probe_fold"):
             continue
         target = "layout.mag" if mag.stem == blockname else mag.name
         ok, detail = stage.get(mag.name, bdir / target)
@@ -5454,6 +5454,8 @@ def emit_block(project: Path, block: str, stage: Stage, magicrc: str,
         pins_basis["core_pg"]["snapshot"] = str(snapshot.relative_to(project))
     report["max_row_width_um"] = args.max_row_width_um
     if args.floorplan:
+        devs, report["resistor_folds"] = fold_tall_resistors(
+            stage, magicrc, devs, cells, lam, facts)
         return _emit_native_routed(project, block, blockname, stage, magicrc, facts, args, devs,
                                    ports, cells, pin_spec, json.loads(args.floorplan), report, bdir,
                                    lam, geo, refuse)
