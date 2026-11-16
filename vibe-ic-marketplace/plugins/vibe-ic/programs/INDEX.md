@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 698
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 698)
+- **Total programs (excluding helpers / shims):** 699
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 699)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 697 |
+| `any` | 698 |
 
 ## Alphabetical listing
 
@@ -544,6 +544,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `provider_bond_pad_edge` | any | — | Read-only provider assembly measurement, consumed by its existing precheck. |
 | `psi5_protocol_synth` | any | — | Peripheral Sensor Interface 5 (PSI5) protocol synth helper. |
 | `psm_activity_current` | any | — | Prepare native OpenSTA window-power commands for PSM instance currents. |
+| `psm_activity_interval` | any | — | Retain operating activity after the input-declared initial reset release. |
 | `psm_native_capacitance` | any | — | Prepare ngspice rail-admittance decks from native routed and PDK inputs. |
 | `psm_native_pg_characterization` | any | — | Characterize native cell supply pins with ngspice, without a power split. |
 | `psm_pg_current` | any | — | Replay multi-supply cells and map native branch charge onto PSM windows. |
@@ -750,7 +751,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (697 programs)
+### `any` (698 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1270,6 +1271,7 @@ _(no programs in this group)_
 - `provider_bond_pad_edge` — Read-only provider assembly measurement, consumed by its existing precheck.
 - `psi5_protocol_synth` — Peripheral Sensor Interface 5 (PSI5) protocol synth helper.
 - `psm_activity_current` — Prepare native OpenSTA window-power commands for PSM instance currents.
+- `psm_activity_interval` — Retain operating activity after the input-declared initial reset release.
 - `psm_native_capacitance` — Prepare ngspice rail-admittance decks from native routed and PDK inputs.
 - `psm_native_pg_characterization` — Characterize native cell supply pins with ngspice, without a power split.
 - `psm_pg_current` — Replay multi-supply cells and map native branch charge onto PSM windows.
