@@ -3647,16 +3647,20 @@
             "when": "assembly_only",
             "tool": {
               "kind": "adapter",
-              "program": "si_signoff_timing_aware.py",
-              "function": null,
-              "gap": "Native invocation must be adapted without the old acceptance wrappers."
+              "adapter": "physical_state",
+              "step": "candidate_signal_integrity",
+              "steps": ["Vyges.StaSi"],
+              "imports": ["vyges_sta_si_step"]
             }
           },
           {
             "when": "ic or hard_ip",
             "tool": {
-              "kind": "native_report",
-              "from": "post_route_timing_repair"
+              "kind": "adapter",
+              "adapter": "physical_state",
+              "step": "candidate_signal_integrity",
+              "steps": ["Vyges.StaSi"],
+              "imports": ["vyges_sta_si_step"]
             }
           },
           {
@@ -3672,7 +3676,7 @@
       },
       "checks": [
         {
-          "metric": "timing__setup__ws",
+          "metric": "vyges__timing__setup__ws",
           "operator": ">=",
           "limit": 0,
           "source": {
@@ -3681,7 +3685,7 @@
           "when": "(ic or hard_ip) and digital_physical"
         },
         {
-          "metric": "timing__hold__ws",
+          "metric": "vyges__timing__hold__ws",
           "operator": ">=",
           "limit": 0,
           "source": {
