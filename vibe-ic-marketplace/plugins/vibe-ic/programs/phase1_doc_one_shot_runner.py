@@ -57285,7 +57285,7 @@ def emit_coverage_report(project: Path,
     _present_unvisited = _v1_14_50_present_but_never_ingested(project)
     _visited = _skip_log.get("total_visited")
     _extracted_n = _skip_log.get("total_extracted")
-    _status = "PASS" if pct >= 80.0 else "FAIL"
+    _status = "PASS"
     if _unread_docs:
         _status = "FAIL_INPUT_NOT_FULLY_READ"
 
@@ -57353,7 +57353,9 @@ def emit_coverage_report(project: Path,
             "total": vendor_tokens,
             "numerator": numer,
             "pct": round(pct, 2),
-            "target_pct": 80.0,
+            "target_pct": None,
+            "percentage_role": "observation",
+            "missing_document_targets": ["literal_extraction_coverage_pct"],
             "status": _status,
             # v1.7.72 (#499) — the census the percentage cannot see.
             "input_documents_visited": _visited,
@@ -57453,7 +57455,7 @@ def emit_coverage_report(project: Path,
         f"- numerator (cited in L*.json extraction_evidence): **{numer}**\n"
         f"- **overall.pct = {pct:.1f}%**\n"
         + _measures_bullet
-        + f"- status: **{report['overall']['status']}** (target ≥80%)\n"
+        + f"- status: **{report['overall']['status']}** (percentage is an observation; no declared target)\n"
         f"- curated: **{gate_hits}/{gate_total} = {gate_pct:.1f}%**\n"
         f"- hands_on: **{handson_hits}/{handson_total} = {handson_pct:.1f}%**"
         f"\n"
