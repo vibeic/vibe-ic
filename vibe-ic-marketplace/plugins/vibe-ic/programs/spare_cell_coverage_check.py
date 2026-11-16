@@ -143,7 +143,7 @@ def evaluate_coverage(spare_plan: dict,
             placed = int(placed)
         except (TypeError, ValueError):
             placed = 0
-        actual = round(count / placed, 6) if placed > 0 else 0.0
+        actual = count / placed if placed > 0 else 0.0
     if actual is None:
         actual = 0.0
 
@@ -167,9 +167,9 @@ def evaluate_coverage(spare_plan: dict,
     if count <= 0:
         reasons.append("no spare cells inserted (count == 0)")
     return {
-        "target_density": round(tgt, 6) if tgt is not None else None,
+        "target_density": tgt,
         "missing_document_targets": ["spare_density_fraction", "spare_distribution"] if tgt is None else ["spare_distribution"],
-        "actual_density": round(actual, 6),
+        "actual_density": actual,
         "count": count,
         "distinct_positions": n_distinct,
         "distribution_fraction": n_distinct / total if total else None,
