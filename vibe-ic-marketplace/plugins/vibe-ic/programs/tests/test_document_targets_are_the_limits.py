@@ -204,7 +204,7 @@ def test_native_spice_row_is_decided_by_setup_not_correlation(tmp_path):
                   {'spice_setup_violations': 1})['status'] == 'FAIL'
 
 
-def test_sdd_default_model_is_diagnostic_and_document_model_is_compared(tmp_path, monkeypatch):
+def test_sdd_default_and_declared_margin_do_not_supply_native_coverage(tmp_path, monkeypatch):
     import flow_atpg as adapter
     import sdd_atpg_run as producer
     source = tmp_path / 'reports/phase2/dft/path_delay_coverage.json'
@@ -224,8 +224,9 @@ def test_sdd_default_model_is_diagnostic_and_document_model_is_compared(tmp_path
     assert any(o['metric'] == 'diagnostic_sdd_model' and o['status'] == 'OBSERVED' for o in row['observations'])
     declare(tmp_path, sdd_graded_fault_coverage={'min': 90}, sdd_margin_fraction=.05)
     result = adapter.small_delay(tmp_path, directory, config={'CLOCK_PORT': 'clk', 'DESIGN_NAME': 'unit'})
-    assert result['metrics']['sdd_graded_fault_coverage'] == 70
-    assert finish(tmp_path, 'small_delay_defect_atpg', result['metrics'])['status'] == 'FAIL'
+    assert result['metrics']['sdd_slack_weighted_coverage_pct'] == 70
+    assert 'sdd_graded_fault_coverage' not in result['metrics']
+    assert finish(tmp_path, 'small_delay_defect_atpg', result['metrics'])['status'] == 'NOT_MEASURED'
 
 
 @pytest.mark.parametrize('setup,status', [('PASS', 'PASS'), ('FAIL', 'FAIL')])
