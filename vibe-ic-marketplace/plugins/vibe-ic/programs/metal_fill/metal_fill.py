@@ -635,9 +635,9 @@ def fill_layer(ly, top, spec, wd, max_passes, fill_dt, grid_dbu):
     return {
         "name": spec["name"],
         "target": target, "max": maxd,
-        "density_before": round(d_before, 4), "density_after": round(d_after, 4),
-        "worst_window_before": round(worst_before, 4),
-        "worst_window_after": round(worst_after, 4),
+        "density_before": d_before, "density_after": d_after,
+        "worst_window_before": worst_before,
+        "worst_window_after": worst_after,
         "reached": bool(worst_after >= target - 1e-9),
         "over_max": bool(d_after > maxd + 1e-9),
         "passes": len(pitches), "pitch_um": pitches,
