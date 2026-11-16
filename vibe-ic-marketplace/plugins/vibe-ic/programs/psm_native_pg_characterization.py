@@ -145,6 +145,10 @@ def characterize(native_directory, liberty, activity, instance, directory, run,
             opposite = 0.0 if voltage else high_voltage(pin)
             source = f"PULSE({voltage:.17g} {opposite:.17g} {period:.17g} {rise:.17g} {fall:.17g} {period:.17g} {4 * period:.17g})"
         base += f"Vinput{index} {nodes[pin]} 0 {source}\n"
+        if replay and terminals[pin]["net"] in rail_volts:
+            rails.append({"pin": pin, "source": f"Vinput{index}", "voltage_v": voltage,
+                          "connected_native_net": terminals[pin]["net"],
+                          "native_signal_supply_binding": True})
     base += "Xcell " + " ".join(nodes[pin] for pin in ports) + " " + master + "\n"
     if replay:
         for index, (pin, capacitance) in enumerate(replay["loads_f"].items()):

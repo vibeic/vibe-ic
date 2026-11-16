@@ -90,9 +90,13 @@ def replay_inputs(native, library, activity, instance, profile=None):
         values = histories.get(pin, [])
         a = pins[pin]
         related = a.get('related_power_pin')
-        if related not in supplies:
+        net = terminals[pin]
+        if net in rails:
+            high = rails[net]
+        elif related not in supplies:
             raise StepException(f'NOT_MEASURED: native Liberty gives no signal supply for {instance}/{pin}')
-        high = volts[supplies[related].get('voltage_name', related)]
+        else:
+            high = volts[supplies[related].get('voltage_name', related)]
         points[pin] = [(0.0, high if values[0][1] == '1' else 0.0)]
         for time, bit in values[1:]:
             edge = 'rise' if bit == '1' else 'fall'
@@ -183,3 +187,31 @@ def characterize_currents(native, cells, activity, profile, nets, directory, vol
     files = write_current_files(results, nets, directory, voltage)
     (directory / 'current-files.json').write_text(json.dumps(files, indent=2) + '\n')
     return files
+
+
+def merge_current_tcl(files, base, directory):
+    """Append native PG samples using the same Tcl time grid as OpenSTA/PSM."""
+    script, mapping = '', {}
+    quote = TclUtils.escape
+    for index, (net, paths) in enumerate(files.items()):
+        destination = Path(directory) / f'instance-current-{index}.txt'
+        mapping[net] = str(destination)
+        script += f'''
+file copy -force {quote(str(base))} {quote(str(destination))}
+set extra [open {quote(paths['current'])} r]
+set combined [open {quote(str(destination))} a]
+set counts {{}}
+while {{[gets $extra line] >= 0}} {{
+    lassign $line name raw_begin raw_end amperes
+    if {{![dict exists $counts $name]}} {{dict set counts $name 0}}
+    set index [dict get $counts $name]
+    puts $combined [format "%s %.17g %.17g %.17g" $name [expr {{$index * $native_dt}}] [expr {{($index + 1) * $native_dt}}] $amperes]
+    dict incr counts $name
+}}
+dict for {{name count}} $counts {{
+    if {{$count != $::env(_VIBEIC_ACTIVITY_STEPS)}} {{error "Incomplete native PG current samples for $name"}}
+}}
+close $extra
+close $combined
+'''
+    return script, mapping

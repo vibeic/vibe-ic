@@ -198,20 +198,14 @@ class TransientIR(OpenROADStep):
                 waveform, activity["scope"], float(voltage), period,
                 100 if steps is None else steps, Path(self.step_dir), **options)
             if pg_cells:
-                from psm_pg_current import characterize_currents
+                from psm_pg_current import characterize_currents, merge_current_tcl
                 from librelane.common import TclUtils
                 nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
                 files = characterize_currents(native_directory, pg_cells, dict(activity, vcd=str(waveform)),
                     profile, nets, Path(self.step_dir) / "per_supply", float(voltage), self.run_subprocess)
-                mapping = []
-                for index, (net, paths) in enumerate(files.items()):
-                    destination = Path(self.step_dir) / f"instance-current-{index}.txt"
-                    mapping += [TclUtils.escape(net), TclUtils.escape(str(destination))]
-                    profile_script += f"\nfile copy -force {TclUtils.escape(str(Path(self.step_dir) / 'instance-current.txt'))} {TclUtils.escape(str(destination))}\n"
-                    profile_script += (f"set extra [open {TclUtils.escape(paths['current'])} r]\n"
-                        f"set combined [open {TclUtils.escape(str(destination))} a]\n"
-                        "puts -nonewline $combined [read $extra]\nclose $extra\nclose $combined\n")
-                env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(mapping)
+                merge_script, mapping = merge_current_tcl(files, Path(self.step_dir) / "instance-current.txt", self.step_dir)
+                profile_script += merge_script
+                env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(TclUtils.escape(item) for pair in mapping.items() for item in pair)
                 env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
                     TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
                 profile["per_supply"] = files

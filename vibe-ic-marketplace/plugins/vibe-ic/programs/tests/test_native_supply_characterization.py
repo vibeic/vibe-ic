@@ -57,6 +57,9 @@ $enddefinitions $end
             terminals.write_text(terminals.read_text() + "unit\tCELL\tQ\tSIGNAL\tout\n")
             with (native / "pin-conditions.tsv").open('a') as stream:
                 stream.write("unit/Q\t0\t0\t2e-12\t1e-12\n")
+        if replay == "rail-tied":
+            terminals.write_text(terminals.read_text().replace("SIGNAL\tunused", "SIGNAL\tio"))
+            cells.write_text(cells.read_text().replace(".ends", "R3 A G 1000\n.ends"))
         output.mkdir()
         return characterize_currents(native, {"unit": {"library": str(library)}},
             {"vcd": str(waveform), "scope": "unit/dut"}, {"duration_s": "1e-8", "windows": 10},
@@ -89,6 +92,23 @@ def test_native_activity_replay_maps_pin_charge_to_distinct_grid_files(tmp_path)
     assert io[-2][2] == pytest.approx(3.3 / 2000, rel=1e-3)
     assert ground[-2][2] == pytest.approx(core[-2][2] + io[-2][2], rel=1e-3)
     assert core[0][0] == 0 and core[-1][1] == pytest.approx(1e-8)
+    if shutil.which('openroad'):
+        from psm_pg_current import merge_current_tcl
+        base = tmp_path / 'base-current.txt'
+        base.write_text('single 0 1e-8 0.0005\n')
+        script, mapping = merge_current_tcl(files, base, tmp_path)
+        command = tmp_path / 'merge.tcl'
+        command.write_text('set native_dt 1e-9\nset ::env(_VIBEIC_ACTIVITY_STEPS) 10\n' + script)
+        native = subprocess.run(['openroad', '-exit', str(command)], capture_output=True, text=True)
+        (tmp_path / 'native-merge.log').write_text(native.stdout + native.stderr)
+        assert native.returncode == 0, native.stdout + native.stderr
+        for net in files:
+            merged = Path(mapping[net]).read_text().splitlines()
+            assert merged[0] == 'single 0 1e-8 0.0005'
+            assert len(merged) == 11
+            assert merged[-1].split()[0] == 'unit'
+            assert float(merged[-1].split()[-1]) == windows(net)[-1][2]
+
 
 
 @pytest.mark.skipif(not shutil.which("ngspice"), reason="native ngspice required")
@@ -98,3 +118,14 @@ def test_native_replay_charges_external_load_without_duplicating_intrinsic_capac
     windows = [list(map(float, row.split()[1:])) for row in Path(files['core']['current']).read_text().splitlines()]
     charge = sum((end - begin) * current for begin, end, current in windows)
     assert charge == pytest.approx(2e-12 * 1.8, rel=1e-3)
+
+
+@pytest.mark.skipif(not shutil.which("ngspice"), reason="native ngspice required")
+def test_native_grid_binding_overrides_signal_voltage_and_includes_tied_signal_current(tmp_path):
+    from pathlib import Path
+    files = native_resistors(tmp_path, replay="rail-tied")
+    def current(net):
+        return float(Path(files[net]['current']).read_text().splitlines()[-2].split()[-1])
+    assert current('core') == pytest.approx(1.8 / 4300, rel=1e-3)
+    assert current('io') == pytest.approx(3.3 / 2000 + 3.3 / 1000, rel=1e-3)
+    assert current('ground') == pytest.approx(current('core') + current('io'), rel=1e-3)
