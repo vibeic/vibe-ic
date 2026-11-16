@@ -71,6 +71,15 @@ def test_capacitor_dimensions_do_not_replace_the_chip_boundary(tmp_path):
 def test_explicit_chip_dimensions_still_convert_millimeters():
     result = runner._v1_6_295_extract_tapeout_metadata('Chip dimensions are 1.8 x 1.6 mm.')
     assert result['die_size_um'] == [1800, 1600]
+    assert result['die_dimensions_evidence'] == '1.8 x 1.6 mm'
+
+
+@pytest.mark.parametrize('text', [
+    'The hard limit is 1.8 x 1.6 mm for the outer die.',
+    'The implementation occupies a 1.8 x 1.6 mm chip.',
+])
+def test_die_owner_can_follow_the_dimensions(text):
+    assert runner._v1_6_295_extract_tapeout_metadata(text)['die_size_um'] == [1800, 1600]
 
 
 @pytest.mark.parametrize('text', [
