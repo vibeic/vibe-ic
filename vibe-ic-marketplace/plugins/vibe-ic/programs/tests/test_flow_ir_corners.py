@@ -321,3 +321,16 @@ def test_authored_hook_without_native_power_record_keeps_native_behavior(setup, 
     step.config["OPENROAD_POST_READ_TCL_FILE"] = str(hook)
     step.run(object())
     assert len(calls) == len(step.config["STA_CORNERS"])
+
+
+@pytest.mark.parametrize("watts", [0.0, 0.0019])
+def test_complete_native_child_power_keeps_every_corner_measurable(setup, tmp_path, watts):
+    from flow_macro_views import native_macro_power_input
+
+    step, calls, _ = setup
+    metrics = {"power__total__corner:" + corner: watts for corner in step.config["STA_CORNERS"]}
+    hook = native_macro_power_input(tmp_path, {"tile": {"metrics": metrics}},
+                                    {"tile": {"instances": {"u_tile": {}}}})
+    step.config["OPENROAD_POST_READ_TCL_FILE"] = str(hook)
+    step.run(object())
+    assert len(calls) == len(step.config["STA_CORNERS"])
