@@ -962,6 +962,28 @@ def macro_views(project, directory, tool, commands, route=None):
     return read_native_views(project, directory, commands, result) if report["rc"] == 0 else result
 
 
+def physical_state(project, directory, tool, commands, route, *, state=None, config=None):
+    """Execute native physical steps on the supplied or previously emitted State."""
+    from flow_native_analog_die import _earlier_state, _native
+
+    try:
+        if state is None:
+            state, config = _earlier_state(project, tool['step'])
+        if state is None:
+            return commands.result(detail='No earlier native physical State was produced for extraction.')
+        if not config:
+            return commands.result(detail='The native State has no accompanying PDK/tool configuration.')
+        if 'OpenROAD.RCX' in tool.get('steps', []) and not config.get('RCX_RULESETS'):
+            return commands.result(detail='No PDK RCX_RULESETS configured; native parasitic extraction has not run.')
+        result = _native(project, directory, tool, route, state, config)
+        return {'ran': result['native_ran'], 'exit_code': result.get('exit_code'),
+                'metrics': result.get('metrics', {}), 'reports': result.get('outputs', []),
+                'native_steps': result.get('native_steps', []),
+                'tool_seconds': result.get('tool_seconds', 0), 'detail': result['detail']}
+    except (ImportError, OSError, ValueError, KeyError) as exc:
+        return commands.result(detail=str(exc))
+
+
 def technology(project, directory, tool, commands):
     from flow109_technology_qualification import execute
     return execute(project, directory)
@@ -1241,6 +1263,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if tool.get("adapter") == "dfm":
         from dfm_screen_check import execute as dfm
         return dfm(project, work, tool, route, state=state, config=config)
+    if tool.get("adapter") == "physical_state":
+        return physical_state(project, work, tool, commands, route, state=state, config=config)
     if tool.get("adapter") == "ir_drop":
         from flow_ir_corners import execute as ir_drop
         return ir_drop(project, work, tool, route, state=state, config=config)
