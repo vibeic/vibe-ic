@@ -3682,7 +3682,7 @@ def run_audit(project: Path, run_spice: bool = True,
                     rule='SPICE_STA_' + kind,
                     severity='INFO' if kind == 'CORRELATED' else 'ERROR',
                     message=f"Current path: SPICE={row['spice_ns']}ns vs STA={row['sta_ns']}ns; "
-                            f"native tolerance={row.get('tolerance_pct')}%"))
+                            f"plugin-derived Liberty-grid tolerance={row.get('tolerance_pct')}%"))
         # Step 30 declares critical-path correlation AND analog coverage.
         # Keep the existing coverage check behind current correlation binding.
         result.summary['analog'] = check_analog_coverage(project, result.findings)
