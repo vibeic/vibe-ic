@@ -511,14 +511,14 @@ def derive_si(project, data, root):
         raise api().Refusal("SI_TIMING_NOT_MEASURED", "declared interface timing metrics unavailable")
     screen = run_si_signoff_timing_aware(local(project, spec["spef"]), root / "timing.json",
                                        vdd_v=spec["vdd_v"], noise_margin_mv=spec["noise_margin_mv"])
-    failed = screen.get("delta_delay_verdict") == "FAIL"
+    failed = False
     for iface in interfaces:
         for metric in iface["metrics"].values():
             failed |= ("min" in metric and metric["measured"] < metric["min"]) or (
                        "max" in metric and metric["measured"] > metric["max"])
-    return {"interfaces": interfaces, "coverage": {"timing": "MEASURED", "noise": "NOT_MEASURED", "crosstalk": "ADVISORY"},
+    return {"interfaces": interfaces, "coverage": {"timing": "MEASURED", "noise": "NOT_MEASURED", "crosstalk": "NOT_MEASURED"},
             "verdict": "FAIL" if failed else "NOT_MEASURED", "all_interfaces_clean": False,
-            "native_screen": screen, "blockers": ["receiver/noise coverage NOT_MEASURED; capacitive crosstalk screen ADVISORY"]}
+            "plugin_estimates": screen, "blockers": ["receiver/noise and native crosstalk-delay NOT_MEASURED; plugin estimates do not decide timing"]}
 
 
 def produce(project, top, container):

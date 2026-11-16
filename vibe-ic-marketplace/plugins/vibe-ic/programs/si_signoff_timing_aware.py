@@ -737,17 +737,7 @@ def score_si_timing_aware(
 
 
 # ===========================================================================
-# The coupling-based DELTA-DELAY screen  (a GENUINE PASS/FAIL/ADVISORY verdict)
-# ===========================================================================
-# Distinct from the crosstalk-NOISE screen above (a glitch on a quiet victim).
-# Delta-delay is a TIMING effect: when an aggressor switches OPPOSITE to a
-# victim WHILE the victim is transitioning, the coupling cap is Miller-
-# multiplied (up to ~2x), which SLOWS the victim edge -> adds delay to the
-# arrival at the victim's endpoint -> can push that path's setup slack NEGATIVE.
-# Unlike the noise screen (which over-claims on driven nets and is therefore
-# always ADVISORY), delta-delay CAN be PROVEN into a real FAIL when a slack
-# basis is available: a net whose coupled delta-delay exceeds its path slack
-# is a genuine setup finding, not a forced 0.
+# Plugin delta-delay estimates are diagnostics, not native SI measurements.
 DELTA_DELAY_MILLER_FACTOR = 2.0   # worst-case opposite-switching Miller factor
 
 
@@ -759,40 +749,11 @@ def score_delta_delay(
     miller_factor: float = DELTA_DELAY_MILLER_FACTOR,
     overlap_guard_ns: float = 0.0,
 ) -> dict:
-    """Coupling-based delta-delay screen -> a GENUINE PASS/FAIL/ADVISORY verdict.
+    """Estimate coupling delay from nominal STA/SPEF inputs without grading it.
 
-    Per coupling PAIR (aggressor a, victim v) whose switching windows OVERLAP:
-
-        ratio_v = Cc / (Cc + Cg_victim)          # coupled fraction of victim load
-        delta_t = (miller_factor - 1) * ratio_v * slew_victim    # ns, >= 0
-
-    Physical basis (lumped, disclosed): the victim edge time ~ R_drv * C_total,
-    captured by its slew. An opposite-switching aggressor raises the effective
-    coupling from ~1x Cc (already in the quiescent arrival) to ~miller_factor x
-    Cc, i.e. an EXTRA (miller_factor-1)*Cc of load, a (miller_factor-1)*ratio_v
-    fractional load increase, which lengthens the transition ~proportionally ->
-    the extra delay is (miller_factor-1)*ratio_v*slew_victim. With the default
-    miller_factor=2.0 the increment is ratio_v*slew_victim (a conservative
-    screen bound).
-
-    A pair is a PROVEN FINDING (setup pushout) iff:
-        windows overlap  AND  the victim net has a known path slack  AND
-        delta_t > slack_victim          (the delta-delay pushes it negative)
-
-    Verdict (delta_delay_verdict):
-      FAIL      >=1 pair pushes a path negative (proven with a real slack basis).
-      PASS      a slack basis WAS available for the coupled/overlapping nets AND
-                every overlapping pair's delta_t stays within slack (the timing
-                margin covers the worst modelled delta-delay). Non-vacuous: PASS
-                requires at least one overlapping pair to have been slack-checked.
-      ADVISORY  no slack basis for the coupled nets (older OpenSTA build, or no
-                overlapping coupled pair had slack) -> cannot PROVE a push-
-                negative; the decoupled-safe pairs are still reported. This is
-                the honest §4.05 outcome, NOT a forced 0 that hides risk.
-
-    §4.05: a forced-0 that hides a real coupling risk is dishonest; here a real
-    over-slack delta-delay always surfaces as FAIL, and inability to prove is
-    ADVISORY (never silently PASS)."""
+    delta_t = (miller_factor-1) * Cc/(Cc+Cg_victim) * slew_victim.
+    Neither this delay nor nominal slack minus it is a native SI solve.
+    """
     sp = spef if isinstance(spef, dict) else parse_spef(spef)
     tj = timing if isinstance(timing, dict) else load_timing_json(timing)
 
@@ -815,8 +776,8 @@ def score_delta_delay(
         rec = net_windows.get(net)
         return float(rec["slew"]) if rec else 0.0
 
-    findings: List[dict] = []          # PROVEN push-negative (FAIL drivers)
-    watch: List[dict] = []             # over-slack-ambiguous / near-margin advisory
+    findings: List[dict] = []
+    watch: List[dict] = []
     pairs_overlapping = 0
     pairs_decoupled = 0
     pairs_slack_checked = 0
@@ -850,23 +811,22 @@ def score_delta_delay(
                 "cg_victim": round(cg_v, 6),
                 "coupled_ratio": round(ratio_v, 4),
                 "victim_slew_ns": round(slew_v, 4),
-                "delta_delay_ns": round(delta_t, 4),
+                "estimated_delta_delay_ns": round(delta_t, 4),
                 "victim_slack_ns": (round(slack_v, 4)
                                     if slack_v is not None else None),
             }
             if slack_v is None:
-                # cannot prove a push-negative without a slack basis
-                entry["status"] = "unprovable_no_slack"
+                entry["status"] = "no_nominal_slack"
                 watch.append(entry)
                 continue
             pairs_slack_checked += 1
             post_slack = slack_v - delta_t
-            entry["post_coupling_slack_ns"] = round(post_slack, 4)
+            entry["estimated_post_coupling_slack_ns"] = round(post_slack, 4)
             if post_slack < 0.0:
-                entry["status"] = "push_negative"
+                entry["status"] = "estimated_negative_slack"
                 entry["note"] = (
-                    "coupled delta-delay exceeds path slack -> setup pushout "
-                    "(PROVEN with the STA slack basis)")
+                    "Plugin estimated delay exceeds nominal STA slack; "
+                    "native crosstalk-delay is not measured.")
                 findings.append(entry)
             elif delta_t > 0 and post_slack < 0.5 * max(slack_v, 1e-9):
                 entry["status"] = "eroded_margin"
@@ -874,32 +834,16 @@ def score_delta_delay(
                                  "(advisory watch, not a proven failure)")
                 watch.append(entry)
 
-    findings.sort(key=lambda e: e.get("post_coupling_slack_ns", 0.0))
-    watch.sort(key=lambda e: -e["delta_delay_ns"])
-
-    if findings:
-        verdict = "FAIL"
-    elif pairs_slack_checked > 0:
-        verdict = "PASS"
-    else:
-        verdict = "ADVISORY"
+    findings.sort(key=lambda e: e.get("estimated_post_coupling_slack_ns", 0.0))
+    watch.sort(key=lambda e: -e["estimated_delta_delay_ns"])
 
     return {
-        "tool": "opensta-spef-coupling-delta-delay-screen",
-        "mode": "signal_integrity_delta_delay",
+        "source": "plugin_formula",
+        "mode": "signal_integrity_delta_delay_estimates",
         "scope": (
-            "Coupling-based delta-delay screen: a Miller-multiplied coupling "
-            "cap on an overlapping aggressor slows the victim edge and can push "
-            "the victim path's setup slack negative. This is a GENUINE verdict "
-            "-- FAIL when a net's modelled delta-delay exceeds its STA path "
-            "slack (proven push-negative), PASS when a slack basis exists and "
-            "covers the worst modelled delta-delay, ADVISORY when no slack "
-            "basis is available (cannot prove). It is a LUMPED estimate "
-            "(delta_t=(MF-1)*Cc/(Cc+Cg)*slew), NOT a full RLC(K) / CCS-Noise "
-            "commercial SI-timing sign-off, and does not claim commercial "
-            "equivalence. §4.05: a real over-slack coupling risk always "
-            "surfaces (never a forced 0); inability to prove is ADVISORY, "
-            "never a silent PASS."),
+            "Plugin estimates from nominal OpenSTA slew/slack and SPEF capacitance. "
+            "These numbers are not native crosstalk-delay measurements and do not "
+            "decide PASS/FAIL against timing limits. Native SI remains NOT_MEASURED."),
         "method": (
             "delta_t = (miller_factor-1) * Cc/(Cc+Cg_victim) * slew_victim, "
             "evaluated only for aggressor/victim pairs whose STA switching "
@@ -911,13 +855,11 @@ def score_delta_delay(
         "pairs_overlapping": pairs_overlapping,
         "pairs_decoupled_by_window": pairs_decoupled,
         "pairs_slack_checked": pairs_slack_checked,
-        "max_delta_delay_ns": round(max_delta_t_ns, 4),
-        "violations_count": len(findings),
-        "violations": findings[:200],
+        "max_estimated_delta_delay_ns": round(max_delta_t_ns, 4),
+        "estimated_negative_slack_count": len(findings),
+        "estimated_negative_slack": findings[:200],
         "watchlist_count": len(watch),
         "watchlist": watch[:100],
-        "delta_delay_verdict": verdict,
-        "verdict": verdict,
     }
 
 
@@ -1196,24 +1138,21 @@ def _render_rpt(v: dict, spef_path: str, timing_path: str) -> str:
     if dd is not None:
         lines += [
             "#",
-            "# --- COUPLING DELTA-DELAY screen (GENUINE PASS/FAIL/ADVISORY) ---",
-            "# A Miller-multiplied coupling cap on an OVERLAPPING aggressor slows the",
-            "# victim edge; delta_t=(MF-1)*Cc/(Cc+Cg)*slew is compared to the victim",
-            "# net's STA path slack. FAIL = proven push-negative; PASS = slack basis",
-            "# covers the worst delta-delay; ADVISORY = no slack basis (cannot prove).",
+            "# --- Coupling delta-delay plugin estimates, not native measurements ---",
+            "native_crosstalk_delay_status: NOT_MEASURED",
             f"delta_delay_miller_factor: {dd['miller_factor']}",
             f"delta_delay_pairs_overlapping: {dd['pairs_overlapping']}",
-            f"delta_delay_pairs_decoupled (SAFE): {dd['pairs_decoupled_by_window']}",
+            f"delta_delay_pairs_decoupled: {dd['pairs_decoupled_by_window']}",
             f"delta_delay_pairs_slack_checked: {dd['pairs_slack_checked']}",
-            f"delta_delay_max_ns: {dd['max_delta_delay_ns']}",
-            f"delta_delay_violations_count: {dd['violations_count']}",
-            f"delta_delay: {dd['delta_delay_verdict']}",
+            f"max_estimated_delta_delay_ns: {dd['max_estimated_delta_delay_ns']}",
+            f"estimated_negative_slack_count: {dd['estimated_negative_slack_count']}",
         ]
-        for e in dd.get("violations", [])[:20]:
+        for e in dd.get("estimated_negative_slack", [])[:20]:
             lines.append(
-                f"#   VIOLATION victim={e['victim']} aggressor={e['aggressor']} "
-                f"delta={e['delta_delay_ns']}ns slack={e['victim_slack_ns']}ns "
-                f"post_slack={e.get('post_coupling_slack_ns')}ns")
+                f"#   PLUGIN ESTIMATE victim={e['victim']} aggressor={e['aggressor']} "
+                f"estimated_delta={e['estimated_delta_delay_ns']}ns "
+                f"nominal_slack={e['victim_slack_ns']}ns "
+                f"estimated_post_slack={e.get('estimated_post_coupling_slack_ns')}ns")
     if high:
         lines.append("#")
         lines.append("# --- HIGH watch-list (overlap AND gated bound > margin; ADVISORY, "
@@ -1252,11 +1191,9 @@ def run_si_signoff_timing_aware(
         sp, tj,
         vdd_v=vdd_v, noise_margin_mv=noise_margin_mv,
     )
-    # The GENUINE coupling-based delta-delay verdict (PASS/FAIL/ADVISORY),
-    # distinct from the always-advisory noise screen above.
     dd = score_delta_delay(sp, tj, vdd_v=vdd_v)
     verdict["delta_delay"] = dd
-    verdict["delta_delay_verdict"] = dd["delta_delay_verdict"]
+    verdict["native_crosstalk_delay_status"] = "NOT_MEASURED"
     verdict["spef"] = str(spef_path)
     verdict["timing_json"] = str(timing_json_path)
     if out_json is not None:
@@ -1293,10 +1230,7 @@ def main(argv: Optional[List[str]] = None) -> int:
              "a build because the flagged direction is not a proven failure.")
     sp_s.add_argument(
         "--strict-delta", action="store_true",
-        help="opt-in: exit 1 if the coupling DELTA-DELAY verdict is FAIL "
-             "(a net whose modelled delta-delay is PROVEN to push a path "
-             "negative against the STA slack basis). This IS a genuine "
-             "failure, unlike the advisory noise watch-list.")
+        help="compatibility option; plugin delta-delay estimates do not set an exit status.")
 
     sp_t = sub.add_parser("emit-tcl", help="emit the OpenSTA TCL that produces the timing JSON")
     sp_t.add_argument("out_tcl")
@@ -1332,16 +1266,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             "pairs_decoupled_by_window": v["pairs_decoupled_by_window"],
             "max_base_noise_mv": v["max_base_noise_mv"],
             "max_gated_noise_mv": v["max_gated_noise_mv"],
-            "delta_delay_verdict": v.get("delta_delay_verdict"),
-            "delta_delay_violations_count": dd.get("violations_count"),
-            "delta_delay_max_ns": dd.get("max_delta_delay_ns"),
+            "native_crosstalk_delay_status": v["native_crosstalk_delay_status"],
+            "estimated_negative_slack_count": dd.get("estimated_negative_slack_count"),
+            "max_estimated_delta_delay_ns": dd.get("max_estimated_delta_delay_ns"),
             "delta_delay_pairs_slack_checked": dd.get("pairs_slack_checked"),
         }, indent=2))
-        # The noise screen is ADVISORY (DEFAULT exit 0). The delta-delay screen
-        # CAN be a genuine failure: opt-in --strict-delta exits 1 on a proven
-        # push-negative. --strict keeps the legacy HIGH-noise-watch gate.
-        if args.strict_delta and v.get("delta_delay_verdict") == "FAIL":
-            return 1
         if args.strict and v["watchlist_high_count"] > 0:
             return 1
         return 0
