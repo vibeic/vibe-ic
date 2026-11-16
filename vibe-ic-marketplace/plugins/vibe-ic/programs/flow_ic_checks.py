@@ -121,6 +121,56 @@ class ElectricalRules(Step):
 
 
 @Step.factory.register()
+class EsdTopology(Step):
+    id = "VibeIC.EsdTopology"
+    name = "Native IO-library ESD topology"
+    inputs = [DesignFormat.SPICE]
+    outputs = []
+
+    def run(self, state_in, **kwargs):
+        from flow_native_adapters import Commands
+        from _klayout_launch import find_engine
+
+        root = Path(self.step_dir).resolve()
+        libraries = list(dict.fromkeys(map(str, [
+            *(self.config.get("PAD_CDLS") or []),
+            *(self.config.get("PAD_SPICE_MODELS") or []),
+        ])))
+        profiles = {profile for profile in ("gf180mcu_fd_io", "sky130_fd_io", "sg13g2_io")
+                    if any(profile in path.lower() for path in libraries)}
+        if len(profiles) != 1:
+            raise StepException("NOT_MEASURED: ESD topology needs one supported IO library in PAD_CDLS/PAD_SPICE_MODELS")
+        engine = find_engine("perc_esd", "esd_topology.py")
+        if engine is None:
+            raise StepException("NOT_MEASURED: the native KLayout ESD topology engine is unavailable")
+        supplies = root / "esd_supplies.json"
+        supplies.write_text(json.dumps({
+            "power": self.config.get("VDD_NETS") or [self.config["VDD_PIN"]],
+            "ground": self.config.get("GND_NETS") or [self.config["GND_PIN"]],
+        }, indent=2) + "\n")
+        report = root / "esd_topology.json"
+        report.unlink(missing_ok=True)
+        process = Commands(root).run([
+            "env", f"PE_NETLIST={state_in[DesignFormat.SPICE]}",
+            f"PE_CELL={self.config['DESIGN_NAME']}", f"PE_PROFILE={profiles.pop()}",
+            f"PE_SUPPLIES={supplies}", f"PE_LIBS={os.pathsep.join(libraries)}",
+            f"PE_OUT={report}", "klayout", "-b", "-r", engine,
+        ])
+        if process is None or process.returncode != 0:
+            raise StepException("NOT_MEASURED: native KLayout ESD topology did not complete; see command_1.log")
+        try:
+            measured = json.loads(report.read_text())
+        except (OSError, ValueError) as exc:
+            raise StepException(f"NOT_MEASURED: KLayout ESD topology left no readable report: {exc}") from exc
+        count = measured.get("violations")
+        if (measured.get("verdict") not in {"PASS", "FAIL"} or measured.get("errors")
+                or type(count) is not int or count < 0
+                or (measured["verdict"] == "PASS") != (count == 0)):
+            raise StepException(f"NOT_MEASURED: KLayout ESD topology did not complete: {measured}")
+        return {}, {"final_esd_topology_errors": count}
+
+
+@Step.factory.register()
 class PercGeometry(Step):
     id = "VibeIC.PercGeometry"
     name = "Native PERC geometry screen"

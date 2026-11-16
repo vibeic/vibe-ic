@@ -14,8 +14,7 @@ import _path_layout as _pl
 from _atomic_artefact import write_json
 import librelane_contract
 
-REQUIRED_MANUAL = {"ESD protection presence", "io_supply_pad_sufficiency",
-                   "Latch-up / well-tap (spacing + device-physics)"}
+REQUIRED_MANUAL = {"Latch-up / well-tap (spacing + device-physics)"}
 
 _CVC_COUNT_RE = re.compile(r"^CVC:\s+([^:]+):\s+(\d+)\s*$", re.M)
 
@@ -162,6 +161,6 @@ def execute(project, context):
     status = native["result"] if native["result"] in {"PASS", "FAIL"} else "NOT_MEASURED"
     report = {"component_status": status, "native_cvc": native,
               "manual_review_pending": sorted(REQUIRED_MANUAL),
-              "scope": "CVC electrical rules; ESD and substrate/latch-up device physics remain unmeasured."}
+              "scope": "CVC electrical rules only. Step 90 VibeIC.EsdTopology measures IO-library pad/supply topology and VibeIC.LatchupRules measures PDK layout rules. ESD stress, physical supply-pad presence/count, bondability, current capacity and substrate/latch-up device physics remain unmeasured."}
     write_json(project / "reports/native_tools/final_perc.json", report)
     return report
