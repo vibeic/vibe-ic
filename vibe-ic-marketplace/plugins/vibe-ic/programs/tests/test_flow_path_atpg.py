@@ -88,11 +88,11 @@ def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("code,verdict,coverage,expected", [
-    (0, "PASS", 100, "PASS"), (0, "PASS", 70, "FAIL"),
+    (0, "PASS", 100, "NOT_MEASURED"), (0, "PASS", 70, "NOT_MEASURED"),
     (1, "ERROR", None, "FAIL"), (0, "NOT_APPLICABLE", None, "NOT_MEASURED"),
     (0, "PASS", None, "NOT_MEASURED"), (0, "PASS", float("nan"), "NOT_MEASURED"),
 ])
-def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdict, coverage, expected):
+def test_sdd_row_keeps_plugin_weighted_grade_diagnostic(tmp_path, monkeypatch, code, verdict, coverage, expected):
     import sdd_atpg_run as sdd
     import json
     docs = tmp_path / "phase1/generated_docs"
@@ -123,7 +123,8 @@ def test_sdd_row_reads_native_weighted_grade(tmp_path, monkeypatch, code, verdic
     measured = engine.measure(checks, native.metrics, {}, {"requires_sdd": True})
     assert engine.evaluate(native, measured) == expected
     if coverage is not None and coverage == coverage:
-        assert native.metrics["sdd_graded_fault_coverage"] == coverage
+        assert native.metrics["sdd_slack_weighted_coverage_pct"] == coverage
+        assert "sdd_graded_fault_coverage" not in native.metrics
 
 
 def test_sdd_missing_upstream_measurement_is_unmeasured(tmp_path, monkeypatch):

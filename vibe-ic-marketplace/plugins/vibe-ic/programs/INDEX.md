@@ -595,7 +595,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sdc_environment` | any | — | Design-declared input transitions. |
 | `sdc_gen` | any | Wave 72 | auto-generate Synopsys Design Constraints (SDC). |
 | `sdc_syntax_check` | any | — | Deterministic compliance check for constraint-gen. |
-| `sdd_atpg_run` | any | — | REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation so... |
+| `sdd_atpg_run` | any | — | REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to... |
 | `sdf_gate_sim` | any | — | REAL SDF-annotated gate-level simulation (canonical Step 29). |
 | `sdmmc_protocol_synth` | any | v0.1.84 | SD/MMC storage-protocol synth helper. |
 | `semantic_spec_floor_check` | any | — | SEMANTIC dataset-defect floor detection. |
@@ -1322,7 +1322,7 @@ _(no programs in this group)_
 - `sdc_environment` — Design-declared input transitions.
 - `sdc_gen` — auto-generate Synopsys Design Constraints (SDC).  _[Wave 72]_
 - `sdc_syntax_check` — Deterministic compliance check for constraint-gen.
-- `sdd_atpg_run` — REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation so...
+- `sdd_atpg_run` — REAL Small-Delay-Defect (SDD) ATPG grade. FUSES OpenSTA per-path SLACK (the timing margin) with the DT2 per-path LOC SAT sensitisation to...
 - `sdf_gate_sim` — REAL SDF-annotated gate-level simulation (canonical Step 29).
 - `sdmmc_protocol_synth` — SD/MMC storage-protocol synth helper.  _[v0.1.84]_
 - `semantic_spec_floor_check` — SEMANTIC dataset-defect floor detection.
