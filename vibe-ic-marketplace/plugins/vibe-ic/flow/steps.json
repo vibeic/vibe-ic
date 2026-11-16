@@ -4095,9 +4095,10 @@
             "when": "assembly_only",
             "tool": {
               "kind": "adapter",
-              "program": "power_report_check.py",
-              "function": null,
-              "gap": "Native invocation must be adapted without the old acceptance wrappers."
+              "adapter": "physical_state",
+              "step": "candidate_power_analysis",
+              "steps": ["OpenROAD.STAPostPNR"],
+              "check_readers": ["flow_power.declared_checks"]
             }
           },
           {

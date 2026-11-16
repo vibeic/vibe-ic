@@ -95,3 +95,12 @@ def implemented(project, directory, *, state, config):
     result["native_steps"] = [{"name": "OpenROAD.read_upf", "ran": process is not None,
                                "exit_code": process.returncode if process else None, "status": status}]
     return result
+
+
+def declared_checks(project, *, config=None, metrics=None):
+    """Compare existing document bounds using the supplied State's configuration."""
+    from flow_config import declared_power_checks
+    if not config:
+        from flow_native_analog_die import _earlier_state
+        _, config = _earlier_state(project, 'candidate_power_analysis')
+    return declared_power_checks(project, config=config, metrics=metrics)
