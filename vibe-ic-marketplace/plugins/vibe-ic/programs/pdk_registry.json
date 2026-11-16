@@ -681,6 +681,25 @@
       "cell_lef_glob": "libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef",
       "cell_gds_glob": "libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds",
       "site": "CoreSite",
+      "em_current_limits": {
+        "source": {
+          "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/5de3340987c862536f20a8f6f0ddf156b589e3f1/ihp-sg13g2/libs.doc/doc/SG13G2_os_process_spec.pdf",
+          "commit": "5de3340987c862536f20a8f6f0ddf156b589e3f1",
+          "sha256": "974d505886ee62932a50c52c22fbc290db4a70d8a7ce129c0ca8d7934aee160e",
+          "section": "SG13G2 Process Specification Rev. 1.2, 2.15 Maximum Current Densities (11 years @105 C): JMAXVIA1..JMAXVIA4 0.4, JMAXTVIA1 1.4, JMAXTVIA2 10, unit mA/Via",
+          "direction_note": "The specification states one value per via. The PDK technology LEF (libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef) carries the same numbers as DCCURRENTDENSITY AVERAGE, the DC limit."
+        },
+        "temperature_c": 105,
+        "direction": "unidirectional",
+        "layers": {
+          "Via1": {"kind": "cut", "jmax_mA_per_cut": 0.4, "cut_size_um": [0.19, 0.19]},
+          "Via2": {"kind": "cut", "jmax_mA_per_cut": 0.4, "cut_size_um": [0.19, 0.19]},
+          "Via3": {"kind": "cut", "jmax_mA_per_cut": 0.4, "cut_size_um": [0.19, 0.19]},
+          "Via4": {"kind": "cut", "jmax_mA_per_cut": 0.4, "cut_size_um": [0.19, 0.19]},
+          "TopVia1": {"kind": "cut", "jmax_mA_per_cut": 1.4, "cut_size_um": [0.42, 0.42]},
+          "TopVia2": {"kind": "cut", "jmax_mA_per_cut": 10, "cut_size_um": [0.9, 0.9]}
+        }
+      },
       "metal_prefix": "Metal",
       "clk_buf_cell": "sg13g2_buf_4",
       "clk_buf_root_cell": "sg13g2_buf_16",
