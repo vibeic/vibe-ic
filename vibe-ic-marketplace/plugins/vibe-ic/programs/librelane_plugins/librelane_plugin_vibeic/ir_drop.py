@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -139,6 +140,14 @@ class TransientIR(OpenROADStep):
             activity = json.loads(Path(str(activity_file)).read_text())
             if activity.get("status") != "PASS" or not activity.get("scope_verified"):
                 raise StepException("NOT_MEASURED: gate-level activity has no passing DUT-scoped VCD")
+            from psm_activity_current import require_pg_current_data
+            current_libraries = list(libs)
+            for key in ("PAD_LIBS", "EXTRA_LIBS"):
+                value = self.config.get(key)
+                if value:
+                    current_libraries.extend(self.toolbox.filter_views(self.config, value)
+                                             if isinstance(value, Mapping) else value)
+            require_pg_current_data(state_in.get("pnl"), current_libraries)
             if activity.get("sdc"):
                 period, period_source = dyn.derive_period_ns(Path(activity["sdc"]))
             if period_source == "default_fallback":

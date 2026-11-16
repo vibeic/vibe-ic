@@ -6,10 +6,46 @@ from gate-level VCD activity, not transistor current waveforms.
 from decimal import Decimal
 from pathlib import Path
 import json
+import gzip
 import math
 import re
 
 from ate_pattern_gen import vcd_header, vcd_changes
+
+
+def require_pg_current_data(powered_netlist, libraries):
+    """Reject whole-cell power when native connected supplies need a split."""
+    if powered_netlist is None:
+        return
+    from libparse import LibertyParser
+    from librelane.steps import StepException
+    from sdf_gate_sim import _instances
+
+    instances = _instances(Path(powered_netlist).read_text())
+    used = {master for master, pins in instances.values()}
+    models = {}
+
+    def whole_cell_power(group):
+        if group.id in ("internal_power", "leakage_power"):
+            return not any(child.id == "related_pg_pin" for child in group.children)
+        return any(whole_cell_power(child) for child in group.children)
+
+    for path in libraries:
+        with (gzip.open(path, "rt") if str(path).endswith(".gz") else open(path)) as stream:
+            library = LibertyParser(stream).ast
+        for cell in library.children:
+            if cell.id != "cell" or cell.args[0].strip('"') not in used:
+                continue
+            pins = {pin.args[0].strip('"') for pin in cell.children if pin.id == "pg_pin"
+                    and any(child.id == "pg_type" and child.value.strip().strip('"').endswith("_power")
+                            for child in pin.children)}
+            models[cell.args[0].strip('"')] = (pins, whole_cell_power(cell), str(path))
+    for instance, (master, connected) in instances.items():
+        pins, whole, source = models.get(master, (set(), False, None))
+        nets = {connected[pin].strip().lstrip("\\") for pin in pins if connected.get(pin)}
+        if len(nets) > 1 and whole:
+            raise StepException(f"NOT_MEASURED: Liberty {source} has whole-cell power without related_pg_pin; "
+                                f"no per-supply current allocation for {instance} ({master}) on {sorted(nets)}")
 
 
 def previous_gls_activity(project, corner):
