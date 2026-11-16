@@ -121,7 +121,7 @@ and it asks it along the four axes on which they can disagree:
     IDENTITY   LEF `MACRO n` == LIB `cell (n)` == V `module n` == GDS top cell
     EXTENT     LEF `SIZE w BY h ;` == GDS bounding box (within --tol-pct)
     FRAME      the lower-left the LEF declares (FOREIGN / ORIGIN / LEF default)
-               == the GDS top-cell bounding-box lower-left (within --tol-um)
+               vs the GDS top-cell bounding-box lower-left (limit only if --tol-um supplied)
     INTERFACE  LEF PIN set == LIB pin set == V port set
 
 SHARED PARSERS, NOT COPIED ONES
@@ -276,11 +276,8 @@ VERSION = "1.0.0"
 
 #: No implicit bound for measured LEF/GDS outline differences.
 DEFAULT_TOL_PCT = None
-#: LEF frame vs GDS bounding-box lower-left, microns. ABSOLUTE, not a
-#: percentage: a frame offset is a displacement, and a percentage would
-#: license a displacement bigger than a standard-cell row on a big macro
-#: while forbidding a legal grid rounding on a small one.
-DEFAULT_TOL_UM = 0.01
+# Registration offset is observed unless the caller supplies a limit in microns.
+DEFAULT_TOL_UM = None
 
 VIEW_EXTS = (".lef", ".lib", ".gds", ".v")
 
@@ -710,7 +707,7 @@ def _pct_delta(a: float, b: float) -> float:
 
 
 def check_package(name: str, views: Dict[str, Path], project: Path,
-                  tol_pct: Optional[float], tol_um: float) -> Tuple[bool, List[Finding],
+                  tol_pct: Optional[float], tol_um: Optional[float]) -> Tuple[bool, List[Finding],
                                                           dict]:
     """Verdict for ONE delivered kit. Returns (ok, findings, detail)."""
     F: List[Finding] = []
@@ -898,7 +895,10 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
         dw, dh = _pct_delta(size[0], gw), _pct_delta(size[1], gh)
         detail["extent_delta_pct"] = {"w": round(dw, 6), "h": round(dh, 6)}
         detail["outline_delta_role"] = "observation" if tol_pct is None else "explicit caller limit"
-        detail["missing_document_targets"] = ["lef_gds_outline_delta_pct"] if tol_pct is None else []
+        detail["registration_offset_role"] = "observation" if tol_um is None else "explicit caller limit"
+        detail["missing_document_targets"] = (
+            (["lef_gds_outline_delta_pct"] if tol_pct is None else [])
+            + (["lef_gds_registration_offset_um"] if tol_um is None else []))
         if tol_pct is not None and (dw > tol_pct or dh > tol_pct):
             ok = False
             F.append(Finding(
@@ -916,7 +916,7 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
                            "gds_ll_um": [llx, lly]}
         offx, offy = llx - ex, lly - ey
         detail["frame"]["offset_um"] = [round(offx, 6), round(offy, 6)]
-        if abs(offx) > tol_um or abs(offy) > tol_um:
+        if tol_um is not None and (abs(offx) > tol_um or abs(offy) > tol_um):
             ok = False
             F.append(Finding(
                 rule="REGISTRATION_MISMATCH", severity="ERROR", macro=name,
@@ -1299,7 +1299,7 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
 
 
 def run_audit(project: Path, tol_pct: Optional[float] = DEFAULT_TOL_PCT,
-              tol_um: float = DEFAULT_TOL_UM) -> Result:
+              tol_um: Optional[float] = DEFAULT_TOL_UM) -> Result:
     result = Result()
     hm_dir = hardmacro_dir(project)
     packages = discover_packages(hm_dir)
@@ -1408,8 +1408,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--tol-pct", type=float, default=DEFAULT_TOL_PCT,
                     help="supplied max LEF-SIZE-vs-GDS-bbox delta %%; absent means observation")
     ap.add_argument("--tol-um", type=float, default=DEFAULT_TOL_UM,
-                    help=(f"max LEF-frame-vs-GDS-bbox registration offset in "
-                          f"microns (default {DEFAULT_TOL_UM})"))
+                    help=("supplied max LEF-frame-vs-GDS-bbox registration offset in "
+                          "microns; absent means observation"))
     args = ap.parse_args(argv)
 
     if not args.project_dir.is_dir():

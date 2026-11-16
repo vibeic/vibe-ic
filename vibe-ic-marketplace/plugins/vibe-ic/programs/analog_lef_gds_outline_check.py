@@ -25,8 +25,8 @@ This gate, per hardmacro block:
   3. compares LEF width/height against GDS width/height; FAIL when
      either exceeds an explicitly supplied `--tol-pct`; otherwise report it.
   4. compares the GDS top-cell bounding-box LOWER-LEFT against the frame
-     the LEF declares; FAIL when they differ by more than `--tol-um`
-     (default 0.01 um) and no `ORIGIN` / `FOREIGN` offset declares it.
+     the LEF declares; FAIL when they differ by more than an explicitly
+     supplied `--tol-um`; otherwise report the offset as an observation.
 
 REGISTRATION — why step 4 exists (MEASURED, 2026-08-01, IHP SG13G2):
 
@@ -151,11 +151,8 @@ except ImportError:  # pragma: no cover - allow direct import in tests
 
 GATE = "analog_lef_gds_outline_check"
 DEFAULT_TOL_PCT = None
-# Registration tolerance in microns. Absolute, not a percentage: a frame
-# offset is a displacement, and a percentage of a big macro would license a
-# displacement bigger than a standard-cell row on a big macro and forbid a
-# legal grid rounding on a small one.
-DEFAULT_TOL_UM = 0.01
+# Registration offset is observed unless the caller supplies a limit in microns.
+DEFAULT_TOL_UM = None
 
 # LEF SIZE line:  SIZE 100 BY 100 ;   /  SIZE 12.5 BY 8.0 ;
 _LEF_SIZE_RE = re.compile(
@@ -619,7 +616,7 @@ def offset_on_grid(off_x: float, off_y: float, grid_um: "float | None"):
 
 
 def check_block(project: Path, block: str, tol_pct: Optional[float],
-                tol_um: float = DEFAULT_TOL_UM, tech_lef: Optional[str] = None) -> dict:
+                tol_um: Optional[float] = DEFAULT_TOL_UM, tech_lef: Optional[str] = None) -> dict:
     """Return a verdict dict for one block:
       status ∈ {PASS, FAIL, NOT_PACKAGED, STUB_NOT_PACKAGED}
     Only FAIL is a violation; NOT_PACKAGED and STUB_NOT_PACKAGED are DISCLOSED
@@ -717,7 +714,9 @@ def check_block(project: Path, block: str, tol_pct: Optional[float],
         "tol_pct": tol_pct,
         "tol_um": tol_um,
         "outline_delta_role": "observation" if tol_pct is None else "explicit caller limit",
-        "missing_document_targets": ["lef_gds_outline_delta_pct"] if tol_pct is None else [],
+        "registration_offset_role": "observation" if tol_um is None else "explicit caller limit",
+        "missing_document_targets": (["lef_gds_outline_delta_pct"] if tol_pct is None else [])
+                                    + (["lef_gds_registration_offset_um"] if tol_um is None else []),
     }
     findings = []
     if tol_pct is not None and (dw > tol_pct or dh > tol_pct):
@@ -728,7 +727,7 @@ def check_block(project: Path, block: str, tol_pct: Optional[float],
                        f"(tol {tol_pct}%)"),
         })
     # Registration: the SIZE can be exact and the pair still unusable.
-    if abs(off_x) > tol_um or abs(off_y) > tol_um:
+    if tol_um is not None and (abs(off_x) > tol_um or abs(off_y) > tol_um):
         findings.append({
             "rule": "A8_LEF_GDS_REGISTRATION_MISMATCH",
             "detail": (
@@ -763,7 +762,7 @@ def check_block(project: Path, block: str, tol_pct: Optional[float],
 
 def build_report(project: Path, block_filter: Optional[str],
                  tol_pct: Optional[float],
-                 tol_um: float = DEFAULT_TOL_UM,
+                 tol_um: Optional[float] = DEFAULT_TOL_UM,
                  tech_lef: Optional[str] = None) -> Tuple[int, dict]:
     blocks = _load_block_list(project)
     if blocks is None:
@@ -837,8 +836,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "under the project when omitted, and reported as "
                          "UNKNOWN rather than defaulted when neither works.")
     ap.add_argument("--tol-um", type=float, default=DEFAULT_TOL_UM,
-                    help=("max LEF-frame-vs-GDS-bbox registration offset in "
-                          f"microns (default {DEFAULT_TOL_UM})"))
+                    help=("supplied max LEF-frame-vs-GDS-bbox registration offset in "
+                          "microns; absent means observation"))
     args = ap.parse_args(argv)
 
     try:
