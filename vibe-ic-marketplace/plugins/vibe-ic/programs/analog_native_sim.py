@@ -892,6 +892,15 @@ def _measurement_bindings(netlist, spec_path, config):
                if isinstance(defaults, dict) and not overridden.intersection(config)
                and not (netlist.parent / "testbench_inputs.json").is_file() else {})
     source = _read(spec_path) or {}
+    if methods:
+        # The delivered deck carries the emitter's rendered OP methods (e.g. its
+        # load-current probe), so compare with that form, not the IR template.
+        from analog_a3_netlist_emit import op_measurements
+        try:
+            rendered = {normalize(key): value for key, value in op_measurements(topology, source).items()}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            rendered = {}  # an unrenderable IR keeps the existing comparison
+        methods = {key: rendered.get(key, value) for key, value in methods.items()}
     for row in source.get("specs") or []:
         if isinstance(row, dict) and "measurement" in row:
             methods[normalize(row.get("name", ""))] = row["measurement"]
