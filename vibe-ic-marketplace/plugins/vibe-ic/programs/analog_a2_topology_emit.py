@@ -126,6 +126,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import functools
 import math
 import json
 import re
@@ -323,8 +324,9 @@ def _incremental_cifb_coefficients(order, spec_values, consts):
     So an overflow bound is NECESSARY and is not SUFFICIENT, and a design that
     satisfies it is not thereby a converter. Setting the gain is a separate
     question — loop-filter synthesis against the declared resolution — and it
-    is NOT answered here. Do not read a passing overflow bound as a validated
-    converter.
+    is answered at the end of this function, by measuring the recurrence,
+    once a caller states the loop's feedback delay. Do not read a passing
+    overflow bound as a validated converter.
 
     (An earlier landing message credited this derivation with the 0.1288
     figure. That number came from a hand-chosen 1/8 coefficient running with a
@@ -409,14 +411,53 @@ def _incremental_cifb_coefficients(order, spec_values, consts):
             "value, which means the declared swing or reference is degenerate; "
             "a coefficient this program cannot derive is ABSENT, never "
             "defaulted")
+    bounded = a
+    # THE GAIN, SET AGAINST THE DECLARED RESOLUTION. Both bounds above are
+    # about the DRAWN swing of an unscaled loop, and the drawn swing is now
+    # set by `loop_swing_and_sizing` (diagonal state scaling to the declared
+    # worst-corner limit, bitstream unchanged). What this coefficient still
+    # decides is the loop's SHAPE — at order 2 the ratio of the direct DAC
+    # step into the last integrator to the step through the first, 1/a — and
+    # that is what the resolution depends on. So it is MEASURED: of the
+    # bounded value and its power-of-two multiples up to 1, the one whose
+    # recurrence (the emitted loop's own delay) resolves best at this
+    # window. Order 1 is skipped: its bitstream does not depend on the
+    # coefficient. A caller that cannot state the delay keeps the bounded
+    # value.
+    delay = consts.get(_res_stim_delay_key())
+    measured: Dict[str, float] = {}
+    if order >= 2 and isinstance(delay, (int, float)) \
+            and not isinstance(delay, bool) and int(n) >= 2:
+        cands = [bounded * m for m in COEFFICIENT_MULTIPLES
+                 if bounded * m <= 1.0]
+        for cand in cands:
+            measured[repr(cand)] = _resolved_bits(int(n), order, cand,
+                                                  int(delay))
+        a = max(cands, key=lambda c: (measured[repr(c)], c == bounded))
     # Reported so a reader can see BOTH bounds and which one bound. The
     # open-loop number is kept because a future entry with an order or an OSR
     # outside what was measured needs to see how far apart they are.
     _COEFFICIENT_BOUNDS_SEEN.append(
         {"order": order, "osr": n, "vref": vref, "swing": swing,
          "a_openloop_ramp_bound": a_openloop, "a_closed_loop_bound": a_closed,
+         "a_bounded": bounded, "bits_by_coefficient": measured,
          "a_returned": a})
     return [a] * order
+
+
+#: The multiples of the bounded coefficient the resolution measurement
+#: chooses among, kept at or below 1, the largest a single-bit loop carries
+#: per stage. Multiples rather than exact powers of two: a dyadic coefficient
+#: puts the states on a lattice whose exact zeros make the quantiser's
+#: tie-break, not the loop, decide (it flattered the stable input limit of
+#: a = 0.5 to 0.99 where a = 0.4998 measures 0.78).
+COEFFICIENT_MULTIPLES = (0.25, 0.5, 1.0, 2.0, 4.0)
+
+
+@functools.lru_cache(maxsize=None)
+def _resolved_bits(window: int, order: int, coeff: float, delay: int) -> float:
+    got = _res.achievable(window, order, coeff, delay)
+    return float(got["bits"]) if "bits" in got else -math.inf
 
 
 #: {name: callable(order, spec_values, consts) -> [per-stage coefficient]}
@@ -589,7 +630,8 @@ def resolve_graded_range_choice(lib: Dict[str, Any],
         return {"applied": False, "reason": "no_candidate_in_the_declared_range",
                 "free_spec": free, "range": [lo, hi]}
     deriv = COEFFICIENT_DERIVATIONS.get(lib.get(COEFFICIENT_DERIVATION_KEY))
-    consts = lib.get("constants") or {}
+    consts = dict(lib.get("constants") or {})
+    consts[_res_stim_delay_key()] = float(feedback_delay)
 
     def _coeff_of(n: int) -> float:
         env = dict(spec_values)
@@ -5396,7 +5438,11 @@ def expand_stages(lib: Dict[str, Any], spec_values: Dict[str, float]
                     raise LibraryEntryError(
                         f"`{COEFFICIENT_DERIVATION_KEY}` names {deriv!r}, "
                         f"which is not a derivation this program carries")
-                coeff_set = fn(count, spec_values, lib.get("constants") or {})
+                consts = dict(lib.get("constants") or {})
+                delay = derived_feedback_delay(lib)
+                if delay is not None:
+                    consts[_res_stim_delay_key()] = float(delay)
+                coeff_set = fn(count, spec_values, consts)
             else:
                 coeff_set = (lib.get(COEFFICIENT_SETS_KEY) or {}).get(
                     str(count))
