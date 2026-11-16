@@ -241,6 +241,26 @@ def test_a06_step_publishes_block_counts_only_when_every_block_reports_them(tmp_
     assert "unit_mismatches" not in result["metrics"]
 
 
+def test_only_bounded_measured_quantities_are_graded_other_rows_are_observed(tmp_path):
+    project = project_at(tmp_path, [
+        {"name": "Vout", "min": 1.1, "max": 1.3, "unit": "V"},
+        {"name": "Vin", "min": 1.6, "max": 2.0, "unit": "V"},
+        {"name": "Iout", "min": 0.1, "max": 1.0, "unit": "mA"},
+        {"name": "Order", "target": 2, "min": 1, "max": 3, "unit": "\u2014"},
+        {"name": "converter_type", "target_raw": "incremental", "unit": "\u2014"},
+        {"name": "Load/line reg", "target_raw": "best-effort", "unit": "\u2014"},
+        {"name": "PSRR", "min": 40, "unit": "dB"}])
+    metrics = {"unit": {"vout": 1.2, "vin": 2.5, "native_executed": True}}
+    rows = {row["name"]: row for row in analog.declared_spec_checks(project, metrics=metrics)}
+    assert rows["Vout"]["status"] == "PASS"
+    assert rows["PSRR"]["status"] == "NOT_MEASURED"  # a bounded measured quantity still needs its number
+    for name in ("Vin", "Iout", "Order", "converter_type", "Load/line reg"):
+        assert rows[name]["status"] == "OBSERVED", name
+        assert rows[name]["missing_document_targets"] == []
+    assert rows["Vin"]["value"] == 2.5  # the native number is shown, not graded
+    assert rows["Vin"]["limit"] == {"min": 1.6, "max": 2.0}  # and the document range is unchanged
+
+
 @pytest.mark.parametrize("name", sorted(analog.BRANCHES))
 def test_each_analog_die_branch_reports_missing_native_products(tmp_path, name):
     project = project_at(tmp_path)

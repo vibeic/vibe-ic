@@ -223,6 +223,16 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                 if _classify(key, converter=True) != ".op" and bound_analysis != "OP":
                     continue
             limit = {field: spec[field] for field in ("min", "max", "target") if field in spec}
+            # Only a row the analysis selector classifies as a measured quantity
+            # AND that carries a numeric bound is graded; any other row (an
+            # operating condition, an architecture fact, a description, a
+            # best-effort report) is observed with its native number, if any.
+            from ams_analysis_select import _classify as _measured_class, _data_converter
+            measured_quantity = _measured_class(key, converter=_data_converter({"block_type": kind})) is not None
+            ungraded = ("" if measured_quantity and any(_number(spec.get(edge)) for edge in ("min", "max", "target"))
+                        else "document row declares no numeric bound for its measured quantity" if measured_quantity
+                        else "document row is an operating condition, architecture fact, description "
+                             "or best-effort report, not a measured performance quantity")
             for corner in corners:
                 if not isinstance(corner, dict):
                     continue
@@ -301,6 +311,8 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                     elif _number(value):
                         reason = "corner has no executed SPICE result; derived numbers are not measurements"
                         value = None
+                    if ungraded:
+                        status, reason = "OBSERVED", ungraded
                     checks.append({"metric": f"{name}.{label}", "block": name, "name": label,
                                    "value": value if _number(value) else None, "limit": limit,
                                    "native_value": native_value if _number(native_value) else None,
@@ -308,7 +320,8 @@ def declared_spec_checks(project, *, config=None, metrics=None, analysis=None):
                                    "unit": spec.get("unit"), "corner": corner.get("name") or corner.get("corner") or corner.get("style"),
                                    "status": status, "source": str(source), "report": str(report),
                                    "reason": reason,
-                                   "missing_document_targets": [f"{name}.{label}.acceptance_bounds"] if status == "OBSERVED" else []})
+                                   "missing_document_targets": [f"{name}.{label}.acceptance_bounds"]
+                                       if status == "OBSERVED" and measured_quantity else []})
                     if context:
                         checks[-1]["measurement"] = context.get("label")
                         checks[-1]["study"] = (corner.get("native_measurement_study") or {}).get("pre_result")
