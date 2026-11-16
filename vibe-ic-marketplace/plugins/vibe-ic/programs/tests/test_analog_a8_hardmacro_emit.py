@@ -685,6 +685,30 @@ def test_native_residual_failure_cannot_publish_plausible_power(tmp_path, monkey
     assert not (b / E._A8_MEASUREMENT).exists()
 
 
+@pytest.mark.parametrize("native_rc,diagnostic", [
+    (0, ";;RESIDUAL_FAIL node=out err=5.01e-06 unit=A tol=1e-06 strict=0\n"),
+    (1, "Error: operating point did not converge\n"),
+])
+def test_unavailable_native_measurement_remains_unmeasured_through_views(
+        tmp_path, monkeypatch, native_rc, diagnostic):
+    import analog_native_flow as native
+    project, b, _ = _source_power_fixture(
+        tmp_path, monkeypatch, native_rc=native_rc, diagnostic=diagnostic)
+    monkeypatch.setattr(E, "_selected_native_binary", lambda *a, **k: (
+        {"path": "/usr/bin/ngspice", "selection": "discovered"}, ""))
+    emitted = E.emit_block(project, "blk", "", "/pdk")
+    assert (b / "a8_native_ngspice.log").is_file()
+    assert diagnostic in (b / "a8_native_ngspice.log").read_text()
+    assert emitted["rc"] == 2, emitted
+    assert not emitted["emitted"] and "ordinary native producer" in emitted["reason"]
+    assert not (b / E._A8_MEASUREMENT).exists()
+    def run(program, argv):
+        return {"returncode": emitted["rc"] if program == "analog_a8_hardmacro_emit.py" else 0}
+    result = native._views("A17", project, {"name": "blk"}, {"container": "native"}, run)
+    assert result["status"] == "NOT_MEASURED", result
+    assert result["outputs"] == []
+
+
 def test_receipt_consumer_refuses_native_residual_even_when_power_matches(tmp_path):
     project, b, topo = _write_native_measurement_fixture(tmp_path)
     path = b / E._A8_MEASUREMENT

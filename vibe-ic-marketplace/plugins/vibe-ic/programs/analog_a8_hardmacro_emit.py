@@ -1474,7 +1474,7 @@ def _emit_block(project: Path, block: str, container: str, pdk_root: str, *,
             native_attempts=native_attempts,
             **({"ngspice_bin": ngspice_bin} if ngspice_bin is not None else {}))
         if produced is None:
-            return {"block": block, "emitted": False, "rc": 1,
+            return {"block": block, "emitted": False, "rc": 2,
                     "reason": (f"{measurement_reason}; ordinary native "
                                f"producer: {produce_reason}")}
         measurement, measurement_reason = load_native_measurement(
