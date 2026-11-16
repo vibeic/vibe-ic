@@ -1570,6 +1570,112 @@ def test_a_device_no_bank_claims_is_refused():
         A5E.floorplan_banks({"banks": [{"name": "a", "devices": ["m*"]}]}, ["m1", "c1"])
 
 
+def test_native_floorplan_receives_a_height_bounded_series_resistor(tmp_path, monkeypatch):
+    project = _project(tmp_path, ".subckt blk d g s b\n"
+                       "xm1 d g s b xx_lv_nmos w=1u l=0.5u\n"
+                       "xr1 d s b rr w=0.5u l=2000u\n.ends blk\n")
+
+    def drawn(stage, magicrc, devs, facts, tag="a5probe"):
+        cells = {}
+        for dev in devs:
+            cell = A5E.parse_cell(CHILD_MAG)
+            height = (round(dev["pars"]["l"] * 100) + 290
+                      if dev["class"] == "resistor" else 3118)
+            cell.update(cell=dev["name"], bbox=(0, 0, 254, height))
+            cells[A5E.config_key(dev)] = cell
+        return 100, cells
+
+    def native(project, block, blockname, stage, magicrc, facts, args,
+               devs, ports, cells, pin_spec, floorplan, report, bdir, lam, geo, refuse):
+        chain = [dev for dev in devs if dev.get("folded_from") == "r1"]
+        assert len(chain) > 1
+        assert sum(round(dev["pars"]["l"] * lam) for dev in chain) == 200000
+        assert all(cells[A5E.config_key(dev)]["bbox"][3] <= 3118 for dev in chain)
+        assert chain[0]["nets"][0] == "d" and chain[-1]["nets"][1] == "s"
+        assert all(a["nets"][1] == b["nets"][0] for a, b in zip(chain, chain[1:]))
+        assert report["resistor_folds"][0]["folded"]
+        report["result"] = "OK"
+        return A5E.RC_OK, report
+
+    monkeypatch.setattr(A5E, "probe", drawn)
+    monkeypatch.setattr(A5E, "join_gates_that_need_it", lambda *args: [])
+    monkeypatch.setattr(A5E, "_emit_native_routed", native)
+    rc, doc = _run(monkeypatch, project, FakeStage(), "--floorplan", "{}")
+    assert rc == A5E.RC_OK, doc
+    assert "l=2000u" in (project / "phase3/analog/blk/blk.sp").read_text()
+
+
+@pytest.mark.parametrize("keepout", [False, True], ids=["exact-bank", "exact-keepout"])
+def test_native_fold_preserves_source_device_selection(tmp_path, monkeypatch, keepout):
+    import sys
+    from types import ModuleType
+    import analog_native_route as route
+
+    project = _project(tmp_path, ".subckt blk d g s b\n"
+                       "xm1 d g s b xx_lv_nmos w=1u l=0.5u\n"
+                       "xr1 d s b rr w=0.5u l=2000u\n.ends blk\n")
+    captured, expected = [], []
+
+    def drawn(stage, magicrc, devs, facts, tag="a5probe"):
+        cells = {}
+        for dev in devs:
+            cell = A5E.parse_cell(CHILD_MAG)
+            height = (round(dev["pars"]["l"] * 100) + 290
+                      if dev["class"] == "resistor" else 3118)
+            cell.update(cell=dev["name"], bbox=(0, 0, 254, height))
+            cells[A5E.config_key(dev)] = cell
+        return 100, cells
+
+    class Builder:
+        def __init__(self, *args):
+            pass
+
+        def bbox(self, name):
+            return SimpleNamespace(width=lambda: 1)
+
+        def device_macro(self, name, members, gap):
+            captured.append([member["name"] for member in members])
+            raise route.RouteRefused("GROUP_CAPTURED", "stop before geometry/routing")
+
+    pd = tmp_path / "pdk/x/libs.tech/klayout/tech"
+    pd.mkdir(parents=True)
+    (pd / "layers.map").write_text("")
+    tech = tmp_path / "tech.lef"
+    tech.write_text("SITE unit\nEND unit\n")
+    real_native = A5E._emit_native_routed
+
+    def with_pdk(project, block, blockname, stage, magicrc, facts, args,
+                 devs, ports, cells, pin_spec, floorplan, report, bdir, lam, geo, refuse):
+        expected.extend(d["name"] for d in devs if d.get("folded_from", d["name"]) == "r1")
+        stage.in_container = False
+        args.pdk_root = str(tmp_path / "pdk")
+        facts.sources.update(tech_lef=str(tech), cell_lef=str(tech))
+        return real_native(project, block, blockname, stage, magicrc, facts, args,
+                           devs, ports, cells, pin_spec, floorplan, report, bdir, lam,
+                           SimpleNamespace(area_lam2={2: 1}, metal_space=lambda *args: 1), refuse)
+
+    package = ModuleType("klayout")
+    package.db = ModuleType("klayout.db")
+    monkeypatch.setitem(sys.modules, "klayout", package)
+    monkeypatch.setitem(sys.modules, "klayout.db", package.db)
+    monkeypatch.setattr(A5E, "probe", drawn)
+    monkeypatch.setattr(A5E, "join_gates_that_need_it", lambda *args: [])
+    monkeypatch.setattr(A5E, "magic_run", lambda *args: None)
+    monkeypatch.setattr(A5E, "terminal_map", lambda *args: ({}, None, []))
+    monkeypatch.setattr(A5E, "_emit_native_routed", with_pdk)
+    monkeypatch.setattr(route, "lef_stack", lambda text: ([], [], {}))
+    monkeypatch.setattr(route, "layer_numbers", lambda text: {})
+    monkeypatch.setattr(route, "MacroBuilder", Builder)
+    banks = ([{"name": "all", "devices": ["*"]}] if keepout else
+             [{"name": "bias", "devices": ["r1"]}, {"name": "other", "devices": ["m1"]}])
+    plan = {"banks": banks, "keepout": ["r1"] if keepout else [],
+            "routing": {"macro_gap_um": 1, "macro_width_um": 10000}}
+    rc, result = _run(monkeypatch, project, FakeStage(), "--floorplan", json.dumps(plan))
+    assert captured == [expected], result
+    assert rc == A5E.RC_REFUSED
+    assert result["blocks"]["blk"]["result"] == "GROUP_CAPTURED"
+
+
 def _gate_join_fixture(monkeypatch, separate, joined):
     facts = A5E.PdkFacts()
     facts.gencells['unit'] = {'namespace': 'pdk', 'params': ['w', 'l', 'm', 'ng', 'conn_gates']}
