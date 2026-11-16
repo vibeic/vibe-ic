@@ -32,7 +32,8 @@ def scratch(tmp_path, chains, logs=None):
     ({"p": [("sat", "UNKNOWN"), ("pdr", None), ("bitwuzla", None)]}, ("NOT_MEASURED", None)),
     ({"p": [("sat", "FAIL")], "q": [("sat", "UNKNOWN"), ("pdr", "UNKNOWN")]}, ("FAIL", 2)),
     ({"p": [("sat", "PASS")], "q": [("sat", "UNKNOWN"), ("pdr", "UNKNOWN")]}, ("FAIL", 1)),
-], ids=["all-unknown", "pdr-proves", "pdr-timeout", "error", "unfinished", "fail-and-unknown", "one-unknown"])
+    ({"p": [("sat", "UNKNOWN")], "q": [("sat", None)]}, ("NOT_MEASURED", None)),
+], ids=["all-unknown", "pdr-proves", "pdr-timeout", "error", "unfinished", "fail-and-unknown", "one-unknown", "interrupted-population"])
 def test_unknown_counts_as_unproved_only_when_every_strategy_completed(tmp_path, chains, expected):
     assert eqy_partitions(scratch(tmp_path, chains))[:2] == expected
 
