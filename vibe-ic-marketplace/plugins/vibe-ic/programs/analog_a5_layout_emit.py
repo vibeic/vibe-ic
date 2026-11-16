@@ -1717,6 +1717,91 @@ def join_gates_that_need_it(stage: Stage, magicrc: str, devs: Sequence[dict],
     return decisions
 
 
+def resistor_folds(devs: Sequence[dict], cells: Dict[tuple, dict], lam: int,
+                   facts: PdkFacts) -> Tuple[List[dict], List[dict]]:
+    """Fold every resistor whose drawn cell is taller than the tallest other
+    device of the block into near-equal series segments no taller than it.
+
+    The row placer stacks rows by their tallest member, so one straight
+    resistor longer than everything else sets a row height on its own (a
+    1758 um bias resistor drew a 2097 um tall block). The segments are the same
+    PDK device at the same width; their lengths sum to the netlist length on
+    the gencell's half-length grid, and the PDK's own LVS combines series
+    resistors back into the one netlist device. Returns (devices, folds)."""
+    others = [cells[config_key(d)]["bbox"] for d in devs
+              if d.get("class") != "resistor"]
+    if not others:
+        return list(devs), []
+    budget = max(b[3] - b[1] for b in others)
+    taken = {d["name"] for d in devs} | {n for d in devs for n in d["nets"]}
+    out: List[dict] = []
+    folds: List[dict] = []
+    for dev in devs:
+        box = cells[config_key(dev)]["bbox"]
+        length = dev["pars"].get("l")
+        if (dev.get("class") != "resistor" or length is None
+                or len(dev["nets"]) < 2 or box[3] - box[1] <= budget):
+            out.append(dev)
+            continue
+        drawn = round(length * lam)
+        head = box[3] - box[1] - drawn
+        lmin = facts.limits_for(dev["model"])[0] or 0.0
+        half, odd = divmod(drawn, 2)
+        count = math.ceil(drawn / max(budget - head, 1))
+        while True:
+            base, extra = divmod(half, count)
+            parts = [2 * (base + 1)] * extra + [2 * base] * (count - extra)
+            parts[-1] += odd
+            if max(parts) + head <= budget or base == 0:
+                break
+            count += 1
+        if 2 * base < lmin * lam or max(parts) + head > budget:
+            out.append(dev)
+            folds.append({"device": dev["name"], "folded": False,
+                          "reason": (f"segments no taller than {budget / lam} um "
+                                     f"would be below the PDK minimum length "
+                                     f"{lmin} um")})
+            continue
+        names = [f"{dev['name']}__fold{i}" for i in range(count)]
+        inner = [f"{dev['name']}__fold_n{i}" for i in range(count - 1)]
+        if taken.intersection(names + inner):
+            raise Refusal(f"{dev['name']}: fold names already in use: "
+                          f"{sorted(taken.intersection(names + inner))}")
+        ends = [dev["nets"][0], *inner, dev["nets"][1]]
+        out.extend({**dev, "name": name, "folded_from": dev["name"],
+                    "nets": [ends[i], ends[i + 1], *dev["nets"][2:]],
+                    "pars": {**dev["pars"], "l": part / lam}}
+                   for i, (name, part) in enumerate(zip(names, parts)))
+        folds.append({"device": dev["name"], "folded": True, "model": dev["model"],
+                      "w_um": dev["pars"].get("w"), "l_um": length,
+                      "segments_um": [part / lam for part in parts],
+                      "internal_nets": inner,
+                      "row_height_budget_um": budget / lam,
+                      "cell_overhead_um": head / lam})
+    return out, folds
+
+
+def fold_tall_resistors(stage: Stage, magicrc: str, devs: Sequence[dict],
+                        cells: Dict[tuple, dict], lam: int, facts: PdkFacts
+                        ) -> Tuple[List[dict], List[dict]]:
+    """`resistor_folds`, with the segment cells drawn by the gencell and the
+    replaced straight cells removed from the stage."""
+    folded, folds = resistor_folds(devs, cells, lam, facts)
+    if not any(f["folded"] for f in folds):
+        return folded, folds
+    new = [d for d in folded if config_key(d) not in cells]
+    if new:
+        _, drawn = probe(stage, magicrc, new, facts, tag="a5probe_fold")
+        cells.update(drawn)
+    used = {config_key(d) for d in folded}
+    for dev in devs:
+        key = config_key(dev)
+        if key not in used and cells.get(key, {}).get("cell"):
+            stage.sh(f"cd {shlex.quote(stage.path or '.')} && rm -f "
+                     f"{shlex.quote(cells[key]['cell'] + '.mag')}", timeout=120)
+    return folded, folds
+
+
 def _linked(a: str, b: str) -> bool:
     """Two layers a current can cross between: the same metal, the same via,
     or a via and either metal it joins. Derived from the layer NAMES, so a
@@ -5380,6 +5465,9 @@ def emit_block(project: Path, block: str, stage: Stage, magicrc: str,
             [name for member in group.get("members", [])
              for name in member.get("instances", [])]
             for group in (topo.get("ratio_matching_groups") or []))
+    elif getattr(args, "routing_intent", None) is None:
+        devs, report["resistor_folds"] = fold_tall_resistors(
+            stage, magicrc, devs, cells, lam, facts)
     plan = build_plan(devs, ports, cells, facts, geo, tap_clear, pin_spec,
                       max_row_width_um=args.max_row_width_um,
                       shared_capacitor_escapes=args.shared_capacitor_escapes,
@@ -5430,7 +5518,8 @@ def emit_block(project: Path, block: str, stage: Stage, magicrc: str,
         # path from that banner, and joining it to the block directory
         # escapes the project entirely.
         for name in sorted(_MAG_NAME_RE.findall(listing)):
-            if name in ("layout.mag", "a5probe.mag", "a5probe_join.mag"):
+            if name in ("layout.mag", "a5probe.mag", "a5probe_join.mag",
+                        "a5probe_fold.mag"):
                 continue
             got, _ = stage.get(name, bdir / name)
             if got:
