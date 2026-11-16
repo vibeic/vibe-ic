@@ -74,7 +74,7 @@ bx !
         _snapshot(vcd, 'unit/dut', ['payload[1]'])
 
 
-def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch):
+def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, pg_case=False):
     activity_dir = tmp_path / 'gls'
     activity_dir.mkdir()
     waveform = activity_dir / 'clock.vcd.gz'
@@ -92,23 +92,42 @@ def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_pat
     measured = Decimal('1.2442348131725498e-9')
     calls = []
 
-    def capacitance_start(self, *, toolbox, step_dir, activity, period_ns):
+    def capacitance_start(self, *, toolbox, step_dir, activity, period_ns, **kwargs):
         assert activity['scope'] == 'unit/dut'
         assert Path(activity['vcd']).read_bytes().startswith(b'GLS waveform:')
         assert period_ns == 24
+        if pg_case:
+            assert kwargs == {'pg_instances': ['pad'], 'prepare_only': True}
         calls.append('native capacitance')
         return SimpleNamespace(metrics={'vibeic__on_die_capacitance__total': measured})
 
-    def power_windows(*args):
+    def power_windows(*args, **kwargs):
+        if pg_case:
+            assert list(kwargs['exclude_instances']) == ['pad']
         return '# Qualified native window producer\n', {'duration_s': '0.0000018072', 'windows': 7530}
 
     def native_psm(self, state_in, *, env, **kwargs):
         assert Decimal(env['VIBEIC_DECAP_CAP']) == measured
         assert self.config['VIBEIC_DECAP_CAP'] == measured
         assert Path(env['_VIBEIC_ACTIVITY_CURRENT_TCL']).read_text().startswith('# Qualified native')
+        if pg_case:
+            assert 'VDD' in env['_VIBEIC_NET_CURRENT_FILES']
+            assert 'VSS' in env['_VIBEIC_NET_CURRENT_FILES']
+            assert 'file copy -force' in Path(env['_VIBEIC_ACTIVITY_CURRENT_TCL']).read_text()
+            assert 'pg-mean' in env['_VIBEIC_NET_MEAN_POWER']
         calls.append('native PSM')
         return {}, {}
 
+    if pg_case:
+        import psm_pg_current as pg
+        import psm_native_capacitance as cap
+        monkeypatch.setattr(cap, 'measure', lambda *args: {'total_capacitance_f': measured})
+        monkeypatch.setattr(current, 'pg_current_cells', lambda *args: {'pad': {'library': 'selected.lib', 'master': 'PAD', 'connected': {}}})
+        monkeypatch.setattr(pg, 'replay_inputs', lambda *args, **kwargs: calls.append('activity coverage'))
+        def characterize(*args):
+            calls.append('native supply currents')
+            return {net: {'current': str(tmp_path / ('pg-current-' + net)), 'mean': str(tmp_path / ('pg-mean-' + net))} for net in ['VDD','VSS']}
+        monkeypatch.setattr(pg, 'characterize_currents', characterize)
     monkeypatch.setattr(NativeCapacitance, 'start', capacitance_start)
     monkeypatch.setattr(NativeCapacitance, '__init__', lambda self, config, state: None)
     monkeypatch.setattr(current, 'window_power_tcl', power_windows)
@@ -124,8 +143,12 @@ def test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_pat
     state = State.load({'spef': {'nominal': str(tmp_path / 'selected.spef')}}, validate_path=False)
     _, metrics = step.run(state)
     result = json.loads((tmp_path / 'transient_ir.json').read_text(), parse_float=Decimal)
-    assert calls == ['native capacitance', 'native PSM']
+    assert calls == (['native capacitance', 'activity coverage', 'native supply currents', 'native PSM'] if pg_case else ['native capacitance', 'native PSM'])
     assert result['period_ns'] == Decimal('1807.2')
     assert result['decap_evidence']['requested_decap_f'] == measured
     assert result['worst_dynamic_drop_v'] == Decimal('0.0104')
     assert metrics['vibeic__ir_dynamic__scaled_static_bound'] == 0
+
+
+def test_multi_pg_currents_reach_separate_grid_profiles_in_transient_consumer(tmp_path, monkeypatch):
+    test_automatic_native_capacitance_reaches_the_psm_command_and_result(tmp_path, monkeypatch, pg_case=True)

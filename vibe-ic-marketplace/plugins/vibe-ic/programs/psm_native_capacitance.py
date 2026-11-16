@@ -32,7 +32,7 @@ def _statements(text):
     return rows
 
 
-def _snapshot(path, scope, inputs):
+def _vcd_slots(path, scope):
     _, names = vcd_header(path, scope)
     ranges, stack = {}, []
     with Path(path).open() as stream:
@@ -59,6 +59,11 @@ def _snapshot(path, scope, inputs):
         elif name in ranges:
             for position, index in enumerate(ranges[name]):
                 slots[_normal(name) + f"[{index}]"] = (tag, position, width)
+    return slots
+
+
+def _snapshot(path, scope, inputs):
+    slots = _vcd_slots(path, scope)
     references = collections.defaultdict(list)
     for name, (tag, position, width) in slots.items():
         references[tag].append((name, position, width))
@@ -96,7 +101,7 @@ def _read(path):
         return stream.read()
 
 
-def measure(directory, config, activity, period_ns, sources, liberties, run):
+def measure(directory, config, activity, period_ns, sources, liberties, run, *, prepare_only=False):
     from libparse import LibertyParser
 
     power = list(config.get("VDD_NETS") or [config["VDD_PIN"]])
@@ -183,6 +188,8 @@ def measure(directory, config, activity, period_ns, sources, liberties, run):
                                device_names(cell_text), temperature, models)
     with (directory / ".spiceinit").open("a") as stream:
         stream.write("set wnflag=1\n")
+    if prepare_only:
+        return None
     frequency = 1e9 / float(period_ns)
     shared = f'.include "{models}"\n.include "{cells}"\n'
     shared += "".join(f"Vrail{index} {net} 0 DC {voltage:.17g} AC {1 if net == target else 0}\n"

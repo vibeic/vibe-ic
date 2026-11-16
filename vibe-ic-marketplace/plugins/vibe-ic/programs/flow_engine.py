@@ -515,6 +515,12 @@ class NativeChain:
             entered_run = False
 
             class ObservedStep(step_class):
+                def run_subprocess(self, cmd, *args, **kwargs):
+                    if cmd and Path(cmd[0]).name == "openroad":
+                        from psm_activity_current import run_psm_subprocess
+                        return run_psm_subprocess(self, super().run_subprocess, cmd, *args, **kwargs)
+                    return super().run_subprocess(cmd, *args, **kwargs)
+
                 def run(self, *args, **kwargs):
                     nonlocal entered_run
                     entered_run = True

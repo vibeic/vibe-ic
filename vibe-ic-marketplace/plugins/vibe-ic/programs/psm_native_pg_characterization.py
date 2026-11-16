@@ -32,7 +32,7 @@ def _groups(group, kind):
 
 
 def characterize(native_directory, liberty, activity, instance, directory, run,
-                 *, stimulus_pin=None, period_ns=None, slew_index=0):
+                 *, stimulus_pin=None, period_ns=None, slew_index=0, replay=None):
     native_directory, directory = Path(native_directory), Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with (gzip.open(liberty, "rt") if str(liberty).endswith(".gz") else open(liberty)) as stream:
@@ -69,6 +69,8 @@ def characterize(native_directory, liberty, activity, instance, directory, run,
     bits = {pin: ("1" if rail_volts[terminal["net"]] != 0 else "0")
             if terminal["net"] in rail_volts else bias["nodes"].get(terminal["net"])
             for pin, terminal in terminals.items()}
+    if replay:
+        bits.update(replay["initial_bits"])
     environment = {pin: int(value) for pin, value in bits.items() if value in ("0", "1")}
     text = (native_directory / "cells.spice").read_text()
     definition = re.search(r"(?ims)^[ \t]*\.subckt\s+" + re.escape(master) +
@@ -105,6 +107,9 @@ def characterize(native_directory, liberty, activity, instance, directory, run,
         rails.append({"pin": pin, "source": source, "voltage_v": voltage,
                       "connected_native_net": terminals[pin]["net"]})
     transient = None
+    if replay:
+        transient = {"stop_s": replay["duration_s"], "output_step_s": replay["step_s"],
+                     "stimulus": "Full gate-level VCD replay with native pin slews and lumped routed net capacitance."}
     if stimulus_pin is not None:
         if stimulus_pin not in driven or period_ns is None or period_ns <= 0:
             raise StepException("NOT_MEASURED: pulse needs a driven pin and a native clock period")
@@ -133,11 +138,25 @@ def characterize(native_directory, liberty, activity, instance, directory, run,
                      "stimulus": "Linear PULSE: initial GLS bias, one-period delay and width, four-period return cycle; native Liberty transition grid/thresholds, no external output load."}
     for index, (pin, voltage) in enumerate(driven.items()):
         source = f"DC {voltage:.17g}"
-        if transient and pin == stimulus_pin:
+        if replay and pin in replay["points"]:
+            source = "PWL(" + " ".join(f"{time:.17g} {value:.17g}"
+                for time, value in replay["points"][pin]) + ")"
+        elif transient and pin == stimulus_pin:
             opposite = 0.0 if voltage else high_voltage(pin)
             source = f"PULSE({voltage:.17g} {opposite:.17g} {period:.17g} {rise:.17g} {fall:.17g} {period:.17g} {4 * period:.17g})"
         base += f"Vinput{index} {nodes[pin]} 0 {source}\n"
+        if replay and terminals[pin]["net"] in rail_volts:
+            rails.append({"pin": pin, "source": f"Vinput{index}", "voltage_v": voltage,
+                          "connected_native_net": terminals[pin]["net"],
+                          "native_signal_supply_binding": True})
     base += "Xcell " + " ".join(nodes[pin] for pin in ports) + " " + master + "\n"
+    if replay:
+        for index, (pin, capacitance) in enumerate(replay["loads_f"].items()):
+            if pin not in driven and capacitance > 0:
+                ground = signals[pin].get("related_ground_pin")
+                if ground not in supplies:
+                    raise StepException(f"NOT_MEASURED: native Liberty gives no load-reference ground for {pin}")
+                base += f"Cload{index} {nodes[pin]} {nodes[ground]} {capacitance:.17g}\n"
     for pin in signals.keys() - driven.keys():
         if bits.get(pin) in ("0", "1") and pin in nodes:
             voltage = high_voltage(pin) if bits[pin] == "1" else 0.0
@@ -148,17 +167,23 @@ def characterize(native_directory, liberty, activity, instance, directory, run,
                         f"let v_pin{index} = v({nodes[rail['pin']]})",
                         f"let p_pin{index} = v_pin{index} * i_pin{index}"]
         vectors += [f"i_pin{index}", f"v_pin{index}", f"p_pin{index}"]
-    control = ["set wr_singlescale", "set wr_vecnames", "op", *expressions,
+    control = ["set wr_singlescale", "set wr_vecnames", "set numdgt=17", "op", *expressions,
                f"wrdata {directory / 'dc-pins.dat'} " + " ".join(vectors),
                f"wrdata {directory / 'dc-nodes.dat'} all"]
     if transient:
-        control += [f"tran {slew:.17g} {4 * period:.17g}", *expressions,
-                    f"wrdata {directory / 'supply-waveforms.dat'} " + " ".join(vectors)]
+        control += [f"tran {transient['output_step_s']:.17g} {transient['stop_s']:.17g}", *expressions]
+        if not replay:
+            control += [f"wrdata {directory / 'supply-waveforms.dat'} " + " ".join(vectors)]
         for index in range(len(rails)):
             control += [f"meas tran q_pin{index} INTEG i_pin{index}",
                         f"meas tran e_pin{index} INTEG p_pin{index}",
                         f"meas tran imax_pin{index} MAX i_pin{index}",
                         f"meas tran imin_pin{index} MIN i_pin{index}"]
+        if replay:
+            charges = [f"q_samples{index}" for index in range(len(rails))]
+            control += [f"let {charge} = integ(i_pin{index})" for index, charge in enumerate(charges)]
+            control += ["linearize " + " ".join(charges),
+                        f"wrdata {directory / 'supply-charge.dat'} " + " ".join(charges)]
     deck = directory / "characterize.cir"
     deck.write_text(base + "\n.control\n" + "\n".join(control) + "\nquit\n.endc\n.end\n")
     startup = native_directory / ".spiceinit"
@@ -222,5 +247,9 @@ def characterize(native_directory, liberty, activity, instance, directory, run,
               "driven_pins_v": driven, "native_signal_bias": signal_bias,
               "transient": transient, "supplies": rails,
               "scope": "Direct native per-pin source current and power, intrinsic PDK cell circuit without added external output load. Pulse is characterization stimulus, not routed waveform or a split of whole-cell Liberty power."}
+    if replay:
+        result["native_charge_samples"] = str(directory / "supply-charge.dat")
+        result["scope"] = "Native per-pin branch currents under full gate-level VCD replay, native input slew and lumped routed output capacitance; native integration sampled on the PSM grid. No whole-cell Liberty power allocation."
+        result["replay"] = replay
     (directory / "characterization.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
