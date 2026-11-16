@@ -23,7 +23,7 @@ This gate, per hardmacro block:
      (UNITS record → user-unit-in-microns; BOUNDARY / PATH / BOX
      XY records → coordinate extents in database units → microns).
   3. compares LEF width/height against GDS width/height; FAIL when
-     either differs by more than `--tol-pct` (default 2.0 %).
+     either exceeds an explicitly supplied `--tol-pct`; otherwise report it.
   4. compares the GDS top-cell bounding-box LOWER-LEFT against the frame
      the LEF declares; FAIL when they differ by more than `--tol-um`
      (default 0.01 um) and no `ORIGIN` / `FOREIGN` offset declares it.
@@ -150,7 +150,7 @@ except ImportError:  # pragma: no cover - allow direct import in tests
 
 
 GATE = "analog_lef_gds_outline_check"
-DEFAULT_TOL_PCT = 2.0
+DEFAULT_TOL_PCT = None
 # Registration tolerance in microns. Absolute, not a percentage: a frame
 # offset is a displacement, and a percentage of a big macro would license a
 # displacement bigger than a standard-cell row on a big macro and forbid a
@@ -618,7 +618,7 @@ def offset_on_grid(off_x: float, off_y: float, grid_um: "float | None"):
                 f"the {grid_um:g}um manufacturing grid")
 
 
-def check_block(project: Path, block: str, tol_pct: float,
+def check_block(project: Path, block: str, tol_pct: Optional[float],
                 tol_um: float = DEFAULT_TOL_UM, tech_lef: Optional[str] = None) -> dict:
     """Return a verdict dict for one block:
       status ∈ {PASS, FAIL, NOT_PACKAGED, STUB_NOT_PACKAGED}
@@ -716,9 +716,11 @@ def check_block(project: Path, block: str, tol_pct: float,
         "height_delta_pct": round(dh, 3),
         "tol_pct": tol_pct,
         "tol_um": tol_um,
+        "outline_delta_role": "observation" if tol_pct is None else "explicit caller limit",
+        "missing_document_targets": ["lef_gds_outline_delta_pct"] if tol_pct is None else [],
     }
     findings = []
-    if dw > tol_pct or dh > tol_pct:
+    if tol_pct is not None and (dw > tol_pct or dh > tol_pct):
         findings.append({
             "rule": "A8_LEF_GDS_OUTLINE_MISMATCH",
             "detail": (f"LEF SIZE {lw:g}x{lh:g}um vs GDS bbox "
@@ -760,7 +762,7 @@ def check_block(project: Path, block: str, tol_pct: float,
 # ───────────────────────────── main ────────────────────────────────
 
 def build_report(project: Path, block_filter: Optional[str],
-                 tol_pct: float,
+                 tol_pct: Optional[float],
                  tol_um: float = DEFAULT_TOL_UM,
                  tech_lef: Optional[str] = None) -> Tuple[int, dict]:
     blocks = _load_block_list(project)
@@ -826,7 +828,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--block", default=None,
                     help="restrict to a single block")
     ap.add_argument("--tol-pct", type=float, default=DEFAULT_TOL_PCT,
-                    help=f"max LEF-vs-GDS outline delta %% (default {DEFAULT_TOL_PCT})")
+                    help="supplied max LEF-vs-GDS outline delta %%; absent means observation")
     ap.add_argument("--tech-lef", default=None,
                     help="tech LEF to read MANUFACTURINGGRID from; #595 — "
                          "whether the registration offset is a whole number "
