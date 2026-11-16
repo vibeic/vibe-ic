@@ -1,6 +1,6 @@
 {
  "pdk": "gf180mcuD",
- "status": "PARTIAL -- generation stopped by owner directive; entries with \"UNFINISHED\" in notes are not hand-verified.",
+ "status": "PARTIAL: source mappings inspected against output expressions and manual clauses. Residual obligations are explicit, including partially implemented rules and native profiles outside step 89. No human manual review is approved by this file. A mapped check is not full manual or foundry signoff.",
  "manual": {
   "title": "GlobalFoundries Singapore 0.18UM 3.3V/(5V)6V MCU Technology Topological And Reliability Design Rules Design Manual",
   "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_man.html",
@@ -27,19 +27,20 @@
  ],
  "summary": {
   "total": 718,
-  "deck": 445,
+  "deck": 450,
   "added": 36,
-  "review": 237,
+  "review": 232,
   "review_by_category": {
-   "ambiguous": 44,
-   "codeable_not_yet": 138,
-   "drawing_only": 11,
-   "electrical": 10,
+   "ambiguous": 24,
+   "codeable_not_yet": 169,
+   "drawing_only": 12,
+   "electrical": 14,
    "lvs": 4,
    "not_applicable": 12,
-   "not_geometric": 18
+   "not_geometric": 22
   },
-  "unfinished_entries": 179
+  "unfinished_entries": 0,
+  "partial_entries": 25
  },
  "rules": [
   {
@@ -425,7 +426,12 @@
    "deck_rules": [
     "DN.3"
    ],
-   "notes": "deck: dnwell.rb:55"
+   "notes": "deck: dnwell.rb:55",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "electrical",
+    "reason": "dnwell.rb checks the surrounding PCOMP geometry. It does not establish that the guard ring is tied to the substrate potential."
+   }
   },
   {
    "id": "DN.Note1",
@@ -1391,7 +1397,12 @@
    "deck_rules": [
     "PL.11"
    ],
-   "notes": "deck: poly2.rb:183"
+   "notes": "deck: poly2.rb:183",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "poly2.rb line 182 tests V5_Xtor not interacting with Dualgate or OTP_MK. That does not establish full enclosure of every 5V device by V5_Xtor."
+   }
   },
   {
    "id": "PL.12",
@@ -2493,7 +2504,12 @@
     "CO.6a",
     "CO.6b"
    ],
-   "notes": "Sub-item iii (0.12, guideline) listed in Appendix B as \"CO.6iii\" -- not coded. | deck: contact.rb:125, contact.rb:145, contact.rb:175"
+   "notes": "Sub-item iii (0.12, guideline) listed in Appendix B as \"CO.6iii\" -- not coded. | deck: contact.rb:125, contact.rb:145, contact.rb:175",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "contact.rb implements the base, end-of-line and adjacent-edge enclosure rules. It does not implement sub-item iii, the 0.12 µm resistance guideline."
+   }
   },
   {
    "id": "CO.7",
@@ -2721,7 +2737,12 @@
     "V5.3c",
     "V5.3d"
    ],
-   "notes": "Sub-item iii (0.12, guideline) listed in Appendix B as \"Vn.3iii\" -- not coded. | deck: via.rb:73, via.rb:104, via.rb:127"
+   "notes": "Sub-item iii (0.12, guideline) listed in Appendix B as \"Vn.3iii\" -- not coded. | deck: via.rb:73, via.rb:104, via.rb:127",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "via.rb implements the base, end-of-line and adjacent-edge overlap rules. It does not implement the 0.12 µm resistance-variation guideline."
+   }
   },
   {
    "id": "Vn.4",
@@ -2748,7 +2769,12 @@
     "V5.4b",
     "V5.4c"
    ],
-   "notes": "Sub-item iii (0.12, guideline) listed in Appendix B as \"Vn.4iii\" -- not coded. | deck: via.rb:148, via.rb:165, via.rb:186"
+   "notes": "Sub-item iii (0.12, guideline) listed in Appendix B as \"Vn.4iii\" -- not coded. | deck: via.rb:148, via.rb:165, via.rb:186",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "via.rb implements the base, end-of-line and adjacent-edge overlap rules. It does not implement the 0.12 µm resistance-variation guideline."
+   }
   },
   {
    "id": "Vn.5",
@@ -3194,9 +3220,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump 0.5",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball,bond_pad_bump",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.5 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.5"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.6",
@@ -3206,9 +3239,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump 0.5",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball,bond_pad_bump",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.6 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.6"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.7",
@@ -3218,9 +3258,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.7 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.7"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.8",
@@ -3230,9 +3277,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.8 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.8"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.9",
@@ -3242,9 +3296,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.9 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.9"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.10",
@@ -3254,9 +3315,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.10 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.10"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.11",
@@ -3266,9 +3334,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.11 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.11"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.12",
@@ -3278,9 +3353,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.12 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.12"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.13",
@@ -3290,9 +3372,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.13 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.13"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.14",
@@ -3302,9 +3391,16 @@
    "value": "Wedge type Wire bond 0.5 / Ball type Wire bond 0.5 / Gold bump –",
    "kind": "guideline",
    "coverage": "added",
-   "deck_tag": "bond_pad_wedge,bond_pad_ball",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.14 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_tag": "bond_pad_ball",
+   "deck_rules": [
+    "PAD.14"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits this category through MANUAL_PAD_VIA_RULES and upper_rule/lower_rule. On a reduced metal stack, the top via is reported as PAD.5/PAD.6. Only the ball column has a PAD.4 value defining the checked annulus. Guideline observation, outside all.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "ambiguous",
+    "reason": "Section 9.2 note 5 defines the via region using PAD.4, but section 9.1 supplies PAD.4 only for ball bonding. The wedge column, and the bump column for PAD.5/PAD.6, therefore remain unchecked pending an assembly or foundry definition of that region."
+   }
   },
   {
    "id": "PAD.15",
@@ -3341,8 +3437,10 @@
    "kind": "guideline",
    "coverage": "added",
    "deck_tag": "bond_pad_wedge",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.17 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_rules": [
+    "PAD.17"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits the category from the pad17/pad18 map. Wedge-only 15 µm separation plus overlap check. The ball and bump columns print NA. Guideline observation, outside all."
   },
   {
    "id": "PAD.18",
@@ -3353,8 +3451,10 @@
    "kind": "guideline",
    "coverage": "added",
    "deck_tag": "bond_pad_wedge",
-   "deck_rules": [],
-   "notes": "UNFINISHED: no literal output named PAD.18 found in vibeic_manual_rules.rb (may be built by interpolation; not verified)"
+   "deck_rules": [
+    "PAD.18"
+   ],
+   "notes": "vibeic_manual_rules.rb manual_bond_pad_checks emits the category from the pad17/pad18 map. Wedge-only 15 µm separation plus overlap check. The ball and bump columns print NA. Guideline observation, outside all."
   },
   {
    "id": "PAD.19a",
@@ -3562,10 +3662,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "drawing_only",
+    "reason": "A is the passivation-opening size parameter in the bump-stack drawing. TM.1a states its minimum. This row supplies no independent limit."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.1a",
@@ -3577,9 +3677,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.2",
@@ -3591,9 +3691,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"TM.2*\" | UNFINISHED"
+   "notes": "printed as \"TM.2*\""
   },
   {
    "id": "TM.2a",
@@ -3605,9 +3705,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.3",
@@ -3619,9 +3719,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.3a",
@@ -3633,9 +3733,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.3b",
@@ -3647,9 +3747,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"TM. 3b*\" | UNFINISHED"
+   "notes": "printed as \"TM. 3b*\""
   },
   {
    "id": "TM.4",
@@ -3661,9 +3761,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"TM. 4\" | UNFINISHED"
+   "notes": "printed as \"TM. 4\""
   },
   {
    "id": "TM.5",
@@ -3675,9 +3775,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"TM. 5\" | UNFINISHED"
+   "notes": "printed as \"TM. 5\""
   },
   {
    "id": "TM.6",
@@ -3688,10 +3788,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.7",
@@ -3702,10 +3802,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.8",
@@ -3717,9 +3817,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.9",
@@ -3730,10 +3830,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "TM.10",
@@ -3745,9 +3845,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "PM.1",
@@ -4325,7 +4425,12 @@
    "deck_rules": [
     "MIM.8b"
    ],
-   "notes": "deck: mim_a.rb:109"
+   "notes": "deck: mim_a.rb:109",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "mim_a.rb line 108 flags area from 10001 µm². The manual maximum is 10000 µm². Areas between these values are not flagged by that expression."
+   }
   },
   {
    "id": "MIM.9",
@@ -5738,8 +5843,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDN.5ai",
-    "MDN.5aii"
+    "MDN.5ai"
    ],
    "notes": "deck: ldnmos.rb:104, ldnmos.rb:120"
   },
@@ -5791,8 +5895,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDN.6",
-    "MDN.6a"
+    "MDN.6"
    ],
    "notes": "deck: ldnmos.rb:158, ldnmos.rb:164"
   },
@@ -5818,8 +5921,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDN.7",
-    "MDN.7a"
+    "MDN.7"
    ],
    "notes": "deck: ldnmos.rb:173, ldnmos.rb:181"
   },
@@ -5882,12 +5984,12 @@
    "text": "POLY2 rules",
    "value": "",
    "kind": "rule",
-   "coverage": "deck",
-   "deck_rules": [
-    "MDN.10a",
-    "MDN.10b"
-   ],
-   "notes": "deck: ldnmos.rb:213, ldnmos.rb:221"
+   "coverage": "review",
+   "notes": "deck: ldnmos.rb:213, ldnmos.rb:221",
+   "review": {
+    "category": "not_geometric",
+    "reason": "This is a heading for the following lettered rules, each of which has its own entry. A child output is not a separate check of the heading."
+   }
   },
   {
    "id": "MDN.10a",
@@ -5950,8 +6052,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDN.10ei",
-    "MDN.10eii"
+    "MDN.10ei"
    ],
    "notes": "deck: ldnmos.rb:261, ldnmos.rb:269"
   },
@@ -5979,7 +6080,12 @@
    "deck_rules": [
     "MDN.10f"
    ],
-   "notes": "deck: ldnmos.rb:278"
+   "notes": "deck: ldnmos.rb:278",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "electrical",
+    "reason": "ldnmos.rb checks Poly2 geometry within the marked HV region. It does not measure the Poly2-to-substrate voltage against 6V."
+   }
   },
   {
    "id": "MDN.11",
@@ -6014,12 +6120,12 @@
    "text": "Wide width transistor can be used with multi finger type with following rules:",
    "value": "",
    "kind": "rule",
-   "coverage": "deck",
-   "deck_rules": [
-    "MDN.13a",
-    "MDN.13b"
-   ],
-   "notes": "deck: ldnmos.rb:324, ldnmos.rb:335"
+   "coverage": "review",
+   "notes": "deck: ldnmos.rb:324, ldnmos.rb:335",
+   "review": {
+    "category": "not_geometric",
+    "reason": "This is a heading for the following lettered rules, each of which has its own entry. A child output is not a separate check of the heading."
+   }
   },
   {
    "id": "MDN.13a",
@@ -6147,8 +6253,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.1",
-    "MDP.1a"
+    "MDP.1"
    ],
    "notes": "deck: ldpmos.rb:40, ldpmos.rb:46"
   },
@@ -6187,10 +6292,14 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.3",
-    "MDP.3b"
+    "MDP.3"
    ],
-   "notes": "deck: ldpmos.rb:61, ldpmos.rb:101"
+   "notes": "deck: ldpmos.rb:61, ldpmos.rb:101",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "electrical",
+    "reason": "ldpmos.rb checks guard-ring geometry. The requirement to connect the Nplus ring to the highest potential remains an electrical review obligation."
+   }
   },
   {
    "id": "MDP.3ai",
@@ -6201,8 +6310,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.3ai",
-    "MDP.3aii"
+    "MDP.3ai"
    ],
    "notes": "deck: ldpmos.rb:72, ldpmos.rb:85"
   },
@@ -6267,9 +6375,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.4",
-    "MDP.4a",
-    "MDP.4b"
+    "MDP.4"
    ],
    "notes": "deck: ldpmos.rb:140, ldpmos.rb:150, ldpmos.rb:160"
   },
@@ -6308,8 +6414,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.5",
-    "MDP.5a"
+    "MDP.5"
    ],
    "notes": "deck: ldpmos.rb:169, ldpmos.rb:178"
   },
@@ -6335,8 +6440,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.6",
-    "MDP.6a"
+    "MDP.6"
    ],
    "notes": "deck: ldpmos.rb:187, ldpmos.rb:193"
   },
@@ -6386,12 +6490,12 @@
    "text": "POLY2 rules",
    "value": "",
    "kind": "rule",
-   "coverage": "deck",
-   "deck_rules": [
-    "MDP.9a",
-    "MDP.9b"
-   ],
-   "notes": "deck: ldpmos.rb:211, ldpmos.rb:220"
+   "coverage": "review",
+   "notes": "deck: ldpmos.rb:211, ldpmos.rb:220",
+   "review": {
+    "category": "not_geometric",
+    "reason": "This is a heading for the following lettered rules, each of which has its own entry. A child output is not a separate check of the heading."
+   }
   },
   {
    "id": "MDP.9a",
@@ -6454,8 +6558,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.9ei",
-    "MDP.9eii"
+    "MDP.9ei"
    ],
    "notes": "deck: ldpmos.rb:259, ldpmos.rb:274"
   },
@@ -6494,9 +6597,7 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "MDP.10",
-    "MDP.10a",
-    "MDP.10b"
+    "MDP.10"
    ],
    "notes": "deck: ldpmos.rb:297, ldpmos.rb:308, ldpmos.rb:314"
   },
@@ -6559,12 +6660,12 @@
    "text": "Wide width transistor can be used with multi finger with following rules",
    "value": "",
    "kind": "rule",
-   "coverage": "deck",
-   "deck_rules": [
-    "MDP.13a",
-    "MDP.13b"
-   ],
-   "notes": "deck: ldpmos.rb:346, ldpmos.rb:354"
+   "coverage": "review",
+   "notes": "deck: ldpmos.rb:346, ldpmos.rb:354",
+   "review": {
+    "category": "not_geometric",
+    "reason": "This is a heading for the following lettered rules, each of which has its own entry. A child output is not a separate check of the heading."
+   }
   },
   {
    "id": "MDP.13a",
@@ -6669,7 +6770,12 @@
     "MDP.17a",
     "MDP.17c"
    ],
-   "notes": "deck: ldpmos.rb:400, ldpmos.rb:410"
+   "notes": "deck: ldpmos.rb:400, ldpmos.rb:410",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "electrical",
+    "reason": "ldpmos.rb outputs MDP.17a and MDP.17c check guard-ring geometry and NCOMP presence. They do not measure the highest-potential connection."
+   }
   },
   {
    "id": "NW.2b",
@@ -6803,10 +6909,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "Y.LU.3",
@@ -6818,9 +6924,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.1",
@@ -6832,9 +6938,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.2",
@@ -6846,9 +6952,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.3",
@@ -6860,9 +6966,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.4",
@@ -6873,10 +6979,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.5",
@@ -6888,9 +6994,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.6",
@@ -6902,9 +7008,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.7",
@@ -6916,9 +7022,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.8",
@@ -6929,10 +7035,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.9",
@@ -6944,9 +7050,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.10",
@@ -6958,9 +7064,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.11",
@@ -6972,9 +7078,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.12",
@@ -6985,10 +7091,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.14",
@@ -6999,10 +7105,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.15",
@@ -7014,9 +7120,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.16",
@@ -7028,9 +7134,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "SK.17",
@@ -7041,10 +7147,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.DF.4d_LV",
@@ -7056,9 +7162,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"EE.DF.4d_LV *LDMOS\" | UNFINISHED"
+   "notes": "printed as \"EE.DF.4d_LV *LDMOS\""
   },
   {
    "id": "EE.DF.16_LV",
@@ -7070,9 +7176,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"EE.DF.16_LV *LDMOS\" | UNFINISHED"
+   "notes": "printed as \"EE.DF.16_LV *LDMOS\""
   },
   {
    "id": "EE.NP.5a",
@@ -7084,9 +7190,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PP.5a",
@@ -7098,9 +7204,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.NP.6",
@@ -7112,9 +7218,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PP.6",
@@ -7126,9 +7232,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.NP.7",
@@ -7140,9 +7246,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PP.7",
@@ -7154,9 +7260,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.NP.9",
@@ -7168,9 +7274,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PP.9",
@@ -7182,9 +7288,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.NP.10",
@@ -7196,9 +7302,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PP.10",
@@ -7210,9 +7316,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.NP.12",
@@ -7224,9 +7330,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PP.12",
@@ -7238,9 +7344,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PL.2_LV",
@@ -7252,9 +7358,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.PL.6",
@@ -7266,9 +7372,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.SB.10",
@@ -7280,9 +7386,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.SB.11",
@@ -7294,9 +7400,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.SB.12",
@@ -7308,9 +7414,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.SB.14a",
@@ -7322,9 +7428,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.SB.14b",
@@ -7336,9 +7442,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.SB.16",
@@ -7350,9 +7456,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.LU.4b_LV",
@@ -7364,9 +7470,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.LU.4c_LV",
@@ -7378,9 +7484,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "EE.LVESD.1_esd_mk",
@@ -7392,9 +7498,9 @@
    "coverage": "review",
    "review": {
     "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "The manual prints NA in the value column while retaining this condition. No corresponding signoff output implements that condition. A foundry review must resolve its applicability."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "S.DF.4c_MV",
@@ -7694,7 +7800,12 @@
    "deck_rules": [
     "GR.9"
    ],
-   "notes": "printed as \"R.9 (1)*\" | Section 12.4 table prints the ID as \"R.9 (1)*\"; Appendix B prints \"GR.9\" (\"GR.9 is partially coded\"). | Appendix B (rules not coded): \"GR.9 is partially coded. All Vias shall be put in a staggered row\""
+   "notes": "printed as \"R.9 (1)*\" | Section 12.4 table prints the ID as \"R.9 (1)*\"; Appendix B prints \"GR.9\" (\"GR.9 is partially coded\"). | Appendix B (rules not coded): \"GR.9 is partially coded. All Vias shall be put in a staggered row\"",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "The added check measures metal/via presence and metal-ring continuity. It does not check the staggered arrangement of rows described in section 12.4 note 1 and section 12.1."
+   }
   },
   {
    "id": "GR.10",
@@ -7733,9 +7844,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DCF.1b",
@@ -7747,9 +7858,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DCF.1c",
@@ -7761,9 +7872,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: DRC check for | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: DRC check for"
   },
   {
    "id": "DCF.1d",
@@ -7775,9 +7886,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DCF.2a",
@@ -7977,9 +8088,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DCF.9",
@@ -8032,9 +8143,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DCF.12",
@@ -8059,9 +8170,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column:  | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column:"
   },
   {
    "id": "DPF.1",
@@ -8074,7 +8185,12 @@
    "deck_rules": [
     "DPF.1"
    ],
-   "notes": "\"For Drawing OR DRC Check\" column: For Drawing | deck: dummy_poly2.rb:34"
+   "notes": "\"For Drawing OR DRC Check\" column: For Drawing | deck: dummy_poly2.rb:34",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "dummy_poly2.rb line 33 checks that a dummy Poly2 shape covers dummy COMP. It does not check exact sizing by 0.3 µm per side. The added DPF.10 checks 5.6 µm square size but does not establish that relative sizing."
+   }
   },
   {
    "id": "DPF.2a",
@@ -8272,9 +8388,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DPF.13",
@@ -8286,9 +8402,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DPF.14",
@@ -8312,10 +8428,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DPF.16",
@@ -8339,10 +8455,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DPF.18",
@@ -8353,10 +8469,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "\"For Drawing OR DRC Check\" column: For DRC | UNFINISHED"
+   "notes": "\"For Drawing OR DRC Check\" column: For DRC"
   },
   {
    "id": "DPF.19",
@@ -8381,9 +8497,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "DM.2a",
@@ -8427,9 +8543,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "DM.3",
@@ -8459,9 +8575,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "DM.5",
@@ -8473,9 +8589,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "DM.6",
@@ -8486,10 +8602,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "DM.7",
@@ -8500,10 +8616,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "DM.8",
@@ -8558,12 +8674,11 @@
    "text": "FOR LV and MV inside DNWELL This rule is to check Max. Nwell/DNWELL tap space to every point on the boundary of PCOMP inside Nwell/DNWELL. For within 50um from (the PCOMP inside NWELL or DNWELL), minimum LVPWELL to (PCOMP outside LVPWELL) space is defined as (x):",
    "value": "a) If x >= 2.0um, then max Nwell/DNWELL tap space to every Point on the boundary of PCOMP inside NWELL/DNWELL | 50 | 15 | Rule ; b) If x >= 1.0um and < 2um, then max Nwell/DNWELL tap space to every point on the boundary of PCOMP inside NWELL/DNWELL | 30 | 15 | Rule ; c) If x < 1.0um, then max Nwell/DNWELL tap space to every point on the boundary of PCOMP inside NWELL/DNWELL | 15 | 15 | Rule",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:LU.1"
+   ]
   },
   {
    "id": "LU.2",
@@ -8572,12 +8687,11 @@
    "text": "FOR LV and MV inside DNWELL This rule is to check Max. LVPWELL tap space to every point on the boundary of NCOMP inside LVPWELL. For within 50um from (the NCOMP inside LVPWELL), minimum LVPWELL to (PCOMP outside LVPWELL) space is defined as x:",
    "value": "a) If x >= 2.0um, then Max. LVPWELL tap space to every point on the boundary of NCOMP inside LVPWELL. | 50 | 15 | Rule ; b) If x >= 1.0um and < 2um, then Max. LVPWELL tap space to every point on the boundary of NCOMP inside LVPWELL. | 30 | 15 | Rule ; c) If x <1.0um, then Max. LVPWELL tap space to every point on the boundary of NCOMP inside LVPWELL. | 15 | 15 | Rule",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:LU.2"
+   ]
   },
   {
    "id": "LU.3",
@@ -8586,12 +8700,11 @@
    "text": "FOR LV and MV outside DNWELL This rule is to check Max. LVPWELL (Psub) tap outside DNWELL space to every point on the boundary of NCOMP outside NWELL/DNWELL. For within 50um from the (NCOMP in LVPWELL or Psub), Minimum NWELL to (NCOMP outside Nwell) space is defined as y.",
    "value": "a) If y >= 2.0um, then Max. LVPWELL (Psub) tap outside DNWELL space to every point on the boundary of NCOMP outside NWELL/DNWELL. | 50 | 15 | Rule ; b) If y >= 1.0um and < 2.0um, then Max. LVPWELL (Psub) tap outside DNWELL space to every point on the boundary of NCOMP outside NWELL/DNWELL. | 30 | 15 | Rule ; c) If y <1.0um, then Max. LVPWELL (Psub) tap outside DNWELL space to every point on the bo",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:LU.3"
+   ]
   },
   {
    "id": "LU.4",
@@ -8600,12 +8713,11 @@
    "text": "FOR LV and MV outside DNWELL This rule is to check Max. Nwell tap space to every point on the boundary of PCOMP inside Nwell. For within 50um from (the PCOMP inside NWELL), minimum NWELL to (NCOMP outside Nwell) space is defined as y:",
    "value": "a) If y >= 2.0um, then Max. Nwell tap space to every point on the boundary of PCOMP inside Nwell | 50 | 15 | Rule ; b) If y >= 1.0um and < 2um, then Max. Nwell tap space to every point on the boundary of PCOMP inside Nwell | 30 | 15 | Rule ; c) If y < 1.0um, then Max. Nwell tap space to every point on the boundary of PCOMP inside Nwell | 15 | 15 | Rule ; For Native Vt NMOS (check for NAT marking)",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:LU.4"
+   ]
   },
   {
    "id": "LU.5",
@@ -8614,12 +8726,11 @@
    "text": "For within 50um from NAT layer, If there is NWELL present, then NAT layer shall be directly surrounded by PCOMP substrate guard ring. (No other NCOMP, NWELL in between the NAT and PCOMP guard ring)",
    "value": "Comment Rule ; Common Guidelines",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:LU.5"
+   ]
   },
   {
    "id": "LU.7",
@@ -8630,8 +8741,8 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "drawing_only",
-    "reason": "Appendix B: \"Guideline and not codeable\"; layout practice (\"Maximize the number of contacts\", butted substrate contact) with no pass/fail limit."
+    "category": "codeable_not_yet",
+    "reason": "The manual recommends total well/substrate contact area at least 3% of total transistor channel area. The native latch-up profile does not measure this ratio. The manual value remains unchanged above."
    },
    "notes": "printed as \"LU.7*\" | Appendix B (rules not coded): \"Guideline and not codeable\""
   },
@@ -8686,10 +8797,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "drawing_only",
+    "reason": "Latchup_MK is a recommended annotation identifying non-well-tap COMP connected to pads. Step 90 uses the marker for IO.1/IO.3, but does not prove annotation completeness. The owner must review that completeness."
    },
-   "notes": "UNFINISHED"
+   "notes": "Step 90 checks IO.1 through IO.4. It does not emit an IO.0 rule."
   },
   {
    "id": "IO.1",
@@ -8698,12 +8809,11 @@
    "text": "(a1) NCOMP in PSub directly connected to I/O pad must be surrounded by Psub tap inside the Psub without any PCOMP in NWELL in between (Exclude the case when each NMOS transistor have full width butting to well tap).",
    "value": "(a2) It should also be directly surrounded by an Nwell guard ring (Non broken NCOMP ring inside Nwelll). Nwell guard ring shall be connected to the most positive supply. Max space of Nwell guard ring to the NCOMP in Psub directly connected to I/O pad. | 15 | 15 | Rule ; Within 15um from the edge of the NCOMP connected to I/O pad (marked by Latchup_MK): Max Nwell tap distance to PCOMP inside Nwell ",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:IO.1"
+   ]
   },
   {
    "id": "IO.2",
@@ -8712,12 +8822,16 @@
    "text": "Minimum recommended Nwell guard ring width: (Maximize contact to guard uniformly. As a guideline, ratio of total contact area to the active area of the guard ring should be more than 5%).",
    "value": "LV 2 / MV 2 / Comment Rule",
    "kind": "rule",
-   "coverage": "review",
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:IO.2"
+   ],
+   "coverage_scope": "partial",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+    "reason": "Step 90 checks the 2 µm guard-ring width. The manual also recommends contact area above 5% of guard-ring active area. The native gf180_latchup.py profile does not measure that ratio."
+   }
   },
   {
    "id": "IO.3",
@@ -8726,12 +8840,11 @@
    "text": "a1) PCOMP in Nwell directly connected to I/O pad must be surrounded by Nwell tap inside the Nwell (Exclude the case when each PMOS transistor have full width butting to well tap).",
    "value": "a2) It should also be directly surrounded by PCOMP guard ring outside Nwell. PCOMP guard ring shall be connected to the lowest potential. Max space of guard ring PCOMP to the PCOMP in Nwell directly connected to the I/O pad. | 15 | 15 | Rule ; b) Within 10um from the edge of the PCOMP connected to I/O Pad (marked by Latchup_MK): Max P substrate tap distance to NCOMP outside Nwell (irrespective of ",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:IO.3"
+   ]
   },
   {
    "id": "IO.4",
@@ -8740,12 +8853,16 @@
    "text": "Minimum recommended PCOMP guard ring width: (Maximize contact to guard uniformly. As a guideline, ratio of total contact area to the active area of the guard ring should be more than 5%).",
    "value": "LV 2 / MV 2 / Comment Rule",
    "kind": "rule",
-   "coverage": "review",
+   "coverage": "deck",
+   "notes": "Covered by step 90 Final PERC ESD and latch-up, not the signoff DRC runset. programs/flow_ic_checks.py LatchupRules invokes the native gf180_latchup.py KLayout profile with GDS, CDL connectivity and declared supply potentials. It requires all nine native LU/IO counts.",
+   "deck_rules": [
+    "plugin:VibeIC.LatchupRules:IO.4"
+   ],
+   "coverage_scope": "partial",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
-   },
-   "notes": "UNFINISHED"
+    "reason": "Step 90 checks the 2 µm guard-ring width. The manual also recommends contact area above 5% of guard-ring active area. The native gf180_latchup.py profile does not measure that ratio."
+   }
   },
   {
    "id": "LVESD.1",
@@ -8757,9 +8874,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "LVESD.2",
@@ -8785,9 +8902,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.3 (a)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.3 (a)\""
   },
   {
    "id": "LVESD.3(b)",
@@ -8799,9 +8916,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.3 (b)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.3 (b)\""
   },
   {
    "id": "G.LVESD.4(a)",
@@ -8813,9 +8930,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.LVESD.4 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.LVESD.4 (a)**\""
   },
   {
    "id": "LVESD.4(b)",
@@ -8827,9 +8944,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.4 (b)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.4 (b)\""
   },
   {
    "id": "LVESD.4(c)",
@@ -8841,9 +8958,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.4 (c)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.4 (c)\""
   },
   {
    "id": "G.LVESD.5(a)",
@@ -8855,9 +8972,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.LVESD.5 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.LVESD.5 (a)**\""
   },
   {
    "id": "LVESD.5(b)",
@@ -8869,9 +8986,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.5 (b)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.5 (b)\""
   },
   {
    "id": "G.LVESD.6(a)",
@@ -8883,9 +9000,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.LVESD.6 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.LVESD.6 (a)**\""
   },
   {
    "id": "LVESD.6(b)",
@@ -8897,9 +9014,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.6 (b)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.6 (b)\""
   },
   {
    "id": "LVESD.6(c)",
@@ -8911,9 +9028,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.6 (c)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.6 (c)\""
   },
   {
    "id": "LVESD.7",
@@ -8924,10 +9041,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "LVESD.7(a)",
@@ -8939,9 +9056,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.7 (a)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.7 (a)\""
   },
   {
    "id": "G.LVESD.8(a)",
@@ -8953,9 +9070,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.LVESD.8 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.LVESD.8 (a)**\""
   },
   {
    "id": "LVESD.8(b)",
@@ -8967,9 +9084,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.8 (b)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.8 (b)\""
   },
   {
    "id": "LVESD.8(c)",
@@ -8981,9 +9098,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"LVESD.8 (c)\" | UNFINISHED"
+   "notes": "printed as \"LVESD.8 (c)\""
   },
   {
    "id": "G_LVESD.10",
@@ -8995,9 +9112,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "LVESD.11",
@@ -9009,9 +9126,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "LVESD.12",
@@ -9023,9 +9140,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G.LVESD.13",
@@ -9037,9 +9154,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.LVESD.13**\" | UNFINISHED"
+   "notes": "printed as \"G.LVESD.13**\""
   },
   {
    "id": "LVESD.13(a)",
@@ -9051,9 +9168,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "LVESD.13(b)",
@@ -9065,9 +9182,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "COLVESD.7",
@@ -9079,9 +9196,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "COLVESD.7(a)",
@@ -9093,9 +9210,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVNESD.1",
@@ -9107,9 +9224,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVNESD.2",
@@ -9135,9 +9252,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G.HVNESD.4(a)",
@@ -9149,9 +9266,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVNESD.4 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVNESD.4 (a)**\""
   },
   {
    "id": "HVNESD.4(b)",
@@ -9163,9 +9280,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVNESD.4 (b)\" | UNFINISHED"
+   "notes": "printed as \"HVNESD.4 (b)\""
   },
   {
    "id": "HVNESD.4(c)",
@@ -9177,9 +9294,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVNESD.4 (c)\" | UNFINISHED"
+   "notes": "printed as \"HVNESD.4 (c)\""
   },
   {
    "id": "G.HVNESD.5(a)",
@@ -9191,9 +9308,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVNESD.5(a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVNESD.5(a)**\""
   },
   {
    "id": "HVNESD.5(b)",
@@ -9205,9 +9322,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVNESD.5 (b)\" | UNFINISHED"
+   "notes": "printed as \"HVNESD.5 (b)\""
   },
   {
    "id": "G.HVNESD.6(a)",
@@ -9219,9 +9336,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVNESD.6 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVNESD.6 (a)**\""
   },
   {
    "id": "HVNESD.6(b)",
@@ -9233,9 +9350,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVNESD.6(c)",
@@ -9247,9 +9364,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVNESD.7",
@@ -9260,10 +9377,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVNESD.7(a)",
@@ -9275,9 +9392,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G.HVNESD.8(a)",
@@ -9289,9 +9406,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVNESD.8 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVNESD.8 (a)**\""
   },
   {
    "id": "HVNESD.8(b)",
@@ -9303,9 +9420,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVNESD.8 (b)\" | UNFINISHED"
+   "notes": "printed as \"HVNESD.8 (b)\""
   },
   {
    "id": "HVNESD.8(c)",
@@ -9317,9 +9434,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVNESD.8 (c)\" | UNFINISHED"
+   "notes": "printed as \"HVNESD.8 (c)\""
   },
   {
    "id": "G_HVNESD.10",
@@ -9331,9 +9448,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVNESD.11",
@@ -9345,9 +9462,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVNESD.12",
@@ -9359,9 +9476,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G.HVNESD.13",
@@ -9373,9 +9490,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVNESD.13**\" | UNFINISHED"
+   "notes": "printed as \"G.HVNESD.13**\""
   },
   {
    "id": "HVNESD.13(a)",
@@ -9387,9 +9504,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVNESD.13 (a)\" | UNFINISHED"
+   "notes": "printed as \"HVNESD.13 (a)\""
   },
   {
    "id": "HVNESD.13(b)",
@@ -9401,9 +9518,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "COHVNESD.7",
@@ -9415,9 +9532,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "COHVNESD.7(a)",
@@ -9429,9 +9546,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.1",
@@ -9443,9 +9560,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.2",
@@ -9471,9 +9588,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G.HVPESD.4(a)",
@@ -9485,9 +9602,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVPESD.4 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVPESD.4 (a)**\""
   },
   {
    "id": "HVPESD.4(b)",
@@ -9499,9 +9616,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVPESD.4 (b)\" | UNFINISHED"
+   "notes": "printed as \"HVPESD.4 (b)\""
   },
   {
    "id": "HVPESD.4(c)",
@@ -9513,9 +9630,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVPESD.4 (c)\" | UNFINISHED"
+   "notes": "printed as \"HVPESD.4 (c)\""
   },
   {
    "id": "G.HVPESD.5(a)",
@@ -9527,9 +9644,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVPESD.5 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVPESD.5 (a)**\""
   },
   {
    "id": "HVPESD.5(b)",
@@ -9541,9 +9658,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G.HVPESD.6(a)",
@@ -9555,9 +9672,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVPESD.6(a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVPESD.6(a)**\""
   },
   {
    "id": "HVPESD.6(b)",
@@ -9569,9 +9686,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.6(c)",
@@ -9583,9 +9700,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.7",
@@ -9596,10 +9713,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.7(a)",
@@ -9611,9 +9728,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"HVPESD.7 (a)\" | UNFINISHED"
+   "notes": "printed as \"HVPESD.7 (a)\""
   },
   {
    "id": "G.HVPESD.8(a)",
@@ -9625,9 +9742,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVPESD.8 (a)**\" | UNFINISHED"
+   "notes": "printed as \"G.HVPESD.8 (a)**\""
   },
   {
    "id": "HVPESD.8(b)",
@@ -9639,9 +9756,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.8(c)",
@@ -9653,9 +9770,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G_HVPESD.10",
@@ -9667,9 +9784,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.11",
@@ -9681,9 +9798,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.12",
@@ -9695,9 +9812,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "G.HVPESD.13",
@@ -9709,9 +9826,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "printed as \"G.HVPESD.13**\" | UNFINISHED"
+   "notes": "printed as \"G.HVPESD.13**\""
   },
   {
    "id": "HVPESD.13(a)",
@@ -9723,9 +9840,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "HVPESD.13(b)",
@@ -9737,9 +9854,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "COHVPESD.7",
@@ -9751,9 +9868,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "COHVPESD.7(a)",
@@ -9765,9 +9882,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "MSLOT.1",
@@ -9839,7 +9956,12 @@
     "MSLOT5.4",
     "MSLOT6.4"
    ],
-   "notes": "deck: mslot.rb:87, mslot.rb:87, mslot.rb:87"
+   "notes": "deck: mslot.rb:87, mslot.rb:87, mslot.rb:87",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "mslot.rb line 86 checks only minimum slot spacing 10 µm. It does not check the printed maximum slot spacing of 30 µm."
+   }
   },
   {
    "id": "MSLOT.5",
@@ -9918,10 +10040,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.2.1",
@@ -9932,10 +10054,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.2.2",
@@ -9946,10 +10068,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.2.3",
@@ -9960,10 +10082,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.2.4",
@@ -9974,10 +10096,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.2.5",
@@ -9988,10 +10110,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.2.6",
@@ -10002,10 +10124,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.5.1",
@@ -10016,10 +10138,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.5.2",
@@ -10030,10 +10152,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.5.3",
@@ -10044,10 +10166,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "14.4.5.4",
@@ -10058,10 +10180,10 @@
    "kind": "guideline",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No deck output for this ID; classification not hand-verified."
+    "category": "codeable_not_yet",
+    "reason": "This clause specifies a geometric condition or device count. The listed signoff runsets do not implement the full condition. The original manual clause and value above remain a review obligation."
    },
-   "notes": "UNFINISHED"
+   "notes": ""
   },
   {
    "id": "MSLOT.9",
@@ -10094,7 +10216,12 @@
     "14.6.2.active",
     "14.6.2.metal"
    ],
-   "notes": "The 45-degree-turn sentence (\"must use 45-degree turn away direction for both metal line and slot\") is NOT added; only 400 um active and 300 um metal corner limits are."
+   "notes": "The 45-degree-turn sentence (\"must use 45-degree turn away direction for both metal line and slot\") is NOT added; only 400 um active and 300 um metal corner limits are.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "The added outputs check the 400 µm active zone and 300 µm metal spacing. They do not check the required 45-degree turn direction of metal lines and slots within 400 µm of a corner."
+   }
   },
   {
    "id": "11.0",
@@ -10120,9 +10247,9 @@
    "coverage": "review",
    "review": {
     "category": "electrical",
-    "reason": "Appendix B lists it as not coded; 14.1 operating limits, 14.2 electromigration current tables and 14.5 ESD data are electrical, not geometric."
+    "reason": "Appendix B lists the reliability guidelines as not coded. Operating limits, current-density limits and ESD performance need electrical analysis. The geometric diode and corner clauses have separate entries."
    },
-   "notes": "Appendix B prints \"13.0\"; content is manual section 14.0. Numbered items 14.4.2.x/14.4.5.x and 14.6.2 have own entries; 14.3.3/14.3.4 un-numbered latch-up practices folded here. UNFINISHED."
+   "notes": "Appendix B prints \"13.0\"; content is manual section 14.0. Numbered items 14.4.2.x/14.4.5.x and 14.6.2 have own entries; 14.3.3/14.3.4 un-numbered latch-up practices folded here"
   }
  ]
 }

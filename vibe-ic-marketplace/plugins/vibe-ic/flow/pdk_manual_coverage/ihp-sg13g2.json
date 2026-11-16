@@ -21,11 +21,18 @@
  ],
  "summary": {
   "total": 333,
-  "deck": 231,
+  "deck": 239,
   "added": 0,
-  "review": 102
+  "review": 94,
+  "review_by_category": {
+   "codeable_not_yet": 106,
+   "drawing_only": 1,
+   "not_geometric": 5
+  },
+  "unfinished_entries": 0,
+  "partial_entries": 18
  },
- "status": "PARTIAL: stopped on coordinator directive; entries whose notes start with UNFINISHED are not final.",
+ "status": "PARTIAL: uncovered and partially implemented manual obligations require review. Magic statements have been inspected, with source-name coincidences corrected. Native mapping is not foundry approval or a signed chip manual review.",
  "rules": [
   {
    "id": "NW.a",
@@ -38,7 +45,7 @@
    "deck_rules": [
     "magic:NW.a@L73"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NW.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.b",
@@ -77,7 +84,7 @@
     "magic:NW.c@L80",
     "magic:NW.c@L87"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NW.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.c1",
@@ -90,7 +97,7 @@
    "deck_rules": [
     "magic:NW.c1@L93"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Section 8.1.1 re-prints NW.c1: 'Min. NWell enclosure of P+Activ inside ThickGateOx inside DigiBnd' value 0.31 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.c1, NW.c1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Section 8.1.1 re-prints NW.c1: 'Min. NWell enclosure of P+Activ inside ThickGateOx inside DigiBnd' value 0.31 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.c1, NW.c1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.d",
@@ -104,7 +111,7 @@
     "magic:NW.d@L83",
     "magic:NW.d@L89"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NW.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.d1",
@@ -117,7 +124,7 @@
    "deck_rules": [
     "magic:NW.d1@L95"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Section 8.1.1 re-prints NW.d1: 'Min. NWell space to external N+Activ inside ThickGateOx inside DigiBnd' value 0.31 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.d1, NW.d1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Section 8.1.1 re-prints NW.d1: 'Min. NWell space to external N+Activ inside ThickGateOx inside DigiBnd' value 0.31 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.d1, NW.d1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.e",
@@ -130,7 +137,7 @@
    "deck_rules": [
     "magic:NW.e@L97"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NW.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.e1",
@@ -144,7 +151,7 @@
     "magic:NW.e1@L105",
     "magic:NW.e1@L112"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Section 8.1.1 re-prints NW.e1: 'Min. NWell enclosure of NWell tie surrounded entirely by NWell in N+Activ inside ThickGateOx inside DigiBnd' value 0.24 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.e1, NW.e1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Section 8.1.1 re-prints NW.e1: 'Min. NWell enclosure of NWell tie surrounded entirely by NWell in N+Activ inside ThickGateOx inside DigiBnd' value 0.24 (defining table 5.1 value 0.62). Only the maximal set (sg13g2_maximal.drc) emits NW.e1, NW.e1.dig; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.f",
@@ -157,7 +164,7 @@
    "deck_rules": [
     "magic:NW.f@L101"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NW.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NW.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NW.f1",
@@ -183,10 +190,9 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "magic:PWB.a@L118",
-    "magic:PWB.a@L119"
+    "magic:PWB.a@L118"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits PWB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits PWB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "PWB.b",
@@ -195,12 +201,11 @@
    "text": "Min. PWell:block space or notch",
    "value": "0.62",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No signoff deck emits PWB.b; manual: 'Min. PWell:block space or notch'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits PWB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value.  | The spacing statement is mislabeled PWB.a, but uses pblock spacing 620 nm.",
+   "deck_rules": [
+    "magic:PWB.a@L119"
+   ]
   },
   {
    "id": "PWB.c",
@@ -213,7 +218,7 @@
    "deck_rules": [
     "magic:PWB.c@L120"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits PWB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits PWB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "PWB.d",
@@ -224,10 +229,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No signoff deck emits PWB.d; manual: 'Overlap of PWell:block and NWell is allowed'."
+    "category": "not_geometric",
+    "reason": "This sentence permits an overlap or exempts a slit requirement. It does not impose an additional violation condition."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged."
+   "notes": ""
   },
   {
    "id": "PWB.e",
@@ -292,7 +297,7 @@
    "deck_rules": [
     "magic:NBL.a@L35"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits NBL.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NBL.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "NBL.b",
@@ -368,9 +373,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits NBLB.a; manual: 'Min. nBuLay:block width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NBLB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "NBLB.b",
@@ -382,9 +387,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits NBLB.b; manual: 'Min. nBuLay:block space or notch'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NBLB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "NBLB.c",
@@ -396,9 +401,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits NBLB.c; manual: 'Min. nBuLay enclosure of nBuLay:block'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NBLB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "NBLB.d",
@@ -410,9 +415,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits NBLB.d; manual: 'Min. nBuLay:block space to unrelated nBuLay'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits NBLB.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits NBLB.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Act.a",
@@ -454,7 +459,7 @@
     "magic:Act.c@L145",
     "magic:Act.c@L146"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Act.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Act.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Act.d",
@@ -467,7 +472,7 @@
    "deck_rules": [
     "magic:Act.d@L148"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Act.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Act.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Act.e",
@@ -480,7 +485,7 @@
    "deck_rules": [
     "magic:Act.e@L151"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Act.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Act.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "AFil.a",
@@ -493,7 +498,7 @@
    "deck_rules": [
     "magic:AFil.a@L167"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits AFil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "AFil.a1",
@@ -506,7 +511,7 @@
    "deck_rules": [
     "magic:AFil.a1@L166"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits AFil.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "AFil.b",
@@ -519,7 +524,7 @@
    "deck_rules": [
     "magic:AFil.b@L168"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits AFil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "AFil.c",
@@ -634,10 +639,14 @@
    "coverage": "deck",
    "deck_rules": [
     "magic:AFil.i@L130",
-    "magic:AFil.i@L132",
-    "magic:AFil.i@L184"
+    "magic:AFil.i@L132"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits AFil.i; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits AFil.i; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "The spacing and surround statements at Magic lines 130/132 check 1.50 µm. The angle check at line 184 is mislabeled AFil.i and is not evidence of this spacing."
+   }
   },
   {
    "id": "AFil.j",
@@ -661,9 +670,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits TGO.a; manual: 'Min. ThickGateOx extension over Activ'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits TGO.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TGO.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "TGO.b",
@@ -675,9 +684,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits TGO.b; manual: 'Min. space between ThickGateOx and Activ outside thick gate oxide region'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits TGO.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TGO.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "TGO.c",
@@ -691,7 +700,7 @@
     "magic:TGO.c@L816",
     "magic:TGO.c@L818"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TGO.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TGO.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TGO.d",
@@ -705,7 +714,7 @@
     "magic:TGO.d@L820",
     "magic:TGO.d@L822"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TGO.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TGO.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TGO.e",
@@ -717,9 +726,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits TGO.e; manual: 'Min. ThickGateOx space (merge if less than this value)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits TGO.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TGO.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "TGO.f",
@@ -784,7 +793,7 @@
     "magic:Gat.a3@L801",
     "magic:Gat.a3@L807"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.a3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Gat.a3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Gat.a4",
@@ -797,7 +806,7 @@
    "deck_rules": [
     "magic:Gat.a4@L810"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.a4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Gat.a4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Gat.b",
@@ -822,9 +831,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Gat.b1; manual: 'Min. space between unrelated 3.3 V GatPoly over Activ regions'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Gat.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Gat.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Gat.c",
@@ -839,7 +848,7 @@
     "magic:Gat.c@L249",
     "magic:Gat.c@L251"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Gat.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Gat.d",
@@ -865,7 +874,7 @@
    "deck_rules": [
     "magic:Gat.e@L259"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Gat.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Gat.f",
@@ -878,7 +887,7 @@
    "deck_rules": [
     "magic:Gat.f@L244"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Gat.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Gat.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Gat.g",
@@ -904,7 +913,7 @@
    "deck_rules": [
     "magic:GFil.a@L264"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits GFil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "GFil.b",
@@ -917,7 +926,7 @@
    "deck_rules": [
     "magic:GFil.b@L263"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits GFil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "GFil.c",
@@ -930,7 +939,7 @@
    "deck_rules": [
     "magic:GFil.c@L265"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits GFil.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "GFil.d",
@@ -972,7 +981,7 @@
    "deck_rules": [
     "magic:GFil.f@L278"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits GFil.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "GFil.g",
@@ -1009,7 +1018,7 @@
    "deck_rules": [
     "magic:GFil.j@L280"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits GFil.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits GFil.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "pSD.a",
@@ -1021,9 +1030,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.a; manual: 'Min. pSD width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "pSD.b",
@@ -1035,9 +1044,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.b; manual: 'Min. pSD space or notch (Note 1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "pSD.c",
@@ -1049,9 +1058,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.c; manual: 'Min. pSD enclosure of P+Activ in NWell'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "pSD.c1",
@@ -1075,9 +1084,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.d; manual: 'Min. pSD space to unrelated N+Activ in PWell'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "pSD.d1",
@@ -1089,9 +1098,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.d1; manual: 'Min. pSD space to N+Activ in NWell'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "pSD.e",
@@ -1105,7 +1114,7 @@
     "magic:pSD.e@L190",
     "magic:pSD.e@L193"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "pSD.f",
@@ -1114,12 +1123,12 @@
    "text": "Min. Activ extension over pSD at one position when forming abutted NWell tie (Note 2)",
    "value": "0.30",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.f; manual: 'Min. Activ extension over pSD at one position when forming abutted NWell tie (Note 2)'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value. ",
+   "deck_rules": [
+    "magic:pSD.e/f@L190",
+    "magic:pSD.e/f@L193"
+   ]
   },
   {
    "id": "pSD.g",
@@ -1132,7 +1141,7 @@
    "deck_rules": [
     "magic:pSD.g@L189"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "pSD.i",
@@ -1148,7 +1157,7 @@
     "magic:pSD.i@L202",
     "magic:pSD.i@L212"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.i; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.i; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "pSD.i1",
@@ -1162,7 +1171,7 @@
     "magic:pSD.i1@L200",
     "magic:pSD.i1@L213"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.i1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.i1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "pSD.j",
@@ -1177,7 +1186,7 @@
     "magic:pSD.j@L206",
     "magic:pSD.j@L215"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "pSD.j1",
@@ -1191,7 +1200,7 @@
     "magic:pSD.j1@L208",
     "magic:pSD.j1@L216"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.j1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.j1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "pSD.k",
@@ -1203,9 +1212,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.k; manual: 'Min. pSD area (µm²)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.k; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.k; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "pSD.l",
@@ -1217,9 +1226,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.l; manual: 'Min. pSD enclosed area (µm²)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.l; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.l; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "pSD.m",
@@ -1232,7 +1241,12 @@
    "deck_rules": [
     "magic:pSD.m@L854"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits pSD.m; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.m; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 854 checks combined resistor spacing pSD.m + pSD.n at 0.36 µm. It does not measure arbitrary independent pSD geometry around either resistor."
+   }
   },
   {
    "id": "pSD.n",
@@ -1244,9 +1258,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits pSD.n; manual: 'Min. pSD enclosure of p-type poly resistors'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits pSD.n; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits pSD.n; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "nSDB.a",
@@ -1258,9 +1272,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits nSDB.a; manual: 'Min. nSD:block width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nSDB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nSDB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "nSDB.b",
@@ -1272,9 +1286,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits nSDB.b; manual: 'Min. nSD:block space or notch'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nSDB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nSDB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "nSDB.c",
@@ -1290,7 +1304,12 @@
     "magic:nSDB.c@L228",
     "magic:nSDB.c@L230"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nSDB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nSDB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic lines 224-230 check derived diffusion-resistor distances including overlaps. Generic nSD:block geometry is not independently checked by these statements."
+   }
   },
   {
    "id": "nSDB.d",
@@ -1301,10 +1320,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No signoff deck emits nSDB.d; manual: 'Overlap of nSD:block and pSD is allowed'."
+    "category": "not_geometric",
+    "reason": "This sentence permits an overlap or exempts a slit requirement. It does not impose an additional violation condition."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged."
+   "notes": ""
   },
   {
    "id": "nSDB.e",
@@ -1316,9 +1335,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits nSDB.e; manual: 'Min. nSD:block space to Cont (Note 1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nSDB.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nSDB.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "EXTB.a",
@@ -1330,9 +1349,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits EXTB.a; manual: 'Min. EXTBlock width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits EXTB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits EXTB.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "EXTB.b",
@@ -1344,9 +1363,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits EXTB.b; manual: 'Min. EXTBlock space or notch'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits EXTB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits EXTB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "EXTB.c",
@@ -1359,7 +1378,7 @@
    "deck_rules": [
     "magic:EXTB.c@L862"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits EXTB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits EXTB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Sal.a",
@@ -1371,9 +1390,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Sal.a; manual: 'Min. SalBlock width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Sal.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Sal.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Sal.b",
@@ -1386,7 +1405,12 @@
    "deck_rules": [
     "magic:Sal.b@L856"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Sal.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Sal.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 856 checks the gap across poly resistors. It does not cover arbitrary SalBlock spacing or notches outside the derived resistor geometry."
+   }
   },
   {
    "id": "Sal.c",
@@ -1406,7 +1430,12 @@
     "magic:Sal.c@L891",
     "magic:Sal.c@L893"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Sal.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Sal.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic lines 873-895 measure derived resistor spacing including Sal.c and Sal.d contributions. They do not measure independent arbitrary SalBlock enclosure."
+   }
   },
   {
    "id": "Sal.d",
@@ -1419,7 +1448,12 @@
    "deck_rules": [
     "magic:Sal.d@L888"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Sal.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Sal.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 888 checks a diffusion-resistor edge. Other combinations use the combined Sal.c + Sal.d spacing. Arbitrary SalBlock remains a review obligation."
+   }
   },
   {
    "id": "Sal.e",
@@ -1431,9 +1465,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Sal.e; manual: 'Min. SalBlock space to Cont'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Sal.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Sal.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Cnt.a",
@@ -1490,9 +1524,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Cnt.b1; manual: 'Min. Cont space in a contact array of more than 4 rows and more then 4 columns (Note 1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Cnt.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Cnt.c",
@@ -1561,7 +1595,7 @@
     "magic:Cnt.f@L331",
     "magic:Cnt.f@L333"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Cnt.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Cnt.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Cnt.g",
@@ -1573,9 +1607,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Cnt.g; manual: 'Cont must be within Activ or GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Cnt.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Cnt.g1",
@@ -1613,9 +1647,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Cnt.h; manual: 'Cont must be covered with Metal1'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Cnt.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Cnt.j",
@@ -1627,9 +1661,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Cnt.j; manual: 'Cont on GatPoly over Activ is not allowed'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Cnt.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Cnt.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.a",
@@ -1666,7 +1700,7 @@
    "deck_rules": [
     "magic:CntB.b@L415"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits CntB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "CntB.b1",
@@ -1690,9 +1724,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.b2; manual: 'Min. ContBar space to Cont'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.b2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.b2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.c",
@@ -1704,9 +1738,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.c; manual: 'Min. Activ enclosure of ContBar'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.d",
@@ -1718,9 +1752,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.d; manual: 'Min. GatPoly enclosure of ContBar'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.e",
@@ -1732,9 +1766,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.e; manual: 'Min. ContBar on GatPoly space to Activ'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.f",
@@ -1746,9 +1780,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.f; manual: 'Min. ContBar on Activ space to GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.g",
@@ -1760,9 +1794,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.g; manual: 'ContBar must be within Activ or GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.g1",
@@ -1774,9 +1808,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.g1; manual: 'Min. pSD space to ContBar on nSD-Activ'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.g1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.g1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.g2",
@@ -1788,9 +1822,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.g2; manual: 'Min. pSD overlap of ContBar on pSD-Activ'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.g2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.g2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.h",
@@ -1802,9 +1836,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.h; manual: 'ContBar must be covered with Metal1'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "CntB.h1",
@@ -1829,9 +1863,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits CntB.j; manual: 'ContBar on GatPoly over Activ is not allowed'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits CntB.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits CntB.j; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "M1.a",
@@ -1869,9 +1903,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits M1.c; manual: 'Min. Metal1 enclosure of Cont'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits M1.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "M1.c1",
@@ -1889,7 +1923,7 @@
     "magic:M1.c1@L385",
     "magic:M1.c1@L387"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M1.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits M1.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "M1.d",
@@ -1902,7 +1936,7 @@
    "deck_rules": [
     "magic:M1.d@L426"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M1.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits M1.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "M1.e",
@@ -2029,9 +2063,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Mn.c; manual: 'Min. Metal(n) enclosure of Via(n-1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M2.c, M3.c, M4.c, M5.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits M2.c, M3.c, M4.c, M5.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Mn.c1",
@@ -2047,7 +2081,7 @@
     "magic:M4.c1@L587",
     "magic:M5.c1@L645"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M2.c1, M3.c1, M4.c1, M5.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits M2.c1, M3.c1, M4.c1, M5.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review. | Magic uses 45 nm on a via type already expanded by 5 nm metal enclosure, matching the 50 nm endcap. The expression is not a 45 nm manual limit."
   },
   {
    "id": "Mn.d",
@@ -2063,7 +2097,7 @@
     "magic:M4.d@L600",
     "magic:M5.d@L659"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits M2.d, M3.d, M4.d, M5.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits M2.d, M3.d, M4.d, M5.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Mn.e",
@@ -2182,12 +2216,16 @@
    "text": "Min. Metal(n):filler width",
    "value": "1.00",
    "kind": "rule",
-   "coverage": "review",
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value. ",
+   "deck_rules": [
+    "magic:MFil.a1@L447"
+   ],
+   "coverage_scope": "partial",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits MFil.a1; manual: 'Min. Metal(n):filler width'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1Fil.a1, M2Fil.a1, M3Fil.a1, M4Fil.a1, M5Fil.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+    "reason": "The unnumbered Magic MFil statement checks Metal1 only. The manual Metal(n) family also covers Metal2 through Metal5, whose corresponding filler condition is not implemented by this statement."
+   }
   },
   {
    "id": "MFil.a2",
@@ -2212,12 +2250,16 @@
    "text": "Min. Metal(n):filler space",
    "value": "0.42",
    "kind": "rule",
-   "coverage": "review",
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value. ",
+   "deck_rules": [
+    "magic:MFil.b@L449"
+   ],
+   "coverage_scope": "partial",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits MFil.b; manual: 'Min. Metal(n):filler space'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1Fil.b, M2Fil.b, M3Fil.b, M4Fil.b, M5Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+    "reason": "The unnumbered Magic MFil statement checks Metal1 only. The manual Metal(n) family also covers Metal2 through Metal5, whose corresponding filler condition is not implemented by this statement."
+   }
   },
   {
    "id": "MFil.c",
@@ -2242,12 +2284,16 @@
    "text": "Min. Metal(n):filler space to TRANS",
    "value": "1.00",
    "kind": "rule",
-   "coverage": "review",
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value. ",
+   "deck_rules": [
+    "magic:MFil.d@L452"
+   ],
+   "coverage_scope": "partial",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits MFil.d; manual: 'Min. Metal(n):filler space to TRANS'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits M1Fil.d, M2Fil.d, M3Fil.d, M4Fil.d, M5Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+    "reason": "The unnumbered Magic MFil statement checks Metal1 only. The manual Metal(n) family also covers Metal2 through Metal5, whose corresponding filler condition is not implemented by this statement."
+   }
   },
   {
    "id": "MFil.h",
@@ -2317,9 +2363,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits V1.b1; manual: 'Min. Via1 space in an array of more than 3 rows and more then 3 columns (Note 1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits V1.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits V1.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "V1.c",
@@ -2345,7 +2391,7 @@
    "deck_rules": [
     "magic:V1.c1@L469"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits V1.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits V1.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review. | Magic uses 45 nm on a via type already expanded by 5 nm metal enclosure, matching the 50 nm endcap. The expression is not a 45 nm manual limit."
   },
   {
    "id": "Vn.a",
@@ -2391,9 +2437,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Vn.b1; manual: 'Min. Via(n) space in an array of more than 3 rows and more then 3 columns (Note 1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits V2.b1, V3.b1, V4.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits V2.b1, V3.b1, V4.b1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Vn.c",
@@ -2422,7 +2468,7 @@
     "magic:V3.c1@L585",
     "magic:V4.c1@L643"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits V2.c1, V3.c1, V4.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits V2.c1, V3.c1, V4.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review. | Magic uses 45 nm on a via type already expanded by 5 nm metal enclosure, matching the 50 nm endcap. The expression is not a 45 nm manual limit."
   },
   {
    "id": "TV1.a",
@@ -2537,7 +2583,7 @@
    "deck_rules": [
     "magic:TM1Fil.a@L719"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TM1Fil.a1",
@@ -2563,7 +2609,7 @@
    "deck_rules": [
     "magic:TM1Fil.b@L721"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TM1Fil.c",
@@ -2589,7 +2635,7 @@
    "deck_rules": [
     "magic:TM1Fil.d@L724"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TM1Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TV2.a",
@@ -2678,7 +2724,7 @@
    "deck_rules": [
     "magic:TM2.bR@L758"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. KLayout outputs TM2.bR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+   "notes": "KLayout outputs TM2.bR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TM2.c",
@@ -2715,7 +2761,7 @@
    "deck_rules": [
     "magic:TM2Fil.a@L765"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TM2Fil.a1",
@@ -2741,7 +2787,7 @@
    "deck_rules": [
     "magic:TM2Fil.b@L767"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "TM2Fil.c",
@@ -2767,7 +2813,7 @@
    "deck_rules": [
     "magic:TM2Fil.d@L770"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits TM2Fil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Pas.a",
@@ -2815,10 +2861,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No signoff deck emits npnG2.a; manual: 'NPN Substrate-Tie = Activ AND pSD'."
+    "category": "drawing_only",
+    "reason": "This row defines the NPN substrate-tie layer combination. The surrounding-ring and enclosure requirements are npnG2.b/c."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged."
+   "notes": ""
   },
   {
    "id": "npnG2.b",
@@ -2830,9 +2876,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits npnG2.b; manual: 'NPN Substrate-Tie must enclose TRANS'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npnG2.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "npnG2.c",
@@ -2844,9 +2890,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits npnG2.c; manual: 'pSD enclosure of Activ inside NPN Substrate-Tie'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npnG2.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "npnG2.d",
@@ -2859,7 +2905,7 @@
    "deck_rules": [
     "magic:npnG2.d@L957"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npnG2.d.NWell, npnG2.d.N_Activ, npnG2.d.PWell_block, npnG2.d.nBuLay, npnG2.d.nSD_block; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npnG2.d.NWell, npnG2.d.N_Activ, npnG2.d.PWell_block, npnG2.d.nBuLay, npnG2.d.nSD_block; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "npnG2.d1",
@@ -2870,10 +2916,9 @@
    "kind": "rule",
    "coverage": "deck",
    "deck_rules": [
-    "magic:npnG2.d1@L959",
-    "magic:npnG2.d1@L961"
+    "magic:npnG2.d1@L959"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npnG2.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npnG2.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "npnG2.d2",
@@ -2885,9 +2930,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits npnG2.d2; manual: 'Min. unrelated SalBlock space to TRANS'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.d2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npnG2.d2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "npnG2.e",
@@ -2896,12 +2941,11 @@
    "text": "Min. unrelated Cont space to TRANS",
    "value": "0.27",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No signoff deck emits npnG2.e; manual: 'Min. unrelated Cont space to TRANS'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits npnG2.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value.  | The 270 nm contact-to-TRANS statement is mislabeled npnG2.d1.",
+   "deck_rules": [
+    "magic:npnG2.d1@L961"
+   ]
   },
   {
    "id": "npnG2.f",
@@ -2912,10 +2956,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No signoff deck emits npnG2.f; manual: 'NPN Substrate-Ties are allowed to overlap each other'."
+    "category": "not_geometric",
+    "reason": "This sentence permits an overlap or exempts a slit requirement. It does not impose an additional violation condition."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged."
+   "notes": ""
   },
   {
    "id": "npn13G2.a",
@@ -2929,7 +2973,7 @@
     "magic:npn13G2.a@L941",
     "magic:npn13G2.a@L942"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npn13G2.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "npn13G2.bR",
@@ -2941,9 +2985,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits npn13G2.bR; manual: 'Max. recommended total number of npn13G2 emitters per chip'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs npn13G2.bR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+   "notes": "KLayout outputs npn13G2.bR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
   },
   {
    "id": "npn13G2L.a",
@@ -2956,7 +3000,7 @@
    "deck_rules": [
     "magic:npn13G2L.a@L948"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2L.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npn13G2L.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "npn13G2L.b",
@@ -2969,7 +3013,7 @@
    "deck_rules": [
     "magic:npn13G2L.b@L947"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2L.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npn13G2L.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "npn13G2L.cR",
@@ -2981,9 +3025,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits npn13G2L.cR; manual: 'Max. recommended total number of npn13G2L emitters per chip'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs npn13G2L.cR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+   "notes": "KLayout outputs npn13G2L.cR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
   },
   {
    "id": "npn13G2V.a",
@@ -2996,7 +3040,7 @@
    "deck_rules": [
     "magic:npn13G2V.a@L954"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2V.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npn13G2V.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "npn13G2V.b",
@@ -3009,7 +3053,7 @@
    "deck_rules": [
     "magic:npn13G2V.b@L953"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits npn13G2V.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits npn13G2V.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "npn13G2V.cR",
@@ -3021,9 +3065,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits npn13G2V.cR; manual: 'Max. recommended total number of npn13G2V emitters per chip'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs npn13G2V.cR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+   "notes": "KLayout outputs npn13G2V.cR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
   },
   {
    "id": "Rsil.a",
@@ -3036,7 +3080,7 @@
    "deck_rules": [
     "magic:Rsil.a@L829"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rsil.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Rsil.b",
@@ -3049,7 +3093,7 @@
    "deck_rules": [
     "magic:Rsil.b@L830"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rsil.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Rsil.c",
@@ -3061,9 +3105,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Rsil.c; manual: 'Min. RES extension over GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rsil.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rsil.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Rsil.d",
@@ -3077,7 +3121,12 @@
     "magic:Rsil.d@L834",
     "magic:Rsil.d@L836"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rsil.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic lines 834/836 implement combined diffusion-to-resistor distances Rsil.d + Rsil.e + pSD.c/c1. Independent EXTBlock and pSD geometries are not checked."
+   }
   },
   {
    "id": "Rsil.e",
@@ -3089,9 +3138,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Rsil.e; manual: 'Min. EXTBlock enclosure of GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rsil.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rsil.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Rsil.f",
@@ -3104,7 +3153,7 @@
    "deck_rules": [
     "magic:Rsil.f@L832"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rsil.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rsil.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Rppd.a",
@@ -3117,7 +3166,7 @@
    "deck_rules": [
     "magic:Rppd.a@L844"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rppd.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rppd.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Rppd.b",
@@ -3129,9 +3178,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Rppd.b; manual: 'Min. pSD enclosure of GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rppd.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rppd.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Rppd.c",
@@ -3144,7 +3193,12 @@
    "deck_rules": [
     "magic:Rppd.c@L845"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rppd.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rppd.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 845 checks minimum contact spacing 0.20 µm. It does not establish the stated maximum SalBlock-to-contact distance on arbitrary drawn layers."
+   }
   },
   {
    "id": "Rppd.d",
@@ -3156,9 +3210,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Rppd.d; manual: 'Min. EXTBlock enclosure of GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rppd.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rppd.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Rppd.e",
@@ -3171,7 +3225,7 @@
    "deck_rules": [
     "magic:Rppd.e@L847"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rppd.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rppd.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Rhi.a",
@@ -3184,7 +3238,7 @@
    "deck_rules": [
     "magic:Rhi.a@L849"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rhi.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rhi.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Rhi.b",
@@ -3196,9 +3250,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Rhi.b; manual: 'pSD and nSD are identical (Note 1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rhi.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rhi.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Rhi.c",
@@ -3210,9 +3264,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Rhi.c; manual: 'Min. pSD and nSD enclosure of GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rhi.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rhi.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Rhi.d",
@@ -3225,7 +3279,12 @@
    "deck_rules": [
     "magic:Rhi.d@L850"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rhi.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rhi.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 850 checks minimum contact spacing 0.20 µm. It does not establish the stated maximum SalBlock-to-contact distance on arbitrary drawn layers."
+   }
   },
   {
    "id": "Rhi.e",
@@ -3237,9 +3296,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Rhi.e; manual: 'Min. EXTBlock enclosure of GatPoly'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Rhi.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rhi.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Rhi.f",
@@ -3252,7 +3311,7 @@
    "deck_rules": [
     "magic:Rhi.f@L852"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Rhi.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Rhi.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "nmosi.b",
@@ -3265,7 +3324,7 @@
    "deck_rules": [
     "magic:nmosi.b@L52"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nmosi.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nmosi.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "nmosi.c",
@@ -3278,7 +3337,7 @@
    "deck_rules": [
     "magic:nmosi.c@L54"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nmosi.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nmosi.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "nmosi.d",
@@ -3291,7 +3350,12 @@
    "deck_rules": [
     "magic:nmosi.d@L60"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits nmosi.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nmosi.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 60 and cifout nwell_missing enforce a 0.62 µm inward DNWELL overlap band. The source explicitly calls its condition conservative, rather than a literal check of the manual rule on any Iso-PWell-Activ."
+   }
   },
   {
    "id": "nmosi.f",
@@ -3303,9 +3367,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits nmosi.f; manual: 'Min. nSD:block width to separate ptap in nmosi'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nmosi.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nmosi.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "nmosi.g",
@@ -3317,9 +3381,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits nmosi.g; manual: 'Min. SalBlock overlap of nSD:block over Activ'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits nmosi.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits nmosi.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Sdiod.a",
@@ -3331,9 +3395,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Sdiod.a; manual: 'Min. and max. PWell:block enclosure of ContBar'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Sdiod.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Sdiod.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Sdiod.b",
@@ -3399,7 +3463,7 @@
    "deck_rules": [
     "magic:Pad.aR@L988"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.aR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.aR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Pad.a1",
@@ -3412,7 +3476,7 @@
    "deck_rules": [
     "magic:Pad.a1@L989"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.a1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Pad.bR",
@@ -3425,7 +3489,7 @@
    "deck_rules": [
     "magic:Pad.bR@L990"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.bR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.bR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Pad.d",
@@ -3438,7 +3502,7 @@
    "deck_rules": [
     "magic:Pad.d@L991"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Pad.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Pad.dR",
@@ -3450,9 +3514,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Pad.dR; manual: 'Min. recommended Pad to EdgeSeal space (Note 1)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.dR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.dR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Pad.d1R",
@@ -3464,9 +3528,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Pad.d1R; manual: 'Min. recommended Pad to Activ (inside chip area) space'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.d1R; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.d1R; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Pad.eR",
@@ -3478,9 +3542,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Pad.eR; manual: 'Min. recommended Metal(n), TopMetal1, TopMetal2 exit width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged."
+   "notes": ""
   },
   {
    "id": "Pad.fR",
@@ -3492,9 +3556,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Pad.fR; manual: 'Min. recommended Metal(n), TopMetal1, TopMetal2 exit length'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs Pad.fR_M1, Pad.fR_M2, Pad.fR_M3, Pad.fR_M4, Pad.fR_M5, Pad.fR_TM1, Pad.fR_TM2 exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+   "notes": "KLayout outputs Pad.fR_M1, Pad.fR_M2, Pad.fR_M3, Pad.fR_M4, Pad.fR_M5, Pad.fR_TM1, Pad.fR_TM2 exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
   },
   {
    "id": "Pad.gR",
@@ -3506,9 +3570,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Pad.gR; manual: 'Min. recommended TopMetal1 (within dfpad) enclosure of TopVia2'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.gR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.gR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Pad.i",
@@ -3532,9 +3596,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Pad.jR; manual: 'No devices under Pad allowed (Note 2)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.jR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.jR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Pad.kR",
@@ -3546,9 +3610,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Pad.kR; manual: 'TopVia2 under Pad not allowed (Note 3)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Pad.kR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Pad.kR; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Padb.a",
@@ -3681,7 +3745,7 @@
    "deck_rules": [
     "magic:Padc.d@L1002"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Padc.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Padc.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Padc.e",
@@ -3727,7 +3791,12 @@
     "magic:Seal.a@L730",
     "magic:Seal.a@L788"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.a_Activ, Seal.a_Metal1, Seal.a_Metal2, Seal.a_Metal3, Seal.a_Metal4, Seal.a_Metal5, Seal.a_TopMetal1, Seal.a_TopMetal2, Seal.a_pSD; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.a_Activ, Seal.a_Metal1, Seal.a_Metal2, Seal.a_Metal3, Seal.a_Metal4, Seal.a_Metal5, Seal.a_TopMetal1, Seal.a_TopMetal2, Seal.a_pSD; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic lines 398/458/516/574/632/692/730/788 check Activ and metals. There is no separate pSD-width statement in this group."
+   }
   },
   {
    "id": "Seal.b",
@@ -3762,7 +3831,7 @@
    "deck_rules": [
     "magic:Seal.c@L310"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Seal.c1",
@@ -3778,7 +3847,7 @@
     "magic:Seal.c1@L592",
     "magic:Seal.c1@L650"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c1.Via1, Seal.c1.Via2, Seal.c1.Via3, Seal.c1.Via4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.c1.Via1, Seal.c1.Via2, Seal.c1.Via3, Seal.c1.Via4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Seal.c2",
@@ -3791,7 +3860,7 @@
    "deck_rules": [
     "magic:Seal.c2@L708"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.c2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Seal.c3",
@@ -3804,7 +3873,7 @@
    "deck_rules": [
     "magic:Seal.c3@L743"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.c3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.c3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Seal.d",
@@ -3817,7 +3886,12 @@
    "deck_rules": [
     "magic:Seal.d@L312"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.d.Cont, Seal.d.TopVia1, Seal.d.TopVia2, Seal.d.Via1, Seal.d.Via2, Seal.d.Via3, Seal.d.Via4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.d.Cont, Seal.d.TopVia1, Seal.d.TopVia2, Seal.d.Via1, Seal.d.Via2, Seal.d.Via3, Seal.d.Via4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 312 checks Activ enclosure of seal contact by 1.30 µm. The other named seal via levels are not operands of that enclosure statement."
+   }
   },
   {
    "id": "Seal.e",
@@ -3830,7 +3904,7 @@
    "deck_rules": [
     "magic:Seal.e@L983"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "Seal.f",
@@ -3843,7 +3917,12 @@
    "deck_rules": [
     "magic:Seal.f@L984"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Seal.f.Activ, Seal.f.Metal1, Seal.f.Metal2, Seal.f.Metal3, Seal.f.Metal4, Seal.f.Metal5, Seal.f.TopMetal1, Seal.f.TopMetal2, Seal.f.pSD; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Seal.f.Activ, Seal.f.Metal1, Seal.f.Metal2, Seal.f.Metal3, Seal.f.Metal4, Seal.f.Metal5, Seal.f.TopMetal1, Seal.f.TopMetal2, Seal.f.pSD; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 984 checks seal spacing to pdiff and m1 through m6. TopMetal2 m7 is absent from that statement."
+   }
   },
   {
    "id": "Seal.k",
@@ -3906,7 +3985,7 @@
    "deck_rules": [
     "magic:MIM.a@L900"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits MIM.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "MIM.b",
@@ -3919,7 +3998,7 @@
    "deck_rules": [
     "magic:MIM.b@L901"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits MIM.b; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "MIM.c",
@@ -3958,7 +4037,7 @@
    "deck_rules": [
     "magic:MIM.e@L930"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits MIM.e; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "MIM.f",
@@ -3971,7 +4050,7 @@
    "deck_rules": [
     "magic:MIM.f@L907"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits MIM.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "MIM.g",
@@ -3983,9 +4062,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits MIM.g; manual: 'Max. MIM area per MIM device (µm²)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits MIM.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits MIM.g; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "MIM.gR",
@@ -3997,9 +4076,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits MIM.gR; manual: 'Max. recommended total MIM area per chip (µm²)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. KLayout outputs MIM.gR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
+   "notes": "KLayout outputs MIM.gR exist but are gated by RECOMMENDED; signoff passes no_recommended=true, so they do not run."
   },
   {
    "id": "MIM.h",
@@ -4012,7 +4091,12 @@
    "deck_rules": [
     "magic:MIM.h@L927"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits MIM.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits MIM.h; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic line 927 and cifout lines 1178-1182 flag MIM components with no MiM contact. The manual sentence says TopVia1 must be over MIM. The converse condition and any excess TopVia1 require review."
+   }
   },
   {
    "id": "Ant.a",
@@ -4024,9 +4108,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Ant.a; manual: 'Max. ratio of GatPoly over field oxide area to connected Gate area'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.a; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.a; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.b",
@@ -4038,9 +4122,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Ant.b; manual: 'Max. ratio of cumulative metal area (from Metal1 to TopMetal2) to connected Gate area (without protection diode)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.b_#{met_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.b_#{met_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.c",
@@ -4052,9 +4136,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Ant.c; manual: 'Max. ratio of Cont area to connected Gate area'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.c; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.c; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.d",
@@ -4066,9 +4150,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Ant.d; manual: 'Max. ratio of cumulative via area (from Via1 to TopVia2) to connected Gate area (without protection diode)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.d_#{via_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.d_#{via_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.e",
@@ -4080,9 +4164,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Ant.e; manual: 'Max. ratio of cumulative metal area (from Metal1 to TopMetal2) to connected Gate area (with protection diode)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.e_#{met_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.e_#{met_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.f",
@@ -4094,9 +4178,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Ant.f; manual: 'Max. ratio of cumulative via area (from Via1 to TopVia2) to connected Gate area (with protection diode)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.f_#{via_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.f_#{via_name}; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.g",
@@ -4108,9 +4192,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Ant.g; manual: 'Size of protection diode (µm²) (Note 4)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.g; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.g; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.h",
@@ -4121,10 +4205,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No signoff deck emits Ant.h; manual: 'dantenna in NWell not allowed'."
+    "category": "codeable_not_yet",
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.h; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.h; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "Ant.i",
@@ -4135,10 +4219,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No signoff deck emits Ant.i; manual: 'dpantenna in PWell not allowed'."
+    "category": "codeable_not_yet",
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. antenna.drc emits Ant.i; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
+   "notes": "antenna.drc emits Ant.i; flow step 89 does not run KLayout.Antenna (manual: 'Antenna Rules are not checked by default')."
   },
   {
    "id": "LU.a",
@@ -4151,7 +4235,7 @@
    "deck_rules": [
     "magic:LU.a@L159"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits LU.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits LU.a; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "LU.b",
@@ -4178,7 +4262,7 @@
    "deck_rules": [
     "magic:LU.c@L161"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits LU.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits LU.c; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "LU.c1",
@@ -4187,12 +4271,11 @@
    "text": "Max. extension of an abutted substrate tie beyond Cont",
    "value": "6.00",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No signoff deck emits LU.c1; manual: 'Max. extension of an abutted substrate tie beyond Cont'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LU.c1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value.  | Combined NWell/substrate tie message. The geometry uses both tap polarities. Step 90 also runs the native IHP LU profile.",
+   "deck_rules": [
+    "magic:LU.c, LU.c1@L161"
+   ]
   },
   {
    "id": "LU.d",
@@ -4205,7 +4288,7 @@
    "deck_rules": [
     "magic:LU.d@L163"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits LU.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits LU.d; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review."
   },
   {
    "id": "LU.d1",
@@ -4214,12 +4297,11 @@
    "text": "Max. extension of an substrate tie Activ beyond Cont",
    "value": "6.00",
    "kind": "rule",
-   "coverage": "review",
-   "review": {
-    "category": "codeable_not_yet",
-    "reason": "No signoff deck emits LU.d1; manual: 'Max. extension of an substrate tie Activ beyond Cont'."
-   },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LU.d1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "coverage": "deck",
+   "notes": "Source statement checked against the manual condition and value.  | Combined NWell/substrate tie message. The geometry uses both tap polarities. Step 90 also runs the native IHP LU profile.",
+   "deck_rules": [
+    "magic:LU.d, LU.d1@L163"
+   ]
   },
   {
    "id": "Slt.a",
@@ -4231,9 +4313,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.a; manual: 'Min. Metal:slit width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.a.M1, Slt.a.M2, Slt.a.M3, Slt.a.M4, Slt.a.M5, Slt.a.TM1, Slt.a.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.a.M1, Slt.a.M2, Slt.a.M3, Slt.a.M4, Slt.a.M5, Slt.a.TM1, Slt.a.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.b",
@@ -4245,9 +4327,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.b; manual: 'Max. Metal:slit width'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.b.M1, Slt.b.M2, Slt.b.M3, Slt.b.M4, Slt.b.M5, Slt.b.TM1, Slt.b.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.b.M1, Slt.b.M2, Slt.b.M3, Slt.b.M4, Slt.b.M5, Slt.b.TM1, Slt.b.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.c",
@@ -4265,7 +4347,12 @@
     "magic:Slt.c@L729",
     "magic:Slt.c@L786"
    ],
-   "notes": "UNFINISHED: Magic-only credit by rule ID in the Magic message; Magic rule semantics not yet read one by one. Only the maximal set (sg13g2_maximal.drc) emits Slt.c.M1, Slt.c.M2, Slt.c.M3, Slt.c.M4, Slt.c.M5, Slt.c.TM1, Slt.c.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.c.M1, Slt.c.M2, Slt.c.M3, Slt.c.M4, Slt.c.M5, Slt.c.TM1, Slt.c.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set. | Magic source statements checked against the manual condition and value. This mapping does not approve device exceptions or a chip manual review.",
+   "coverage_scope": "partial",
+   "review": {
+    "category": "codeable_not_yet",
+    "reason": "Magic checks max width 30 µm on m1-m4, m6 and m7. m5 is absent from this group, and the check measures width rather than a drawn slit layer."
+   }
   },
   {
    "id": "Slt.e",
@@ -4276,10 +4363,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.e; manual: 'No slits required on pads'."
+    "category": "not_geometric",
+    "reason": "This sentence permits an overlap or exempts a slit requirement. It does not impose an additional violation condition."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.e.M1, Slt.e.M2, Slt.e.M3, Slt.e.M4, Slt.e.M5, Slt.e.TM1, Slt.e.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.e.M1, Slt.e.M2, Slt.e.M3, Slt.e.M4, Slt.e.M5, Slt.e.TM1, Slt.e.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.e1",
@@ -4308,10 +4395,10 @@
    "kind": "rule",
    "coverage": "review",
    "review": {
-    "category": "ambiguous",
-    "reason": "No signoff deck emits Slt.e2; manual: 'No slits required inside IND'."
+    "category": "not_geometric",
+    "reason": "This sentence permits an overlap or exempts a slit requirement. It does not impose an additional violation condition."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged."
+   "notes": ""
   },
   {
    "id": "Slt.f",
@@ -4323,9 +4410,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.f; manual: 'Min. Metal enclosure of Metal:slit'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.f.M1, Slt.f.M2, Slt.f.M3, Slt.f.M4, Slt.f.M5, Slt.f.TM1, Slt.f.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.f.M1, Slt.f.M2, Slt.f.M3, Slt.f.M4, Slt.f.M5, Slt.f.TM1, Slt.f.TM2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.g",
@@ -4337,9 +4424,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.g; manual: 'Min. Metal5:slit and TopMetal1:slit space to MIM'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.g.M5, Slt.g.TM1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.g.M5, Slt.g.TM1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.h1",
@@ -4351,9 +4438,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.h1; manual: 'Min. Metal1:slit space to Cont and Via1'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.h1; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.h2",
@@ -4365,9 +4452,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.h2; manual: 'Min. Metal(n):slit space to Via(n-1) and Via(n)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h2.M2, Slt.h2.M3, Slt.h2.M4, Slt.h2.M5; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.h2.M2, Slt.h2.M3, Slt.h2.M4, Slt.h2.M5; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.h3",
@@ -4379,9 +4466,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.h3; manual: 'Min. TopMetal1:slit space to TopVia1 and TopVia2'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.h3; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.h4",
@@ -4393,9 +4480,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits Slt.h4; manual: 'Min. TopMetal2:slit space to TopVia2'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits Slt.h4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits Slt.h4; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "Slt.i",
@@ -4536,9 +4623,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits LBE.b2; manual: 'Min. LBE area (µm²)'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LBE.b2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits LBE.b2; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "LBE.c",
@@ -4574,9 +4661,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits LBE.e; manual: 'Min. LBE space to dfpad and Passiv'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LBE.e.Passiv, LBE.e.dfPad; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits LBE.e.Passiv, LBE.e.dfPad; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "LBE.f",
@@ -4588,9 +4675,9 @@
    "coverage": "review",
    "review": {
     "category": "codeable_not_yet",
-    "reason": "No signoff deck emits LBE.f; manual: 'Min. LBE space to Activ'."
+    "reason": "The manual specifies a measurable geometric condition or device count. It is not fully implemented by the active signoff statements. Maximal-only and RECOMMENDED-disabled checks do not cover it here."
    },
-   "notes": "UNFINISHED: review category provisional, not yet judged. Only the maximal set (sg13g2_maximal.drc) emits LBE.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
+   "notes": "Only the maximal set (sg13g2_maximal.drc) emits LBE.f; signoff (KLayout.DRC with ihp-sg13g2.drc) does not run that set."
   },
   {
    "id": "LBE.h",
