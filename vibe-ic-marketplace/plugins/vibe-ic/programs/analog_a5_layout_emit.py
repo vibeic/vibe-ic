@@ -5125,8 +5125,13 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
     try:
         cfg = floorplan["routing"]
         by_name = {d["name"]: d for d in devs}
-        banks = floorplan_banks(floorplan, list(by_name))
+        members_by_source = {}
+        for dev in devs:
+            members_by_source.setdefault(dev.get("folded_from", dev["name"]), []).append(dev["name"])
+        banks = floorplan_banks(floorplan, list(members_by_source))
         groups, above = route.group_devices(banks, floorplan.get("keepout", []))
+        groups = [[name for source in group for name in members_by_source[source]] for group in groups]
+        above = [name for source in above for name in members_by_source[source]]
         lef_path = facts.sources.get("tech_lef")
         maps = sorted((Path(args.pdk_root) / args.family / "libs.tech/klayout/tech").glob("*.map"))
         cell_lef = facts.sources.get("cell_lef")
