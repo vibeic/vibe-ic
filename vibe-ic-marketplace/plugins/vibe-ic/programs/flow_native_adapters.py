@@ -911,6 +911,16 @@ def formal(project, directory, tool, commands):
             if status in {"PASS", "FAIL"}:
                 observed.append(key)
             reports.extend(native)
+    from formal_x_after_reset import KEY, prove as prove_x_after_reset
+    known = prove_x_after_reset(project, directory, commands, lambda: inputs(project, tool))
+    scope.append(known["detail"])
+    reports.extend(known["reports"])
+    if known["row"] is not None:
+        native_steps.append(known["row"])
+        required.append(KEY)
+        statuses.append(known["row"]["status"])
+        if known["row"]["status"] in {"PASS", "FAIL"}:
+            observed.append(KEY)
     metrics = {}
     if statuses and all(word in {"PASS", "FAIL"} for word in statuses):
         metrics["unproved_required_properties"] = sum(word == "FAIL" for word in statuses)
