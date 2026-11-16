@@ -1,4 +1,5 @@
 """Native view-reader controls. Synthetic views do not qualify a design or GDS."""
+import json
 import shutil
 from pathlib import Path
 
@@ -28,6 +29,10 @@ LIB = 'library(views) { cell(plain) { area : 100; pin(A) { direction : input; } 
 
 
 def package(project, lef=LEF, lib=LIB):
+    docs=project/'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs/'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields':{'pdk_target':'sky130A'}}))
+    (docs/'L9_INTEGRATION_SPEC.json').write_text(json.dumps({'top_module':'plain'}))
     root=project/'input/pdk_local/unit'
     root.mkdir(parents=True)
     (root/'plain.lef').write_text(lef)
@@ -81,3 +86,17 @@ def test_native_reader_keeps_tcl_metacharacters_literal(tmp_path):
     package(project)
     _,status=invoke(project)
     assert status=='PASS'
+
+
+@pytest.mark.skipif(not shutil.which('openroad'),reason='native OpenROAD is unavailable')
+def test_macro_pin_and_obstruction_geometry_resolve_in_selected_pdk(tmp_path):
+    lef=LEF.replace('  DIRECTION INPUT ;', '  DIRECTION INPUT ;\n  PORT\n   LAYER met3 ;\n   RECT 1 1 2 2 ;\n  END')
+    lef=lef.replace('END plain', ' OBS\n  LAYER met3 ;\n  RECT 3 3 4 4 ;\n END\nEND plain')
+    package(tmp_path,lef)
+    result,status=invoke(tmp_path)
+    assert status=='PASS',result
+    log='\n'.join(Path(p).read_text() for p in result['reports'] if str(p).endswith('.log'))
+    assert 'ODB-0176' not in log,log
+    assert 'ODB-1219' not in log,log
+    assert 'NATIVE_VIEW_MASTERS=1' in log
+    assert 'NATIVE_VIEW_CELLS=1' in log
