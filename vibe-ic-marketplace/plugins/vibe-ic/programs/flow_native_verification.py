@@ -820,6 +820,8 @@ def kepler_lec(project, directory, gate, liberty, models, scan_mode, commands, r
         return unmeasured(f"no verdict (exit {completed.returncode}); see its log.")
     status = "FAIL" if differing else "PASS"
     result["metrics"]["kepler_lec_differing_outputs"] = differing
+    if differing:
+        result["metrics"]["final_lec_unproved"] = (result["metrics"].get("final_lec_unproved") or 0) + differing
     result["native_steps"].append({"name": "kepler-formal.LEC", "ran": True,
         "exit_code": completed.returncode, "status": status, "gold": gold, "gate": str(gate),
         "agrees_with_eqy": status == eqy_status})
