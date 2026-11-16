@@ -110,7 +110,8 @@ def _gds(project: Path, block: str, raw: bytes) -> None:
 def _run(project: Path, *extra):
     out = project / "rep.json"
     rc = subprocess.run(
-        [sys.executable, str(PROG), str(project), "--json", str(out), *extra],
+        [sys.executable, str(PROG), str(project), "--json", str(out),
+         "--tol-pct", "2", *extra],
         capture_output=True, text=True)
     rep = json.loads(out.read_text()) if out.exists() else {}
     return rc.returncode, rep, rc.stderr
@@ -229,7 +230,7 @@ def test_edge_not_packaged_block_no_fail(tmp_path):
 
 
 def test_edge_custom_tolerance_flips_verdict(tmp_path):
-    # 5% mismatch: FAIL at default 2% tol, PASS at 10% tol.
+    # The fixture supplies2% explicitly; a10% override accepts the same mismatch.
     _block_list(tmp_path, ["amp"])
     _lef(tmp_path, "amp", 100.0, 100.0)
     _gds(tmp_path, "amp", build_gds(105.0, 100.0))
