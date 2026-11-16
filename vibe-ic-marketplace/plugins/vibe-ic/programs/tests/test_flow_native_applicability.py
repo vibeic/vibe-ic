@@ -218,3 +218,29 @@ def test_missing_native_technology_package_is_not_a_design_failure(tmp_path, mon
     assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
     assert result['ran'] is False
     assert result['exit_code'] is None
+
+
+@pytest.mark.parametrize('digital,kind', [(False, 'native_report'), (True, 'adapter')])
+def test_analog_die_macro_views_are_the_analog_characterized_views(digital, kind):
+    tool = engine.choose_tool(row('macro_logical_and_timing_views')['tool'], {
+        'analog_physical': True, 'digital_physical': digital})
+    assert tool['kind'] == kind
+    assert tool.get('from', 'analog_characterized_views') == 'analog_characterized_views'
+    assert tool.get('adapter', 'macro_views') == 'macro_views'
+
+
+@pytest.mark.parametrize('status', ['PASS', 'FAIL'])
+def test_analog_die_macro_views_report_the_later_native_views_row(tmp_path, status):
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L1_DATASHEET.json').write_text(json.dumps(
+        {'uses_macros': True, 'has_analog': True, 'has_digital': False}))
+    views = tmp_path / 'steps/analog_characterized_views'
+    views.mkdir(parents=True)
+    (views / 'result.json').write_text(json.dumps(
+        {'status': status, 'tool_ran': True, 'native_metrics': {}, 'reports': []}))
+    name = 'macro_logical_and_timing_views'
+    route = {'entry_step': name, 'verify_through': name, 'delivery_target': 'ip_hardmacro'}
+    step = engine.run(tmp_path, table=engine.read_json(engine.TABLE), route=route,
+                      from_name=name, to_name=name)['steps'][0]
+    assert step['status'] == status and step['reused_from'] == 'analog_characterized_views'
