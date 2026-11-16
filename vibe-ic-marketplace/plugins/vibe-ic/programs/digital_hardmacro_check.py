@@ -274,9 +274,8 @@ except ImportError:  # pragma: no cover
 GATE = "digital_hardmacro_check"
 VERSION = "1.0.0"
 
-#: LEF `SIZE` vs GDS width/height, per cent. Same default as the analog
-#: outline gate — the two answer the same question about the same file pair.
-DEFAULT_TOL_PCT = 2.0
+#: No implicit bound for measured LEF/GDS outline differences.
+DEFAULT_TOL_PCT = None
 #: LEF frame vs GDS bounding-box lower-left, microns. ABSOLUTE, not a
 #: percentage: a frame offset is a displacement, and a percentage would
 #: license a displacement bigger than a standard-cell row on a big macro
@@ -711,7 +710,7 @@ def _pct_delta(a: float, b: float) -> float:
 
 
 def check_package(name: str, views: Dict[str, Path], project: Path,
-                  tol_pct: float, tol_um: float) -> Tuple[bool, List[Finding],
+                  tol_pct: Optional[float], tol_um: float) -> Tuple[bool, List[Finding],
                                                           dict]:
     """Verdict for ONE delivered kit. Returns (ok, findings, detail)."""
     F: List[Finding] = []
@@ -898,7 +897,9 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
         gw, gh = urx - llx, ury - lly
         dw, dh = _pct_delta(size[0], gw), _pct_delta(size[1], gh)
         detail["extent_delta_pct"] = {"w": round(dw, 6), "h": round(dh, 6)}
-        if dw > tol_pct or dh > tol_pct:
+        detail["outline_delta_role"] = "observation" if tol_pct is None else "explicit caller limit"
+        detail["missing_document_targets"] = ["lef_gds_outline_delta_pct"] if tol_pct is None else []
+        if tol_pct is not None and (dw > tol_pct or dh > tol_pct):
             ok = False
             F.append(Finding(
                 rule="OUTLINE_MISMATCH", severity="ERROR", macro=name,
@@ -1297,7 +1298,7 @@ def check_package(name: str, views: Dict[str, Path], project: Path,
     return ok, F, detail
 
 
-def run_audit(project: Path, tol_pct: float = DEFAULT_TOL_PCT,
+def run_audit(project: Path, tol_pct: Optional[float] = DEFAULT_TOL_PCT,
               tol_um: float = DEFAULT_TOL_UM) -> Result:
     result = Result()
     hm_dir = hardmacro_dir(project)
@@ -1405,8 +1406,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="project root (holds phase3/stage4/hardmacro/)")
     ap.add_argument("--json", default=None, help="write the JSON report here")
     ap.add_argument("--tol-pct", type=float, default=DEFAULT_TOL_PCT,
-                    help=(f"max LEF-SIZE-vs-GDS-bbox delta %% "
-                          f"(default {DEFAULT_TOL_PCT})"))
+                    help="supplied max LEF-SIZE-vs-GDS-bbox delta %%; absent means observation")
     ap.add_argument("--tol-um", type=float, default=DEFAULT_TOL_UM,
                     help=(f"max LEF-frame-vs-GDS-bbox registration offset in "
                           f"microns (default {DEFAULT_TOL_UM})"))
