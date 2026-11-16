@@ -75,6 +75,8 @@ def seal(folder, fp):
 
 def project(tmp_path, *, corner='nom_typ', liberty_name='neutral.lib'):
     p = tmp_path / 'p'
+    from test_spice_declared_period import declare
+    declare(p, 10.0)
     nl = write(p / 'phase3/stage3/pnr/neutral_pnr.v', NETLIST)
     spef = write(p / 'phase3/stage3/extracted/neutral.spef', SPEF)
     sdc = write(nl.parent / 'constraint.sdc', 'create_clock -name c -period 10\nset_input_delay 1 -clock c [get_ports {x y}]\nset_output_delay 1 -clock c [get_ports z]\n')
@@ -131,7 +133,7 @@ def spice_produce(p, folder, lib, monkeypatch, *, verdict='PASS'):
                 write(directory / name, 'SOURCE_FIXTURE_ONLY ' + name + '\n')
             detail[variant] = {'sta_execution': {'tool': 'OpenSTA', 'rc': 0,
                 'argv': ['sta', '-exit', str(script)], 'script': str(script), 'log': str(sta_log)},
-                'paths': [{'deck': str(deck), 'status': 'MEASURED', 'spice_ns': 1,
+                'paths': [{'deck': str(deck), 'status': 'MEASURED', 'spice_ns': 11 if verdict == 'FAIL' else 1,
                     'simulator_execution': {'tool': 'ngspice', 'rc': 0,
                         'argv': ['ngspice', '-b', str(runnable)],
                         'script': str(runnable), 'log': str(sim_log)}}]}

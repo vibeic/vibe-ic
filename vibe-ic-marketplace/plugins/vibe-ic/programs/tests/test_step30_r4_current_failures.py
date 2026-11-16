@@ -22,7 +22,7 @@ def correlation_tool(p, folder, lib, monkeypatch, *, mismatch='MISMATCH', compan
         base.update(inputs=inputs, spef=str(p / inputs['spef']), spef_sha256=inputs['sha256']['spef'])
         for variant, data in (('base', base), ('mutated', changed)):
             row = data['paths'][0]
-            sta = 1.0 if variant == 'base' else 1.5
+            sta = (8.0 if mismatch == 'CORRELATED' else 10.0) if variant == 'base' else 15.0
             ratio = {'MISMATCH': 1.15, 'CRITICAL_MISMATCH': 1.3, 'CORRELATED': 1.05}[mismatch]
             row.update(path=1, startpoint='launch', endpoint='capture', sta_ns=sta,
                        spice_ns=sta * ratio, tolerance_pct=10.0, error_pct=(ratio - 1) * 100,
