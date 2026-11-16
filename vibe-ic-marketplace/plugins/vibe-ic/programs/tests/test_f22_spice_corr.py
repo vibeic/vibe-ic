@@ -406,18 +406,17 @@ def test_step_30_writes_the_step_verdict_not_a_selection(tmp_path, monkeypatch):
     written = json.loads((project / 'reports/phase3/spice_path_tool.json').read_text())
     assert 'selection' not in written
     assert 'selection' not in written
-    # The fixture's liberty gives no stage tables: the arm cannot derive its
-    # tolerance, so the step does not pass on it.
-    assert (written['verdict'], written['verdict_basis']) == ('FAIL', 'NO_ARM_CORRELATED')
-    assert written['arm_verdicts'] == {'ngspice': 'TOLERANCE_UNDERIVABLE'}
-    assert written['not_measured'] == ['xyce'] and doc['verdict'] == 'FAIL'
+    assert (written['verdict'], written['verdict_basis']) == ('NOT_MEASURED', 'DECLARED_CLOCK_PERIOD')
+    assert written['setup_period_ns'] is None
+    assert written['missing_document_targets']
+    assert written['arms']['xyce']['verdict'] == 'NOT_MEASURED'
     judge = pst.judge
     monkeypatch.setattr(pst, 'judge', lambda *a: dict(judge(*a), verdict='CORRELATED'))
     doc = pst.run_step30(project, 'img', root, 'x', paths=1)
     written = json.loads((project / 'reports/phase3/spice_path_tool.json').read_text())
-    assert (written['verdict'], written['verdict_basis'], written['reported_arm']) == (
-        'PASS', 'SINGLE_ARM', 'ngspice')
-    assert written['not_measured'] == ['xyce']
+    assert written['verdict'] == doc['verdict'] == 'NOT_MEASURED'
+    assert written['verdict_basis'] == 'DECLARED_CLOCK_PERIOD'
+
 
 
 # The Step-30 producer must publish the native full-RC cell through the same
@@ -769,7 +768,7 @@ def test_step30_native_grid_separation_reaches_the_ordinary_consumer(tmp_path, m
     assert result['status'] == 'RAN', result
     doc = json.loads((p / 'reports/phase3/spice_path_tool.json').read_text())
     row = doc['detail']['ngspice']['base']['paths'][0]
-    expected_good = damage in ('', 'codec', 'no_ndw')
+    expected_good = damage in ('', 'codec', 'no_ndw', 'unresolved_ndw')
     assert gate.passed is expected_good, gate.summary
     assert row['raw_verdict'] in ('MISMATCH', 'CRITICAL_MISMATCH')
     if damage in ('partial', 'arc', 'pvt', 'view', 'unresolved_ndw'):

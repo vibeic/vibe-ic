@@ -14,9 +14,10 @@ What stays vibe-ic's (the gate), applied to the tool's result:
   ones `OpenROAD.STAPostPNR` timed this corner with
   (`librelane_contract.post_pnr_timing_inputs`), from the native step folder,
   or the arm refuses by name;
-* the LIBERTY-GRID TOLERANCE: `spice_correlation_check.
-  derive_liberty_path_tolerance` over the stages the STA path reports, at the
-  slew and load STA used, with no fixed percentage;
+* the observed LIBERTY-GRID HALF-RANGE: `spice_correlation_check.
+  derive_liberty_path_tolerance` over the stages the STA path reports. This
+  plugin estimate and the correlation percentage do not decide acceptance;
+  native SPICE delay is compared with the document-declared clock period;
 * the SAME ARC: SPICE is measured from the start pin to the end pin at the
   transitions the STA path names, at the absolute pin thresholds OpenSTA
   exports in companion HSPICE-format delay cards. The simulator still runs
@@ -25,7 +26,8 @@ What stays vibe-ic's (the gate), applied to the tool's result:
   native driver waveform, the same cell view/models/PVT and actual dcalc
   slew/Ceff. The expected design delay is their original bilinear sum plus
   the unchanged STA wire residual. Raw error, PDK gap and design residual
-  are all retained. Incomplete selected references cannot produce a PASS;
+  are retained by explicit characterization runs. Ordinary cases do not
+  requalify the tools or require these references for setup acceptance;
 * the SPEF-MUTATION CONTROL: every `*CAP` (and `*D_NET` total) is scaled by
   ``MUTATION_FACTOR`` and the same start/end pins are re-timed and
   re-simulated. A SPICE delay that does not move is not a post-layout
@@ -1661,7 +1663,8 @@ def simulate_arm(arm: Dict[str, Any], *, workers: int = 1, characterize: bool = 
                 references = characterisation.get('references', [])
                 if (not characterisation.get('complete')
                         or any(ref.get('status') != 'MEASURED' for ref in references)):
-                    row.update(status='NOT_MEASURED', reason='selected native reference was not measured')
+                    row.update(pdk_characterisation_status='NOT_MEASURED',
+                               pdk_characterisation_reason='selected native reference was not measured')
         return row
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1729,7 +1732,7 @@ REPORTED_ARM = 'ngspice'
 
 def step_verdict(judgments: Dict[str, Dict[str, Any]],
                  paths: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
-    """Step 30's verdict from its simulator arms (pure).
+    """Legacy correlation aggregate (pure), not design setup acceptance.
 
     * Two or more CORRELATED arms are an AGREEMENT check, not a pick: every
       path measured by every one of them must give SPICE delays within
@@ -1920,6 +1923,25 @@ def declared_setup_period(project):
     return next(iter(periods)) if len(periods) == 1 else None
 
 
+def judge_setup_paths(project: Path, paths: List[dict]) -> dict:
+    """Judge native SPICE delays against the original declared clock period."""
+    period = declared_setup_period(project)
+    rows = []
+    for path in paths:
+        delay = path.get('spice_ns')
+        verdict = ('PASS' if delay <= period else 'FAIL') if (
+            path.get('status') == 'MEASURED' and type(delay) in (int, float)
+            and math.isfinite(delay) and period is not None) else 'NOT_MEASURED'
+        rows.append({**path, 'setup_period_ns': period, 'setup_verdict': verdict,
+                     'correlation_role': 'observation', 'tolerance_role': 'observation'})
+    verdict = ('FAIL' if any(row['setup_verdict'] == 'FAIL' for row in rows) else
+               'PASS' if rows and all(row['setup_verdict'] == 'PASS' for row in rows)
+               else 'NOT_MEASURED')
+    return {'verdict': verdict, 'verdict_basis': 'DECLARED_CLOCK_PERIOD',
+            'setup_period_ns': period, 'paths': rows,
+            'missing_document_targets': ['unambiguous physical clock period'] if period is None else []}
+
+
 def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
     """Native path correlation at every analysed corner. C9 does not requalify
     tools during a case."""
@@ -1944,20 +1966,9 @@ def run_case_correlation(project, image, pdk_root, pdk, *, sta_step_dir):
         sta_rc = sta_rc or prepared['sta_rc']
         native = simulate_arm(prepared, workers=workers, characterize=False)
         rows.extend({**row, 'corner': corner} for row in native['paths'])
-    period = declared_setup_period(project)
-    for row in rows:
-        delay = row.get('spice_ns')
-        row['setup_period_ns'] = period
-        row['setup_verdict'] = ('PASS' if delay <= period else 'FAIL') if (
-            row.get('status') == 'MEASURED' and type(delay) in (int, float)
-            and math.isfinite(delay) and period is not None) else 'NOT_MEASURED'
-    verdict = ('FAIL' if any(row['setup_verdict'] == 'FAIL' for row in rows) else
-               'PASS' if rows and all(row['setup_verdict'] == 'PASS' for row in rows)
-               else 'NOT_MEASURED')
-    result = {'verdict': verdict, 'corners': corners, 'simulator': 'ngspice',
-              'paths': rows, 'sta_rc': sta_rc, 'sta_state': str(folder / 'state_out.json'),
-              'setup_period_ns': period,
-              'missing_document_targets': ['unambiguous physical clock period'] if period is None else [],
+    result = {**judge_setup_paths(project, rows),
+              'corners': corners, 'simulator': 'ngspice',
+              'sta_rc': sta_rc, 'sta_state': str(folder / 'state_out.json'),
               'wall_seconds': time.monotonic() - started,
               'scope': f'sample: the {CASE_PATHS} worst register-to-register setup paths at each of '
                        f'{len(corners)} analysed corner(s); native extracted path SPICE vs STA at the '
@@ -2007,11 +2018,11 @@ def run_step30(project: Path, image: str, pdk_root: Path, pdk: str, *,
             both = dict(base, prepared=base['prepared']
                         + [dict(i, arm='mutated') for i in (mutated or {}).get('prepared', [])],
                         reference_arms={'base': base, 'mutated': mutated})
-            rows = simulate_arm(both)['paths']
-            done_base = {k: v for k, v in simulate_arm(dict(base, prepared=[]))
+            rows = simulate_arm(both, characterize=False)['paths']
+            done_base = {k: v for k, v in simulate_arm(dict(base, prepared=[]), characterize=False)
                          .items()} | {'paths': rows[:len(base['prepared'])]}
             done_mut = (None if mutated is None else
-                        {k: v for k, v in simulate_arm(dict(mutated, prepared=[])).items()}
+                        {k: v for k, v in simulate_arm(dict(mutated, prepared=[]), characterize=False).items()}
                         | {'paths': rows[len(base['prepared']):]})
             # The cell view is part of the verdict: a schematic-view number
             # carries the PDK's missing layout parasitics (module docstring).
@@ -2021,17 +2032,17 @@ def run_step30(project: Path, image: str, pdk_root: Path, pdk: str, *,
                                'mutated': done_mut, 'mutation': mutated_spef}
         except Refusal as exc:
             arms[simulator] = {'judgment': {'verdict': 'NOT_MEASURED', 'reason': str(exc)}}
+    setup = judge_setup_paths(project, [row for arm in arms.values()
+        for row in (arm.get('base') or {}).get('paths', [])])
     document = {'step': '30', 'corner': corner, 'sta_state': str(state_path),
                 'sta_state_sha256': digest(state_path),
                 'deck': 'OpenSTA write_path_spice (SPEF-annotated)',
-                'arms': {s: a['judgment'] for s, a in arms.items()},
-                **step_verdict({s: a['judgment'] for s, a in arms.items()},
-                               {s: (a.get('base') or {}).get('paths') or [] for s, a in arms.items()}),
-                'rule': ('an arm is CORRELATED when |SPICE-STA| is within the Liberty-grid '
-                         'tolerance AND the result responds to the SPEF mutation; two '
-                         'CORRELATED arms are an agreement check, never a pick'),
-                'detail': {s: {k: v for k, v in a.items() if k != 'judgment'}
-                           for s, a in arms.items()}}
+                'arms': {name: {**arm['judgment'], 'role': 'observation'}
+                         for name, arm in arms.items()},
+                **setup,
+                'rule': 'native SPICE path delay <= document-declared clock period; correlation is observation only',
+                'detail': {name: {k: v for k, v in arm.items() if k != 'judgment'}
+                           for name, arm in arms.items()}}
     write_json(project / 'reports/phase3/spice_path_tool.json', document)
     return document
 
@@ -2144,7 +2155,7 @@ def _current_executions(tool: dict):
 
 
 def _current_companion_errors(project: Path, tool: dict, subject: dict, context: dict):
-    """Keep a bound base mismatch decisive when its companion is incomplete.
+    """Keep a bound native setup failure decisive when its companion is incomplete.
 
     This exception cannot admit PASS, a failed base execution, an unmeasured
     base, or a result from another state/corner/material subject. Every error's
@@ -2185,20 +2196,9 @@ def _current_companion_errors(project: Path, tool: dict, subject: dict, context:
             continue
         for row in base.get('paths') or []:
             execution = row.get('simulator_execution') or {}
-            values = [row.get(key) for key in ('sta_ns', 'spice_ns', 'tolerance_pct')]
-            if (row.get('status') != 'MEASURED' or execution.get('rc') != 0
-                    or execution.get('tool') != simulator
-                    or not all(type(value) in (int, float) and math.isfinite(value) for value in values)
-                    or values[0] <= 0 or values[1] < 0 or values[2] < 0):
-                continue
-            if 'pdk_characterisation' in row:
-                try:
-                    measured = _scc.native_path_comparison(row)['verdict']
-                except (KeyError, TypeError, ValueError):
-                    continue
-            else:
-                measured = _scc.path_correlation_verdict((values[1] - values[0]) / values[0] * 100, values[2])
-            if measured == row.get('verdict') and measured in ('MISMATCH', 'CRITICAL_MISMATCH'):
+            if (row.get('status') == 'MEASURED' and execution.get('rc') == 0
+                    and execution.get('tool') == simulator
+                    and judge_setup_paths(project, [row])['verdict'] == 'FAIL'):
                 return errors
     raise Refusal('CURRENT_STEP30_MEASURED_FAILURE_MISSING',
                   f'inspected sta_state {state["path"]} and current base-path rows: ' +
@@ -2210,8 +2210,8 @@ def run_current_step30(project: Path, image: str, pdk_root: Path, pdk: str, *, p
                        sta_step_dir: Optional[Path] = None):
     """Ordinary Step 30: existing write_path_spice route, one native simulator.
 
-    The existing tool owns its decks, local Liberty tolerance and SPEF-response
-    control. This boundary owns current material and downstream result identity.
+    Native delay is judged against the declared clock period. Correlation and
+    local Liberty tolerance are observations; current material stays bound.
     """
     import _opensta_current as current
     project = Path(project).resolve(strict=True)
