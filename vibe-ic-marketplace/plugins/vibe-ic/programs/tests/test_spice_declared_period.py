@@ -104,3 +104,29 @@ def test_companion_exception_requires_a_setup_failure(tmp_path, monkeypatch, del
     except pst.Refusal:
         outcome = 'refused'
     assert outcome == expected
+
+
+@pytest.mark.parametrize('period,kind,expected', [(1., 'CRITICAL_MISMATCH', 'PASS'),
+                                                (None, 'CORRELATED', 'NOT_MEASURED')])
+def test_current_producer_uses_setup_not_correlation(tmp_path, monkeypatch, period, kind, expected):
+    if period is not None:
+        declare(tmp_path, period)
+    folder = tmp_path / 'sta'
+    folder.mkdir()
+    (folder / 'state_out.json').write_text('{}')
+    monkeypatch.setattr(pst, 'native_sta_folder', lambda *a: folder)
+    monkeypatch.setattr(pst, 'worst_setup_corner', lambda *a: 'typ')
+    monkeypatch.setattr(pst, 'prepare_arm', lambda *a, **k: {
+        'prepared': [{}], 'cells': {'cell_view': {'view': 'native'}}, 'spef': 'fixture.spef'})
+    monkeypatch.setattr(pst, 'mutate_spef', lambda *a: {'path': 'mutated.spef'})
+    requalification = []
+    def simulate(arm, *, characterize=True):
+        requalification.append(characterize)
+        return {**arm, 'paths': [native_row(.9, kind) for _ in arm['prepared']]}
+    monkeypatch.setattr(pst, 'simulate_arm', simulate)
+    monkeypatch.setattr(pst, 'judge', lambda *a: {'verdict': kind})
+    result = pst.run_step30(tmp_path, 'fixture', tmp_path, 'fixture', simulators=('ngspice',))
+    assert result['verdict'] == expected
+    assert result['verdict_basis'] == 'DECLARED_CLOCK_PERIOD'
+    assert result['arms']['ngspice']['role'] == 'observation'
+    assert requalification and not any(requalification)

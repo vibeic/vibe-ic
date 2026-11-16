@@ -9,6 +9,8 @@ import spice_correlation_check as sc
     ("PASS", "CORRELATED", True), ("FAIL", "MISMATCH", False),
 ])
 def test_current_consumer_labels_plugin_tolerance(tmp_path, monkeypatch, verdict, kind, passed):
+    from test_spice_declared_period import declare
+    declare(tmp_path, 2.0 if passed else 1.0)
     reports = sc._pl.reports_dir(tmp_path) / "phase3"
     reports.mkdir(parents=True)
     (reports / "spice_correlation.current.json").write_text("{}")
@@ -22,4 +24,4 @@ def test_current_consumer_labels_plugin_tolerance(tmp_path, monkeypatch, verdict
     assert "plugin-derived Liberty-grid tolerance=7.5%" in finding.message
     assert "native tolerance=" not in finding.message
     assert result.passed is passed
-    assert finding.severity == ("INFO" if passed else "ERROR")
+    assert finding.severity == "INFO"
