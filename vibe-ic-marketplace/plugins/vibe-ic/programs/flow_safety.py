@@ -1,7 +1,46 @@
 """Invoke the existing diagnostic injection producer and read its measurements."""
 import json
+import re
 import time
 from types import SimpleNamespace
+
+
+def plan_declarations(layers):
+    """Return explicit safety targets with their design-document pointers."""
+    declarations = []
+    absent = {'', 'NONE', 'NULL', 'N/A', 'UNKNOWN', 'NOT_APPLICABLE',
+              'NOT_DETERMINED', 'NOT_STATED', 'NOT_YET_EXTRACTED', 'NOT_REQUIRED', 'NO', 'FALSE'}
+    fields = {
+        **dict.fromkeys(('asil', 'asil_target', 'safety_asil', 'target_asil'), 'asil'),
+        **dict.fromkeys(('sil', 'sil_target', 'safety_sil', 'target_sil'), 'sil'),
+        **dict.fromkeys(('safety_standard', 'safety_standards',
+                         'functional_safety_standard', 'functional_safety_standards'), 'standard'),
+    }
+    for payload, path, prefix in layers:
+        scopes = [(payload, prefix)]
+        scopes.extend((payload[key], prefix + key + '/')
+                      for key in ('functional_safety', 'safety_requirements')
+                      if isinstance(payload.get(key), dict))
+        for scope, pointer in scopes:
+            for key, value in scope.items():
+                kind = fields.get(key)
+                if scope is not payload and key in ('standard', 'standards'):
+                    kind = 'standard'
+                if kind is None:
+                    continue
+                values = list(enumerate(value)) if isinstance(value, list) else [(None, value)]
+                for index, item in values:
+                    text = str(item).strip().upper() if isinstance(item, (str, int)) and not isinstance(item, bool) else ''
+                    if kind == 'standard':
+                        valid = isinstance(item, str) and text not in absent
+                    else:
+                        pattern = r'(?:ASIL[ _-]*)?[ABCD]' if kind == 'asil' else r'(?:SIL[ _-]*)?[1-4]'
+                        valid = re.fullmatch(pattern, text)
+                    if valid:
+                        declarations.append({'kind': kind, 'value': item,
+                            'source': path + '#/' + pointer + key +
+                                      ('/' + str(index) if index is not None else '')})
+    return declarations
 
 
 def injection(project, directory, tool):

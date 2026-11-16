@@ -268,7 +268,7 @@
     {
       "name": "functional_safety_plan_and_tool_confidence",
       "title": "Functional safety plan and tool confidence",
-      "when": "requires_functional_safety",
+      "when": "requires_safety_plan",
       "tool": {
         "kind": "adapter",
         "program": null,
@@ -280,7 +280,8 @@
         "registry": "D04",
         "native": []
       },
-      "applicability_reason": "Functional safety is declared by the design; no safety-plan tool is implemented, so the selected row is NOT_MEASURED.",
+      "applicability_reason": "The design input declares a functional safety standard, ASIL, or SIL target; the selected row is NOT_MEASURED until its safety planning and tool-confidence analysis is measured.",
+      "not_applicable_reason": "Design input declares no functional safety standard, ASIL, or SIL target.",
       "milestone": "prototype",
       "milestone_reference": {
         "url": "https://opentitan.org/book/doc/project_governance/checklist/index.html",

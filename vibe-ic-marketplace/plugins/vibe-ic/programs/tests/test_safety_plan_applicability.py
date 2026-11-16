@@ -19,6 +19,7 @@ def run(project,payload,wrapped=True):
 @pytest.mark.parametrize('payload',[
     {},{'requires_functional_safety':True},{'requires_safety_plan':True},
     {'safety_standard':'NOT_STATED'},{'asil':'UNKNOWN'},{'sil_target':None},
+    {'safety_standard':True},{'safety_standard':2},{'sil':True},{'safety_standards':[]},
 ])
 def test_undeclared_target_is_not_applicable_never_pass(tmp_path,payload,wrapped):
     report=run(tmp_path,payload,wrapped)
