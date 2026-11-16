@@ -392,7 +392,8 @@ def _extract(project: Path, name: str, container: str, image: str, pdk: str,
         tech_text = (work / "magic_tech.flat").read_text() if (work / "magic_tech.flat").is_file() else a7._tech_text(tech)
         inventory = a7.device_inventory(a7.device_instances(net.read_text(), name),
             a7.device_instances(text, name), a7.summed_device_models(tech_text),
-            layout_grid_m=(1e-6 / grid if math.isfinite(grid) and grid > 0 else 0.0))
+            layout_grid_m=(1e-6 / grid if math.isfinite(grid) and grid > 0 else 0.0),
+            series=a7.series_device_models(tech_text))
         if inventory["result"] != "MATCH":
             return _result("FAIL", "PEX device inventory differs from the source circuit",
                            [extracted], metrics={"device_inventory": inventory})

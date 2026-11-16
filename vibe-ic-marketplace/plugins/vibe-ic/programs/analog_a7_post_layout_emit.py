@@ -45,8 +45,9 @@ WHAT THE PRODUCER GUARANTEES BEYOND "IT RAN" (q7, T109):
   * DEVICE INVENTORY. Each style's extracted PDK devices must equal the A3
     netlist's: for a model the layout's Magic technology declares a
     `mosfet`/`msubcircuit` device, the sum of w*m per (model, l) (Magic may
-    split fingers); for every other model the (model, w, l) multiset with m
-    expanded. A difference refuses `A7_RCX_DEVICE_INVENTORY_MISMATCH` — a
+    split fingers); for a `resistor`/`rsubcircuit` device, the sum of l*m per
+    (model, w) (A5 may fold a long resistor into series segments); for every
+    other model the (model, w, l) multiset with m expanded. A difference refuses `A7_RCX_DEVICE_INVENTORY_MISMATCH` — a
     resimulation of a circuit that lost or gained a device is not a
     post-layout measurement of this one.
 
@@ -404,6 +405,20 @@ def device_instances(text: str, name: str) -> List[dict]:
     return out
 
 
+def series_device_models(tech_text: str) -> set:
+    """Models the Magic technology extracts as resistors (`device resistor`
+    or `device rsubcircuit`): a layout may draw one as series segments, so
+    their length is compared as a sum per width. Read like
+    `summed_device_models`."""
+    out = set()
+    for line in (tech_text or "").splitlines():
+        t = line.split()
+        if (len(t) >= 3 and t[0] == "device"
+                and t[1] in ("resistor", "rsubcircuit") and t[2] != "None"):
+            out.add(t[2].lower())
+    return out
+
+
 def summed_device_models(tech_text: str) -> set:
     """Models the Magic technology extracts as MOS devices (`device mosfet`
     or `device msubcircuit`): their fingers may be split, so their width is
@@ -425,7 +440,8 @@ def _close(a: Optional[float], b: Optional[float], rel: float = 1e-3,
 
 
 def device_inventory(a3: List[dict], rcx: List[dict], summed: set,
-                     *, layout_grid_m: float = 0.0) -> dict:
+                     *, layout_grid_m: float = 0.0,
+                     series: frozenset = frozenset()) -> dict:
     """Compare two device inventories (see the module docstring). Values are
     matched with a 1e-3 relative tolerance: Magic writes 5 significant
     digits (`115.384u` comes back `0.11538m`). For non-summed devices, A5's
@@ -456,6 +472,23 @@ def device_inventory(a3: List[dict], rcx: List[dict], summed: set,
                     _close(p[0], q[0]) and _close(p[1], q[1])
                     for p, q in zip(x, y)):
                 diffs.append(f"{model}: sum(w*m) per l A3={x} extracted={y}")
+        elif model in series:
+            def by_w(devs):
+                acc: List[List[float]] = []
+                for d in devs:
+                    lm = (d["l"] or 0.0) * d["m"]
+                    for row in acc:
+                        if _close(row[0], d["w"], abs_tol=snap_tol):
+                            row[1] += lm
+                            break
+                    else:
+                        acc.append([d["w"], lm])
+                return sorted(acc, key=lambda r: (r[0] is None, r[0] or 0))
+            x, y = by_w(mine), by_w(theirs)
+            if len(x) != len(y) or not all(
+                    _close(p[0], q[0], abs_tol=snap_tol) and _close(p[1], q[1])
+                    for p, q in zip(x, y)):
+                diffs.append(f"{model}: sum(l*m) per w A3={x} extracted={y}")
         else:
             def expand(devs):
                 return sorted(((d["w"] or 0.0), (d["l"] or 0.0))
@@ -470,6 +503,7 @@ def device_inventory(a3: List[dict], rcx: List[dict], summed: set,
     out = {"result": "MISMATCH" if diffs else "MATCH",
            "a3_devices": len(a3), "extracted_devices": len(rcx),
            "summed_models": sorted(summed & set(models)),
+           "series_models": sorted(set(series) & set(models)),
            "differences": diffs}
     if layout_grid_m:
         out["layout_grid_um"] = layout_grid_m * 1e6
@@ -1109,9 +1143,10 @@ def run(project: Path, block: str, container: str, image: str,
                        f"{tech} declares no ngspice extraction style", 1)
     record["extraction_styles"] = styles
     flat_tech = work / "magic_tech.flat"
-    summed = summed_device_models(
-        flat_tech.read_text(errors="replace") if flat_tech.is_file()
-        else _tech_text(tech))
+    tech_text = (flat_tech.read_text(errors="replace") if flat_tech.is_file()
+                 else _tech_text(tech))
+    summed = summed_device_models(tech_text)
+    series = series_device_models(tech_text)
     a3_devices = device_instances(netlist.read_text(errors="replace"), block)
 
     host_root = dr.resolve_host_root(project, container)
@@ -1264,7 +1299,7 @@ def run(project: Path, block: str, container: str, image: str,
                          else 0.0)
         inventory = device_inventory(
             a3_devices, device_instances(rcx_text, block), summed,
-            layout_grid_m=layout_grid_m)
+            layout_grid_m=layout_grid_m, series=series)
         corner["device_inventory"] = inventory
         if inventory["result"] != "MATCH":
             record["corners"] = corners
