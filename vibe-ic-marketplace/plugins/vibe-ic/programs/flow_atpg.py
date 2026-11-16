@@ -542,7 +542,13 @@ def _stuck_at_stil_export(project, directory, *, state, config):
             "--output-stil", output, "--period-ns", str(timing["clock_period_ns"]),
             "--sample-offset-ns", str(timing["sample_offset_ns"])])
         if process is not None and process.returncode == 0 and output.is_file():
-            return "Native stuck-at STIL exported as cut parallel stimulus/response."
+            from native_stil_readback import measure
+            readback = measure(project / "phase2/stage2/dft/tv.json", output,
+                directory / "native_stil_readback", period_ns=timing["clock_period_ns"],
+                sample_ns=timing["sample_offset_ns"])
+            observation = (f"Native export readback errors: {readback['errors']} on {readback['vectors']} stuck-at vectors."
+                           if readback["measured"] else "Native export readback not measured: " + readback["reason"] + ".")
+            return "Native stuck-at STIL exported as cut parallel stimulus/response. " + observation
         reason = ("Fault executable unavailable" if process is None else
                   f"native command exited {process.returncode} without a completed STIL export")
         output.unlink(missing_ok=True)
@@ -667,9 +673,19 @@ def final_patterns(project, directory, *, state, config):
         if data.get("good_machine_errors") is not None:
             metrics["final_pattern_good_machine_errors"] = data["good_machine_errors"]
     ran = report.is_file()
+    exports = {str(path) for path in directory.rglob("*.stil")}
+    readbacks = [json.loads(path.read_text()) for path in directory.rglob("stil_roundtrip.json")]
+    measured = {item["stil"]: item for item in readbacks if item.get("measured") is True}
+    if exports and exports <= measured.keys():
+        metrics["export_roundtrip_errors"] = sum(measured[path]["errors"] for path in exports)
+        metrics["export_roundtrip_models"] = sorted({measured[path]["model"] for path in exports})
+        metrics["export_roundtrip_vectors"] = sum(measured[path]["vectors"] for path in exports)
+        export_detail = " Native export roundtrip covers only actual produced STIL artifacts: " + ", ".join(metrics["export_roundtrip_models"]) + ". Other fault models are not exported."
+    else:
+        export_detail = " export roundtrip errors have no native measurement."
     return {"ran": ran, "exit_code": code, "metrics": metrics,
             "reports": [str(manifest), *map(str, directory.rglob("*.json")),
                         *map(str, directory.rglob("*.log")), *map(str, directory.rglob("*.stil"))],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}, *missing],
-            "detail": detail + " Native pattern-bench results only; export roundtrip errors have no native measurement."}
+            "detail": detail + " Native pattern-bench results only;" + export_detail}

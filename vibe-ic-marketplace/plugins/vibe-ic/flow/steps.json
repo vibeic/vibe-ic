@@ -5469,7 +5469,11 @@
             "line": 17086
           },
           "unit": "count",
-          "reason": "The native replay tool reports good-machine mismatches but produces no export/import roundtrip measurement. Report that item as NOT_MEASURED; native pattern replay remains required."
+          "reason": "Native OpenSTIL readback compares actual exported cut-parallel STIL with its source TVInfo. Unexported fault models are outside this observation; missing native readback remains NOT_MEASURED. Only a design-document bound creates an acceptance check.",
+          "operator": "<=",
+          "declared_limit_from": {
+            "metric": "export_roundtrip_errors"
+          }
         }
       ],
       "milestone": "volume",

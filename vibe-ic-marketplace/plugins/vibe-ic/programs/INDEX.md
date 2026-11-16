@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 699
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 699)
+- **Total programs (excluding helpers / shims):** 700
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 700)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 698 |
+| `any` | 699 |
 
 ## Alphabetical listing
 
@@ -472,6 +472,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `mpw_precheck_result_gate` | any | — | mpw_precheck RESULT parser gate (TAPEOUT-SIGNOFF P0#2, parser half). |
 | `mux_compare_synth` | any | — | Uncontrolled comparisons and extrema from declared operands and signedness. |
 | `mux_synth` | any | — | Multiplexers with an explicit complete selector-to-source mapping. |
+| `native_stil_readback` | any | — | Compare native OpenSTIL readback with the TVInfo that Fault exported. |
 | `nda_diff_scan_check` | any | — | NDA guard for a PR's DIFF CONTENT (added lines + added/renamed file PATHS), across the WHOLE change-set. |
 | `nextstate_misc_synth` | any | — | Combinational next-state logic from explicitly bound encodings and tables. |
 | `nfc_protocol_synth` | any | v0.1.84 | NFC / ISO 14443 contactless-protocol synth helper. |
@@ -751,7 +752,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (698 programs)
+### `any` (699 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1199,6 +1200,7 @@ _(no programs in this group)_
 - `mpw_precheck_result_gate` — mpw_precheck RESULT parser gate (TAPEOUT-SIGNOFF P0#2, parser half).
 - `mux_compare_synth` — Uncontrolled comparisons and extrema from declared operands and signedness.
 - `mux_synth` — Multiplexers with an explicit complete selector-to-source mapping.
+- `native_stil_readback` — Compare native OpenSTIL readback with the TVInfo that Fault exported.
 - `nda_diff_scan_check` — NDA guard for a PR's DIFF CONTENT (added lines + added/renamed file PATHS), across the WHOLE change-set.
 - `nextstate_misc_synth` — Combinational next-state logic from explicitly bound encodings and tables.
 - `nfc_protocol_synth` — NFC / ISO 14443 contactless-protocol synth helper.  _[v0.1.84]_
