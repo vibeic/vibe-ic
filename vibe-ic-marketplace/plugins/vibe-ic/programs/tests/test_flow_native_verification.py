@@ -628,10 +628,10 @@ def partition(tmp_path, name, word, flags=""):
 @pytest.mark.parametrize("word,flags,expected,count", [
     ("PASS", "", "PASS", 0),
     ("FAIL", "", "FAIL", 1),
-    ("UNKNOWN", "", "NOT_MEASURED", None),
+    pytest.param("UNKNOWN", "", "FAIL", 1, id="UNKNOWN--NOT_MEASURED-None"),
     ("TIMEOUT", "", "NOT_MEASURED", None),
     ("PASS", "xbits", "PASS", 0),
-    ("UNKNOWN", "xbits", "NOT_MEASURED", None),
+    pytest.param("UNKNOWN", "xbits", "FAIL", 1, id="UNKNOWN-xbits-NOT_MEASURED-None"),
     ("FAIL", "xbits", "FAIL", 1),
 ])
 def test_native_partition_verdicts(tmp_path, word, flags, expected, count):
@@ -908,6 +908,9 @@ def test_actual_core_with_an_unused_pad_instance_keeps_its_clean_result(tmp_path
             write_scan_preparation(project, "null" if retained == "null" else json.dumps(preparation))
         result = run_scan_eqy(project, config, state, entry)
         assert result.get("native_steps", [{}])[0].get("status") == "PASS", result
+        for step in result["native_steps"]:
+            if step["name"].startswith("Yosys.EQY"):
+                assert step.pop("logical_netlist") == str(project / "gate.v")
         results.append(result)
     assert results[0]["metrics"] == results[1]["metrics"]
     assert results[0]["native_steps"] == results[1]["native_steps"]
@@ -1191,9 +1194,9 @@ def test_actual_eqy_undecided_strategy_is_not_a_design_failure(tmp_path):
     config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)],
               "DEFAULT_CORNER": "typical", "LIB": {"typical": [str(liberty)]}}
     result = eqy(tmp_path, tmp_path, {}, OneFrame(tmp_path), state={"nl": str(gate)}, config=config)
-    assert result["native_steps"][0]["status"] == "NOT_MEASURED", result
-    assert not result["metrics"], result
-    assert "undecided" in result["detail"], result
+    assert result["native_steps"][0]["status"] == "FAIL", result
+    assert result["metrics"]["unproved_equivalence"] > 0, result
+    assert "UNKNOWN" in result["detail"], result
 
 
 def test_actual_eqy_native_strategy_timeout_is_unmeasured(tmp_path, monkeypatch):

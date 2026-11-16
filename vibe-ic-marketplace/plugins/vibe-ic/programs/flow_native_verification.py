@@ -26,19 +26,37 @@ def eqy_partitions(scratch):
     parts = {}
     for path in sorted((scratch / "strategies").glob("*/*/status")):
         words = path.read_text().split()
-        parts.setdefault(path.parent.parent.name, []).append(words[0] if words else "")
+        word = words[0] if words else ""
+        log = path.parent / "run.log"
+        # EQY's sat strategy also writes UNKNOWN when its SAT solver times out.
+        if (word == "UNKNOWN" and log.is_file()
+                and "Interrupted SAT solver: TIMEOUT!" in log.read_text(errors="replace")):
+            word = "TIMEOUT"
+        parts.setdefault(path.parent.parent.name, []).append(word)
         reports.append(path)
+    # An undecided partition is unproved only when every strategy EQY chained for it
+    # (sat k-induction, then the complete abc pdr engine) finished with UNKNOWN.
+    # A timeout, error or a strategy that never wrote its status measured nothing.
+    chains = {name: sum(path.is_dir() for path in (scratch / "strategies" / name).iterdir())
+              for name in parts}
+    unproved = [name for name, words in parts.items() if "PASS" not in words and "FAIL" not in words
+                and len(words) == chains[name] and set(words) == {"UNKNOWN"}]
     failed = [name for name, words in parts.items() if "FAIL" in words]
     if failed:
-        return "FAIL", len(failed), f"EQY disproved {len(failed)} partition(s).", reports
+        return ("FAIL", len(failed) + len(unproved), f"EQY disproved {len(failed)} partition(s)"
+                + (f" and left {len(unproved)} unproved." if unproved else "."), reports)
     complete = (bool(declared) and len(declared) == len(heads)
                 and len(set(declared)) == len(declared) and set(declared) == set(parts))
     if not complete:
         return "NOT_MEASURED", None, "EQY partition declarations or strategy statuses are incomplete.", reports
+    if unproved:
+        return ("FAIL", len(unproved), f"EQY left {len(unproved)} partition(s) UNKNOWN after every "
+                "strategy completed: not proven.", reports)
     unknown = [name for name, words in parts.items() if "PASS" not in words]
     if unknown:
         return ("NOT_MEASURED", None,
-                f"EQY has {len(unknown)} undecided and {len(xbits)} gold-x partition(s).", reports)
+                f"EQY has {len(unknown)} partition(s) whose strategies timed out, errored or did not finish, "
+                f"and {len(xbits)} gold-x partition(s).", reports)
     return "PASS", 0, f"EQY proved all {len(declared)} partition(s), including {len(xbits)} gold-x partition(s).", reports
 
 
@@ -747,11 +765,93 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
         "clock_model": "clk2fflogic" if clock_gates else "async2sync",
-        "clock_gates": clock_gates}]
+        "clock_gates": clock_gates, "logical_netlist": str(state.get("nl"))}]
     if wrapper_count is not None:
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,
             "exit_code": 0, "status": "FAIL" if wrapper_count else "PASS"})
+    if tool.get("metric") == "final_lec_unproved":
+        kepler_lec(project, directory, Path(state.get("nl")), liberty, models,
+                   scan_mode, commands, result, status, physical=physical, config=config)
+    else:
+        result["detail"] += " kepler-formal NOT_MEASURED here: it has no RTL-to-gate mode; row 66 runs it."
     return result
+
+
+def kepler_lec(project, directory, gate, liberty, models, scan_mode, commands, result, eqy_status, *, physical=(), config=None):
+    """Independent second engine: kepler-formal gate-level LEC of the netlist the RTL
+    equivalence row proved against this final netlist. A counterexample fails the row;
+    a run without a verdict leaves the second-engine observation NOT_MEASURED."""
+    def unmeasured(reason):
+        result["detail"] += f" kepler-formal NOT_MEASURED: {reason}"
+    if scan_mode:
+        return unmeasured("its LEC has no test-mode constraint, and scan stitching after "
+                          "placement changes test-mode connectivity.")
+    earlier = project / "steps/netlist_equivalence/result.json"
+    earlier = json.loads(earlier.read_text()) if earlier.is_file() else {}
+    gold = next((item.get("logical_netlist") for item in earlier.get("native_steps", [])
+                 if item.get("name", "").startswith("Yosys.EQY")), None)
+    if not gold or not Path(gold).is_file() or not gate.is_file():
+        return unmeasured("the netlist equivalence row recorded no netlist to compare.")
+    folder = directory / "kepler"
+    folder.mkdir(exist_ok=True)
+    views = []
+    first = len(commands.records)
+    interfaces = directory / "pad_interfaces.json"
+    if models or interfaces.is_file():
+        from pdk_udp_synth_shim_gen import _strip_specials
+        prepared = folder / "models.input.v"
+        prepared.write_text("\n".join(_strip_specials(Path(path).read_text()) for path in models))
+        views = [folder / "models.v"]
+        # Yosys resolves vendor preprocessing; empty modules remain kepler black boxes.
+        script = folder / "models.ys"
+        reads = f'read_json "{interfaces}"\n' if interfaces.is_file() else ""
+        if models:
+            defines = " ".join("-D" + str(value) for value in (config or {}).get("VERILOG_DEFINES") or [])
+            includes = " ".join("-I " + str(path) for path in sorted({Path(path).parent for path in models}))
+            reads += f'read_verilog -formal -sv -icells {defines} {includes} "{prepared}"\n'
+        script.write_text(reads + 'proc\nsetattr -mod -unset blackbox =*\n'
+                          + f'write_verilog -noattr "{views[0]}"\n')
+        normalized = commands.run(["yosys", "-q", "-s", script], cwd=folder)
+        if normalized is None or normalized.returncode:
+            result["reports"].extend(record["log"] for record in commands.records[first:])
+            return unmeasured("Yosys could not normalize the declared model views; see its log.")
+    if physical:
+        removal = "".join(f"delete */t:{master}\n" for master in sorted(physical))
+        script = folder / "physical_cells.ys"
+        paths = [folder / "gold.v", folder / "gate.v"]
+        script.write_text("design -reset\n".join(
+            f'read_verilog -sv "{original}"\n' + removal + f'write_verilog -noattr "{target}"\n'
+            for original, target in zip([gold, gate], paths)))
+        normalized = commands.run(["yosys", "-q", "-s", script], cwd=folder)
+        if normalized is None or normalized.returncode:
+            result["reports"].extend(record["log"] for record in commands.records[first:])
+            return unmeasured("Yosys could not remove the LEF-classified physical-only cells; see its log.")
+        gold, gate = paths
+    completed = commands.run(["kepler-formal", "-verilog", "--design1", *views, gold,
+                              "--design2", *views, gate, "--liberty", *liberty], cwd=folder)
+    if completed is None:
+        return unmeasured("the native executable is unavailable.")
+    result["reports"].extend(record["log"] for record in commands.records[first:])
+    result["reports"].extend(str(path) for path in sorted(folder.glob("miter_log_*.txt")))
+    result["tool_seconds"] = commands.seconds
+    text = completed.stdout + completed.stderr
+    if "No difference was found." in text:
+        differing = 0
+    elif "Difference was found." in text:
+        differing = len({match for path in folder.glob("miter_log_*.txt") for match in
+                         re.findall(r"Found difference for PO: (\d+)", path.read_text(errors="replace"))}) or 1
+    else:
+        return unmeasured(f"no verdict (exit {completed.returncode}); see its log.")
+    status = "FAIL" if differing else "PASS"
+    result["metrics"]["kepler_lec_differing_outputs"] = differing
+    if differing:
+        result["metrics"]["final_lec_unproved"] = (result["metrics"].get("final_lec_unproved") or 0) + differing
+    result["native_steps"].append({"name": "kepler-formal.LEC", "ran": True,
+        "exit_code": completed.returncode, "status": status, "gold": str(gold), "gate": str(gate),
+        "agrees_with_eqy": status == eqy_status})
+    result["detail"] += (f" kepler-formal LEC of the netlist row 37 proved against this one: "
+                         + (f"{differing} differing output(s)." if differing else "no difference.")
+                         + (" Engines agree." if status == eqy_status else f" EQY: {eqy_status}."))
 
 
 def xor(project, directory, tool, commands, *, state, config):
