@@ -111,6 +111,10 @@ class TransientIR(OpenROADStep):
                  "when gate-level activity is available; otherwise quasi-static."),
     ]
 
+    def run_subprocess(self, cmd, *args, **kwargs):
+        from psm_activity_current import run_psm_subprocess
+        return run_psm_subprocess(self, super().run_subprocess, cmd, *args, **kwargs)
+
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "transient_ir.tcl")
 

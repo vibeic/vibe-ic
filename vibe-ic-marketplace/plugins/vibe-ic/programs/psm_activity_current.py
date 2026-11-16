@@ -187,3 +187,32 @@ close $means
     return script, {"duration_s": str(last * tick_s), "windows": count,
                     "steps_per_period": steps, "clock_period_ns": period_ns, "scope": scope,
                     "model": "OpenSTA Liberty power per VCD time window"}
+
+
+def run_psm_subprocess(step, run, cmd, *args, **kwargs):
+    """Keep the known absent PSM option unmeasured before exception wrapping."""
+    from subprocess import CalledProcessError
+    from librelane.steps import StepException
+
+    if not cmd or Path(cmd[0]).name != "openroad":
+        return run(cmd, *args, **kwargs)
+
+    def check_capability(code, log_path):
+        if code != 1:
+            return
+        log = Path(log_path)
+        if not log.is_file():
+            return
+        errors = [line.strip() for line in log.read_text().splitlines()
+                  if line.startswith("[ERROR ")]
+        if errors and errors[-1] == "[ERROR STA-0562] analyze_power_grid -instance_current_file is not a known keyword or flag.":
+            raise StepException(f"NOT_MEASURED: {errors[-1]}")
+
+    try:
+        outcome = run(cmd, *args, **kwargs)
+    except CalledProcessError as exc:
+        log_path = kwargs.get("log_to") or (args[0] if args else None) or step.get_log_path()
+        check_capability(exc.returncode, log_path)
+        raise
+    check_capability(outcome["returncode"], outcome["log_path"])
+    return outcome
