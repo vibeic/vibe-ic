@@ -16,7 +16,7 @@ def isolate_child_scheduling_from_view_reader(monkeypatch):
     # has separate real-tool controls in test_macro_native_view_reads.py.
     import flow_macro_views
     monkeypatch.setattr(flow_macro_views, 'read_native_views',
-        lambda project, directory, commands, result, packages=None: result,
+        lambda project, directory, commands, result, packages=None, *, config=None: result,
         raising=False)
 
 

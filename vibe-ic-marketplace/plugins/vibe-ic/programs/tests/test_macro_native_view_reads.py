@@ -89,10 +89,14 @@ def test_native_reader_keeps_tcl_metacharacters_literal(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which('openroad'),reason='native OpenROAD is unavailable')
-def test_macro_pin_and_obstruction_geometry_resolve_in_selected_pdk(tmp_path):
+@pytest.mark.parametrize('wrapped',[False,True])
+def test_macro_pin_and_obstruction_geometry_resolve_in_selected_pdk(tmp_path,wrapped):
     lef=LEF.replace('  DIRECTION INPUT ;', '  DIRECTION INPUT ;\n  PORT\n   LAYER met3 ;\n   RECT 1 1 2 2 ;\n  END')
     lef=lef.replace('END plain', ' OBS\n  LAYER met3 ;\n  RECT 3 3 4 4 ;\n END\nEND plain')
     package(tmp_path,lef)
+    if wrapped:
+        path=tmp_path/'phase1/generated_docs/L9_INTEGRATION_SPEC.json'
+        path.write_text(json.dumps({'fields':json.loads(path.read_text())}))
     result,status=invoke(tmp_path)
     assert status=='PASS',result
     log='\n'.join(Path(p).read_text() for p in result['reports'] if str(p).endswith('.log'))
@@ -100,3 +104,34 @@ def test_macro_pin_and_obstruction_geometry_resolve_in_selected_pdk(tmp_path):
     assert 'ODB-1219' not in log,log
     assert 'NATIVE_VIEW_MASTERS=1' in log
     assert 'NATIVE_VIEW_CELLS=1' in log
+
+
+def test_missing_pdk_does_not_read_unresolved_macro_geometry(tmp_path):
+    package(tmp_path)
+    (tmp_path/'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').unlink()
+    result,status=invoke(tmp_path)
+    assert status=='NOT_MEASURED',result
+    assert not list((tmp_path/'native').glob('view_read_*'))
+
+
+@pytest.mark.skipif(not shutil.which('openroad'),reason='native OpenROAD is unavailable')
+def test_resolved_parent_config_selects_native_tech_corner(tmp_path):
+    from flow_macro_views import read_native_views
+    from flow109_technology_qualification import execute
+
+    package(tmp_path)
+    technology=tmp_path/'technology'
+    result=execute(tmp_path,technology)
+    assert result['exit_code']==0,result
+    config=json.loads((technology/'resolved.json').read_text())
+    config['DEFAULT_CORNER']='min_ss_100C_1v60'
+    (tmp_path/'phase1/generated_docs/L19_CONSTRAINTS_PDK.json').unlink()
+    directory=tmp_path/'native'
+    directory.mkdir()
+    result=read_native_views(tmp_path,directory,adapters.Commands(directory),
+        {'ran':True,'exit_code':0},config=config)
+    assert engine.evaluate(engine.ToolResult(**result),[])=='PASS',result
+    script=(directory/'view_read_0/read_views.tcl').read_text()
+    selected=Path(config['TECH_LEFS']['min_*']).resolve()
+    assert script.index(str(selected))<script.index(str(tmp_path/'input/pdk_local/unit/plain.lef'))
+    assert str(Path(config['TECH_LEFS']['nom_*']).resolve()) not in script

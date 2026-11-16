@@ -60,8 +60,10 @@ def execute(project: Path, directory: Path) -> dict:
         import librelane_contract as native
         config_path = project / "phase3/librelane/config.json"
         if not config_path.exists():
-            design = (_load(docs / "L9_INTEGRATION_SPEC.json").get("top_module")
-                      or _load(docs / "L1_DATASHEET.json").get("ic_name"))
+            l9 = _load(docs / "L9_INTEGRATION_SPEC.json")
+            l1 = _load(docs / "L1_DATASHEET.json")
+            design = (l9.get("fields", l9).get("top_module")
+                      or l1.get("fields", l1).get("ic_name"))
             settings, _ = native._declared_flow_settings(l19, pdk)
             config_path = directory / "technology.json"
             config_path.write_text(json.dumps({"meta": {"version": 2, "flow": "Classic"},
