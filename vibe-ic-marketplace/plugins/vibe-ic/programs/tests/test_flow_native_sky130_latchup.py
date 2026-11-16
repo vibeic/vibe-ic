@@ -94,6 +94,16 @@ def test_non_latchup_magic_findings_remain_in_original_report(tmp_path, monkeypa
     assert "poly.9" in (tmp_path / "magic/reports/drc.magic.lyrdb").read_text()
 
 
+def test_verified_seal_uses_native_views_without_subtracting_findings(tmp_path, monkeypatch):
+    import sealring.latchup_abstract
+    step, state, calls = sky_case(tmp_path, monkeypatch, magic_counts={"LU.3": 2})
+    monkeypatch.setattr(sealring.latchup_abstract, "matching_views", lambda *args: ["pdk-seal.mag"])
+    assert checks.LatchupRules.run(step, state)[1] == {"final_perc_latchup_errors": 2}
+    assert calls[0][1]["MAGIC_DRC_MAGLEFS"] == ["authored.mag", "pdk-seal.mag"]
+    assert calls[0][2] is state
+    assert f"PL_GDS={state[DesignFormat.GDS]}" in calls[1][1]
+
+
 def test_magic_constructor_variables_are_available_at_parent_instantiation():
     assert {v.name for v in MagicDRC.config_vars} <= {v.name for v in checks.LatchupRules.config_vars}
 

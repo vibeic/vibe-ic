@@ -194,12 +194,14 @@ def sky130_latchup_rules(step, state):
     from flow_native_adapters import Commands
     from _klayout_launch import find_engine
     from analog_a6_librelane_drc import lyrdb_rules
+    from sealring.latchup_abstract import matching_views
 
     engine = find_engine("perc_latchup", "sky130_latchup.py")
     if engine is None:
         raise StepException("NOT_MEASURED: the SKY130 native KLayout latch-up engine is unavailable")
     root = Path(step.step_dir).resolve()
-    magic = MagicDRC(step.config.copy(MAGIC_DRC_USE_GDS=True), state)
+    views = list(step.config.get("MAGIC_DRC_MAGLEFS") or []) + matching_views(step, state)
+    magic = MagicDRC(step.config.copy(MAGIC_DRC_USE_GDS=True, MAGIC_DRC_MAGLEFS=views or None), state)
     checked = magic.start(toolbox=step.toolbox, step_dir=str(root / "magic"))
     if type(checked.metrics.get("magic__drc_error__count")) is not int:
         raise StepException("NOT_MEASURED: native Magic DRC left no measurement")
