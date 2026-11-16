@@ -206,7 +206,7 @@ def sdd_weight(slack, sensitizable: bool, margin_ns) -> float:
     s = float(slack)
     if s <= float(margin_ns):
         return 1.0
-    return round(float(margin_ns) / s, 6)
+    return float(margin_ns) / s
 
 
 def grade_path_records(dt2_records: list, margin_ns) -> list:
@@ -269,8 +269,7 @@ def sdd_coverage_math(sdd_records: list, margin_ns, period_ns) -> dict:
         "undetected_at_speed": len(undet),
         "sdd_binary_strong_coverage_pct": (round(strong_pct, 4)
                                            if strong_pct is not None else None),
-        "sdd_slack_weighted_coverage_pct": (round(weighted_pct, 4)
-                                            if weighted_pct is not None else None),
+        "sdd_slack_weighted_coverage_pct": weighted_pct,
         "margin_ns": margin_ns,
         "clock_period_ns": period_ns,
         "tightest_path": ({
