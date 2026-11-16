@@ -5100,21 +5100,7 @@
         "registry": "D69",
         "native": []
       },
-      "observations": [
-        {
-          "metric": "final_parasitic_corner_coverage",
-          "native_metrics": [],
-          "source": {
-            "file": "flow/flow109.json",
-            "line": 16099
-          },
-          "reason": "OpenSTA reports native parasitic annotation counts for its timed corners, without a separate numeric corner-coverage limit. Report those native counts; final extraction and STA retain their original engineering checks.",
-          "declared_limit_from": {},
-          "operator": "covers_all",
-          "limit": null,
-          "when": "physical"
-        }
-      ],
+      "observations": [],
       "milestone": "shuttle",
       "milestone_reference": {
         "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",
@@ -5373,6 +5359,24 @@
         "registry": "D70",
         "native": []
       },
+      "observations": [
+        {
+          "metric": "final_parasitic_corner_coverage",
+          "native_metrics": [
+            "timing__unannotated_net__count",
+            "timing__unannotated_net_filtered__count"
+          ],
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 16099
+          },
+          "reason": "OpenSTA reports parasitic annotation at every timed corner in this step. Its per-corner sta.log identifies the SPEF actually read. These native counts are observations, with no separate numeric coverage limit.",
+          "declared_limit_from": {},
+          "operator": "covers_all",
+          "limit": null,
+          "when": "physical"
+        }
+      ],
       "milestone": "shuttle",
       "milestone_reference": {
         "url": "https://www.synopsys.com/articles/guidelines-for-integration.html",

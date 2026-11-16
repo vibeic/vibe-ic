@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 702
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 702)
+- **Total programs (excluding helpers / shims):** 703
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 703)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 701 |
+| `any` | 702 |
 
 ## Alphabetical listing
 
@@ -248,6 +248,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `ff_truth_table_synth` | any | — | Emit input-specified flip-flop truth table structures, or return None. |
 | `fibonacci_synth` | any | — | DETERMINISTIC solver for the CVDP Fibonacci generator. |
 | `fibre_channel_protocol_synth` | any | — | Fibre Channel (INCITS T11 FC-FS / FC-PH) protocol synth helper. |
+| `field_solver_spot_correlation` | any | — | Observe kpex/FasterCap capacitance against OpenRCX on routed core nets. |
 | `figure_extractor` | any | — | the VISION tier's deterministic program side. |
 | `file_extend_preserve_check` | any | — | the deterministic half of the general "extend, don't replace, given files" lesson (issue #139, the functional-modification clobber class). |
 | `firstbit_synth` | any | — | emit a registered lowest-set-bit decoder. |
@@ -754,7 +755,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (701 programs)
+### `any` (702 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -978,6 +979,7 @@ _(no programs in this group)_
 - `ff_truth_table_synth` — Emit input-specified flip-flop truth table structures, or return None.
 - `fibonacci_synth` — DETERMINISTIC solver for the CVDP Fibonacci generator.
 - `fibre_channel_protocol_synth` — Fibre Channel (INCITS T11 FC-FS / FC-PH) protocol synth helper.
+- `field_solver_spot_correlation` — Observe kpex/FasterCap capacitance against OpenRCX on routed core nets.
 - `figure_extractor` — the VISION tier's deterministic program side.
 - `file_extend_preserve_check` — the deterministic half of the general "extend, don't replace, given files" lesson (issue #139, the functional-modification clobber class).
 - `firstbit_synth` — emit a registered lowest-set-bit decoder.

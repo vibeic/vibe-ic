@@ -1,0 +1,28 @@
+from pathlib import Path
+import sys
+
+import pytest
+
+pytest.importorskip('klayout.db')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import field_solver_spot_correlation as correlation
+
+
+def test_spef_total_uses_name_map_and_units(tmp_path):
+    path = tmp_path / 'net.spef'
+    path.write_text('*C_UNIT 1 PF\n*NAME_MAP\n*1 clk\n*D_NET *1 0.123\n')
+    assert correlation.spef_totals(path) == {'clk': pytest.approx(123)}
+
+
+def test_core_rows_exclude_pad_ring(tmp_path):
+    path = tmp_path / 'chip.def'
+    path.write_text('UNITS DISTANCE MICRONS 2000 ;\n'
+                    'ROW A site 20000 20000 N DO 100 BY 1 STEP 1000 0 ;\n'
+                    'ROW B site 20000 24000 FS DO 100 BY 1 STEP 1000 0 ;\n')
+    assert str(correlation.core_bbox(path, .001)) == '(10000,10000;60000,14000)'
+
+
+def test_fastercap_diagonal_is_grounded_total(tmp_path):
+    path = tmp_path / 'matrix.csv'
+    path.write_text('g1_clk;g2_neighbor\n1.2e-14;-2e-15\n-2e-15;8e-15\n')
+    assert correlation.fastercap_total(path, 'clk') == pytest.approx(12)
