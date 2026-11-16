@@ -292,3 +292,17 @@ def test_non_chip_or_nonmatching_native_state_keeps_existing_source_behavior(pad
     step.run(state)
     assert all(config["VSRC_LOC_FILES"] is None for config, *_ in calls)
     assert len(queries) == (1 if change == "different_database" else 0)
+
+
+def test_missing_native_child_power_is_unmeasured_before_any_corner_runs(setup, tmp_path):
+    from librelane.steps import StepException
+    from flow_macro_views import native_macro_power_input
+
+    step, calls, _ = setup
+    hook = native_macro_power_input(tmp_path,
+        {"tile": {"metrics": {"power__total__corner:max_tt": 0.0019}}},
+        {"tile": {"instances": {"u_tile": {}}}})
+    step.config["OPENROAD_POST_READ_TCL_FILE"] = str(hook)
+    with pytest.raises(StepException, match="NOT_MEASURED: Child tile.*min_ss"):
+        step.run(object())
+    assert calls == []

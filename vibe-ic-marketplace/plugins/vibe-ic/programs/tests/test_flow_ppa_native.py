@@ -578,3 +578,18 @@ def test_ppa_clone_preserves_authored_child_sources_without_prior_run_state(tmp_
     import runpy
     hook = clone / child / "phase2/stage1/sim_professional" / name / "expert_reference_tb.py"
     assert runpy.run_path(str(hook))["expected"](7) == 8
+
+
+def test_ppa_clone_retains_authored_hook_origin_without_old_power_commands(tmp_path):
+    source, clone = tmp_path / "source", tmp_path / "clone"
+    record = source / "work/flow/macro_power_source.json"
+    record.parent.mkdir(parents=True)
+    origin = {"generated": str(source / "reports/old/macro_power.tcl"),
+              "root": {"OPENROAD_POST_READ_TCL_FILE": str(source / "user_hook.tcl")}}
+    record.write_text(json.dumps(origin))
+    old = source / "reports/old/macro_power.tcl"
+    old.parent.mkdir(parents=True)
+    old.write_text("error STALE_POWER_MUST_NOT_RUN\n")
+    native.copy_project(source, clone)
+    assert json.loads((clone / record.relative_to(source)).read_text()) == origin
+    assert not (clone / "reports").exists()

@@ -60,6 +60,7 @@ def project(root, child_config=True, hardening=True):
 
 @pytest.mark.parametrize("failure,preexisting", [
     (False, "none"), (False, "report"), (False, "overrides"), (False, "native-sizing"),
+    (False, "root-hook"),
     (True, "overrides"), ("crash", "none"), ("metric", "none"),
 ])
 def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypatch, failure, preexisting):
@@ -88,6 +89,13 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
                      tmp_path / "work/flow/children/compute_tile/work/flow/native_overrides.json"):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(options))
+
+    if preexisting == "root-hook":
+        hook = tmp_path / "root-only hook.tcl"
+        hook.write_text("puts ROOT_AUTHORED\n")
+        overrides = tmp_path / "work/flow/native_overrides.json"
+        overrides.parent.mkdir(parents=True, exist_ok=True)
+        overrides.write_text(json.dumps({"OPENROAD_POST_READ_TCL_FILE": str(hook)}))
 
     native_run = adapters.Commands.run
 
@@ -150,7 +158,10 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         power_input = Path(config["OPENROAD_POST_READ_TCL_FILE"])
         applied = run_power_input(power_input, "nom_neutral")
         assert applied.returncode == 0, applied.stderr
-        assert applied.stdout.strip() == "POWER -corner nom_neutral -inst u_tile -power 0.0027"
+        assert applied.stdout.splitlines() == ["POWER -corner nom_neutral -inst u_tile -power 0.0027", *(["ROOT_AUTHORED"] if preexisting == "root-hook" else [])]
+        if preexisting == "root-hook":
+            power_input.unlink()
+            power_input.with_suffix(".json").unlink(missing_ok=True)
         old_gds = Path(macro["gds"][0])
         assert old_gds.is_file() and not old_gds.is_symlink()
         assert old_gds.is_relative_to(tmp_path / "work/flow/children/compute_tile")
@@ -171,7 +182,7 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         config = engine.read_json(tmp_path / "work/flow/native_overrides.json")
         applied = run_power_input(Path(config["OPENROAD_POST_READ_TCL_FILE"]), "nom_neutral")
         assert applied.returncode == 0, applied.stderr
-        assert applied.stdout.strip() == "POWER -corner nom_neutral -inst u_tile -power 0.0054"
+        assert applied.stdout.splitlines() == ["POWER -corner nom_neutral -inst u_tile -power 0.0054", *(["ROOT_AUTHORED"] if preexisting == "root-hook" else [])]
         assert {p.relative_to(tmp_path / "input"): p.read_bytes()
                 for p in (tmp_path / "input").rglob("*") if p.is_file()} == changed_input
 
