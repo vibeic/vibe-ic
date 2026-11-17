@@ -761,6 +761,23 @@ def test_native_op_explicit_dc_takes_precedence_over_poweron_waveform(tmp_path, 
     assert "RLOAD out vn 7k" in text
 
 
+@pytest.mark.parametrize("supply", [
+    "pwl(0 0 100n 2.3 20u 2.3)",
+    "dc 2.1 pwl(0 0 100n 2.3 20u 2.3)",
+])
+def test_transient_deck_preserves_delivered_poweron_sources(tmp_path, monkeypatch, supply):
+    project, b, topo = _source_power_fixture(tmp_path, monkeypatch)
+    tb = b / "tb_blk.sp"
+    tb.write_text(tb.read_text().replace("VMAIN vp vn 2.3", f"VMAIN vp vn {supply}"))
+    text, _ = E._delivered_measurement_deck(
+        project, "blk", b / "post_layout_extracted.spice", topo["ports"], "blk", topo,
+        operating_point=False)
+    assert f"VMAIN vp vn {supply}\n" in text
+    assert "VREF control vn 0.4\n" in text
+    assert "VZERO vn 0 0\n" in text
+    assert "RLOAD out vn 7k\n" in text
+
+
 @pytest.mark.parametrize("source,expected", [
     ("", 1e-5), (".options reltol=1e-3", 1e-5),
     (".option reltol=1e-7", 1e-7), (".options reltol=2u", 2e-6),
