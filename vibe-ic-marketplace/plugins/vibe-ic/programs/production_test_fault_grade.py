@@ -109,20 +109,26 @@ def bench(native, top, ports, sites, table_path):
         lines[index:index + 1] = new
 
     replace("integer checks=0, errors=0, row;",
-            ["integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft;"])
+            ["integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft, pass, quiet;"])
     replace("begin checks=checks+1; if (actual !== expected) begin errors=errors+1;",
-            ["begin checks=checks+1; if (actual === ~expected) hit_hard=1; else if (actual !== expected) hit_soft=1;",
+            ["begin if (!quiet) begin checks=checks+1;",
+             "if (actual === ~expected) hit_hard=1; else if (actual !== expected) hit_soft=1;",
              "if (actual !== expected) begin errors=errors+1; if (fault < 0)"])
+    replace("end end endtask", ["end end end endtask"])
     rows = facts["rows"]
     loop = f"for (row=0; row<{rows}; row=row+1) begin"
     replace(loop, ['if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;',
                    'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;',
                    "for (fault = fault_first; fault <= fault_last; fault = fault + 1) begin",
-                   "checks=0; errors=0; hit_hard=0; hit_soft=0;",
-                   "if (fault >= 0) inject(fault);",
-                   f"for (row=0; row<{rows} && (fault < 0 || !hit_hard); row=row+1) begin"])
+                   # Each fault starts from the state a fault-free pass of the whole program
+                   # leaves, so a verdict never depends on which fault ran before it.
+                   "for (pass = (fault < 0) ? 1 : 0; pass < 2; pass = pass + 1) begin",
+                   "checks=0; errors=0; hit_hard=0; hit_soft=0; quiet = (pass == 0);",
+                   "if (pass == 1 && fault >= 0) inject(fault);",
+                   f"for (row=0; row<{rows} && (fault < 0 || quiet || !hit_hard); row=row+1) begin"])
     tail = lines.index('$display("STIL_TIMED_REPLAY rows=%0d checks=%0d errors=%0d", row, checks, errors);')
-    lines[tail:tail] = ['$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_soft, row, checks, errors);',
+    lines[tail:tail] = ["end",
+                        '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_soft, row, checks, errors);',
                         "if (fault >= 0) remove(fault);", "end"]
     tasks = ["task inject(input integer f); case (f)"]
     for number, site in enumerate(sites):
