@@ -971,3 +971,77 @@ def test_outside_frame_ignores_rotation_rounding_but_not_one_database_unit(tmp_p
         'chip': {'srefs': [('pad', 0, 0)]}}))
     assert GEOM.outside_frame(layout, 'chip', (2.9e-11, 0, 1000, 1000))['outside_count'] == 0
     assert GEOM.outside_frame(layout, 'chip', (1, 0, 1000, 1000))['outside_count'] == 1
+
+
+def _deep_outside_layout(tmp_path, depth):
+    _, _, project = _sealed_die(tmp_path)
+    cells = {
+        'chip': {
+            'boundaries': [(68, 20, _rect(10000, 10000, 90000, 70000))],
+            'srefs': [('pdk_seal', 0, 0), ('branch_0', 0, 0)],
+        },
+        'pdk_seal': {'boundaries': [(81, 51, _rect(-15000, -15000, 15000, 15000))]},
+        'stray': {'boundaries': [(69, 20, _rect(120000, 10000, 121000, 11000))]},
+    }
+    for index in range(depth):
+        target = f'branch_{index + 1}' if index + 1 < depth else 'stray'
+        cells[f'branch_{index}'] = {'srefs': [(target, 0, 0)]}
+    layout = GEOM.read_layout(write_gds(project / 'final.gds', cells))
+    return project, layout
+
+
+@pytest.mark.parametrize('depth', [8, 80, 1100])
+def test_outside_frame_counts_geometry_through_the_whole_hierarchy(tmp_path, depth):
+    _, layout = _deep_outside_layout(tmp_path, depth)
+    result = GEOM.outside_frame(layout, 'chip', (0, 0, 100000, 80000), {'pdk_seal'})
+    assert result['outside_count'] == 1
+    assert result['outside'][0]['cell'] == 'branch_0'
+    assert result['rest_bbox'] == (10000, 10000, 121000, 70000)
+
+
+@pytest.mark.parametrize('depth', [8, 80, 1100])
+def test_seal_frame_rejects_deep_outside_geometry_with_complete_extent(tmp_path, depth):
+    project, layout = _deep_outside_layout(tmp_path, depth)
+    extent = {'examined_top_cell': 'chip', 'dbu_um': 0.001,
+              'bbox_um': [-15.0, -15.0, 121.0, 80.0], 'bbox_complete': True}
+    frame = GP._seal_die_frame(project, layout, extent)
+    ev = GP.StepEvidence('KLayout.CheckSize', 'die_origin_and_size', 0, 'KLayout',
+                         GP.NOT_DETERMINED, 'original contract')
+    GP._step_size(ev, extent, TD.DELIVERABLE_DIE, [0.0, 0.0],
+                  [0.0, 0.0, 100.0, 80.0], seal_frame=frame)
+    assert ev.verdict == GP.FAIL
+    assert ev.measured['outside_die_frame_count'] == 1
+
+
+def test_outside_frame_keeps_nested_transforms_array_pitch_shared_cells_and_skips():
+    layout = GEOM.Layout(path='controlled-layout', cells={
+        'leaf': GEOM.Cell('leaf', [GEOM.Element('BOUNDARY', xy=_rect(0, 0, 10, 20))]),
+        'transformed': GEOM.Cell('transformed', [GEOM.Element('SREF', sname='leaf',
+            xy=[(100, 20)], mag=2, angle=90, reflect=True)]),
+        'array': GEOM.Cell('array', [GEOM.Element('AREF', sname='transformed',
+            xy=[(10, 10), (70, 10), (10, 50)], colrow=(3, 2))]),
+        'seal': GEOM.Cell('seal', [GEOM.Element('BOUNDARY', xy=_rect(-100, -100, 300, 300))]),
+        'chip': GEOM.Cell('chip', [GEOM.Element('SREF', sname='array', xy=[(0, 0)]),
+            GEOM.Element('SREF', sname='transformed', xy=[(0, 0)]),
+            GEOM.Element('SREF', sname='seal', xy=[(0, 0)])]),
+    })
+    outside = GEOM.outside_frame(layout, 'chip', (0, 0, 180, 80), {'seal'})
+    assert outside['rest_bbox'] == pytest.approx((100, 20, 190, 70))
+    assert outside['skipped_bbox'] == (-100, -100, 300, 300)
+    assert outside['outside_count'] == 1
+    assert outside['outside'][0]['cell'] == 'array'
+    assert GEOM.outside_frame(layout, 'chip', (0, 0, 200, 80), {'seal'})['outside_count'] == 0
+
+
+def test_outside_frame_cycle_terminates_without_hiding_own_geometry_or_counting_skipped_cells(tmp_path):
+    layout = GEOM.read_layout(write_gds(tmp_path / 'cycle.gds', {
+        'chip': {'srefs': [('a', 0, 0), ('seal', 0, 0)]},
+        'a': {'boundaries': [(1, 0, _rect(120, 10, 121, 11))], 'srefs': [('b', 0, 0)]},
+        'b': {'srefs': [('a', 0, 0)]},
+        'seal': {'boundaries': [(2, 0, _rect(-100, -100, 200, 200))]},
+    }))
+    result = GEOM.outside_frame(layout, 'chip', (0, 0, 100, 80), {'seal'})
+    assert result['outside_count'] == 1
+    assert result['rest_bbox'] == (120, 10, 121, 11)
+    assert result['skipped_bbox'] == (-100, -100, 200, 200)
+    assert result['outside'][0]['cell'] == 'a'

@@ -443,21 +443,38 @@ def outside_frame(layout: Layout, cell: str,
     """
     boxes: Dict[str, Optional[Tuple[float, float, float, float]]] = {}
 
-    def cell_box(name: str, depth: int = 0):
+    def cell_box(name: str):
         if name in boxes:
             return boxes[name]
-        boxes[name] = None                      # a cycle contributes nothing
-        if name not in layout.cells or depth >= MAX_HIERARCHY_DEPTH:
+
+        def enter(target, incoming):
+            boxes[target] = None  # Preserve the cycle sentinel while active.
+            node = layout.cells[target]
+            found = [_extent(el.xy) for el in node.own_area_elements() if el.xy]
+            return target, iter(node.refs()), found, incoming
+
+        if name not in layout.cells:
+            boxes[name] = None
             return None
-        found: List[Tuple[float, float, float, float]] = []
-        for el in layout.cells[name].own_area_elements():
-            if el.xy:
-                found.append(_extent(el.xy))
-        for ref in layout.cells[name].refs():
-            placed = _placed_box(ref, cell_box(ref.sname, depth + 1) if ref.sname else None)
-            if placed:
-                found.append(placed)
-        boxes[name] = _union(found)
+        stack = [enter(name, None)]
+        while stack:
+            target, refs, found, incoming = stack[-1]
+            ref = next(refs, None)
+            if ref is None:
+                boxes[target] = _union(found)
+                stack.pop()
+                if stack:
+                    placed = _placed_box(incoming, boxes[target])
+                    if placed:
+                        stack[-1][2].append(placed)
+                continue
+            child = ref.sname
+            if child and child not in boxes and child in layout.cells:
+                stack.append(enter(child, ref))
+            else:
+                placed = _placed_box(ref, boxes.get(child))
+                if placed:
+                    found.append(placed)
         return boxes[name]
 
     rest, skipped, outside, count = [], [], [], 0
@@ -478,7 +495,7 @@ def outside_frame(layout: Layout, cell: str,
         if el.xy:
             note({'layer': f"{el.layer}/{el.datatype or 0}"}, _extent(el.xy))
     for ref in (top.refs() if top else []):
-        placed = _placed_box(ref, cell_box(ref.sname, 1) if ref.sname else None)
+        placed = _placed_box(ref, cell_box(ref.sname) if ref.sname else None)
         if placed is None:
             continue
         if ref.sname in skip:
