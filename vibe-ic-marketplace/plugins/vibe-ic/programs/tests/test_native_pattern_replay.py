@@ -277,6 +277,11 @@ def test_selected_pattern_row_requires_native_manufacturing_data(tmp_path, wrong
     (["stuck_at", "unsupported_model"], "NOT_MEASURED")])
 def test_generated_native_manifest_keeps_partial_replay_and_missing_models(
         tmp_path, monkeypatch, required, expected):
+    # Row-98 pattern-replay fixture: pin OpenSTIL tools without the serial scan mode,
+    # so the serial STIL path (tested in test_serial_scan_stil) does not depend on PATH.
+    import serial_scan_stil
+    monkeypatch.setattr(serial_scan_stil, "scan_tools_capable",
+                        lambda: (False, "the image's openstil-write has no scan-protocol mode"))
     import atpg_pattern_replay as producer
     import flow_atpg
     import flow_engine as engine
@@ -307,6 +312,11 @@ def test_generated_native_manifest_keeps_partial_replay_and_missing_models(
 @pytest.mark.parametrize("verdict,expected", [("PASS", "PASS"), ("ERROR", "FAIL"),
                                                ("NOT_MEASURED", "NOT_MEASURED")])
 def test_partial_native_models_never_hide_the_producer_verdict(tmp_path, monkeypatch, verdict, expected):
+    # Row-98 pattern-replay fixture: pin OpenSTIL tools without the serial scan mode,
+    # so the serial STIL path (tested in test_serial_scan_stil) does not depend on PATH.
+    import serial_scan_stil
+    monkeypatch.setattr(serial_scan_stil, "scan_tools_capable",
+                        lambda: (False, "the image's openstil-write has no scan-protocol mode"))
     import atpg_pattern_replay as producer
     import flow_atpg
     import flow_engine as engine

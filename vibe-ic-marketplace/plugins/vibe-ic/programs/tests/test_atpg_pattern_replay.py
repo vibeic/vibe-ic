@@ -17,6 +17,11 @@ from flow_chip_inputs import _identifier
 
 
 def _fixture(tmp_path, monkeypatch, *, escaped=False, ascending=False, collision=False, omitted_controls=False):
+    # Row-98 pattern-replay fixture: pin OpenSTIL tools without the serial scan mode,
+    # so the serial STIL path (tested in test_serial_scan_stil) does not depend on PATH.
+    import serial_scan_stil
+    monkeypatch.setattr(serial_scan_stil, "scan_tools_capable",
+                        lambda: (False, "the image's openstil-write has no scan-protocol mode"))
     data = "data.bits" if escaped else "data"
     result = "result.value" if escaped else "__vibeic_atpg_words" if collision else "result"
     left, right = (0, 1) if ascending else (1, 0)

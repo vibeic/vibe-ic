@@ -548,8 +548,7 @@ def _stuck_at_stil_export(project, directory, *, state, config):
                 sample_ns=timing["sample_offset_ns"])
             observation = (f"Native export readback errors: {readback['errors']} on {readback['vectors']} stuck-at vectors."
                            if readback["measured"] else "Native export readback not measured: " + readback["reason"] + ".")
-            return ("Native stuck-at STIL exported as cut parallel stimulus/response. " + observation
-                    + " " + _serial_stil(project, directory, state=state, config=config))
+            return "Native stuck-at STIL exported as cut parallel stimulus/response. " + observation
         reason = ("Fault executable unavailable" if process is None else
                   f"native command exited {process.returncode} without a completed STIL export")
         output.unlink(missing_ok=True)
@@ -559,19 +558,35 @@ def _stuck_at_stil_export(project, directory, *, state, config):
 
 
 def _serial_stil(project, directory, *, state, config, model="stuck_at", report=None):
+    """Serial scan-protocol STIL of one model: (detail, native steps that decide the row).
+
+    Only an image STIL writer/reader without the scan-protocol modes leaves the
+    row as it was; once they are there, a set that cannot be written or read
+    back is a production test file that was not produced or verified.
+    """
     import serial_scan_stil
     from librelane.steps import StepException
 
+    capable, reason = serial_scan_stil.scan_tools_capable()
+    if not capable:
+        return f"Serial scan-protocol {model} STIL not produced: {reason}.", []
     try:
         results = serial_scan_stil.export(project, directory / "serial", state=state, config=config,
                                           model=model, report=report)
-    except (StepException, OSError, ValueError, TypeError, KeyError) as exc:
-        return f"Serial scan-protocol {model} STIL not produced: " + str(exc) + "."
-    details = []
+    except (StepException, OSError, ValueError) as exc:
+        detail = f"Serial scan-protocol {model} STIL not produced: {exc}."
+        return detail, [{"name": f"Serial {model} STIL export (OpenSTIL)", "ran": True, "exit_code": None,
+                         "status": "NOT_MEASURED", "detail": detail}]
+    details, steps = [], []
     for output, readback, facts in results:
         if not readback["measured"]:
             details.append(f"{output.name} written; native read-back not measured: {readback['reason']}.")
+            steps.append({"name": f"Serial STIL native read-back ({output.name})", "ran": True, "exit_code": None,
+                          "status": "NOT_MEASURED", "detail": details[-1]})
             continue
+        if readback["errors"]:
+            steps.append({"name": f"Serial STIL native read-back ({output.name})", "ran": True, "exit_code": 1,
+                          "status": "FAIL", "detail": f"{readback['errors']} mismatches against the native ATPG data."})
         details.append(f"{output.name} at the chip pins: a chain (flush) test of {facts['chain_patterns']} patterns "
                        f"({readback['chain_test_strobes']} scan-out strobes, {readback['chain_test_mismatches']} mismatches) "
                        f"then {facts['patterns']} patterns, {facts['cells']} scan cells, "
@@ -579,7 +594,7 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
                        f"{readback['tester_cycles']} tester cycles of {facts['period_ns']} ns "
                        f"({readback['test_time_ns']} ns); native read-back rebuilt every flop's load/unload "
                        f"and every capture frame with {readback['errors']} mismatches.")
-    return " ".join(details)
+    return " ".join(details), steps
 
 
 def _serial_timed_replay(project, directory, *, state, config):
@@ -598,7 +613,7 @@ def _serial_timed_replay(project, directory, *, state, config):
             result = serial_scan_stil.timed_replay(project, path.parent.parent / ("timed_replay_" + model), path,
                                                    state=state, config=config,
                                                    context=_context(project, state, config))
-        except (StepException, OSError, ValueError, KeyError) as exc:
+        except (StepException, OSError, ValueError) as exc:
             result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
         rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
                                                "status": "NOT_MEASURED", "detail": result.get("detail", "")}]
@@ -656,12 +671,17 @@ def _native_pattern_manifest(project, directory, *, state, config):
             if model == "stuck_at":
                 path = producer.prepare_stuck_at_replay(project, folder, state=state, config=config)
                 details.append(_stuck_at_stil_export(project, folder, state=state, config=config))
+                serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config)
+                details.append(serial_detail)
+                missing.extend(serial_steps)
             else:
                 path = producer.prepare_two_pattern_replay(project, folder, state=state, config=config,
                                                           report=report, model_name=model)
                 if model == "transition":
-                    details.append(_serial_stil(project, folder, state=state, config=config,
-                                                model=model, report=report))
+                    serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config,
+                                                               model=model, report=report)
+                    details.append(serial_detail)
+                    missing.extend(serial_steps)
             manifest = json.loads(path.read_text())
             cases.extend(manifest["cases"])
             models.extend(manifest.get("models") or [])
