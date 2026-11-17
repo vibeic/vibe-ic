@@ -79,7 +79,8 @@ def declared_supply_minimum(project):
     lows = []
     for value in values:
         if isinstance(value, dict):
-            low = next((value[key] for key in ("lo", "min", "minimum") if value.get(key) is not None), None)
+            # A stated range sentence lists its values (minimum, typical, maximum); an answer names lo.
+            low = next((value[key] for key in ("lo", "min", "minimum", "value") if value.get(key) is not None), None)
             unit = str(value.get("unit") or "V")
             if low is not None and unit in ("V", "v"):
                 lows.append(float(low))
@@ -111,23 +112,29 @@ def droop_timing_coverage(rows, lowest_characterized, slow_corners, pad, scaling
     findings = {}
     for corner in slow_corners:
         metrics = rows[corner]["metrics"]
-        if metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
+        drops = {key.split("net:", 1)[1]: float(value) for key, value in metrics.items()
+                 if key.startswith("vibeic__ir_dynamic__drop__worst__net:")}
+        basis = "vector run"
+        if not drops and not metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
+            drops = {key.split("net:", 1)[1]: float(value) for key, value in metrics.items()
+                     if key.startswith("vibeic__ir_dynamic_bound__drop__worst__net:")}
+            basis = "vectorless bound"
+        if metrics.get("vibeic__ir_dynamic__scaled_static_bound") or not drops:
             supply = float(metrics.get("vibeic__ir_dynamic__pad_supply_v", rows[corner]["voltage"]))
             below = supply <= lowest_characterized
             findings[corner] = {"state": "NOT_MEASURED", "pad_supply_v": supply, "reason": (
                 (f"the pads are held at {supply} V, not above the slowest characterized {lowest_characterized} V, "
                  "so any drop puts instances outside every characterized library; needs re-characterized "
                  "corners (P2.1). " if below else "")
-                + "No dynamic drop at this corner (its solve is a scaled static bound), so the pad floor "
+                + "No dynamic drop or vectorless bound at this corner, so the pad floor "
                   "at which the slow corner would cover it is not measured")}
             continue
-        drops = {key.split("net:", 1)[1]: float(value) for key, value in metrics.items()
-                 if key.startswith("vibeic__ir_dynamic__drop__worst__net:")}
         droop = sum(drops.values())
         supply = float(metrics.get("vibeic__ir_dynamic__pad_supply_v", rows[corner]["voltage"]))
         instance = supply - droop
         row = {"pad_supply_v": supply, "pad_supply_from": pad.get(corner, "Liberty corner voltage"),
-               "droop_v": droop, "per_net_drop_v": drops, "worst_instance_supply_v": instance,
+               "droop_v": droop, "droop_from": basis, "per_net_drop_v": drops,
+               "worst_instance_supply_v": instance,
                "slowest_characterized_v": lowest_characterized,
                "pad_floor_for_slow_corner_v": lowest_characterized + droop}
         if instance >= lowest_characterized:
@@ -246,14 +253,16 @@ class TransientIRCorners(TransientIR):
         rows = every_corner(self, self.report_class, state_in, kwargs, pad_supply=pads)
         for corner, row in rows.items():
             emitted = row["metrics"]
-            if "vibeic__ir_dynamic__drop__worst" not in emitted:
-                raise StepException(f"NOT_MEASURED: native transient IR has no worst drop for {corner}")
-            percentages.append(float(emitted["vibeic__ir_dynamic__drop__worst"]) / float(row["voltage"]) * 100)
+            if "vibeic__ir_dynamic__drop__worst" in emitted:
+                percentages.append(float(emitted["vibeic__ir_dynamic__drop__worst"]) / float(row["voltage"]) * 100)
             if "vibeic__ir_dynamic_bound__drop__worst" in emitted:
                 bounds.append(float(emitted["vibeic__ir_dynamic_bound__drop__worst"]) / float(row["voltage"]) * 100)
             scaled |= bool(emitted.get("vibeic__ir_dynamic__scaled_static_bound"))
             metrics.update({f"{key}__corner:{corner}": value for key, value in emitted.items()})
-        metrics["vibeic__ir_dynamic__drop__worst__pct"] = max(percentages)
+        if percentages:
+            # Measured only at corners with a gate-level trace (see the per-corner metrics).
+            metrics["vibeic__ir_dynamic__drop__worst__pct"] = max(percentages)
+        metrics["vibeic__ir_dynamic__corner__count"] = len(percentages)
         if bounds:
             # Solved only at corners with an on-die capacitance (see the per-corner metrics).
             metrics["vibeic__ir_dynamic_bound__drop__worst__pct"] = max(bounds)

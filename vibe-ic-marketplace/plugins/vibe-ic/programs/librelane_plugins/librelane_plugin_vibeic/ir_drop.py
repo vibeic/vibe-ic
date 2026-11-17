@@ -246,6 +246,40 @@ class TransientIR(OpenROADStep):
             period_source = ("input-declared operating VCD interval" if activity.get("analysis_interval")
                              else "full gate-level VCD duration")
             env["_VIBEIC_PERIOD"] = str(period)
+        else:
+            # No trace at this corner: no dynamic measurement. Only the vectorless bound is
+            # solved, on this corner's on-die capacitance, measured with another corner's
+            # trace input states when the design has one.
+            env["_VIBEIC_BOUND_ONLY"] = "1"
+            from psm_activity_current import any_gls_activity, pg_current_cells
+            current_libraries = list(libs)
+            for key in ("PAD_LIBS", "EXTRA_LIBS"):
+                value = self.config.get(key)
+                if value:
+                    current_libraries.extend(self.toolbox.filter_views(self.config, value)
+                                             if isinstance(value, Mapping) else value)
+            pg_cells = pg_current_cells(state_in.get("pnl"), current_libraries)
+            trace = any_gls_activity(self.config.get("DESIGN_DIR"))
+            if self.config.get("VIBEIC_DECAP_CAP") is None and trace and not pg_cells \
+                    and clock_source == "sdc_create_clock":
+                import gzip
+                import shutil
+                from .native_capacitance import NativeCapacitance
+                other = json.loads(Path(str(trace)).read_text())
+                waveform = Path(other["vcd"])
+                if not waveform.is_absolute():
+                    waveform = Path(str(trace)).parent / waveform
+                if waveform.suffix == ".gz":
+                    uncompressed = Path(self.step_dir) / "bias-activity.vcd"
+                    with gzip.open(waveform, "rb") as source, uncompressed.open("wb") as output:
+                        shutil.copyfileobj(source, output)
+                    waveform = uncompressed
+                measured = NativeCapacitance(self.config, state_in).start(
+                    toolbox=self.toolbox, step_dir=str(Path(self.step_dir) / "native_capacitance"),
+                    activity=dict(other, vcd=str(waveform)), period_ns=clock_period)
+                capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
+                self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
+                env["VIBEIC_DECAP_CAP"] = str(capacitance)
         steps = self.config.get("VIBEIC_TRANSIENT_STEPS") or 100
         decap = self.config.get("VIBEIC_DECAP_CAP")
         bound = vectorless_bound_basis(clock_period, clock_source, steps, pg_cells, decap)
@@ -262,8 +296,13 @@ class TransientIR(OpenROADStep):
         report = open(os.path.join(self.step_dir, "transient_ir.rpt")).read()
         nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
         nets = list(dict.fromkeys([*nets, *(net for kind, net in transient_blocks(report) if kind == "psm")]))
-        doc = transient_findings(report, nets, float(voltage), period, period_source,
-                                 decap_f=float(decap) if decap is not None else None)
+        if activity_file:
+            doc = transient_findings(report, nets, float(voltage), period, period_source,
+                                     decap_f=float(decap) if decap is not None else None)
+        else:
+            doc = {"verdict": "NOT_MEASURED", "per_net": {}, "scaled_static_bound": False,
+                   "reason": "no gate-level trace at this corner: a vectorless current profile is "
+                             "not a dynamic measurement (the vectorless bound is reported instead)"}
         bound_report = Path(self.step_dir) / "transient_ir_bound.rpt"
         doc["vectorless_bound"] = vectorless_bound_findings(
             bound, bound_report.read_text() if bound_report.is_file() else "", nets, doc,
@@ -272,13 +311,14 @@ class TransientIR(OpenROADStep):
             doc["analysis_interval"] = activity["analysis_interval"]
         with open(os.path.join(self.step_dir, "transient_ir.json"), "w") as stream:
             json.dump(doc, stream, indent=2, cls=GenericDictEncoder)
-        if doc["verdict"] != "MEASURED":
+        if doc["verdict"] != "MEASURED" and activity_file:
             self.err(f"transient IR: {doc['reason']}")
             raise StepException(f"NOT_MEASURED: vibe-ic transient IR: {doc['reason']}")
         for net, row in doc["per_net"].items():
             metrics[f"vibeic__ir_dynamic__drop__worst__net:{net}"] = Decimal(
                 str(row["dynamic_drop_v"]))
-        metrics["vibeic__ir_dynamic__drop__worst"] = Decimal(str(doc["worst_dynamic_drop_v"]))
+        if doc["verdict"] == "MEASURED":
+            metrics["vibeic__ir_dynamic__drop__worst"] = Decimal(str(doc["worst_dynamic_drop_v"]))
         if doc["vectorless_bound"]["state"] == "SOLVED":
             for net, row in doc["vectorless_bound"]["per_net"].items():
                 metrics[f"vibeic__ir_dynamic_bound__drop__worst__net:{net}"] = Decimal(str(row["drop_v"]))

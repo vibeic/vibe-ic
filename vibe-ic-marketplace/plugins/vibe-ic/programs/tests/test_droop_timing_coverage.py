@@ -43,6 +43,10 @@ def test_declared_supply_minimum_reads_the_signoff_input(tmp_path, monkeypatch):
     monkeypatch.setattr(signoff_inputs, 'resolve', resolved(
         {'status': 'STATED', 'value': [{'lo': 4.5, 'hi': 5.5, 'unit': 'V'}]}))
     assert ir.declared_supply_minimum(tmp_path) == (4.5, 'STATED')
+    monkeypatch.setattr(signoff_inputs, 'resolve', resolved(
+        {'status': 'STATED', 'value': [{'value': 5.0, 'unit': 'V'}, {'value': 4.5, 'unit': 'V'},
+                                       {'value': 5.5, 'unit': 'V'}]}))
+    assert ir.declared_supply_minimum(tmp_path) == (4.5, 'STATED')
     monkeypatch.setattr(signoff_inputs, 'resolve', resolved({'status': 'QUESTION', 'question': 'What supply?'}))
     value, reason = ir.declared_supply_minimum(tmp_path)
     assert value is None and 'not declared' in reason
@@ -56,3 +60,12 @@ def test_liberty_voltage_scaling_needs_a_non_zero_delay_factor(tmp_path):
         stream.write('library (x) {\n  k_volt_cell_rise : -0.1 ;\n}\n')
     assert not ir.liberty_voltage_scaling(flat)
     assert ir.liberty_voltage_scaling(scaled)
+
+
+def test_a_corner_without_a_trace_takes_its_floor_from_the_vectorless_bound():
+    metrics = {'vibeic__ir_dynamic__pad_supply_v': 4.5, 'vibeic__ir_dynamic__scaled_static_bound': 0,
+               'vibeic__ir_dynamic_bound__drop__worst__net:VDD': 0.09,
+               'vibeic__ir_dynamic_bound__drop__worst__net:VSS': 0.095}
+    ss = ir.droop_timing_coverage({'ss': {'voltage': 4.5, 'metrics': metrics}}, 4.5, ['ss'], {}, False)['ss']
+    assert ss['state'] == 'NOT_MEASURED' and ss['droop_from'] == 'vectorless bound'
+    assert ss['pad_floor_for_slow_corner_v'] == pytest.approx(4.685)

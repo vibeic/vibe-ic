@@ -49,6 +49,7 @@ if { [info exists ::env(_VIBEIC_ACTIVITY_CURRENT_TCL)] } {
 }
 
 puts "%OL_CREATE_REPORT transient_ir.rpt"
+if { ![info exists ::env(_VIBEIC_BOUND_ONLY)] } {
 foreach {nets voltage} [list $::env(VDD_NETS) $::env(LIB_VOLTAGE) $::env(GND_NETS) 0] {
     foreach net $nets {
         set arg_list [list -net $net -transient -period $::env(_VIBEIC_PERIOD)]
@@ -91,5 +92,6 @@ foreach {nets voltage} [list $::env(VDD_NETS) $::env(LIB_VOLTAGE) $::env(GND_NET
         puts "=== VIBEIC_TRANSIENT_NET $net"
         log_cmd analyze_power_grid {*}$arg_list
     }
+}
 }
 puts "%OL_END_REPORT"
