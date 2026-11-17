@@ -49,3 +49,11 @@ def test_window_currents_give_average_and_peak_power_per_mode(tmp_path):
     # Shift: 0-4 ns at 2 mA, 5-8 ns at 1 mA.
     assert power['shift']['average_w'] == pytest.approx(5.0 * (4 * 0.002 + 3 * 0.001) / 7)
     assert power['shift']['peak_window_w'] == pytest.approx(0.010)
+
+
+def test_the_analysed_capture_is_the_one_with_the_most_switching():
+    intervals = [(0.0, 4e-9, 'shift'), (4e-9, 5e-9, 'capture'), (5e-9, 9e-9, 'shift'),
+                 (9e-9, 10e-9, 'capture'), (10e-9, 12e-9, 'shift')]
+    quiet_then_busy = [1e-9, 9.2e-9, 9.4e-9, 9.6e-9, 10.5e-9]
+    assert smp.capture_span(intervals, 1e-9, quiet_then_busy, cycles=1) == (pytest.approx(8e-9), pytest.approx(11e-9))
+    assert smp.capture_span(intervals, 1e-9, None, cycles=1) == (pytest.approx(3e-9), pytest.approx(6e-9))

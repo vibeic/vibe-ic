@@ -44,13 +44,35 @@ def _tick_seconds(vcd, scope):
 SPAN_CYCLES = 48
 
 
-def capture_span(intervals, period_s, cycles=SPAN_CYCLES):
-    """(begin_s, end_s) around the first capture that follows a shift, or None."""
+def capture_span(intervals, period_s, events=None, cycles=SPAN_CYCLES):
+    """(begin_s, end_s) around a capture that follows a shift, or None.
+
+    Rule: of every capture that follows a shift, the one whose span carries the most
+    signal changes in the replay trace (`events`: sorted change times in seconds, one per
+    changed signal); without `events`, the first such capture."""
+    import bisect
+    best, best_count = None, -1
     for previous, current in zip(intervals, intervals[1:]):
-        if previous[2] == "shift" and current[2] == "capture":
-            begin = max(intervals[0][0], current[0] - cycles * period_s)
-            return begin, min(intervals[-1][1], current[1] + cycles * period_s)
-    return None
+        if previous[2] != "shift" or current[2] != "capture":
+            continue
+        span = (max(intervals[0][0], current[0] - cycles * period_s),
+                min(intervals[-1][1], current[1] + cycles * period_s))
+        if events is None:
+            return span
+        count = bisect.bisect_right(events, span[1]) - bisect.bisect_left(events, span[0])
+        if count > best_count:
+            best, best_count = span, count
+    return best
+
+
+def change_times(vcd, scope):
+    """Sorted times (seconds) of every signal change in the scope, one entry per change."""
+    from ate_pattern_gen import vcd_changes, vcd_header
+
+    tick = _tick_seconds(vcd, scope)
+    _, names = vcd_header(Path(vcd), scope)
+    ids = {tag for tag, _ in names.values()}
+    return [time * tick for time, updates in vcd_changes(Path(vcd), ids) for _ in updates]
 
 
 def mode_power(current_file, intervals, voltage):
@@ -106,7 +128,7 @@ def scan_mode_ir(project, directory, *, state, config, activity):
     except ValueError as exc:
         return {"status": "NOT_MEASURED", "detail": f"shift and capture time not separable: {exc}"}
     period_s = float(config.get("CLOCK_PERIOD") or 0) * 1e-9
-    span = capture_span(whole, period_s) if period_s > 0 else None
+    span = capture_span(whole, period_s, change_times(activity["vcd"], activity["scope"])) if period_s > 0 else None
     if span is None:
         return {"status": "NOT_MEASURED", "detail": "the replay has no capture after a shift, or no clock period"}
     tick = _tick_seconds(activity["vcd"], activity["scope"])
@@ -117,7 +139,8 @@ def scan_mode_ir(project, directory, *, state, config, activity):
                  if e > span[0] and b < span[1]]
     activity = dict(activity, vcd=str(cut), analysis_interval={
         "kind": "scan_capture_span", "source_vcd": str(activity["vcd"]),
-        "begin_s": span[0], "end_s": span[1], "cycles_each_side": SPAN_CYCLES})
+        "begin_s": span[0], "end_s": span[1], "cycles_each_side": SPAN_CYCLES,
+        "rule": "the capture after a shift whose span has the most signal changes in the replay"})
     manifest = directory / "activity.json"
     manifest.write_text(json.dumps(activity, indent=2) + "\n")
     settings = dict(config, VIBEIC_ACTIVITY_MANIFEST=str(manifest), DEFAULT_CORNER=activity["corner"])
