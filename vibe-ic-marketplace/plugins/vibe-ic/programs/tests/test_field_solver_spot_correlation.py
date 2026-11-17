@@ -44,3 +44,13 @@ def test_reader_without_rcx_state_is_not_measured_and_keeps_verdict(tmp_path):
     assert 'native_steps' not in report
     [observation] = report['observations']
     assert observation['status'] == 'NOT_MEASURED' and observation['limit'] is None
+
+
+def test_stalled_gmres_is_not_a_measurement(tmp_path):
+    (tmp_path / 'net__TOP').mkdir()
+    (tmp_path / 'net__TOP' / 'TOP_FasterCap_Output.txt').write_text(
+        'Iteration number #1\nError: not converging after 1000 iterations, norm of the residual is 0.027, '
+        'while targeting 0.025\nTotal time: 1s\n')
+    assert correlation.solver_not_converged(tmp_path).startswith('Error: not converging after 1000')
+    (tmp_path / 'net__TOP' / 'TOP_FasterCap_Output.txt').write_text('Total time: 1s\n')
+    assert correlation.solver_not_converged(tmp_path) is None

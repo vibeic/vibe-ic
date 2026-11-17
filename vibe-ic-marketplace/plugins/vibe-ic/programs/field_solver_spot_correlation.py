@@ -96,6 +96,16 @@ def fastercap_total(path, net):
     return sum(float(rows[i + 1][j]) for i in mine for j in mine) * 1e15, len(mine)
 
 
+def solver_not_converged(directory):
+    """FasterCap's own non-convergence message, if any: it keeps going after
+    GMRES stalls, so an exit code of 0 alone does not mean a converged solve."""
+    for path in Path(directory).rglob('*FasterCap_Output.txt'):
+        found = re.search(r'Error: not converging[^\n]*', path.read_text(errors='replace'))
+        if found:
+            return re.sub(r'\s+', ' ', found[0]).strip()
+    return None
+
+
 def _inside_point(poly):
     import klayout.db as kdb
     centre = poly.bbox().center()
@@ -184,7 +194,10 @@ def correlate(cfg):
         record['exit_code'] = process.returncode
         record['solver_seconds'] = round(time.time() - started, 1)
         matrices = list((out/role).rglob('*FasterCap_Result_Matrix_Avg.csv'))
-        if process.returncode == 0 and len(matrices) == 1:
+        stalled = solver_not_converged(out/role)
+        if stalled:
+            record['detail'] = f'FasterCap did not converge ({stalled}); no capacitance reported.'
+        elif process.returncode == 0 and len(matrices) == 1:
             value, count = fastercap_total(matrices[0], safe)
             record.update(fastercap_ff=value, solver_conductors=count, matrix=str(matrices[0]), status='OBSERVED',
                           ratio={c: value / v for c, v in record['openrcx_ff'].items() if v})
