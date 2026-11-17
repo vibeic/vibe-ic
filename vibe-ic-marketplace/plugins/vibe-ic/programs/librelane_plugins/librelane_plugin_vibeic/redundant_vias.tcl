@@ -159,7 +159,9 @@ proc rv_markers {path} {
     set stream [open $path]
     foreach line [split [read $stream] \n] {
         if {[regexp {bbox = \(\s*([-0-9.]+),\s*([-0-9.]+)\s*\)\s*-\s*\(\s*([-0-9.]+),\s*([-0-9.]+)\s*\)} $line - x1 y1 x2 y2]} {
-            lappend boxes [list $x1 $y1 $x2 $y2]
+            set layer ""
+            regexp {on Layer (\S+)} $line - layer
+            lappend boxes [list $x1 $y1 $x2 $y2 $layer]
         }
     }
     close $stream
@@ -196,12 +198,19 @@ proc rv_check {path} {
 }
 
 proc rv_touches {box via x y dbu margin} {
+    lassign $box mx1 my1 mx2 my2 layer
+    if {$layer ne ""} {
+        set on_layer 0
+        foreach shape [$via getBoxes] {
+            if {[[$shape getTechLayer] getName] eq $layer} { set on_layer 1; break }
+        }
+        if {!$on_layer} { return 0 }
+    }
     set bb [$via getBBox]
     set vx1 [expr {($x + [$bb xMin]) / double($dbu) - $margin}]
     set vy1 [expr {($y + [$bb yMin]) / double($dbu) - $margin}]
     set vx2 [expr {($x + [$bb xMax]) / double($dbu) + $margin}]
     set vy2 [expr {($y + [$bb yMax]) / double($dbu) + $margin}]
-    lassign $box mx1 my1 mx2 my2
     return [expr {$mx1 <= $vx2 && $mx2 >= $vx1 && $my1 <= $vy2 && $my2 >= $vy1}]
 }
 
