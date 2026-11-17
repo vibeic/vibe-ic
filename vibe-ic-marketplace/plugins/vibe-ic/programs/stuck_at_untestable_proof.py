@@ -11,6 +11,12 @@ primary and pseudo input free, and `sat -tempinduct -prove trigger 0` is run
 sequence the scan test can apply makes the fault visible: PROVEN_UNTESTABLE.
 A counterexample means the fault is testable and the model is a pattern for
 it. Anything else is NOT_PROVEN. The proof of every fault is kept.
+
+The cut removes the scan flops' clock, scan-enable and scan-in pins, so the
+cut cannot see a fault whose effect reaches one of those pins in the uncut
+netlist (clock tree, scan-enable and scan-in nets): a proof there is outside
+the proof's domain and is reported NOT_PROVEN, never untestable. The cut must
+also keep the reset as a normal input (`fault cut --reset <name>` bypasses it).
 """
 from __future__ import annotations
 
@@ -60,6 +66,35 @@ def output_pins(liberty_paths):
     return pins
 
 
+def scan_pin_cone(netlist_text, dff_cells, outputs, removed_pins=("CLK", "SE", "SI")):
+    """Nets of the uncut netlist whose value reaches a removed scan-flop pin."""
+    drivers, loads = {}, {}
+    for statement in instances(netlist_text).values():
+        name, cell = statement[2].lstrip("\\").strip(), statement[1]
+        conns = [(pin.lstrip("\\"), net) for pin, net in _CONN_RE.findall(statement[3])]
+        outs = [net for pin, net in conns if pin in outputs.get(cell, ())]
+        for pin, net in conns:
+            if pin in outputs.get(cell, ()):
+                continue
+            loads.setdefault(net, []).append((name, cell, pin, outs))
+    reach, seeds = set(), [net for net, items in loads.items()
+                           if any(cell in dff_cells and pin in removed_pins for _, cell, pin, _ in items)]
+    backward = {}
+    for net, items in loads.items():
+        for _, cell, pin, outs in items:
+            if cell in dff_cells:
+                continue
+            for out in outs:
+                backward.setdefault(out, set()).add(net)
+    while seeds:
+        net = seeds.pop()
+        if net in reach:
+            continue
+        reach.add(net)
+        seeds.extend(backward.get(net, ()))
+    return reach
+
+
 def faulty_netlist(text, top, statement, pin, value, outputs):
     cell, connections = statement[1], statement[3]
     found = [conn for conn in _CONN_RE.finditer(connections) if conn[1].lstrip("\\") == pin]
@@ -102,7 +137,7 @@ def prove(work, top, liberty, good, fault_text, timeout):
     return "NOT_PROVEN", f"yosys exit {code}: {tail}"
 
 
-def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600):
+def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600, netlist=None, dff_cells=()):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     text = compact(Path(cut).read_text())
@@ -110,6 +145,7 @@ def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600):
     good.write_text(text)
     statements = instances(text)
     outputs = output_pins(liberty)
+    cone = scan_pin_cone(Path(netlist).read_text(), set(dff_cells), outputs) if netlist else set()
 
     def one(item):
         number, fault = item
@@ -122,6 +158,10 @@ def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600):
         except ValueError as error:
             return fault, "NOT_PROVEN", str(error)
         verdict, detail = prove(directory / f"f{number:05d}", top, liberty, good, faulty, timeout)
+        net = next((n for p_, n in _CONN_RE.findall(statements[instance][3]) if p_.lstrip("\\") == pin), None)
+        if verdict == "PROVEN_UNTESTABLE" and net in cone:
+            return fault, "NOT_PROVEN", ("outside the proof's domain: the net reaches a scan-flop clock, "
+                                         "scan-enable or scan-in pin that the cut removes")
         return fault, verdict, detail
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
@@ -144,9 +184,11 @@ def main(argv=None):
     parser.add_argument("--directory", required=True)
     parser.add_argument("--json", required=True)
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--netlist", help="uncut netlist, to find nets the cut cannot see")
+    parser.add_argument("--dff", action="append", default=[], help="scan flop cell the cut removed")
     args = parser.parse_args(argv)
     report = run(args.cut, args.top, args.liberty, json.loads(Path(args.faults).read_text()),
-                 args.directory, jobs=args.jobs)
+                 args.directory, jobs=args.jobs, netlist=args.netlist, dff_cells=args.dff)
     Path(args.json).write_text(json.dumps(report, indent=1) + "\n")
     print({key: report[key] for key in ("proven_untestable", "testable", "not_proven")})
     return 0
