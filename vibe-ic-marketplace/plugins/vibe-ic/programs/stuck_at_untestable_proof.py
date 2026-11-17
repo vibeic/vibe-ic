@@ -66,8 +66,11 @@ def output_pins(liberty_paths):
     return pins
 
 
-def scan_pin_cone(netlist_text, dff_cells, outputs, removed_pins=("CLK", "SE", "SI")):
-    """Nets of the uncut netlist whose value reaches a removed scan-flop pin."""
+def scan_pin_cone(netlist_text, dff_cells, outputs, removed_pins=("CLK", "SE", "SI"), unread=None):
+    """Nets of the uncut netlist whose value reaches a removed scan-flop pin.
+
+    An input pin no output function of its cell reads (per Liberty) does not
+    carry a value through that cell."""
     drivers, loads = {}, {}
     for statement in instances(netlist_text).values():
         name, cell = statement[2].lstrip("\\").strip(), statement[1]
@@ -76,6 +79,8 @@ def scan_pin_cone(netlist_text, dff_cells, outputs, removed_pins=("CLK", "SE", "
         for pin, net in conns:
             if pin in outputs.get(cell, ()):
                 continue
+            if unread and pin in unread.get(cell, ()):
+                outs = []
             loads.setdefault(net, []).append((name, cell, pin, outs))
     reach, seeds = set(), [net for net, items in loads.items()
                            if any(cell in dff_cells and pin in removed_pins for _, cell, pin, _ in items)]
@@ -146,7 +151,8 @@ def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600, netlist=No
     good.write_text(text)
     statements = instances(text)
     outputs = output_pins(liberty)
-    cone = scan_pin_cone(Path(netlist).read_text(), set(dff_cells), outputs) if netlist else set()
+    unread = {cell: set(info["inputs_without_function"]) for cell, info in liberty_logic(liberty).items()}
+    cone = scan_pin_cone(Path(netlist).read_text(), set(dff_cells), outputs, unread=unread) if netlist else set()
 
     def one(item):
         number, fault = item
@@ -199,3 +205,85 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def liberty_logic(liberty_paths):
+    """Per cell: constant outputs (tie cells) and the input pins some output function reads."""
+    from libparse import LibertyParser
+
+    cells = {}
+    for path in map(Path, liberty_paths):
+        with path.open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+        for cell in ([library] if library.id == "cell" else library.children):
+            if cell.id != "cell":
+                continue
+            functions, inputs = [], set()
+            stack = list(cell.children)
+            while stack:
+                pin = stack.pop()
+                if pin.id in ("bus", "bundle"):
+                    stack.extend(pin.children)
+                if pin.id != "pin":
+                    continue
+                attrs = {attr.id: str(attr.value).strip('"') for attr in pin.children if hasattr(attr, "value")}
+                if attrs.get("direction") == "input":
+                    inputs.add(str(pin.args[0]).strip('"'))
+                for key in ("function", "three_state"):
+                    if key in attrs:
+                        functions.append((str(pin.args[0]).strip('"'), attrs[key]))
+            read = {token for _, text in functions for token in re.findall(r"[A-Za-z_][\w]*", text)}
+            constants = {pin: int(text.strip()) for pin, text in functions if text.strip() in ("0", "1")}
+            cells[str(cell.args[0]).strip('"')] = {"constant_outputs": constants,
+                                                   "inputs_without_function": sorted(inputs - read)}
+    return cells
+
+
+def classify(report, netlist_text, logic):
+    """Split proven-undetectable faults by what could ever see them.
+
+    In the design: a pin or tie output stuck at the value its net already
+    carries, spare cells and other redundant logic the proof clears. Needs a pad
+    parametric test: a pin the cell's Liberty function never reads, stuck at
+    the opposite of its tie value, and a tie output stuck at the opposite value
+    whose every load is such a pin. Those stay in the test-coverage denominator.
+    """
+    tied, loads, cells = {}, {}, {}
+    for statement in instances(netlist_text).values():
+        name, cell = statement[2].lstrip("\\").strip(), statement[1]
+        cells[name] = cell
+        constants = logic.get(cell, {}).get("constant_outputs", {})
+        for pin, net in _CONN_RE.findall(statement[3]):
+            pin = pin.lstrip("\\")
+            if pin in constants:
+                tied[net] = constants[pin]
+            else:
+                loads.setdefault(net, []).append((cell, pin))
+    unread = {cell: set(info["inputs_without_function"]) for cell, info in logic.items()}
+    classes = {"in_design": [], "needs_pad_parametric_test": []}
+    for item in report["faults"]:
+        if item["verdict"] != "PROVEN_UNTESTABLE":
+            continue
+        site, polarity = item["fault"].rsplit(" sa", 1)
+        instance, pin = site.rsplit(".", 1)
+        cell = cells.get(instance)
+        net = next((n for p_, n in _CONN_RE.findall(_find(netlist_text, instance)) if p_.lstrip("\\") == pin), None)
+        constant = logic.get(cell, {}).get("constant_outputs", {}).get(pin)
+        if constant is not None:
+            parametric = (int(polarity) != constant and loads.get(net)
+                          and all(load_pin in unread.get(load_cell, ()) for load_cell, load_pin in loads[net]))
+        else:
+            parametric = pin in unread.get(cell, ()) and tied.get(net) is not None and int(polarity) != tied[net]
+        classes["needs_pad_parametric_test" if parametric else "in_design"].append(item["fault"])
+    return classes
+
+
+_STATEMENTS = {}
+
+
+def _find(netlist_text, instance):
+    key = id(netlist_text)
+    if key not in _STATEMENTS:
+        _STATEMENTS.clear()
+        _STATEMENTS[key] = {name: statement[3] for name, statement in instances(netlist_text).items()}
+    return _STATEMENTS[key].get(instance, "")
