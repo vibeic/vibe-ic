@@ -13,6 +13,9 @@ DESIGNS = {
                "always @(posedge clk) if (rst) q <= 0; else q <= d;\nendmodule\n", True),
     "async_reset": ("module unit(input clk, input rst_n, input d, output reg q);\n"
                     "always @(posedge clk or negedge rst_n) if (!rst_n) q <= 0; else q <= d;\nendmodule\n", False),
+    "clock_read_as_data": ("module unit(input clk, input d, output reg q);\n"
+                           "always @(posedge clk) q <= d;\n"
+                           "always @(posedge clk) clock_low: assert (!clk);\nendmodule\n", False),
     "two_clocks": ("module unit(input clk, input clk2, input d, output reg q, output reg r);\n"
                    "always @(posedge clk) q <= d;\nalways @(posedge clk2) r <= q;\nendmodule\n", False),
 }

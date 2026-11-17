@@ -659,7 +659,8 @@ def _clock_model(commands, deck, cwd, task, work):
     if built is None or built.returncode or not netlist.is_file():
         return None, "Yosys could not build the deck's netlist"
     clocks, other = set(), set()
-    for module in json.loads(netlist.read_text()).get("modules", {}).values():
+    modules = json.loads(netlist.read_text()).get("modules", {})
+    for module in modules.values():
         for cell in module.get("cells", {}).values():
             kind = cell["type"]
             if kind in _SINGLE_EDGE_FLOPS:
@@ -672,6 +673,18 @@ def _clock_model(commands, deck, cwd, task, work):
         return False, "cells " + ", ".join(sorted(other)) + " need the multiclock model"
     if len(clocks) > 1:
         return False, f"{len(clocks)} distinct clock/edge pairs drive flip-flops"
+    # A property or logic that reads the clock as data (e.g. `!clk` at a clock
+    # edge) only has its meaning in the multiclock model, which keeps the clock
+    # a signal; the single-clock model folds it into the step.
+    clock_bits = {bit for bits, _ in clocks for bit in bits if isinstance(bit, int)}
+    for module in modules.values():
+        for cell in module.get("cells", {}).values():
+            directions = cell.get("port_directions", {})
+            for port, bits in cell.get("connections", {}).items():
+                if port in {"CLK", "TRG"} or directions.get(port) == "output":
+                    continue
+                if clock_bits.intersection(bit for bit in bits if isinstance(bit, int)):
+                    return False, f"the clock is read as data by a {cell['type']} cell"
     return True, ("every flip-flop is synchronous on one clock and edge" if clocks else "the model has no flip-flop")
 
 
