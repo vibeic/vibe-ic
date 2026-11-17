@@ -20,7 +20,7 @@ def declare(project, limits):
 
 
 @pytest.fixture
-def native_route(tmp_path):
+def native_route(tmp_path, request):
     cli = shutil.which('openroad')
     assert cli is not None, 'The selected stock EDA image must provide OpenROAD'
     directory = tmp_path / 'native route'
@@ -46,12 +46,13 @@ END M1
 END LIBRARY
 """)
     definition = directory / 'routed.def'
+    length_dbu = getattr(request, "param", 100000)
     definition.write_text("""VERSION 5.8 ;
 DIVIDERCHAR "/" ;
 BUSBITCHARS "[]" ;
 DESIGN neutral_routes ;
 UNITS DISTANCE MICRONS 1000 ;
-DIEAREA ( 0 0 ) ( 120000 120000 ) ;
+DIEAREA ( 0 0 ) ( 1200000 1200000 ) ;
 COMPONENTS 0 ;
 END COMPONENTS
 PINS 4 ;
@@ -69,7 +70,7 @@ NETS 2 ;
 - missing_route ( PIN c ) ( PIN d ) ;
 END NETS
 END DESIGN
-""")
+""".replace("101000", str(1000 + length_dbu)))
     odb = directory / 'routed.odb'
     script = directory / 'build.tcl'
     script.write_text(f'read_lef {{{lef}}}\nread_def {{{definition}}}\nwrite_db {{{odb}}}\nexit\n')
@@ -120,3 +121,12 @@ def test_completed_execution_publishes_actual_route_report(tmp_path, monkeypatch
     monkeypatch.setattr(producer, '_route_measurements', lambda *args: routes, raising=False)
     report = execute_report(stand_in=stand_in)
     assert report.get('route_measurements') == ([] if stand_in else routes)
+
+
+@pytest.mark.parametrize('native_route', [1000005, 1000015], indirect=True)
+def test_native_report_keeps_database_precision(tmp_path, native_route, request):
+    cli, odb, directory = native_route
+    declare(tmp_path, {'sense': {'max': 2000}})
+    routes = producer._route_measurements(tmp_path, odb, directory, cli)
+    expected = request.node.callspec.params['native_route'] / 1000
+    assert routes == [{'net': 'sense', 'length_um': expected}]
