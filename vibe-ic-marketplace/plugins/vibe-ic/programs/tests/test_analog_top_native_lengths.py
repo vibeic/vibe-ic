@@ -81,9 +81,9 @@ END DESIGN
 
 @pytest.mark.parametrize('maximum,expected', [(150, 'PASS'), (50, 'FAIL')])
 def test_actual_native_length_reaches_existing_bounds(tmp_path, native_route, maximum, expected):
-    cli, odb, directory = native_route
+    _, odb, directory = native_route
     declare(tmp_path, {'sense': {'max': maximum}})
-    routes = producer._route_measurements(tmp_path, odb, directory, cli)
+    routes = producer._route_measurements(tmp_path, odb, directory)
     assert routes == [{'net': 'sense', 'length_um': 100.0}]
     measured = _a18_metrics(tmp_path, {'route_measurements': routes})
     assert measured['metrics']['analog_sensitive_route_constraints']['status'] == expected
@@ -92,24 +92,21 @@ def test_actual_native_length_reaches_existing_bounds(tmp_path, native_route, ma
 @pytest.mark.parametrize('limits', [{'missing_route': {'max': 150}},
                                   {'sense': {'max': 150}, 'missing_route': {'max': 150}}])
 def test_unrouted_required_net_never_becomes_zero_length(tmp_path, native_route, limits):
-    cli, odb, directory = native_route
+    _, odb, directory = native_route
     declare(tmp_path, limits)
-    routes = producer._route_measurements(tmp_path, odb, directory, cli)
+    routes = producer._route_measurements(tmp_path, odb, directory)
     assert all(row['net'] != 'missing_route' for row in routes)
     measured = _a18_metrics(tmp_path, {'route_measurements': routes})
     assert measured['metrics']['analog_sensitive_route_constraints']['status'] == 'NOT_MEASURED'
 
 
 def test_absent_bounds_preserve_unmeasured_behavior(tmp_path):
-    assert producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path,
-                                        '/no-native-command-should-run') == []
+    assert producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path) == []
 
 
-def test_native_tool_failure_cannot_publish_a_measurement(tmp_path):
-    cli = shutil.which('openroad')
-    assert cli is not None
+def test_absent_native_database_cannot_publish_a_measurement(tmp_path):
     declare(tmp_path, {'sense': {'max': 150}})
-    routes = producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path, cli)
+    routes = producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path)
     assert routes == []
     measured = _a18_metrics(tmp_path, {'route_measurements': routes})
     assert measured['metrics']['analog_sensitive_route_constraints']['status'] == 'NOT_MEASURED'
@@ -125,8 +122,8 @@ def test_completed_execution_publishes_actual_route_report(tmp_path, monkeypatch
 
 @pytest.mark.parametrize('native_route', [1000005, 1000015], indirect=True)
 def test_native_report_keeps_database_precision(tmp_path, native_route, request):
-    cli, odb, directory = native_route
+    _, odb, directory = native_route
     declare(tmp_path, {'sense': {'max': 2000}})
-    routes = producer._route_measurements(tmp_path, odb, directory, cli)
+    routes = producer._route_measurements(tmp_path, odb, directory)
     expected = request.node.callspec.params['native_route'] / 1000
     assert routes == [{'net': 'sense', 'length_um': expected}]

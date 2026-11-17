@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import vibeic_temp as tempfile
 
@@ -27,38 +25,22 @@ STEPS = (
 RUN_RECORD = "reports/phase3/analog_macro_top_run.json"
 
 
-def _route_measurements(project, odb_path, directory, openroad):
+def _route_measurements(project, odb_path, directory):
     declaration = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
     limits = json.loads(declaration.read_text()).get("limits", {}) if declaration.is_file() else {}
-    if not isinstance(limits, dict) or not limits:
+    if not isinstance(limits, dict) or not limits or not Path(odb_path).is_file():
         return []
-    report = directory / "native-route-lengths.txt"
-    script = directory / "native-route-lengths.tcl"
-    script.write_text(f"""read_db {{{odb_path}}}
-set block [ord::get_db_block]
-set report {{{report}}}
-grt::create_wl_report_file $report 0
-foreach net [$block getNets] {{
-    if {{[$net getSigType] != "POWER" && [$net getSigType] != "GROUND" && ![$net isSpecial]}} {{
-        grt::report_net_wire_length $net 0 1 0 $report
-    }}
-}}
-exit
-""")
-    with (directory / "native-route-lengths.log").open("w") as log:
-        result = subprocess.run([openroad, "-exit", str(script)], stdout=log,
-                                stderr=subprocess.STDOUT)
-    if result.returncode or not report.is_file():
-        return []
+    import odb
+    db = odb.dbDatabase.create()
+    odb.read_db(db, str(odb_path))
+    block = db.getChip().getBlock()
     rows = []
-    for line in report.read_text().splitlines():
-        if not line.startswith("drt: "):
-            continue
-        name, length, _pins = line[5:].rsplit(None, 2)
-        if name in limits:
-            value = float(length)
-            if math.isfinite(value) and value >= 0:
-                rows.append({"net": name, "length_um": value})
+    for net in block.getNets():
+        wire = net.getWire()
+        if (net.getName() in limits and wire is not None and not net.isSpecial()
+                and net.getSigType() not in ("POWER", "GROUND")):
+            rows.append({"net": net.getName(), "length_um": block.dbuToMicrons(wire.getLength())})
+    write_json(directory / "native-route-lengths.json", rows)
     return rows
 
 
@@ -120,8 +102,8 @@ def execute(project, state_dir=None):
                        _force_run_dir=run_dir)
     # Routing can alter contacts; verify the actual final database as well.
     pdn.check(state[DesignFormat.ODB], intent["rails"], run_dir, AnalogMacroPDN.get_openroad_path())
-    routes = ([] if generated.get("stand_in", False) else _route_measurements(
-        project, state[DesignFormat.ODB], Path(run_dir), AnalogMacroPDN.get_openroad_path()))
+    routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir))
+              if generated.get("stand_in", False) is False else [])
     pnr = project / "phase3/stage3/pnr"
     pnr.mkdir(parents=True, exist_ok=True)
     outputs = []
