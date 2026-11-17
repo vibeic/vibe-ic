@@ -54,3 +54,40 @@ def test_stalled_gmres_is_not_a_measurement(tmp_path):
     assert correlation.solver_not_converged(tmp_path).startswith('Error: not converging after 1000')
     (tmp_path / 'net__TOP' / 'TOP_FasterCap_Output.txt').write_text('Total time: 1s\n')
     assert correlation.solver_not_converged(tmp_path) is None
+
+
+def _rcx_step(tmp_path):
+    directory = tmp_path / 'openroad_rcx'
+    directory.mkdir()
+    (directory / 'state_out.json').write_text(
+        '{"def": "chip.def", "spef": {"nom_*": "chip.nom.spef"}}')
+    return directory, {'PDK': 'gf180mcuD', 'KLAYOUT_DEF_LAYER_MAP': 'pdk.map',
+                       'TECH_LEFS': {'nom_*': 'tech.lef'}}
+
+
+def test_search_trial_skips_the_solver(tmp_path, monkeypatch):
+    from flow_explore import SEARCH_TRIAL
+    directory, config = _rcx_step(tmp_path)
+    monkeypatch.setenv(SEARCH_TRIAL, 'trial-7')
+    monkeypatch.setattr(correlation, 'correlate', lambda cfg: pytest.fail('solver ran in a search trial'))
+    [observation] = correlation.observe(directory, config)['observations']
+    assert observation['status'] == 'NOT_MEASURED'
+    assert observation['reason'] == 'Not run in a search trial.'
+
+
+def test_normal_run_solves_with_the_step_thread_count(tmp_path, monkeypatch):
+    from flow_explore import SEARCH_TRIAL
+    directory, config = _rcx_step(tmp_path)
+    monkeypatch.delenv(SEARCH_TRIAL, raising=False)
+    monkeypatch.setenv('_OPENLANE_MAX_CORES', '6')
+    monkeypatch.setattr(correlation.shutil, 'which', lambda name: '/bin/' + name)
+    seen = {}
+
+    def solved(cfg):
+        seen.update(cfg)
+        return {'observations': {'clock': {'status': 'OBSERVED'}}}
+
+    monkeypatch.setattr(correlation, 'correlate', solved)
+    [observation] = correlation.observe(directory, config)['observations']
+    assert observation['status'] == 'OBSERVED'
+    assert seen['threads'] == 6 and seen['spef'] == {'nom_*': 'chip.nom.spef'}

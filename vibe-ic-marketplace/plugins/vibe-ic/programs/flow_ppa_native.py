@@ -101,7 +101,12 @@ def imported_trial(reference_project, output, name, source, backend, config):
         copy_project(reference_project, project)
         prepared = prepare_import(source, project / "work/flow/imported", backend=backend)
         route = _load(Path(reference_project) / "reports/flow_engine.json").get("route")
-        measure_import(project, prepared, config=config, route=route)
+        from flow_explore import SEARCH_TRIAL
+        os.environ[SEARCH_TRIAL] = name
+        try:
+            measure_import(project, prepared, config=config, route=route)
+        finally:
+            os.environ.pop(SEARCH_TRIAL, None)
         report = _load(project / "reports/flow_engine.json")
         row.update(metrics=report["native_metrics"], resolved_settings=report["config"],
                    rows=[{"name": step["name"], "status": step["status"]} for step in report["steps"]],

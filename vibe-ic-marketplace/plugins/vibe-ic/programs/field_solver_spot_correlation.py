@@ -175,7 +175,7 @@ def correlate(cfg):
                   'labelled_shapes': len(netshapes[net]), 'status': 'NOT_MEASURED'}
         results['observations'][role] = record
         command = ['kpex', '--pdk', cfg['pdk'], '--gds', str(path), '--cell', 'TOP',
-                   '--fastercap', '--threads', '1', '--out_dir', str(out/role)]
+                   '--fastercap', '--threads', str(cfg.get('threads', 1)), '--out_dir', str(out/role)]
         record['command'] = command
         stream = (out/f'{role}.log').open('w')
         running[role] = (subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
@@ -217,6 +217,11 @@ def observe(directory, config, *, project=None):
     SPEFs as an observation. It never changes the step verdict."""
     directory = Path(directory)
     reason, results, started = None, None, time.perf_counter()
+    from flow_explore import SEARCH_TRIAL
+    if os.environ.get(SEARCH_TRIAL):
+        return {'observations': [{'metric': 'field_solver_spot_correlation', 'limit': None, 'operator': None,
+                                  'status': 'NOT_MEASURED', 'reason': 'Not run in a search trial.', 'values': {}}],
+                'detail': 'Field-solver correlation not run in a search trial.'}
     try:
         state = json.loads((directory / 'state_out.json').read_text())
         pdk = config.get('PDK')
@@ -236,6 +241,8 @@ def observe(directory, config, *, project=None):
         else:
             results = correlate({'def': state['def'], 'spef': state['spef'], 'lefs': [l for l in lefs if l],
                                  'map': maps[0], 'pdk': pdk, 'halo_um': 2,
+                                 # The thread count the step gives its other native tools.
+                                 'threads': int(os.environ.get('_OPENLANE_MAX_CORES') or 1),
                                  'out': str(directory.parent / 'field_solver_correlation')})
     except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
         reason = f'Field-solver correlation could not run: {exc}'
