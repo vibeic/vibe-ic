@@ -180,3 +180,44 @@ def test_native_reset_ports_are_scoped_to_selected_top(tmp_path, typo_only, defe
     else:
         assert row["reset"]["levels"] == {"rst_n": 0}
         assert "OUT OF THIS PROOF SCOPE" in result["detail"]
+
+
+@pytest.mark.parametrize("declaration, bus, conflict, diagnostic", [
+    ("aux_rts_n", False, False, "possible top input aux_rst_n"),
+    ("AUX_RST_N", False, False, "possible top input aux_rst_n"),
+    ("aux_rst_n[2]", True, False, "indexed reset of top input aux_rst_n"),
+    ("aux_rst_n[2]", True, True, "indexed reset of top input aux_rst_n"),
+])
+def test_native_ambiguous_second_reset_refuses_proof(
+    tmp_path, declaration, bus, conflict, diagnostic,
+):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    port = "input [3:2] aux_rst_n" if bus else "input aux_rst_n"
+    bit = "aux_rst_n[2]" if bus else "aux_rst_n"
+    rtl.write_text(f"""
+module dut(input clk, rst_n, d, {port}, output q);
+  reg state;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) state <= 0; else state <= d;
+  assign q = !{bit} ? 1'b0 : state;
+endmodule
+""")
+    path = tmp_path / "phase1/generated_docs/L8_TIMING_WAVEFORM.json"
+    document = json.loads(path.read_text())
+    resets = document["clock_and_reset_waveform"]["resets"]
+    resets.append({"name": declaration, "polarity": "active_high" if conflict else "active_low"})
+    if conflict:
+        resets.append({"name": "aux_rst_n", "polarity": "active_low"})
+    path.write_text(json.dumps(document))
+    work = tmp_path / "native"
+    work.mkdir()
+
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+
+    assert result["row"]["status"] == "NOT_MEASURED", result
+    assert declaration in result["detail"] and diagnostic in result["detail"]
+    assert not (work / "x_after_reset/x_after_reset.sby").exists()
