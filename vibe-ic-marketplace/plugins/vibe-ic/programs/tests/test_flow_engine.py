@@ -826,3 +826,68 @@ def test_default_ic_release_preserves_explicit_precheck_window(tmp_path, boundar
     assert [row["name"] for row in selected] == ["tapeout_precheck"]
     with pytest.raises(ValueError, match="outside the Router-selected window"):
         engine.select_steps(table, explicit, features, None, "38")
+
+
+@pytest.mark.parametrize("native_status,code,expected", [
+    ("PASS", 0, "PASS"), ("FAIL", 1, "FAIL"),
+    ("NOT_MEASURED", 2, "NOT_MEASURED"),
+])
+def test_characterized_views_without_schematic_correlation_keep_native_verdict(
+        tmp_path, native_status, code, expected):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_characterized_views")
+    metrics = {"block": {"native_measurement": "phase3/analog/block/a8_measurement.json"}}
+    native = engine.ToolResult(True, code, metrics, native_steps=[{
+        "name": "A17.block", "ran": True, "status": native_status, "exit_code": code}])
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {},
+                                {"analog_physical": True}, elapsed=0)
+    assert result["status"] == expected
+    observation = next(item for item in result["observations"]
+                       if item["metric"] == "postlayout_view_correlation")
+    assert observation["status"] == "NOT_MEASURED"
+    assert observation["values"] == {} and observation["limit"] is None
+    assert "not measured: no pre-layout characterized view" in observation["reason"]
+    assert result["metrics"] == []
+    assert result["native_metrics"] == metrics
+
+
+@pytest.mark.parametrize("bound,ratios,expected", [
+    (None, {"rise.delay": 1.25, "fall.delay": 1.05}, "PASS"),
+    ({"max": 1.1}, {"rise.delay": 1.05, "fall.delay": 1.02}, "PASS"),
+    ({"max": 1.1}, {"rise.delay": 1.25, "fall.delay": 1.02}, "FAIL"),
+    ({"max": 1.1}, {}, "NOT_MEASURED"),
+])
+def test_characterized_view_ratios_check_only_a_document_declared_limit(
+        tmp_path, bound, ratios, expected):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_characterized_views")
+    if bound is not None:
+        docs = tmp_path / "phase1/generated_docs"
+        docs.mkdir(parents=True)
+        (docs / "L5_ADI_SPEC.json").write_text(json.dumps({
+            "analog_blocks": [{"specs": {"postlayout_view_correlation": bound}}]}))
+    metrics = {f"postlayout_view_correlation.block.bit_out.{arc}": value
+               for arc, value in ratios.items()}
+    native = engine.ToolResult(True, 0, metrics, native_steps=[{
+        "name": "A17.block", "ran": True, "status": "PASS", "exit_code": 0}])
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {},
+                                {"analog_physical": True}, elapsed=0)
+    assert result["status"] == expected
+    observation = next(item for item in result["observations"]
+                       if item["metric"] == "postlayout_view_correlation")
+    assert observation["values"] == metrics
+    assert observation["limit"] == bound
+    assert result["native_metrics"] == metrics
+    if bound is None:
+        assert result["metrics"] == []
+    else:
+        assert result["metrics"]
+        assert all(item["limit"] == bound for item in result["metrics"])
+
+
+def test_characterized_views_remain_unselected_without_analog_macros(tmp_path):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_characterized_views")
+    result = execute(tmp_path, [row])
+    assert result["selected"] == 0 and result["steps"] == []
+    assert result["not_selected"][0]["name"] == "analog_characterized_views"
