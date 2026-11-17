@@ -142,7 +142,7 @@ def cells(pads, tap_pins, clocks):
     result, unsupported = [], []
     for instance, pad in pads.items():
         port = pad.get("port")
-        if port is None or port in tap_pins.values():
+        if port is None or pad.get("supply_connections") or port in tap_pins.values():
             continue
         direction = pad.get("direction")
         if direction not in ("input", "output"):

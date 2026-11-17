@@ -40,8 +40,8 @@ PADS = {
     "u_tdi": {"port": "tdi", "direction": "input", "core_pin": "Y"},
     "u_tdo": {"port": "tdo", "direction": "output", "core_pin": "A"},
     "u_trst": {"port": "trst_n", "direction": "input", "core_pin": "Y"},
-    "u_vdd": {"direction": "inout", "power_connections": {"VDD": "VDD"}},
-    "u_vss": {"direction": "inout", "power_connections": {"VSS": "VSS"}},
+    "u_vdd": {"port": "VDD", "direction": "inout", "supply_connections": {"VDD": "VDD"}, "is_supply_pad": True},
+    "u_vss": {"port": "VSS", "direction": "inout", "supply_connections": {"VSS": "VSS"}, "is_supply_pad": True},
 }
 
 
@@ -91,7 +91,7 @@ def test_l20_carries_the_declared_tap(tmp_path):
 
 def test_bsdl_round_trip_matches_register(tmp_path):
     tap, register, unsupported, text = described(tmp_path)
-    assert unsupported == ["VDD (u_vdd: inout)", "VSS (u_vss: inout)"] or not unsupported
+    assert not unsupported
     info = bsc.read_bsdl(text)
     assert info["idcode"] == tap["idcode"]
     assert [cell["port"] for cell in info["cells"]] == [cell["port"] for cell in register]
