@@ -665,3 +665,20 @@ A native cover model can prune data that its cover predicates do not use.
 Cite the unbounded proof for redaction and the covers for transaction feasibility;
 never infer a concrete payload from unknown waveform bits. Keep assumptions and
 configuration explicit, and do not transfer results between different RTL profiles.
+
+## Captured rule — use native simulation for witness output
+
+A solver can reach a cover or find an induction trace before spending its run
+budget exporting a waveform. Read the native log's reached step and last export
+action before changing a property or bound. For an SBY SMT engine, the native
+`vcd_sim on` setting in `[options]` sends its Yosys witness to Yosys `sim` for waveform
+generation instead of querying every VCD signal from the solver. Keep the model,
+properties, reset, clocks, assumptions and bounds unchanged. An SMT-only deck
+must omit AIG-specific options such as `aigsmt`.
+
+When earlier targets are already measured, retain their original deck and results
+and search only the unmeasured targets in an additional scoped task. Do not waive
+or remove a target from the original obligation set. Read the native terminal
+status, exact cover IDs and complete witness output. A reached cover is feasibility
+evidence; an induction trace is not an initialized counterexample, and neither
+establishes a whole-design safety proof.
