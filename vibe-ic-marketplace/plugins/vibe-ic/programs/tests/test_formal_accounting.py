@@ -175,3 +175,41 @@ def test_an_induction_step_failure_is_not_a_refutation(tmp_path):
     result = account(project, [task])
     assert result["assertions"]["per_property"] == {"a_reset": "UNKNOWN", "h_state": "REFUTED"}
     assert result["assertions"]["counterexample_frames"] == {"h_state": 11}
+
+
+def test_native_safety_pass_does_not_claim_nonvacuity_without_an_antecedent_target(tmp_path):
+    from formal_accounting import summary
+    project = _project(tmp_path, "Prove that the guarded output is correct.")
+    task = _sby_task(tmp_path / "run/prove", "prove", 8, "abc pdr",
+                     [("a_guard", "ASSERT", "PASS")])
+    result = account(project, [task])
+    assert result["assertions"]["per_property"]["a_guard"] == "PROVEN"
+    qualification = result["assertions"]["non_vacuity"]["a_guard"]
+    assert qualification["status"] == "NOT_MEASURED"
+    assert qualification["enable_covers"] == []
+    assert "antecedent" in qualification["reason"]
+    assert "Non-vacuity NOT_MEASURED" in summary(result)
+
+
+def test_enable_coverage_keeps_its_engine_and_bound_without_becoming_antecedent_coverage(tmp_path):
+    project = _project(tmp_path, "Prove that the guarded output is correct.")
+    task = _sby_task(tmp_path / "run/prove", "prove", 8, "abc pdr",
+                     [("a_guard", "ASSERT", "PASS")])
+    cover = tmp_path / "run/prove/cover"
+    _sby_task(cover, "cover", 8, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
+    result = account(project, [task])
+    qualification = result["assertions"]["non_vacuity"]["a_guard"]
+    assert qualification["status"] == "NOT_MEASURED"
+    assert qualification["enable_covers"] == [{
+        "task": "h.sby:prove", "cover": "h.enable_cover", "status": "FAIL",
+        "depth": 8, "engines": ["smtbmc yices"]}]
+    assert "bounded" in qualification["reason"]
+    _sby_task(tmp_path / "second/prove", "prove", 32, "abc pdr", [("a_guard", "ASSERT", "PASS")])
+    later = _sby_task(tmp_path / "second/prove/cover", "cover", 32, "smtbmc yices",
+                      [("enable_cover", "COVER", "PASS")])
+    later["output"] = tmp_path / "second/prove"
+    result = account(project, [task, later])
+    qualification = result["assertions"]["non_vacuity"]["a_guard"]
+    assert qualification["status"] == "NOT_MEASURED"
+    assert {row["depth"] for row in qualification["enable_covers"]} == {8, 32}
+    assert {row["status"] for row in qualification["enable_covers"]} == {"FAIL", "PASS"}
