@@ -119,3 +119,33 @@ def test_survey_layer_map_and_report_boxes_are_read(tmp_path):
                    "<item><category>x</category><values><value>box: (10,20;10.05,20.05)</value></values></item>"
                    "</items></report-database>")
     assert report_boxes(str(rdb)) == [(1.4, 2.0, 1.5, 2.3), (10.0, 20.0, 10.05, 20.05)]
+
+
+@pytest.mark.parametrize("layer,expected", [("lower", 1), ("cut", 1), ("upper", 1),
+                                           ("unrelated", 0), (None, 1)])
+def test_native_marker_implicates_only_a_layer_the_candidate_touches(tmp_path, layer, expected):
+    import subprocess
+    report = tmp_path / "router.rpt"
+    suffix = "" if layer is None else " on Layer " + layer
+    report.write_text("violation type: Metal Spacing\n"
+                      "bbox = (0.0, 0.0) - (0.1, 0.1)" + suffix + "\n")
+    script = tmp_path / "marker.tcl"
+    script.write_text("source {" + str(PLUGIN / "redundant_vias.tcl") + "}\n" + r'''
+proc candidate {method} {
+    if {$method eq "getBoxes"} { return {lower_shape cut_shape upper_shape} }
+    if {$method eq "getBBox"} { return bounds }
+    error "unexpected candidate method $method"
+}
+foreach layer {lower cut upper} {
+    proc ${layer}_shape {method} [format {return %s_layer} $layer]
+    proc ${layer}_layer {method} [format {return %s} $layer]
+}
+proc bounds {method} {
+    if {$method in {xMin yMin}} { return -100 }
+    if {$method in {xMax yMax}} { return 100 }
+    error "unexpected bounds method $method"
+}
+''' + "set marker [lindex [rv_markers {" + str(report) + "}] 0]\n"
+        + "puts [rv_touches $marker candidate 0 0 1000 0.46]\n")
+    run = subprocess.run(["tclsh", str(script)], text=True, capture_output=True, check=True)
+    assert run.stdout.strip() == str(expected), run.stdout + run.stderr
