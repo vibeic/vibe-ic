@@ -670,11 +670,14 @@ def _nominal_condition(point, conversion, declared):
 
     deck = Path(point["native_inputs"]["deck"]["path"])
     text = deck.read_text()
-    _, files = _statistical_closure(Path(point["project"]), deck.resolve(), None)
-    sections = sorted({(Path(row["path"]).name.casefold(), row["section"].casefold())
-                       for row in files if row["section"] is not None})
-    expected_sections = sorted((name.casefold(), section.casefold())
-                               for name, section in declared["model_sections"].items())
+    project = Path(point["project"]).resolve()
+    _, files = _statistical_closure(project, deck.resolve(), None)
+    sections = sorted((row["path"], row["section"].casefold())
+                      for row in files if row["section"] is not None)
+    expected_sections = sorted((str((project / path).resolve()), section.casefold())
+                               for path, section in declared["model_sections"].items())
+    if len(dict(expected_sections)) != len(expected_sections):
+        raise ValueError("nominal model declaration repeats a resolved library path")
     if not expected_sections or sections != expected_sections:
         raise ValueError(f"model sections {sections!r} differ from {expected_sections!r}")
     clock = enob_check.sample_clock_card(text)
