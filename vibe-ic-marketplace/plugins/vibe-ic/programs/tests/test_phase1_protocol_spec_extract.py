@@ -1,5 +1,6 @@
 """Unit tests for `phase1_protocol_spec_extract.py`."""
 import importlib
+import pytest
 import json
 
 from _shipped_version import shipped_plugin_version  # noqa: E402  (#800)
@@ -318,13 +319,45 @@ class TestDriver:
             f"v{shipped_plugin_version()}")
 
 
-def test_a_captioned_table_longer_than_the_body_window_is_recorded_not_cut_silently():
-    rows = [f"    0b{n:06b}  ENCODING_{n}" for n in range(40)]
-    text = "Table A3-1 Example encoding\n" + "\n".join(rows) + "\nTable A3-2 Other values\n    0b0  OFF\n"
+def test_captioned_table_reads_every_row_until_the_next_caption():
+    rows = [f"0b{n:06b}  ENCODING_{n}" for n in range(40)]
+    text = "Table A3-1 Example encoding\n" + "\n".join(rows) + "\nTable A3-2 Other values\n0b0  OFF\n"
     out = mod.extract_l15_encoding_tables(text)
     long_table, short_table = out["fields"]["tables"][:2]
-    assert len(long_table["rows"]) == 29
-    assert long_table["body_window"]["cap_lines"] == 29
-    assert long_table["body_window"]["lines_not_read"] == 11
-    assert "may be longer" in long_table["body_window"]["reason"]
-    assert short_table["body_window"]["lines_not_read"] == 0
+    assert long_table["rows"] == rows
+    assert short_table["rows"] == ["0b0  OFF"]
+
+
+def test_captioned_table_reads_to_eof_with_blank_lines():
+    rows = [f"0b{n:06b}  ENCODING_{n}" for n in range(40)]
+    text = "Table A3-1 Example encoding\n" + "\n\n".join(rows)
+    out = mod.extract_l15_encoding_tables(text)
+    assert out["fields"]["tables"][0]["rows"] == rows
+
+
+@pytest.mark.parametrize("following", [
+    "\n# Following section\nThis narrative is not a table row.\n",
+    "\nThis narrative is not a table row.\n",
+    "# Following section\nThis narrative is not a table row.\n",
+])
+def test_captioned_table_stops_at_following_text_in_generated_l15(tmp_path, following):
+    docs = tmp_path / "phase1" / "generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L15_ENCODING_TABLES.json").write_text(json.dumps({"applicability": "APPLICABLE"}))
+    rows = [f"0b{n:06b}  ENCODING_{n}" for n in range(40)]
+    text = "Table A3-1 Example encoding\n" + "\n".join(rows) + "\n" + following
+    text += "Table A3-2 Other values\n0b0  OFF\n"
+    mod.fill_skeletons(tmp_path, text)
+    result = json.loads((docs / "L15_ENCODING_TABLES.json").read_text())
+    long_table, short_table = result["fields"]["tables"][:2]
+    assert (long_table["table_id"], long_table["name"]) == ("Table A3-1", "Example encoding")
+    assert long_table["rows"] == rows
+    assert (short_table["table_id"], short_table["name"], short_table["rows"]) == ("Table A3-2", "Other values", ["0b0  OFF"])
+
+
+def test_captioned_columnar_rows_survive_blank_lines_without_trailing_prose():
+    rows = [f"{n}  VALUE_{n}  Meaning {n}" for n in range(40)]
+    text = "Table A3-1 Example values\n\n" + "\n\n".join(rows)
+    text += "\n\nThis paragraph is outside the table.\n"
+    result = mod.extract_l15_encoding_tables(text)
+    assert result["fields"]["tables"][0]["rows"] == rows
