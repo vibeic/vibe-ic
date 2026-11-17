@@ -362,3 +362,21 @@ Inspect the native simulator transcript and the bench sequence together: all
 check outcomes must precede the marker. A transcript with five completed checks,
 three misses and `pass=2/5` remains a failure even though it reached completion.
 Use the existing producer and consumer convention; add no second marker or gate.
+
+## Captured rule — A round trip establishes its checked relation
+
+When the input requires a reversible procedure, exercising both operations and
+recovering the original input can establish that relation. Comparing related
+outputs from the same implementation is a self-consistency check, not an
+independent expected result. Keep those claims separate from known-answer or
+standard-conformance claims even when native coverage meets its original bounds.
+Preserve the independent vectors and their checks alongside the added procedure.
+
+Read the input's required comparisons and the native transcript to identify what
+was actually checked. A missing independent expected value is not permission to
+invent one or take it from DUT output. Report any required independent comparison
+as unmeasured until an input-authorized independent model or vector supplies it.
+Retain useful input-required relational checks with their narrower scope. A control
+that breaks the required relation must reach a native comparison failure.
+Procedure completion and a successful round trip alone do not close an unmet
+independent-conformance obligation.
