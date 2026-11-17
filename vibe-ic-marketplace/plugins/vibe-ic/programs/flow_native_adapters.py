@@ -726,7 +726,7 @@ def clock_model_of_netlist(modules):
         elif kind in {"$check", "$assert", "$assume", "$cover", "$live", "$fair"}:
             checks.append(cell)
         elif (re.search(r"ff|dlatch|\$sr$|\$mem|anyinit", kind, re.I) and not kind.startswith("$_")) or (
-                kind.startswith("$_") and re.search(r"DFF|LATCH|SR_", kind)):
+                kind.startswith("$_") and re.search(r"FF|LATCH|SR_", kind)):
             other.add(kind)
     if other:
         # (2) global-clock ($ff, $anyinit: e.g. step counters), asynchronous,
