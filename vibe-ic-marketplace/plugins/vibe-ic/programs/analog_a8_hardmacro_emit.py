@@ -794,7 +794,7 @@ def _delivered_measurement_deck(project: Path, block: str, extracted: Path,
         if not rail_nodes.intersection((positive.casefold(), negative.casefold())):
             continue
         bias, selection = op_supply_bias(value)
-        if bias is not None:
+        if operating_point and bias is not None:
             # Remove the waveform from this OP-only view: native OPtran
             # fallback must not select the power-on time-zero voltage.
             cards[index] = f"{source} {positive} {negative} dc {bias}"
