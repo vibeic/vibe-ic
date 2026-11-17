@@ -291,8 +291,11 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "}"]
         else:
             lines += ["read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"])]
+        instance_report = directory / "instance-power.json"
         lines += ['puts "POWER_ANALYSIS_MODE: vector_vcd"',
-                 "report_activity_annotation -report_annotated", "report_power -digits 9"]
+                 "report_activity_annotation -report_annotated", "report_power -digits 9",
+                 "report_power -instances [sta::network_leaf_instances] -digits 12 -format json > "
+                 + _word(instance_report)]
         script.write_text("if {[catch {\n" + "\n".join(lines)
                           + "\n} error]} {puts stderr $error; exit 1}\n")
         completed = commands.run(["sta", "-no_init", "-exit", script])
@@ -300,6 +303,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         report = directory / "power.rpt"
         report.write_text(text)
         reports = [script, report, directory / "activity" / sim_activity_dump.MANIFEST]
+        if instance_report.is_file():
+            reports.append(instance_report)
         if completed.returncode or re.search(r"^Error(?:\s+\d+)?:", text, re.M):
             return result("FAIL", "Native OpenSTA activity/power command failed.", reports=reports)
         parsed = parse_power_report(text)
