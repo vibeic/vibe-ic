@@ -210,6 +210,29 @@
         ],
         "convention": null,
         "question": "What is the maximum total power the chip may draw, and under which operating conditions?"
+      },
+      "dft_intent": {
+        "routes": [
+          "ic",
+          "ip"
+        ],
+        "consumers": [
+          "dft_architecture_and_insertion",
+          "post_dft_optimization",
+          "early_transition_atpg",
+          "physical_scan_stitching",
+          "path_delay_atpg",
+          "small_delay_defect_atpg",
+          "final_test_patterns_and_test_activity",
+          "final_test_pattern_replay"
+        ],
+        "convention": null,
+        "values": [
+          "scan_required",
+          "no_dft",
+          "planned_unmeasured"
+        ],
+        "question": "Is scan (design-for-test insertion) part of this revision: scan_required, no_dft, or planned but not measured in this revision?"
       }
     }
   }

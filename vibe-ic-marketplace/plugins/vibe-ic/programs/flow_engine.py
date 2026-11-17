@@ -263,7 +263,14 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                  or read_json(docs / "L8_RTL_CONSTANTS.json").get("clock_domains")))
         if features["requires_cts"]:
             sources["requires_cts"] = "L8 timing/RTL constants #/clock_domains"
-    if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "UNDETERMINED":
+    from signoff_inputs import ANSWERS_REL, answered_dft_intent
+    answered = answered_dft_intent(project) if features["ic"] or features["hard_ip"] else None
+    if answered:
+        for name in ("requires_dft", "requires_scan"):
+            features[name] = answered != "no_dft"
+            sources[name] = ANSWERS_REL + "#/answers/signoff_inputs/dft_intent"
+        explicit.update(("requires_dft", "requires_scan"))
+    elif layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "UNDETERMINED":
         for name in _DFT_FEATURES:
             features[name] = True
             sources[name] = "L20 intent UNDETERMINED: conservatively selected for NOT_MEASURED pending expert reading; not a declared fault model."
@@ -1075,8 +1082,12 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     features = design_features(project, route, table, sources=feature_sources)
     l20 = read_json(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json")
     dft_intent = l20.get("fields", l20)
-    dft_pending = dft_intent.get("dft_intent_status") == "UNDETERMINED"
+    from signoff_inputs import answered_dft_intent
+    dft_pending = (dft_intent.get("dft_intent_status") == "UNDETERMINED"
+                   and not (route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff", "ip_hardmacro"}
+                            and answered_dft_intent(project)))
     dft_reason = dft_intent.get("dft_intent_reason", "DFT intent requires Phase 1 expert reading.")
+    dft_reason += " Answer signoff input dft_intent to decide it."
     for record in dft_intent.get("dft_intent_evidence", []):
         citation = record.get("source", {})
         dft_reason += f" {citation.get('document', '')}:{citation.get('row_line', '')}: {record.get('literal', '')}"

@@ -139,6 +139,16 @@ def _optional_frame(frame):
                for match in _INTENT_OPTION_RE.finditer(frame))
 
 
+_DELIVERY_ONLY_RE = re.compile(
+    r"\b(?:packages?|packaging|bare[-\s]+dies?|chip[-\s]+on[-\s]+board|wire[-\s]?bond\w*|bond(?:ing)?\s+(?:map|pads?|diagram)"
+    r"|shuttle|slots?|gel[-\s]?pak|tape[-\s]+and[-\s]+reel|assembly)\b|封裝|封装|裸晶|打線|打线", re.I)
+
+
+def _delivery_only(text: str) -> bool:
+    """A sentence about package or die delivery, with no test topic, states no test intent."""
+    return bool(_DELIVERY_ONLY_RE.search(text)) and not _TEST_TOPIC_RE.search(text)
+
+
 def _unsettled_polarity(text: str) -> bool:
     clauses = _clauses(text)
     if _optional_frame(_leading_frame(clauses)):
@@ -323,7 +333,8 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             continue
         context = blocks[source["document"]]
         unresolved = [(sentence, citation) for sentence, citation in context
-                      if _open_test_intent(sentence) or _unsettled_polarity(sentence)]
+                      if not _delivery_only(sentence)
+                      and (_open_test_intent(sentence) or _unsettled_polarity(sentence))]
         if unresolved and not source.get("heading"):
             pending.append((text, source))
             contextual.extend(unresolved)
@@ -352,6 +363,9 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
             elif _INTENT_PENDING_RE.search(clause) or clause.rstrip().endswith(("?", "？")):
                 pending.append((text, source))
                 unsettled.append((text, source))
+            elif re.search(r"\b(?:if|unless|when|means|would)\b", clause[:_test_objects(clause)[0].start()], re.I):
+                # A consequence ("a low grade means the chip needs scan") states no current intent.
+                pending.append((text, source))
             elif _denied_test_claim(clause):
                 denied.append((text, source))
                 excluded.append((text, source))
@@ -368,7 +382,12 @@ def _production_scan(statements: List[Tuple[str, dict]], scanned: List[str],
     # Prose exclusions still prevent an example/optional table becoming DFT.
     if table_chains and not excluded:
         required.extend(("", chain["source"]) for chain in table_chains)
-    status = ("UNDETERMINED" if contextual or unsettled or required and denied
+    # An explicit denial of the test object settles the intent by itself,
+    # whatever other sentences leave open; a positive claim anywhere, or an
+    # unsettled clause in the denying sentence itself, still contradicts it.
+    clean_denial = bool(denied) and not any(record in pending or record in unsettled for record in denied)
+    status = ("NOT_REQUIRED" if clean_denial and not required
+              else "UNDETERMINED" if contextual or unsettled or required and denied
               else "REQUIRED" if required
               else "UNDETERMINED" if pending or not excluded
               else "NOT_REQUIRED")
