@@ -210,16 +210,39 @@ def _short(name: str) -> str:
     return re.sub(r"^\\", "", str(name).rsplit(".", 1)[-1])
 
 
+def _enable_cover_parents(cover_dir: Path) -> dict[str, str]:
+    """Recover assertion/cover links copied by Yosys into SBY's native model."""
+    try:
+        model = json.loads((cover_dir / "model/design.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    tagged = {}
+    for module in model.get("modules", []):
+        for sort in module.get("cell_sorts", []):
+            for cell in sort["cells"]:
+                tag = cell.get("attributes", {}).get("vibeic_enable_parent")
+                if tag is None:
+                    continue
+                flavor = cell.get("parameters", {}).get("FLAVOR")
+                group = tagged.setdefault(tag, {})
+                group.setdefault(flavor, []).append(f"{module['name']}.{cell['name']}")
+    return {group["cover"][0]: group["assert"][0] for group in tagged.values()
+            if len(group.get("assert", [])) == len(group.get("cover", [])) == 1}
+
+
 def account(project: Path, tasks: list[dict]) -> dict:
     """tasks: [{"task", "output" (Path), "config" (text), "model" (Path)}]."""
     per_task, verdicts, covers, assumptions = [], {}, {}, set()
     enables, sources, counterexamples, enable_checks = {}, {}, {}, {}
+    identities = {}
     for task in tasks:
         options = sby_options(task.get("config") or "")
         kind = proof_kind(options)
         properties = native_properties(task["output"])
         cover_dir = task["output"] / "cover"
         cover_properties = native_properties(cover_dir)
+        parents = _enable_cover_parents(cover_dir) if cover_properties else {}
+        native_assertions = {row["name"] for row in properties if row["kind"] == "ASSERT"}
         cover_options = (sby_options((cover_dir / "config.sby").read_text())
                          if (cover_dir / "config.sby").is_file() else options)
         assumed = model_assumptions(task["model"])
@@ -231,6 +254,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         for row in properties:
             name = _short(row["name"])
             if row["kind"] == "ASSERT":
+                identities.setdefault(name, set()).add(row["name"])
                 state = verdicts.setdefault(name, {"proven": False, "refuted": False, "bounded": []})
                 if row["status"] == "FAIL":
                     state["refuted"] = True
@@ -246,9 +270,11 @@ def account(project: Path, tasks: list[dict]) -> dict:
                     (row["status"], cover_options["depth"] or 20))
                 # The companion cover of an assertion's own enable shares its source.
                 enables.setdefault(row["src"], []).append(row["status"])
-                enable_checks.setdefault(row["src"], []).append({
-                    "task": task["task"], "cover": row["name"], "status": row["status"],
-                    "depth": cover_options["depth"] or 20, "engines": cover_options["engines"]})
+                parent = parents.get(row["name"])
+                if parent in native_assertions:
+                    enable_checks.setdefault(parent, []).append({
+                        "task": task["task"], "cover": row["name"], "status": row["status"],
+                        "depth": cover_options["depth"] or 20, "engines": cover_options["engines"]})
         for row in properties:
             if row["kind"] == "ASSERT" and row["status"] == "FAIL":
                 counterexamples[_short(row["name"])] = row.get("counterexample_frame")
@@ -277,12 +303,15 @@ def account(project: Path, tasks: list[dict]) -> dict:
 
     # Covering a check's EN is not a reachability test for an implication
     # encoded in A. Preserve the safety verdict and qualify non-vacuity.
+    attributed = {name: enable_checks.get(next(iter(native_names)), [])
+                  for name, native_names in identities.items() if len(native_names) == 1}
     non_vacuity = {name: {
         "status": "NOT_MEASURED",
         "reason": ("Native enable covers are bounded observations; no separate implication-antecedent "
                    "reachability result is associated with this predicate. Enable coverage alone "
-                   "does not establish non-vacuity."),
-        "enable_covers": enable_checks.get(sources.get(name), []),
+                   "does not establish non-vacuity."
+                   + ("" if attributed.get(name) else " No enable cover is uniquely linked to this predicate.")),
+        "enable_covers": attributed.get(name, []),
     } for name, status in assertions.items() if status == "PROVEN"}
 
     traces = property_traces(project)

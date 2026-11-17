@@ -130,6 +130,7 @@ def test_assertion_whose_enable_is_never_reached_is_vacuous(tmp_path):
     task = _sby_task(tmp_path / "run/prove", "prove", 20, "abc pdr", [("a_product", "ASSERT", "PASS")])
     cover = tmp_path / "run/prove/cover"
     _sby_task(cover, "cover", 20, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
+    _enable_links(cover, ("a_guard", "enable_cover", "1"))
     result = account(project, [task])
     assert result["assertions"]["enable_not_reached"] == ["a_product"]
     assert result["requirements"][0]["status"] == "ENABLE_NOT_REACHED"
@@ -191,12 +192,43 @@ def test_native_safety_pass_does_not_claim_nonvacuity_without_an_antecedent_targ
     assert "Non-vacuity NOT_MEASURED" in summary(result)
 
 
+def _enable_links(cover, *links):
+    model = cover / "model"
+    model.mkdir()
+    cells = [{"name": name, "parameters": {"FLAVOR": flavor},
+              "attributes": {"vibeic_enable_parent": tag}}
+             for parent, target, tag in links
+             for name, flavor in ((parent, "assert"), (target, "cover"))]
+    (model / "design.json").write_text(json.dumps({"modules": [
+        {"name": "h", "cell_sorts": [{"type": "$check", "cells": cells}]}]}))
+
+
+def test_same_source_guards_only_credit_their_own_native_covers(tmp_path):
+    project = _project(tmp_path, "Prove that the guarded output is correct.")
+    task = _sby_task(tmp_path / "run/prove", "prove", 8, "abc pdr",
+                     [("a_early", "ASSERT", "PASS"), ("a_late_", "ASSERT", "PASS")])
+    cover = task["output"] / "cover"
+    _sby_task(cover, "cover", 8, "smtbmc yices",
+              [("target17", "COVER", "PASS"), ("target18", "COVER", "FAIL")])
+    _enable_links(cover, ("a_early", "target17", "1"), ("a_late_", "target18", "2"))
+    nv = account(project, [task])["assertions"]["non_vacuity"]
+    assert [(c["cover"], c["status"]) for c in nv["a_early"]["enable_covers"]] == [("h.target17", "PASS")]
+    assert [(c["cover"], c["status"]) for c in nv["a_late_"]["enable_covers"]] == [("h.target18", "FAIL")]
+    model = cover / "model/design.json"
+    model.write_text(model.read_text().replace('"vibeic_enable_parent": "2"', '"vibeic_enable_parent": "1"'))
+    nv = account(project, [task])["assertions"]["non_vacuity"]
+    for name in ("a_early", "a_late_"):
+        assert nv[name]["enable_covers"] == []
+        assert "uniquely linked" in nv[name]["reason"]
+
+
 def test_enable_coverage_keeps_its_engine_and_bound_without_becoming_antecedent_coverage(tmp_path):
     project = _project(tmp_path, "Prove that the guarded output is correct.")
     task = _sby_task(tmp_path / "run/prove", "prove", 8, "abc pdr",
                      [("a_guard", "ASSERT", "PASS")])
     cover = tmp_path / "run/prove/cover"
     _sby_task(cover, "cover", 8, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
+    _enable_links(cover, ("a_guard", "enable_cover", "1"))
     result = account(project, [task])
     qualification = result["assertions"]["non_vacuity"]["a_guard"]
     assert qualification["status"] == "NOT_MEASURED"
@@ -207,6 +239,7 @@ def test_enable_coverage_keeps_its_engine_and_bound_without_becoming_antecedent_
     later = _sby_task(tmp_path / "second/prove", "prove", 32, "abc pdr", [("a_guard", "ASSERT", "PASS")])
     _sby_task(tmp_path / "second/prove/cover", "cover", 32, "smtbmc yices",
                       [("enable_cover", "COVER", "PASS")])
+    _enable_links(later["output"] / "cover", ("a_guard", "enable_cover", "1"))
     result = account(project, [task, later])
     qualification = result["assertions"]["non_vacuity"]["a_guard"]
     assert qualification["status"] == "NOT_MEASURED"
