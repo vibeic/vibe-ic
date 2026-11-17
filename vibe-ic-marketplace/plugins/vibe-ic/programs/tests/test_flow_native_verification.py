@@ -553,16 +553,17 @@ def test_formal_runs_native_cover_targets_without_inventing_absent_counts(tmp_pa
     table = json.loads((Path(__file__).resolve().parents[2] / "flow/steps.json").read_text())
     row = next(row for row in table["steps"] if row["name"] == "formal_verification")
     measured = flow_engine.measure(row["checks"], result["metrics"], {}, {"always": True, "has_digital": True}, tmp_path)
+    # A cover not reached within the task depth is bounded: not a verdict.
     assert flow_engine.evaluate(flow_engine.ToolResult(**result), measured) == (
-        "FAIL" if unreachable else "PASS"), result
+        "NOT_MEASURED" if unreachable else "PASS"), result
     if case == "plain":
         assert cover_rows == []
-        assert "vacuous_required_proofs" not in result["metrics"]
+        assert "cover_tasks_not_reached_within_depth" not in result["metrics"]
         assert "No native cover targets were present" in result["detail"]
     else:
         assert len(cover_rows) == 2, result
-        assert {row["status"] for row in cover_rows} == ({"FAIL"} if unreachable else {"PASS"}), result
-        assert result["metrics"]["vacuous_required_proofs"] == (2 if unreachable else 0)
+        assert {row["status"] for row in cover_rows} == ({"NOT_MEASURED"} if unreachable else {"PASS"}), result
+        assert result["metrics"]["cover_tasks_not_reached_within_depth"] == (2 if unreachable else 0)
     assert (harness.read_bytes(), deck.read_bytes()) == original
 
 
@@ -584,9 +585,9 @@ def test_formal_preserves_existing_native_cover_task(tmp_path, unreachable):
     output.mkdir()
     result = formal(tmp_path, output, {}, Commands(output))
     native = next(row for row in result["native_steps"] if row["name"] == "SymbiYosys.reach")
-    assert native["status"] == ("FAIL" if unreachable else "PASS"), result
+    assert native["status"] == ("NOT_MEASURED" if unreachable else "PASS"), result
     assert result["metrics"]["unproved_required_properties"] == 0
-    assert result["metrics"]["vacuous_required_proofs"] == (2 if unreachable else 0)
+    assert result["metrics"]["cover_tasks_not_reached_within_depth"] == (2 if unreachable else 0)
 
 
 @pytest.mark.parametrize("declared_top,proves_top", [("system", False), ("leaf", True)])

@@ -51,16 +51,38 @@ def native_properties(output: Path) -> list[dict]:
         return []
     connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
-        rows = connection.execute(
-            "SELECT p.id, p.hdlname, p.kind, p.src, "
-            "(SELECT s.status FROM task_property_status s WHERE s.task_property = p.id "
-            " ORDER BY s.id DESC LIMIT 1) FROM task_property p ORDER BY p.id").fetchall()
+        props = connection.execute("SELECT id, hdlname, kind, src FROM task_property ORDER BY id").fetchall()
+        statuses = connection.execute(
+            "SELECT s.task_property, s.status, s.data, t.engine_case FROM task_property_status s "
+            "LEFT JOIN task_trace t ON t.id = s.task_trace ORDER BY s.id").fetchall()
     except sqlite3.Error:
         return []
     finally:
         connection.close()
-    properties = [{"name": name, "kind": kind, "src": src, "status": status or "UNKNOWN"}
-                  for _, name, kind, src, status in rows]
+    seen: dict = {}
+    for prop, status, data, case in statuses:
+        seen.setdefault(prop, []).append((status, data, case))
+    properties = []
+    for prop, name, kind, src in props:
+        rows = seen.get(prop, [])
+        # A FAIL from k-induction's induction step comes with an induction
+        # trace that need not start in a reachable state: it is not a
+        # counterexample, only a proof that did not close.
+        refuting = [(data, case) for status, data, case in rows if status == "FAIL" and case != "induction"]
+        if refuting:
+            status = "FAIL"
+        elif any(status == "PASS" for status, _, _ in rows):
+            status = "PASS"
+        else:
+            status = "UNKNOWN"
+        row = {"name": name, "kind": kind, "src": src, "status": status}
+        if refuting:
+            try:
+                step = json.loads(refuting[-1][0] or "{}").get("step")
+            except ValueError:
+                step = None
+            row.update(counterexample_case=refuting[-1][1] or "engine", counterexample_frame=step)
+        properties.append(row)
     # An ABC engine without an SMT replay (`aigsmt none`) records no per-property
     # status on FAIL; it names the failing AIGER output and its frame, and the
     # model's witness map names the assertion behind that output.
@@ -211,8 +233,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
                 # The companion cover of an assertion's own enable shares its source.
                 enables.setdefault(row["src"], []).append(row["status"])
         for row in properties:
-            if row["kind"] == "ASSERT" and row.get("counterexample_frame") is not None:
-                counterexamples[_short(row["name"])] = row["counterexample_frame"]
+            if row["kind"] == "ASSERT" and row["status"] == "FAIL":
+                counterexamples[_short(row["name"])] = row.get("counterexample_frame")
             if row["kind"] == "ASSERT":
                 sources.setdefault(_short(row["name"]), row["src"])
 
@@ -225,7 +247,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
             return f"BOUNDED_{max(state['bounded'])}"
         return "UNKNOWN"
     assertions = {name: assertion_status(state) for name, state in sorted(verdicts.items())}
-    # An assertion whose enable is never reached holds vacuously.
+    # An assertion whose enable is not reached within the cover depth may be
+    # vacuous; within a bounded cover search that is an observation only.
     vacuous = sorted(name for name, src in sources.items()
                      if enables.get(src) and "PASS" not in enables[src] and "FAIL" in enables[src])
     cover_status = {}
@@ -253,7 +276,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         elif "REFUTED" in states:
             status = "REFUTED"
         elif any(name in vacuous for name in linked):
-            status = "VACUOUS"
+            status = "ENABLE_NOT_REACHED"
         elif all(state == "PROVEN" for state in states):
             status = "PROVEN"
         else:
@@ -270,7 +293,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
                        "bounded_only": counts(assertions.values(), "BOUNDED"),
                        "unknown": counts(assertions.values(), "UNKNOWN"),
                        "per_property": assertions,
-                       "vacuous": vacuous, "counterexample_frames": counterexamples},
+                       "enable_not_reached": vacuous, "counterexample_frames": counterexamples},
         "covers": {"reached": counts(cover_status.values(), "REACHED"),
                    "not_reached": counts(cover_status.values(), "NOT_REACHED"),
                    "unknown": counts(cover_status.values(), "UNKNOWN"),
@@ -295,7 +318,7 @@ def metrics(accounting: dict) -> dict:
         "formal_assertions_refuted": accounting["assertions"]["refuted"],
         "formal_assertions_bounded_only": accounting["assertions"]["bounded_only"],
         "formal_assertions_unknown": accounting["assertions"]["unknown"],
-        "formal_assertions_vacuous": len(accounting["assertions"]["vacuous"]),
+        "formal_assertions_enable_not_reached": len(accounting["assertions"]["enable_not_reached"]),
         "formal_covers_reached": accounting["covers"]["reached"],
         "formal_covers_not_reached": accounting["covers"]["not_reached"],
         "formal_assumptions": len(accounting["assumptions"]),

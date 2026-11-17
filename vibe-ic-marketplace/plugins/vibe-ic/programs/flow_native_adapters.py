@@ -14,6 +14,7 @@ import vibeic_temp as tempfile
 import time
 
 from formal_sampling_lemmas import expand_sby
+from formal_accounting import sby_options
 
 
 def _word(path):
@@ -597,6 +598,134 @@ def simulation(project, directory, tool, commands):
     return result
 
 
+
+def sby_budget_detail(word, config):
+    """Why a SymbiYosys task status is not a verdict, or None when it is one.
+
+    TIMEOUT means the run budget ran out; UNKNOWN means the engine did not close
+    the proof (an induction step that failed); a cover task's FAIL only says a
+    cover was not reached within the task's depth. None of these is a test result.
+    """
+    options = sby_options(config or "") if config else {"mode": "", "depth": None}
+    timeout = re.search(r"(?m)^timeout[ \t]+(\d+)", config or "")
+    if word == "TIMEOUT":
+        return f"run budget exhausted ({timeout[1] + ' s' if timeout else 'time'}): not a verdict"
+    if word == "UNKNOWN":
+        return "SymbiYosys returned UNKNOWN (proof not closed within the run budget): not a verdict"
+    if word == "FAIL" and options["mode"] == "cover":
+        return (f"covers not reached within depth {options['depth'] or 20} (run budget): not a verdict")
+    if not word:
+        return "SymbiYosys wrote no status: not a verdict"
+    return None
+
+_SINGLE_EDGE_FLOPS = {"$dff", "$dffe", "$sdff", "$sdffe", "$sdffce"}
+
+
+def _clock_model(commands, deck, cwd, task, work):
+    """Which SymbiYosys clock model the design's own netlist calls for.
+
+    Yosys builds the deck's own script up to `prep` and reports every cell.
+    The single-clock model is SymbiYosys's standard model when every flip-flop
+    is a synchronous one clocked by the same clock bit on the same edge, with no
+    asynchronous set/reset, latch or memory; otherwise `multiclock on` is kept.
+    """
+    resolved = commands.run(["sby", "--dumpcfg", deck, *([task] if task else [])], cwd=cwd)
+    if resolved is None or resolved.returncode:
+        return None, "the task configuration could not be resolved"
+    config = resolved.stdout
+    script = re.search(r"(?ms)^\[script\]\s*\n(.*?)(?=^\[|\Z)", config)
+    files = re.search(r"(?ms)^\[files\]\s*\n(.*?)(?=^\[|\Z)", config)
+    if not script or not files:
+        return None, "the task has no script or files"
+    source = work / "src"
+    shutil.rmtree(work, ignore_errors=True)
+    source.mkdir(parents=True)
+    for line in files[1].splitlines():
+        words = line.split()
+        if not words:
+            continue
+        origin = Path(words[-1]) if Path(words[-1]).is_absolute() else Path(cwd) / words[-1]
+        target = source / (words[0] if len(words) > 1 else Path(words[0]).name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if origin.is_file():
+            shutil.copyfile(origin, target)
+    lines = []
+    for line in script[1].splitlines():
+        if re.match(r"\s*prep\b", line):
+            break
+        lines.append(line)
+    netlist = work / "clock_model.json"
+    built = commands.run(["yosys", "-q", "-p", "; ".join([*lines, f"write_json {_word(netlist)}"])], cwd=source)
+    if built is None or built.returncode or not netlist.is_file():
+        return None, "Yosys could not build the deck's netlist"
+    return clock_model_of_netlist(json.loads(netlist.read_text()).get("modules", {}))
+
+
+
+def _number(value):
+    """A Yosys parameter as a number: JSON carries it as an int or as a bit
+    string whose width varies (`"1"` and `"000…0001"` are the same value)."""
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    return int(text, 2) if text and set(text) <= {"0", "1"} else text
+
+
+def clock_model_of_netlist(modules):
+    """Single-clock (True) or multiclock (False), and the deciding reason."""
+    # SymbiYosys with `multiclock off` runs `async2sync` and then
+    # `formalff -clk2ff`, which "replaces all clocked flip-flops with $ff
+    # cells that use the implicit global clock" and "assumes, without
+    # checking, that the design uses a single global clock"; one solver step
+    # is one clock edge. `multiclock on` runs `clk2fflogic` instead and keeps
+    # the clock a signal. The two models agree only when every condition
+    # below holds; each refusal names the condition that decided.
+    cells = [cell for module in modules.values() for cell in module.get("cells", {}).values()]
+    driven = {bit for cell in cells for port, bits in cell.get("connections", {}).items()
+              if cell.get("port_directions", {}).get(port) == "output" for bit in bits}
+    clocks, other, checks = set(), set(), []
+    for cell in cells:
+        kind = cell["type"]
+        if kind in _SINGLE_EDGE_FLOPS:
+            clocks.add((tuple(cell["connections"]["CLK"]), _number(cell["parameters"].get("CLK_POLARITY"))))
+        elif kind in {"$check", "$assert", "$assume", "$cover", "$live", "$fair"}:
+            checks.append(cell)
+        elif (re.search(r"ff|dlatch|\$sr$|\$mem|anyinit", kind, re.I) and not kind.startswith("$_")) or (
+                kind.startswith("$_") and re.search(r"DFF|LATCH|SR_", kind)):
+            other.add(kind)
+    if other:
+        # (2) global-clock ($ff, $anyinit: e.g. step counters), asynchronous,
+        # latch or memory state is modelled differently by async2sync/clk2ff.
+        return False, "condition 2: cells " + ", ".join(sorted(other)) + " need the multiclock model"
+    if len(clocks) > 1:
+        return False, f"condition 1: {len(clocks)} distinct clock/edge pairs drive flip-flops"
+    if not clocks:
+        return True, "no flip-flop"
+    (clock, polarity), = clocks
+    if any(not isinstance(bit, int) or bit in driven for bit in clock):
+        return False, "condition 6: the clock is constant or generated by logic, not a primary input"
+    for cell in checks:
+        flavor = cell.get("parameters", {}).get("FLAVOR", cell["type"][1:])
+        if str(flavor).strip() in {"live", "fair"}:
+            return False, f"condition 4: a {flavor} property needs the multiclock model"
+        trigger = cell.get("connections", {}).get("TRG", [])
+        enabled = _number(cell.get("parameters", {}).get("TRG_ENABLE", 1 if trigger else 0))
+        if enabled and (tuple(trigger) != clock or _number(cell["parameters"].get("TRG_POLARITY")) != polarity):
+            return False, "condition 4: a property is triggered by another event than the flip-flop clock edge"
+    clock_bits = set(clock)
+    for cell in cells:
+        directions = cell.get("port_directions", {})
+        for port, bits in cell.get("connections", {}).items():
+            if port in {"CLK", "TRG"} or directions.get(port) == "output":
+                continue
+            if clock_bits.intersection(bit for bit in bits if isinstance(bit, int)):
+                # (3)/(5) a cell, property or assumption that reads the clock as
+                # a value; in the single-clock model the clock is not a signal.
+                return False, f"condition 3: the clock is read as data by a {cell['type']} cell"
+    return True, ("every flip-flop and property is on one primary-input clock edge; no asynchronous, "
+                  "latch, memory or global-clock state; the clock is not read as data")
+
+
 def formal(project, directory, tool, commands):
     from formal_property_run import (
         _ensure_expert_observers_bound, _model_texts, frontend_aborted_the_read, resolve_include_headers,
@@ -627,12 +756,21 @@ def formal(project, directory, tool, commands):
             # The included expert fragment may declare the tasks and execution
             # budgets its own properties need (`// @task ...`).
             fragment = harness.parent / "formal_expert_properties.svh"
-            pragmas = parse_harness_pragmas(harness.read_text()
-                                            + ("\n" + fragment.read_text() if fragment.is_file() else ""))
+            pragmas = parse_harness_pragmas(harness.read_text())
+            expert = parse_harness_pragmas(fragment.read_text() if fragment.is_file() else "")
+            tasks = pragmas["tasks"]
+            if expert["tasks"]:
+                # The fragment's tasks are added beside the harness's own (or the
+                # default prove/bmc), so a fragment task that does not close
+                # cannot take away what the existing tasks prove.
+                own = tasks or [{"name": "prove", "mode": "prove", "depth": None, "defines": ""},
+                                {"name": "bmc", "mode": "bmc", "depth": None, "defines": ""}]
+                names = {task["name"] for task in expert["tasks"]}
+                tasks = [task for task in own if task["name"] not in names] + expert["tasks"]
             path = harness.with_suffix(".sby")
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
-                authored["harness_module"], pragmas["connects"], pragmas["chparams"],
-                tasks=pragmas["tasks"] or None))
+                authored["harness_module"], pragmas["connects"] + expert["connects"],
+                pragmas["chparams"] + expert["chparams"], tasks=tasks or None))
             _ensure_expert_fragment_staged(path, harness.parent)
             paths = [path]
     if not paths or any(not path.is_file() for path in paths):
@@ -643,6 +781,7 @@ def formal(project, directory, tool, commands):
     unmodeled_inputs = set()
     task_parameters, binding_gaps = {}, {}
     accounted = []
+    clock_models = []
 
     def cover_model(output, key, options, *, inspect_only=False):
         model, cells = output / "model/design.il", output / "model/cover_inputs.json"
@@ -725,11 +864,14 @@ def formal(project, directory, tool, commands):
         status = words[0] if words else ""
         covers.append(status)
         required.append(key + ":cover")
-        if status in {"PASS", "FAIL"}:
+        cover_config = destination / "config.sby"
+        budget = sby_budget_detail(status, cover_config.read_text() if cover_config.is_file() else deck.read_text())
+        if status == "PASS":
             observed.append(key + ":cover")
         native_steps.append({"name": key + ".Cover", "ran": result is not None,
             "exit_code": result.returncode if result is not None else None,
-            "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+            "status": status if status == "PASS" else "NOT_MEASURED",
+            **({"detail": budget, "unqualified_native_status": status} if budget else {}),
             "deck": deck_name, "deck_path": deck_path, "task": task, "mode": "cover",
             "model": str(cells), "status_file": str(status_file),
             "property_xml": str(destination / "cover.xml")})
@@ -766,6 +908,27 @@ def formal(project, directory, tool, commands):
             result["native_steps"] = [{"name": "SymbiYosys.Input", "ran": True,
                 "exit_code": listing.returncode, "status": "NOT_MEASURED"}]
             return result
+        if "$global_clock" not in model_text and re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+on", body):
+            first_probe = len(commands.records)
+            # Every task reads its own sources and defines; the deck qualifies
+            # only when each task's netlist does.
+            single, reason = True, ""
+            for number, probe_task in enumerate(listing.stdout.split() or [""]):
+                single, reason = _clock_model(commands, native_source, source.parent, probe_task,
+                                              directory / f"clock_model_{index + 1}_{number + 1}")
+                if not single:
+                    reason = (f"task {probe_task}: " if probe_task else "") + reason
+                    break
+            frontend_failures.update(range(first_probe, len(commands.records)))
+            clock_models.append({"deck": deck_name, "model": "single-clock" if single else "multiclock",
+                                 "reason": reason})
+            scope.append(f"{deck_name}: {'single-clock' if single else 'multiclock'} model ({reason}).")
+            if single:
+                body = re.sub(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+on[ \t]*\n", "", body)
+                native_source = directory / f"native_input_{index + 1}.sby"
+                native_source.write_text(body)
+                if native_source not in reports:
+                    reports.append(native_source)
         for task_index, task in enumerate(listing.stdout.split() or [""]):
             key = f"{deck_name}:{task}"
             required.append(key)
@@ -877,9 +1040,12 @@ def formal(project, directory, tool, commands):
                 body = config.read_text()
                 mode_match = re.search(r"^mode\s+(\S+)\s*$", body, re.M)
                 mode = mode_match[1] if mode_match else ""
+            budget = None if status in {"PASS", "FAIL"} else sby_budget_detail(
+                status, config.read_text() if config.is_file() else "")
             row = {"name": f"SymbiYosys.{key if deck_names[source.name] > 1 else task}", "ran": True,
                    "exit_code": completed.returncode,
                    "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+                   **({"detail": budget} if budget else {}),
                    "deck": deck_name, "deck_path": deck_path, "task": task, "mode": mode,
                    "model": str(output / "model/cover_inputs.json"),
                    "status_file": str(output / "status"),
@@ -904,6 +1070,9 @@ def formal(project, directory, tool, commands):
                 if mode == "prove":
                     statuses.append(status)
             elif mode == "cover":
+                if status == "FAIL":
+                    row.update(status="NOT_MEASURED", unqualified_native_status="FAIL",
+                               detail=sby_budget_detail("FAIL", body))
                 cover_model(output, key, "", inspect_only=True)
                 if key in unmodeled_inputs:
                     status = "NOT_MEASURED"
@@ -932,11 +1101,14 @@ def formal(project, directory, tool, commands):
     if statuses and all(word in {"PASS", "FAIL"} for word in statuses):
         metrics["unproved_required_properties"] = sum(word == "FAIL" for word in statuses)
     if covers and all(word in {"PASS", "FAIL"} for word in covers):
-        metrics["vacuous_required_proofs"] = sum(word == "FAIL" for word in covers)
+        # SymbiYosys's cover FAIL is bounded by the task depth: an observation,
+        # never proof that a property is vacuous.
+        metrics["cover_tasks_not_reached_within_depth"] = sum(word == "FAIL" for word in covers)
     if required and all(row["status"] in {"PASS", "FAIL"} for row in native_steps):
         metrics["proof_partition_coverage"] = {"required": required, "observed": observed}
     from formal_accounting import account, metrics as accounting_metrics, summary as accounting_summary
     accounting = account(project, accounted)
+    accounting["clock_models"] = clock_models
     accounting_report = directory / "formal_accounting.json"
     accounting_report.write_text(json.dumps(accounting, indent=2, default=str, ensure_ascii=False) + "\n")
     metrics.update(accounting_metrics(accounting))

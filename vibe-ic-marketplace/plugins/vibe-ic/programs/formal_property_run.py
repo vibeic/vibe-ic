@@ -1076,13 +1076,16 @@ _PRAGMA_CONNECT_RE = re.compile(
 _PRAGMA_CHPARAM_RE = re.compile(
     r"//\s*@chparam\s+(?P<name>\w+)\s*=\s*(?P<val>-?\w+)")
 _PRAGMA_INV_RE = re.compile(r"//\s*@invariant-harness\b")
-# `// @task <name> <prove|bmc> [depth=<n>] [-- <read_verilog defines...>]`
+# `// @task <name> <prove|bmc> [depth=<n>] [timeout=<s>] [engine=<engine>]
+#  [-- <read_verilog defines...>]`; `engine` names a SymbiYosys engine with `:`
+# for its spaces (`smtbmc:bitwuzla`, `abc:pdr`).
 # defines are the REST of the line (after `--`) so spaces are fine. The task
 # NAMES / define macros live in the harness (design INPUT) — the program stays
 # design-independent.
 _PRAGMA_TASK_RE = re.compile(
     r"//\s*@task\s+(?P<name>\w+)\s+(?P<mode>prove|bmc)"
     r"(?:\s+depth=(?P<depth>\d+))?(?:\s+timeout=(?P<timeout>\d+))?"
+    r"(?:\s+engine=(?P<engine>[\w.:-]+))?"
     r"(?:\s+--\s+(?P<defines>.*?))?\s*$",
     re.MULTILINE)
 
@@ -1106,6 +1109,7 @@ def parse_harness_pragmas(text: str) -> dict:
             "mode": m.group("mode"),
             "depth": int(m.group("depth")) if m.group("depth") else None,
             "timeout": int(m.group("timeout")) if m.group("timeout") else None,
+            "engine": m.group("engine").replace(":", " ") if m.group("engine") else None,
             "defines": (m.group("defines") or "").strip(),
         })
     is_inv = bool(_PRAGMA_INV_RE.search(text)) or bool(connects)
@@ -1301,11 +1305,11 @@ def emit_invariant_sby(rtl_files: List[str], harness_file: str, top: str,
         if mode == "prove":
             depth = t.get("depth") or prove_depth
             opts += [f"{nm}: mode prove", f"{nm}: depth {depth}"]
-            engines.append(f"{nm}: {prove_engine}")
+            engines.append(f"{nm}: {t.get('engine') or prove_engine}")
         else:
             depth = t.get("depth") or bmc_depth
             opts += [f"{nm}: mode bmc", f"{nm}: depth {depth}"]
-            engines.append(f"{nm}: {bmc_engine}")
+            engines.append(f"{nm}: {t.get('engine') or bmc_engine}")
         if t.get("timeout"):
             # bound a hard prove of a wide datapath so it reports an HONEST
             # TIMEOUT (inconclusive) instead of hanging — never a fake proof.

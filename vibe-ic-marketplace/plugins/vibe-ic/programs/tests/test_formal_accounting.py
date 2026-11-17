@@ -18,11 +18,17 @@ def _sby_task(output: Path, mode: str, depth: int, engine: str, properties):
         "CREATE TABLE task_property (id INTEGER PRIMARY KEY, task INTEGER, src TEXT, name TEXT,"
         " hdlname TEXT, kind TEXT, created REAL);"
         "CREATE TABLE task_property_status (id INTEGER PRIMARY KEY, task_property INTEGER,"
-        " task_trace INTEGER, status TEXT, data TEXT, created REAL);")
+        " task_trace INTEGER, status TEXT, data TEXT, created REAL);"
+        "CREATE TABLE task_trace (id INTEGER PRIMARY KEY, task INTEGER, trace TEXT, path TEXT, kind TEXT,"
+        " engine_case TEXT, created REAL);"
+        "INSERT INTO task_trace VALUES (1,1,'trace_induct','engine_0/trace_induct.vcd','vcd','induction',0);"
+        "INSERT INTO task_trace VALUES (2,1,'trace','engine_0/trace.vcd','vcd','basecase',0);")
     for index, (name, kind, status) in enumerate(properties, 1):
         db.execute("INSERT INTO task_property VALUES (?,1,'h.sv:1',?,?,?,0)",
                    (index, json.dumps(["h", name]), "h." + name, kind))
-        db.execute("INSERT INTO task_property_status VALUES (?,?,NULL,?,'{}',0)", (index, index, status))
+        trace = {"FAIL_INDUCTION": 1, "FAIL_BASECASE": 2}.get(status)
+        db.execute("INSERT INTO task_property_status VALUES (?,?,?,?,?,0)",
+                   (index, index, trace, "FAIL" if trace else status, '{"step": 11}' if trace == 2 else "{}"))
     db.commit()
     db.close()
     return {"task": f"h.sby:{mode}", "output": output, "model": output / "model/cover_inputs.json",
@@ -125,7 +131,47 @@ def test_assertion_whose_enable_is_never_reached_is_vacuous(tmp_path):
     cover = tmp_path / "run/prove/cover"
     _sby_task(cover, "cover", 20, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
     result = account(project, [task])
-    assert result["assertions"]["vacuous"] == ["a_product"]
-    assert result["requirements"][0]["status"] == "VACUOUS"
+    assert result["assertions"]["enable_not_reached"] == ["a_product"]
+    assert result["requirements"][0]["status"] == "ENABLE_NOT_REACHED"
     assert result["requirements"][0]["verdict"] == "NOT_MEASURED"
     assert "must_prove_requirement_coverage" not in metrics(result)
+
+
+def test_run_budget_statuses_are_not_verdicts():
+    from flow_native_adapters import sby_budget_detail
+    assert sby_budget_detail("TIMEOUT", "[options]\nmode prove\ntimeout 900\n") == (
+        "run budget exhausted (900 s): not a verdict")
+    assert "not a verdict" in sby_budget_detail("UNKNOWN", "[options]\nmode prove\ndepth 16\n")
+    assert sby_budget_detail("FAIL", "[options]\nmode cover\ndepth 48\n") == (
+        "covers not reached within depth 48 (run budget): not a verdict")
+    assert sby_budget_detail("FAIL", "[options]\nmode prove\n") is None
+    assert sby_budget_detail("PASS", "[options]\nmode prove\n") is None
+
+
+def test_a_proof_whose_enable_cover_is_not_reached_never_reads_pass():
+    """A proved assertion beside an unreached enable cover is NOT_MEASURED at best."""
+    import flow_engine
+    from flow_native_adapters import sby_budget_detail
+    table = json.loads((Path(__file__).resolve().parents[2] / "flow/steps.json").read_text())
+    row = next(row for row in table["steps"] if row["name"] == "formal_verification")
+    cover = {"name": "deck.sby:prove.Cover", "ran": True, "exit_code": 2, "status": "NOT_MEASURED",
+             "unqualified_native_status": "FAIL",
+             "detail": sby_budget_detail("FAIL", "[options]\nmode cover\ndepth 40\n")}
+    prove = {"name": "SymbiYosys.prove", "ran": True, "exit_code": 0, "status": "PASS"}
+    for metrics in ({"unproved_required_properties": 0, "cover_tasks_not_reached_within_depth": 1},
+                    {"unproved_required_properties": 0, "cover_tasks_not_reached_within_depth": 1,
+                     "proof_partition_coverage": {"required": ["deck.sby:prove"], "observed": ["deck.sby:prove"]},
+                     "must_prove_requirement_coverage": {"required": [], "observed": []}}):
+        tool = flow_engine.ToolResult(ran=True, exit_code=2, metrics=metrics, native_steps=[prove, cover])
+        measured = flow_engine.measure(row["checks"], metrics, {}, {"always": True, "has_digital": True})
+        assert flow_engine.evaluate(tool, measured) == "NOT_MEASURED"
+
+
+def test_an_induction_step_failure_is_not_a_refutation(tmp_path):
+    """k-induction's induction trace may start unreachable: only a base-case trace refutes."""
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    task = _sby_task(tmp_path / "run/prove", "prove", 40, "smtbmc bitwuzla",
+                     [("a_reset", "ASSERT", "FAIL_INDUCTION"), ("h_state", "ASSERT", "FAIL_BASECASE")])
+    result = account(project, [task])
+    assert result["assertions"]["per_property"] == {"a_reset": "UNKNOWN", "h_state": "REFUTED"}
+    assert result["assertions"]["counterexample_frames"] == {"h_state": 11}
