@@ -140,3 +140,22 @@ def test_run_budget_statuses_are_not_verdicts():
         "covers not reached within depth 48 (run budget): not a verdict")
     assert sby_budget_detail("FAIL", "[options]\nmode prove\n") is None
     assert sby_budget_detail("PASS", "[options]\nmode prove\n") is None
+
+
+def test_a_proof_whose_enable_cover_is_not_reached_never_reads_pass():
+    """A proved assertion beside an unreached enable cover is NOT_MEASURED at best."""
+    import flow_engine
+    from flow_native_adapters import sby_budget_detail
+    table = json.loads((Path(__file__).resolve().parents[2] / "flow/steps.json").read_text())
+    row = next(row for row in table["steps"] if row["name"] == "formal_verification")
+    cover = {"name": "deck.sby:prove.Cover", "ran": True, "exit_code": 2, "status": "NOT_MEASURED",
+             "unqualified_native_status": "FAIL",
+             "detail": sby_budget_detail("FAIL", "[options]\nmode cover\ndepth 40\n")}
+    prove = {"name": "SymbiYosys.prove", "ran": True, "exit_code": 0, "status": "PASS"}
+    for metrics in ({"unproved_required_properties": 0, "cover_tasks_not_reached_within_depth": 1},
+                    {"unproved_required_properties": 0, "cover_tasks_not_reached_within_depth": 1,
+                     "proof_partition_coverage": {"required": ["deck.sby:prove"], "observed": ["deck.sby:prove"]},
+                     "must_prove_requirement_coverage": {"required": [], "observed": []}}):
+        tool = flow_engine.ToolResult(ran=True, exit_code=2, metrics=metrics, native_steps=[prove, cover])
+        measured = flow_engine.measure(row["checks"], metrics, {}, {"always": True, "has_digital": True})
+        assert flow_engine.evaluate(tool, measured) == "NOT_MEASURED"
