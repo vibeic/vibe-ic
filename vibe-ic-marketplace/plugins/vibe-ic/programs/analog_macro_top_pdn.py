@@ -2,8 +2,8 @@
 
 The PDK chooses routing layers, widths, pitches and via definitions. Pad-only
 rails use the existing pad network and its external supply landing; a mesh is
-only needed for rails with core loads. Narrow macro pins escape on their own
-layer before changing layers outside the macro. No abstract blockage is erased.
+only needed for rails with core loads. Native macro grids connect the macro pins.
+No abstract blockage is erased.
 """
 from pathlib import Path
 import json
@@ -200,132 +200,6 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
         for a, b in sorted(pairs):
             lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
     Path(destination).write_text("\n".join(lines)+"\n")
-
-
-def escape_geometry(choice):
-    _, _, layer, edge, transverse, end, axis, width, via = choice
-    start, stop = sorted((edge, end))
-    low = transverse-width//2
-    high = low+width
-    # The neck fits the LEF pin. The native via contributes its wider local
-    # enclosure at the landing, rather than widening the whole escape route.
-    coords = (start,low,stop,high) if axis == 0 else (low,start,high,stop)
-    x, y = (end, transverse) if axis == 0 else (transverse, end)
-    shapes = [(layer, coords)]
-    for q in via.getBoxes():
-        if q.getTechLayer().getRoutingLevel() > 0:
-            a, b, c, d = box(q)
-            shapes.append((q.getTechLayer(), (a+x,b+y,c+x,d+y)))
-    return coords, x, y, shapes
-
-
-def placed_obstruction(inst, obstruction):
-    import odb
-    a, b, c, d = box(obstruction)
-    points = [odb.Point(x,y) for x,y in ((a,b),(a,d),(c,b),(c,d))]
-    transform = inst.getTransform()
-    for point in points:
-        transform.apply(point)
-    return (min(p.x() for p in points), min(p.y() for p in points),
-            max(p.x() for p in points), max(p.y() for p in points))
-
-
-def escape_is_clear(block, inst, net, intent, shapes):
-    # Include via enclosures, not only the centreline. These are conservative
-    # access checks; the native router/checker still owns physical verification.
-    obstacles = []
-    for other in block.getInsts():
-        if other != inst and other.getName() in intent["core_instances"]:
-            obstacles.extend((layer, box(other.getBBox())) for layer, _ in shapes)
-        for term in other.getITerms():
-            if term.getNet() != net:
-                obstacles.extend((layer, box(rect)) for layer, rect in geometries(term))
-        for obstruction in other.getMaster().getObstructions():
-            layer = obstruction.getTechLayer()
-            if layer is not None and layer.getRoutingLevel() > 0:
-                obstacles.append((layer, placed_obstruction(other, obstruction)))
-    for other_net in block.getNets():
-        if other_net == net:
-            continue
-        for wire in other_net.getSWires():
-            for segment in wire.getWires():
-                if segment.isVia():
-                    via = segment.getTechVia() or segment.getBlockVia()
-                    obstacles.extend((q.getTechLayer(), box(segment)) for q in via.getBoxes()
-                                     if q.getTechLayer().getRoutingLevel() > 0)
-                else:
-                    obstacles.append((segment.getTechLayer(), box(segment)))
-    for obstruction in block.getObstructions():
-        shape = obstruction.getBBox()
-        obstacles.append((shape.getTechLayer(), box(shape)))
-    for layer, (a,b,c,d) in shapes:
-        spacing = layer.getSpacing()
-        for other_layer, (x,y,u,v) in obstacles:
-            if layer.getName() == other_layer.getName() and a < u+spacing and c > x-spacing and b < v+spacing and d > y-spacing:
-                return False
-    return True
-
-
-def connect_macro_edges(db, intent, config):
-    import odb
-    block = db.getChip().getBlock()
-    layers = {config["PDN_VERTICAL_LAYER"], config["PDN_HORIZONTAL_LAYER"]}
-    available_vias = [*block.getVias(), *db.getTech().getVias()]
-    for name in intent["core_instances"]:
-        inst = block.findInst(name)
-        bounds = box(inst.getBBox())
-        for term in inst.getITerms():
-            net = term.getNet()
-            if not net or net.getName() not in intent["rails"]:
-                continue
-            choices = []
-            narrow_access, legal_access = False, False
-            for layer, rect in geometries(term):
-                a, b, c, d = box(rect)
-                for axis, sign, edge in ((0,-1,a),(0,1,c),(1,-1,b),(1,1,d)):
-                    if edge != bounds[axis+(2 if sign > 0 else 0)]:
-                        continue
-                    width = layer.getMinWidth()
-                    pin_width = d-b if axis == 0 else c-a
-                    if pin_width < width:
-                        narrow_access = True
-                        continue
-                    legal_access = True
-                    transverse = (b+d)//2 if axis == 0 else (a+c)//2
-                    for sw in net.getSWires():
-                        for target in sw.getWires():
-                            if target.isVia() or target.getTechLayer().getName() not in layers or target.getTechLayer() == layer:
-                                continue
-                            coords = box(target)
-                            if not coords[1-axis] <= transverse <= coords[3-axis]:
-                                continue
-                            end = (coords[axis]+coords[axis+2])//2
-                            if sign*(end-edge) <= 0:
-                                continue
-                            vias = [v for v in available_vias if {q.getTechLayer().getName() for q in v.getBoxes()
-                                    if q.getTechLayer().getRoutingLevel()>0} == {layer.getName(),target.getTechLayer().getName()}]
-                            for via in vias:
-                                top = [q for q in via.getBoxes() if q.getTechLayer() == target.getTechLayer()]
-                                x, y = (end, transverse) if axis == 0 else (transverse, end)
-                                if any(not (coords[0] <= x+q.xMin() and x+q.xMax() <= coords[2]
-                                            and coords[1] <= y+q.yMin() and y+q.yMax() <= coords[3]) for q in top):
-                                    continue
-                                choices.append((abs(end-edge), sum(area(q) for q in via.getBoxes()),
-                                                layer, edge, transverse, end, axis, width, via))
-            if not choices:
-                if narrow_access and not legal_access:
-                    raise Refusal("A18_MACRO_PG_PIN_TOO_NARROW", f"{name}/{term.getMTerm().getName()}")
-                raise Refusal("A18_MACRO_PG_EDGE_ACCESS_ABSENT", f"{name}/{term.getMTerm().getName()}")
-            for choice in sorted(choices, key=lambda c:c[:2]):
-                coords, x, y, shapes = escape_geometry(choice)
-                if escape_is_clear(block, inst, net, intent, shapes):
-                    break
-            else:
-                raise Refusal("A18_MACRO_PG_ESCAPE_BLOCKED", f"{name}/{term.getMTerm().getName()}")
-            layer, via = choice[2], choice[-1]
-            sw = net.getSWires()[0]
-            odb.dbSBox.create(sw, layer, *coords, "STRIPE")
-            odb.dbSBox.create(sw, via, x, y, "STRIPE")
 
 
 def connect_pad_ties(db, intent, config):
