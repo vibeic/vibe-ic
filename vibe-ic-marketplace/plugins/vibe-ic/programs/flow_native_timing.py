@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import time
 
 import librelane_prelayout as native
@@ -540,7 +541,10 @@ def hot_carrier_observation(directory: Path, config: dict, *, project: Path | No
         paths = [path for pattern, values in (libs.items() if isinstance(libs, dict) else [])
                  if fnmatch.fnmatchcase(corner, pattern) for path in values]
         if paths and Path(paths[0]).is_file():
-            found = _liberty_condition(paths[0])
+            try:
+                found = _liberty_condition(paths[0])
+            except (OSError, EOFError, ValueError):
+                continue
             if {"voltage", "temperature"} <= found.keys():
                 conditions[corner] = found
     if not conditions:
@@ -553,6 +557,7 @@ def hot_carrier_observation(directory: Path, config: dict, *, project: Path | No
     from librelane.steps import Step, StepError
 
     root = directory.parent / "hot_carrier_observation"
+    shutil.rmtree(root, ignore_errors=True)  # never read a table an earlier run left behind
     (root / "sta").mkdir(parents=True, exist_ok=True)
     prior = resolved.get("STA_EXTRA_CORNER_TCL_FILE")
     hook = root / "hot_carrier_query.tcl"
@@ -570,14 +575,23 @@ def hot_carrier_observation(directory: Path, config: dict, *, project: Path | No
                       status="NOT_MEASURED", detail=str(exc))
     seconds = time.perf_counter() - started
     metrics, summary = {}, {"supply_v": top, "temperature_c": cold, "corners": {}}
-    for corner in corners:
+    for corner in corners if record["status"] == "PASS" else []:
         table = root / f"{corner}.tsv"
         if not table.is_file():
             continue
-        nets = []
+        nets, malformed = [], 0
         for line in table.read_text().splitlines():
-            name, fanout, slew, pin = (line.split("\t") + ["", "", "", ""])[:4]
-            nets.append({"net": name, "fanout": int(fanout), "slew_ns": float(slew) if slew else None, "load": pin})
+            fields = line.split("\t")
+            try:
+                name, fanout, slew, pin = fields
+                nets.append({"net": name, "fanout": int(fanout), "slew_ns": float(slew) if slew else None, "load": pin})
+            except ValueError:
+                malformed += 1
+        if malformed:
+            record.update(status="NOT_MEASURED", detail=f"{table.name}: {malformed} malformed row(s)")
+            summary["corners"] = {}
+            metrics.clear()
+            break
         timed = sorted((net for net in nets if net["slew_ns"] is not None), key=lambda net: -net["slew_ns"])
         wide = sorted((net for net in nets if net["fanout"] > 10), key=lambda net: -net["fanout"])
         if timed:

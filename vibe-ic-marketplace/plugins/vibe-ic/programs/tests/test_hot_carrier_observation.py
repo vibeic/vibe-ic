@@ -92,6 +92,24 @@ def test_a_stopped_observation_run_never_reaches_the_row_verdict(monkeypatch, tm
     assert summary["native_step"]["status"] == "NOT_MEASURED"
 
 
+def test_a_failed_run_never_reads_a_table_an_earlier_run_left(monkeypatch, tmp_path):
+    sta = native_step(tmp_path, CORNERS)
+    stale = tmp_path / "hot_carrier_observation"
+    stale.mkdir()
+    (stale / "max_ff_n40C_5v50.tsv").write_text("old\t1\t9.9\tu1/I\n")
+    fake_sta(monkeypatch, [], [], fail=True)
+    result = timing.hot_carrier_observation(sta, {})
+    assert result["metrics"] == {} and not (stale / "max_ff_n40C_5v50.tsv").exists()
+
+
+def test_a_malformed_table_is_not_measured_not_an_exception(monkeypatch, tmp_path):
+    fake_sta(monkeypatch, [("n1", "", 0.4, "u1/I"), ("n2", 3, "nan?", "u2/I")], [])
+    result = timing.hot_carrier_observation(native_step(tmp_path, CORNERS), {})
+    assert result["metrics"] == {}
+    summary = json.loads((tmp_path / "hot_carrier_observation/hot_carrier_observation.json").read_text())
+    assert summary["native_step"]["status"] == "NOT_MEASURED" and "malformed" in summary["native_step"]["detail"]
+
+
 def test_aged_timing_names_the_missing_aging_model_not_a_tool_gap():
     from flow_engine import TABLE, read_json
     row = next(row for row in read_json(TABLE)["steps"] if row["name"] == "final_electrical_analysis")

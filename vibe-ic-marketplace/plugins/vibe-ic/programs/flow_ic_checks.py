@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from librelane.state import DesignFormat
@@ -144,6 +145,42 @@ def overvoltage_errors(text):
     return found
 
 
+_OVERVOLTAGE = ("Overvoltage-VBG", "Overvoltage-VBS", "Overvoltage-VDS", "Overvoltage-VGS")
+
+
+def used_models(text):
+    """Native CVC ModelList: each model with devices in the design, its device kind and voltage ratings."""
+    models = {}
+    for match in re.finditer(r"^\s*Model>\s+(\S+)\s+(\d+)\s+(\w)->(\w+)\s+Parameters>(.*)$", text, re.M):
+        if int(match[2]):
+            models[match[1]] = {"devices": int(match[2]), "kind": match[4],
+                                "ratings": sorted(set(re.findall(r"\b(Vgs|Vds|Vbg|Vbs)=", match[5])))}
+    return models
+
+
+def overvoltage_coverage(parsed, text):
+    """(errors, None) when every transistor in the design is rated and judged; (None, reason) otherwise.
+
+    Scope: MOS transistors (CVC M devices). A transistor model without a rating, a CVC model
+    error or a missing over-voltage count makes a zero meaningless. Used devices of other kinds
+    without a rating are listed as not judged."""
+    if missing := [name for name in _OVERVOLTAGE if name not in parsed["counts"]]:
+        return None, f"CVC report has no {', '.join(missing)} count"
+    total = sum(parsed["counts"][name] for name in _OVERVOLTAGE)
+    if total:
+        return total, None  # a device beyond its rating is an error whatever else is unrated
+    models = used_models(text)
+    transistors = {name: item for name, item in models.items() if item["kind"] in ("nmos", "pmos")}
+    unrated = sorted(name for name, item in transistors.items() if not item["ratings"])
+    if parsed["counts"].get("Model errors"):
+        return None, f"CVC reported {parsed['counts']['Model errors']} model error(s)"
+    if not transistors:
+        return None, "the CVC model list shows no MOS transistor in the design"
+    if unrated:
+        return None, f"transistor model(s) without a CVC voltage rating: {', '.join(unrated)}"
+    return 0, None
+
+
 def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     """Rerun the same native CVC deck and rating table with each rail at its declared maximum."""
     import gzip
@@ -154,10 +191,8 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     power = (root / "top.power").read_text()
     rails = {words[0]: float(words[2]) for line in power.splitlines()
              if len(words := line.split()) == 3 and words[1] == "power" and float(words[2]) > 0}
-    maxima, reason = declared_supply_maxima(project, rails)
-    record = {"nominal_rails": rails, "declared": reason}
+    maxima, record = declared_supply_maxima(project, rails)
     if maxima is None:
-        record["not_measured"] = reason
         record_path.write_text(json.dumps(record, indent=2) + "\n")
         return {}
     lines = []
@@ -167,19 +202,35 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
                      and len(words) == 3 and words[1] == "power" else line)
     (root / "top.declared_max.power").write_text("\n".join(lines) + "\n")
     report = root / "report.declared_max.rpt"
+    report.unlink(missing_ok=True)
+    Path(f"{report}.error.gz").unlink(missing_ok=True)
     config = root / "cvcrc.declared_max"
     config.write_text(cvcrc.replace(str(root / "top.power"), str(root / "top.declared_max.power"))
                       .replace(str(root / "report.rpt"), str(report)))
-    completed(commands.run(["cvc_rv", config]), "CVC at the declared maximum supply")
-    parsed = _parse_native_cvc_report(report.read_text() if report.is_file() else "")
-    errors = Path(f"{report}.error.gz")
-    record.update(declared_max_rails=maxima, result=parsed["result"], counts=parsed["counts"],
-                  overvoltage=overvoltage_errors(gzip.open(errors, "rt").read()) if errors.is_file() else [])
-    record_path.write_text(json.dumps(record, indent=2) + "\n")
-    if parsed["result"] not in {"PASS", "FAIL"}:
+    try:
+        completed(commands.run(["cvc_rv", config]), "CVC at the declared maximum supply")
+    except (StepError, StepException) as exc:
+        # The nominal CVC verdict stands; this added measurement records its own tool failure.
+        record_path.write_text(json.dumps({**record, "not_measured": str(exc)}, indent=2) + "\n")
         return {}
-    return {"cvc_overvoltage_errors_at_declared_max_supply": sum(
-        value for name, value in parsed["counts"].items() if name.startswith("Overvoltage"))}
+    text = report.read_text() if report.is_file() else ""
+    parsed = _parse_native_cvc_report(text)
+    errors = Path(f"{report}.error.gz")
+    models = used_models(text)
+    record.update(declared_max_rails=maxima, result=parsed["result"], counts=parsed["counts"],
+                  judged_transistor_models={n: m for n, m in models.items() if m["kind"] in ("nmos", "pmos")},
+                  not_judged_unrated_models={n: m for n, m in models.items()
+                                             if m["kind"] not in ("nmos", "pmos") and not m["ratings"]},
+                  overvoltage=overvoltage_errors(gzip.open(errors, "rt").read()) if errors.is_file() else [])
+    if parsed["result"] not in {"PASS", "FAIL"}:
+        record["not_measured"] = parsed.get("note") or "CVC did not complete at the declared maximum"
+        record_path.write_text(json.dumps(record, indent=2) + "\n")
+        return {}
+    count, reason = overvoltage_coverage(parsed, text)
+    if count is None:
+        record["not_measured"] = reason
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    return {} if count is None else {"cvc_overvoltage_errors_at_declared_max_supply": count}
 
 
 @Step.factory.register()
