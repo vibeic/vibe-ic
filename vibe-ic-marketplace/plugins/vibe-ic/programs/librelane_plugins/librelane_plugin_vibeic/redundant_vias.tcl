@@ -13,8 +13,11 @@
 # check is the router's own, on the database the rest of the flow signs off.
 #
 # Inputs (environment): VIBEIC_RV_REPORT (swap record and counts),
-# VIBEIC_RV_MODE (insert | identity: re-encode every wire unchanged, a control),
-# VIBEIC_RV_ROUNDS (checker rounds, default 4).
+# VIBEIC_RV_MODE (survey: list the sites and the candidate via geometry for the
+# signoff-deck characterization and change nothing | insert | identity:
+# re-encode every wire unchanged, a control), VIBEIC_RV_ALLOWED (insert: the
+# candidates the characterization accepted per site; a site absent from it is
+# not offered), VIBEIC_RV_ROUNDS (checker rounds, default 4).
 
 proc rv_cuts {via} {
     set n 0
@@ -207,6 +210,34 @@ proc rv_net_rects {rects net} {
     return [expr {[dict exists $rects $name] ? [dict get $rects $name] : {}}]
 }
 
+# What the characterization needs: the database unit, every via's layers (to
+# follow the routed DEF), the default width of every routing layer, each
+# candidate's own shapes, and every offered site with its candidates.
+proc rv_write_survey {path tech block def survey candidates} {
+    set out [open $path w]
+    puts $out "dbu [$tech getDbUnitsPerMicron]"
+    puts $out "def $def"
+    foreach via [concat [$tech getVias] [$block getVias]] {
+        if {[catch {rv_layers $via} layers]} continue
+        puts $out "vialayers [$via getName] [join $layers " "]"
+    }
+    foreach layer [$tech getLayers] {
+        if {[$layer getType] eq "ROUTING"} { puts $out "width [$layer getName] [$layer getWidth]" }
+    }
+    set seen {}
+    dict for {name cands} $candidates {
+        foreach via $cands {
+            if {[$via getName] in $seen} continue
+            lappend seen [$via getName]
+            foreach box [$via getBoxes] {
+                puts $out "viabox [$via getName] [[$box getTechLayer] getName] [$box xMin] [$box yMin] [$box xMax] [$box yMax]"
+            }
+        }
+    }
+    foreach site $survey { puts $out "site [join $site " "]" }
+    close $out
+}
+
 proc rv_run {} {
     set db [ord::get_db]
     set block [[$db getChip] getBlock]
@@ -217,6 +248,14 @@ proc rv_run {} {
     set report $::env(VIBEIC_RV_REPORT)
     set work [file dirname $report]
     set candidates [rv_candidates $tech]
+    set allowed {}
+    if {$mode eq "insert" && [info exists ::env(VIBEIC_RV_ALLOWED)]} {
+        set stream [open $::env(VIBEIC_RV_ALLOWED)]
+        foreach line [split [read $stream] \n] {
+            if {[lindex $line 0] eq "allow"} { dict set allowed [lindex $line 1] [lrange $line 2 end] }
+        }
+        close $stream
+    }
     set margin 0.0
     foreach layer [$tech getLayers] {
         if {[$layer getType] eq "ROUTING" || [$layer getType] eq "CUT"} {
@@ -230,6 +269,7 @@ proc rv_run {} {
     # multi-cut candidate.
     set wires {}
     set sites {}
+    set survey {}
     set before {}
     foreach net [$block getNets] {
         if {[$net getSigType] ne "SIGNAL" && [$net getSigType] ne "CLOCK"} continue
@@ -237,15 +277,41 @@ proc rv_run {} {
         if {$wire eq "NULL" || $wire eq ""} continue
         set ops [rv_decode $wire [rv_net_rects $rects $net]]
         dict set wires $net $ops
+        set rule NULL
         foreach op $ops {
+            if {[lindex $op 0] in {PATH JUNCTION SHORT VWIRE}} { set rule [lindex $op end] }
             if {[lindex $op 0] ne "TECH_VIA"} continue
             lassign $op - via jid xy
             set name [$via getName]
             if {[rv_cuts $via] == 1} { dict incr before [lindex [rv_layers $via] 1] }
-            if {[dict exists $candidates $name]} {
-                lappend sites [list $net $jid $xy $via [dict get $candidates $name]]
+            if {![dict exists $candidates $name]} continue
+            # A wire on a non-default rule is wider than the characterized one.
+            if {$rule ne "NULL" && $rule ne ""} continue
+            set cands [dict get $candidates $name]
+            if {$mode eq "insert" && [info exists ::env(VIBEIC_RV_ALLOWED)]} {
+                set index [llength $survey]
+                lappend survey $index
+                set keep {}
+                if {[dict exists $allowed $index]} {
+                    lassign [dict get $allowed $index] ax ay aname
+                    if {$ax != [lindex $xy 0] || $ay != [lindex $xy 1] || $aname ne $name} {
+                        error "redundant_vias: characterization site $index is $aname at $ax $ay, the database has $name at $xy"
+                    }
+                    foreach cand $cands {
+                        if {[$cand getName] in [lrange [dict get $allowed $index] 3 end]} { lappend keep $cand }
+                    }
+                }
+                if {![llength $keep]} continue
+                set cands $keep
+            } elseif {$mode eq "survey"} {
+                lappend survey [list [llength $survey] {*}$xy $name [string map {"\\" ""} [$net getName]] {*}[lmap c $cands {$c getName}]]
             }
+            lappend sites [list $net $jid $xy $via $cands]
         }
+    }
+    if {$mode eq "survey"} {
+        rv_write_survey $report $tech $block "$work/redundant_vias_input.def" $survey $candidates
+        return
     }
 
     set baseline [rv_check "$work/redundant_vias_drc_before.rpt"]
