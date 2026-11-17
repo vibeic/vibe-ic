@@ -168,3 +168,39 @@ endmodule
         assert 'always #12 pulse=~pulse;' in prepared
     if case == 'shared_payload_wrong_dut':
         assert row['failures'] > 0
+
+@pytest.mark.parametrize('probe_passes', [True, False])
+def test_python_suite_reuses_completed_same_corner_activity(tmp_path, probe_passes):
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp', 'cocotb-config', 'make')):
+        pytest.skip('Native Icarus and cocotb required')
+    from test_flow_native_verification import gls_fixture
+    project = tmp_path / 'project'
+    state, config = gls_fixture(project)
+    bench = project / 'phase2/stage1/sim/tb_unit.v'
+    verdict = 'ORACLE_TB_DONE pass=1/1' if probe_passes else 'completed without a verdict'
+    bench.write_text('`timescale 1ns/1ps\nmodule tb_unit;\nreg a=0; wire y;\n'
+        'unit dut(a,y);\nalways #5 a=~a;\n'
+        'initial begin #101; $display("' + verdict + '"); $finish; end\nendmodule\n')
+    python = bench.with_name('tb_python.py')
+    python.write_text('import cocotb\nfrom cocotb.clock import Clock\n'
+        'from cocotb.triggers import Timer\n'
+        '@cocotb.test()\nasync def complete(dut):\n'
+        '    cocotb.start_soon(Clock(dut.a,10,unit="ns").start())\n'
+        '    await Timer(103,unit="ns")\n    assert int(dut.y.value)==1\n')
+    sdc = project / 'timing.sdc'
+    sdc.write_text('create_clock -name a -period 10 [get_ports a]\n')
+    state['sdc'] = str(sdc)
+    directory = tmp_path / 'run'
+    directory.mkdir()
+    result = gls(project, directory, {'testbenches': [str(bench), str(python)],
+        'corners': 'all', 'dump_activity': True, 'stop_on_failure': True},
+        Commands(directory), state=state, config=config)
+    first, second = result['native_steps']
+    assert second['status'] == 'PASS', result
+    assert second['tests'] == 1 and second['failures'] == 0
+    assert ('activity' in second) == (not probe_passes)
+    assert first['status'] == ('PASS' if probe_passes else 'NOT_MEASURED')
+    with gzip.open(directory / 'corner_2/flow_clocks.vcd.gz', 'rt') as stream:
+        signals = [line.split()[4] for line in stream if line.lstrip().startswith('$var')]
+    if probe_passes:
+        assert signals == ['a']

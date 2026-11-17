@@ -1408,7 +1408,7 @@ def gls(project, directory, tool, commands, *, state, config):
             return lambda: (row, reports, commands)
         clock_unmeasured = False
         clock_trace = None
-        dump_activity = tool.get("dump_activity") and (bench.suffix == ".py" or not any(
+        dump_activity = tool.get("dump_activity") and (not any(
             previous.get("corner") == corner and previous.get("status") == "PASS"
             and previous.get("activity", {}).get("status") == "PASS"
             and previous["activity"].get("scope_verified") for previous in rows))
