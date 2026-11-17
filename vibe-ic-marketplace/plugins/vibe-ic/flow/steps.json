@@ -3553,7 +3553,13 @@
       "tool": {
         "kind": "adapter",
         "adapter": "implemented_cdc",
-        "program": "flow_native_adapters.py"
+        "program": "flow_native_adapters.py",
+        "native_helpers": [
+          "cdc_signoff.run"
+        ],
+        "check_readers": [
+          "cdc_signoff.declared_mtbf_checks"
+        ]
       },
       "checks": [
         {
@@ -3563,10 +3569,10 @@
           "when": "digital_physical",
           "source": {
             "file": "flow/flow109.json",
-            "line": 11307
+            "line": 11307,
+            "note": "Structural findings on the routed netlist, less unsynchronised crossings OpenSTA times with the SDC, plus crossings where the SDC and the synchroniser structure disagree (cdc_signoff.run). Multi-bit synchronised crossings are proven in formal_verification."
           },
-          "unit": "count",
-          "tool_gap": "Yosys implemented-netlist CDC graph and protocol assertions; wire the report/input adapter without population emitters or requirement traces."
+          "unit": "count"
         }
       ],
       "legacy_id": {

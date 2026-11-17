@@ -164,6 +164,13 @@ def document_requirements(project: Path) -> list[dict]:
         if isinstance(item, dict):
             add("L10", item, str(item.get("description") or item.get("expected") or item.get("name") or ""),
                 False, "simulation")
+    try:
+        crossings = json.loads((project / "phase2/stage1/formal/cdc_protocol_obligations.json").read_text())
+    except (OSError, ValueError):
+        crossings = {}
+    for item in crossings.get("obligations") or []:
+        add("CDC", {"source": "phase2/stage1/formal/cdc_protocol_obligations.json", "line": item["line"]},
+            item["text"], True, "formal proof")
     for item in fields("L16_COMPLIANCE_PROPERTIES.json").get("properties") or []:
         if isinstance(item, dict):
             item = {"source": item.get("source") or item.get("evidence_source"), **item}
@@ -185,6 +192,10 @@ def property_traces(project: Path) -> list[dict]:
         if isinstance(row, dict) and row.get("property"):
             traces.append({"property": row["property"], "source": row.get("source"),
                            "line": _line(row.get("line")), "author": row.get("author")})
+    for row in load("cdc_protocol_obligations.json").get("obligations") or []:
+        if isinstance(row, dict) and row.get("property") and not row.get("refused"):
+            traces.append({"property": row["property"], "source": "phase2/stage1/formal/cdc_protocol_obligations.json",
+                           "line": _line(row.get("line")), "author": "cdc_signoff"})
     for row in load("formal_expert_review.json").get("dispositions") or []:
         if isinstance(row, dict) and row.get("status") == "AUTHORED" and row.get("property"):
             traces.append({"property": row["property"], "source": row.get("source"),
