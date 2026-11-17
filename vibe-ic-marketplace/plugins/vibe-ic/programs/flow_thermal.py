@@ -46,6 +46,24 @@ def _power_map(project, state, config):
         raise ValueError("Step 77 left no unique native OpenSTA instance-power.json")
     powers = json.loads(reports[0].read_text())
     corner = config.get("DEFAULT_CORNER", "")
+    native_total = result.get("native_metrics", {}).get("power__total__corner:" + corner)
+    if type(native_total) not in (int, float) or not math.isfinite(native_total) or native_total < 0:
+        raise ValueError("Step 77 has no finite native power total for " + corner)
+    if not isinstance(powers, list) or any(not isinstance(item, dict) or type(item.get("total")) not in (int, float) for item in powers):
+        raise ValueError("Native instance-power report has no numeric leaf power list")
+    watts = [float(item["total"]) for item in powers]
+    if any(not math.isfinite(value) or value < 0 for value in watts):
+        raise ValueError("Native leaf power is not finite and nonnegative")
+    leaf_sum = math.fsum(watts)
+    # OpenSTA PowerResult stores binary32, even when report_power prints more digits.
+    # Intersect the aggregate and summed leaf rounding intervals; no watt/percent tolerance.
+    def quantum(value):
+        return math.ldexp(1.0, max(math.frexp(value)[1] - 24, -149)) if value else math.ldexp(1.0, -149)
+    precision = (quantum(native_total) + math.fsum(quantum(value) for value in watts)) / 2
+    if abs(leaf_sum - native_total) > precision:
+        raise ValueError(f"Native leaf power does not reconcile with step 77 total: {leaf_sum:.17g} W "
+                         f"versus {native_total:.17g} W; missing/extra leaf power or an incomplete report "
+                         f"(native binary32 rounding interval {precision:.17g} W)")
     odb = _paths(state.get("odb"), project, corner)
     if len(odb) != 1 or not odb[0].is_file():
         raise ValueError("Final State has no unique readable placed OpenDB")
@@ -70,7 +88,8 @@ def _power_map(project, state, config):
         raise ValueError("Native powered leaves lack placement: " + ", ".join(missing))
     return {"method": "4x4 equal die regions; whole native leaf power in its placed bbox centroid bin",
             "source": str(reports[0]), "corner": corner, "die_bounds_m": bounds,
-            "instance_count": len(powers), "total_power_w": sum(float(p["total"]) for p in powers),
+            "instance_count": len(powers), "total_power_w": native_total,
+            "leaf_sum_power_w": leaf_sum, "native_rounding_interval_w": precision,
             "regions": region_map(instances, bounds)}
 
 
@@ -78,37 +97,46 @@ def _columns(project, config, state):
     from flow_power_basis import corner_libraries
     from timing_corner_coverage import timed_corners, liberty_pvt, declared_range
     columns = []
-    declared = declared_range(project)
-    if declared:
-        columns.append({"name": "declared operating range", "min_c": declared["temperature"][0],
-                        "max_c": declared["temperature"][1],
-                        "source": declared["temperature_source"]})
-    for corner in timed_corners(config, state.get("metrics", {})):
-        for path in corner_libraries(config, corner):
-            pvt = liberty_pvt(Path(path))
-            if pvt is not None:
-                columns.append({"name": "STA " + corner, "max_c": pvt[1],
-                                "source": {"file": path, "field": "nom_temperature"}})
-    # The actual EM report retains the per-cut rule the native checker applied.
-    em = project / "steps/candidate_electromigration/result.json"
-    if em.is_file():
-        for path in json.loads(em.read_text()).get("reports", []):
-            path = Path(path)
-            if path.suffix != ".json" or not path.is_file():
-                continue
-            data = json.loads(path.read_text())
-            rule = data.get("per_cut_authority") if isinstance(data, dict) else None
-            if isinstance(rule, dict) and rule.get("temperature_c") is not None:
-                columns.append({"name": "EM per-cut column", "max_c": rule["temperature_c"],
-                                "source": {"file": str(path), **rule["source"]}})
-    if not any(c["name"].startswith("EM ") for c in columns):
-        from em_current_density_check import native_jmax_table
-        tech = _paths(config.get("TECH_LEFS"), project, config.get("DEFAULT_CORNER", ""))
-        if len(tech) == 1 and tech[0].is_file():
-            _, rule = native_jmax_table(tech[0].read_text(), config.get("PDK"))
-            if rule:
-                columns.append({"name": "EM configured per-cut column", "max_c": rule["temperature_c"],
-                                "source": rule["source"]})
+    try:
+        declared = declared_range(project)
+        if declared:
+            columns.append({"name": "declared operating range", "min_c": declared["temperature"][0],
+                            "max_c": declared["temperature"][1],
+                            "source": declared["temperature_source"]})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+        columns.append({"name": "declared operating range", "missing": str(error)})
+    try:
+        for corner in timed_corners(config, state.get("metrics", {})):
+            for path in corner_libraries(config, corner):
+                pvt = liberty_pvt(Path(path))
+                if pvt is not None:
+                    columns.append({"name": "STA " + corner, "max_c": pvt[1],
+                                    "source": {"file": path, "field": "nom_temperature"}})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+        columns.append({"name": "STA metadata", "missing": str(error)})
+    # Keep the physical range even when optional EM metadata cannot be read.
+    try:
+        em = project / "steps/candidate_electromigration/result.json"
+        if em.is_file():
+            for path in json.loads(em.read_text()).get("reports", []):
+                path = Path(path)
+                if path.suffix != ".json" or not path.is_file():
+                    continue
+                data = json.loads(path.read_text())
+                rule = data.get("per_cut_authority") if isinstance(data, dict) else None
+                if isinstance(rule, dict) and rule.get("temperature_c") is not None:
+                    columns.append({"name": "EM per-cut column", "max_c": rule["temperature_c"],
+                                    "source": {"file": str(path), **rule["source"]}})
+        if not any(c["name"].startswith("EM ") for c in columns):
+            from em_current_density_check import native_jmax_table
+            tech = _paths(config.get("TECH_LEFS"), project, config.get("DEFAULT_CORNER", ""))
+            if len(tech) == 1 and tech[0].is_file():
+                _, rule = native_jmax_table(tech[0].read_text(), config.get("PDK"))
+                if rule:
+                    columns.append({"name": "EM configured per-cut column", "max_c": rule["temperature_c"],
+                                    "source": rule["source"]})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+        columns.append({"name": "EM metadata", "missing": str(error)})
     return columns
 
 
@@ -117,7 +145,7 @@ def _observed(metric, value=None, **data):
             "status": "OBSERVED" if value is not None else "NOT_MEASURED", **data}
 
 
-def report(directory, config, *, project=None):
+def _report(directory, config, *, project=None):
     from flow_native_adapters import Commands
     from thermal_elmer import solve
     if project is None:
@@ -125,6 +153,7 @@ def report(directory, config, *, project=None):
     project, directory = Path(project), Path(directory)
     destination = directory.parent / "thermal"
     destination.mkdir(exist_ok=True)
+    (destination / "temperature.json").unlink(missing_ok=True)
     reports, observations, metrics = [], [], {}
     try:
         state = json.loads((directory / "state_out.json").read_text())
@@ -142,8 +171,12 @@ def report(directory, config, *, project=None):
     declaration = json.loads(model.read_text()) if model.is_file() else {}
     commands = Commands(destination)
     solved = solve(destination, power["regions"], declaration, commands)
-    columns = _columns(project, config, state)
-    observations.append(_observed("thermal_temperature_columns", columns or None))
+    columns = _columns(project, config, state) if model.is_file() else []
+    if columns:
+        observations.append(_observed("thermal_temperature_columns", columns))
+        observations.extend(_observed("thermal_column_metadata", missing=c["missing"], column=c["name"])
+                            for c in columns if "missing" in c)
+        observations.extend(_coverage(columns, solved.get("hottest_temperature_c")))
     if solved["status"] == "MEASURED":
         metrics[HOTTEST] = solved["hottest_temperature_c"]
         observations.append(_observed("thermal_temperature_rise_c", solved["temperature_rise_c"],
@@ -158,18 +191,53 @@ def report(directory, config, *, project=None):
             "tool_seconds": commands.seconds, "detail": solved["detail"]}
 
 
+def report(directory, config, *, project=None):
+    try:
+        return _report(directory, config, project=project)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+        reason = f"Thermal metadata NOT_MEASURED: {type(error).__name__}: {error}"
+        return {"observations": [_observed(HOTTEST, missing=reason)], "detail": reason}
+
+
+def _coverage(columns, hottest):
+    for label in ("STA", "EM"):
+        usable = [c for c in columns if c["name"].startswith(label + " ")
+                  and type(c.get("max_c")) in (int, float) and math.isfinite(c["max_c"])]
+        column = max(usable, key=lambda c: c["max_c"]) if usable else None
+        covered = (type(hottest) in (int, float) and math.isfinite(hottest)
+                   and column is not None and hottest <= column["max_c"])
+        reason = (f"{label} temperature coverage: hottest {hottest} C; "
+                  + (f"hottest available analysis column {column['max_c']} C" if column else "no readable analysis column"))
+        yield _observed("thermal__" + label.lower() + "_temperature_coverage", True if covered else None,
+                        reason=reason, source=column.get("source") if column else None,
+                        **({"missing": reason + "; NOT COVERED / NOT_MEASURED, not a physical temperature violation"}
+                           if not covered else {}))
+
+
 def temperature_checks(project, *, config, metrics):
-    """Only a declared thermal model enables temperature checks; no new default gate."""
+    """Only the declared junction range is a physical limit; analysis gaps stay unmeasured."""
     project = Path(project)
-    if not (project / DECLARATION).is_file():
-        return []
-    row = project / "steps/final_electrical_analysis/thermal/temperature.json"
-    columns = json.loads(row.read_text()).get("columns", []) if row.is_file() else []
-    declared = [c for c in columns if c["name"] == "declared operating range"]
-    sta = [c for c in columns if c["name"].startswith("STA ")]
-    em = [c for c in columns if c["name"].startswith("EM ")]
-    selected = [*declared, *([max(sta, key=lambda c: c["max_c"])] if sta else []), *em]
-    return [{"metric": HOTTEST,
-             "operator": "within_declared_bounds" if "min_c" in c else "<=",
-             "limit": {"min": c["min_c"], "max": c["max_c"]} if "min_c" in c else c["max_c"],
-             "unit": "C", "source": c["source"], "reason": c["name"]} for c in selected]
+    try:
+        if not (project / DECLARATION).is_file():
+            return []
+        row = project / "steps/final_electrical_analysis/thermal/temperature.json"
+        columns = json.loads(row.read_text())["columns"]
+        for column in columns:
+            if column["name"] == "declared operating range" and "max_c" in column:
+                if any(type(column[key]) not in (int, float) or not math.isfinite(column[key])
+                       for key in ("min_c", "max_c") if key in column):
+                    raise ValueError("Declared thermal range metadata has no finite numeric bounds")
+                if column.get("min_c", column["max_c"]) > column["max_c"]:
+                    raise ValueError("Declared thermal range metadata has reversed bounds")
+        checks = [{"metric": HOTTEST,
+                   "operator": "within_declared_bounds" if "min_c" in c else "<=",
+                   "limit": {"min": c["min_c"], "max": c["max_c"]} if "min_c" in c else c["max_c"],
+                   "unit": "C", "source": c["source"], "reason": c["name"]}
+                  for c in columns if c["name"] == "declared operating range" and "max_c" in c]
+        checks.extend({"metric": c["metric"], "operator": "==", "limit": True,
+                       "source": c["source"], "reason": c["reason"], "missing": c["missing"]}
+                      for c in _coverage(columns, metrics.get(HOTTEST)) if c["value"] is None)
+        return checks
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+        return [{"metric": "thermal__temperature_metadata", "operator": "==", "limit": True,
+                 "missing": f"Thermal metadata NOT_MEASURED: {type(error).__name__}: {error}"}]

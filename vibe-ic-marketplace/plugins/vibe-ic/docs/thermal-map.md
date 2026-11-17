@@ -4,7 +4,10 @@ Step 77 retains native OpenSTA `report_power -instances` JSON for the leaf
 instances under its existing VCD activity and analysis corner. Step 94 joins
 those names to placed OpenDB instances and bins each leaf's entire power at its
 bounding-box centroid into 4 × 4 equal die regions. `thermal/power-map.json`
-records the watts, region bounds in metres, source report and power corner.
+records the native total, leaf sum, region bounds in metres, source report and power corner.
+The aggregate and leaf rounding intervals must overlap at OpenSTA PowerResult
+binary32 precision; no watt or percentage acceptance tolerance is introduced.
+Unreconciled leaf power is unmeasured, and native leaf values are never rescaled.
 This is a spatial observation at that activity/corner, not a worst-case power
 claim or a device-level temperature model.
 
@@ -38,9 +41,11 @@ Kelvin, converted to °C. Native mesh, SIF, VTU and solver logs accompany the
 measurement. The region map is a coarse spatial approximation; it does not
 resolve local transistor/interconnect hot spots or a heterogeneous package.
 
-When a thermal model is declared, step 94 compares the measured hottest point
-with the original declared operating-temperature bounds, the hottest actually
-timed Liberty temperature, and the reported EM per-cut temperature column.
+When a thermal model is declared, only the original declared operating junction
+temperature range is a physical limit that can FAIL. The hottest actually timed
+Liberty temperature and reported EM per-cut column are analysis-coverage facts.
+A die hotter than those columns has NOT_MEASURED temperature coverage, with the
+missing analysis named; it is never a thermal FAIL from a characterization point.
 If no actual EM report is present, the observation explicitly identifies the
 configured native PDK per-cut column instead. This does not establish whole-chip
 EM closure, choose a new corner, derate any rule, or alter the netlist/layout.

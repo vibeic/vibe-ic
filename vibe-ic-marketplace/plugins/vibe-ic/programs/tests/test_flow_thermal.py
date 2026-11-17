@@ -36,9 +36,10 @@ def test_declared_max_and_used_hot_corner_catch_the_high_power_case(tmp_path, ho
         {'name': 'STA nom_ss', 'max_c': 125, 'source': {'file': 'ss.lib'}},
         {'name': 'EM per-cut column', 'max_c': 125, 'source': {'file': 'em-native.json'}}]}))
     checks = temperature_checks(tmp_path, config={}, metrics={HOTTEST: hottest})
-    assert len(checks) == 3
+    assert len(checks) == (1 if expected == "PASS" else 3)
     results = measure(checks, {HOTTEST: hottest}, {}, {}, tmp_path)
-    assert {r['status'] for r in results} == {expected}
+    assert results[0]['status'] == expected
+    assert all(r['status'] == 'NOT_MEASURED' for r in results[1:])
 
 
 def test_failed_activity_producer_is_not_reused_as_a_temperature_measurement(tmp_path):

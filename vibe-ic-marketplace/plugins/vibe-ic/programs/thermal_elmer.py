@@ -96,7 +96,14 @@ def _sif(path, regions, d, area):
 
 def _temperatures(path):
     native = json.loads(path.read_text())
-    names, values = native["names"], native["values"][-1]
+    if not isinstance(native, dict) or not isinstance(native.get("names"), list) or not isinstance(native.get("values"), list):
+        raise ValueError("Native SaveScalars JSON has no temperature sample table")
+    names, samples = native["names"], native["values"]
+    if not samples or not isinstance(samples[-1], list) or len(samples[-1]) != len(names):
+        raise ValueError("Native SaveScalars JSON has no complete temperature sample")
+    if not all(isinstance(name, str) for name in names):
+        raise ValueError("Native SaveScalars JSON has invalid temperature names")
+    values = samples[-1]
     output = {}
     for name, value in zip(names, values):
         words = set(re.findall(r"[a-z]+", name.lower()))
@@ -105,6 +112,8 @@ def _temperatures(path):
                 output[key] = value - 273.15
     if set(output) != {"min", "max"}:
         raise ValueError("native SaveScalars JSON has no finite min/max temperature")
+    if output["min"] > output["max"]:
+        raise ValueError("Native temperature minimum exceeds maximum")
     return output
 
 
