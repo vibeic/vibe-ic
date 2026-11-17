@@ -13,6 +13,7 @@ from flow_engine import TABLE, write_json
 from flow_ppa_comparison import compare_fields, trial_fields
 from flow_ppa_handoff import prepare_import, measure_import
 from flow_ppa_objective import compare_native, final_violation_metrics, numeric, objective_weights
+from flow_ppa_record import run_record, trial_record
 from librelane_contract import Refusal
 
 
@@ -113,7 +114,10 @@ def imported_trial(reference_project, output, name, source, backend, config):
                    all_pass=report["all_pass"], exit_code=0 if report["all_pass"] else 1,
                    state="COMPLETE" if report["all_pass"] else
                          "FAILED" if any(step["status"] == "FAIL" for step in report["steps"]) else "NOT_MEASURED",
-                   violation_metrics=final_violation_metrics(report["native_metrics"]))
+                   violation_metrics=final_violation_metrics(report["native_metrics"]),
+                   record=trial_record(report["steps"], report["native_metrics"],
+                                       {key: report["config"][key] for key in ("FP_SIZING", "FP_CORE_UTIL", "DIE_AREA")
+                                        if key in report["config"]}))
     except (ImportError, OSError, ValueError, Refusal, subprocess.CalledProcessError) as exc:
         row["detail"] = str(exc)
     row["wall_seconds"] = time.monotonic() - started
@@ -137,7 +141,7 @@ def explore(project, output, *, cpus, jobs, flow_args, level_source, spool=None,
               "level2_results": str(output / "level2/results.json"), "native_searches": [],
               "variants": rows, "selected": level2["selected"],
               "selected_project": level2["selected_project"],
-              "weights": objective_weights(reference_project)}
+              "weights": objective_weights(reference_project), "record": run_record()}
     write_json(output / "results.json", report)
     native_project = reference_project
     route = _load(reference_project / "reports/flow_engine.json").get("route", {})
@@ -159,7 +163,7 @@ def search_native(reference_project, output, *, cpus, samples):
     reference_project, output = Path(reference_project), Path(output)
     output.mkdir(parents=True, exist_ok=True)
     rows = []
-    report = {"variants": rows, "native_searches": []}
+    report = {"variants": rows, "native_searches": [], "record": run_record()}
     route = _load(reference_project / "reports/flow_engine.json").get("route", {})
     delivery = route.get("delivery_target", "ip_hardmacro")
     flow_kind = "Chip" if delivery in {"gds", "shippable_gds", "foundry_handoff"} else "Classic"
@@ -307,10 +311,13 @@ def finish_report(report, level2, output):
             dies = [(row.get("metrics") or {}).get("design__die__area") for row in (adopted, winner)]
             delta = (f"{(dies[1] / dies[0] - 1) * 100:+.2f}%" if all(numeric(v) for v in dies) and dies[0]
                      else "NOT_MEASURED")
-            comparison["die_area"] = {"adopted": dies[0], "baseline": dies[1], "baseline_delta_pct": delta}
+            fixed = all(numeric(v) for v in dies) and dies[0] == dies[1]
+            comparison["die_area"] = {"adopted": dies[0], "baseline": dies[1], "baseline_delta_pct": delta,
+                                      **({"verdict": "fixed die"} if fixed else {})}
             lines.append("| Die area, macro footprint (µm²) | "
                          + " | ".join(f"{v:.7g}" if numeric(v) else "NOT_MEASURED" for v in dies)
-                         + f" | {delta} | reported, not scored |")
+                         + f" | {delta} | " + ("fixed die: same in both, not an area result |" if fixed
+                                              else "reported, not scored |"))
             outcomes = [comparison[key]["verdict"] for key in ("area", "power", "setup_slack")]
             if "NOT_MEASURED" not in outcomes:
                 overall = "better" if (adopted["all_pass"] and winner["all_pass"]

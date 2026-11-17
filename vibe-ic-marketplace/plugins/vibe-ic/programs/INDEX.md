@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 716
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 716)
+- **Total programs (excluding helpers / shims):** 717
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 717)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 715 |
+| `any` | 716 |
 
 ## Alphabetical listing
 
@@ -302,6 +302,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_ppa_native` | any | — | Measure a native Level 3 baseline for the design adopted by Level 2. |
 | `flow_ppa_objective` | any | — | Native PPA comparison, porting _ppa/benchmark.py:score arithmetic. |
 | `flow_ppa_pdn` | any | — | Native PPA grid proposals from measured EM overload and PDK geometry. |
+| `flow_ppa_record` | any | — | How a PPA result was measured, recorded by name beside its numbers. |
 | `flow_ppa_spool` | any | — | Self-contained native trials in the caller's existing job-folder spool. |
 | `flow_ppa_variants` | any | — | Bounded native candidates for public exploration, reusing the PPA kernels. |
 | `flow_safety` | any | — | Invoke the existing diagnostic injection producer and read its measurements. |
@@ -768,7 +769,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (715 programs)
+### `any` (716 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1046,6 +1047,7 @@ _(no programs in this group)_
 - `flow_ppa_native` — Measure a native Level 3 baseline for the design adopted by Level 2.
 - `flow_ppa_objective` — Native PPA comparison, porting _ppa/benchmark.py:score arithmetic.
 - `flow_ppa_pdn` — Native PPA grid proposals from measured EM overload and PDK geometry.
+- `flow_ppa_record` — How a PPA result was measured, recorded by name beside its numbers.
 - `flow_ppa_spool` — Self-contained native trials in the caller's existing job-folder spool.
 - `flow_ppa_variants` — Bounded native candidates for public exploration, reusing the PPA kernels.
 - `flow_safety` — Invoke the existing diagnostic injection producer and read its measurements.

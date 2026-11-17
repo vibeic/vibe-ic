@@ -1,5 +1,7 @@
 """Per-field arithmetic ported from _ppa/benchmark.py:score.
 
+A die that is the same in both trials is a fixed die (verdict FIXED_DIE), not an area result.
+
 The caller supplies measurements with a common scope. These comparisons report
 tradeoffs; native public-row results remain the adoption decision.
 """
@@ -8,6 +10,8 @@ from flow_ppa_objective import numeric
 
 FIELDS = {
     "area": ("lower", "ratio"),
+    "stdcell_area": ("lower", "ratio"),
+    "die_area": ("lower", "ratio"),
     "power": ("lower", "ratio"),
     "setup_slack": ("higher", "interval"),
     "hold_slack": ("higher", "interval"),
@@ -29,7 +33,8 @@ def compare_fields(subject, baseline):
             row["detail"] = "A native measurement is unavailable"
         else:
             row["delta"] = value - reference
-            row["verdict"] = ("TIE" if value == reference else
+            row["verdict"] = ("FIXED_DIE" if field == "die_area" and value == reference else
+                              "TIE" if value == reference else
                               "SUBJECT_BETTER" if (value < reference) == (direction == "lower")
                               else "BASELINE_BETTER")
             if scale == "interval":
@@ -47,6 +52,8 @@ def trial_fields(row):
     metrics = row.get("metrics", {})
     return {
         "area": metrics.get("design__instance__area"),
+        "stdcell_area": metrics.get("design__instance__area__stdcell"),
+        "die_area": metrics.get("design__die__area"),
         "power": metrics.get("power__total"),
         "setup_slack": metrics.get("timing__setup__ws"),
         "hold_slack": metrics.get("timing__hold__ws"),
