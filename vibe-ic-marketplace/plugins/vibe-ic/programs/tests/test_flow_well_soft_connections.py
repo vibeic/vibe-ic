@@ -61,3 +61,23 @@ def test_other_pdk_is_not_measured(tmp_path, monkeypatch):
     with pytest.raises(StepException, match="NOT_MEASURED"):
         checks.WellSoftConnections.run(step, state)
     assert calls == []
+
+
+def test_ihp_uses_native_profile_without_gf180_stack(tmp_path, monkeypatch):
+    report = {"status": "PASS", "soft_connection_errors": 0, "extraction_errors": 0,
+              "floating_wells_observation": {"nwell": [], "substrate": []}}
+    step, state, calls = case(tmp_path, monkeypatch, report, pdk="ihp-sg13g2")
+    _, metrics = checks.WellSoftConnections.run(step, state)
+    assert metrics["klayout__soft_connection_error__count"] == 0
+    argv = calls[0]
+    assert argv[argv.index("--pdk") + 1] == "ihp-sg13g2"
+    assert argv[argv.index("--deck") + 1].endswith("ihp-sg13g2/libs.tech/klayout/tech/lvs/sg13g2.lvs")
+    assert "--metal-level" not in argv and "--metal-top" not in argv
+
+
+def test_missing_report_cannot_reuse_old_success(tmp_path, monkeypatch):
+    step, state, _ = case(tmp_path, monkeypatch, None, pdk="ihp-sg13g2")
+    (tmp_path / "softcheck.json").write_text(json.dumps({
+        "status": "PASS", "soft_connection_errors": 0, "extraction_errors": 0}))
+    with pytest.raises(StepException, match="NOT_MEASURED"):
+        checks.WellSoftConnections.run(step, state)

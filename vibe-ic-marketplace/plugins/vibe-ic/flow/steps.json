@@ -5065,9 +5065,9 @@
           "when": "otherwise",
           "source": {
             "file": "programs/flow_ic_checks.py",
-            "note": "KLayout fork lvs-softcheck runs the PDK's own GF180 LVS extraction with native well and substrate soft connections; each native soft-connection-check Error is a set of taps of one net joined only through a well or the substrate. Acceptance is zero native Errors."
+            "note": "KLayout fork lvs-softcheck runs the PDK's own GF180 or IHP SG13G2 LVS extraction with native well and substrate soft connections; each native soft-connection-check Error is a set of taps of one net joined only through a well or the substrate. Acceptance is zero native Errors."
           },
-          "missing": "The soft-connection engine supports only the GF180 LVS deck; other PDKs are NOT_MEASURED."
+          "missing": "The soft-connection engine supports GF180 and IHP SG13G2 LVS decks; other PDKs are NOT_MEASURED."
         },
         {
           "metric": "klayout__extraction_error__count",
@@ -5077,9 +5077,9 @@
           "when": "otherwise",
           "source": {
             "file": "programs/flow_ic_checks.py",
-            "note": "All native Error-severity entries the same GF180 soft-connection extraction logs, including the soft-connection Errors."
+            "note": "All native Error-severity entries the same native soft-connection extraction logs, including the soft-connection Errors."
           },
-          "missing": "The soft-connection engine supports only the GF180 LVS deck; other PDKs are NOT_MEASURED."
+          "missing": "The soft-connection engine supports GF180 and IHP SG13G2 LVS decks; other PDKs are NOT_MEASURED."
         }
       ],
       "legacy_id": {
@@ -5101,7 +5101,7 @@
             "klayout__floating_well__count"
           ],
           "limit": null,
-          "reason": "Merged n-well and deep n-well regions with no tap, from the same native GF180 soft-connection run. An observation only: the engine does not grade it."
+          "reason": "Merged n-well, deep n-well and IHP p-well/substrate regions with no tap, from the same native soft-connection run. An observation only: the engine does not grade it."
         },
         {
           "metric": "bond_pad_wedge",
