@@ -595,9 +595,9 @@ def test_native_seal_skip_is_missing_measurement_and_verifier_failure_still_fail
 
 
 @pytest.mark.parametrize("target,nature,entry,exit_step,count", [
-    ("rtl", "debug", "4", "4", 4),
+    ("rtl", "debug", "4", "4", 3),
     ("ip_hardmacro", "spec_generation", "D1", "37.5ip", 44),
-    ("shippable_gds", "spec_generation", "D1", "38", 52),
+    ("shippable_gds", "spec_generation", "D1", "38", 50),
 ])
 def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
         tmp_path, target, nature, entry, exit_step, count, physical_step_table):
@@ -610,7 +610,7 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
         "Debug a synchronous counter." if nature == "debug" else
         "Build a synchronous counter from the design documents.",
         nature=nature, delivery_target=target)
-    route = {**route, "input_contract": "structured"}
+    assert route["input_contract"] == ("original" if target == "rtl" else "structured")
     assert (route["entry_step"], route["verify_through"]) == (entry, exit_step)
     table = physical_step_table
     features = engine.design_features(tmp_path, route, table)
@@ -618,21 +618,22 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
     assert len(selected) == count
     names = {row["name"] for row in selected}
     if target == "rtl":
-        assert names == {"requirements_and_delivery_route", "rtl_authoring",
-                         "rtl_validation_and_lint", "functional_simulation_and_coverage"}
+        assert names == {"rtl_authoring", "rtl_validation_and_lint",
+                         "functional_simulation_and_coverage"}
     else:
         assert {"formal_verification", "functional_simulation_and_coverage",
                 "implemented_netlist_cdc_and_rdc", "final_geometry_rc_and_pex",
                 "final_electrical_analysis", "final_sdf_gate_level_replay"} <= names
         if target == "shippable_gds":
-            assert {"candidate_signal_integrity", "post_layout_spice_correlation",
-                    "candidate_reliability_and_esd", "final_perc_esd_and_latch_up"} <= names
+            assert {"candidate_signal_integrity", "candidate_reliability_and_esd",
+                    "final_perc_esd_and_latch_up"} <= names
+        assert not {"spare_cells_and_eco_preparation", "post_layout_spice_correlation"} & names
         assert selected[0]["name"] == "requirements_and_delivery_route"
         assert selected[-1]["name"] == ("ip_release_views_and_documentation"
                                           if target == "ip_hardmacro" else "design_release")
         for name, native_step, values in (
-            ("candidate_signal_integrity", "VibeIC.SignalIntegrity",
-             {"si_setup_slack_ns": 0, "si_hold_slack_ns": 0}),
+            ("candidate_signal_integrity", "Vyges.StaSi",
+             {"vyges__timing__setup__ws": 0, "vyges__timing__hold__ws": 0}),
             ("candidate_electromigration", "VibeIC.EMCorners",
              {"em_violations": 0, "em_worst_utilization_pct": 100}),
         ):
@@ -642,7 +643,7 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
             assert {item["metric"] for item in measured} == set(values)
             assert engine.evaluate(engine.ToolResult(True, 0), measured) == "PASS"
             for metric in values:
-                bad = {**values, metric: -0.01 if metric.startswith("si_") else values[metric] + 1}
+                bad = {**values, metric: -0.01 if metric.startswith("vyges__timing__") else values[metric] + 1}
                 assert engine.evaluate(engine.ToolResult(True, 0),
                                        engine.measure(row["checks"], bad, {}, features)) == "FAIL"
 
