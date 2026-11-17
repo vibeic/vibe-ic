@@ -204,10 +204,9 @@ def test_enable_coverage_keeps_its_engine_and_bound_without_becoming_antecedent_
         "task": "h.sby:prove", "cover": "h.enable_cover", "status": "FAIL",
         "depth": 8, "engines": ["smtbmc yices"]}]
     assert "bounded" in qualification["reason"]
-    _sby_task(tmp_path / "second/prove", "prove", 32, "abc pdr", [("a_guard", "ASSERT", "PASS")])
-    later = _sby_task(tmp_path / "second/prove/cover", "cover", 32, "smtbmc yices",
+    later = _sby_task(tmp_path / "second/prove", "prove", 32, "abc pdr", [("a_guard", "ASSERT", "PASS")])
+    _sby_task(tmp_path / "second/prove/cover", "cover", 32, "smtbmc yices",
                       [("enable_cover", "COVER", "PASS")])
-    later["output"] = tmp_path / "second/prove"
     result = account(project, [task, later])
     qualification = result["assertions"]["non_vacuity"]["a_guard"]
     assert qualification["status"] == "NOT_MEASURED"

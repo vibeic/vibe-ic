@@ -10,6 +10,9 @@ with its document and line) against the property traces the authors recorded.
 A requirement the documents mark must-prove is decided only by an unbounded
 proof or a refutation of a property traced to its document line; otherwise it
 is NOT_MEASURED.
+
+A native safety proof does not establish non-vacuity. Enable covers are recorded
+with their engine and bound; separately identified antecedents are not inferred.
 """
 from __future__ import annotations
 
@@ -306,6 +309,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         else:
             status = "BOUNDED_OR_UNKNOWN"
         requirements.append({**row, "properties": linked, "status": status,
+                             "non_vacuity": {name: non_vacuity[name] for name in linked if name in non_vacuity},
                              "verdict": (status if status in {"PROVEN", "REFUTED"} else
                                          "NOT_MEASURED" if row["must_prove"] else "OBSERVED")})
     counts = lambda values, word: sum(value == word or value.startswith(word + "_") for value in values)
