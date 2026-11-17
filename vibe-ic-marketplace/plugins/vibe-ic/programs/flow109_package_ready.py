@@ -92,14 +92,73 @@ def _check(name, status, detail):
 def _aggregate(checks):
     statuses = [row.get("status") for row in checks]
     return ("FAIL" if "FAIL" in statuses else "NOT_MEASURED"
-            if not statuses or any(s not in ("PASS", "NOT_APPLICABLE") for s in statuses) else "PASS")
+            if not statuses or any(s not in ("PASS", "NOT_APPLICABLE", "OBSERVED") for s in statuses) else "PASS")
+
+
+def _assembly_rules(project):
+    """An assembly-house bond-pad rule set the owner declared, or None."""
+    try:
+        answers = json.loads((project / DESIGN_ANSWERS).read_text())
+    except (OSError, ValueError):
+        return None
+    value = ((answers.get("answers") or {}).get("signoff_inputs") or {}).get("assembly_bond_pad_rules")
+    if not isinstance(value, dict) or not value.get("name"):
+        return None
+    if isinstance(value.get("limits"), dict) or (value.get("bond") and value.get("use_manual_defaults") is True):
+        return value
+    return None
+
+
+def observations(project, config):
+    """Lines reported with the row that are not verdicts."""
+    from flow109_package_electrical import BOUNDS
+    lines = []
+    if not (project / BOUNDS).is_file():
+        lines.append("SSO not evaluated: no package or bond RLC declared (bare die)")
+    return lines
+
+
+def _bond_pads(project, def_path, odb_path, tech_lef, lefs, gds, config, directory, notes):
+    """Bond-pad clauses and the bonding diagram from the final GDS and DEF."""
+    import bond_pad_map
+    import io_pad_chip_top_gen as declared
+    pdk = config.get("PDK")
+    rules = bond_pad_map.pdk_rules(pdk)
+    if not rules:
+        notes.append(f"bond-pad clauses observed only: the PDK registry declares none for {pdk!r}; "
+                     "pad rules the PDK's own DRC deck codes are judged by DRC")
+        return []
+    try:
+        measured = bond_pad_map.measure(gds, config.get("DESIGN_NAME"), rules,
+                                        assembly=_assembly_rules(project))
+    except (OSError, ValueError, ImportError, RuntimeError) as exc:
+        return [_check("bond_pad_rules", "NOT_MEASURED", f"KLayout measurement did not run: {exc}")]
+    notes[:0] = measured["observed_below_default"]
+    checks = [_check("bond_pad_rules", measured["verdict"], measured)]
+    terminals = bond_pad_map.terminal_map(config)
+    if not terminals:
+        return checks + [_check("bonding_diagram", "NOT_MEASURED",
+                                "PAD_PLACE_IO_TERMINALS names no pad bond terminal")]
+    with _pad_ring.def_block(def_path, odb_path=odb_path, tech_lefs=[tech_lef], lefs=lefs) as block:
+        pads, die = bond_pad_map.layout_pads(block, terminals)
+    diagram = bond_pad_map.diagram(measured["openings"], pads, die, measured["die_um"])
+    try:
+        ports, why = declared._read_top_ports(project), None
+    except (declared.Unavailable, declared.Refusal) as exc:
+        ports, why = None, f"declared pin list unavailable: {exc}"
+    result = bond_pad_map.check(diagram, pads, ports, config)
+    if why:
+        result["reason"] = why
+    if directory is not None:
+        result["files"] = [str(path) for path in bond_pad_map.write(diagram, directory)]
+    return checks + [_check("bonding_diagram", result["verdict"], result)]
 
 
 def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None,
-            odb_path=None, cell_lefs=()):
+            odb_path=None, cell_lefs=(), gds_path=None, config=None, directory=None):
     """Measure pad-side and signal bond-terminal geometry from native views."""
     project = Path(project).resolve()
-    checks = []
+    checks, notes = [], observations(project, config or {})
     try:
         if not def_path or not tech_lef or not io_lefs:
             raise ValueError("Pad readiness needs native DEF, technology LEF and IO LEFs")
@@ -112,13 +171,17 @@ def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None
         pad_status = ("FAIL" if pads.get("not_connected_nets") else "NOT_MEASURED"
                       if rc or pads.get("undecided_nets") or not pads.get("connected_nets") else "PASS")
         checks.append(_check("pad_bterm_coincidence_check", pad_status, pads))
+        if gds_path:
+            checks.extend(_bond_pads(project, Path(def_path), odb_path, Path(tech_lef),
+                                     [*map(Path, io_lefs or []), *map(Path, cell_lefs)],
+                                     Path(gds_path), config or {}, directory, notes))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         checks.append(_check("missing_input", "NOT_MEASURED", str(exc)))
     status = _aggregate(checks)
     result = {"schema": SCHEMA, "step_id": STEP, "program": "flow109_package_ready",
               "component_status": status, "checks": checks,
               "native_started": any(row["check"] != "missing_input" for row in checks),
-              "reason": "Native pad geometry: " + status,
+              "reason": "Native pad geometry: " + status, "observations": notes,
               "whole_flow_acceptance": "NOT_MEASURED", "delivery_accepted": False}
     return consume_default_row_completion(project, context, result)
 

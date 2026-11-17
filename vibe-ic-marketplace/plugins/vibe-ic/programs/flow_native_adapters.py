@@ -1498,17 +1498,28 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             def_path=state.get("def") if state is not None else None,
             odb_path=state.get("odb") if state is not None else None,
             tech_lef=tech[0] if len(tech) == 1 else None, io_lefs=config.get("PAD_LEFS"),
-            cell_lefs=lefs)
+            cell_lefs=lefs, gds_path=state.get("gds") if state is not None else None,
+            config=config, directory=work / "bonding")
         report = work / "pad_readiness.json"
         report.write_text(json.dumps(result, indent=2) + "\n")
         pads = next((row["detail"] for row in result["checks"]
                      if row["check"] == "pad_bterm_coincidence_check"), {})
         metrics = {"pad_" + key + "_count": len(pads[key])
                    for key in ("connected_nets", "not_connected_nets", "undecided_nets") if key in pads}
+        for row in result["checks"]:
+            detail = row["detail"] if isinstance(row["detail"], dict) else {}
+            if row["check"] == "bond_pad_rules" and "rules" in detail:
+                metrics["bond_pad_rule_violations"] = sum(
+                    rule.get("violations", 0) for rule in detail["rules"] if rule["status"] in ("PASS", "FAIL"))
+                metrics["bond_pad_count"] = detail["counts"]["bond_openings"]
+                metrics["bond_pad_guidelines_below_default"] = len(detail.get("observed_below_default", []))
+            if row["check"] == "bonding_diagram" and "errors" in detail:
+                metrics["bonding_diagram_errors"] = len(detail["errors"])
         return {"ran": result["native_started"],
                 "exit_code": 1 if result["component_status"] == "FAIL" else 0 if result["native_started"] else None,
-                "metrics": metrics, "reports": [str(report)],
-                "tool_seconds": time.perf_counter() - started, "detail": result["reason"],
+                "metrics": metrics, "reports": [str(report)] + [str(path) for path in sorted((work / "bonding").glob("*"))],
+                "tool_seconds": time.perf_counter() - started,
+                "detail": "; ".join([*result.get("observations", []), result["reason"]]),
                 "native_steps": [{"name": row["check"], "status": row["status"],
                     "ran": row["check"] != "missing_input",
                     "exit_code": 1 if row["status"] == "FAIL" else 0,

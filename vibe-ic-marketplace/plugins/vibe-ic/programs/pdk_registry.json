@@ -437,6 +437,33 @@
         "gds": [37, 0],
         "source": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_04_1.html (Pad: Bond pad opening)"
       },
+      "bond_pad_rules": {
+        "layers": {
+          "pad": [37, 0],
+          "metal_top": [81, 0],
+          "guard_ring_mk": [167, 5],
+          "probe_mk": [13, 17],
+          "metal_top_label": [81, 10],
+          "source": "https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_pr/blob/9f992d5a9186d1f7820c58f039c484ad35b2edea/rules/klayout/drc/gf180mcu.drc (layer definitions: metal5 81/0, pad 37/0, guard_ring_mk 167/5, probe_mk 13/17; METAL_LEVEL 5LM, this entry's metal_level, sets top_metal = metal5); Metal5_Label 81/10 per the PDK layer table"
+        },
+        "source": {
+          "url": "https://github.com/google/gf180mcu-pdk/tree/de3240d7529a6970437ac3344820aaae7839f215/docs/physical_verification/design_manual",
+          "commit": "de3240d7529a6970437ac3344820aaae7839f215",
+          "scope": "DRM 9.0: bond pad size and pitch are limited by the assembly house; 9.2 note 1: the guideline values are the default numbers for DRC and an assembly house's declared values replace them. The open KLayout deck codes none of these rules."
+        },
+        "rules": [
+          {"id": "PAD.4", "what": "top metal overlap of opening", "section": "9.1 Bond Pad Rules (tables_clear/29_BondPad1_70.csv)", "kind": "rule", "check": "metal_top_enclosure_of_pad_min_um", "value": 2, "bond": ["ball"]},
+          {"id": "PAD.1", "what": "opening size", "section": "9.2 Bond Pad Guidelines (tables_clear/29_BondPad2_70.csv)", "kind": "guideline", "check": "pad_opening_min_um", "value": 40, "bond": ["wedge", "ball"]},
+          {"id": "PAD.2", "what": "opening to opening", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_space_min_um", "value": 9, "bond": ["wedge", "ball"]},
+          {"id": "PAD.15", "what": "opening to guard ring", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_guard_ring_min_um", "value": 30, "bond": ["wedge", "ball"]},
+          {"id": "PAD.16", "what": "opening to guard ring (max)", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_guard_ring_max_um", "value": 200, "bond": ["wedge", "ball"]},
+          {"id": "PAD.19b", "what": "opening to non-pad top metal", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_non_pad_metal_top_min_um", "value": 6, "bond": ["wedge", "ball"]},
+          {"id": "PAD.20", "what": "pad metal to pad metal", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_metal_space_min_um", "value": 5, "bond": ["wedge", "ball"]},
+          {"id": "PM.2", "what": "probe opening size", "section": "9.4.5 Probe pad design guidelines (tables_clear/32_Probe_pad_79.csv); applies to PAD covered by PROBE_MK", "kind": "guideline", "check": "probe_opening_min_um", "value": 50},
+          {"id": "PM.3", "what": "probe pad pitch", "section": "9.4.5 Probe pad design guidelines", "kind": "guideline", "check": "probe_pitch_min_um", "value": 80},
+          {"id": "PM.4", "what": "probe top metal overlap of opening", "section": "9.4.5 Probe pad design guidelines", "kind": "guideline", "check": "probe_metal_top_enclosure_min_um", "value": 2}
+        ]
+      },
       "process_node_nm": 180,
       "open_source": true,
       "container_path": "/foss/pdks/gf180mcuD",
