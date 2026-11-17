@@ -1062,6 +1062,37 @@ def _electrical_sdc(config: dict, declared: set[str]) -> list[str]:
     return lines
 
 
+def _tap_sdc(project: Path, config: dict) -> str:
+    """The declared IEEE 1149.1 TCK as its own clock, asynchronous to the core clocks.
+
+    TMS, TDI and TDO are timed against TCK with the design's I/O delay fraction of
+    the declared maximum TCK period; a design without a declared TAP adds nothing.
+    """
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+
+    _, document = load_l_doc(project, "L20")
+    tap = l_doc_fields(document).get("jtag_tap") if isinstance(document, dict) else None
+    pins = (tap.get("pins") or {}) if isinstance(tap, dict) else {}
+    if not pins.get("TCK") or not tap.get("tck_max_hz"):
+        return ""
+    def port(role):
+        return "[get_ports [list [[[sta::top_instance] cell] find_port " + _tcl_word(pins[role]) + "]]]"
+    period = 1e9 / float(tap["tck_max_hz"])
+    lines = [f"create_clock -name jtag_tck -period [sta::time_sta_ui [expr {{{period:g} * 1e-9}}]] {port('TCK')}",
+             "set_clock_groups -asynchronous -group [get_clocks jtag_tck]"]
+    path = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
+    document = json.loads(path.read_text()) if path.is_file() else {}
+    fraction = document.get("constraints", {}).get("io_delay", {}).get("default_fraction_percent")
+    if fraction is None:
+        fraction = config.get("IO_DELAY_CONSTRAINT")
+    if fraction is not None:
+        budget = period * float(fraction) / 100
+        for role, command in (("TMS", "set_input_delay"), ("TDI", "set_input_delay"), ("TDO", "set_output_delay")):
+            if pins.get(role):
+                lines.append(f"{command} [sta::time_sta_ui [expr {{{budget:g} * 1e-9}}]] -clock jtag_tck -add_delay {port(role)}")
+    return "\n".join(lines) + "\n"
+
+
 def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] | None = None) -> str:
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
     def collection(names):
@@ -1214,7 +1245,7 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None) -> dic
         else:
             sdc_config["MAX_FANOUT_CONSTRAINT"] = default
     sdc.write_text(_sdc(project, sdc_config, ports, declared=sdc_declared)
-                   + _pad_sdc(chosen, library))
+                   + _tap_sdc(project, sdc_config) + _pad_sdc(chosen, library))
     result = dict(core_config)
     pad_spice = list(dict.fromkeys([*(native.get("PAD_SPICE_MODELS") or []),
                                    *(native.get("PAD_CDLS") or [])]))

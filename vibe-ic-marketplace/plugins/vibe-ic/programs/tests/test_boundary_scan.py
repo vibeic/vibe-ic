@@ -120,3 +120,19 @@ def test_rtl_has_one_cell_per_register_entry(tmp_path):
     assert text.count("assign out_pad_") == sum(cell["kind"] == "output" for cell in register)
     # Yosys proc maps an asynchronous reset only from an if statement on the reset.
     assert all("if (!trst_n)" in line for line in text.splitlines() if "negedge trst_n" in line)
+
+
+def test_declared_tck_is_its_own_asynchronous_clock(tmp_path):
+    import json
+    from flow_chip_inputs import _tap_sdc
+
+    assert _tap_sdc(tmp_path, {"IO_DELAY_CONSTRAINT": 20}) == ""
+    docs = tmp_path / "phase1" / "generated_docs"
+    docs.mkdir(parents=True)
+    tap = bsc.declared_tap(project(tmp_path / "doc", DECLARATION, FUNCTIONAL))
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {"jtag_tap": tap}}))
+    text = _tap_sdc(tmp_path, {"IO_DELAY_CONSTRAINT": 20})
+    assert "create_clock -name jtag_tck -period [sta::time_sta_ui [expr {100 * 1e-9}]]" in text
+    assert "set_clock_groups -asynchronous -group [get_clocks jtag_tck]" in text
+    assert "set_output_delay [sta::time_sta_ui [expr {20 * 1e-9}]] -clock jtag_tck" in text
+    assert text.count("set_input_delay") == 2
