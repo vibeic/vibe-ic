@@ -1,0 +1,295 @@
+"""Production test-set fault grading: fault universe, bench wrapping, structural classes, coverage bounds."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import flow_atpg  # noqa: E402
+import production_test_fault_grade as grader  # noqa: E402
+
+NETLIST = """module chip (clk, a, b, y, so);
+  input clk;
+  input a;
+  input b;
+  output y;
+  output so;
+  PAD_IN pa (.PAD(a), .PU(t0), .Y(ai));
+  TIE_LO tl (.ZN(t0));
+  BUF bt (.I(t0), .Z(t1));
+  AND2 g0 (.A1(ai), .A2(b), .Z(y));
+  INV spare (.I(t1), .ZN(dangling));
+  FF f0 (.D(ai), .SI(b), .CLK(clk), .Q(so));
+  FILL fill0 ();
+endmodule
+"""
+
+LOGIC = {
+    "PAD_IN": {"outputs": {"Y"}, "constant_outputs": {}, "buffer_outputs": {"Y": "PAD"}, "unread_inputs": {"PU"}},
+    "TIE_LO": {"outputs": {"ZN"}, "constant_outputs": {"ZN": 0}, "buffer_outputs": {}, "unread_inputs": set()},
+    "BUF": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {"Z": "I"}, "unread_inputs": set()},
+    "AND2": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {}, "unread_inputs": set()},
+    "INV": {"outputs": {"ZN"}, "constant_outputs": {}, "buffer_outputs": {}, "unread_inputs": set()},
+    "FF": {"outputs": {"Q"}, "constant_outputs": {}, "buffer_outputs": {}, "unread_inputs": set()},
+}
+
+
+def test_fault_universe_is_every_pin_connection_and_port_bit():
+    ports, sites = grader.fault_sites(NETLIST, "chip")
+    assert [port["name"] for port in ports] == ["clk", "a", "b", "y", "so"]
+    assert "pa.PU" in sites and "f0.CLK" in sites and "g0.Z" in sites
+    assert not any(site.startswith("fill0") for site in sites)
+    assert len(sites) == len(set(sites)) == 5 + 15
+
+
+def test_structural_classes():
+    faults = ["tl.ZN sa0", "tl.ZN sa1", "bt.Z sa0", "bt.Z sa1", "pa.PU sa0", "pa.PU sa1",
+              "spare.I sa1", "spare.ZN sa0", "g0.A1 sa0", "f0.SI sa1"]
+    classes = grader.structural_classes(NETLIST, "chip", faults, LOGIC, ['"f0"'])
+    assert classes["tl.ZN sa0"] == "tied"           # stuck at the value it already carries
+    assert classes["bt.Z sa0"] == "tied"            # constant followed through a buffer
+    assert classes["pa.PU sa0"] == "tied"
+    assert classes["pa.PU sa1"] == "needs_pad_parametric_test"   # unread pin, opposite of its tie
+    assert classes["spare.ZN sa0"] == "unobservable"
+    assert classes["spare.I sa1"] == "unobservable"
+    assert classes["bt.Z sa1"] == "unobservable"     # its only load is the spare cell
+    assert classes["g0.A1 sa0"] is None              # observable at port y: not classified
+    assert classes["f0.SI sa1"] is None              # a scan-chain flop pin is an observation point
+
+
+def test_tie_output_feeding_only_unread_pins_needs_a_parametric_test():
+    netlist = NETLIST.replace("BUF bt (.I(t0), .Z(t1));", "")
+    classes = grader.structural_classes(netlist, "chip", ["tl.ZN sa1"], LOGIC, ['"f0"'])
+    assert classes["tl.ZN sa1"] == "needs_pad_parametric_test"
+
+
+def test_coverage_bounds_keep_unclassified_faults_in_the_lower_bound():
+    lower, upper = grader.coverage_bounds(total=100, detected=80, undetectable_in_design=10, not_proven=5)
+    assert lower == pytest.approx(100 * 80 / 90)
+    assert upper == pytest.approx(100 * 80 / 85)
+
+
+@pytest.mark.parametrize("lower,upper,expected_metric,expected_limit", [
+    (98.5, 99.0, "production_test_coverage_lower", {"min": 98.0}),   # PASS on the lower bound
+    (94.0, 94.9, "production_test_coverage_upper", {"min": 98.0}),   # FAIL: even the upper bound is below
+    (97.0, 99.0, "production_test_coverage_lower", None),           # straddles: NOT_MEASURED
+])
+def test_declared_target_is_judged_on_the_bounds(monkeypatch, lower, upper, expected_metric, expected_limit):
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
+                        lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
+                                          "limit": {"min": 98.0}, "source": {"file": "doc", "line": 1}}])
+    checks = flow_atpg.declared_production_test_checks(
+        Path("."), metrics={"production_test_coverage_lower": lower, "production_test_coverage_upper": upper})
+    assert len(checks) == 1
+    assert checks[0]["metric"] == expected_metric and checks[0]["limit"] == expected_limit
+    assert ("missing" in checks[0]) == (expected_limit is None)
+
+
+def test_no_declared_target_makes_no_check(monkeypatch):
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
+    assert flow_atpg.declared_production_test_checks(Path("."), metrics={}) == []
+
+
+def test_bench_adds_one_fault_loop_to_the_stil_replay_bench(tmp_path):
+    native = {"signals": [{"name": '"a"', "role": "In"}, {"name": '"y"', "role": "Out"}],
+              "cycles": [{"period": "'10ns'", "pins": [
+                  {"name": '"a"', "wfc": "1", "events": [{"event": "U", "time": "'0ns'"}]},
+                  {"name": '"y"', "wfc": "H", "events": [{"event": "H", "time": "'5ns'"}]}]}]}
+    ports = [{"name": "a", "direction": "input", "left": None, "right": None},
+             {"name": "y", "direction": "output", "left": None, "right": None}]
+    source, facts = grader.bench(native, "chip", ports, ["a", "g0.Z"], tmp_path / "events.hex")
+    assert facts["rows"] == 2
+    assert source.count("force ") == 4 and source.count("release ") == 2
+    assert "fault = fault_first; fault <= fault_last" in source
+    assert "hit_hard" in source and "STIL_REPLAY_MISMATCH" in source
+
+
+@pytest.mark.parametrize("returncode,data,valid,expected", [
+    (1, {"atpg_exit": 0, "stuck_at_ge_target": False}, True, ("PASS", 0)),   # below the target: observed only
+    (1, {"atpg_exit": 70}, False, ("FAIL", 1)),                              # a real tool failure still fails row 74
+    (0, {"atpg_exit": 0}, True, ("PASS", 0)),
+    (2, {}, False, ("NOT_MEASURED", 2)),
+    (None, {}, False, ("NOT_MEASURED", None)),
+])
+def test_row_74_fails_on_tool_errors_not_on_the_declared_target(returncode, data, valid, expected):
+    assert flow_atpg._stuck_at_status(returncode, data, valid) == expected
+
+
+def test_no_serial_stuck_at_stil_gives_no_production_metrics(tmp_path):
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    assert flow_atpg._production_test_grading(tmp_path, tmp_path, state={"nl": str(netlist)},
+                                              config={"DESIGN_NAME": "chip"}) == ({}, [], "")
+
+
+@pytest.mark.parametrize("capable,reason", [
+    ((False, "the image's openstil-write has no scan-protocol mode (unknown option)"),
+     "could not be graded: the image's openstil-write has no scan-protocol mode"),
+    ((True, ""), "no serial scan-protocol stuck-at STIL"),
+])
+def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_path, monkeypatch, capable, reason):
+    import flow_engine as engine
+    import serial_scan_stil
+    monkeypatch.setattr(serial_scan_stil, "scan_tools_capable", lambda: capable)
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
+                        lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
+                                                  "limit": {"min": 98.0}, "source": {"file": "doc", "line": 1}}])
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "final_test_pattern_replay")
+    native = engine.ToolResult(True, 0, {"final_pattern_good_machine_errors": 0}, native_steps=[{
+        "name": "TestPatternReplay", "ran": True, "exit_code": 0, "status": "PASS"}])
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {"requires_dft": True}, elapsed=0)
+    assert result["status"] == "NOT_MEASURED"
+    check = next(item for item in result["metrics"] if item["metric"] == "production_test_coverage_lower")
+    assert check["status"] == "NOT_MEASURED" and reason in check["missing"]
+
+
+def _pin(name, wfc, *events):
+    return {"name": f'"{name}"', "wfc": wfc, "events": [{"event": e, "time": t} for e, t in events]}
+
+
+def test_scan_preload_applies_the_complete_shift_data_cycle_then_clock_pulse():
+    data = {"period": "'24ns'", "pins": [_pin("clk", "0"), _pin("se", "1", ("U", "'4.8ns'")),
+                                         _pin("si", "1", ("U", "'4.8ns'")), _pin("so", "H", ("H", "'19.2ns'"))]}
+    pulse = {"period": "'24ns'", "pins": [_pin("clk", "P", ("U", "'12ns'"), ("D", "'18ns'")), _pin("se", "1"),
+                                          _pin("si", "1"), _pin("so", "X", ("X", "'19.2ns'"))]}
+    native = {"signals": [], "cycles": [{"statement": "ParametricMeasure"}, data, pulse],
+              "scan_chains": [{"scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'], "length": 3}]}
+    load = grader.scan_preload_cycles(native, 0)
+    assert len(load) == 6                                   # (data, pulse) per cell
+    first = {pin["name"]: pin for pin in load[0]["pins"]}
+    assert first['"si"']["events"] == [{"event": "D", "time": "'4.8ns'"}]
+    assert all(not pin["events"] for pin in load[0]["pins"] if pin["name"] == '"so"')
+    check = grader.scan_preload_cycles(native, 1, compare=True)
+    strobes = [event["event"] for cycle in check for pin in cycle["pins"] if pin["name"] == '"so"'
+               for event in pin["events"]]
+    assert strobes == ["H"] * 6
+
+
+def test_scan_preload_uses_one_cycle_when_it_applies_data_before_its_clock_rise():
+    shift = {"period": "'24ns'", "pins": [_pin("clk", "P", ("U", "'12ns'"), ("D", "'18ns'")),
+                                          _pin("si", "1", ("U", "'4.8ns'")), _pin("so", "H", ("H", "'2ns'"))]}
+    native = {"signals": [], "cycles": [shift],
+              "scan_chains": [{"scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'], "length": 4}]}
+    assert len(grader.scan_preload_cycles(native, 1)) == 4
+    assert grader.scan_preload_cycles({**native, "scan_chains": []}, 1) == []
+
+
+def test_absent_pad_parametric_file_covers_nothing(tmp_path):
+    assert grader.pad_parametric_detections(tmp_path / grader.PAD_PARAMETRIC_FILE, ["g0.Z sa0"], {}) == ([], [], [])
+
+
+def test_pad_parametric_detections_credit_faults_the_scan_set_misses(tmp_path):
+    path = tmp_path / grader.PAD_PARAMETRIC_FILE
+    path.write_text(json.dumps({"detected": ["pa.PU sa1", "po.OE sa0", "g0.Z sa0", "spare.ZN sa0"],
+                                "evidence": {"pa.PU sa1": {"cell": "PAD_IN", "pin": "PU"}}}))
+    structural = {"pa.PU sa1": "needs_pad_parametric_test", "po.OE sa0": None, "g0.Z sa0": None,
+                  "spare.ZN sa0": "unobservable"}
+    covered, ignored, contradictions = grader.pad_parametric_detections(path, ["g0.Z sa0"], structural)
+    assert covered == ["pa.PU sa1", "po.OE sa0"]       # parametric group and a not-classified fault
+    assert ignored == ["g0.Z sa0"]                      # already detected by the scan set
+    assert contradictions == ["spare.ZN sa0"]           # classified undetectable in the design
+    lower, _ = grader.coverage_bounds(total=100, detected=80 + len(covered), undetectable_in_design=10, not_proven=0)
+    assert lower == pytest.approx(100 * 82 / 90)
+
+
+def test_input_pins_are_graded_on_their_own_branch_wires():
+    text, branches = grader.branch_netlist(NETLIST.replace("(.I(t1)", "(.I(\\esc.net[3] )"), "chip", LOGIC)
+    assert branches["g0.A1"] and branches["f0.SI"] and "pa.Y" not in branches and "g0.Z" not in branches
+    wire = branches["g0.A1"]
+    assert f".A1({wire})" in text and f"assign {wire} = ai;" in text
+    assert f"assign {branches['spare.I']} = \\esc.net[3] ;" in text   # escaped name keeps its terminating space
+    assert grader._reference("g0.A1", [], branches) == f"dut.{wire}"
+    assert grader._reference("g0.Z", [], branches) == "dut.g0.Z"
+
+
+@pytest.mark.parametrize("scan_detected,parametric,named", [
+    (["w.I sa0", "g.Z sa1"], None, "w.I sa0"),                  # the scan set detects an unobservable fault
+    (["g.Z sa1"], ["s.I sa1"], "s.I sa1"),                      # a pad parametric test does
+])
+def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured(
+        tmp_path, monkeypatch, scan_detected, parametric, named):
+    import flow_native_verification
+    import sdf_gate_sim
+    serial = tmp_path / "replay/run/stuck_at/serial/native_readback"
+    serial.mkdir(parents=True)
+    (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
+    (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "stuck_at", "form": "serial_scan_protocol"}))
+    if parametric:
+        (serial.parent / grader.PAD_PARAMETRIC_FILE).write_text(json.dumps({"detected": parametric}))
+    undetected = [fault for fault in ["w.I sa0", "s.I sa1", "t.ZN sa0"] if fault not in scan_detected]
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "faults": 4, "detected": len(scan_detected), "possibly_detected": 0, "fault_coverage_pct": 50.0,
+        "classes": {"detected": scan_detected, "possibly_detected": [], "undetected": undetected}})
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
+        "w.I sa0": "unobservable", "g.Z sa1": None, "s.I sa1": "unobservable", "t.ZN sa0": "tied"})
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    assert steps[0]["status"] == "NOT_MEASURED" and named in detail
+    assert metrics == {"production_test_contradictions": 1}
+    report = json.loads((tmp_path / "replay/run/stuck_at/serial/production_test_grade/production_test_grade.json").read_text())
+    assert report["contradictions"] == [named]
+
+
+COMPILE_MODELS = """`timescale 1ns/1ps
+module BUF(input I, output Z); assign Z = I; endmodule
+module AND2(input A1, input A2, output Z); assign Z = A1 & A2; endmodule
+module BIDI(input A, input OE, inout PAD); assign PAD = OE ? A : 1'bz; endmodule
+module TIEH(output Z); assign Z = 1'b1; endmodule
+"""
+
+COMPILE_NETLIST = """module chip (a, x, y, p);
+  input a;
+  input [1:0] x;
+  output y;
+  inout p;
+  wire \\esc.n[3] ;
+  wire [1:0] bus;
+  wire n1, hi, dang;
+  BUF b0 (.I(a), .Z(\\esc.n[3] ));
+  BUF b1 (.I(x[1]), .Z(bus[0]));
+  AND2 g0 (.A1(\\esc.n[3] ), .A2(bus[0]), .Z(n1));
+  TIEH t0 (.Z(hi));
+  AND2 g1 (.A1(n1), .A2(1'b1), .Z(y));
+  BUF b2 (.I(), .Z(dang));
+  BIDI pd (.A(n1), .OE(hi), .PAD(p));
+endmodule
+"""
+
+COMPILE_LOGIC = {"BUF": {"outputs": {"Z"}}, "AND2": {"outputs": {"Z"}}, "BIDI": {"outputs": {"PAD"}},
+                 "TIEH": {"outputs": {"Z"}, "constant_outputs": {"Z": 1}}}
+
+
+def _cycle(a, x0, x1, y):
+    pins = [_pin("a", a, ("U" if a == "1" else "D", "'0ns'")), _pin("x[0]", x0, ("U" if x0 == "1" else "D", "'0ns'")),
+            _pin("x[1]", x1, ("U" if x1 == "1" else "D", "'0ns'")), _pin("y", y, (y, "'5ns'"))]
+    return {"period": "'10ns'", "pins": pins}
+
+
+def test_branch_wired_netlist_compiles_and_grades_in_icarus(tmp_path):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(COMPILE_MODELS)
+    (tmp_path / "chip.v").write_text(COMPILE_NETLIST)
+    native = {"signals": [{"name": '"a"', "role": "In"}, {"name": '"x[0]"', "role": "In"},
+                          {"name": '"x[1]"', "role": "In"}, {"name": '"y"', "role": "Out"}],
+              "cycles": [_cycle("1", "0", "1", "H"), _cycle("0", "0", "1", "L"), _cycle("1", "0", "0", "L"),
+                         _cycle("1", "1", "1", "H")]}
+    (tmp_path / "patterns.json").write_text(json.dumps(native))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                          tmp_path / "work", jobs=2, logic=COMPILE_LOGIC)
+    assert report["compile_exit"] == 0, (tmp_path / "work/compile.log").read_text()
+    assert report["status"] == "PASS" and report["fault_free"]["mismatches"] == 0
+    assert "b2.I sa0" not in report["classes"]["detected"] + report["classes"]["undetected"]   # unconnected pin
+    detected = set(report["classes"]["detected"])
+    assert {"g0.A1 sa0", "g0.A1 sa1", "b1.I sa0", "a sa0"} <= detected
+    assert "g1.A2 sa1" not in detected                                   # pin tied to 1, stuck at 1

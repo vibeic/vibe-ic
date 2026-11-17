@@ -35,8 +35,6 @@ def declare(project, **fields):
     ('candidate_ir_drop', {'ir__drop__worst__pct': 8}),
     ('early_transition_atpg', {'early_fault_coverage': 45}),
     ('path_delay_atpg', {'path_fault_coverage': 35}),
-    ('final_test_patterns_and_test_activity', {'final_test_pattern_coverage': 40,
-                                             'test_protocol_errors': 0}),
 ])
 def test_measured_without_a_document_target_is_observed(tmp_path, name, metrics):
     result = finish(tmp_path, name, metrics)
@@ -44,6 +42,27 @@ def test_measured_without_a_document_target_is_observed(tmp_path, name, metrics)
     assert result['native_metrics'] == metrics
     assert result['missing_document_targets']
     assert any(o['status'] == 'OBSERVED' for o in result['observations'])
+
+
+def test_raw_stuck_at_fault_coverage_without_a_target_is_observed(tmp_path):
+    # The no-target case of the measured-and-observed table; row 74 no longer names a
+    # document target, so there is no missing-target entry to assert.
+    metrics = {'final_test_pattern_coverage': 40, 'test_protocol_errors': 0}
+    result = finish(tmp_path, 'final_test_patterns_and_test_activity', metrics)
+    assert result['status'] == 'PASS'
+    assert result['native_metrics'] == metrics
+    observation = next(o for o in result['observations'] if o['metric'] == 'final_test_pattern_coverage')
+    assert observation['status'] == 'OBSERVED' and observation['values']['final_test_pattern_coverage'] == 40
+
+
+def test_raw_stuck_at_fault_coverage_is_an_observation_even_with_a_target(tmp_path):
+    # The declared stuck-at test-coverage target is judged on the production test set (row 98).
+    declare(tmp_path, final_test_pattern_coverage={'min': 98})
+    result = finish(tmp_path, 'final_test_patterns_and_test_activity',
+                    {'final_test_pattern_coverage': 40, 'test_protocol_errors': 0})
+    assert result['status'] == 'PASS'
+    observation = next(o for o in result['observations'] if o['metric'] == 'final_test_pattern_coverage')
+    assert observation['status'] == 'OBSERVED' and observation['limit'] is None
 
 
 def test_explicit_coverage_target_and_missing_measurement_still_decide(tmp_path):

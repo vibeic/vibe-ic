@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 711
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 711)
+- **Total programs (excluding helpers / shims):** 712
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 712)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 710 |
+| `any` | 711 |
 
 ## Alphabetical listing
 
@@ -537,6 +537,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `power_report_check` | any | — | Power report check — wrapper for eda_report_audit --mode power. |
 | `ppa_area_threshold_check` | any | — | v1.0 plugin gate (ORGANIC #729). |
 | `ppa_pnr_search_space` | any | — | the PLACE-AND-ROUTE search space, MEASURED against the runner that would have to apply it. |
+| `production_test_fault_grade` | any | — | Fault-grade a complete production pattern set at the chip pins. |
 | `professional_tb_check` | any | — | Phase-2 gate for the professional cocotb TB path. |
 | `professional_tb_gen` | any | — | deterministic PROFESSIONAL testbench generator. |
 | `profibus_protocol_synth` | any | — | PROFIBUS (Process Field Bus) protocol synth helper. |
@@ -763,7 +764,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (710 programs)
+### `any` (711 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1276,6 +1277,7 @@ _(no programs in this group)_
 - `power_report_check` — Power report check — wrapper for eda_report_audit --mode power.
 - `ppa_area_threshold_check` — v1.0 plugin gate (ORGANIC #729).
 - `ppa_pnr_search_space` — the PLACE-AND-ROUTE search space, MEASURED against the runner that would have to apply it.
+- `production_test_fault_grade` — Fault-grade a complete production pattern set at the chip pins.
 - `professional_tb_check` — Phase-2 gate for the professional cocotb TB path.
 - `professional_tb_gen` — deterministic PROFESSIONAL testbench generator.
 - `profibus_protocol_synth` — PROFIBUS (Process Field Bus) protocol synth helper.

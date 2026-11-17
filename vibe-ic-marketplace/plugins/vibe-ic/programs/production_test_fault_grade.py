@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""Fault-grade a complete production pattern set at the chip pins.
+
+The pattern set is the tester program itself: the native STIL as expanded by
+`openstil-read --expand` (every cycle, every pin's force or compare event and
+its time). The chain (flush) test, the capture patterns and any other vectors
+in it are applied together, exactly as written, to the gate netlist in Icarus.
+
+Fault universe: the stuck-at-0 and stuck-at-1 faults of every explicit pin
+connection of the netlist plus every chip port, the same site convention as
+Fault (`instance.pin`, forced through the instance port). For each fault the
+whole program is replayed from its first cycle with the fault forced; a fault
+is DETECTED when an expected compare (L/H) sees the opposite value, POSSIBLY
+DETECTED when it only ever sees X/Z where a value was expected, and otherwise
+UNDETECTED. A fault-free replay must match every compare first, or nothing is
+graded. Nothing is classified by rule here; untestable faults need a proof
+from another tool.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+_PORT_DECL_RE = re.compile(r"^\s*(input|output|inout)\s*(?:wire\s*)?(\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?\s*([^;]+);",
+                           re.MULTILINE)
+
+
+def _name(quoted):
+    return json.loads(quoted) if quoted.startswith('"') else quoted
+
+
+def _ident(name):
+    """A Verilog reference to one pin or port bit: `x[3]` stays a bit-select."""
+    match = re.fullmatch(r"(.+)\[(\d+)\]", name)
+    base, bit = (match[1], match[2]) if match else (name, None)
+    if not re.fullmatch(r"[A-Za-z_][\w$]*", base):
+        base = "\\" + base + " "
+    return base if bit is None else f"{base}[{bit}]"
+
+
+def top_ports(netlist_text, top):
+    match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b[^;]*;(.*?)\bendmodule\b", netlist_text, re.S)
+    if not match:
+        raise ValueError(f"Top module {top} not found in the netlist")
+    ports = []
+    for kind, _rng, left, right, names in _PORT_DECL_RE.findall(match[1]):
+        for name in (item.strip() for item in names.split(",")):
+            ports.append({"name": name.lstrip("\\").strip(), "direction": kind,
+                          "left": int(left) if left else None, "right": int(right) if right else None})
+    return ports, match[1]
+
+
+def fault_sites(netlist_text, top):
+    """Every explicit pin connection of the top module, plus every port bit."""
+    import sdf_gate_sim as native
+
+    ports, body = top_ports(netlist_text, top)
+    sites = []
+    for port in ports:
+        if port["left"] is None:
+            sites.append(port["name"])
+        else:
+            low, high = sorted((port["left"], port["right"]))
+            sites += [f"{port['name']}[{bit}]" for bit in range(low, high + 1)]
+    for statement in native._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        instance = statement[2].lstrip("\\").strip()
+        for pin, net in native._CONN_RE.findall(statement[3]):
+            if net.strip():   # an unconnected pin is not a connection
+                sites.append(f"{instance}.{pin.lstrip(chr(92))}")
+    return ports, list(dict.fromkeys(sites))
+
+
+def branch_netlist(netlist_text, top, logic):
+    """The netlist with every instance input pin on its own branch wire.
+
+    Icarus collapses a module port into the net it connects to, so forcing an
+    input pin forces the whole net (the stem). Driving each input pin from its
+    own wire, assigned from the net, makes a pin fault a fault on that pin
+    alone. Output and inout pins keep their nets: a fault there is the stem.
+    Returns the new text and {site: branch wire name}.
+    """
+    import sdf_gate_sim as native
+
+    match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b[^;]*;(.*?)\bendmodule\b", netlist_text, re.S)
+    if not match:
+        raise ValueError(f"Top module {top} not found in the netlist")
+    body, branches, wires = match[1], {}, []
+
+    def rewire(statement):
+        cell, instance = statement[1], statement[2].lstrip("\\").strip()
+        info = logic.get(cell)
+        if info is None or cell in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            return statement[0]
+
+        def one(connection):
+            pin, net = connection[1].lstrip("\\"), connection[2].strip()
+            if pin in info.get("outputs", ()) or not net or "{" in net or "," in net:
+                return connection[0]
+            wire = f"__pin_{len(branches)}"
+            branches[f"{instance}.{pin}"] = wire
+            wires.append((f"wire {wire};", f"assign {wire} = {net + ' ' if net.startswith(chr(92)) else net};"))
+            return f".{connection[1]}({wire})"
+        return statement[0][:statement.start(3) - statement.start(0)] + native._CONN_RE.sub(
+            one, statement[3]) + statement[0][statement.end(3) - statement.start(0):]
+
+    body = native._INSTANCE_STMT_RE.sub(rewire, body)
+    # Icarus binds a name only after its declaration: declare the branch wires
+    # at the top of the module body, drive them at the end.
+    text = (netlist_text[:match.start(1)] + "\n" + "\n".join(declaration for declaration, _ in wires) + "\n"
+            + body + "\n".join(assign for _, assign in wires) + "\n" + netlist_text[match.end(1):])
+    return text, branches
+
+
+def _reference(site, ports, branches=None):
+    if branches and site in branches:
+        return "dut." + branches[site]
+    names = {port["name"] for port in ports}
+    base = re.sub(r"\[\d+\]$", "", site)
+    if base in names:
+        return "dut." + _ident(site)
+    instance, pin = site.rsplit(".", 1)
+    return f"dut.{_ident(instance)}.{_ident(pin)}"
+
+
+def scan_preload_cycles(native, value, compare=False):
+    """Tester cycles that load every scan chain with `value`, built from the
+    program's own first complete shift: the clock-pulse cycle, preceded by the
+    cycle that applies the scan-in data when the pulse cycle does not apply it
+    before its clock rise. Each scan-in is forced to `value`; the unit repeats
+    once per cell of the longest chain. With `compare`, each scan-out strobe
+    of the unit expects `value` (a read-back of a chain already loaded with it);
+    otherwise the unit has no compares."""
+    from native_stil_readback import _time
+
+    chains = native.get("scan_chains") or []
+    if not chains:
+        return []
+    clocks = {clock for chain in chains for clock in chain.get("clocks", [])}
+    scan_ins = {chain["scan_in"] for chain in chains}
+    scan_outs = {chain["scan_out"] for chain in chains}
+    cycles = [cycle for cycle in native["cycles"] if not cycle.get("iddq") and "pins" in cycle]
+
+    def events(cycle, names, kinds):
+        return [(pin["name"], event) for pin in cycle["pins"] if pin["name"] in names
+                for event in pin.get("events") or [] if event["event"] in kinds]
+
+    pulse = next((index for index, cycle in enumerate(cycles) if events(cycle, clocks, ("U",))), None)
+    if pulse is None:
+        return []
+    rise = min(_time(event["time"]) for _, event in events(cycles[pulse], clocks, ("U",)))
+    data = events(cycles[pulse], scan_ins, ("U", "D"))
+    if data and all(_time(event["time"]) < rise for _, event in data):
+        unit = [cycles[pulse]]
+    elif pulse > 0 and events(cycles[pulse - 1], scan_ins, ("U", "D")):
+        unit = [cycles[pulse - 1], cycles[pulse]]
+    else:
+        return []
+    force, strobe = ("U", "H") if value else ("D", "L")
+    built = []
+    for cycle in unit:
+        pins = []
+        for pin in cycle["pins"]:
+            kept = [event for event in pin.get("events") or [] if event["event"] in ("U", "D")]
+            if pin["name"] in scan_ins:
+                kept = [{**event, "event": force} for event in kept]
+            if compare and pin["name"] in scan_outs:
+                kept = [{**event, "event": strobe} for event in pin.get("events") or []
+                        if event["event"] in ("H", "L", "X")]
+            pins.append({**pin, "events": kept})
+        built.append({**cycle, "pins": pins})
+    return built * max(chain["length"] for chain in chains)
+
+
+def bench(native, top, ports, sites, table_path, branches=None):
+    """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
+
+    The pin events, their times and the compares are exactly those of the flow's
+    STIL replay. Per fault, the program is graded twice: once after a fault-free
+    run of the program that ends with every scan cell loaded with 0, once with 1
+    (state a tester can establish through the chain). Each pass records whether
+    a compare saw the opposite value (hard) or only X/Z (soft).
+    """
+    from bisect import bisect_left
+    from decimal import Decimal
+    from types import SimpleNamespace
+    import serial_scan_stil
+
+    program = [cycle for cycle in native["cycles"]]
+    load0, load1 = scan_preload_cycles(native, 0), scan_preload_cycles(native, 1)
+    verify0, verify1 = scan_preload_cycles(native, 0, compare=True), scan_preload_cycles(native, 1, compare=True)
+    combined = {**native, "cycles": program + load0 + load1 + verify0 + verify1}
+    pins = [SimpleNamespace(name=port["name"], direction=port["direction"], left=port["left"],
+                            right=port["right"], ranged=port["left"] is not None) for port in ports]
+    source, facts = serial_scan_stil.timed_bench(combined, top, pins, {}, table_path,
+                                                 module="production_fault_grade_tb")
+    roles = {json.loads(item["name"]): item["role"] for item in native["signals"]}
+    times = sorted({time for time, *_ in serial_scan_stil._timeline(combined, roles)[0]})
+    from native_stil_readback import _time
+    starts, start = [], Decimal(0)
+    for cycle in combined["cycles"]:
+        starts.append(start)
+        if not cycle.get("iddq") and "pins" in cycle:   # statements between cycles take no time
+            start += _time(cycle["period"])
+    preload = len(load0)
+    edge = lambda index: bisect_left(times, starts[index]) if index < len(starts) else len(times)
+    r0, r1, r2, r3 = (edge(len(program)), edge(len(program) + preload), edge(len(program) + 2 * preload),
+                      edge(len(program) + 3 * preload))
+    r4 = len(times)
+    lines = source.split("\n")
+
+    def replace(old, new):
+        if lines.count(old) != 1:
+            raise ValueError(f"The STIL replay bench changed shape near {old!r}")
+        index = lines.index(old)
+        lines[index:index + 1] = new
+
+    replace("integer checks=0, errors=0, row;",
+            ["integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft, quiet=0,",
+             "  state, hard0, hard1, soft_any, first, last;"])
+    replace("begin checks=checks+1; if (actual !== expected) begin errors=errors+1;",
+            ["begin if (!quiet) begin checks=checks+1;",
+             "if (actual === ~expected) hit_hard=1; else if (actual !== expected) hit_soft=1;",
+             "if (actual !== expected) begin errors=errors+1; if (fault < 0)"])
+    replace("end end endtask", ["end end end endtask"])
+    loop = f"for (row=0; row<{facts['rows']}; row=row+1) begin"
+    head = lines.index(loop)
+    tail = lines.index('$display("STIL_TIMED_REPLAY rows=%0d checks=%0d errors=%0d", row, checks, errors);')
+    body = lines[head + 1:tail - 1]
+    task = ["task walk(input integer from, input integer to, input integer stop_on_hit);",
+            "begin for (row=from; row<to && !(stop_on_hit && hit_hard); row=row+1) begin", *body, "end end endtask"]
+    lines[head:tail] = [
+        'if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;',
+        'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;',
+        "for (fault = fault_first; fault <= fault_last; fault = fault + 1) begin",
+        "hard0 = 0; hard1 = 0; soft_any = 0;",
+        "for (state = 0; state < ((fault < 0) ? 1 : 2); state = state + 1) begin",
+        "if (fault >= 0) begin quiet = 1; walk(0, %d, 0); walk(state ? %d : %d, state ? %d : %d, 0); inject(fault); end"
+        % (r0, r1, r0, r2, r1),
+        "quiet = 0; checks = 0; errors = 0; hit_hard = 0; hit_soft = 0;",
+        "walk(0, %d, fault >= 0);" % r0,
+        "if (state) hard1 = hit_hard; else begin hard0 = hit_hard; first = row; end",
+        "soft_any = soft_any | hit_soft;",
+        "if (fault >= 0) remove(fault);",
+        "end",
+        "if (fault < 0) begin",
+        # The fault-free scan loads read back: load 0 then shift 0 expecting 0, same for 1.
+        "quiet = 1; walk(%d, %d, 0); quiet = 0; walk(%d, %d, 0);" % (r0, r1, r2, r3),
+        "quiet = 1; walk(%d, %d, 0); quiet = 0; walk(%d, %d, 0);" % (r1, r2, r3, r4),
+        "hard1 = hard0; end",
+        '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hard0, hard1, soft_any, first, checks, errors);',
+        "end"]
+    tasks = ["task inject(input integer f); case (f)"]
+    for number, site in enumerate(sites):
+        for polarity in (0, 1):
+            tasks.append(f"{2 * number + polarity}: force {_reference(site, ports, branches)} = 1'b{polarity};")
+    tasks += ["default: ; endcase endtask", "task remove(input integer f); case (f)"]
+    tasks += [f"{2 * number}, {2 * number + 1}: release {_reference(site, ports, branches)};" for number, site in enumerate(sites)]
+    tasks += ["default: ; endcase endtask", *task]
+    begin = lines.index("initial begin")
+    lines[begin:begin] = tasks
+    pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
+    return "\n".join(lines), {"rows": r0, "times_ps": [int(time * 1000) for time in times], "pin_names": pin_names,
+                               "preload_cycles": preload, "readback_strobes": sum(
+                                   1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
+                                   if event["event"] in ("H", "L"))}
+
+
+_GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
+
+
+def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    native = json.loads(Path(expanded).read_text())
+    text = Path(netlist).read_text()
+    ports, sites = fault_sites(text, top)
+    branches = {}
+    if logic:
+        branched, branches = branch_netlist(text, top, logic)
+        netlist = directory / "branched_netlist.v"
+        netlist.write_text(branched)
+    source, facts = bench(native, top, ports, sites, directory / "events.hex", branches)
+    tb = directory / "production_fault_grade_tb.v"
+    tb.write_text(source)
+    binary = directory / "grade.vvp"
+    built = subprocess.run([iverilog, "-g2012", "-o", str(binary), "-s", "production_fault_grade_tb",
+                            str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
+    (directory / "compile.log").write_text(built.stdout + built.stderr)
+    report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
+              "fault_sites": len(sites), "faults": 2 * len(sites), "rows": facts["rows"],
+              "input_pin_branches": len(branches),
+              "compile_exit": built.returncode}
+    if built.returncode:
+        report["status"] = "FAIL"
+        report["detail"] = "The grading bench did not compile; see compile.log."
+        return report
+
+    def run(span):
+        first, last = span
+        process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
+                                 capture_output=True, text=True)
+        (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        return process.returncode, _GRADE_RE.findall(process.stdout)
+
+    golden_exit, golden = run((-1, -1))
+    log = (directory / "vvp_-1_-1.log").read_text()
+    report["fault_free_mismatches"] = [
+        {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
+         "time_ns": m[5]} for m in re.finditer(
+            r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
+    report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
+                            if golden else {"exit": golden_exit})
+    if golden_exit or not golden or int(golden[0][6]) or not int(golden[0][5]):
+        report["status"] = "FAIL"
+        report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
+        return report
+    total = 2 * len(sites)
+    step = max(1, -(-total // max(1, jobs)))
+    spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
+    results = {}
+    exits = []
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        for code, found in pool.map(run, spans):
+            exits.append(code)
+            for fault, hard0, hard1, soft, row, _checks, _miss in found:
+                results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
+    missing = [fault for fault in range(total) if fault not in results]
+    classes = {"detected": [], "possibly_detected": [], "undetected": []}
+    first_time, state_dependent = {}, []
+    for fault in range(total):
+        if fault not in results:
+            continue
+        hard0, hard1, soft, row = results[fault]
+        name = f"{sites[fault // 2]} sa{fault % 2}"
+        if hard0 and hard1:
+            classes["detected"].append(name)
+            first_time[name] = facts["times_ps"][row - 1]
+        elif hard0 or hard1 or soft:
+            if hard0 != hard1:
+                state_dependent.append(name)
+            classes["possibly_detected"].append(name)
+        else:
+            classes["undetected"].append(name)
+    detected = len(classes["detected"])
+    report.update({
+        "status": "PASS" if not missing and not any(exits) else "FAIL",
+        "vvp_exits": exits, "ungraded_faults": len(missing),
+        "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
+        "undetected": len(classes["undetected"]),
+        "fault_coverage_pct": 100.0 * detected / total if total else None,
+        "fault_coverage_definition": "detected / all stuck-at faults of the pin fault universe",
+        "test_coverage_pct": None,
+        "test_coverage_reason": "No fault of this universe has a tool proof of untestability here.",
+        "first_detection_time_ps": first_time,
+        "detected_definition": ("detected whatever the scan state: a hard compare mismatch after a fault-free "
+                                "run ending with the scan chains loaded all 0 and again all 1; detected in "
+                                "only one of the two, or seen only as X/Z, is possibly detected"),
+        "state_dependent": state_dependent,
+        "preload_cycles": facts["preload_cycles"],
+        "scan_load_readback_strobes": facts["readback_strobes"],
+        "classes": classes,
+    })
+    return report
+
+
+def liberty_logic(liberty_paths):
+    """Per Liberty cell: output pins, constant outputs, the inputs some function
+    or flip-flop group reads, and buffer outputs (function is one input)."""
+    from libparse import LibertyParser
+
+    cells = {}
+    for path in map(Path, liberty_paths):
+        with path.open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+        for cell in ([library] if library.id == "cell" else library.children):
+            if cell.id != "cell":
+                continue
+            inputs, outputs, texts, functions = set(), set(), [], {}
+            stack = list(cell.children)
+            while stack:
+                node = stack.pop()
+                if node.id in ("bus", "bundle", "ff", "latch", "statetable"):
+                    stack.extend(node.children)
+                    if node.id != "bus" and node.id != "bundle":
+                        texts += [str(attr.value) for attr in node.children if hasattr(attr, "value")]
+                    continue
+                if node.id != "pin":
+                    continue
+                name = str(node.args[0]).strip('"')
+                attrs = {attr.id: str(attr.value).strip('"') for attr in node.children if hasattr(attr, "value")}
+                direction = attrs.get("direction")
+                (inputs if direction == "input" else outputs if direction in ("output", "inout") else set()).add(name)
+                for key in ("function", "three_state"):
+                    if key in attrs:
+                        texts.append(attrs[key])
+                if "function" in attrs:
+                    functions[name] = attrs["function"].strip()
+            read = {token for text in texts for token in re.findall(r"[A-Za-z_]\w*", text)}
+            cells[str(cell.args[0]).strip('"')] = {
+                "outputs": outputs,
+                "constant_outputs": {pin: int(text) for pin, text in functions.items() if text in ("0", "1")},
+                "buffer_outputs": {pin: text for pin, text in functions.items() if text in inputs},
+                "unread_inputs": inputs - read}
+    return cells
+
+
+def structural_classes(netlist_text, top, faults, logic, chain_cells):
+    """Classify faults by plain connectivity, without a solver.
+
+    tied: the site's net carries a constant (a tie output, followed through
+      buffers only) and the fault sticks it at that same value.
+    unobservable: the fault's effect has no path, through pins the cells'
+      Liberty functions read, to a scan-chain flop or an output port.
+    needs_pad_parametric_test: a pin no Liberty function reads, on a tied net,
+      stuck at the opposite value; or a tie output stuck at the opposite value
+      whose every load is such a pin. Only a parametric test sees these.
+    Anything else is None (not classified here).
+    """
+    import sdf_gate_sim as native
+
+    ports, body = top_ports(netlist_text, top)
+    pins, cell_of, drivers, loads = {}, {}, {}, {}
+    for statement in native._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        name = statement[2].lstrip("\\").strip()
+        cell_of[name] = statement[1]
+        pins[name] = {pin.lstrip("\\"): net.strip() for pin, net in native._CONN_RE.findall(statement[3])}
+        info = logic.get(statement[1], {})
+        for pin, net in pins[name].items():
+            (drivers if pin in info.get("outputs", ()) else loads).setdefault(net, []).append((name, pin))
+    constant = {}
+    for name, cell in cell_of.items():
+        for pin, value in logic.get(cell, {}).get("constant_outputs", {}).items():
+            if pin in pins[name]:
+                constant[pins[name][pin]] = value
+    changed = True
+    while changed:
+        changed = False
+        for name, cell in cell_of.items():
+            for out, source in logic.get(cell, {}).get("buffer_outputs", {}).items():
+                net, feed = pins[name].get(out), pins[name].get(source)
+                if net and feed in constant and net not in constant:
+                    constant[net] = constant[feed]
+                    changed = True
+    chain = {cell.strip('"') for cell in chain_cells}
+    observable = {port["name"] for port in ports if port["direction"] != "input"}
+    observable |= {f"{port['name']}[{bit}]" for port in ports if port["direction"] != "input"
+                   and port["left"] is not None
+                   for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
+    observable |= {net for name in chain if name in pins for net in pins[name].values()}
+    changed = True
+    while changed:
+        changed = False
+        for name, cell in cell_of.items():
+            if name in chain:
+                continue
+            info = logic.get(cell, {})
+            if not any(pins[name].get(out) in observable for out in info.get("outputs", ())):
+                continue
+            for pin, net in pins[name].items():
+                if (pin not in info.get("outputs", ()) and pin not in info.get("unread_inputs", ())
+                        and net not in observable):
+                    observable.add(net)
+                    changed = True
+
+    def unread_load(item):
+        name, pin = item
+        return pin in logic.get(cell_of[name], {}).get("unread_inputs", ())
+
+    classes = {}
+    for fault in faults:
+        site, polarity = fault.rsplit(" sa", 1)
+        value = int(polarity)
+        instance, _, pin = site.rpartition(".")
+        if instance in pins and pin in pins[instance]:
+            net, info = pins[instance][pin], logic.get(cell_of[instance], {})
+            is_output = pin in info.get("outputs", ())
+        else:
+            net, info, is_output = site, {}, True
+        verdict = None
+        if constant.get(net) == value:
+            verdict = "tied"
+        elif not is_output and pin in info.get("unread_inputs", ()):
+            verdict = "needs_pad_parametric_test" if net in constant else None
+        elif is_output and net in constant and loads.get(net) and all(map(unread_load, loads[net])):
+            verdict = "needs_pad_parametric_test"
+        elif is_output and net not in observable:
+            verdict = "unobservable"
+        elif (not is_output and instance not in chain
+              and not any(pins[instance].get(out) in observable for out in info.get("outputs", ()))):
+            verdict = "unobservable"
+        classes[fault] = verdict
+    return classes
+
+
+PAD_PARAMETRIC_FILE = "pad_parametric_detections.json"
+
+
+def pad_parametric_detections(path, scan_detected, structural):
+    """Faults a pad parametric pattern set detects. Returns (covered, ignored,
+    contradictions): detections of faults the scan set does not detect and the
+    netlist does not make undetectable; detections the scan set already has;
+    and detections of faults classified tied or unobservable (a contradiction).
+    An absent file detects nothing."""
+    path = Path(path)
+    if not path.is_file():
+        return [], [], []
+    detected = set(json.loads(path.read_text()).get("detected") or [])
+    scan = set(scan_detected)
+    contradictions = sorted(fault for fault in detected - scan if structural.get(fault) in ("tied", "unobservable"))
+    ignored = sorted(detected & scan)
+    covered = sorted(detected - scan - set(contradictions))
+    return covered, ignored, contradictions
+
+
+def cross_table(structural, simulated):
+    """Counts of structural class (tied, unobservable, needs_pad_parametric_test,
+    None) against the simulated class (detected, possibly, undetected)."""
+    table = {}
+    for name, faults in simulated.items():
+        for fault in faults:
+            key = str(structural.get(fault))
+            table.setdefault(key, {}).setdefault(name, 0)
+            table[key][name] += 1
+    return table
+
+
+def coverage_bounds(total, detected, undetectable_in_design, not_proven):
+    """Test coverage bounds: every unclassified fault in the denominator (lower)
+    or out of it (upper). The parametric group always stays in."""
+    lower = 100.0 * detected / (total - undetectable_in_design) if total > undetectable_in_design else None
+    rest = total - undetectable_in_design - not_proven
+    upper = 100.0 * detected / rest if rest > 0 else None
+    return lower, upper
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--netlist", required=True)
+    parser.add_argument("--top", required=True)
+    parser.add_argument("--model", action="append", default=[], required=True)
+    parser.add_argument("--patterns", required=True, help="openstil-read --expand JSON of the production STIL")
+    parser.add_argument("--directory", required=True)
+    parser.add_argument("--json", required=True)
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    args = parser.parse_args(argv)
+    report = grade(args.netlist, args.top, args.model, args.patterns, args.directory, jobs=args.jobs)
+    Path(args.json).write_text(json.dumps(report, indent=2) + "\n")
+    print(f"production_test_fault_grade: {report.get('status')} detected={report.get('detected')} "
+          f"possibly={report.get('possibly_detected')} undetected={report.get('undetected')} "
+          f"of {report.get('faults')} ({report.get('fault_coverage_pct')})")
+    return 0 if report.get("status") == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
