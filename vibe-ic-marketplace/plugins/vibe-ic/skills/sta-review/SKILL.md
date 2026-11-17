@@ -701,3 +701,21 @@ the native fanout report with that bound. An effective tool or PDK default is
 not a design declaration, and a child's configuration does not set its parent's
 limit. Native violations against a preserved declaration remain failures until
 the physical repair meets that same limit.
+
+## Captured rule — Diagnose iteration-index adjustment before critical selection
+
+When a native worst path starts at iteration state and passes through an index
+adjustment or range decode before a ROM, mux or operand-array selection, inspect
+that cone and its fanout before proposing physical repair. The RTL may store a
+count encoding that puts avoidable arithmetic ahead of the consumer's selector.
+Hand this diagnosis to the RTL author using the existing `spec-to-rtl` index-domain
+craft: store the active state in the index domain the consumer uses, reusing state
+bits where possible and reserving other encodings for idle and completion.
+
+This is a conditional RTL proposal, not permission to change input-mandated state
+encoding or reset values. Preserve or remap any source-defined observables, and
+retain command acceptance, reset aborts, completion edges and public latency.
+Compare the original external behavior with native simulation or equivalence,
+then remeasure setup and hold at every original signoff view and the same clock.
+Report mapped and routed area at their actual stages as well; a timing recovery
+can cost area and does not establish power or whole-design acceptance.
