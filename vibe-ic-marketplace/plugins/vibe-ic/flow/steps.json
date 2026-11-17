@@ -5414,6 +5414,10 @@
                 {
                   "reader": "flow_thermal.report",
                   "native_step": "OpenROAD.STAPostPNR"
+                },
+                {
+                  "reader": "flow_native_timing.hot_carrier_observation",
+                  "native_step": "OpenROAD.STAPostPNR"
                 }
               ]
             }
@@ -5600,7 +5604,7 @@
             "kind": "design_or_pdk",
             "metric": "aged_timing_margin_targets"
           },
-          "tool_gap": "Native OpenSTA, SPICE, thermal and aging solver reports; wire the report/input adapter without population emitters or requirement traces."
+          "missing": "Aged timing is not measured: no open PDK (GF180MCU, SKY130, IHP SG13G2) publishes BTI or hot-carrier aging models, aged libraries or a degradation figure with its conditions, so there is no aged view to time and no original margin to judge it against. No derate is assumed."
         },
         {
           "metric": "aged_analog_margin_targets",
@@ -5638,6 +5642,22 @@
           "operator": "covers_all",
           "limit": null,
           "when": "physical"
+        },
+        {
+          "metric": "hot_carrier_screen",
+          "native_metrics": [
+            "hci_observation_worst_load_slew_ns",
+            "hci_observation_nets_fanout_above_10"
+          ],
+          "source": {
+            "file": "programs/flow_native_timing.py",
+            "url": "https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14_1.html",
+            "note": "GF180MCU design manual 14.1.4.1 (hot-carrier guidance) and 14.1.1 (temperature limits)."
+          },
+          "reason": "Hot-carrier screen at the fastest, highest-voltage STA corner (highest Liberty voltage, then lowest temperature), from OpenSTA's own load slews and net fanouts in hot_carrier_observation/hot_carrier_observation.json. The judged slew limit is the library's own max_transition, counted at every corner by Checker.MaxSlewViolations. No open PDK publishes a hot-carrier lifetime model and the GF180 design manual 14.1.4.1 gives guidance only (review slow input ramps and high loads; partition speed-critical drivers with fanout above 10), so the slew x supply ranking and the fanout-above-10 list are observations, not verdicts. Below 0 C the manual (14.1.1) refers to application note R-QR-MI-008, which is not public: nothing is judged below 0 C.",
+          "declared_limit_from": {},
+          "limit": null,
+          "when": "digital_physical and not assembly_only"
         }
       ],
       "milestone": "shuttle",
