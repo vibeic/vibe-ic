@@ -515,3 +515,58 @@ def test_a_retried_crash_reaches_the_row_detail(tmp_path, monkeypatch):
         tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
     assert steps[0]["status"] == "PASS"
     assert "died by a signal 1 time(s)" in detail and "faults 0-1 exit -11" in detail
+
+
+def _second_simulator_inputs(tmp_path, monkeypatch, *, golden_errors=0, omit_fault=False):
+    from types import SimpleNamespace
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(a,y);\n input a;\n output y;\n assign y=a;\n endmodule")
+    (tmp_path / "production_fault_grade_tb.v").write_text("module production_fault_grade_tb; endmodule")
+    (tmp_path / "events.waits").write_text("0000000000000010\n")
+    primary = {"netlist": str(netlist), "top": "chip", "classes": {
+        "detected": ["a sa0", "y sa0"], "possibly_detected": [], "undetected": ["a sa1", "y sa1"]}}
+    monkeypatch.setattr(grader.shutil, "which", lambda name: "/bin/xezim")
+    commands = []
+
+    def native(command, **kwargs):
+        commands.append(command)
+        first = int(next(arg.split("=")[1] for arg in command if arg.startswith("+FIRST=")))
+        last = int(next(arg.split("=")[1] for arg in command if arg.startswith("+LAST=")))
+        if first < 0:
+            text = f"FAULT_GRADE -1 0 0 0 2 2 {golden_errors}\n"
+        else:
+            text = "".join(f"FAULT_GRADE {fault} {int(fault < 2)} {int(fault < 2)} 0 2 2 0\n"
+                           for fault in range(first, last + 1) if not (omit_fault and fault == 3))
+        return SimpleNamespace(returncode=0, stdout=text, stderr="")
+
+    monkeypatch.setattr(grader.subprocess, "run", native)
+    return primary, commands
+
+
+def test_second_simulator_reports_every_fault_without_changing_primary(tmp_path, monkeypatch):
+    primary, commands = _second_simulator_inputs(tmp_path, monkeypatch)
+    before = json.dumps(primary)
+    observed = grader.second_simulator(primary, [tmp_path / "models.v"], tmp_path, jobs=2)
+    assert observed["status"] == "MEASURED"
+    assert observed["counts"] == {"both": 1, "first_only": 1, "second_only": 1, "neither": 1}
+    assert len(observed["per_fault"]) == 4
+    assert {row["fault"] for row in observed["disagreements"]} == {"a sa1", "y sa0"}
+    assert json.dumps(primary) == before
+    assert all("+nospecify" in command for command in commands)
+    assert all(command[command.index("--max-time") + 1].endswith("ps") for command in commands)
+
+
+@pytest.mark.parametrize("golden_errors,omit_fault,reason", [
+    (1, False, "fault-free replay"), (0, True, "did not complete"),
+])
+def test_incomplete_second_simulation_is_not_an_undetected_fault(tmp_path, monkeypatch, golden_errors,
+                                                                 omit_fault, reason):
+    primary, commands = _second_simulator_inputs(tmp_path, monkeypatch, golden_errors=golden_errors,
+                                                omit_fault=omit_fault)
+    observed = grader.second_simulator(primary, [], tmp_path, jobs=2)
+    assert observed["status"] == "NOT_MEASURED" and reason in observed["detail"]
+    assert "counts" not in observed
+    if golden_errors:
+        assert len(commands) == 1
+    else:
+        assert observed["ungraded_faults"] == ["y sa1"]

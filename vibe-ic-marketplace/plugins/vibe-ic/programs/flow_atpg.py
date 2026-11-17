@@ -891,6 +891,8 @@ def _production_test_grading(project, directory, *, state, config):
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
     report["structural_classes"] = classes
     report["pad_parametric"] = {"covered": covered, "ignored_already_detected_by_scan": ignored}
+    report["second_simulator"] = grader.second_simulator(report, [*closure["files"], stub_file], work,
+                                                       jobs=os.cpu_count() or 1)
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
                "production_test_possibly_detected": report["possibly_detected"],
