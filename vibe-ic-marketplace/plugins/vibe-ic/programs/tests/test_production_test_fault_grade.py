@@ -154,7 +154,7 @@ def test_scan_preload_applies_the_complete_shift_data_cycle_then_clock_pulse():
                                          _pin("si", "1", ("U", "'4.8ns'")), _pin("so", "H", ("H", "'19.2ns'"))]}
     pulse = {"period": "'24ns'", "pins": [_pin("clk", "P", ("U", "'12ns'"), ("D", "'18ns'")), _pin("se", "1"),
                                           _pin("si", "1"), _pin("so", "X", ("X", "'19.2ns'"))]}
-    native = {"signals": [], "cycles": [data, pulse],
+    native = {"signals": [], "cycles": [{"statement": "ParametricMeasure"}, data, pulse],
               "scan_chains": [{"scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'], "length": 3}]}
     load = grader.scan_preload_cycles(native, 0)
     assert len(load) == 6                                   # (data, pulse) per cell

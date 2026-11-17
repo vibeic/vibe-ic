@@ -146,7 +146,7 @@ def scan_preload_cycles(native, value, compare=False):
     clocks = {clock for chain in chains for clock in chain.get("clocks", [])}
     scan_ins = {chain["scan_in"] for chain in chains}
     scan_outs = {chain["scan_out"] for chain in chains}
-    cycles = [cycle for cycle in native["cycles"] if not cycle.get("iddq")]
+    cycles = [cycle for cycle in native["cycles"] if not cycle.get("iddq") and "pins" in cycle]
 
     def events(cycle, names, kinds):
         return [(pin["name"], event) for pin in cycle["pins"] if pin["name"] in names
@@ -207,7 +207,7 @@ def bench(native, top, ports, sites, table_path, branches=None):
     starts, start = [], Decimal(0)
     for cycle in combined["cycles"]:
         starts.append(start)
-        if not cycle.get("iddq"):
+        if not cycle.get("iddq") and "pins" in cycle:   # statements between cycles take no time
             start += _time(cycle["period"])
     preload = len(load0)
     edge = lambda index: bisect_left(times, starts[index]) if index < len(starts) else len(times)
