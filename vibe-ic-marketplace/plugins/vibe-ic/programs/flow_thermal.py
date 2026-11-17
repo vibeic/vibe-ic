@@ -46,7 +46,15 @@ def _power_map(project, state, config):
     reports = [Path(p) for p in result.get("reports", []) if Path(p).name == "instance-power.json"]
     if len(reports) != 1 or not reports[0].is_file():
         raise ValueError("Step 77 left no unique native OpenSTA instance-power.json")
-    powers = json.loads(reports[0].read_text())
+    power_report = reports[0]
+    try:
+        powers = json.loads(power_report.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"native power report is not valid JSON at {power_report}, "
+                         f"line {error.lineno}, column {error.colno}: {error.msg}") from error
+    except UnicodeDecodeError as error:
+        raise ValueError(f"native power report is not valid JSON at {power_report}, "
+                         f"byte {error.start}: invalid UTF-8") from error
     corner = config.get("DEFAULT_CORNER", "")
     native_total = result.get("native_metrics", {}).get("power__total__corner:" + corner)
     if type(native_total) not in (int, float) or not math.isfinite(native_total) or native_total < 0:
@@ -68,15 +76,15 @@ def _power_map(project, state, config):
     missing, unexpected = set(native_names) - counts.keys(), counts.keys() - set(native_names)
     if missing or unexpected:
         raise ValueError(f"Native leaf power set is incomplete: missing {sorted(missing)}; unexpected {sorted(unexpected)}")
-    watts = [float(item["total"]) for item in powers]
-    if any(not math.isfinite(value) or value < 0 for value in watts):
+    leaf_watts = [float(item["total"]) for item in powers]
+    if any(not math.isfinite(value) or value < 0 for value in leaf_watts):
         raise ValueError("Native leaf power is not finite and nonnegative")
-    leaf_sum = math.fsum(watts)
+    leaf_sum = math.fsum(leaf_watts)
     # OpenSTA PowerResult stores binary32, even when report_power prints more digits.
     # Intersect the aggregate and summed leaf rounding intervals; no watt/percent tolerance.
     def quantum(value):
         return math.ldexp(1.0, max(math.frexp(value)[1] - 24, -149)) if value else math.ldexp(1.0, -149)
-    precision = (quantum(native_total) + math.fsum(quantum(value) for value in watts)) / 2
+    precision = (quantum(native_total) + math.fsum(quantum(value) for value in leaf_watts)) / 2
     if abs(leaf_sum - native_total) > precision:
         raise ValueError(f"Native leaf power does not reconcile with step 77 total: {leaf_sum:.17g} W "
                          f"versus {native_total:.17g} W; missing/extra leaf power or an incomplete report "
@@ -89,12 +97,25 @@ def _power_map(project, state, config):
         scale = 1e-6 / block.getDbUnitsPerMicron()
         die = block.getDieArea()
         bounds = [v * scale for v in (die.xMin(), die.yMin(), die.xMax(), die.yMax())]
-        for item in powers:
-            name, watts = item["name"], float(item["total"])
-            if not math.isfinite(watts) or watts < 0:
-                raise ValueError(f"Native OpenSTA power for {name} is not finite and nonnegative")
-            inst = block.findInst(name)
-            if inst is None or not inst.isPlaced():
+        db_instances = {inst.getName(): inst for inst in block.getInsts()}
+        unmatched = counts.keys() - db_instances.keys()
+        if unmatched:
+            raise ValueError("name differs between OpenSTA and OpenDB: " + ", ".join(sorted(unmatched)))
+        missing_power = []
+        for name in db_instances.keys() - counts.keys():
+            inst = db_instances[name]
+            if not inst.isPlaced():
+                continue
+            # Use the same native master classes as the flow's physical-only netlist exclusion.
+            kind = str(inst.getMaster().getType())
+            if kind not in {"PAD_SPACER", "CORE_SPACER", "CORE_WELLTAP"} and not kind.startswith("ENDCAP_"):
+                missing_power.append(name)
+        if missing_power:
+            raise ValueError("Placed OpenDB instances missing native power records: " + ", ".join(sorted(missing_power)))
+        for item, watts in zip(powers, leaf_watts):
+            name = item["name"]
+            inst = db_instances[name]
+            if not inst.isPlaced():
                 if watts != 0:
                     missing.append(name)
                 continue
@@ -171,11 +192,12 @@ def _report(directory, config, *, project=None):
     destination = directory.parent / "thermal"
     destination.mkdir(exist_ok=True)
     (destination / "temperature.json").unlink(missing_ok=True)
+    output = destination / "power-map.json"
+    output.unlink(missing_ok=True)
     reports, observations, metrics = [], [], {}
     try:
         state = json.loads((directory / "state_out.json").read_text())
         power = _power_map(project, state, config)
-        output = destination / "power-map.json"
         output.write_text(json.dumps(power, indent=2) + "\n")
         reports.append(str(output))
         observations.append(_observed("thermal_region_power_w", power["total_power_w"],
