@@ -45,8 +45,8 @@ def _file(project: Path, value: Any) -> Path:
     return path
 
 
-def _op_deck(text: str, *, topology=None, subckt=None, measurements=None) -> str:
-    """Build an OP-only view using the declared rails' steady-state bias."""
+def _circuit_cards(text: str) -> list:
+    """The delivered deck without its analysis, output and control cards."""
     lines, control, dropped_card = [], False, False
     for line in text.splitlines():
         token = line.strip().split(maxsplit=1)[0].lower() if line.strip() else ''
@@ -73,6 +73,12 @@ def _op_deck(text: str, *, topology=None, subckt=None, measurements=None) -> str
         lines.append(line)
     if control:
         raise ValueError('unterminated .control block')
+    return lines
+
+
+def _op_deck(text: str, *, topology=None, subckt=None, measurements=None) -> str:
+    """Build an OP-only view using the declared rails' steady-state bias."""
+    lines = _circuit_cards(text)
     if topology and subckt:
         from analog_a7_post_layout_emit import _joined_lines
         from analog_poweron_sequence import op_supply_bias
