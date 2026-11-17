@@ -5180,6 +5180,18 @@
           }
         },
         {
+          "metric": "cvc_overvoltage_errors_at_declared_max_supply",
+          "operator": "==",
+          "limit": 0,
+          "unit": "count",
+          "when": "ic",
+          "source": {
+            "file": "programs/flow_ic_checks.py",
+            "note": "The same native CVC deck and PDK device rating table (Vgs, Vgd, Vds, Vbg per device type) rerun with every supply rail at the maximum the sign-off inputs declare for it; any device beyond its rating is an error, named with its terminal voltages in cvc_declared_max_supply.json. Device types without a published rating are not judged."
+          },
+          "missing": "No declared maximum operating supply covers every supply rail, the PDK has no CVC recipe, or CVC did not complete at the declared maximum; cvc_declared_max_supply.json names the reason."
+        },
+        {
           "metric": "final_esd_topology_errors",
           "operator": "==",
           "limit": 0,

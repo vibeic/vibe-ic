@@ -64,6 +64,7 @@
         ],
         "consumers": [
           "mode_corner_and_constraint_plan",
+          "final_perc_esd_and_latch_up",
           "final_electrical_analysis"
         ],
         "convention": null,

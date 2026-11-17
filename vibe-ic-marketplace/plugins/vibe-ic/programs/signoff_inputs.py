@@ -227,6 +227,54 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
     raise KeyError(name)
 
 
+def _volts(value) -> list[float]:
+    """Numbers in volts from one declared supply value (a stated value or an answered range)."""
+    if isinstance(value, (int, float)):
+        return [float(value)]
+    if isinstance(value, list):
+        return [number for item in value for number in _volts(item)]
+    if not isinstance(value, dict):
+        return []
+    scale = {"v": 1.0, "mv": 0.001}.get(str(value.get("unit") or "V").lower())
+    if scale is None:
+        return []
+    return [float(value[key]) * scale for key in ("lo", "min", "minimum", "value", "typ", "typical",
+                                                   "nominal", "hi", "max", "maximum")
+            if isinstance(value.get(key), (int, float))]
+
+
+def declared_supply_maxima(project, rails: dict) -> tuple[dict | None, str]:
+    """Each supply rail's declared maximum, or (None, reason).
+
+    A declared range (one sentence or one answer) covers a rail when the rail's nominal
+    voltage lies within it; the rail's maximum is that range's largest value."""
+    if project is None:
+        return None, "no design directory"
+    record = resolve(Path(project), "ic")["inputs"].get("operating_supply_voltage_range") or {}
+    if record.get("status") not in ("STATED", "ANSWERED"):
+        return None, ("operating_supply_voltage_range is not declared"
+                      + (f": {record['question']}" if record.get("question") else ""))
+    ranges = {}
+    if record["status"] == "STATED":
+        for cited in record.get("citations", []):
+            key = (cited.get("document"), cited.get("line"), cited.get("text"))
+            ranges.setdefault(key, []).extend(_volts(cited.get("value")))
+    else:
+        ranges["answer"] = _volts(record.get("value"))
+    ranges = [values for values in ranges.values() if len(values) > 1]
+    maxima, problems = {}, []
+    for rail, nominal in rails.items():
+        found = {max(values) for values in ranges if min(values) <= nominal <= max(values)}
+        if len(found) == 1:
+            maxima[rail] = found.pop()
+        else:
+            problems.append(f"{rail} at {nominal} V: " + ("no declared range covers it" if not found
+                            else f"conflicting declared maxima {sorted(found)}"))
+    if problems:
+        return None, "; ".join(problems)
+    return maxima, record["status"]
+
+
 def _answer(project: Path, name: str):
     try:
         answers = json.loads((project / ANSWERS_REL).read_text())

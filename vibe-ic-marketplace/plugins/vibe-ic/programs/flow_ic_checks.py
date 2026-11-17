@@ -117,7 +117,69 @@ class ElectricalRules(Step):
         for name in ("instances", "nets", "devices"):
             if parsed[name] is not None:
                 metrics[f"cvc_{name}"] = parsed[name]
+        if parsed["result"] in {"PASS", "FAIL"}:
+            metrics.update(declared_max_supply_overvoltage(root, text, commands, self.config.get("DESIGN_DIR")))
         return {}, metrics
+
+
+def overvoltage_errors(text):
+    """Native CVC over-voltage error blocks: device, model, check, rating and terminal voltages."""
+    found = []
+    for block in text.split("\n\n"):
+        lines = block.strip().splitlines()
+        if len(lines) < 2 or not lines[0].startswith("Overvoltage Error:"):
+            continue
+        check, _, rating = lines[0].removeprefix("Overvoltage Error:").rpartition(":")
+        device = lines[1].split()
+        terminals, current = {}, None
+        for line in lines[2:]:
+            if line[:2] in ("G:", "S:", "D:", "B:"):
+                current = line[0]
+                terminals[current] = {"net": line[2:].strip()}
+            elif current and line.strip().startswith(("Min:", "Max:")):
+                key, value = line.strip().split(":", 1)
+                terminals[current][key.lower()] = value.split()[0] if value.split() else None
+        found.append({"check": check.strip(), "rating": rating.strip(), "device": device[0],
+                      "model": device[2] if len(device) > 2 else None, "terminals": terminals})
+    return found
+
+
+def declared_max_supply_overvoltage(root, cvcrc, commands, project):
+    """Rerun the same native CVC deck and rating table with each rail at its declared maximum."""
+    import gzip
+    from flow109_final_perc import _parse_native_cvc_report
+    from signoff_inputs import declared_supply_maxima
+
+    record_path = root / "cvc_declared_max_supply.json"
+    power = (root / "top.power").read_text()
+    rails = {words[0]: float(words[2]) for line in power.splitlines()
+             if len(words := line.split()) == 3 and words[1] == "power" and float(words[2]) > 0}
+    maxima, reason = declared_supply_maxima(project, rails)
+    record = {"nominal_rails": rails, "declared": reason}
+    if maxima is None:
+        record["not_measured"] = reason
+        record_path.write_text(json.dumps(record, indent=2) + "\n")
+        return {}
+    lines = []
+    for line in power.splitlines():
+        words = line.split()
+        lines.append(f"{words[0]} power {maxima[words[0]]}" if words[:1] and words[0] in maxima
+                     and len(words) == 3 and words[1] == "power" else line)
+    (root / "top.declared_max.power").write_text("\n".join(lines) + "\n")
+    report = root / "report.declared_max.rpt"
+    config = root / "cvcrc.declared_max"
+    config.write_text(cvcrc.replace(str(root / "top.power"), str(root / "top.declared_max.power"))
+                      .replace(str(root / "report.rpt"), str(report)))
+    completed(commands.run(["cvc_rv", config]), "CVC at the declared maximum supply")
+    parsed = _parse_native_cvc_report(report.read_text() if report.is_file() else "")
+    errors = Path(f"{report}.error.gz")
+    record.update(declared_max_rails=maxima, result=parsed["result"], counts=parsed["counts"],
+                  overvoltage=overvoltage_errors(gzip.open(errors, "rt").read()) if errors.is_file() else [])
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    if parsed["result"] not in {"PASS", "FAIL"}:
+        return {}
+    return {"cvc_overvoltage_errors_at_declared_max_supply": sum(
+        value for name, value in parsed["counts"].items() if name.startswith("Overvoltage"))}
 
 
 @Step.factory.register()
