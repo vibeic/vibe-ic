@@ -37,5 +37,5 @@ def test_declared_max_and_used_hot_corner_catch_the_high_power_case(tmp_path, ho
         {'name': 'EM per-cut column', 'max_c': 125, 'source': {'file': 'em-native.json'}}]}))
     checks = temperature_checks(tmp_path, config={}, metrics={HOTTEST: hottest})
     assert len(checks) == 3
-    results = measure(checks, {HOTTEST: hottest}, {}, tmp_path)
+    results = measure(checks, {HOTTEST: hottest}, {}, {}, tmp_path)
     assert {r['status'] for r in results} == {expected}
