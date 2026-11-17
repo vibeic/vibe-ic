@@ -1014,14 +1014,29 @@ def parse_atpg_coverage(cov_text: str, atpg_log: str, atpg_exit: int) -> dict:
             faults_total = n_points
             faults_total_source = "fault_coverage_metadata_yaml:faultPoints"
 
-    # Derive covered count rather than counting YAML "-" lines (which also
-    # match testVectors etc. and over-counts).
-    faults_covered = int(round(faults_total * coverage_ratio / 100.0))
+    # Fault grades two faults per site (stuck-at-0, stuck-at-1); its ratio is
+    # (len(sa0Covered) + len(sa1Covered)) / (2 x len(faultPoints)). Count the
+    # tool's own lists; never derive a count from the ratio.
+    fault_sites = faults_total
+    sa0 = _count_yaml_block_items(cov_text, "sa0Covered") if cov_text else 0
+    sa1 = _count_yaml_block_items(cov_text, "sa1Covered") if cov_text else 0
+    native_lists = bool(cov_text and re.search(r"^sa[01]Covered\s*:", cov_text, re.M))
+    if native_lists and faults_total > 0:
+        faults_total = 2 * fault_sites
+        faults_total_source = (faults_total_source or "") + " x2 (stuck-at-0 and stuck-at-1)"
+        faults_covered = sa0 + sa1
+    else:
+        faults_covered = None
 
     return {
         "coverage_pct": coverage_ratio,
         "faults_total": faults_total,
         "faults_covered": faults_covered,
+        "faults_detected": faults_covered,
+        "fault_sites": fault_sites,
+        "sa0_detected": sa0 if native_lists else None,
+        "sa1_detected": sa1 if native_lists else None,
+        "faults_undetected": faults_total - faults_covered if faults_covered is not None else None,
         "coverage_source": coverage_source,
         "faults_total_source": faults_total_source,
         "coverage_measured": bool(
@@ -1735,7 +1750,10 @@ def _write_coverage_rpt(path: Path, *, clock: str, netlist_rel: str, pdk: str,
         f"Netlist       : {netlist_rel}\n"
         f"PDK           : {pdk}\n"
         f"Stuck-at %    : {coverage_ratio:.2f}\n"
-        f"Covered / Total: {faults_covered} / {faults_total}\n"
+        f"Covered / Total: {'not counted' if faults_covered is None else faults_covered} / {faults_total}"
+        f"{' stuck-at faults (Fault: 2 per site)' if faults_covered is not None else ''}\n"
+        "Test coverage : NOT_MEASURED (Fault classifies detected/undetected only;"
+        " no untestable class)\n"
         f"Target (min)  : {target}\n"
         f"Result        : {result}\n"
         f"{trans_line}"
@@ -2270,6 +2288,8 @@ def run_fault(
             "coverage_pct": coverage_ratio,
             "faults_covered": faults_covered,
             "faults_total": faults_total,
+            **{key: parsed.get(key) for key in ("faults_detected", "fault_sites", "sa0_detected",
+                                                 "sa1_detected", "faults_undetected")},
             # DFT_FCC / 11-d3 — the producer DECLARES whether this is a real
             # measurement, and names the artefact each number came from.
             "coverage_measured": measured,
