@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 705
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 705)
+- **Total programs (excluding helpers / shims):** 707
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 707)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 704 |
+| `any` | 706 |
 
 ## Alphabetical listing
 
@@ -341,6 +341,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `graycode_parity_synth` | any | — | a DETERMINISTIC solver for the CVDP gray-code and parity families. |
 | `gshare_predictor_synth` | any | — | Emit a gshare predictor from explicit indexing and state-update facts. |
 | `hamming_synth` | any | — | a DETERMINISTIC solver for the CVDP Hamming / ECC family. |
+| `handoff_lint` | any | — | Handoff lint of the final stream for a declared shuttle provider. |
 | `handshake_livelock_result_stability_check` | any | — | inspect multi-cycle handshakes. |
 | `hardmacro_supply_intent` | any | — | is a hard macro's LEF-typed POWER/GROUND pin ACCOUNTED FOR by the design's own power-intent layer? |
 | `hardware_pass_attestation_check` | any | v0.50 | v0.50 plugin gate (third layer) |
@@ -547,6 +548,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `prose_port_block_read` | any | — | a GENERAL prose-port-block reader for the RTLLM benchmark family (and any spec that states its interface in the same "Input ports:/Output... |
 | `provenance_logger` | any | — | Wrap a tool invocation, record hashed provenance. |
 | `provider_bond_pad_edge` | any | — | Read-only provider assembly measurement, consumed by its existing precheck. |
+| `provider_native_precheck` | any | — | The declared shuttle provider's own precheck for IHP and ChipFoundry. |
 | `psi5_protocol_synth` | any | — | Peripheral Sensor Interface 5 (PSI5) protocol synth helper. |
 | `psm_activity_current` | any | — | Prepare native OpenSTA window-power commands for PSM instance currents. |
 | `psm_activity_interval` | any | — | Retain operating activity after the input-declared initial reset release. |
@@ -757,7 +759,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (704 programs)
+### `any` (706 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1074,6 +1076,7 @@ _(no programs in this group)_
 - `graycode_parity_synth` — a DETERMINISTIC solver for the CVDP gray-code and parity families.
 - `gshare_predictor_synth` — Emit a gshare predictor from explicit indexing and state-update facts.
 - `hamming_synth` — a DETERMINISTIC solver for the CVDP Hamming / ECC family.
+- `handoff_lint` — Handoff lint of the final stream for a declared shuttle provider.
 - `handshake_livelock_result_stability_check` — inspect multi-cycle handshakes.
 - `hardmacro_supply_intent` — is a hard macro's LEF-typed POWER/GROUND pin ACCOUNTED FOR by the design's own power-intent layer?
 - `hardware_pass_attestation_check` — v0.50 plugin gate (third layer)  _[v0.50]_
@@ -1280,6 +1283,7 @@ _(no programs in this group)_
 - `prose_port_block_read` — a GENERAL prose-port-block reader for the RTLLM benchmark family (and any spec that states its interface in the same "Input ports:/Output...
 - `provenance_logger` — Wrap a tool invocation, record hashed provenance.
 - `provider_bond_pad_edge` — Read-only provider assembly measurement, consumed by its existing precheck.
+- `provider_native_precheck` — The declared shuttle provider's own precheck for IHP and ChipFoundry.
 - `psi5_protocol_synth` — Peripheral Sensor Interface 5 (PSI5) protocol synth helper.
 - `psm_activity_current` — Prepare native OpenSTA window-power commands for PSM instance currents.
 - `psm_activity_interval` — Retain operating activity after the input-declared initial reset release.

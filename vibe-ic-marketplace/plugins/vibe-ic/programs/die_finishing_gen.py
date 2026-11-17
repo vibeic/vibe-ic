@@ -631,6 +631,13 @@ def _provider_dimensions(path, dims):
 def _provider_slot_inputs(project: Path, operator=None) -> Dict[str, Any]:
     """Locate original provider resources, retaining an explicit selection."""
     value = provider_declaration(project)
+    if value is not None and value["provider"] != "wafer.space":
+        import provider_native_precheck
+        target = value["technical_target"]
+        if (provider_native_precheck.applies(value["provider"])
+                and target.get("slot") and "dimensions_um" in target):
+            # IHP and ChipFoundry publish no slot catalog; the declaration is the target.
+            return {**dict(operator or {}), "slot": target["slot"]}
     if value is None or value["provider"] != "wafer.space":
         raise ValueError(f"Unsupported provider: {value.get('provider') if value else None!r}")
     target = value["technical_target"]
