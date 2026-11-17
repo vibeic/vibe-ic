@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Fault-grade a complete production pattern set at the chip pins.
+
+The pattern set is the tester program itself: the native STIL as expanded by
+`openstil-read --expand` (every cycle, every pin's force or compare event and
+its time). The chain (flush) test, the capture patterns and any other vectors
+in it are applied together, exactly as written, to the gate netlist in Icarus.
+
+Fault universe: the stuck-at-0 and stuck-at-1 faults of every explicit pin
+connection of the netlist plus every chip port, the same site convention as
+Fault (`instance.pin`, forced through the instance port). For each fault the
+whole program is replayed from its first cycle with the fault forced; a fault
+is DETECTED when an expected compare (L/H) sees the opposite value, POSSIBLY
+DETECTED when it only ever sees X/Z where a value was expected, and otherwise
+UNDETECTED. A fault-free replay must match every compare first, or nothing is
+graded. Nothing is classified by rule here; untestable faults need a proof
+from another tool.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+_PORT_DECL_RE = re.compile(r"^\s*(input|output|inout)\s*(?:wire\s*)?(\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?\s*([^;]+);",
+                           re.MULTILINE)
+
+
+def _name(quoted):
+    return json.loads(quoted) if quoted.startswith('"') else quoted
+
+
+def _ident(name):
+    """A Verilog reference to one pin or port bit: `x[3]` stays a bit-select."""
+    match = re.fullmatch(r"(.+)\[(\d+)\]", name)
+    base, bit = (match[1], match[2]) if match else (name, None)
+    if not re.fullmatch(r"[A-Za-z_][\w$]*", base):
+        base = "\\" + base + " "
+    return base if bit is None else f"{base}[{bit}]"
+
+
+def top_ports(netlist_text, top):
+    match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b[^;]*;(.*?)\bendmodule\b", netlist_text, re.S)
+    if not match:
+        raise ValueError(f"Top module {top} not found in the netlist")
+    ports = []
+    for kind, _rng, left, right, names in _PORT_DECL_RE.findall(match[1]):
+        for name in (item.strip() for item in names.split(",")):
+            ports.append({"name": name.lstrip("\\").strip(), "direction": kind,
+                          "left": int(left) if left else None, "right": int(right) if right else None})
+    return ports, match[1]
+
+
+def fault_sites(netlist_text, top):
+    """Every explicit pin connection of the top module, plus every port bit."""
+    import sdf_gate_sim as native
+
+    ports, body = top_ports(netlist_text, top)
+    sites = []
+    for port in ports:
+        if port["left"] is None:
+            sites.append(port["name"])
+        else:
+            low, high = sorted((port["left"], port["right"]))
+            sites += [f"{port['name']}[{bit}]" for bit in range(low, high + 1)]
+    for statement in native._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        instance = statement[2].lstrip("\\").strip()
+        for pin, _net in native._CONN_RE.findall(statement[3]):
+            sites.append(f"{instance}.{pin.lstrip(chr(92))}")
+    return ports, list(dict.fromkeys(sites))
+
+
+def _reference(site, ports):
+    names = {port["name"] for port in ports}
+    base = re.sub(r"\[\d+\]$", "", site)
+    if base in names:
+        return "dut." + _ident(site)
+    instance, pin = site.rsplit(".", 1)
+    return f"dut.{_ident(instance)}.{_ident(pin)}"
+
+
+def bench(native, top, ports, sites, table_path):
+    """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
+
+    The pin events, their times and the compares are exactly those of the flow's
+    STIL replay; only a loop that forces one fault per pass is added, and the
+    compare also records whether a miss saw the opposite value or only X/Z.
+    """
+    from types import SimpleNamespace
+    import serial_scan_stil
+
+    pins = [SimpleNamespace(name=port["name"], direction=port["direction"], left=port["left"],
+                            right=port["right"], ranged=port["left"] is not None) for port in ports]
+    source, facts = serial_scan_stil.timed_bench(native, top, pins, {}, table_path,
+                                                 module="production_fault_grade_tb")
+    lines = source.split("\n")
+
+    def replace(old, new):
+        if lines.count(old) != 1:
+            raise ValueError(f"The STIL replay bench changed shape near {old!r}")
+        index = lines.index(old)
+        lines[index:index + 1] = new
+
+    replace("integer checks=0, errors=0, row;",
+            ["integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft;"])
+    replace("begin checks=checks+1; if (actual !== expected) begin errors=errors+1;",
+            ["begin checks=checks+1; if (actual === ~expected) hit_hard=1; else if (actual !== expected) hit_soft=1;",
+             "if (actual !== expected) begin errors=errors+1; if (fault < 0)"])
+    rows = facts["rows"]
+    loop = f"for (row=0; row<{rows}; row=row+1) begin"
+    replace(loop, ['if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;',
+                   'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;',
+                   "for (fault = fault_first; fault <= fault_last; fault = fault + 1) begin",
+                   "checks=0; errors=0; hit_hard=0; hit_soft=0;",
+                   "if (fault >= 0) inject(fault);",
+                   f"for (row=0; row<{rows} && (fault < 0 || !hit_hard); row=row+1) begin"])
+    tail = lines.index('$display("STIL_TIMED_REPLAY rows=%0d checks=%0d errors=%0d", row, checks, errors);')
+    lines[tail:tail] = ['$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_soft, row, checks, errors);',
+                        "if (fault >= 0) remove(fault);", "end"]
+    tasks = ["task inject(input integer f); case (f)"]
+    for number, site in enumerate(sites):
+        for polarity in (0, 1):
+            tasks.append(f"{2 * number + polarity}: force {_reference(site, ports)} = 1'b{polarity};")
+    tasks += ["default: ; endcase endtask", "task remove(input integer f); case (f)"]
+    tasks += [f"{2 * number}, {2 * number + 1}: release {_reference(site, ports)};" for number, site in enumerate(sites)]
+    tasks += ["default: ; endcase endtask"]
+    begin = lines.index("initial begin")
+    lines[begin:begin] = tasks
+    times = sorted({time for time, *_ in serial_scan_stil._timeline(
+        native, {json.loads(item["name"]): item["role"] for item in native["signals"]})[0]})
+    pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
+    return "\n".join(lines), {"rows": rows, "times_ps": [int(time * 1000) for time in times],
+                               "pin_names": pin_names}
+
+
+_GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
+
+
+def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp"):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    native = json.loads(Path(expanded).read_text())
+    text = Path(netlist).read_text()
+    ports, sites = fault_sites(text, top)
+    source, facts = bench(native, top, ports, sites, directory / "events.hex")
+    tb = directory / "production_fault_grade_tb.v"
+    tb.write_text(source)
+    binary = directory / "grade.vvp"
+    built = subprocess.run([iverilog, "-g2012", "-o", str(binary), "-s", "production_fault_grade_tb",
+                            str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
+    (directory / "compile.log").write_text(built.stdout + built.stderr)
+    report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
+              "fault_sites": len(sites), "faults": 2 * len(sites), "rows": facts["rows"],
+              "compile_exit": built.returncode}
+    if built.returncode:
+        report["status"] = "FAIL"
+        report["detail"] = "The grading bench did not compile; see compile.log."
+        return report
+
+    def run(span):
+        first, last = span
+        process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
+                                 capture_output=True, text=True)
+        (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        return process.returncode, _GRADE_RE.findall(process.stdout)
+
+    golden_exit, golden = run((-1, -1))
+    log = (directory / "vvp_-1_-1.log").read_text()
+    report["fault_free_mismatches"] = [
+        {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
+         "time_ns": m[5]} for m in re.finditer(
+            r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
+    report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][4]), "mismatches": int(golden[0][5])}
+                            if golden else {"exit": golden_exit})
+    if golden_exit or not golden or int(golden[0][5]) or not int(golden[0][4]):
+        report["status"] = "FAIL"
+        report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
+        return report
+    total = 2 * len(sites)
+    step = max(1, -(-total // max(1, jobs)))
+    spans = [(start, min(total, start + step) - 1) for start in range(0, total, step)]
+    results = {}
+    exits = []
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        for code, found in pool.map(run, spans):
+            exits.append(code)
+            for fault, hard, soft, row, _checks, _miss in found:
+                results[int(fault)] = (int(hard), int(soft), int(row))
+    missing = [fault for fault in range(total) if fault not in results]
+    classes = {"detected": [], "possibly_detected": [], "undetected": []}
+    first_time = {}
+    for fault in range(total):
+        if fault not in results:
+            continue
+        hard, soft, row = results[fault]
+        name = f"{sites[fault // 2]} sa{fault % 2}"
+        if hard:
+            classes["detected"].append(name)
+            first_time[name] = facts["times_ps"][row - 1]
+        elif soft:
+            classes["possibly_detected"].append(name)
+        else:
+            classes["undetected"].append(name)
+    detected = len(classes["detected"])
+    report.update({
+        "status": "PASS" if not missing and not any(exits) else "FAIL",
+        "vvp_exits": exits, "ungraded_faults": len(missing),
+        "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
+        "undetected": len(classes["undetected"]),
+        "fault_coverage_pct": 100.0 * detected / total if total else None,
+        "fault_coverage_definition": "detected / all stuck-at faults of the pin fault universe",
+        "test_coverage_pct": None,
+        "test_coverage_reason": "No fault of this universe has a tool proof of untestability here.",
+        "first_detection_time_ps": first_time,
+        "classes": classes,
+    })
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--netlist", required=True)
+    parser.add_argument("--top", required=True)
+    parser.add_argument("--model", action="append", default=[], required=True)
+    parser.add_argument("--patterns", required=True, help="openstil-read --expand JSON of the production STIL")
+    parser.add_argument("--directory", required=True)
+    parser.add_argument("--json", required=True)
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    args = parser.parse_args(argv)
+    report = grade(args.netlist, args.top, args.model, args.patterns, args.directory, jobs=args.jobs)
+    Path(args.json).write_text(json.dumps(report, indent=2) + "\n")
+    print(f"production_test_fault_grade: {report.get('status')} detected={report.get('detected')} "
+          f"possibly={report.get('possibly_detected')} undetected={report.get('undetected')} "
+          f"of {report.get('faults')} ({report.get('fault_coverage_pct')})")
+    return 0 if report.get("status") == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
