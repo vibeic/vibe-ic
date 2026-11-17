@@ -24,11 +24,11 @@ Power integrity failures can turn a timing-clean chip into a field failure. This
 
 ## Workflow
 
-1. **Hotspot map + budget pass/fail** — DETERMINISTIC, enforced by
-   `programs/ir_drop_budget_check.py`. It computes `budget_mV = pct·Vdd·1000`
-   (the 5–10%-of-Vdd budget; 10% permissive default) and FAILs iff the
-   worst-case measured drop ≥ budget. Do NOT re-derive the budget by hand —
-   call the program.
+1. **Read the native drop and declared budget.** Compare the selected row's
+   native report with its original limit and operator. The static-report reader
+   `programs/ir_drop_budget_check.py` accepts a supplied budget; it provides no
+   default acceptance limit. Without a declared target, disclose the measured
+   value and missing target as observations instead of inventing a percentage.
 2. **Classify the measured cause.** Inspect the native voltage/current map,
    grid connectivity, via arrays, strap pitch, metal width and switching
    activity at each hotspot. Separate sparse straps, narrow metal, weak via
@@ -156,3 +156,14 @@ Keep its result separate from qualification of the original geometry, and use
 native reference controls to investigate a suspected network-model defect in
 the tool fork. Retain the original native IR/EM verdicts and required limits;
 neither a smaller average nor low IR drop clears a native EM violation.
+
+
+## Captured rule — An IR budget comes from the declared requirement
+
+The static-report reader's native value and successful execution do not supply
+an absent acceptance target. Read its `missing_document_targets` and the original
+requirement before crediting compliance; a former plugin default is not a source
+limit. Preserve an explicit budget and its comparison semantics. When no target
+is declared, retain the observation without creating a new pass band; when a
+required measurement is missing, retain that unmeasured obligation. Do not turn
+either case into a design PASS merely because the report reader exited zero.
