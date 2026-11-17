@@ -637,14 +637,15 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
         assert selected[0]["name"] == "requirements_and_delivery_route"
         assert selected[-1]["name"] == ("ip_release_views_and_documentation"
                                           if target == "ip_hardmacro" else "design_release")
-        for name, native_step, values in (
-            ("candidate_signal_integrity", "Vyges.StaSi",
-             {"vyges__timing__setup__ws": 0, "vyges__timing__hold__ws": 0}),
-            ("candidate_electromigration", "VibeIC.EMCorners",
+        for name, native_steps, values in (
+            ("candidate_signal_integrity", ["Vyges.StaSi", "VibeIC.GlitchNoise"],
+             {"vyges__timing__setup__ws": 0, "vyges__timing__hold__ws": 0,
+              "glitch__margin_violation__count": 0}),
+            ("candidate_electromigration", ["VibeIC.EMCorners"],
              {"em_violations": 0, "em_worst_utilization_pct": 100}),
         ):
             row = next(row for row in selected if row["name"] == name)
-            assert engine.choose_tool(row["tool"], features)["steps"] == [native_step]
+            assert engine.choose_tool(row["tool"], features)["steps"] == native_steps
             measured = engine.measure(row["checks"], values, {}, features)
             assert {item["metric"] for item in measured} == set(values)
             assert engine.evaluate(engine.ToolResult(True, 0), measured) == "PASS"
