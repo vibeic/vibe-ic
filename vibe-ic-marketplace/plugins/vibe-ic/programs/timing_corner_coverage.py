@@ -17,6 +17,11 @@ STA reported (``timing__setup__ws__corner:*``), or the configured
 ``STA_CORNERS`` before STA has run. Without a declared range nothing is
 required here: the missing declaration is already reported by its signoff input.
 
+A corner where OpenSTA black-boxed cells because no Liberty defines them there
+(its own link warning, e.g. pad cells of an IO library not characterized at that
+corner) is not a timed corner: it is NOT_MEASURED, naming the cells and the
+libraries that map no Liberty for it.
+
     python3 timing_corner_coverage.py <project> --config <resolved config.json>
 """
 from __future__ import annotations
@@ -92,10 +97,41 @@ def characterized(config: dict) -> dict[str, list[Path]]:
     return found
 
 
+BLACK_BOX = "timing__black_box_cells__corner:"
+_BLACK_BOX = re.compile(r"^Warning(?: \d+)?: .*\bmodule (\S+) not found\. Creating black box", re.M)
+
+
 def timed_corners(config: dict, metrics: dict) -> list[str]:
+    """Corners the native STA reported, less those where it black-boxed cells without a Liberty."""
     reported = [key.split("__corner:", 1)[1] for key in metrics
                 if key.startswith("timing__setup__ws__corner:")]
-    return reported or list(config.get("STA_CORNERS") or [])
+    return [corner for corner in reported or list(config.get("STA_CORNERS") or [])
+            if not metrics.get(BLACK_BOX + corner)]
+
+
+def black_box_report(directory: Path, config: dict, *, project: Path | None = None) -> dict:
+    """OpenSTA's own link warnings per corner: cells it black-boxed because no Liberty defines them."""
+    metrics, reports = {}, []
+    for log in sorted(Path(directory).glob("*/sta.log")):
+        modules = sorted(set(_BLACK_BOX.findall(log.read_text(errors="replace"))))
+        if modules:
+            metrics[BLACK_BOX + log.parent.name] = modules
+            reports.append(str(log))
+    detail = "; ".join(f"{key.split(':', 1)[1]}: OpenSTA black-boxed {len(value)} cell types"
+                       for key, value in metrics.items())
+    return {"metrics": metrics, "reports": reports, "detail": detail}
+
+
+def _libraries_without(config: dict, corner: str) -> list[str]:
+    """Configured corner-mapped libraries (by directory) that map no Liberty for this corner."""
+    import fnmatch
+    missing = []
+    for key in ("CELL_LIBS" if config.get("CELL_LIBS") else "LIB", "PAD_LIBS"):
+        value = config.get(key)
+        if isinstance(value, dict) and value and not any(
+                fnmatch.fnmatchcase(corner, pattern) for pattern in value):
+            missing.extend(sorted({Path(path).parent.parent.name for path in _paths(value)}))
+    return missing
 
 
 def _numbers(value, unit_scale: dict[str, float], default_unit: str) -> list[float]:
@@ -185,11 +221,25 @@ def supply_analysis_corners(config) -> list[str]:
 def characterized_corner_checks(project: Path, *, config: dict | None = None,
                                 metrics: dict | None = None) -> list[dict]:
     """NOT_MEASURED for each characterized corner inside the declared range that no timed corner reads."""
+    checks = []
+    for key, modules in sorted((metrics or {}).items()):
+        if not key.startswith(BLACK_BOX) or not modules:
+            continue
+        corner = key[len(BLACK_BOX):]
+        libraries = _libraries_without(config or {}, corner)
+        checks.append({
+            "metric": "timing_without_black_boxes:" + corner, "operator": "==", "limit": True,
+            "unit": "corner", "black_boxed_cells": modules, "libraries_without_corner": libraries,
+            "source": {"tool": "OpenSTA link_design", "message": "Warning 198: module ... not found. "
+                       "Creating black box"},
+            "missing": (f"Corner {corner} is not timed: OpenSTA found no Liberty for {', '.join(modules)} "
+                        f"and black-boxed them, so paths through them are untimed. "
+                        + (f"Not characterized at this corner: {', '.join(libraries)}."
+                           if libraries else ""))})
     report = coverage(Path(project), config or {}, metrics)
     if report is None:
-        return []
+        return checks
     (vlo, vhi), (tlo, thi) = report["declared"]["voltage"], report["declared"]["temperature"]
-    checks = []
     for library, rows in report["libraries"].items():
         timed = [row["corner"] for row in rows if row["in_declared_range"] and row["timed"]]
         for row in rows:

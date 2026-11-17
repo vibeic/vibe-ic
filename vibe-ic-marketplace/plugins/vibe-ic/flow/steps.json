@@ -5322,6 +5322,10 @@
               ],
               "report_readers": [
                 {
+                  "reader": "timing_corner_coverage.black_box_report",
+                  "native_step": "OpenROAD.STAPostPNR"
+                },
+                {
                   "reader": "flow_native_timing.test_mode_scenes",
                   "native_step": "OpenROAD.STAPostPNR"
                 }

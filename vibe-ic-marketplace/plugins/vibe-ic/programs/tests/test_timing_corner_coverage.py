@@ -122,3 +122,30 @@ def test_ir_and_em_take_every_corner_but_the_slow_cold_one(tmp_path):
     kept = coverage.supply_analysis_corners(full)
     assert kept == [corner for corner in full["STA_CORNERS"] if not corner.endswith("ss_n40C_4v50")]
     assert "nom_ff_125C_5v50" in kept
+
+
+def test_a_corner_where_opensta_black_boxed_pad_cells_is_not_timed(tmp_path):
+    config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    sta = tmp_path / "openroad_stapostpnr"
+    for corner in config["STA_CORNERS"]:
+        (sta / corner).mkdir(parents=True)
+        text = "Clock core_clock_0\n"
+        if corner.endswith("ss_n40C_4v50"):
+            text += ("Warning 198: /work/x.nl.v line 12078, module io_in_c not found. Creating black box for u_pad_0.\n"
+                     "Warning 198: /work/x.nl.v line 7478, module io_cor not found. Creating black box for c0.\n"
+                     "Warning: There are 64 unclocked register/latch pins.\n")
+        (sta / corner / "sta.log").write_text(text)
+    report = coverage.black_box_report(sta, config)
+    assert report["metrics"] == {coverage.BLACK_BOX + f"{rc}_ss_n40C_4v50": ["io_cor", "io_in_c"]
+                                 for rc in ("nom", "min", "max")}
+    metrics = {f"timing__setup__ws__corner:{corner}": 1.0 for corner in config["STA_CORNERS"]}
+    metrics.update(report["metrics"])
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics=metrics)
+    names = sorted(check["metric"] for check in checks)
+    assert names == ["characterized_corner_timed:sc__ss_n40C_4v50",
+                     "timing_without_black_boxes:max_ss_n40C_4v50",
+                     "timing_without_black_boxes:min_ss_n40C_4v50",
+                     "timing_without_black_boxes:nom_ss_n40C_4v50"]
+    box = next(check for check in checks if check["metric"].endswith("nom_ss_n40C_4v50"))
+    assert box["libraries_without_corner"] == ["io"]
+    assert {item["status"] for item in flow_engine.measure(checks, metrics, config, {"ic": True})} == {"NOT_MEASURED"}
