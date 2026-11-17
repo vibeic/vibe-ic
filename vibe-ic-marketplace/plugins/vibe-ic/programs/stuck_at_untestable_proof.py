@@ -113,10 +113,11 @@ def faulty_netlist(text, top, statement, pin, value, outputs):
     return body.replace("endmodule", extra + "endmodule", 1) if extra else body
 
 
-def prove(work, top, liberty, good, fault_text, timeout):
+def prove(work, top, liberty, good, fault_text, timeout, models=()):
     work.mkdir(parents=True, exist_ok=True)
     (work / "gate.v").write_text(fault_text)
     script = "\n".join([*(f"read_liberty -ignore_miss_func {path}" for path in liberty),
+                        *(f"read_verilog -overwrite {path}" for path in models),
                         f"read_verilog {good}", f"read_verilog {work / 'gate.v'}",
                         "hierarchy -check", "flatten", "tribuf -logic -formal", "opt_clean",
                         f"miter -equiv -flatten -make_outputs -ignore_gold_x {top} {top}__fault miter",
@@ -137,7 +138,7 @@ def prove(work, top, liberty, good, fault_text, timeout):
     return "NOT_PROVEN", f"yosys exit {code}: {tail}"
 
 
-def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600, netlist=None, dff_cells=()):
+def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600, netlist=None, dff_cells=(), models=()):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     text = compact(Path(cut).read_text())
@@ -157,7 +158,7 @@ def run(cut, top, liberty, faults, directory, *, jobs=1, timeout=600, netlist=No
             faulty = faulty_netlist(text, top, statements[instance], pin, int(polarity), outputs)
         except ValueError as error:
             return fault, "NOT_PROVEN", str(error)
-        verdict, detail = prove(directory / f"f{number:05d}", top, liberty, good, faulty, timeout)
+        verdict, detail = prove(directory / f"f{number:05d}", top, liberty, good, faulty, timeout, models)
         net = next((n for p_, n in _CONN_RE.findall(statements[instance][3]) if p_.lstrip("\\") == pin), None)
         if verdict == "PROVEN_UNTESTABLE" and net in cone:
             return fault, "NOT_PROVEN", ("outside the proof's domain: the net reaches a scan-flop clock, "
@@ -186,9 +187,11 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--netlist", help="uncut netlist, to find nets the cut cannot see")
     parser.add_argument("--dff", action="append", default=[], help="scan flop cell the cut removed")
+    parser.add_argument("--model", action="append", default=[],
+                        help="Verilog cell model that replaces a Liberty cell without a logic function")
     args = parser.parse_args(argv)
     report = run(args.cut, args.top, args.liberty, json.loads(Path(args.faults).read_text()),
-                 args.directory, jobs=args.jobs, netlist=args.netlist, dff_cells=args.dff)
+                 args.directory, jobs=args.jobs, netlist=args.netlist, dff_cells=args.dff, models=args.model)
     Path(args.json).write_text(json.dumps(report, indent=1) + "\n")
     print({key: report[key] for key in ("proven_untestable", "testable", "not_proven")})
     return 0
