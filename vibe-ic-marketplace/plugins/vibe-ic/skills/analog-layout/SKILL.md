@@ -20,7 +20,8 @@ description: Plan analog layout with matching, common-centroid, interdigitation,
 2. Matching pairs / groups (which devices must match)
 3. Sensitivity list (which mismatches kill which spec)
 4. PDK rules (well spacing, latch-up, antenna)
-5. Floorplan block size budget
+5. Applicable source-declared core/die dimensions and block-local size budget,
+   retaining their scope, explicit withdrawals and unresolved conflicts.
 
 ## Workflow
 
@@ -37,6 +38,15 @@ description: Plan analog layout with matching, common-centroid, interdigitation,
    - Avoid crossing a matched row with unrelated metal
 6. **Density / antenna**: ensure fill rules and antenna rules met without breaking symmetry
 7. **Post-layout extraction**: plan for RC back-annotation → re-simulate → may need sizing iteration
+8. **Review the emitted footprint.** Read the actual generated GDS extent and
+   use the existing floorplan-contract/footprint consumer to compare it with
+   the applicable declared dimensions in the same units and scope. Generator
+   completion alone does not establish fit. Do not substitute an inferred size,
+   use another macro's bound, or ignore a withdrawal/conflict to obtain PASS.
+   This is a local unplaced-footprint comparison: whole-chip placement,
+   translation, rotation, matching, DRC/LVS and electrical acceptance remain
+   separate obligations. Preserve a measured oversize failure rather than
+   reporting the block as fitted because layout generation completed.
 
 ## Drawing a layout that actually closes A6 (measured recipe)
 
