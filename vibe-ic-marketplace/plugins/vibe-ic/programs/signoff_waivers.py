@@ -78,7 +78,7 @@ def location_hash(layout, cell, rule, markers, context_um=2.0):
     centre_x, centre_y = box.left + box.right, box.bottom + box.top
     layers = []
     for index in layout.layer_indexes():
-        region = k.Region(cell.begin_shapes_rec(index)) & k.Region(window)
+        region = k.Region(cell.begin_shapes_rec_touching(index, window)) & k.Region(window)
         if not region.is_empty():
             info = layout.get_info(index)
             layers.append(((info.layer, info.datatype), region.merged()))
