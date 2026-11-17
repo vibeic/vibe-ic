@@ -197,6 +197,7 @@ def _deck(view, ports, models, cells, power, ground, voltage, transition, load, 
     nets = {view["clock"]: "clk", view["data"]: "d", view["q"]: "q", power: "vpwr", ground: "vgnd"}
     lines = ["* synchroniser metastability characterisation (cdc_signoff)",
              f".include {models}", f".include {cells}",
+             ".option wnflag=1",
              ".options reltol=1e-6 abstol=1e-15 vntol=1e-9 chgtol=1e-18",
              f"VPWR vpwr 0 {voltage:.6g}", "VGND vgnd 0 0",
              f"VCLK clk 0 PWL({pwl(clock)})", f"VDATA d 0 PWL({pwl(data)})"]
@@ -412,7 +413,7 @@ def run(project: Path, directory: Path, crossings: dict, findings: List[dict], c
     """Cross-check the decoded crossings with OpenSTA and compute each synchroniser's MTBF."""
     from path_spice_tool import (device_names, fold_subckts, model_file, native_sta_folder,
                                  subckt_ports, supply_voltages, worst_setup_corner)
-    from librelane_contract import post_pnr_timing_inputs
+    from librelane_contract import Refusal, post_pnr_timing_inputs
     directory = Path(directory)
     report = {"scope": "OpenSTA on the routed netlist, SDC and SPEF at the worst setup corner"}
     unsynchronised = {(r["source_cell"], r["destination_cell"]) for r in crossings.get("crossings") or []
@@ -429,7 +430,15 @@ def run(project: Path, directory: Path, crossings: dict, findings: List[dict], c
                 keys[pair] = f"x{len(queries)}"
                 queries.append((keys[pair], *pair))
     try:
-        folder = native_sta_folder(project)
+        try:
+            folder = native_sta_folder(project)
+        except Refusal as exc:
+            if exc.code != "LL_STAPOSTPNR_STATE_ABSENT":
+                raise
+            flow_sta = next((project / "steps" / name / "openroad_stapostpnr"
+                             for name in ("final_electrical_analysis", "post_route_timing_repair")
+                             if (project / "steps" / name / "openroad_stapostpnr").is_dir()), None)
+            folder = native_sta_folder(project, flow_sta)
         corner = worst_setup_corner(folder)
         inputs = post_pnr_timing_inputs(project, folder / "state_out.json", corner)
     except Exception as exc:  # noqa: BLE001 - every refusal is reported by name
