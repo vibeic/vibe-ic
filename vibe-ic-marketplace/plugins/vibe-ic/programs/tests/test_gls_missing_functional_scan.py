@@ -49,7 +49,7 @@ def test_native_missing_functional_scan_connection(tmp_path, inactive, mode):
            'if(q!==1) $fatal(1,"authored scan preload lost");\n' if preload else "")
         + '#2; clk=1; #2; clk=0; #2;\n'
           'if(q!==0) $fatal(1,"functional data was not loaded");\n'
-          '$display("ORACLE_TB_DONE pass=2/2"); $finish; end endmodule\n')
+        + f'$display("ORACLE_TB_DONE pass={2 if preload else 1}/{2 if preload else 1}"); $finish; end endmodule\n')
     originals = {p: p.read_bytes() for p in (model, netlist, sdf, bench)}
     directory = tmp_path / "native"
     directory.mkdir()
