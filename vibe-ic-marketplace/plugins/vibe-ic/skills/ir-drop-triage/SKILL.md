@@ -156,3 +156,17 @@ Keep its result separate from qualification of the original geometry, and use
 native reference controls to investigate a suspected network-model defect in
 the tool fork. Retain the original native IR/EM verdicts and required limits;
 neither a smaller average nor low IR drop clears a native EM violation.
+
+## Captured rule — Preserve placement state in macro-only transforms
+
+Hier-RTLMP can leave standard cells at temporary soft-cluster centroids while
+producing its macro placement. When applying a macro-only placement result,
+preserve each non-macro instance's input location, orientation and placement
+status before writing the native State. Keep fixed pads and other fixed cells
+in their input placement state.
+
+A coarse centroid is not a legalized standard-cell placement. If an early
+power-grid connectivity check fails after macro placement, inspect the native
+instance locations and placement status before changing straps or vias. Run
+the original native connectivity check on the corrected State with its original
+limit; temporary placement artifacts do not justify skipping the check.
