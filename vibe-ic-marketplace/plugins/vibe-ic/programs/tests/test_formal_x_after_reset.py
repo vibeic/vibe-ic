@@ -111,3 +111,18 @@ prep -top dut
     assert rows["SymbiYosys.x_after_reset"]["status"] == "FAIL", result
     assert result["metrics"]["unproved_required_properties"] == 1, result
     assert KEY in result["metrics"]["proof_partition_coverage"]["observed"], result
+
+
+@pytest.mark.parametrize("defect", [False, True])
+def test_native_gated_clock_x_after_reset(tmp_path, defect):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=defect)
+    rtl.write_text(rtl.read_text().replace("posedge clk", "posedge gated_clk").replace(
+        "  reg [1:0] s;", "  reg enable;\n  always @* if (!rst_n) enable = 0; else if (!clk) enable = d;\n  wire gated_clk = clk & enable;\n  reg [1:0] s;"))
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    assert result["row"]["status"] == ("FAIL" if defect else "PASS"), result

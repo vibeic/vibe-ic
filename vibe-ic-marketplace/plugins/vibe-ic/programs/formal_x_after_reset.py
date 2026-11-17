@@ -120,7 +120,7 @@ def prove(project, directory, commands, rtl_inputs):
     for frontend in frontends:
         script.write_text(frontend + f"\nprep -top {top} -flatten\n"
             "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
-            "expose -dff\nmemory_map\nasync2sync\n"
+            "expose -dff\nmemory_map\nclk2fflogic\nasync2sync\n"
             "xprop -split-outputs -assume-def-inputs -required\nopt_clean\n"
             f"write_rtlil {model}\nwrite_json {model.with_suffix('.json')}\n")
         elaborated = commands.run(["yosys", "-q", "-s", script], cwd=output)
