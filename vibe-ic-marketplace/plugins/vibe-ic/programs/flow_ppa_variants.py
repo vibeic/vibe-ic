@@ -17,6 +17,7 @@ from flow_config import (SETTING_ALIASES, _input_docs, _load, _value, core_utili
 from _prose_polarity import is_denied
 from flow_ppa_pdn import capacity_options, SETTINGS as PDN_SETTINGS
 from flow_ppa_knob_probe import inert_settings
+from flow_macro_placement import SETTING as MACRO_PLACEMENT
 
 
 RECOVERY = "VIBEIC_PRR_RECOVER_POWER_PCT"
@@ -32,7 +33,7 @@ L2_SETTINGS = {"GPL_CELL_PADDING", "DPL_CELL_PADDING", "PL_TARGET_DENSITY_PCT",
                "CTS_SINK_CLUSTERING_MAX_DIAMETER", "PL_RESIZER_SETUP_REPAIR_TNS_PCT",
                "GRT_RESIZER_SETUP_REPAIR_TNS_PCT", "GRT_RESIZER_SETUP_MAX_UTIL_PCT",
                "GRT_RESIZER_HOLD_MAX_UTIL_PCT", "SYNTH_STRATEGY", SLEW_REPAIR,
-               *CLOCK_GATE_SETTINGS, *PDN_SETTINGS}
+               *CLOCK_GATE_SETTINGS, *PDN_SETTINGS, MACRO_PLACEMENT}
 
 
 def selected_level(project: Path, requested: int | None = None) -> tuple[int, str]:
@@ -123,6 +124,11 @@ def level_two_axes(resolved, activity):
     axes, skipped = {}, {}
     strategy = resolved.get("SYNTH_STRATEGY")
     knobs = activity.get("knob_probe") or {}
+    macro = knobs.get("macro placement") or {}
+    if macro.get("effect") == "possible" and "OpenROAD.Floorplan" in active:
+        axes["macro_placement"] = [None, {MACRO_PLACEMENT: True}]
+    else:
+        skipped["macro placement"] = macro.get("evidence", "NOT_MEASURED: no native macro count")
     for name, knob in knobs.items():
         if knob.get("effect") == "none" and knob.get("kind") == "reference_point":
             skipped[name] = ("Not active at the reference point only (reference clock and floorplan); "

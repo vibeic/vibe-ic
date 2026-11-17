@@ -181,18 +181,24 @@ def create_native_flow(kind, config, **kwargs):
     from librelane.flows import Flow
     from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
     from librelane_plugins.librelane_plugin_vibeic.redundant_vias import RedundantVias
+    from librelane_plugins.librelane_plugin_vibeic.macro_placement import RTLMacroPlacement
+    from flow_macro_placement import selected_step
 
     base = Flow.factory.get(kind)
     names = {var.name for var in base.config_vars + PostRouteSizing.config_vars}
 
     class NativeFlow(base):
         config_vars = base.config_vars + PostRouteSizing.config_vars + [
-            var for var in RedundantVias.config_vars if var.name not in names]
+            var for var in RedundantVias.config_vars if var.name not in names] + [
+            var for var in RTLMacroPlacement.config_vars
+            if var.name not in names | {item.name for item in RedundantVias.config_vars}]
 
     flow = NativeFlow(config, **kwargs)
     meta = flow.config.meta.copy()
     meta.flow = kind
     flow.config = Config(flow.config, meta=meta)
+    from librelane.steps import Step
+    flow.Steps = [Step.factory.get(selected_step(step.id, flow.config)) for step in flow.Steps]
     return flow
 
 

@@ -512,6 +512,8 @@ class NativeChain:
                 result.native_steps.append({"name": name, "ran": False, "exit_code": None,
                                             "native_no_change": True})
                 continue
+            from flow_macro_placement import selected_step
+            name = selected_step(name, self.config)
             step_class = Step.factory.get(name)
             if step_class is None:
                 result.detail += f" Native step unavailable: {name}."
