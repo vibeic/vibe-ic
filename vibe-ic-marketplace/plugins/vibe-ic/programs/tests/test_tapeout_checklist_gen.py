@@ -195,7 +195,8 @@ def test_inventory_reads_native_release_views_and_signoff_reports(tmp_path, lega
     for rel in native.values():
         f = tmp_path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text('Native artifact; inventory presence is not signoff acceptance.\n')
+        f.write_text(json.dumps({'PENDING_FOUNDRY_owner_data': 'provider response needed'})
+                     if f.suffix == '.json' else 'Native artifact; inventory presence is not signoff acceptance.\n')
     if legacy_present:
         for name, pattern, _, _ in _checklist_items():
             if name in native:
@@ -214,5 +215,7 @@ def test_inventory_reads_native_release_views_and_signoff_reports(tmp_path, lega
     assert items['lvs_report']['gate'] == 'lvs_tapeout_signoff_check'
     assert payload['summary']['blockers_present'] == 9
     assert payload['summary']['blockers_missing'] == 1
+    assert len(payload['pending_foundry_items']) == 3
+    assert all('phase3/stage5/release/' in x for x in payload['pending_foundry_items'])
     assert items['fpga_attestation']['present'] is False
     assert payload['verdict'] == 'BLOCKER_MISSING'
