@@ -283,8 +283,11 @@ def _views(step, project, block, options, run):
     from analog_native_physical import _settings
     settings = {**_read(directory / "characterization_inputs.json", {}),
                 **_settings(options, "A17", name)}
+    view_report = directory / "a8_views.json"
     for program in ("analog_hardmacro_gds_emit.py", "analog_a8_hardmacro_emit.py"):
         argv = [str(project), "--block", name, "--container", options["container"]]
+        if program == "analog_a8_hardmacro_emit.py":
+            argv += ["--json", str(view_report)]
         if program == "analog_a8_hardmacro_emit.py" and settings.get("ngspice_bin"):
             argv += ["--ngspice-bin", str(settings["ngspice_bin"])]
         result = run(program, argv)
@@ -298,15 +301,16 @@ def _views(step, project, block, options, run):
     audit = liberty.run_audit(project)
     findings = [vars(finding) for finding in audit.findings if finding.block == name]
     package = layout.analog_dir(project) / "hardmacro" / name
-    provenance = _read(package / "a8_views_provenance.json", {})
+    emitted = next((row for row in _read(view_report, {}).get("blocks", [])
+                    if row.get("block") == name), {})
     status = ("FAIL" if any(finding["severity"] == "ERROR" for finding in findings) else
               "PASS" if name in audit.summary.get("design_bound_blocks", []) else "NOT_MEASURED")
     return {"status": status,
             "detail": "Native layout views emitted and characterization checked",
             "outputs": [str(package)],
             "executions": executions, "findings": findings,
-            "metrics": {"characterization_scope": provenance.get("characterization_scope"),
-                        "native_measurement": provenance.get("native_measurement")}}
+            "metrics": {"characterization_scope": emitted.get("characterization_scope"),
+                        "native_measurement": emitted.get("native_measurement")}}
 
 
 def _dispatch(step, project, block, options, run):
