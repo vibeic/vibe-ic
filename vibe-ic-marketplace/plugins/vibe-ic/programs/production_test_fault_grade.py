@@ -387,9 +387,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
 
 def liberty_logic(liberty_paths):
     """Per Liberty cell: output pins, constant outputs, the inputs some function
-    or flip-flop group reads, and buffer outputs (function is one input)."""
+    (`function`, `three_state`, `state_function`) or flip-flop / latch /
+    statetable group reads, and buffer outputs (function is one input). A
+    statetable names the inputs it reads in its first argument and its state
+    nodes in the second."""
     from libparse import LibertyParser
 
+    tokens = lambda items: {token for text in items for token in re.findall(r"[A-Za-z_]\w*", text)}
     cells = {}
     for path in map(Path, liberty_paths):
         with path.open(encoding="utf8") as stream:
@@ -404,9 +408,12 @@ def liberty_logic(liberty_paths):
                 if node.id in ("bus", "bundle", "ff", "latch", "statetable"):
                     stack.extend(node.children)
                     if node.id not in ("bus", "bundle"):
+                        args = [str(arg).strip('"') for arg in node.args]
                         group = [str(attr.value) for attr in node.children if hasattr(attr, "value")]
+                        if node.id == "statetable":
+                            group, args = group + args[:1], args[1:]
                         texts += group
-                        groups.append(({str(arg).strip('"') for arg in node.args}, group))
+                        groups.append((tokens(args), group))
                         asynchronous += [str(attr.value) for attr in node.children
                                          if hasattr(attr, "value") and attr.id in ("clear", "preset")]
                     continue
@@ -416,13 +423,12 @@ def liberty_logic(liberty_paths):
                 attrs = {attr.id: str(attr.value).strip('"') for attr in node.children if hasattr(attr, "value")}
                 direction = attrs.get("direction")
                 (inputs if direction == "input" else outputs if direction in ("output", "inout") else set()).add(name)
-                for key in ("function", "three_state"):
+                for key in ("function", "three_state", "state_function"):
                     if key in attrs:
                         texts.append(attrs[key])
                         pin_texts.setdefault(name, []).append(attrs[key])
                 if "function" in attrs:
                     functions[name] = attrs["function"].strip()
-            tokens = lambda items: {token for text in items for token in re.findall(r"[A-Za-z_]\w*", text)}
             read = tokens(texts)
             reads = {}
             for pin in outputs:

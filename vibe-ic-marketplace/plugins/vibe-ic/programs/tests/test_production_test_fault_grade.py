@@ -331,6 +331,32 @@ def test_flip_flop_outputs_read_their_group_pins(tmp_path):
     assert reads == {"CLK", "D", "RN"}
 
 
+def test_clock_gate_statetable_inputs_are_read_and_observable_through_gclk(tmp_path):
+    pytest.importorskip("libparse")
+    lib = tmp_path / "cells.lib"
+    lib.write_text("""library (t) {
+  cell (ICG) {
+    clock_gating_integrated_cell : "latch_posedge";
+    statetable ("CLK GATE", "M0") {
+      table : "L L : - : L, L H : - : H, H - : - : N";
+    }
+    pin (CLK) { direction : input; clock_gate_clock_pin : true; }
+    pin (GATE) { direction : input; clock_gate_enable_pin : true; }
+    pin (M0) { direction : internal; internal_node : "M0"; }
+    pin (GCLK) { direction : output; clock_gate_out_pin : true; state_function : "(CLK*M0)"; }
+  }
+}
+""")
+    logic = grader.liberty_logic([lib])
+    assert logic["ICG"]["unread_inputs"] == set()
+    assert logic["ICG"]["reads"]["GCLK"] == {"CLK", "GATE"}
+    netlist = ("module chip (clk, en, d, q);\n  input clk;\n  input en;\n  input d;\n  output q;\n"
+               "  ICG g0 (.CLK(clk), .GATE(en), .GCLK(gc));\n  SDFF f0 (.D(d), .CLK(gc), .Q(q));\nendmodule\n")
+    faults = ["g0.CLK sa0", "g0.GATE sa0", "g0.GATE sa1"]
+    classes = grader.structural_classes(netlist, "chip", faults, logic, ["f0"])
+    assert classes == {fault: None for fault in faults}      # observable through GCLK, not classed out
+
+
 RESET_LOGIC = {
     "NOR2": {"outputs": {"ZN"}, "asynchronous_inputs": set()},
     "BUF": {"outputs": {"Z"}, "asynchronous_inputs": set()},
