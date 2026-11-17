@@ -25,6 +25,25 @@ STEPS = (
 RUN_RECORD = "reports/phase3/analog_macro_top_run.json"
 
 
+def _route_measurements(project, odb_path, directory):
+    declaration = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
+    limits = json.loads(declaration.read_text()).get("limits", {}) if declaration.is_file() else {}
+    if not isinstance(limits, dict) or not limits or not Path(odb_path).is_file():
+        return []
+    import odb
+    db = odb.dbDatabase.create()
+    odb.read_db(db, str(odb_path))
+    block = db.getChip().getBlock()
+    rows = []
+    for net in block.getNets():
+        wire = net.getWire()
+        if (net.getName() in limits and wire is not None and not net.isSpecial()
+                and net.getSigType() not in ("POWER", "GROUND")):
+            rows.append({"net": net.getName(), "length_um": block.dbuToMicrons(wire.getLength())})
+    write_json(directory / "native-route-lengths.json", rows)
+    return rows
+
+
 def execute(project, state_dir=None):
     # Imports stay inside the native runtime; generation has no EDA dependency.
     from librelane.flows import SequentialFlow
@@ -83,6 +102,8 @@ def execute(project, state_dir=None):
                        _force_run_dir=run_dir)
     # Routing can alter contacts; verify the actual final database as well.
     pdn.check(state[DesignFormat.ODB], intent["rails"], run_dir, AnalogMacroPDN.get_openroad_path())
+    routes = (_route_measurements(project, state[DesignFormat.ODB], Path(run_dir))
+              if generated.get("stand_in", False) is False else [])
     pnr = project / "phase3/stage3/pnr"
     pnr.mkdir(parents=True, exist_ok=True)
     outputs = []
@@ -100,7 +121,8 @@ def execute(project, state_dir=None):
             shutil.copy2(source, dest)
             outputs.append(str(dest))
     for path in [Path(run_dir) / "check-final-pdn.log", Path(run_dir) / "check-final-pdn.tcl",
-                 *Path(run_dir).glob("*/analog-pdn.json")]:
+                 *Path(run_dir).glob("*/analog-pdn.json"),
+                 *Path(run_dir).glob("native-route-lengths.*")]:
         outputs.append(str(path))
     final = project / DEST / "final_state.json"
     final.write_text(state.dumps())
@@ -128,6 +150,7 @@ def execute(project, state_dir=None):
         checks["analog_top_pad_core_connectivity_errors"] = sum(counts)
     return {"producer": "analog_macro_top_run", "component_status": status,
             "reason": reason, "outputs": outputs, "native_metrics": measured, "checks": checks,
+            "route_measurements": routes,
             "steps": list(STEPS),
             "native_tools": tools,
             "core_inputs": [path for path in generated["inputs"] if Path(path).suffix == ".gds"],
