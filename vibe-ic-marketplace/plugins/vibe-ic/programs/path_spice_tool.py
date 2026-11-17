@@ -496,6 +496,8 @@ def _docker(image: str, project: Path, mounts: List[Tuple[Path, str]], argv: Lis
         environment = {**os.environ, **(env or {})}
         environment = {key: ce.localise_mounted_paths(value, mapping)
                        for key, value in environment.items()}
+        if cwd is None:
+            return subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True)
         import locale
         import tempfile
         from concurrent.futures import ThreadPoolExecutor
@@ -529,6 +531,8 @@ def _docker(image: str, project: Path, mounts: List[Tuple[Path, str]], argv: Lis
             encoding = locale.getpreferredencoding(False)
             result.stdout = output.read().decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
             result.stderr = error.read().decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+        Path(output.name).unlink(missing_ok=True)
+        Path(error.name).unlink(missing_ok=True)
         return result
     volumes = ['-v', f'{project.resolve()}:{project.resolve()}']
     for host, guest in mounts:
