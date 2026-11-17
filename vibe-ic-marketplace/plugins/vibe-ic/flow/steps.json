@@ -3249,7 +3249,13 @@
             "Vibeic.RCXAfterRuleRepair"
           ]
         },
-        "restore_input_on_failure": true
+        "restore_input_on_failure": true,
+        "report_readers": [
+          {
+            "reader": "flow_timing_fmax.corner_report",
+            "native_step": "OpenROAD.STAPostPNR"
+          }
+        ]
       },
       "checks": [],
       "legacy_id": {
@@ -3814,6 +3820,27 @@
         "from": "post_route_timing_repair"
       },
       "checks": [],
+      "observations": [
+        {
+          "metric": "performance_fmax_register_to_register",
+          "native_metrics": [
+            "timing__fmax__clock:*",
+            "timing__period_min__clock:*"
+          ],
+          "reason": "OpenSTA report_clock_min_period per corner, as LibreLane's STAPostPNR writes it (no -include_port_paths: register-to-register paths only); fmax in Hz under OpenROAD's metric name. A hard IP block is reported by its fmax; the IC path keeps the specified clock and its slack.",
+          "limit": null,
+          "when": "hard_ip"
+        },
+        {
+          "metric": "effective_period_all_paths",
+          "native_metrics": [
+            "timing__effective_period__corner:*"
+          ],
+          "reason": "Clock period minus the corner's worst setup slack (ns): all paths including I/O at the SDC's I/O budget. Not an fmax: with LibreLane's base.sdc the I/O delays are a share of the clock period and move with it.",
+          "limit": null,
+          "when": "hard_ip"
+        }
+      ],
       "legacy_id": {
         "registry": "D49",
         "native": [
