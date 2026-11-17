@@ -81,9 +81,14 @@ def test_registry_declares_the_gf180_clauses_with_their_sources():
 
 
 def test_wire_bond_type_decides_whether_a_clause_is_judged():
-    assert B._judged({"bond": ["wedge", "ball"]}, None)[0] is True
-    assert B._judged({"bond": ["ball"]}, None)[0] is False
-    assert B._judged({"bond": ["ball"]}, "ball")[0] is True
+    assert B._judged({"kind": "rule", "bond": ["wedge", "ball"]}, None)[0] is True
+    assert B._judged({"kind": "rule", "bond": ["ball"]}, None)[0] is False
+    assert B._judged({"kind": "rule", "bond": ["ball"]}, "ball")[0] is True
+
+
+def test_guidelines_are_judged_only_when_someone_who_bonds_is_declared():
+    assert B._judged({"kind": "guideline"}, None)[0] is False
+    assert B._judged({"kind": "guideline"}, "wedge", "house X")[0] is True
 
 
 def _gds(tmp_path, shift_um=0.0, guard=True):
@@ -105,24 +110,35 @@ def _gds(tmp_path, shift_um=0.0, guard=True):
     return path
 
 
+DEFAULTS = {"name": "test fixture: wedge bond, manual defaults", "bond": "wedge", "use_manual_defaults": True}
+
+
 def test_clean_pad_row_passes_the_gf180_clauses(tmp_path):
-    report = B.measure(_gds(tmp_path), "chip", B.pdk_rules("gf180mcuD"))
+    rules = B.pdk_rules("gf180mcuD")
+    report = B.measure(_gds(tmp_path), "chip", rules)
     status = {r["id"]: r["status"] for r in report["rules"]}
-    assert report["counts"]["bond_openings"] == 4
+    assert report["counts"]["bond_openings"] == 4 and report["observed_below_default"] == []
+    assert status["PAD.1"] == status["PAD.15"] == "OBSERVED" and status["PM.2"] == "NOT_APPLICABLE"
+    assert report["verdict"] == "OBSERVED"
+    judged = B.measure(_gds(tmp_path), "chip", rules, assembly=DEFAULTS)
+    status = {r["id"]: r["status"] for r in judged["rules"]}
     assert status["PAD.1"] == status["PAD.2"] == status["PAD.15"] == status["PAD.16"] == "PASS"
-    assert status["PAD.4"] == "OBSERVED" and status["PM.2"] == "NOT_APPLICABLE"
-    assert report["verdict"] == "PASS"
+    assert judged["verdict"] == "PASS" and judged["limit_set"]["name"] == DEFAULTS["name"]
 
 
-def test_a_pad_moved_off_pitch_fails_the_opening_space_clause(tmp_path):
-    report = B.measure(_gds(tmp_path, shift_um=10), "chip", B.pdk_rules("gf180mcuD"))
-    status = {r["id"]: r for r in report["rules"]}
-    assert status["PAD.2"]["status"] == "FAIL" and status["PAD.2"]["violations"] >= 1
-    assert report["verdict"] == "FAIL"
+def test_a_pad_moved_off_pitch_is_observed_for_bare_die_and_fails_once_bonding_is_declared(tmp_path):
+    rules = B.pdk_rules("gf180mcuD")
+    report = B.measure(_gds(tmp_path, shift_um=10), "chip", rules)
+    assert report["verdict"] == "OBSERVED"
+    line = report["observed_below_default"][0]
+    assert line.startswith("PAD.2 opening to opening 5.0 um on 2 of 4 pads; manual default 9 um (guideline, not judged")
+    judged = B.measure(_gds(tmp_path, shift_um=10), "chip", rules, assembly=DEFAULTS)
+    row = {r["id"]: r for r in judged["rules"]}["PAD.2"]
+    assert row["status"] == "FAIL" and judged["verdict"] == "FAIL"
 
 
 def test_no_guard_ring_marker_leaves_the_guard_ring_clauses_unmeasured(tmp_path):
-    report = B.measure(_gds(tmp_path, guard=False), "chip", B.pdk_rules("gf180mcuD"))
+    report = B.measure(_gds(tmp_path, guard=False), "chip", B.pdk_rules("gf180mcuD"), assembly=DEFAULTS)
     status = {r["id"]: r["status"] for r in report["rules"]}
     assert status["PAD.15"] == status["PAD.16"] == "NOT_MEASURED"
     assert report["verdict"] == "NOT_MEASURED"
@@ -136,7 +152,7 @@ def test_without_a_marker_the_seal_ring_polygon_is_the_guard_ring(tmp_path):
     ring = k.Region(k.Box(0, 0, um(1000), um(1000))) - k.Region(k.Box(um(10), um(10), um(990), um(990)))
     layout.top_cells()[0].shapes(layout.layer(37, 0)).insert(ring)
     layout.write(str(path))
-    report = B.measure(path, "chip", B.pdk_rules("gf180mcuD"))
+    report = B.measure(path, "chip", B.pdk_rules("gf180mcuD"), assembly=DEFAULTS)
     assert report["guard_ring_source"].startswith("seal-ring")
     assert report["counts"]["bond_openings"] == 4 and report["verdict"] == "PASS"
 
@@ -156,3 +172,9 @@ def test_a_pdk_without_declared_clauses_keeps_the_row_verdict(tmp_path, monkeypa
     assert R._bond_pads(tmp_path, None, None, None, [], tmp_path / "x.gds", {"PDK": "sky130A"}, None, notes) == []
     assert "observed only" in notes[0]
     assert R.observations(tmp_path, {}) == ["SSO not evaluated: no package or bond RLC declared (bare die)"]
+
+
+def test_an_unmeasurable_guideline_does_not_decide_a_bare_die_row(tmp_path):
+    report = B.measure(_gds(tmp_path, guard=False), "chip", B.pdk_rules("gf180mcuD"))
+    status = {r["id"]: r["status"] for r in report["rules"]}
+    assert status["PAD.15"] == "NOT_MEASURED" and report["verdict"] == "OBSERVED"

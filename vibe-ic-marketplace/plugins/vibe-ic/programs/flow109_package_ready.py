@@ -92,7 +92,7 @@ def _check(name, status, detail):
 def _aggregate(checks):
     statuses = [row.get("status") for row in checks]
     return ("FAIL" if "FAIL" in statuses else "NOT_MEASURED"
-            if not statuses or any(s not in ("PASS", "NOT_APPLICABLE") for s in statuses) else "PASS")
+            if not statuses or any(s not in ("PASS", "NOT_APPLICABLE", "OBSERVED") for s in statuses) else "PASS")
 
 
 def _assembly_rules(project):
@@ -102,7 +102,11 @@ def _assembly_rules(project):
     except (OSError, ValueError):
         return None
     value = ((answers.get("answers") or {}).get("signoff_inputs") or {}).get("assembly_bond_pad_rules")
-    return value if isinstance(value, dict) and value.get("name") and isinstance(value.get("limits"), dict) else None
+    if not isinstance(value, dict) or not value.get("name"):
+        return None
+    if isinstance(value.get("limits"), dict) or (value.get("bond") and value.get("use_manual_defaults") is True):
+        return value
+    return None
 
 
 def observations(project, config):
@@ -129,6 +133,7 @@ def _bond_pads(project, def_path, odb_path, tech_lef, lefs, gds, config, directo
                                         assembly=_assembly_rules(project))
     except (OSError, ValueError, ImportError, RuntimeError) as exc:
         return [_check("bond_pad_rules", "NOT_MEASURED", f"KLayout measurement did not run: {exc}")]
+    notes[:0] = measured["observed_below_default"]
     checks = [_check("bond_pad_rules", measured["verdict"], measured)]
     terminals = bond_pad_map.terminal_map(config)
     if not terminals:

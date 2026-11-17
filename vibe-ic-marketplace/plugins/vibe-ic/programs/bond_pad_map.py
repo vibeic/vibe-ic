@@ -55,18 +55,25 @@ def _box(layout, box):
     return [_um(layout, box.left), _um(layout, box.bottom), _um(layout, box.right), _um(layout, box.top)]
 
 
-def _pairs(layout, pairs):
-    found = []
+def _pairs(layout, pairs, subject=None):
+    found, nearest = [], None
     for pair in pairs.each():
-        if len(found) == MARKERS:
-            break
-        found.append({"distance_um": _um(layout, pair.distance()),
-                      "first": _box(layout, pair.first.bbox()), "second": _box(layout, pair.second.bbox())})
+        distance = _um(layout, pair.distance())
+        nearest = distance if nearest is None else min(nearest, distance)
+        if len(found) < MARKERS:
+            found.append({"distance_um": distance,
+                          "first": _box(layout, pair.first.bbox()), "second": _box(layout, pair.second.bbox())})
+    if subject is not None and found:
+        found[0]["subjects"] = subject.interacting(pairs.first_edges()).count()
+        found[0]["nearest_um"] = nearest
     return pairs.count(), found
 
 
-def _judged(rule, bond):
+def _judged(rule, bond, assembly=None):
+    """Mandatory clauses are judged; guidelines only once the design declares who bonds it."""
     covered = set(rule.get("bond") or WIRE_BONDS)
+    if rule.get("kind") == "guideline" and not assembly:
+        return False, "guideline, not judged: no assembly rule set declared"
     if bond:
         return bond in covered, f"declared bond type {bond!r}"
     if WIRE_BONDS <= covered:
@@ -120,31 +127,36 @@ def measure(gds, top, rules, *, assembly=None):
                                            "seal_ring_openings": seal.count(),
                                            "guard_ring_shapes": guard.count(), "probe_mk_shapes": probe.count()},
               "bond_type": bond, "guard_ring_source": guard_source,
-              "limit_set": ({"name": assembly["name"], "source": assembly.get("source")} if assembly.get("limits")
-                            else {"name": "PDK design-manual defaults", "source": rules.get("source")}),
-              "rules": []}
+              "limit_set": ({"name": assembly["name"], "source": assembly.get("source"),
+                             "values": "declared limits over the manual defaults" if assembly.get("limits")
+                             else "manual defaults"} if assembly.get("name")
+                            else {"name": "none declared: design-manual guidelines observed only",
+                                  "source": rules.get("source")}),
+              "rules": [], "observed_below_default": []}
     pad_metal = metal_top.interacting(pads)
     checks = {
-        "pad_opening_min_um": lambda v: _pairs(layout, bonds.width_check(d(v))),
-        "pad_opening_space_min_um": lambda v: _pairs(layout, bonds.space_check(d(v))),
+        "pad_opening_min_um": lambda v: _pairs(layout, bonds.width_check(d(v)), bonds),
+        "pad_opening_space_min_um": lambda v: _pairs(layout, bonds.space_check(d(v)), bonds),
         "metal_top_enclosure_of_pad_min_um": lambda v: _enclosure(layout, metal_top, bonds, d(v)),
-        "pad_opening_to_guard_ring_min_um": lambda v: _pairs(layout, bonds.separation_check(guard, d(v))),
+        "pad_opening_to_guard_ring_min_um": lambda v: _pairs(layout, bonds.separation_check(guard, d(v)), bonds),
         "pad_opening_to_guard_ring_max_um": lambda v: (
             lambda far: (far.count(), [{"opening": _box(layout, p.bbox())} for p in list(far.each())[:MARKERS]])
         )(bonds.not_interacting(guard.sized(d(v)))),
         "pad_opening_to_non_pad_metal_top_min_um": lambda v: _pairs(
-            layout, bonds.separation_check(metal_top.not_interacting(pads), d(v))),
-        "pad_metal_space_min_um": lambda v: _pairs(layout, pad_metal.space_check(d(v))),
-        "probe_opening_min_um": lambda v: _pairs(layout, probes.width_check(d(v))),
+            layout, bonds.separation_check(metal_top.not_interacting(pads), d(v)), bonds),
+        "pad_metal_space_min_um": lambda v: _pairs(layout, pad_metal.space_check(d(v)), pad_metal),
+        "probe_opening_min_um": lambda v: _pairs(layout, probes.width_check(d(v)), probes),
         "probe_pitch_min_um": lambda v: _pitch(layout, probes, v),
         "probe_metal_top_enclosure_min_um": lambda v: _enclosure(layout, metal_top, probes, d(v)),
     }
     needs = {"pad_opening_to_guard_ring_min_um": guard, "pad_opening_to_guard_ring_max_um": guard}
     for rule in rules["rules"]:
-        row = {key: rule.get(key) for key in ("id", "section", "kind", "check", "value")}
+        row = {key: rule.get(key) for key in ("id", "what", "section", "kind", "check", "value")}
         if rule["id"] in (assembly.get("limits") or {}):
             rule = {**rule, "value": assembly["limits"][rule["id"]], "bond": [bond] if bond else rule.get("bond")}
             row.update(value=rule["value"], pdk_default=row["value"], limit_from=assembly["name"])
+        judged, why = _judged(rule, bond, assembly.get("name"))
+        row["judged"] = judged
         if rule["check"].startswith("probe_") and probes.is_empty():
             row.update(status="NOT_APPLICABLE", reason="no pad opening is covered by the probe-pad marker")
         elif rule["check"] not in checks:
@@ -156,9 +168,10 @@ def measure(gds, top, rules, *, assembly=None):
             row.update(status="NOT_MEASURED", reason="the final GDS has no bond opening")
         else:
             count, markers = checks[rule["check"]](rule["value"])
-            judged, why = _judged(rule, bond) if not rule["check"].startswith("probe_") else (True, "probe-pad clause")
             row.update(violations=count, markers=markers, basis=why,
                        status=("FAIL" if count else "PASS") if judged else "OBSERVED")
+            if not judged and count:
+                report["observed_below_default"].append(_observation(row, report["counts"]))
         report["rules"].append(row)
     report["openings"] = [{"box_um": _box(layout, polygon.bbox()), "probe": False}
                           for polygon in bonds.each()]
@@ -176,10 +189,21 @@ def measure(gds, top, rules, *, assembly=None):
     for opening in report["openings"]:
         x0, y0, x1, y1 = opening["box_um"]
         opening["labels"] = sorted({name for name, x, y in labels if x0 <= x <= x1 and y0 <= y <= y1})
-    statuses = [row["status"] for row in report["rules"]]
-    report["verdict"] = ("FAIL" if "FAIL" in statuses else "NOT_MEASURED" if "NOT_MEASURED" in statuses
-                         or not statuses else "PASS")
+    statuses = [row["status"] for row in report["rules"] if row["judged"]]
+    report["verdict"] = ("OBSERVED" if not statuses else "FAIL" if "FAIL" in statuses
+                         else "NOT_MEASURED" if "NOT_MEASURED" in statuses else "PASS")
     return report
+
+
+def _observation(row, counts):
+    """One line for a clause measured below its manual value but not judged."""
+    first = (row.get("markers") or [{}])[0]
+    measured = f"{first['nearest_um']} um" if "nearest_um" in first else f"{row['violations']} markers"
+    total = counts["probe_openings"] if row["check"].startswith("probe_") else counts["bond_openings"]
+    where = f" on {first['subjects']} of {total} pads" if "subjects" in first else ""
+    bound = "manual default maximum" if row["check"].endswith("_max_um") else "manual default"
+    return (f"{row['id']} {row.get('what') or row['check']} {measured}{where}; "
+            f"{bound} {row['value']} um ({row['basis']})")
 
 
 def _enclosure(layout, outer, inner, distance):

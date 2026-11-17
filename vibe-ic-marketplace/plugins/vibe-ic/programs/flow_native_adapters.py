@@ -1469,13 +1469,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 metrics["bond_pad_rule_violations"] = sum(
                     rule.get("violations", 0) for rule in detail["rules"] if rule["status"] in ("PASS", "FAIL"))
                 metrics["bond_pad_count"] = detail["counts"]["bond_openings"]
+                metrics["bond_pad_guidelines_below_default"] = len(detail.get("observed_below_default", []))
             if row["check"] == "bonding_diagram" and "errors" in detail:
                 metrics["bonding_diagram_errors"] = len(detail["errors"])
         return {"ran": result["native_started"],
                 "exit_code": 1 if result["component_status"] == "FAIL" else 0 if result["native_started"] else None,
                 "metrics": metrics, "reports": [str(report)] + [str(path) for path in sorted((work / "bonding").glob("*"))],
                 "tool_seconds": time.perf_counter() - started,
-                "detail": "; ".join([result["reason"], *result.get("observations", [])]),
+                "detail": "; ".join([*result.get("observations", []), result["reason"]]),
                 "native_steps": [{"name": row["check"], "status": row["status"],
                     "ran": row["check"] != "missing_input",
                     "exit_code": 1 if row["status"] == "FAIL" else 0,

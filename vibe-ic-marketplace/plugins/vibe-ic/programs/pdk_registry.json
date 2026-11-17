@@ -452,16 +452,16 @@
           "scope": "DRM 9.0: bond pad size and pitch are limited by the assembly house; 9.2 note 1: the guideline values are the default numbers for DRC and an assembly house's declared values replace them. The open KLayout deck codes none of these rules."
         },
         "rules": [
-          {"id": "PAD.4", "section": "9.1 Bond Pad Rules (tables_clear/29_BondPad1_70.csv)", "kind": "rule", "check": "metal_top_enclosure_of_pad_min_um", "value": 2, "bond": ["ball"]},
-          {"id": "PAD.1", "section": "9.2 Bond Pad Guidelines (tables_clear/29_BondPad2_70.csv)", "kind": "guideline", "check": "pad_opening_min_um", "value": 40, "bond": ["wedge", "ball"]},
-          {"id": "PAD.2", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_space_min_um", "value": 9, "bond": ["wedge", "ball"]},
-          {"id": "PAD.15", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_guard_ring_min_um", "value": 30, "bond": ["wedge", "ball"]},
-          {"id": "PAD.16", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_guard_ring_max_um", "value": 200, "bond": ["wedge", "ball"]},
-          {"id": "PAD.19b", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_non_pad_metal_top_min_um", "value": 6, "bond": ["wedge", "ball"]},
-          {"id": "PAD.20", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_metal_space_min_um", "value": 5, "bond": ["wedge", "ball"]},
-          {"id": "PM.2", "section": "9.4.5 Probe pad design guidelines (tables_clear/32_Probe_pad_79.csv); applies to PAD covered by PROBE_MK", "kind": "guideline", "check": "probe_opening_min_um", "value": 50},
-          {"id": "PM.3", "section": "9.4.5 Probe pad design guidelines", "kind": "guideline", "check": "probe_pitch_min_um", "value": 80},
-          {"id": "PM.4", "section": "9.4.5 Probe pad design guidelines", "kind": "guideline", "check": "probe_metal_top_enclosure_min_um", "value": 2}
+          {"id": "PAD.4", "what": "top metal overlap of opening", "section": "9.1 Bond Pad Rules (tables_clear/29_BondPad1_70.csv)", "kind": "rule", "check": "metal_top_enclosure_of_pad_min_um", "value": 2, "bond": ["ball"]},
+          {"id": "PAD.1", "what": "opening size", "section": "9.2 Bond Pad Guidelines (tables_clear/29_BondPad2_70.csv)", "kind": "guideline", "check": "pad_opening_min_um", "value": 40, "bond": ["wedge", "ball"]},
+          {"id": "PAD.2", "what": "opening to opening", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_space_min_um", "value": 9, "bond": ["wedge", "ball"]},
+          {"id": "PAD.15", "what": "opening to guard ring", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_guard_ring_min_um", "value": 30, "bond": ["wedge", "ball"]},
+          {"id": "PAD.16", "what": "opening to guard ring (max)", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_guard_ring_max_um", "value": 200, "bond": ["wedge", "ball"]},
+          {"id": "PAD.19b", "what": "opening to non-pad top metal", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_opening_to_non_pad_metal_top_min_um", "value": 6, "bond": ["wedge", "ball"]},
+          {"id": "PAD.20", "what": "pad metal to pad metal", "section": "9.2 Bond Pad Guidelines", "kind": "guideline", "check": "pad_metal_space_min_um", "value": 5, "bond": ["wedge", "ball"]},
+          {"id": "PM.2", "what": "probe opening size", "section": "9.4.5 Probe pad design guidelines (tables_clear/32_Probe_pad_79.csv); applies to PAD covered by PROBE_MK", "kind": "guideline", "check": "probe_opening_min_um", "value": 50},
+          {"id": "PM.3", "what": "probe pad pitch", "section": "9.4.5 Probe pad design guidelines", "kind": "guideline", "check": "probe_pitch_min_um", "value": 80},
+          {"id": "PM.4", "what": "probe top metal overlap of opening", "section": "9.4.5 Probe pad design guidelines", "kind": "guideline", "check": "probe_metal_top_enclosure_min_um", "value": 2}
         ]
       },
       "process_node_nm": 180,
