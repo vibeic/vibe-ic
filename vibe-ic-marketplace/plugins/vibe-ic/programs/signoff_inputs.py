@@ -222,8 +222,14 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
         from l_doc_consumer_contract import load_l_doc
         _, l20 = load_l_doc(project, "L20")
         fields = (l20.get("fields") if isinstance((l20 or {}).get("fields"), dict) else l20) or {}
+        where = [{"document": "phase1/generated_docs/L20#/fields"}]
         if fields.get("dft_intent_status") == "PLANNED_UNMEASURED":
-            return "planned_unmeasured", [{"document": "phase1/generated_docs/L20#/dft_intent_status"}]
+            return "planned_unmeasured", where
+        # The Phase-1 L20 layer is the typed declaration the flow selects DFT rows from.
+        if fields.get("scan_required") is True or fields.get("scan_chains") or fields.get("dft_intent_status") == "REQUIRED":
+            return "scan_required", where
+        if fields.get("dft_intent_status") == "NOT_REQUIRED":
+            return "no_dft", where
         found = extract_dft_scan_topology(project) or {}
         value = {"REQUIRED": "scan_required", "NOT_REQUIRED": "no_dft"}.get(found.get("dft_intent_status"))
         cited = [{**record["source"], "text": record["literal"][:400]} for record in found.get("dft_intent_evidence", [])]

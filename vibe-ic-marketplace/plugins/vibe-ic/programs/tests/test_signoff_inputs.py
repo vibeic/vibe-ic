@@ -194,3 +194,12 @@ def test_an_answered_dft_intent_decides_dft_row_selection(tmp_path):
             "answer_provenance": {"signoff_inputs.dft_intent": {"answered_by": "owner", "citation": value}}}))
         features = engine.design_features(project, route, table)
         assert features["requires_dft"] is expected and features["requires_scan"] is expected
+
+
+def test_a_typed_l20_scan_declaration_states_dft_intent(tmp_path):
+    project = _project(tmp_path, "# Chip\n")
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_TEST.json").write_text(json.dumps({"scan_required": True, "scan_chains": [{"clock": "clk"}]}))
+    item = signoff_inputs.resolve(project, "ic")["inputs"]["dft_intent"]
+    assert item["status"] == "STATED" and item["value"] == "scan_required"
