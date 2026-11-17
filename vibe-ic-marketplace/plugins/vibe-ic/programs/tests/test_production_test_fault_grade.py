@@ -136,19 +136,32 @@ def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_p
     assert result["status"] == "NOT_MEASURED"
 
 
-def test_scan_preload_repeats_the_programs_shift_cycle_with_a_constant_scan_in():
-    shift = {"period": "'24ns'", "pins": [
-        {"name": '"clk"', "wfc": "P", "events": [{"event": "U", "time": "'0ns'"}, {"event": "D", "time": "'12ns'"}]},
-        {"name": '"se"', "wfc": "1", "events": [{"event": "U", "time": "'4.8ns'"}]},
-        {"name": '"si"', "wfc": "1", "events": [{"event": "U", "time": "'4.8ns'"}]},
-        {"name": '"so"', "wfc": "H", "events": [{"event": "H", "time": "'19.2ns'"}]}]}
-    initial = {"period": "'24ns'", "pins": [{**pin, "events": [e for e in pin["events"] if e["event"] != "U"]}
-                                            for pin in shift["pins"]]}
-    native = {"signals": [], "cycles": [initial, shift],
+def _pin(name, wfc, *events):
+    return {"name": f'"{name}"', "wfc": wfc, "events": [{"event": e, "time": t} for e, t in events]}
+
+
+def test_scan_preload_applies_the_complete_shift_data_cycle_then_clock_pulse():
+    data = {"period": "'24ns'", "pins": [_pin("clk", "0"), _pin("se", "1", ("U", "'4.8ns'")),
+                                         _pin("si", "1", ("U", "'4.8ns'")), _pin("so", "H", ("H", "'19.2ns'"))]}
+    pulse = {"period": "'24ns'", "pins": [_pin("clk", "P", ("U", "'12ns'"), ("D", "'18ns'")), _pin("se", "1"),
+                                          _pin("si", "1"), _pin("so", "X", ("X", "'19.2ns'"))]}
+    native = {"signals": [], "cycles": [data, pulse],
               "scan_chains": [{"scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'], "length": 3}]}
-    cycles = grader.scan_preload_cycles(native, 0)
-    assert len(cycles) == 3
-    pins = {pin["name"]: pin for pin in cycles[0]["pins"]}
-    assert pins['"si"']["events"] == [{"event": "D", "time": "'4.8ns'"}]
-    assert pins['"clk"']["events"][0]["event"] == "U" and pins['"so"']["events"] == []
+    load = grader.scan_preload_cycles(native, 0)
+    assert len(load) == 6                                   # (data, pulse) per cell
+    first = {pin["name"]: pin for pin in load[0]["pins"]}
+    assert first['"si"']["events"] == [{"event": "D", "time": "'4.8ns'"}]
+    assert all(not pin["events"] for pin in load[0]["pins"] if pin["name"] == '"so"')
+    check = grader.scan_preload_cycles(native, 1, compare=True)
+    strobes = [event["event"] for cycle in check for pin in cycle["pins"] if pin["name"] == '"so"'
+               for event in pin["events"]]
+    assert strobes == ["H"] * 6
+
+
+def test_scan_preload_uses_one_cycle_when_it_applies_data_before_its_clock_rise():
+    shift = {"period": "'24ns'", "pins": [_pin("clk", "P", ("U", "'12ns'"), ("D", "'18ns'")),
+                                          _pin("si", "1", ("U", "'4.8ns'")), _pin("so", "H", ("H", "'2ns'"))]}
+    native = {"signals": [], "cycles": [shift],
+              "scan_chains": [{"scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'], "length": 4}]}
+    assert len(grader.scan_preload_cycles(native, 1)) == 4
     assert grader.scan_preload_cycles({**native, "scan_chains": []}, 1) == []

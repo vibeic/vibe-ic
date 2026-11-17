@@ -86,29 +86,53 @@ def _reference(site, ports):
     return f"dut.{_ident(instance)}.{_ident(pin)}"
 
 
-def scan_preload_cycles(native, value):
-    """Tester cycles that load every scan chain with `value`: the program's own
-    first shift cycle (its clock pulse and shift-state inputs), repeated for the
-    longest chain, with each scan-in forced to `value` and no compares."""
+def scan_preload_cycles(native, value, compare=False):
+    """Tester cycles that load every scan chain with `value`, built from the
+    program's own first complete shift: the clock-pulse cycle, preceded by the
+    cycle that applies the scan-in data when the pulse cycle does not apply it
+    before its clock rise. Each scan-in is forced to `value`; the unit repeats
+    once per cell of the longest chain. With `compare`, each scan-out strobe
+    of the unit expects `value` (a read-back of a chain already loaded with it);
+    otherwise the unit has no compares."""
+    from native_stil_readback import _time
+
     chains = native.get("scan_chains") or []
     if not chains:
         return []
     clocks = {clock for chain in chains for clock in chain.get("clocks", [])}
     scan_ins = {chain["scan_in"] for chain in chains}
-    shift = next((cycle for cycle in native["cycles"] if not cycle.get("iddq") and any(
-        pin["name"] in clocks and any(event["event"] == "U" for event in pin.get("events") or [])
-        for pin in cycle["pins"])), None)
-    if shift is None:
+    scan_outs = {chain["scan_out"] for chain in chains}
+    cycles = [cycle for cycle in native["cycles"] if not cycle.get("iddq")]
+
+    def events(cycle, names, kinds):
+        return [(pin["name"], event) for pin in cycle["pins"] if pin["name"] in names
+                for event in pin.get("events") or [] if event["event"] in kinds]
+
+    pulse = next((index for index, cycle in enumerate(cycles) if events(cycle, clocks, ("U",))), None)
+    if pulse is None:
         return []
-    force = "U" if value else "D"
-    pins = []
-    for pin in shift["pins"]:
-        events = [event for event in pin.get("events") or [] if event["event"] in ("U", "D")]
-        if pin["name"] in scan_ins:
-            time = events[0]["time"] if events else "'0ns'"
-            events = [{"event": force, "time": time}]
-        pins.append({**pin, "events": events})
-    return [{**shift, "pins": pins}] * max(chain["length"] for chain in chains)
+    rise = min(_time(event["time"]) for _, event in events(cycles[pulse], clocks, ("U",)))
+    data = events(cycles[pulse], scan_ins, ("U", "D"))
+    if data and all(_time(event["time"]) < rise for _, event in data):
+        unit = [cycles[pulse]]
+    elif pulse > 0 and events(cycles[pulse - 1], scan_ins, ("U", "D")):
+        unit = [cycles[pulse - 1], cycles[pulse]]
+    else:
+        return []
+    force, strobe = ("U", "H") if value else ("D", "L")
+    built = []
+    for cycle in unit:
+        pins = []
+        for pin in cycle["pins"]:
+            kept = [event for event in pin.get("events") or [] if event["event"] in ("U", "D")]
+            if pin["name"] in scan_ins:
+                kept = [{**event, "event": force} for event in kept]
+            if compare and pin["name"] in scan_outs:
+                kept = [{**event, "event": strobe} for event in pin.get("events") or []
+                        if event["event"] in ("H", "L", "X")]
+            pins.append({**pin, "events": kept})
+        built.append({**cycle, "pins": pins})
+    return built * max(chain["length"] for chain in chains)
 
 
 def bench(native, top, ports, sites, table_path):
@@ -126,7 +150,9 @@ def bench(native, top, ports, sites, table_path):
     import serial_scan_stil
 
     program = [cycle for cycle in native["cycles"]]
-    combined = {**native, "cycles": program + scan_preload_cycles(native, 0) + scan_preload_cycles(native, 1)}
+    load0, load1 = scan_preload_cycles(native, 0), scan_preload_cycles(native, 1)
+    verify0, verify1 = scan_preload_cycles(native, 0, compare=True), scan_preload_cycles(native, 1, compare=True)
+    combined = {**native, "cycles": program + load0 + load1 + verify0 + verify1}
     pins = [SimpleNamespace(name=port["name"], direction=port["direction"], left=port["left"],
                             right=port["right"], ranged=port["left"] is not None) for port in ports]
     source, facts = serial_scan_stil.timed_bench(combined, top, pins, {}, table_path,
@@ -139,9 +165,11 @@ def bench(native, top, ports, sites, table_path):
         starts.append(start)
         if not cycle.get("iddq"):
             start += _time(cycle["period"])
-    preload = (len(combined["cycles"]) - len(program)) // 2
+    preload = len(load0)
     edge = lambda index: bisect_left(times, starts[index]) if index < len(starts) else len(times)
-    r0, r1, r2 = edge(len(program)), edge(len(program) + preload), len(times)
+    r0, r1, r2, r3 = (edge(len(program)), edge(len(program) + preload), edge(len(program) + 2 * preload),
+                      edge(len(program) + 3 * preload))
+    r4 = len(times)
     lines = source.split("\n")
 
     def replace(old, new):
@@ -178,7 +206,11 @@ def bench(native, top, ports, sites, table_path):
         "soft_any = soft_any | hit_soft;",
         "if (fault >= 0) remove(fault);",
         "end",
-        "if (fault < 0) hard1 = hard0;",
+        "if (fault < 0) begin",
+        # The fault-free scan loads read back: load 0 then shift 0 expecting 0, same for 1.
+        "quiet = 1; walk(%d, %d, 0); quiet = 0; walk(%d, %d, 0);" % (r0, r1, r2, r3),
+        "quiet = 1; walk(%d, %d, 0); quiet = 0; walk(%d, %d, 0);" % (r1, r2, r3, r4),
+        "hard1 = hard0; end",
         '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hard0, hard1, soft_any, first, checks, errors);',
         "end"]
     tasks = ["task inject(input integer f); case (f)"]
@@ -192,7 +224,9 @@ def bench(native, top, ports, sites, table_path):
     lines[begin:begin] = tasks
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
     return "\n".join(lines), {"rows": r0, "times_ps": [int(time * 1000) for time in times], "pin_names": pin_names,
-                               "preload_cycles": preload}
+                               "preload_cycles": preload, "readback_strobes": sum(
+                                   1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
+                                   if event["event"] in ("H", "L"))}
 
 
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
@@ -281,6 +315,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                                 "only one of the two, or seen only as X/Z, is possibly detected"),
         "state_dependent": state_dependent,
         "preload_cycles": facts["preload_cycles"],
+        "scan_load_readback_strobes": facts["readback_strobes"],
         "classes": classes,
     })
     return report
