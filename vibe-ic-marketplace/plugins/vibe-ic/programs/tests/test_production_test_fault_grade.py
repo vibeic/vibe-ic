@@ -168,17 +168,21 @@ def test_scan_preload_uses_one_cycle_when_it_applies_data_before_its_clock_rise(
 
 
 def test_absent_pad_parametric_file_covers_nothing(tmp_path):
-    assert grader.pad_parametric_detections(tmp_path / grader.PAD_PARAMETRIC_FILE, ["pa.PU sa1"]) == ([], [])
+    assert grader.pad_parametric_detections(tmp_path / grader.PAD_PARAMETRIC_FILE, ["g0.Z sa0"], {}) == ([], [], [])
 
 
-def test_pad_parametric_detections_count_only_inside_the_parametric_group(tmp_path):
+def test_pad_parametric_detections_credit_faults_the_scan_set_misses(tmp_path):
     path = tmp_path / grader.PAD_PARAMETRIC_FILE
-    path.write_text(json.dumps({"detected": ["pa.PU sa1", "g0.Z sa0", "pa.PU sa1"],
+    path.write_text(json.dumps({"detected": ["pa.PU sa1", "po.OE sa0", "g0.Z sa0", "spare.ZN sa0"],
                                 "evidence": {"pa.PU sa1": {"cell": "PAD_IN", "pin": "PU"}}}))
-    covered, ignored = grader.pad_parametric_detections(path, ["pa.PU sa1", "pb.PD sa1"])
-    assert covered == ["pa.PU sa1"] and ignored == ["g0.Z sa0"]
+    structural = {"pa.PU sa1": "needs_pad_parametric_test", "po.OE sa0": None, "g0.Z sa0": None,
+                  "spare.ZN sa0": "unobservable"}
+    covered, ignored, contradictions = grader.pad_parametric_detections(path, ["g0.Z sa0"], structural)
+    assert covered == ["pa.PU sa1", "po.OE sa0"]       # parametric group and a not-classified fault
+    assert ignored == ["g0.Z sa0"]                      # already detected by the scan set
+    assert contradictions == ["spare.ZN sa0"]           # classified undetectable in the design
     lower, _ = grader.coverage_bounds(total=100, detected=80 + len(covered), undetectable_in_design=10, not_proven=0)
-    assert lower == pytest.approx(100 * 81 / 90)
+    assert lower == pytest.approx(100 * 82 / 90)
 
 
 def test_input_pins_are_graded_on_their_own_branch_wires():
@@ -191,13 +195,21 @@ def test_input_pins_are_graded_on_their_own_branch_wires():
     assert grader._reference("g0.Z", [], branches) == "dut.g0.Z"
 
 
-def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scan_detected,parametric,named", [
+    (["w.I sa0", "g.Z sa1"], None, "w.I sa0"),                  # the scan set detects an unobservable fault
+    (["g.Z sa1"], ["s.I sa1"], "s.I sa1"),                      # a pad parametric test does
+])
+def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured(
+        tmp_path, monkeypatch, scan_detected, parametric, named):
     import flow_native_verification
     import sdf_gate_sim
     serial = tmp_path / "replay/run/stuck_at/serial/native_readback"
     serial.mkdir(parents=True)
     (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
     (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "stuck_at", "form": "serial_scan_protocol"}))
+    if parametric:
+        (serial.parent / grader.PAD_PARAMETRIC_FILE).write_text(json.dumps({"detected": parametric}))
+    undetected = [fault for fault in ["w.I sa0", "s.I sa1", "t.ZN sa0"] if fault not in scan_detected]
     netlist = tmp_path / "chip.v"
     netlist.write_text("module chip(); endmodule\n")
     monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
@@ -206,14 +218,13 @@ def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured
     monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
     monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
     monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
-        "status": "PASS", "faults": 4, "detected": 2, "possibly_detected": 0, "fault_coverage_pct": 50.0,
-        "classes": {"detected": ["w.I sa0", "g.Z sa1"], "possibly_detected": [], "undetected": ["s.I sa1", "t.ZN sa0"]}})
+        "status": "PASS", "faults": 4, "detected": len(scan_detected), "possibly_detected": 0, "fault_coverage_pct": 50.0,
+        "classes": {"detected": scan_detected, "possibly_detected": [], "undetected": undetected}})
     monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
         "w.I sa0": "unobservable", "g.Z sa1": None, "s.I sa1": "unobservable", "t.ZN sa0": "tied"})
     metrics, steps, detail = flow_atpg._production_test_grading(
         tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
-    assert steps[0]["status"] == "NOT_MEASURED" and "w.I sa0" in detail
+    assert steps[0]["status"] == "NOT_MEASURED" and named in detail
     assert metrics == {"production_test_contradictions": 1}
     report = json.loads((tmp_path / "replay/run/stuck_at/serial/production_test_grade/production_test_grade.json").read_text())
-    assert report["contradictions"] == ["w.I sa0"]
-    assert report["structural_cross_table"]["unobservable"] == {"detected": 1, "undetected": 1}
+    assert report["contradictions"] == [named]

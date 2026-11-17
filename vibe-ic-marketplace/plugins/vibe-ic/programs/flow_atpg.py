@@ -822,25 +822,25 @@ def _production_test_grading(project, directory, *, state, config):
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
     every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
     report["structural_cross_table"] = grader.cross_table(every_class, report["classes"])
+    covered, ignored, parametric_contradictions = grader.pad_parametric_detections(
+        expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE, report["classes"]["detected"], every_class)
     contradictions = [fault for fault in report["classes"]["detected"]
-                      if every_class[fault] in ("tied", "unobservable")]
+                      if every_class[fault] in ("tied", "unobservable")] + parametric_contradictions
     if contradictions:
-        # Built-in control: the netlist rule and the simulation disagree; neither number can be trusted.
+        # Built-in control: the netlist rule and a detection disagree; neither number can be trusted.
         report["contradictions"] = contradictions
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
         step.update(ran=True, exit_code=None, status="NOT_MEASURED",
-                    detail=f"{len(contradictions)} faults are detected by the pattern set but classified "
-                           f"undetectable in the design: {', '.join(contradictions[:10])}.")
+                    detail=f"{len(contradictions)} faults are detected (by the scan set or a pad parametric test) "
+                           f"but classified undetectable in the design: {', '.join(contradictions[:10])}.")
         return {"production_test_contradictions": len(contradictions)}, [step], step["detail"]
     classes = {fault: every_class[fault] for fault in left}
     design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable"))
     parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
-    not_proven = sum(1 for verdict in classes.values() if verdict is None)
-    covered, ignored = grader.pad_parametric_detections(expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE,
-                                                        parametric)
+    not_proven = sum(1 for fault, verdict in classes.items() if verdict is None and fault not in covered)
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
     report["structural_classes"] = classes
-    report["pad_parametric"] = {"covered": covered, "ignored_outside_group": ignored}
+    report["pad_parametric"] = {"covered": covered, "ignored_already_detected_by_scan": ignored}
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
                "production_test_possibly_detected": report["possibly_detected"],
@@ -849,7 +849,7 @@ def _production_test_grading(project, directory, *, state, config):
                "production_test_not_classified": not_proven,
                "production_test_needs_pad_parametric_test": len(parametric),
                "production_test_pad_parametric_covered": len(covered),
-               "production_test_pad_parametric_remaining": len(parametric) - len(covered),
+               "production_test_pad_parametric_remaining": len(set(parametric) - set(covered)),
                "production_test_pad_parametric_ignored": len(ignored),
                "production_test_coverage_lower": lower, "production_test_coverage_upper": upper}
     step.update(ran=True, exit_code=0, status="PASS")
@@ -857,8 +857,8 @@ def _production_test_grading(project, directory, *, state, config):
     detail = (f"Production test set graded at the chip pins: {report['detected']} of {report['faults']} stuck-at "
               f"faults detected ({report['possibly_detected']} possibly); undetectable in the design {design}; "
               f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
-              f"{len(covered)} of them detected by pad parametric vectors ({len(ignored)} reported detections "
-              f"outside that group ignored); "
+              f"pad parametric vectors detect {len(covered)} faults the scan set does not "
+              f"({len(ignored)} reported detections already detected by the scan set); "
               f"not classified {not_proven}; test coverage {lower} to {upper} %.")
     return metrics, [step], detail
 

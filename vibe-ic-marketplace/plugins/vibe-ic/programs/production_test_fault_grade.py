@@ -501,19 +501,21 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
 PAD_PARAMETRIC_FILE = "pad_parametric_detections.json"
 
 
-def pad_parametric_detections(path, group):
-    """Faults a pad parametric pattern set detects, limited to the group only
-    such a test can see. Returns (covered, ignored): detections inside the
-    group, and detections outside it (reported, never counted). An absent file
-    covers nothing."""
+def pad_parametric_detections(path, scan_detected, structural):
+    """Faults a pad parametric pattern set detects. Returns (covered, ignored,
+    contradictions): detections of faults the scan set does not detect and the
+    netlist does not make undetectable; detections the scan set already has;
+    and detections of faults classified tied or unobservable (a contradiction).
+    An absent file detects nothing."""
     path = Path(path)
     if not path.is_file():
-        return [], []
-    detected = json.loads(path.read_text()).get("detected") or []
-    members = set(group)
-    covered = sorted({fault for fault in detected if fault in members})
-    ignored = sorted({fault for fault in detected if fault not in members})
-    return covered, ignored
+        return [], [], []
+    detected = set(json.loads(path.read_text()).get("detected") or [])
+    scan = set(scan_detected)
+    contradictions = sorted(fault for fault in detected - scan if structural.get(fault) in ("tied", "unobservable"))
+    ignored = sorted(detected & scan)
+    covered = sorted(detected - scan - set(contradictions))
+    return covered, ignored, contradictions
 
 
 def cross_table(structural, simulated):
