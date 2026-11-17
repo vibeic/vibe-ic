@@ -415,6 +415,14 @@ def scan_enable_level(project):
     return 1 - functional if functional in (0, 1) else 1
 
 
+def scan_enable_window(project):
+    """The scan-enable pin and its shift level: the replay is in shift while the pin holds it."""
+    from flow_dft_steps import scan_intent
+
+    controls, _ = scan_intent(project)
+    return {"pin": controls["scan_enable"], "shift_level": scan_enable_level(project)}
+
+
 def scan_tools_capable():
     """Whether the OpenSTIL tools on PATH have the scan-protocol modes, asked of the tools.
 
@@ -559,7 +567,12 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
               "begin checks=checks+1; if (actual !== expected) begin errors=errors+1;",
               '$display("STIL_REPLAY_MISMATCH row=%0d pin=%0d expected=%b actual=%b time=%0t", '
               'at, pin, expected, actual, $realtime);',
-              "end end endtask", "initial begin",
+              "end end endtask",
+              # Native switching activity of the replay, only when a run asks for it.
+              "reg [8*1024-1:0] flow_activity;",
+              'initial if ($value$plusargs("FLOW_ACTIVITY=%s", flow_activity)) begin',
+              "$dumpfile(flow_activity); $dumpvars(1, dut); end",
+              "initial begin",
               f'$readmemh("{table}", events);',
               f'$readmemh("{delays}", waits);',
               f"for (row=0; row<{len(times)}; row=row+1) begin", "#(waits[row] / 1000.0);"]
@@ -649,7 +662,12 @@ def timed_replay(project, directory, native_path, *, state, config, context):
             sdf = directory / "sdf" / str(corner) / Path(path).name
             sdf.parent.mkdir(parents=True, exist_ok=True)
             sdf.write_text(bound)
-        run = commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}", f"+FLOW_SDF_MTM={mtm}"])
+        trace = directory / "activity" / str(corner) / "scan_replay.vcd"
+        dump = str(corner) == str(config.get("DEFAULT_CORNER"))
+        if dump:
+            trace.parent.mkdir(parents=True, exist_ok=True)
+        run = commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}", f"+FLOW_SDF_MTM={mtm}",
+                            *([f"+FLOW_ACTIVITY={trace}"] if dump else [])])
         if run is None:
             row["detail"] = "The native Icarus simulator is unavailable."
             rows.append(row)
@@ -669,6 +687,13 @@ def timed_replay(project, directory, native_path, *, state, config, context):
                    detail=("" if complete else "The STIL bench did not walk every native row. ")
                           + ("" if applied else "Icarus reported no applied SDF delay records. ")
                           + "Icarus applies SDF delays but runs no timing checks.")
+        if dump and status == "PASS" and trace.is_file():
+            # The replay's own switching, scoped to the chip, for test-mode power and IR.
+            from sim_activity_dump import vcd_scopes
+            row["activity"] = {"vcd": str(trace), "scope": f"{module}/dut", "dut_module": top,
+                               "corner": str(corner), "status": status,
+                               "scope_verified": f"{module}/dut" in vcd_scopes(trace),
+                               "scan_enable": scan_enable_window(project)}
         rows.append(row)
     summary = directory / "stil_timed_replay.json"
     summary.write_text(json.dumps({"runs": rows, "bench": facts["rows"], "duration_ns": facts["duration_ns"],
