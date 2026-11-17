@@ -180,11 +180,14 @@ def create_native_flow(kind, config, **kwargs):
     from librelane.config import Config
     from librelane.flows import Flow
     from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
+    from librelane_plugins.librelane_plugin_vibeic.redundant_vias import RedundantVias
 
     base = Flow.factory.get(kind)
+    names = {var.name for var in base.config_vars + PostRouteSizing.config_vars}
 
     class NativeFlow(base):
-        config_vars = base.config_vars + PostRouteSizing.config_vars
+        config_vars = base.config_vars + PostRouteSizing.config_vars + [
+            var for var in RedundantVias.config_vars if var.name not in names]
 
     flow = NativeFlow(config, **kwargs)
     meta = flow.config.meta.copy()
