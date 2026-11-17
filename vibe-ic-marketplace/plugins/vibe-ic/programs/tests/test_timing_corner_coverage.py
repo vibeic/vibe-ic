@@ -254,23 +254,44 @@ def test_a_library_whose_headers_do_not_name_their_corner_does_not_select_corner
                      "liberty_corner_unstated:clamp_ff_n40C_5v50.lib"]
 
 
-def test_rc_corners_the_pdk_ships_rules_for_must_be_timed(tmp_path):
+def test_rc_rules_the_configuration_defines_must_be_timed(tmp_path):
+    rules = tmp_path / "rcx"
+    rules.mkdir()
+    for rc in ("nom", "min", "max"):
+        (rules / f"tech.{rc}.rules").write_text("")
+    config = {"RCX_RULESETS": {f"{rc}_*": str(rules / f"tech.{rc}.rules") for rc in ("nom", "min", "max")},
+              "STA_CORNERS": ["nom_typ", "nom_slow", "max_slow"]}
+    checks = coverage.rc_corner_checks(config)
+    assert [check["metric"] for check in checks] == ["rc_corner_timed:min"]
+    assert flow_engine.measure(checks, {}, config, {"ic": True})[0]["status"] == "NOT_MEASURED"
+    config["STA_CORNERS"].append("min_slow")
+    assert coverage.rc_corner_checks(config) == []
+
+
+def test_rule_files_the_configuration_leaves_unset_are_an_observation(tmp_path):
     rules = tmp_path / "openrcx"
     rules.mkdir()
-    for name in ("IHP_rcx_patterns.rules", "ihp.nom.magic.rules", "ihp.min.magic.rules", "ihp.max.magic.rules"):
+    for name in ("vendor_patterns.rules", "tech.nom.magic.rules", "tech.min.magic.rules", "tech.max.magic.rules"):
         (rules / name).write_text("")
-    config = {"RCX_RULESETS": {"nom_*": str(rules / "IHP_rcx_patterns.rules")},
-              "STA_CORNERS": ["nom_fast_1p32V_m40C", "nom_slow_1p08V_125C", "nom_typ_1p20V_25C"]}
+    config = {"RCX_RULESETS": {"nom_*": str(rules / "vendor_patterns.rules")},
+              "STA_CORNERS": ["nom_fast", "nom_slow", "nom_typ"]}
     checks = coverage.rc_corner_checks(config)
-    assert [check["metric"] for check in checks] == ["rc_corner_timed:max", "rc_corner_timed:min"]
-    assert flow_engine.measure(checks, {}, config, {"ic": True})[0]["status"] == "NOT_MEASURED"
-    # Every shipped RC corner timed (SKY130 style, two rule formats): nothing to report.
-    sky = tmp_path / "librelane"
-    sky.mkdir()
-    for rc in ("nom", "min", "max"):
-        for kind in ("spef_extractor", "calibre"):
-            (sky / f"rules.openrcx.sky130A.{rc}.{kind}").write_text("")
-    config = {"RCX_RULESETS": {f"{rc}_*": str(sky / f"rules.openrcx.sky130A.{rc}.spef_extractor")
-                               for rc in ("nom", "min", "max")},
-              "STA_CORNERS": [f"{rc}_tt_025C_1v80" for rc in ("nom", "min", "max")]}
-    assert coverage.rc_corner_checks(config) == []
+    assert [check["metric"] for check in checks] == ["rc_corner_rules_not_configured:max,min"]
+    assert checks[0]["applicable"] is False
+    assert "timing covers the nom RC corner(s) only" in checks[0]["reason"]
+
+
+def test_the_extremes_are_taken_inside_a_declared_range_narrower_than_the_library(tmp_path):
+    # The library spans 1.40-2.00 V; the design declares 1.60-1.80 V. Its slowest (1.40 V) and
+    # fastest (2.00 V) corners are outside: the extremes are 1.60 V and 1.80 V.
+    cells = tmp_path / "pdk/lib/lib"
+    points = {"a": (1.4, -40), "b": (1.6, -40), "c": (1.6, 100), "d": (1.7, 25), "e": (1.8, -40),
+              "f": (1.8, 100), "g": (2.0, 100)}
+    for name, (volts, celsius) in points.items():
+        _liberty(cells / f"lib__{name}.lib", volts, celsius)
+    config = {"CELL_LIBS": {"*_d": [str(cells / "lib__d.lib")]}, "STA_CORNERS": ["nom_d"]}
+    project = _project(tmp_path, "# Chip\n\nThe core operates from a 1.60 V to 1.80 V supply.\n\n"
+                                 "Operating temperature range -40 to 100 °C.\n")
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    assert sorted(check["metric"] for check in checks) == [
+        f"characterized_corner_timed:lib__{name}" for name in ("b", "c", "e", "f")]

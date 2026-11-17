@@ -18,13 +18,14 @@ STA reported (``timing__setup__ws__corner:*``), or before STA has run the
 required here: the missing declaration is already reported by its signoff input.
 
 The signoff corners are the selected corners at the lowest and the highest
-characterized voltage inside the range, at every temperature characterized
-there: delay falls monotonically with supply voltage, not with temperature, so
-an intermediate-voltage corner is bounded by them and is not required. A
+characterized voltage inside the declared range, at every temperature
+characterized there, read from the Liberty headers only. Delay falls
+monotonically with supply voltage but not with temperature, so these corners
+bound every intermediate-voltage corner, which is therefore not required. A
 library whose Liberty files all state one operating point (headers that do not
 name their corner) is reported and does not select corners. RC corners: every
-RC corner the PDK ships extraction rules for (rule files beside the configured
-ones that differ only in the RC corner's name) must be timed.
+RC corner the configuration defines extraction rules for must be timed; rule
+files shipped for RC corners the configuration leaves unset are reported.
 
 A design is timed only where every library it instantiates has foundry data:
 the required corners are the characterized in-range corners common to the
@@ -358,47 +359,58 @@ def supply_analysis_corners(config) -> list[str]:
     return [corner for corner in corners if points[corner] != lowest] or corners
 
 
-def rc_corners(config) -> dict[str, list[str]]:
-    """RC corners the PDK ships extraction rules for, by name, with their rule files.
+def rc_corners(config) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """RC corners the configuration defines extraction rules for, and rule files for further RC
+    corners that only sit beside the configured ones (same name but the RC corner's field).
 
-    The configured rule sets name RC corners (``nom_*``); rule files next to a configured one
-    whose names differ in one dot-separated field, one value of which is a configured RC
-    corner name, are the same rules at the other RC corners."""
+    Only a configured rule set is offered for signoff; a shipped file the configuration does
+    not set is reported, not required."""
     rules = config.get("RCX_RULESETS")
     if not isinstance(rules, dict):
-        return {}
-    found = {}
+        return {}, {}
+    defined = {}
     for pattern, path in rules.items():
-        if pattern.endswith("_*"):
-            found.setdefault(pattern[:-2], []).append(str(path))
-    names = set(found)
+        if pattern.endswith("_*") and path:
+            defined.setdefault(pattern[:-2], []).append(str(path))
+    shipped = {}
     for directory in {Path(str(path)).parent for path in _paths(rules)}:
         if not directory.is_dir():
             continue
-        files = [path for path in directory.iterdir() if path.is_file()]
         groups = {}
-        for path in files:
+        for path in (path for path in directory.iterdir() if path.is_file()):
             parts = path.name.split(".")
             for index in range(len(parts)):
                 groups.setdefault((len(parts), index, tuple(parts[:index] + parts[index + 1:])), []).append(path)
         for (_, index, _), members in groups.items():
             tokens = {member.name.split(".")[index]: member for member in members}
-            if len(tokens) > 1 and names & set(tokens):
+            if len(tokens) > 1 and set(defined) & set(tokens):
                 for token, member in tokens.items():
-                    found.setdefault(token, [])
-                    if str(member) not in found[token]:
-                        found[token].append(str(member))
-    return found
+                    if token not in defined:
+                        shipped.setdefault(token, [])
+                        if str(member) not in shipped[token]:
+                            shipped[token].append(str(member))
+    return defined, shipped
 
 
 def rc_corner_checks(config: dict) -> list[dict]:
-    """NOT_MEASURED for each RC corner the PDK ships rules for that no STA corner times."""
+    """NOT_MEASURED for each RC corner the configuration defines rules for that no STA corner
+    times; an observation for rule files shipped for RC corners the configuration leaves unset."""
     timed = {corner.split("_", 1)[0] for corner in config.get("STA_CORNERS") or []}
-    return [{"metric": "rc_corner_timed:" + name, "operator": "==", "limit": True, "unit": "corner",
-             "rule_files": files, "source": {"files": files},
-             "missing": (f"RC corner {name}: the PDK ships extraction rules for it ({', '.join(files)}) "
-                         f"and no STA corner is timed at it. Timed RC corners: {', '.join(sorted(timed))}.")}
-            for name, files in sorted(rc_corners(config).items()) if name not in timed]
+    defined, shipped = rc_corners(config)
+    checks = [{"metric": "rc_corner_timed:" + name, "operator": "==", "limit": True, "unit": "corner",
+               "rule_files": files, "source": {"files": files, "variable": "RCX_RULESETS"},
+               "missing": (f"RC corner {name}: the configuration defines extraction rules for it "
+                           f"({', '.join(files)}) and no STA corner is timed at it. "
+                           f"Timed RC corners: {', '.join(sorted(timed))}.")}
+              for name, files in sorted(defined.items()) if name not in timed]
+    if shipped:
+        files = sorted(file for group in shipped.values() for file in group)
+        checks.append({"metric": "rc_corner_rules_not_configured:" + ",".join(sorted(shipped)),
+                       "applicable": False, "rule_files": files,
+                       "reason": (f"{' and '.join(sorted(shipped))} RC rule files are shipped ({', '.join(files)}) "
+                                  f"but not set by the PDK configuration; timing covers the "
+                                  f"{', '.join(sorted(timed & set(defined)))} RC corner(s) only.")})
+    return checks
 
 
 def characterized_corner_checks(project: Path, *, config: dict | None = None,
