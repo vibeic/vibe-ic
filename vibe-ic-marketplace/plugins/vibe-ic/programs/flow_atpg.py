@@ -827,7 +827,8 @@ def _production_test_grading(project, directory, *, state, config):
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded[0], work,
                           jobs=os.cpu_count() or 1, logic=logic)
     if report.get("status") != "PASS":
-        step.update(ran=True, exit_code=1, status="FAIL",
+        failed = report.get("status") == "FAIL"
+        step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
                     detail="Production test grading did not complete: " + (report.get("detail") or "no reason recorded."))
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
         return {"production_test_grading_failed": 1}, [step], step["detail"]
@@ -873,7 +874,10 @@ def _production_test_grading(project, directory, *, state, config):
               f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "
               f"({len(ignored)} reported detections already detected by the scan set); "
-              f"not classified {not_proven}; test coverage {lower} to {upper} %.")
+              f"not classified {not_proven}; test coverage {lower} to {upper} %."
+              + (f" The simulator died by a signal {len(report['vvp_crashes'])} time(s) and the span was re-run: "
+                 + "; ".join(f"faults {item['faults'][0]}-{item['faults'][1]} exit {item['exit']}"
+                             for item in report["vvp_crashes"]) + "." if report.get("vvp_crashes") else ""))
     return metrics, [step], detail
 
 

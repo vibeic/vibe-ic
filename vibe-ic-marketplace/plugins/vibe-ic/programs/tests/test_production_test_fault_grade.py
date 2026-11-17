@@ -403,5 +403,59 @@ def test_a_simulator_signal_death_is_retried_once_and_named(tmp_path, monkeypatc
     (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
     (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
     report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
-    assert report["status"] == "FAIL" and "exit -11 on faults 0-1" in report["detail"]
+    assert report["status"] == "NOT_MEASURED" and "exit -11 on faults 0-1" in report["detail"]
     assert calls.count(0) == 2 and len(report["vvp_crashes"]) == 2
+    assert report["detected"] == 0 and report["undetected"] == 0      # nothing counted as undetected
+    assert report["vvp_command"][0] == "vvp"
+
+
+def test_a_crash_that_passes_on_retry_is_graded_and_disclosed(tmp_path, monkeypatch):
+    attempts = []
+
+    class Done:
+        def __init__(self, code, out):
+            self.returncode, self.stdout, self.stderr = code, out, ""
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "iverilog":
+            return Done(0, "")
+        first = int(argv[3].split("=")[1])
+        if first == -1:
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+        attempts.append(first)
+        if len(attempts) == 1:
+            return Done(-11, "")
+        return Done(0, "FAULT_GRADE 0 1 1 0 1 2 1\nFAULT_GRADE 1 0 0 0 2 2 0\n")
+    monkeypatch.setattr(grader.subprocess, "run", fake_run)
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0, 1], "pin_names": [],
+                                                                       "preload_cycles": 0, "readback_strobes": 0}))
+    (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
+    (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
+    assert report["status"] == "PASS" and report["vvp_crashes"] == [{"faults": [0, 1], "attempt": 1, "exit": -11}]
+    assert report["detected"] == 1 and report["undetected"] == 1
+
+
+def test_a_retried_crash_reaches_the_row_detail(tmp_path, monkeypatch):
+    import flow_native_verification
+    import sdf_gate_sim
+    serial = tmp_path / "replay/run/stuck_at/serial/native_readback"
+    serial.mkdir(parents=True)
+    (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
+    (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "stuck_at", "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+        "vvp_crashes": [{"faults": [0, 1], "attempt": 1, "exit": -11}],
+        "classes": {"detected": ["g.Z sa1"], "possibly_detected": [], "undetected": ["g.Z sa0"]}})
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {f: None for f in faults})
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    assert steps[0]["status"] == "PASS"
+    assert "died by a signal 1 time(s)" in detail and "faults 0-1 exit -11" in detail

@@ -358,8 +358,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             classes["undetected"].append(name)
     detected = len(classes["detected"])
     failed = [(span, code) for span, code in zip(spans, exits) if code]
+    crashed = [item for item in failed if item[1] < 0]
+    report["vvp_command"] = [vvp, "-n", str(binary), "+FIRST=<first>", "+LAST=<last>"]
     report.update({
-        "status": "PASS" if not missing and not failed else "FAIL",
+        # A span the simulator dies on twice graded nothing: not measured, never undetected faults.
+        "status": "PASS" if not missing and not failed else "FAIL" if len(crashed) < len(failed) else "NOT_MEASURED",
         "vvp_exits": exits, "vvp_crashes": crashes, "ungraded_faults": len(missing),
         **({"detail": "Icarus vvp did not finish: " + "; ".join(
             f"exit {code} on faults {span[0]}-{span[1]}" for span, code in failed)
