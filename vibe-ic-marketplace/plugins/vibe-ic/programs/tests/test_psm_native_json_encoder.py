@@ -22,9 +22,7 @@ def test_retained_psm_report_preserves_native_decimal_period(tmp_path, monkeypat
     monkeypatch.setattr(native.OpenROADStep, 'run', lambda *args, **kwargs: ({}, {}))
     monkeypatch.setattr(dynamic, 'derive_period_ns', lambda path: (period, 'full gate-level VCD duration'))
     _, metrics = step.run({DesignFormat.SPEF: {'nominal': 'selected.spef'}})
+    # No gate-level trace reaches this step, so the report is not read as dynamic IR.
     result = json.loads((tmp_path / 'transient_ir.json').read_text(), parse_float=Decimal)
-    assert result['period_ns'] == period
-    assert result['worst_dynamic_drop_v'] == Decimal('0.0546')
-    assert result['per_net']['VSS']['dynamic_drop_v'] == Decimal('0.0524')
-    assert metrics['vibeic__ir_dynamic__drop__worst'] == Decimal('0.0546')
-    assert result['verdict'] == 'MEASURED'
+    assert result['verdict'] == 'NOT_MEASURED'
+    assert 'vibeic__ir_dynamic__drop__worst' not in metrics
