@@ -77,3 +77,61 @@ def transient_findings(report: str, nets: List[str], voltage: float,
     result.update(verdict="MEASURED", per_net=per_net, nets_analysed=sorted(per_net),
                   worst_dynamic_drop_v=row["dynamic_drop_v"])
     return result
+
+
+BOUND_MARKER = "=== VIBEIC_TRANSIENT_BOUND "
+_BOUND_RE = re.compile(r"^=== VIBEIC_TRANSIENT_BOUND (\S+)[ \t]*$", re.M)
+_DROOP_TIME_RE = re.compile(r"Worst\s+droop\s+time\s*:\s*([0-9.eE+-]+)\s*s", re.I)
+# Clock periods solved for the vectorless bound: enough for the on-die
+# capacitance to settle into the periodic pulse train the bound describes.
+BOUND_PERIODS = 10
+
+
+def vectorless_bound_basis(period_ns, period_source, steps, pg_cells, decap_f) -> Dict[str, Any]:
+    """Whether the vectorless bound can be solved, and on what basis."""
+    if period_source != "sdc_create_clock":
+        return {"state": "NOT_MEASURED", "reason": "no SDC clock period: the bound is per clock cycle"}
+    if decap_f is None:
+        return {"state": "NOT_MEASURED",
+                "reason": "no on-die capacitance at this corner: with a whole cycle's charge in one "
+                          "time step, a quasi-static solve is not a voltage the grid can reach"}
+    if pg_cells:
+        return {"state": "NOT_MEASURED",
+                "reason": "multi-supply cells have whole-cell Liberty power with no per-supply "
+                          f"allocation ({sorted(pg_cells)[:3]}); only their native trace replay splits it"}
+    return {"state": "SOLVED", "clock_period_ns": float(period_ns), "steps_per_period": int(steps),
+            "periods": BOUND_PERIODS, "on_die_capacitance_f": float(decap_f),
+            "activity": "OpenSTA set_power_activity -global -activity 1 (clock pins: two edges per period)",
+            "profile": "PSM vectorless triangle, duty 2/steps, every instance in the same time step"}
+
+
+def vectorless_bound_findings(basis: Dict[str, Any], report: str, nets: List[str],
+                              vector: Dict[str, Any], vector_run: bool) -> Dict[str, Any]:
+    """The bound per net, and per net whether it is >= the vector run's drop."""
+    import dynamic_ir_vectored_emit as dyn
+    if basis.get("state") != "SOLVED":
+        return dict(basis)
+    marks = list(_BOUND_RE.finditer(report))
+    blocks = {m.group(1): report[m.end():(marks[i + 1].start() if i + 1 < len(marks) else len(report))]
+              for i, m in enumerate(marks)}
+    per_net: Dict[str, Dict[str, Any]] = {}
+    for net in nets:
+        body = blocks.get(net, "")
+        drop = dyn.parse_worst_dynamic_ir_v(body)
+        if drop is None:
+            return dict(basis, state="NOT_MEASURED", reason=f"no vectorless bound line for net {net}")
+        time = _DROOP_TIME_RE.search(body)
+        row: Dict[str, Any] = {"drop_v": drop, "capacitance_model": dyn.parse_cap_model(body),
+                               "total_power_w": dyn.parse_total_power_w(body),
+                               "worst_droop_time_s": float(time.group(1)) if time else None}
+        measured = (vector.get("per_net") or {}).get(net) if vector.get("verdict") == "MEASURED" else None
+        if vector_run and measured:
+            row["vector_drop_v"] = measured["dynamic_drop_v"]
+            row["covers_vector_run"] = drop >= measured["dynamic_drop_v"]
+        per_net[net] = row
+    if not per_net:
+        return dict(basis, state="NOT_MEASURED", reason="no supply net declared")
+    worst = max(per_net, key=lambda n: per_net[n]["drop_v"])
+    covers = [row["covers_vector_run"] for row in per_net.values() if "covers_vector_run" in row]
+    return dict(basis, per_net=per_net, worst_net=worst, worst_drop_v=per_net[worst]["drop_v"],
+                covers_every_vector_run=(all(covers) if covers else None))

@@ -26,7 +26,8 @@ from librelane.steps.openroad import OpenROADStep
 from librelane.steps.step import MetricsUpdate, Step, StepError, StepException, ViewsUpdate
 
 from .ir_rules import ir_findings
-from .transient import transient_blocks, transient_findings
+from .transient import (transient_blocks, transient_findings, vectorless_bound_basis,
+                        vectorless_bound_findings)
 
 __all__ = ["IRDropChecker", "TransientIR"]
 
@@ -130,6 +131,8 @@ class TransientIR(OpenROADStep):
             raise StepException("NOT_MEASURED: no supply voltage from the library")
         sdc = state_in.get(DesignFormat.SDC) or self.config.get("PNR_SDC_FILE")
         period, period_source = dyn.derive_period_ns(Path(str(sdc)) if sdc else None)
+        clock_period, clock_source = period, period_source
+        pg_cells = {}
         env["LIB_VOLTAGE"] = str(voltage)
         env["CURRENT_SPEF_DEFAULT_CORNER"] = str(spefs[0])
         env["_VIBEIC_PERIOD"] = str(period)
@@ -154,6 +157,7 @@ class TransientIR(OpenROADStep):
             pg_cells = pg_current_cells(state_in.get("pnl"), current_libraries)
             if activity.get("sdc"):
                 period, period_source = dyn.derive_period_ns(Path(activity["sdc"]))
+                clock_period, clock_source = period, period_source
             if period_source == "default_fallback":
                 raise StepException("NOT_MEASURED: native GLS activity has no resolved SDC clock period")
             waveform = Path(activity["vcd"])
@@ -236,6 +240,13 @@ class TransientIR(OpenROADStep):
             period_source = ("input-declared operating VCD interval" if activity.get("analysis_interval")
                              else "full gate-level VCD duration")
             env["_VIBEIC_PERIOD"] = str(period)
+        steps = self.config.get("VIBEIC_TRANSIENT_STEPS") or 100
+        decap = self.config.get("VIBEIC_DECAP_CAP")
+        bound = vectorless_bound_basis(clock_period, clock_source, steps, pg_cells, decap)
+        if bound.get("state") == "SOLVED":
+            env["_VIBEIC_BOUND_PERIOD"] = str(clock_period)
+            env["_VIBEIC_BOUND_STEPS"] = str(steps)
+            env["_VIBEIC_BOUND_PERIODS"] = str(bound["periods"])
         try:
             views, metrics = super().run(state_in, env=env, **kwargs)
         except StepError as exc:
@@ -245,9 +256,12 @@ class TransientIR(OpenROADStep):
         report = open(os.path.join(self.step_dir, "transient_ir.rpt")).read()
         nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
         nets = list(dict.fromkeys([*nets, *(net for kind, net in transient_blocks(report) if kind == "psm")]))
-        decap = self.config.get("VIBEIC_DECAP_CAP")
         doc = transient_findings(report, nets, float(voltage), period, period_source,
                                  decap_f=float(decap) if decap is not None else None)
+        bound_report = Path(self.step_dir) / "transient_ir_bound.rpt"
+        doc["vectorless_bound"] = vectorless_bound_findings(
+            bound, bound_report.read_text() if bound_report.is_file() else "", nets, doc,
+            vector_run=bool(activity_file))
         if activity_file and activity.get("analysis_interval"):
             doc["analysis_interval"] = activity["analysis_interval"]
         with open(os.path.join(self.step_dir, "transient_ir.json"), "w") as stream:
@@ -259,5 +273,10 @@ class TransientIR(OpenROADStep):
             metrics[f"vibeic__ir_dynamic__drop__worst__net:{net}"] = Decimal(
                 str(row["dynamic_drop_v"]))
         metrics["vibeic__ir_dynamic__drop__worst"] = Decimal(str(doc["worst_dynamic_drop_v"]))
+        if doc["vectorless_bound"]["state"] == "SOLVED":
+            for net, row in doc["vectorless_bound"]["per_net"].items():
+                metrics[f"vibeic__ir_dynamic_bound__drop__worst__net:{net}"] = Decimal(str(row["drop_v"]))
+            metrics["vibeic__ir_dynamic_bound__drop__worst"] = Decimal(
+                str(doc["vectorless_bound"]["worst_drop_v"]))
         metrics["vibeic__ir_dynamic__scaled_static_bound"] = int(doc["scaled_static_bound"])
         return views, metrics

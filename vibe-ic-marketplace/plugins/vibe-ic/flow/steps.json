@@ -4268,6 +4268,13 @@
           "limit": null
         },
         {
+          "metric": "dynamic_ir_vectorless_bound",
+          "native_metrics": [
+            "ir__drop__dynamic_vectorless_bound__worst__pct"
+          ],
+          "reason": "Vectorless dynamic IR: every non-clock pin toggles once per clock cycle and every instance draws its cycle charge in the same time step, on the vector run's capacitance. It needs no simulation vectors. Reported; a documents-declared dynamic budget is the only limit."
+        },
+        {
           "metric": "ir__drop__worst__pct",
           "native_metrics": [
             "ir__drop__worst__pct"

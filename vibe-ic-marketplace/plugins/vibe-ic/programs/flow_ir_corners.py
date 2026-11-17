@@ -145,15 +145,21 @@ class TransientIRCorners(TransientIR):
     report_class = TransientIR
 
     def run(self, state_in, **kwargs):
-        metrics, percentages, scaled = {}, [], False
+        metrics, percentages, bounds, scaled = {}, [], [], False
         for corner, row in every_corner(self, self.report_class, state_in, kwargs).items():
             emitted = row["metrics"]
             if "vibeic__ir_dynamic__drop__worst" not in emitted:
                 raise StepException(f"NOT_MEASURED: native transient IR has no worst drop for {corner}")
             percentages.append(float(emitted["vibeic__ir_dynamic__drop__worst"]) / float(row["voltage"]) * 100)
+            if "vibeic__ir_dynamic_bound__drop__worst" in emitted:
+                bounds.append(float(emitted["vibeic__ir_dynamic_bound__drop__worst"]) / float(row["voltage"]) * 100)
             scaled |= bool(emitted.get("vibeic__ir_dynamic__scaled_static_bound"))
             metrics.update({f"{key}__corner:{corner}": value for key, value in emitted.items()})
         metrics["vibeic__ir_dynamic__drop__worst__pct"] = max(percentages)
+        if bounds:
+            # Solved only at corners with an on-die capacitance (see the per-corner metrics).
+            metrics["vibeic__ir_dynamic_bound__drop__worst__pct"] = max(bounds)
+            metrics["vibeic__ir_dynamic_bound__corner__count"] = len(bounds)
         metrics["vibeic__ir_dynamic__scaled_static_bound"] = int(scaled)
         return {}, metrics
 
@@ -204,6 +210,10 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             result.native_steps.remove(dynamic)
         result.detail += (" Dynamic IR not measured: "
                           + ((dynamic or {}).get("detail") or "native transient IR produced no dynamic drop."))
+    bound = result.metrics.get("vibeic__ir_dynamic_bound__drop__worst__pct")
+    if bound is not None:
+        result.metrics["ir__drop__dynamic_vectorless_bound__worst__pct"] = bound
+        result.detail += f" Vectorless dynamic IR bound {bound:.4g} % of the supply (no vectors)."
     return result.__dict__
 
 

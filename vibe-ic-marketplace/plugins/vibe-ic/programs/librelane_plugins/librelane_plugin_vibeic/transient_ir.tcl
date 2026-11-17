@@ -10,15 +10,44 @@ source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
 
 read_spef $::env(CURRENT_SPEF_DEFAULT_CORNER)
 
+set vsrc_files [dict create]
+if { [info exists ::env(VSRC_LOC_FILES)] } {
+    set vsrc_files $::env(VSRC_LOC_FILES)
+}
+
+# Vectorless bound, solved before any trace is read: OpenSTA's global activity
+# makes every non-clock pin toggle once per clock cycle (clock pins keep their
+# two edges), and PSM's vectorless profile puts each instance's whole cycle
+# charge into one time step, every instance in the same step.
+if { [info exists ::env(_VIBEIC_BOUND_PERIOD)] } {
+    set_power_activity -global -activity 1
+    puts "%OL_CREATE_REPORT transient_ir_bound.rpt"
+    foreach {nets voltage} [list $::env(VDD_NETS) $::env(LIB_VOLTAGE) $::env(GND_NETS) 0] {
+        foreach net $nets {
+            set_pdnsim_net_voltage -net $net -voltage $voltage
+            set arg_list [list -net $net -transient -period $::env(_VIBEIC_BOUND_PERIOD) \
+                -steps $::env(_VIBEIC_BOUND_STEPS) -num_periods $::env(_VIBEIC_BOUND_PERIODS) \
+                -current_duty [expr {2.0 / $::env(_VIBEIC_BOUND_STEPS)}]]
+            if { [dict exists $vsrc_files $net] } {
+                lappend arg_list -vsrc [dict get $vsrc_files $net]
+            }
+            if { [info exists ::env(VIBEIC_DECAP_CAP)] } {
+                lappend arg_list -decap_cap \
+                    [expr {$::env(VIBEIC_DECAP_CAP) / [sta::capacitance_ui_sta 1.0]}]
+            }
+            puts "=== VIBEIC_TRANSIENT_BOUND $net"
+            log_cmd analyze_power_grid {*}$arg_list
+        }
+    }
+    puts "%OL_END_REPORT"
+    unset_power_activity -global
+}
+
 if { [info exists ::env(_VIBEIC_ACTIVITY_CURRENT_TCL)] } {
     source $::env(_VIBEIC_ACTIVITY_CURRENT_TCL)
     source $::env(_VIBEIC_ACTIVITY_MEAN_POWER)
 }
 
-set vsrc_files [dict create]
-if { [info exists ::env(VSRC_LOC_FILES)] } {
-    set vsrc_files $::env(VSRC_LOC_FILES)
-}
 puts "%OL_CREATE_REPORT transient_ir.rpt"
 foreach {nets voltage} [list $::env(VDD_NETS) $::env(LIB_VOLTAGE) $::env(GND_NETS) 0] {
     foreach net $nets {
