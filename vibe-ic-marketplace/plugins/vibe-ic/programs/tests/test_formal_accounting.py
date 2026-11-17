@@ -18,11 +18,17 @@ def _sby_task(output: Path, mode: str, depth: int, engine: str, properties):
         "CREATE TABLE task_property (id INTEGER PRIMARY KEY, task INTEGER, src TEXT, name TEXT,"
         " hdlname TEXT, kind TEXT, created REAL);"
         "CREATE TABLE task_property_status (id INTEGER PRIMARY KEY, task_property INTEGER,"
-        " task_trace INTEGER, status TEXT, data TEXT, created REAL);")
+        " task_trace INTEGER, status TEXT, data TEXT, created REAL);"
+        "CREATE TABLE task_trace (id INTEGER PRIMARY KEY, task INTEGER, trace TEXT, path TEXT, kind TEXT,"
+        " engine_case TEXT, created REAL);"
+        "INSERT INTO task_trace VALUES (1,1,'trace_induct','engine_0/trace_induct.vcd','vcd','induction',0);"
+        "INSERT INTO task_trace VALUES (2,1,'trace','engine_0/trace.vcd','vcd','basecase',0);")
     for index, (name, kind, status) in enumerate(properties, 1):
         db.execute("INSERT INTO task_property VALUES (?,1,'h.sv:1',?,?,?,0)",
                    (index, json.dumps(["h", name]), "h." + name, kind))
-        db.execute("INSERT INTO task_property_status VALUES (?,?,NULL,?,'{}',0)", (index, index, status))
+        trace = {"FAIL_INDUCTION": 1, "FAIL_BASECASE": 2}.get(status)
+        db.execute("INSERT INTO task_property_status VALUES (?,?,?,?,?,0)",
+                   (index, index, trace, "FAIL" if trace else status, '{"step": 11}' if trace == 2 else "{}"))
     db.commit()
     db.close()
     return {"task": f"h.sby:{mode}", "output": output, "model": output / "model/cover_inputs.json",
@@ -159,3 +165,13 @@ def test_a_proof_whose_enable_cover_is_not_reached_never_reads_pass():
         tool = flow_engine.ToolResult(ran=True, exit_code=2, metrics=metrics, native_steps=[prove, cover])
         measured = flow_engine.measure(row["checks"], metrics, {}, {"always": True, "has_digital": True})
         assert flow_engine.evaluate(tool, measured) == "NOT_MEASURED"
+
+
+def test_an_induction_step_failure_is_not_a_refutation(tmp_path):
+    """k-induction's induction trace may start unreachable: only a base-case trace refutes."""
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    task = _sby_task(tmp_path / "run/prove", "prove", 40, "smtbmc bitwuzla",
+                     [("a_reset", "ASSERT", "FAIL_INDUCTION"), ("h_state", "ASSERT", "FAIL_BASECASE")])
+    result = account(project, [task])
+    assert result["assertions"]["per_property"] == {"a_reset": "UNKNOWN", "h_state": "REFUTED"}
+    assert result["assertions"]["counterexample_frames"] == {"h_state": 11}
