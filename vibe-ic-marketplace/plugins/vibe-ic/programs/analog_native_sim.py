@@ -762,6 +762,9 @@ def _bound_studies(project, name, config, options, run, step):
                                                   "unit": "bit" if key == "enob" else "dB"}
                                              for key in measured}}
                 graded = _context_rows(spec, binding, measured)
+                if "operating_condition" in row:
+                    for metric in graded:
+                        metric["operating_condition"] = row["operating_condition"]
                 attributed += graded
                 values.update({row["name"]: row["native_value"] for row in graded if row["status"] == "PASS"})
             continue
