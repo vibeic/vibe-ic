@@ -210,7 +210,7 @@ def _short(name: str) -> str:
 def account(project: Path, tasks: list[dict]) -> dict:
     """tasks: [{"task", "output" (Path), "config" (text), "model" (Path)}]."""
     per_task, verdicts, covers, assumptions = [], {}, {}, set()
-    enables, sources, counterexamples = {}, {}, {}
+    enables, sources, counterexamples, enable_checks = {}, {}, {}, {}
     for task in tasks:
         options = sby_options(task.get("config") or "")
         kind = proof_kind(options)
@@ -243,6 +243,9 @@ def account(project: Path, tasks: list[dict]) -> dict:
                     (row["status"], cover_options["depth"] or 20))
                 # The companion cover of an assertion's own enable shares its source.
                 enables.setdefault(row["src"], []).append(row["status"])
+                enable_checks.setdefault(row["src"], []).append({
+                    "task": task["task"], "cover": row["name"], "status": row["status"],
+                    "depth": cover_options["depth"] or 20, "engines": cover_options["engines"]})
         for row in properties:
             if row["kind"] == "ASSERT" and row["status"] == "FAIL":
                 counterexamples[_short(row["name"])] = row.get("counterexample_frame")
@@ -268,6 +271,16 @@ def account(project: Path, tasks: list[dict]) -> dict:
         cover_status[name] = ("REACHED" if "PASS" in statuses else
                               f"NOT_REACHED_WITHIN_{max(depth for _, depth in seen)}" if "FAIL" in statuses
                               else "UNKNOWN")
+
+    # Covering a check's EN is not a reachability test for an implication
+    # encoded in A. Preserve the safety verdict and qualify non-vacuity.
+    non_vacuity = {name: {
+        "status": "NOT_MEASURED",
+        "reason": ("Native enable covers are bounded observations; no separate implication-antecedent "
+                   "reachability result is associated with this predicate. Enable coverage alone "
+                   "does not establish non-vacuity."),
+        "enable_covers": enable_checks.get(sources.get(name), []),
+    } for name, status in assertions.items() if status == "PROVEN"}
 
     traces = property_traces(project)
     try:
@@ -304,7 +317,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
                        "bounded_only": counts(assertions.values(), "BOUNDED"),
                        "unknown": counts(assertions.values(), "UNKNOWN"),
                        "per_property": assertions,
-                       "enable_not_reached": vacuous, "counterexample_frames": counterexamples},
+                       "enable_not_reached": vacuous, "counterexample_frames": counterexamples,
+                       "non_vacuity": non_vacuity},
         "covers": {"reached": counts(cover_status.values(), "REACHED"),
                    "not_reached": counts(cover_status.values(), "NOT_REACHED"),
                    "unknown": counts(cover_status.values(), "UNKNOWN"),
@@ -349,6 +363,10 @@ def summary(accounting: dict) -> str:
             f"{len(accounting['assumptions'])} assumptions. "
             f"Document requirements with a property: {accounting['requirements_with_property']} of "
             f"{len(accounting['requirements'])}.")
+    if a.get("non_vacuity"):
+        text += (f" Non-vacuity NOT_MEASURED for {len(a['non_vacuity'])} proven predicates; "
+                 "per-property native enable-cover engines and bounds are in formal_accounting.json. "
+                 "No implication-antecedent reachability is inferred from enable coverage.")
     if accounting["must_prove_not_measured"]:
         text += " Must-prove requirements NOT_MEASURED: " + ", ".join(accounting["must_prove_not_measured"]) + "."
     return text
