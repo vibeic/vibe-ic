@@ -429,7 +429,10 @@ def run(project: Path, directory: Path, crossings: dict, findings: List[dict], c
                 keys[pair] = f"x{len(queries)}"
                 queries.append((keys[pair], *pair))
     try:
-        folder = native_sta_folder(project)
+        flow_sta = next((project / "steps" / name / "openroad_stapostpnr"
+                         for name in ("final_electrical_analysis", "post_route_timing_repair")
+                         if (project / "steps" / name / "openroad_stapostpnr").is_dir()), None)
+        folder = native_sta_folder(project, flow_sta) if flow_sta else native_sta_folder(project)
         corner = worst_setup_corner(folder)
         inputs = post_pnr_timing_inputs(project, folder / "state_out.json", corner)
     except Exception as exc:  # noqa: BLE001 - every refusal is reported by name
