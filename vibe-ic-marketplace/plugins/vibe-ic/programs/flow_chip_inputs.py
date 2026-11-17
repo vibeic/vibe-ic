@@ -833,8 +833,11 @@ def sized_floorplan(project: Path, native: dict, settings: dict, area: float) ->
     path = project / "work/flow/chip/preparation.json"
     prepared = _load(path)
     fields = _load(project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json").get("fields", {})
-    native = {**native, **settings, "DIE_AREA": fields.get("die_area_um"),
-              "CORE_AREA": fields.get("core_area_um")}
+    # The project's explicit native overrides apply last, as in build_config and prepare.
+    overrides = _load(project / "work/flow/native_overrides.json")
+    native = {**native, **settings,
+              "DIE_AREA": overrides.get("DIE_AREA", fields.get("die_area_um")),
+              "CORE_AREA": overrides.get("CORE_AREA", fields.get("core_area_um"))}
     slot = _selected_slot(project)
     if slot is not None:
         native = _slot_geometry(native, slot)
@@ -842,8 +845,7 @@ def sized_floorplan(project: Path, native: dict, settings: dict, area: float) ->
     library = _library(native)
     if prepared.get("seal_footprint") is not None:
         from flow_chip_seal_geometry import pad_setback, declared_edge
-        authored = {**_load(project / "plugin_output/declaration.json"),
-                    **_load(project / "work/flow/native_overrides.json")}
+        authored = {**_load(project / "plugin_output/declaration.json"), **overrides}
         explicit = declared_edge(project, authored)
         native["PAD_EDGE_SPACING"] = pad_setback(native, prepared["pads"], prepared["pad_sides"],
             library, area, placement, settings, _floorplan, prepared["seal_footprint"], explicit)
