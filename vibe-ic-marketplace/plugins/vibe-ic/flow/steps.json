@@ -2277,7 +2277,8 @@
         "adapter": "analog",
         "step": "analog_characterized_views"
       },
-      "checks": [
+      "checks": [],
+      "observations": [
         {
           "metric": "postlayout_view_correlation",
           "operator": "within_declared_bounds",
@@ -2287,11 +2288,14 @@
             "file": "flow/flow109.json",
             "line": 8406
           },
-          "limit_from": {
+          "declared_limit_from": {
             "kind": "design_or_pdk",
             "metric": "postlayout_view_correlation"
           },
-          "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
+          "native_metrics": [
+            "postlayout_view_correlation*"
+          ],
+          "reason": "Post-layout / schematic-level native characterized-arc ratios at matching conditions. If the schematic view is absent: not measured: no pre-layout characterized view."
         }
       ],
       "legacy_id": {
