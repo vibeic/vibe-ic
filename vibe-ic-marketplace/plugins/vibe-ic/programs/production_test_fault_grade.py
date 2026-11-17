@@ -440,7 +440,8 @@ def liberty_logic(liberty_paths):
                 "buffer_outputs": {pin: text for pin, text in functions.items() if text in inputs},
                 "unread_inputs": inputs - read,
                 "reads": reads,
-                "asynchronous_inputs": tokens(asynchronous) & inputs}
+                "asynchronous_inputs": tokens(asynchronous) & inputs,
+                "statetable": any(node.id == "statetable" for node in cell.children)}
     return cells
 
 
@@ -454,7 +455,9 @@ def asynchronous_pins_reached(netlist_text, top, port, logic):
     """Asynchronous set/reset pins (Liberty `clear`/`preset` of a flip-flop or
     latch) that `port` reaches through any cell of the netlist, sequential cells
     included. Every input is assumed to reach every output of its cell, so the
-    answer can only err towards finding a pin."""
+    answer can only err towards finding a pin. A load on a cell the Liberty does
+    not describe, or on a cell described by a `statetable` (no clear/preset to
+    read), is counted as reached too."""
     import sdf_gate_sim as native
 
     _ports, body = top_ports(netlist_text, top)
@@ -477,7 +480,11 @@ def asynchronous_pins_reached(netlist_text, top, port, logic):
             continue
         seen.add(net)
         for name, pin, cell, outs in loads.get(net, []):
-            if cell is not None and pin in logic.get(cell, {}).get("asynchronous_inputs", ()):
+            if cell is not None and cell not in logic:
+                reached.append(f"{name}.{pin} (cell not in Liberty)")
+            elif cell is not None and logic[cell].get("statetable"):
+                reached.append(f"{name}.{pin} (statetable cell)")
+            elif cell is not None and pin in logic[cell].get("asynchronous_inputs", ()):
                 reached.append(f"{name}.{pin}")
             stack.extend(outs)
     return sorted(set(reached))

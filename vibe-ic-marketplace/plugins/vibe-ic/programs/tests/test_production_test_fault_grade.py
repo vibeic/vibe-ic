@@ -360,6 +360,19 @@ def test_a_reset_reaching_one_asynchronous_pin_among_synchronous_gates_keeps_the
     assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == ["f2.RN"]   # through a flop too
 
 
+def test_a_reset_reaching_a_cell_outside_the_liberty_keeps_the_constraint():
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  MACRO u1 (.RN(r1), .D(d), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == [
+        "u1.RN (cell not in Liberty)"]
+
+
+def test_a_reset_reaching_a_statetable_cell_keeps_the_constraint():
+    logic = dict(RESET_LOGIC, ICG={"outputs": {"GCLK"}, "asynchronous_inputs": set(), "statetable": True})
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  ICG g1 (.CLK(clk), .GATE(r1), .GCLK(gc));\n"
+                             "  SDFF f0 (.D(d), .CLK(gc), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", logic) == ["g1.GATE (statetable cell)"]
+
+
 def test_liberty_marks_clear_and_preset_pins_asynchronous(tmp_path):
     pytest.importorskip("libparse")
     lib = tmp_path / "cells.lib"
