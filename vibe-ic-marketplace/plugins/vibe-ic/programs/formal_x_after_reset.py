@@ -69,7 +69,7 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None):
     if clock:
         lines += [f"  reg vibeic_xr_clock = {int(clock[1] == 'negedge')};",
                   "  always @($global_clock) vibeic_xr_clock <= !vibeic_xr_clock;",
-                  f"  always @* assume ({_id(clock[0])} == vibeic_xr_clock);"]
+                  f"  always @* if (!vibeic_xr_released) assume ({_id(clock[0])} == vibeic_xr_clock);"]
     connections = []
     for name, width_ in inputs:
         if name in levels:
