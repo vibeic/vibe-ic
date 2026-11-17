@@ -127,3 +127,13 @@ def test_native_report_keeps_database_precision(tmp_path, native_route, request)
     routes = producer._route_measurements(tmp_path, odb, directory)
     expected = request.node.callspec.params['native_route'] / 1000
     assert routes == [{'net': 'sense', 'length_um': expected}]
+
+
+def test_producer_and_consumer_use_the_native_odb_length(tmp_path, native_route, execute_report):
+    _, odb, _ = native_route
+    (tmp_path / 'synthetic-unit-view').write_bytes(odb.read_bytes())
+    declare(tmp_path, {'sense': {'max': 150}})
+    report = execute_report()
+    assert report['route_measurements'] == [{'net': 'sense', 'length_um': 100.0}]
+    measured = _a18_metrics(tmp_path, report)['metrics']
+    assert measured['analog_sensitive_route_constraints']['status'] == 'PASS'
