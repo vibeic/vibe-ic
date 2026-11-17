@@ -1,0 +1,120 @@
+"""Actual OpenROAD wire measurements reach the existing A18 length consumer."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import analog_macro_top_run as producer
+from analog_native_flow import _a18_metrics
+from test_analog_top_connectivity_report import execute_report
+
+
+def declare(project, limits):
+    path = project / 'requirements/analog_top_route/analog_sensitive_route_constraints.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'limits': limits, 'units': {name: 'um' for name in limits}}))
+
+
+@pytest.fixture
+def native_route(tmp_path):
+    cli = shutil.which('openroad')
+    assert cli is not None, 'The selected stock EDA image must provide OpenROAD'
+    directory = tmp_path / 'native route'
+    directory.mkdir()
+    lef = directory / 'tech.lef'
+    lef.write_text("""VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+UNITS
+ DATABASE MICRONS 1000 ;
+END UNITS
+MANUFACTURINGGRID 0.005 ;
+LAYER M1
+ TYPE ROUTING ;
+ DIRECTION HORIZONTAL ;
+ PITCH 0.4 ;
+ WIDTH 0.2 ;
+ SPACING 0.2 ;
+ RESISTANCE RPERSQ 0.1 ;
+ CAPACITANCE CPERSQDIST 0.0001 ;
+ EDGECAPACITANCE 0.0001 ;
+END M1
+END LIBRARY
+""")
+    definition = directory / 'routed.def'
+    definition.write_text("""VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN neutral_routes ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 120000 120000 ) ;
+COMPONENTS 0 ;
+END COMPONENTS
+PINS 4 ;
+- a + NET sense + DIRECTION INPUT + USE SIGNAL
+ + LAYER M1 ( 0 0 ) ( 200 200 ) + FIXED ( 1000 1000 ) N ;
+- b + NET sense + DIRECTION OUTPUT + USE SIGNAL
+ + LAYER M1 ( 0 0 ) ( 200 200 ) + FIXED ( 101000 1000 ) N ;
+- c + NET missing_route + DIRECTION INPUT + USE SIGNAL
+ + LAYER M1 ( 0 0 ) ( 200 200 ) + FIXED ( 1000 11000 ) N ;
+- d + NET missing_route + DIRECTION OUTPUT + USE SIGNAL
+ + LAYER M1 ( 0 0 ) ( 200 200 ) + FIXED ( 101000 11000 ) N ;
+END PINS
+NETS 2 ;
+- sense ( PIN a ) ( PIN b ) + ROUTED M1 ( 1000 1000 ) ( 101000 1000 ) ;
+- missing_route ( PIN c ) ( PIN d ) ;
+END NETS
+END DESIGN
+""")
+    odb = directory / 'routed.odb'
+    script = directory / 'build.tcl'
+    script.write_text(f'read_lef {{{lef}}}\nread_def {{{definition}}}\nwrite_db {{{odb}}}\nexit\n')
+    result = subprocess.run([cli, '-exit', str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return cli, odb, directory
+
+
+@pytest.mark.parametrize('maximum,expected', [(150, 'PASS'), (50, 'FAIL')])
+def test_actual_native_length_reaches_existing_bounds(tmp_path, native_route, maximum, expected):
+    cli, odb, directory = native_route
+    declare(tmp_path, {'sense': {'max': maximum}})
+    routes = producer._route_measurements(tmp_path, odb, directory, cli)
+    assert routes == [{'net': 'sense', 'length_um': 100.0}]
+    measured = _a18_metrics(tmp_path, {'route_measurements': routes})
+    assert measured['metrics']['analog_sensitive_route_constraints']['status'] == expected
+
+
+@pytest.mark.parametrize('limits', [{'missing_route': {'max': 150}},
+                                  {'sense': {'max': 150}, 'missing_route': {'max': 150}}])
+def test_unrouted_required_net_never_becomes_zero_length(tmp_path, native_route, limits):
+    cli, odb, directory = native_route
+    declare(tmp_path, limits)
+    routes = producer._route_measurements(tmp_path, odb, directory, cli)
+    assert all(row['net'] != 'missing_route' for row in routes)
+    measured = _a18_metrics(tmp_path, {'route_measurements': routes})
+    assert measured['metrics']['analog_sensitive_route_constraints']['status'] == 'NOT_MEASURED'
+
+
+def test_absent_bounds_preserve_unmeasured_behavior(tmp_path):
+    assert producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path,
+                                        '/no-native-command-should-run') == []
+
+
+def test_native_tool_failure_cannot_publish_a_measurement(tmp_path):
+    cli = shutil.which('openroad')
+    assert cli is not None
+    declare(tmp_path, {'sense': {'max': 150}})
+    with pytest.raises(subprocess.CalledProcessError):
+        producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path, cli)
+
+
+@pytest.mark.parametrize('stand_in', [False, True])
+def test_completed_execution_publishes_actual_route_report(tmp_path, monkeypatch, execute_report, stand_in):
+    routes = [{'net': 'sense', 'length_um': 100.0}]
+    monkeypatch.setattr(producer, '_route_measurements', lambda *args: routes, raising=False)
+    report = execute_report(stand_in=stand_in)
+    assert report.get('route_measurements') == ([] if stand_in else routes)
