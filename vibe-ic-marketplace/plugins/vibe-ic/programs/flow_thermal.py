@@ -78,7 +78,8 @@ def _columns(project, config, state):
     columns = []
     declared = declared_range(project)
     if declared:
-        columns.append({"name": "declared operating range", "max_c": declared["temperature"][1],
+        columns.append({"name": "declared operating range", "min_c": declared["temperature"][0],
+                        "max_c": declared["temperature"][1],
                         "source": declared["temperature_source"]})
     for corner in timed_corners(config, state.get("metrics", {})):
         for path in corner_libraries(config, corner):
@@ -166,5 +167,7 @@ def temperature_checks(project, *, config, metrics):
     sta = [c for c in columns if c["name"].startswith("STA ")]
     em = [c for c in columns if c["name"].startswith("EM ")]
     selected = [*declared, *([max(sta, key=lambda c: c["max_c"])] if sta else []), *em]
-    return [{"metric": HOTTEST, "operator": "<=", "limit": c["max_c"], "unit": "C",
-             "source": c["source"], "reason": c["name"]} for c in selected]
+    return [{"metric": HOTTEST,
+             "operator": "within_declared_bounds" if "min_c" in c else "<=",
+             "limit": {"min": c["min_c"], "max": c["max_c"]} if "min_c" in c else c["max_c"],
+             "unit": "C", "source": c["source"], "reason": c["name"]} for c in selected]
