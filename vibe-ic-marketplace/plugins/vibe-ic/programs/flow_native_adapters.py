@@ -265,7 +265,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                 reports.append(directory / "cdc_crosscheck.json")
                 if "metrics" in checked:
                     explained = sum(1 for r in violations if r.get("rule") == "CDC_REG_NO_SYNC"
-                                    and r.get("register") in checked["explained"])
+                                    and r["evidence"].get("register") in checked["explained"])
                     unexplained += checked["metrics"]["sdc_structure_disagreements"] - explained
                     metrics.update(checked["metrics"])
                 native_steps.append({"name": "OpenSTA CDC cross-check and synchroniser MTBF",

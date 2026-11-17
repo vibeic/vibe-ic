@@ -451,14 +451,15 @@ def run(project: Path, directory: Path, crossings: dict, findings: List[dict], c
     for finding in findings:
         if finding["rule"] != "CDC_REG_NO_SYNC":
             continue
-        pairs = [p for p in unsynchronised if p[0] == finding["cell"]]
+        evidence = finding["evidence"]
+        pairs = [p for p in unsynchronised if p[0] == evidence["cell"]]
         kinds = {path(p)["kind"] for p in pairs}
         explained = kinds == {"TIMED"}
-        rows.append({"register": finding["register"], "from_domain": finding["from_domain"],
-                     "to_domain": finding["to_domain"], "sta": sorted(kinds), "explained_by_timing": explained})
+        rows.append({"register": evidence["register"], "from_domain": evidence["from_domain"],
+                     "to_domain": evidence["to_domain"], "sta": sorted(kinds), "explained_by_timing": explained})
         if not explained and "MISSING" not in kinds:
-            disagreements.append({"rule": "CDC_UNSYNC_UNTIMED", "register": finding["register"],
-                                  "from_domain": finding["from_domain"], "to_domain": finding["to_domain"],
+            disagreements.append({"rule": "CDC_UNSYNC_UNTIMED", "register": evidence["register"],
+                                  "from_domain": evidence["from_domain"], "to_domain": evidence["to_domain"],
                                   "message": "unsynchronised crossing that the SDC does not time"})
     mtbf_rows, characterised = [], {}
     lifetime, lifetime_record = lifetime_hours(project, route)
@@ -619,22 +620,31 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         wire = name if port else observers.setdefault(name, (f"cdc_obs_{len(observers)}", width))[0]
         return f"{wire}[{position}]" if width > 1 else wire
 
-    seen: Dict[str, str] = {}
+    joints: Dict[Tuple[str, ...], str] = {}
 
-    def quiet(flop) -> Optional[str]:
-        """Out of reset now and one step ago, after the reset has been applied once:
-        the formal model starts from an arbitrary state, the design from its reset."""
+    def active(flop) -> Optional[str]:
         guard = _reset_guard(nl, flop)
         if guard is None:
-            return "1'b1"
+            return ""
         bit, level = guard
         signal = term(bit) if not isinstance(bit, str) else None
         if signal is None or level is None:
             return None
-        active = signal if level else f"!{signal}"
-        if active not in seen:
-            seen[active] = f"cdc_reset_seen_{len(seen)}"
-        return f"{seen[active]} && !({active}) && !$past({active})"
+        return signal if level else f"!{signal}"
+
+    def quiet(flops) -> Optional[str]:
+        """After a joint reset of every domain involved (the formal model starts from
+        an arbitrary state, the design from its reset), with no partial reset since,
+        and out of reset now and one step ago."""
+        actives = [active(f) for f in flops if f is not None]
+        if None in actives or not actives:
+            return None
+        actives = tuple(sorted({a for a in actives if a}))
+        if not actives:
+            return "1'b1"
+        if actives not in joints:
+            joints[actives] = f"cdc_joint_reset_{len(joints)}"
+        return " && ".join([joints[actives], *(f"!({a}) && !$past({a})" for a in actives)])
 
     sync_by_source = {}
     for sync in metadata.get("synchronisers") or []:
@@ -655,8 +665,7 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
     def add(kind, subject, expression, guard_flops, detail):
         number = len(obligations) + 1
         name = f"a_cdc_{kind}_{number}"
-        guards = [quiet(f) for f in guard_flops if f is not None]
-        guard = None if (not guards or None in guards) else " && ".join(dict.fromkeys(guards))
+        guard = quiet(guard_flops)
         row = {"id": f"CDC:{kind}:{subject}", "kind": kind, "register": subject, "property": name,
                "line": number, "text": detail, "must_prove": True}
         if expression is None or guard is None:
@@ -716,8 +725,10 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         add("stable", f"{payload.label or payload.name}[{row['source_q_index']}]", expression,
             [payload, control, q_owner(stage)],
             f"payload bit held while a change of '{sync['source_label']}' is in flight to {row['to_domain']}")
-    for active, register in seen.items():
-        lines.insert(0, f"    always @($global_clock) if ({active}) {register} <= 1'b1;")
+    for actives, register in joints.items():
+        rising = " || ".join(f"(({a}) && !$past({a}))" for a in actives)
+        lines.insert(0, f"    always @($global_clock) if ({' && '.join(f'({a})' for a in actives)}) "
+                        f"{register} <= 1'b1; else if ({rising}) {register} <= 1'b0;")
         lines.insert(0, f"    reg {register} = 1'b0;")
     declarations = []
     for name, (wire, width) in observers.items():
@@ -730,7 +741,6 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
                   directory: Path) -> Optional[Path]:
     """Write the CDC protocol deck (multiclock) for step 22; None for one clock domain."""
     import _cdc_netlist as native
-    from formal_property_run import emit_invariant_sby
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     raw, graph_path = directory / "cdc_graph_raw.json", directory / "cdc_graph.json"
@@ -767,12 +777,20 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     if not lines:
         return None
     ports = graph["modules"][top]["ports"]
+    # The DUT is read exactly as step 20 read it (same frontend, parameters and
+    # read order), so the observed net names are the decoded crossing's names.
+    reads = []
+    for command in native.yosys_script(list(map(Path, files)), top, raw, parameters=parameters).split("; "):
+        if command.startswith("hierarchy -check"):
+            break
+        reads.append(command)
+    slang = any(command.startswith("read_slang") for command in reads)
     body = ["`default_nettype none", "module cdc_protocol;"]
     for name, port in ports.items():
         width = len(port["bits"])
         vector = f"[{width - 1}:0] " if width > 1 else ""
         body.append(f"    {'(* anyseq *) ' if port['direction'] == 'input' else ''}wire {vector}{name};")
-    overrides = ", ".join(f".{k}({v})" for k, v in (parameters or {}).items())
+    overrides = "" if slang else ", ".join(f".{k}({v})" for k, v in (parameters or {}).items())
     body.append(f"    {top} {'#(' + overrides + ') ' if overrides else ''}dut ("
                 + ", ".join(f".{name}({name})" for name in ports) + ");")
     body += declarations
@@ -784,8 +802,13 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
                        + "\n".join(body))
     connects = [(wire, f"dut.{name}") for line in declarations
                 for wire, name in re.findall(r"@observe (\S+) = dut\.(\S+)", line)]
+    script = reads + [f"read_verilog -formal {harness.name}", "hierarchy -top cdc_protocol", "proc", "flatten"]
+    script += [f"connect -nomap -set {lhs} {rhs}" for lhs, rhs in connects]
+    script += ["opt -fast", "prep -top cdc_protocol"]
     deck = formal_dir / PROTOCOL_DECK
-    deck.write_text(emit_invariant_sby([str(f) for f in files], str(harness), "cdc_protocol", connects, [],
-                                       tasks=[{"name": "cdc_prove", "mode": "prove", "depth": 40,
-                                               "timeout": 900, "defines": ""}]))
+    # Every property is decided on its own (--keep-going) and a refuted one
+    # leaves its counterexample trace (the default aigsmt replay).
+    deck.write_text("[tasks]\ncdc_prove\n\n[options]\nmode prove\ndepth 40\ntimeout 900\nmulticlock on\n\n"
+                    "[engines]\nabc --keep-going pdr\n\n[script]\n" + "\n".join(script)
+                    + f"\n\n[files]\n{harness}\n")
     return deck
