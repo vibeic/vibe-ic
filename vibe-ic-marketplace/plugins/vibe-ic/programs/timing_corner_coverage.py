@@ -19,9 +19,12 @@ required here: the missing declaration is already reported by its signoff input.
 
 A design is timed only where every library it instantiates has foundry data:
 the required corners are the characterized in-range corners common to the
-libraries its netlist instantiates. A corner one of them lacks is left out of
-every native step's STA_CORNERS (``timeable_config``) and published as a
-"not timeable" observation naming that library, not as NOT_MEASURED.
+libraries its netlist instantiates. Each native step's STA_CORNERS
+(``timeable_config``) takes the listed corners and the PDK's opt-in corners (a
+standard-cell Liberty mapped for a corner the default list leaves out) at which
+every instantiated library has a Liberty. A corner one of them lacks is left out
+and published as a "not timeable" observation naming that library, not as
+NOT_MEASURED.
 
 A corner where OpenSTA black-boxed cells because no Liberty defines them there
 (its own link warning, e.g. pad cells of an IO library not characterized at that
@@ -110,25 +113,46 @@ def instantiated(netlist, header=None) -> frozenset:
     return frozenset()
 
 
+def mapped_corners(config) -> list[str]:
+    """STA_CORNERS plus the opt-in corners the PDK maps but does not list.
+
+    A standard-cell Liberty mapped for a PVT pattern (``*_<pvt>``) that no listed corner
+    matches is an opt-in corner; it is added at each RC corner the list already uses."""
+    import fnmatch
+    corners = list(config.get("STA_CORNERS") or [])
+    mapping = config.get("CELL_LIBS" if config.get("CELL_LIBS") else "LIB")
+    if not isinstance(mapping, dict):
+        return corners
+    pvts = [pattern[2:] for pattern in mapping if pattern.startswith("*_") and not
+            any(character in pattern[2:] for character in "*?[")]
+    rcs = list(dict.fromkeys(corner[:-len(pvt) - 1] for corner in corners for pvt in pvts
+                             if corner.endswith("_" + pvt)))
+    added = [f"{rc}_{pvt}" for pvt in pvts if not any(fnmatch.fnmatchcase(corner, "*_" + pvt)
+                                                       for corner in corners) for rc in rcs]
+    return corners + added
+
+
 def timeable_corners(config, netlist, header=None) -> list[str]:
     """STA corners at which every library cell the design instantiates has a Liberty.
 
-    A corner where some instantiated cell's library maps no Liberty cannot be timed
-    (STA would black-box the cell); it is left out. Without a netlist or JSON header the
-    list is unchanged."""
+    Candidates are the listed corners and the PDK's opt-in corners (``mapped_corners``). A
+    corner where some instantiated cell's library maps no Liberty cannot be timed (STA would
+    black-box the cell); it is left out. Without a netlist or JSON header the listed
+    corners are returned unchanged."""
     from flow_power_basis import corner_libraries
-    corners = list(config.get("STA_CORNERS") or [])
+    listed = list(config.get("STA_CORNERS") or [])
     used = instantiated(netlist, header)
     if not used:
-        return corners
+        return listed
+    corners = mapped_corners(config)
     held = {corner: frozenset().union(*[_cell_names(str(path)) for path in corner_libraries(config, corner)
                                         if Path(path).is_file()]) for corner in corners}
     needed = used & frozenset().union(*held.values())
-    return [corner for corner in corners if needed <= held[corner]] or corners
+    return [corner for corner in corners if needed <= held[corner]] or listed
 
 
 def timeable_config(config, state):
-    """The step's config with STA_CORNERS limited to the corners its State's netlist can be timed at."""
+    """The step's config with STA_CORNERS set to the corners its design can be timed at."""
     try:
         from librelane.state import DesignFormat
         netlist, header = state.get(DesignFormat.NETLIST), state.get(DesignFormat.JSON_HEADER)

@@ -205,3 +205,17 @@ def test_before_synthesis_the_rtl_json_header_names_the_instantiated_cells(tmp_p
     (tmp_path / "state_in.json").write_text('{"json_h": "%s"}' % header)
     # The standard-cell library always counts; the IO library because the RTL instantiates a pad.
     assert len(coverage.corner_report(tmp_path, config)["metrics"][coverage.INSTANTIATED]) == 2
+
+
+def test_a_mapped_but_unlisted_corner_is_opted_in_where_every_library_has_it(tmp_path):
+    # The PDK maps ss_n40C_4v50 for the standard cells but lists only the other four corners.
+    config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    config["STA_CORNERS"] = [c for c in config["STA_CORNERS"] if not c.endswith("ss_n40C_4v50")]
+    assert coverage.mapped_corners(config)[-3:] == [f"{rc}_ss_n40C_4v50" for rc in ("nom", "min", "max")]
+    chip, core = tmp_path / "chip.v", tmp_path / "core.v"
+    chip.write_text("module top (a);\n  inv u1 (.A(a));\n  pad p0 (.PAD(a));\nendmodule\n")
+    core.write_text("module top (a);\n  inv u1 (.A(a));\nendmodule\n")
+    # A hard macro opts in; a pad-ring chip cannot (its IO library has no Liberty there).
+    assert coverage.timeable_corners(config, core) == coverage.mapped_corners(config)
+    assert coverage.timeable_corners(config, chip) == config["STA_CORNERS"]
+    assert coverage.timeable_corners(config, None) == config["STA_CORNERS"]
