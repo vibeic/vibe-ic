@@ -3809,7 +3809,7 @@
           "source": {
             "file": "flow/rtl_conventions.json",
             "pointer": "#/receiver_noise_margin",
-            "note": "Each quiet victim's summed coupled bump against its weakest receiver's static noise margin: the Liberty's own input/output voltage groups when they state one, else the unity-gain points of the receiving PDK cell's DC transfer curve (convention). Two tiers: a summed bound at or below the margin passes; a bound above it is decided by an ngspice deck of the PDK cells with the full SPEF RC and coupling, aggressors aligned (no timing windows), so a failure may be pessimistic. Tier-2 decks run side by side on the step's CPUs within 3600 s of wall time; victims not reached stay NOT_MEASURED and keep the row unmeasured."
+            "note": "Each quiet victim's summed coupled bump against its weakest receiver's static noise margin: the Liberty's own input/output voltage groups when they state one, else the unity-gain points of the receiving PDK cell's DC transfer curve (convention). Two tiers: a summed bound at or below the margin passes; a bound above it is decided by an ngspice deck of the PDK cells with the full SPEF RC and coupling, aggressors aligned (no timing windows), so a failure may be pessimistic. The row counts confirmed failures (a simulated bump above the margin) on core-logic victims, whose driver and receivers are standard cells. Tier-2 decks run side by side on the step's CPUs within 3600 s of wall time; a bound above the margin that no deck decided is reported NOT_MEASURED (observation glitch__not_measured) and is never a failure. Victims driven by or received by IO pad cells are observed only (glitch__io__cases)."
           }
         },
         {
@@ -3843,14 +3843,15 @@
             "glitch__safe_by_bound",
             "glitch__simulated",
             "glitch__not_measured",
-            "glitch__tier2__deck_seconds_mean"
+            "glitch__tier2__deck_seconds_mean",
+            "glitch__io__cases"
           ],
           "limit": null,
           "when": "(ic or hard_ip) and digital_physical",
           "source": {
             "file": "programs/glitch_noise.py"
           },
-          "reason": "Static glitch noise on quiet victims from the step's SPEF, Liberty and OpenSTA, peaks by the OpenSTA fork's noise_glitch_peak: holding resistance from the driving PDK cell's output characteristic in its held state, aggressor edges from OpenSTA's fastest slew at each aggressor driver, tie-driven neighbours static. All other coupled nets are assumed to switch together in the worst direction (no timing windows), so a failure may be pessimistic. A victim is judged against its receiver's Liberty noise margin; where the library states none (GF180, SKY130 and IHP: input_voltage vil = 0, vih = VDD) against the unity-gain points of the receiving PDK cell's DC transfer curve (convention, flow/rtl_conventions.json#receiver_noise_margin); cells without a PDK subcircuit stay observed. ngspice decks of the PDK cells and the SPEF RC check that the formula bounds the simulated bump."
+          "reason": "Static glitch noise on quiet victims from the step's SPEF, Liberty and OpenSTA, peaks by the OpenSTA fork's noise_glitch_peak: holding resistance from the driving PDK cell's output characteristic in its held state, aggressor edges from OpenSTA's fastest slew at each aggressor driver, tie-driven neighbours static. All other coupled nets are assumed to switch together in the worst direction (no timing windows), so a failure may be pessimistic. A victim is judged against its receiver's Liberty noise margin; where the library states none (GF180, SKY130 and IHP: input_voltage vil = 0, vih = VDD) against the unity-gain points of the receiving PDK cell's DC transfer curve (convention, flow/rtl_conventions.json#receiver_noise_margin); cells without a PDK subcircuit stay observed. This revision analyses the core logic on the standard cells' SPICE; victims touching an IO pad cell are counted (glitch__io__cases) and observed, the pad ring is a follow-up. ngspice decks of the PDK cells and the SPEF RC check that the formula bounds the simulated bump."
         }
       ],
       "legacy_id": {

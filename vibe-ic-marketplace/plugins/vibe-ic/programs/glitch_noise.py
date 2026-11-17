@@ -752,6 +752,21 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     return "\n".join(lines), watch, drivers
 
 
+def subckt_names(paths):
+    """Lower-case subcircuit names defined in the given SPICE files."""
+    names = set()
+    for path in paths:
+        names.update(m.lower() for m in re.findall(r"^\s*\.subckt\s+(\S+)", Path(path).read_text(errors="replace"),
+                                                   re.M | re.I))
+    return names
+
+
+def core_case(case, names):
+    """The victim's driver and every receiver are cells of `names` (the core-logic scope)."""
+    return all(cell and cell.lower() in names
+               for cell in [case["driver"], *(s["cell"] for s in case["sinks"])])
+
+
 def simulatable(case, spef, libs, ports=None):
     """Every cell of the deck has a drive plan and, when `ports` is given, a PDK subcircuit."""
     nets = spef["nets"]
@@ -776,7 +791,8 @@ def simulatable(case, spef, libs, ports=None):
 def choose_samples(cases, spef, libs, count, ports=None):
     """The `count` largest bumps, plus the weakest-driver and the longest-wire victims."""
     usable = [c for c in cases if c["holding_basis"] in ("liberty", HOLDING_LABEL) and c["peak_v"] > 0
-              and all(a["ramp_basis"] == "liberty" for a in c["aggressors"]) and simulatable(c, spef, libs, ports)]
+              and all(a["ramp_basis"] in ("liberty", "sta") for a in c["aggressors"])
+              and simulatable(c, spef, libs, ports)]
     picks, reasons = [], {}
     for case in sorted(usable, key=lambda c: c["peak_v"], reverse=True)[:count]:
         picks.append(case)
@@ -1377,9 +1393,10 @@ def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, w
 
 
 def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, directory, run, *,
-              count=10, extra=(), slews=None):
-    """ngspice decks of real PDK cells and the SPEF RC for the sampled victims: the analytic
-    bump must bound the simulated one on every deck."""
+              count=10, extra=(), slews=None, workers=1):
+    """ngspice decks of real PDK cells and the SPEF RC for the sampled victims, `workers` side
+    by side: the analytic bump must bound the simulated one on every deck."""
+    from concurrent.futures import ThreadPoolExecutor
     directory = Path(directory)
     cells_path, models_path, ports = spice_views(libs, cell_sources, tech_dir, power, ground, directory)
     samples = choose_samples(cases, spef, libs, count, ports)
@@ -1389,10 +1406,14 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
             if case["net"] == net and id(case) not in chosen and simulatable(case, spef, libs, ports):
                 samples.append((case, "requested"))
                 chosen.add(id(case))
+    def deck(indexed):
+        index, (case, _) = indexed
+        return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                             directory / f"deck_{index:02d}", run, directory, slews)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        results = list(pool.map(deck, enumerate(samples)))
     rows = []
-    for index, (case, reason) in enumerate(samples):
-        result = simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                               directory / f"deck_{index:02d}", run, directory, slews)
+    for (case, reason), result in zip(samples, results):
         row = {"net": case["net"], "state": case["state"], "reason": reason, "driver": case["driver"],
                "aggressors": len(case["aggressors"]), "analytic_v": case["peak_v"],
                "holding_ohm": case["holding_ohm"], "wire_ohm": case["wire_ohm"], **result}
@@ -1459,7 +1480,8 @@ def main(argv=None):
     if args.cell_spice and args.tech_dir:
         report["spice_correlation"] = correlate(spef, cases, libs, args.cell_spice, args.tech_dir,
                                                 args.power, args.ground, out / "spice", subprocess_runner,
-                                                count=args.samples, extra=args.extra_net, slews=slews)
+                                                count=args.samples, extra=args.extra_net, slews=slews,
+                                                workers=args.workers)
     (out / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
     (out / "glitch_cases.json").write_text(json.dumps(cases, indent=1, default=str) + "\n")
     print(json.dumps({k: report.get(k) for k in ("victims", "judged", "observed", "safe_by_bound", "simulated",

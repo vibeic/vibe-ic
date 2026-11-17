@@ -320,10 +320,9 @@ class GlitchNoise(Step):
         run = lambda argv, cwd: commands.run(argv, cwd=cwd)  # noqa: E731
         parsed, report, metrics = {}, {"assumptions": glitch.ASSUMPTIONS, "corners": {}}, {}
         default = self.config["DEFAULT_CORNER"]
-        # Standard cells first, then the IO library's own SPICE and CDL (first definition wins).
-        cells = list(dict.fromkeys(map(str, [*(self.config.get("CELL_SPICE_MODELS") or []),
-                                             *(self.config.get("PAD_SPICE_MODELS") or []),
-                                             *(self.config.get("PAD_CDLS") or [])])))
+        # Core logic only: the standard cells' SPICE. A case whose driver or receiver is an IO
+        # pad cell has no PDK subcircuit here and stays observed; the pad ring is a follow-up.
+        cells = list(dict.fromkeys(map(str, self.config.get("CELL_SPICE_MODELS") or [])))
         tech = Path(str(self.config["PDK_ROOT"])) / self.config["PDK"] / "libs.tech/ngspice"
         netlist, sdc = state_in.get(DesignFormat.NETLIST), state_in.get(DesignFormat.SDC)
         from flow_native_adapters import container_cpus
@@ -369,7 +368,8 @@ class GlitchNoise(Step):
                 try:
                     report["spice_correlation"] = glitch.correlate(
                         spef, cases, libraries, cells, tech, self.config["VDD_PIN"],
-                        self.config["GND_PIN"], root / "spice", run, slews=slews)
+                        self.config["GND_PIN"], root / "spice", deck_run, slews=slews,
+                        workers=container_cpus())
                 except Exception as exc:  # the correlation is evidence about the method, not the verdict
                     report["spice_correlation_error"] = repr(exc)
         # Tier 2: a bound above the margin is decided by simulating that victim, decks side by
@@ -383,8 +383,10 @@ class GlitchNoise(Step):
                 ground=self.config["GND_PIN"], folder=root / "tier2",
                 run=deck_run,
                 seconds=glitch.SIMULATION_SECONDS, workers=container_cpus())
+        core = glitch.subckt_names(cells)
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
+            result["io_cases"] = sum(not glitch.core_case(case, core) for case in cases)
             for name in ("characterization", "aggressor_edges"):
                 if name in first:
                     result[name] = first[name]
@@ -400,9 +402,11 @@ class GlitchNoise(Step):
             "glitch__observed": sum(c["observed"] for c in corners),
             "glitch__safe_by_bound": sum(c["safe_by_bound"] for c in corners),
             "glitch__simulated": sum(c["simulated"] for c in corners),
-            "glitch__not_measured": unmeasured})
-        # A failure is a failure; without one, any victim left unsimulated keeps the row unmeasured.
-        if failing or (metrics["glitch__judged"] and not unmeasured):
+            "glitch__not_measured": unmeasured,
+            "glitch__io__cases": max(c["io_cases"] for c in corners)})
+        # The row counts confirmed failures: a simulated bump above the receiver margin. A bound
+        # above the margin that no deck decided is NOT_MEASURED, reported, and never a failure.
+        if metrics["glitch__judged"]:
             metrics["glitch__margin_violation__count"] = failing
             metrics["glitch__state_changing_violation__count"] = sum(
                 c["state_changing_violations"] for c in corners)

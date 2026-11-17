@@ -390,3 +390,17 @@ def test_sta_slews_set_the_aggressor_edge(tmp_path):
     assert low["aggressors"][0]["ramp_basis"] == "sta"
     assert low["aggressors"][0]["ramp_s"] == pytest.approx(glitch.slew_tau_s(libs[0], 0.3e-9))
     assert result["aggressor_edges"]["sta"] >= 1
+    # A victim whose aggressor edges come from OpenSTA is still a correlation sample.
+    samples = glitch.choose_samples(cases, glitch.read_spef(spef(tmp_path)), libs, 10)
+    assert any(case is low for case, _ in samples)
+
+
+def test_core_scope_is_standard_cell_driver_and_receivers(tmp_path):
+    cells = tmp_path / "cells.spice"
+    cells.write_text(".SUBCKT inv A Y VDD VSS\n.ends\n.subckt nand2 A B Y VDD VSS\n.ends\n")
+    names = glitch.subckt_names([cells])
+    assert names == {"inv", "nand2"}
+    assert glitch.core_case({"driver": "INV", "sinks": [{"cell": "nand2"}]}, names)
+    assert not glitch.core_case({"driver": "INV", "sinks": [{"cell": "pad_in"}]}, names)
+    assert not glitch.core_case({"driver": "pad_in", "sinks": [{"cell": "inv"}]}, names)
+    assert not glitch.core_case({"driver": None, "sinks": [{"cell": "inv"}]}, names)
