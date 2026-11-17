@@ -188,6 +188,15 @@ def relocate_project(project, mapping):
         folders[:] = [name for name in folders if name not in {"input", ".git"}]
         for name in files:
             path = Path(directory) / name
+            if path.suffix.casefold() == ".tcl" and not path.is_symlink():
+                # A published tool script (step 77's power.tcl) must name the published files.
+                try:
+                    text = path.read_text()
+                except (UnicodeDecodeError, OSError):
+                    continue
+                if relocate(text, mapping) != text:
+                    path.write_text(relocate(text, mapping))
+                continue
             if path.suffix.casefold() != ".json" or path.is_symlink():
                 continue
             try:
