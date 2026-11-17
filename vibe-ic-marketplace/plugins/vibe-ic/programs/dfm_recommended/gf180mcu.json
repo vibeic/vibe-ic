@@ -1,0 +1,93 @@
+{
+  "pdk": "gf180mcu",
+  "manual": "GF180MCU design manual, section 5.0 DFM (Design For Manufacturability) Guidelines (gf180mcu-pdk docs/physical_verification/design_manual/drm_05*.rst); minimum values from sections 7 (COMP, Poly2, Metaln, MetalTop tables)",
+  "layers": {
+    "COMP": [22, 0],
+    "Poly2": [30, 0],
+    "Contact": [33, 0],
+    "Metal1": [34, 0],
+    "Via1": [35, 0],
+    "Metal2": [36, 0],
+    "Via2": [38, 0],
+    "Metal3": [42, 0],
+    "Via3": [40, 0],
+    "Metal4": [46, 0],
+    "Via4": [41, 0],
+    "Metal5": [81, 0],
+    "Via5": [82, 0],
+    "MetalTop": [53, 0],
+    "IND_MK": [151, 5],
+    "RES_MK": [110, 5],
+    "SRAMCORE": [108, 5],
+    "MCELL_FEOL_MK": [11, 17],
+    "ESD_MK": [24, 5]
+  },
+  "variants": {
+    "A": {"metals": ["Metal1", "Metal2", "Metal3"], "cuts": ["Contact", "Via1", "Via2"], "top": "30K"},
+    "B": {"metals": ["Metal1", "Metal2", "Metal3", "Metal4"], "cuts": ["Contact", "Via1", "Via2", "Via3"], "top": "11K"},
+    "C": {"metals": ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5"], "cuts": ["Contact", "Via1", "Via2", "Via3", "Via4"], "top": "9K"},
+    "D": {"metals": ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5"], "cuts": ["Contact", "Via1", "Via2", "Via3", "Via4"], "top": "11K"},
+    "E": {"metals": ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "MetalTop"], "cuts": ["Contact", "Via1", "Via2", "Via3", "Via4", "Via5"], "top": "9K"},
+    "F": {"metals": ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "MetalTop"], "cuts": ["Contact", "Via1", "Via2", "Via3", "Via4", "Via5"], "top": "9K"}
+  },
+  "rules": [
+    {
+      "id": "SH.1",
+      "clause": "5.1 SH.1",
+      "text": "Avoid any COMP, POLY and metal circular or arch shapes (exception: pre-tested inductors with IND_MK). Coded as: a polygon with an edge that is neither orthogonal nor 45 degrees.",
+      "kind": "off_angle",
+      "layers": ["COMP", "Poly2", "metals"],
+      "exclude": ["IND_MK"]
+    },
+    {
+      "id": "SH.2",
+      "clause": "5.1 SH.2",
+      "text": "Avoid any COMP, poly and metal shapes with acute angles (angles < 90 deg); exceptions: pre-tested inductors with IND_MK and lettering.",
+      "kind": "acute_corner",
+      "layers": ["COMP", "Poly2", "metals"],
+      "exclude": ["IND_MK"]
+    },
+    {
+      "id": "SH.5",
+      "clause": "5.1 SH.4/SH.5",
+      "text": "Poly bends in active shall be avoided; neither COMP nor poly tapered within the intersect area (exception: memory cells with a mark layer). Coded as: a gate (Poly2 AND COMP, not resistor) that is not a rectangle.",
+      "kind": "non_rect_gate",
+      "poly": "Poly2",
+      "active": "COMP",
+      "exclude": ["RES_MK", "SRAMCORE", "MCELL_FEOL_MK"]
+    },
+    {
+      "id": "DMF.3",
+      "clause": "5.2 DMF.3a/DMF.3b; 5.3 (8)",
+      "text": "Multiple contacts and vias are better than a single one; use as many redundant contacts and vias as possible. Coded as: a cut whose lower AND upper conductor overlap holds no other cut of its layer.",
+      "kind": "single_cut",
+      "contact_below": ["COMP", "Poly2"]
+    },
+    {
+      "id": "DFM.2-width",
+      "clause": "5.2 DFM.2; 5.3 (2)",
+      "text": "Avoid minimum line width if there is space; increase the minimum line value by 10% to 20%. Coded as: facing edges inside a shape closer than 1.1 x the manual minimum width (low end of the manual's 10%).",
+      "kind": "min_width_usage",
+      "factor": 1.1,
+      "minimum": {"Metal1": 0.23, "Metal2": 0.28, "Metal3": 0.28, "Metal4": 0.28, "Metal5": 0.28,
+                  "top": {"6K": 0.36, "9K": 0.44, "11K": 0.44, "30K": 1.8}}
+    },
+    {
+      "id": "DFM.2-space",
+      "clause": "5.2 DFM.2; 5.3 (2)",
+      "text": "Avoid minimum space if there is space; increase the minimum space value by 10% to 20%. Coded as: facing edges of different shapes closer than 1.1 x the manual minimum space.",
+      "kind": "min_space_usage",
+      "factor": 1.1,
+      "minimum": {"Metal1": 0.23, "Metal2": 0.28, "Metal3": 0.28, "Metal4": 0.28, "Metal5": 0.28,
+                  "top": {"6K": 0.38, "9K": 0.46, "11K": 0.46, "30K": 1.8}}
+    }
+  ],
+  "report_layers": ["ESD_MK", "IND_MK", "SRAMCORE", "MCELL_FEOL_MK"],
+  "not_coded": [
+    {"clause": "5.1 SH.3, SH.6-SH.9; 5.2 DMF.1, DMF.4-DMF.6, DFM.7-DFM.11", "reason": "figure-only guidelines (layout a/b/c comparisons) with no numeric value to code"},
+    {"clause": "5.3 (3)", "reason": "the minimum metal overlap of contact/via is 0 um on most sides, so a 10%-20% relaxation has no numeric value"},
+    {"clause": "5.3 (1), (4)-(7), (9), (10); 5.4", "reason": "qualitative practices; dummy-fill density (9) is measured by the PDK density deck at the metal-fill step"},
+    {"clause": "14.4.1-14.4.5 ESD device guidelines (G.*ESD.*, recommended, default OFF)", "reason": "device-level recognition of ESD_MK fingers, pick-up rings and drain/source contacts is not coded; the ESD_MK shape count is reported"},
+    {"clause": "LVPWELL Note.1 (recommended resistor width)", "reason": "not coded"}
+  ]
+}

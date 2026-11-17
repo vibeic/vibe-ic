@@ -628,10 +628,67 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                   audit_rc=report["rc"])
     measured = via.get("resolved_via_uses", 0) > 0
     reason = "" if measured else "DFM via-redundancy screen resolved no signal-net via uses."
-    return ToolResult(True, 0, values, [str(output)], time.perf_counter() - started,
-        detail=reason, native_steps=[{"name": "dfm_screen_check", "ran": True, "exit_code": 0,
-            "status": "PASS" if measured else "NOT_MEASURED", "native_verdict": report["verdict"],
-            "advisory_rc": report["rc"], "detail": reason}]).__dict__
+    native_steps = [{"name": "dfm_screen_check", "ran": True, "exit_code": 0,
+        "status": "PASS" if measured else "NOT_MEASURED", "native_verdict": report["verdict"],
+        "advisory_rc": report["rc"], "detail": reason}]
+    reports = [str(output)]
+    recommended, why = recommended_rules(state, config, directory)
+    if recommended is not None:
+        values.update(recommended["metrics"])
+        reports.append(recommended["report"])
+        native_steps.append({"name": "dfm_recommended_rules", "ran": True, "exit_code": 0,
+                             "status": "PASS", "detail": "recommended-rule counts are an observation"})
+    elif why.startswith("NOT_MEASURED"):
+        native_steps.append({"name": "dfm_recommended_rules", "ran": True, "exit_code": None,
+                             "status": "NOT_MEASURED", "detail": why})
+    if why:
+        reason = " ".join(filter(None, [reason, f"Recommended rules: {why}"]))
+    return ToolResult(True, 0, values, reports, time.perf_counter() - started,
+        detail=reason, native_steps=native_steps).__dict__
+
+
+def recommended_rules(state, config, directory):
+    """The design manual's recommended (DFM guideline) rules, counted on the
+    final GDS by the KLayout fork's `dfm_recommended` engine with the PDK's
+    rule table. The manual calls these rules recommended, so every count is an
+    observation and never a limit. Returns (result, reason); a PDK without a
+    rule table is not an error of this step."""
+    from flow_native_adapters import Commands, container_cpus
+    from _klayout_launch import find_engine
+
+    pdk = str(config.get("PDK") or "")
+    engine = find_engine("dfm_recommended", "dfm_recommended.py")
+    table = None if engine is None else next(
+        (path for path in sorted(engine.parent.glob("*.json")) if pdk.startswith(path.stem)), None)
+    if table is None:
+        return None, f"no recommended-rule table for PDK {pdk or 'unknown'}"
+    gds = state.get("gds") if state is not None else None
+    if not gds or not Path(gds).is_file():
+        return None, "NOT_MEASURED: the final GDS is not in native State"
+    directory = Path(directory)
+    output = directory / "dfm_recommended.json"
+    output.unlink(missing_ok=True)
+    argv = ["env", f"DFMRR_GDS={gds}", f"DFMRR_RULES={table}",
+            f"DFMRR_VARIANT={pdk[len(table.stem):]}", f"DFMRR_OUT={output}",
+            f"DFMRR_THREADS={container_cpus()}"]
+    if config.get("DESIGN_NAME"):
+        argv.append(f"DFMRR_CELL={config['DESIGN_NAME']}")
+    process = Commands(directory).run([*argv, "klayout", "-b", "-r", str(engine)])
+    try:
+        report = json.loads(output.read_text())
+    except (OSError, ValueError):
+        report = {}
+    if process is None or process.returncode != 0 or report.get("verdict") != "MEASURED":
+        return None, ("NOT_MEASURED: the KLayout recommended-rule run did not complete: "
+                      + str(report.get("error") or "see its command log"))
+    metrics = {}
+    for row in report["rules"]:
+        slug = re.sub(r"[^a-z0-9]+", "_", row["id"].lower()).strip("_")
+        metrics[f"dfm_recommended__{slug}__count"] = row["count"]
+        for extra in ("total_cuts", "total_gates", "run_length_um"):
+            if extra in row:
+                metrics[f"dfm_recommended__{slug}__{extra}"] = row[extra]
+    return {"metrics": metrics, "report": str(output)}, ""
 
 
 def _derive_process_nm(project: Path):
