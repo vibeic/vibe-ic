@@ -3188,7 +3188,8 @@
       "tool": {
         "kind": "librelane",
         "imports": [
-          "librelane_plugins.librelane_plugin_vibeic.postroute_sizing"
+          "librelane_plugins.librelane_plugin_vibeic.postroute_sizing",
+          "librelane_plugins.librelane_plugin_vibeic.redundant_vias"
         ],
         "steps": [
           "Vibeic.RCXBeforeRepair",
@@ -3205,9 +3206,17 @@
           "Vibeic.DetailedRoutingAfterRuleRepair",
           "Vibeic.FillInsertionAfterRuleRepair",
           "Vibeic.RCXAfterRuleRepair",
+          "Vibeic.RedundantVias",
+          "Vibeic.RCXAfterRedundantVias",
           "OpenROAD.STAPostPNR"
         ],
         "skip_when_unchanged": [
+          {
+            "metric": "vibeic__redundant_vias__changed",
+            "steps": [
+              "Vibeic.RCXAfterRedundantVias"
+            ]
+          },
           {
             "metric": "vibeic__postroute__changed",
             "steps": [

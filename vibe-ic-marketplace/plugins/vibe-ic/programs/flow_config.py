@@ -127,7 +127,8 @@ SETTINGS = {
 IMPLEMENTATION_SETTINGS = {"RUN_POST_GRT_RESIZER_TIMING", "RUN_POST_GRT_DESIGN_REPAIR",
                            "CLOCK_PORT", "FP_DEF_TEMPLATE", "FALLBACK_SDC", "PNR_SDC_FILE", "SIGNOFF_SDC_FILE",
                            "SYNTH_STRATEGY", "SYNTH_FSM_ENCFILE", "SYNTH_PRESERVE_FSM_REGISTERS",
-                           "SYNTH_PRESERVE_FSM_INSTANCES", "EXTRA_EXCLUDED_CELLS", "DECAP_CELLS", "FP_CORE_UTIL", "PL_TARGET_DENSITY_PCT"}
+                           "SYNTH_PRESERVE_FSM_INSTANCES", "EXTRA_EXCLUDED_CELLS", "DECAP_CELLS", "FP_CORE_UTIL", "PL_TARGET_DENSITY_PCT",
+                           "VIBEIC_REDUNDANT_VIAS"}
 
 
 def implementation_setting(key: str) -> bool:
@@ -179,11 +180,14 @@ def create_native_flow(kind, config, **kwargs):
     from librelane.config import Config
     from librelane.flows import Flow
     from librelane_plugins.librelane_plugin_vibeic.postroute_sizing import PostRouteSizing
+    from librelane_plugins.librelane_plugin_vibeic.redundant_vias import RedundantVias
 
     base = Flow.factory.get(kind)
+    names = {var.name for var in base.config_vars + PostRouteSizing.config_vars}
 
     class NativeFlow(base):
-        config_vars = base.config_vars + PostRouteSizing.config_vars
+        config_vars = base.config_vars + PostRouteSizing.config_vars + [
+            var for var in RedundantVias.config_vars if var.name not in names]
 
     flow = NativeFlow(config, **kwargs)
     meta = flow.config.meta.copy()

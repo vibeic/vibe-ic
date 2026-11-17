@@ -141,8 +141,18 @@ def test_post_route_extraction_uses_repaired_rerouted_state_with_fillers(
             events.append('timing')
             return {}, {'timing__setup__ws': 0}
 
+    class RedundantViasOff(NativeStep):
+        # Off by default: no edit, so its re-extraction is skipped.
+        def run(self, state):
+            return {}, {'vibeic__redundant_vias__changed': 0}
+
+    class NotReached(NativeStep):
+        def run(self, state):
+            raise AssertionError('re-extraction after an unchanged redundant-via pass')
+
     registry = {
         'OpenROAD.RCX': Extract, 'OpenROAD.STAPostPNR': Timing,
+        'Vibeic.RedundantVias': RedundantViasOff, 'Vibeic.RCXAfterRedundantVias': NotReached,
         'Vibeic.RCXBeforeRepair': ExtractBefore,
         'Vibeic.PostRouteSizing': Repair, 'Vibeic.PostRouteRepair': Repair,
         'OpenROAD.DetailedPlacement': transform('place', 'repaired-unrouted', 'legalized'),
