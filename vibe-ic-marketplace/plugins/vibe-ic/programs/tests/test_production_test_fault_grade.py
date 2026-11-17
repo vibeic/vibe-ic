@@ -165,3 +165,17 @@ def test_scan_preload_uses_one_cycle_when_it_applies_data_before_its_clock_rise(
               "scan_chains": [{"scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'], "length": 4}]}
     assert len(grader.scan_preload_cycles(native, 1)) == 4
     assert grader.scan_preload_cycles({**native, "scan_chains": []}, 1) == []
+
+
+def test_absent_pad_parametric_file_covers_nothing(tmp_path):
+    assert grader.pad_parametric_detections(tmp_path / grader.PAD_PARAMETRIC_FILE, ["pa.PU sa1"]) == ([], [])
+
+
+def test_pad_parametric_detections_count_only_inside_the_parametric_group(tmp_path):
+    path = tmp_path / grader.PAD_PARAMETRIC_FILE
+    path.write_text(json.dumps({"detected": ["pa.PU sa1", "g0.Z sa0", "pa.PU sa1"],
+                                "evidence": {"pa.PU sa1": {"cell": "PAD_IN", "pin": "PU"}}}))
+    covered, ignored = grader.pad_parametric_detections(path, ["pa.PU sa1", "pb.PD sa1"])
+    assert covered == ["pa.PU sa1"] and ignored == ["g0.Z sa0"]
+    lower, _ = grader.coverage_bounds(total=100, detected=80 + len(covered), undetectable_in_design=10, not_proven=0)
+    assert lower == pytest.approx(100 * 81 / 90)

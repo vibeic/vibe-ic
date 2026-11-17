@@ -452,6 +452,24 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
     return classes
 
 
+PAD_PARAMETRIC_FILE = "pad_parametric_detections.json"
+
+
+def pad_parametric_detections(path, group):
+    """Faults a pad parametric pattern set detects, limited to the group only
+    such a test can see. Returns (covered, ignored): detections inside the
+    group, and detections outside it (reported, never counted). An absent file
+    covers nothing."""
+    path = Path(path)
+    if not path.is_file():
+        return [], []
+    detected = json.loads(path.read_text()).get("detected") or []
+    members = set(group)
+    covered = sorted({fault for fault in detected if fault in members})
+    ignored = sorted({fault for fault in detected if fault not in members})
+    return covered, ignored
+
+
 def coverage_bounds(total, detected, undetectable_in_design, not_proven):
     """Test coverage bounds: every unclassified fault in the denominator (lower)
     or out of it (upper). The parametric group always stays in."""

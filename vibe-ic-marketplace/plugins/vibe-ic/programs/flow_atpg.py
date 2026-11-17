@@ -823,8 +823,11 @@ def _production_test_grading(project, directory, *, state, config):
     design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable"))
     parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
     not_proven = sum(1 for verdict in classes.values() if verdict is None)
-    lower, upper = grader.coverage_bounds(report["faults"], report["detected"], design, not_proven)
+    covered, ignored = grader.pad_parametric_detections(expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE,
+                                                        parametric)
+    lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
     report["structural_classes"] = classes
+    report["pad_parametric"] = {"covered": covered, "ignored_outside_group": ignored}
     (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
     metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
                "production_test_possibly_detected": report["possibly_detected"],
@@ -832,12 +835,17 @@ def _production_test_grading(project, directory, *, state, config):
                "production_test_undetectable_in_design": design,
                "production_test_not_classified": not_proven,
                "production_test_needs_pad_parametric_test": len(parametric),
+               "production_test_pad_parametric_covered": len(covered),
+               "production_test_pad_parametric_remaining": len(parametric) - len(covered),
+               "production_test_pad_parametric_ignored": len(ignored),
                "production_test_coverage_lower": lower, "production_test_coverage_upper": upper}
     step.update(ran=True, exit_code=0, status="PASS")
     pins = sorted({fault.rsplit(" sa", 1)[0].rsplit(".", 1)[-1] for fault in parametric})
     detail = (f"Production test set graded at the chip pins: {report['detected']} of {report['faults']} stuck-at "
               f"faults detected ({report['possibly_detected']} possibly); undetectable in the design {design}; "
-              f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}); "
+              f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
+              f"{len(covered)} of them detected by pad parametric vectors ({len(ignored)} reported detections "
+              f"outside that group ignored); "
               f"not classified {not_proven}; test coverage {lower} to {upper} %.")
     return metrics, [step], detail
 
