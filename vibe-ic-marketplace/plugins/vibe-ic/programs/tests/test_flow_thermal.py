@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from flow_thermal import region_map, temperature_checks, HOTTEST, DECLARATION
+from flow_thermal import region_map, temperature_checks, HOTTEST, DECLARATION, _power_map
 from flow_engine import measure
 
 
@@ -39,3 +39,11 @@ def test_declared_max_and_used_hot_corner_catch_the_high_power_case(tmp_path, ho
     assert len(checks) == 3
     results = measure(checks, {HOTTEST: hottest}, {}, {}, tmp_path)
     assert {r['status'] for r in results} == {expected}
+
+
+def test_failed_activity_producer_is_not_reused_as_a_temperature_measurement(tmp_path):
+    row = tmp_path / 'steps/functional_activity_and_external_loads/result.json'
+    row.parent.mkdir(parents=True)
+    row.write_text(json.dumps({'status': 'FAIL', 'reports': []}))
+    with pytest.raises(ValueError, match='did not complete'):
+        _power_map(tmp_path, {}, {})

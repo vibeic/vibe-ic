@@ -39,6 +39,8 @@ def _power_map(project, state, config):
     if not row.is_file():
         raise ValueError("Step 77 left no functional activity result")
     result = json.loads(row.read_text())
+    if result.get("status") != "PASS":
+        raise ValueError("Step 77 did not complete functional activity power: " + str(result.get("status")))
     reports = [Path(p) for p in result.get("reports", []) if Path(p).name == "instance-power.json"]
     if len(reports) != 1 or not reports[0].is_file():
         raise ValueError("Step 77 left no unique native OpenSTA instance-power.json")
