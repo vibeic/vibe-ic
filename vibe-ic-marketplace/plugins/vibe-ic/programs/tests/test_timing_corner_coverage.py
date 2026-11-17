@@ -323,27 +323,50 @@ def _io_liberty(path, core, io, celsius):
                     f'  voltage_map (VSSD, 0.0);\n  cell ("gpio") {{\n  }}\n}}\n')
 
 
-def test_a_two_supply_library_has_data_only_where_the_configuration_maps_it(tmp_path):
+def _two_supply_pdk(tmp_path, mapped_pads):
     cells, pads = tmp_path / "pdk/hd/lib", tmp_path / "pdk/io/lib"
     corners = {"tt_025C_1v80": (1.8, 25, 3.3), "ss_100C_1v60": (1.6, 100, 3.0), "ff_n40C_1v95": (1.95, -40, 5.5),
                "ss_n40C_1v60": (1.6, -40, None), "ff_100C_1v95": (1.95, 100, 5.5)}
     for name, (core, celsius, io) in corners.items():
         _liberty(cells / f"hd__{name}.lib", core, celsius)
-    for name, (core, celsius, io) in corners.items():
         if io:
-            _io_liberty(pads / f"io__{name}_{io}.lib", core, io, celsius)
+            _io_liberty(pads / f"io__{name}.lib", core, io, celsius)
     # At the slow-cold core corner the IO library ships only 1.65 V and 5.50 V IO supplies.
     _io_liberty(pads / "io__ss_n40C_1v60_1v65.lib", 1.6, 1.65, -40)
     _io_liberty(pads / "io__ss_n40C_1v60_5v50.lib", 1.6, 5.5, -40)
-    listed = ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95", "ff_100C_1v95"]
-    config = {"CELL_LIBS": {f"*_{name}": [str(cells / f"hd__{name}.lib")] for name in [*listed, "ss_n40C_1v60"]},
-              "PAD_LIBS": {f"*_{name}": [str(pads / f"io__{name}_{corners[name][2]}.lib")] for name in listed},
+    listed = ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"]
+    config = {"CELL_LIBS": {f"*_{name}": [str(cells / f"hd__{name}.lib")] for name in corners},
+              "PAD_LIBS": {f"*_{name}": [str(pads / f"io__{name}.lib")] for name in mapped_pads},
               "STA_CORNERS": [f"nom_{name}" for name in listed]}
     project = _project(tmp_path, "# Chip\n\nThe core operates from a 1.60 V to 1.95 V supply.\n\n"
                                  "Operating temperature range -40 to 100 °C.\n")
+    return project, config
+
+
+def test_a_two_supply_library_shipped_at_an_unmapped_corner_is_required(tmp_path):
+    # 1.95 V / 100 C ships the same 1.95 V / 5.5 V supply set the configuration maps at -40 C:
+    # characterized, so the omitted corner is NOT_MEASURED, not "not timeable".
+    project, config = _two_supply_pdk(tmp_path, ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"])
     checks = coverage.characterized_corner_checks(project, config=config, metrics={})
-    assert [check["metric"] for check in checks] == ["corner_not_timeable:hd__ss_n40C_1v60"]
-    assert checks[0]["libraries_without_corner"] == ["io"]
-    assert checks[0]["reason"].endswith("foundry data; io ships it only with supplies 1.6 V/1.65 V, 1.6 V/5.5 V")
+    required = sorted(check["metric"] for check in checks if check.get("applicable") is not False)
+    assert required == ["characterized_corner_timed:hd__ff_100C_1v95", "characterized_corner_timed:io__ff_100C_1v95"]
+
+
+def test_a_two_supply_library_without_the_reference_supplies_is_not_timeable(tmp_path):
+    project, config = _two_supply_pdk(tmp_path, ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"])
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    note = next(check for check in checks if check["metric"] == "corner_not_timeable:hd__ss_n40C_1v60")
+    assert note["libraries_without_corner"] == ["io"]
+    assert note["reason"].endswith("io ships it only with supplies 1.6 V/1.65 V, 1.6 V/5.5 V, "
+                                   "not the configured 1.6 V/3 V")
+
+
+def test_a_two_supply_library_without_a_mapped_reference_is_not_timeable(tmp_path):
+    # Nothing of the IO library is mapped at 1.95 V core: no reference, so no inference.
+    project, config = _two_supply_pdk(tmp_path, ["tt_025C_1v80", "ss_100C_1v60"])
+    config["STA_CORNERS"] = ["nom_tt_025C_1v80", "nom_ss_100C_1v60"]
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    note = next(check for check in checks if check["metric"] == "corner_not_timeable:hd__ff_100C_1v95")
+    assert "io: no mapped reference for this core voltage" in note["reason"]
     # A single-supply library keeps the header reading (GF180 behaviour).
-    assert coverage.liberty_supplies(cells / "hd__tt_025C_1v80.lib") == ()
+    assert coverage.liberty_supplies(tmp_path / "pdk/hd/lib/hd__tt_025C_1v80.lib") == ()
