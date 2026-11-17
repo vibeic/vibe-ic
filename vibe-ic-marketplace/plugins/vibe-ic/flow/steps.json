@@ -3766,8 +3766,8 @@
               "kind": "adapter",
               "adapter": "physical_state",
               "step": "candidate_signal_integrity",
-              "steps": ["Vyges.StaSi"],
-              "imports": ["vyges_sta_si_step"]
+              "steps": ["Vyges.StaSi", "VibeIC.GlitchNoise"],
+              "imports": ["vyges_sta_si_step", "flow_ic_checks"]
             }
           },
           {
@@ -3801,6 +3801,18 @@
           "when": "(ic or hard_ip) and digital_physical"
         },
         {
+          "metric": "glitch__margin_violation__count",
+          "operator": "==",
+          "limit": 0,
+          "unit": "count",
+          "when": "(ic or hard_ip) and digital_physical",
+          "source": {
+            "file": "flow/rtl_conventions.json",
+            "pointer": "#/receiver_noise_margin",
+            "note": "Each quiet victim's summed coupled bump against its weakest receiver's static noise margin: the Liberty's own input/output voltage groups when they state one, else the unity-gain points of the receiving PDK cell's DC transfer curve (convention). Two tiers: a summed bound at or below the margin passes; a bound above it is decided by an ngspice deck of the PDK cells with the full SPEF RC and coupling, aggressors aligned (no timing windows), so a failure may be pessimistic. Tier-2 decks run side by side on the step's CPUs within 3600 s of wall time; victims not reached stay NOT_MEASURED and keep the row unmeasured."
+          }
+        },
+        {
           "metric": "coupling_noise_delay_bounds",
           "operator": "within_declared_bounds",
           "limit": null,
@@ -3814,6 +3826,31 @@
             "metric": "coupling_noise_delay_bounds"
           },
           "tool_gap": "Digital IC and hard IP retain the published native numerical scope; broader analog or assembly engineering measurements still need their native tool."
+        }
+      ],
+      "observations": [
+        {
+          "metric": "glitch_noise",
+          "native_metrics": [
+            "glitch__peak__max_v",
+            "glitch__victims",
+            "glitch__judged",
+            "glitch__observed",
+            "glitch__spice__decks",
+            "glitch__spice__bound_violations",
+            "glitch__spice__min_analytic_over_simulated",
+            "glitch__state_changing_violation__count",
+            "glitch__safe_by_bound",
+            "glitch__simulated",
+            "glitch__not_measured",
+            "glitch__tier2__deck_seconds_mean"
+          ],
+          "limit": null,
+          "when": "(ic or hard_ip) and digital_physical",
+          "source": {
+            "file": "programs/glitch_noise.py"
+          },
+          "reason": "Static glitch noise on quiet victims from the step's SPEF, Liberty and OpenSTA, peaks by the OpenSTA fork's noise_glitch_peak: holding resistance from the driving PDK cell's output characteristic in its held state, aggressor edges from OpenSTA's fastest slew at each aggressor driver, tie-driven neighbours static. All other coupled nets are assumed to switch together in the worst direction (no timing windows), so a failure may be pessimistic. A victim is judged against its receiver's Liberty noise margin; where the library states none (GF180, SKY130 and IHP: input_voltage vil = 0, vih = VDD) against the unity-gain points of the receiving PDK cell's DC transfer curve (convention, flow/rtl_conventions.json#receiver_noise_margin); cells without a PDK subcircuit stay observed. ngspice decks of the PDK cells and the SPEF RC check that the formula bounds the simulated bump."
         }
       ],
       "legacy_id": {

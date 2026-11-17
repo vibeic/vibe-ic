@@ -294,6 +294,132 @@ class EsdTopology(Step):
 
 
 @Step.factory.register()
+class GlitchNoise(Step):
+    id = "VibeIC.GlitchNoise"
+    name = "Native static glitch noise on quiet victims"
+    inputs = [DesignFormat.SPEF]
+    outputs = []
+
+    def run(self, state_in, **kwargs):
+        try:
+            return self.measure(state_in)
+        except StepException:
+            raise
+        except Exception as exc:  # an analysis defect leaves glitch unmeasured, not the SI timer
+            raise StepException(f"NOT_MEASURED: glitch analysis did not complete: {exc!r}") from exc
+
+    def measure(self, state_in):
+        from flow_native_adapters import Commands
+        import glitch_noise as glitch
+
+        root = Path(self.step_dir).resolve()
+        spefs = state_in.get(DesignFormat.SPEF)
+        if not isinstance(spefs, dict) or not spefs:
+            raise StepException("NOT_MEASURED: the step has no extracted SPEF with coupling capacitance")
+        commands = Commands(root)
+        run = lambda argv, cwd: commands.run(argv, cwd=cwd)  # noqa: E731
+        parsed, report, metrics = {}, {"assumptions": glitch.ASSUMPTIONS, "corners": {}}, {}
+        default = self.config["DEFAULT_CORNER"]
+        # Standard cells first, then the IO library's own SPICE and CDL (first definition wins).
+        cells = list(dict.fromkeys(map(str, [*(self.config.get("CELL_SPICE_MODELS") or []),
+                                             *(self.config.get("PAD_SPICE_MODELS") or []),
+                                             *(self.config.get("PAD_CDLS") or [])])))
+        tech = Path(str(self.config["PDK_ROOT"])) / self.config["PDK"] / "libs.tech/ngspice"
+        netlist, sdc = state_in.get(DesignFormat.NETLIST), state_in.get(DesignFormat.SDC)
+        from flow_native_adapters import container_cpus
+
+        def deck_run(argv, cwd):  # decks run side by side: one log folder per deck
+            return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
+        characterized, analysed, spef_paths = {}, [], {}
+        for corner in self.config["STA_CORNERS"]:
+            _, libs, _, _ = self.toolbox.get_timing_files_categorized(self.config, corner)
+            views = self.toolbox.filter_views(self.config, spefs, corner)
+            if not libs or not views:
+                raise StepException(f"NOT_MEASURED: corner {corner} has no Liberty or SPEF view")
+            spef_paths[corner] = views[0]
+            libraries = [parsed.setdefault(str(p), glitch.read_liberty(p)) for p in libs]
+            characterization = None
+            if cells and tech.is_dir():
+                key = tuple(map(str, libs))
+                if key not in characterized:
+                    folder = root / "pdk_dc" / str(len(characterized))
+                    measure = glitch.characterizer(libraries, cells, tech, self.config["VDD_PIN"],
+                                                   self.config["GND_PIN"], folder, deck_run, container_cpus())
+                    characterized[key] = {}
+
+                    def characterization(receivers, drivers, measure=measure, cache=characterized[key]):
+                        if "result" not in cache:
+                            cache["result"] = measure(receivers, drivers)
+                        return cache["result"]
+                    characterized[key]["call"] = characterization
+                characterization = characterized[key]["call"]
+            slews = None
+            if netlist:
+                (root / corner).mkdir(parents=True, exist_ok=True)
+                slews = glitch.sta_slews(list(map(str, libs)), str(netlist), str(sdc) if sdc else None,
+                                         str(views[0]), self.config["DESIGN_NAME"], libraries[0]["time_s"],
+                                         run, root / corner)
+            try:
+                spef, cases, result = glitch.analyze_corner(views[0], libraries, run, root / corner,
+                                                            characterization, slews)
+            except RuntimeError as exc:
+                raise StepException(f"NOT_MEASURED: {exc}") from exc
+            analysed.append((corner, spef, cases, libraries, tuple(map(str, libs)), result, slews))
+            if corner == default and cells and tech.is_dir():
+                try:
+                    report["spice_correlation"] = glitch.correlate(
+                        spef, cases, libraries, cells, tech, self.config["VDD_PIN"],
+                        self.config["GND_PIN"], root / "spice", run, slews=slews)
+                except Exception as exc:  # the correlation is evidence about the method, not the verdict
+                    report["spice_correlation_error"] = repr(exc)
+        # Tier 2: a bound above the margin is decided by simulating that victim, decks side by
+        # side on the container's CPUs within the run's wall time.
+        pending = [(case, (key, spef, libraries, slews))
+                   for corner, spef, cases, libraries, key, _, slews in analysed
+                   for case in cases if case["verdict"] == "NOT_MEASURED"]
+        if cells and tech.is_dir():
+            report["tier2"] = glitch.settle(
+                pending, cell_sources=cells, tech_dir=tech, power=self.config["VDD_PIN"],
+                ground=self.config["GND_PIN"], folder=root / "tier2",
+                run=deck_run,
+                seconds=glitch.SIMULATION_SECONDS, workers=container_cpus())
+        for corner, spef, cases, libraries, key, first, _ in analysed:
+            result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
+            for name in ("characterization", "aggressor_edges"):
+                if name in first:
+                    result[name] = first[name]
+            report["corners"][corner] = {"spef": str(spef_paths[corner]), "libraries": list(key), **result}
+            metrics[f"glitch__peak__max_v__corner:{corner}"] = result["peak_max_v"]
+        corners = report["corners"].values()
+        failing = sum(c["violations"] for c in corners)
+        unmeasured = sum(c["not_measured"] for c in corners)
+        metrics.update({
+            "glitch__victims": max(c["victims"] for c in corners),
+            "glitch__peak__max_v": max(c["peak_max_v"] for c in corners),
+            "glitch__judged": sum(c["judged"] for c in corners),
+            "glitch__observed": sum(c["observed"] for c in corners),
+            "glitch__safe_by_bound": sum(c["safe_by_bound"] for c in corners),
+            "glitch__simulated": sum(c["simulated"] for c in corners),
+            "glitch__not_measured": unmeasured})
+        # A failure is a failure; without one, any victim left unsimulated keeps the row unmeasured.
+        if failing or (metrics["glitch__judged"] and not unmeasured):
+            metrics["glitch__margin_violation__count"] = failing
+            metrics["glitch__state_changing_violation__count"] = sum(
+                c["state_changing_violations"] for c in corners)
+        tier2 = report.get("tier2") or {}
+        if tier2.get("deck_seconds_mean") is not None:
+            metrics["glitch__tier2__deck_seconds_mean"] = tier2["deck_seconds_mean"]
+        correlation = report.get("spice_correlation")
+        if correlation:
+            metrics["glitch__spice__decks"] = correlation["simulated"]
+            metrics["glitch__spice__bound_violations"] = correlation["bound_violations"]
+            if correlation["min_ratio"] is not None:
+                metrics["glitch__spice__min_analytic_over_simulated"] = correlation["min_ratio"]
+        (root / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
+        return {}, metrics
+
+
+@Step.factory.register()
 class PercGeometry(Step):
     id = "VibeIC.PercGeometry"
     name = "Native PERC geometry screen"
