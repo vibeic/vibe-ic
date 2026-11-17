@@ -93,20 +93,32 @@ def _instantiated(netlist: str, stamp: float) -> frozenset:
     return frozenset(re.findall(r"^\s*([A-Za-z_][\w$]*)\s+(?:#\s*\([^;]*?\)\s*)?\\?[^\s(;]+\s*\(", text, re.M))
 
 
-def instantiated(netlist) -> frozenset:
-    """Module names the Verilog netlist instantiates."""
-    path = Path(str(netlist))
-    return _instantiated(str(path), path.stat().st_mtime) if path.is_file() else frozenset()
+@lru_cache(maxsize=8)
+def _header_cells(header: str, stamp: float) -> frozenset:
+    modules = json.loads(Path(header).read_text()).get("modules") or {}
+    return frozenset(cell.get("type", "") for module in modules.values()
+                     for cell in (module.get("cells") or {}).values())
 
 
-def timeable_corners(config, netlist) -> list[str]:
-    """STA corners at which every library cell the netlist instantiates has a Liberty.
+def instantiated(netlist, header=None) -> frozenset:
+    """Cell types the design instantiates: from the Verilog netlist, or before synthesis from
+    Yosys's JSON header of the RTL (its cells name the library cells the RTL instantiates)."""
+    for source, read in ((netlist, _instantiated), (header, _header_cells)):
+        path = Path(str(source)) if source else None
+        if path is not None and path.is_file():
+            return read(str(path), path.stat().st_mtime)
+    return frozenset()
+
+
+def timeable_corners(config, netlist, header=None) -> list[str]:
+    """STA corners at which every library cell the design instantiates has a Liberty.
 
     A corner where some instantiated cell's library maps no Liberty cannot be timed
-    (STA would black-box the cell); it is left out. Without a netlist the list is unchanged."""
+    (STA would black-box the cell); it is left out. Without a netlist or JSON header the
+    list is unchanged."""
     from flow_power_basis import corner_libraries
     corners = list(config.get("STA_CORNERS") or [])
-    used = instantiated(netlist) if netlist else frozenset()
+    used = instantiated(netlist, header)
     if not used:
         return corners
     held = {corner: frozenset().union(*[_cell_names(str(path)) for path in corner_libraries(config, corner)
@@ -119,10 +131,10 @@ def timeable_config(config, state):
     """The step's config with STA_CORNERS limited to the corners its State's netlist can be timed at."""
     try:
         from librelane.state import DesignFormat
-        netlist = state.get(DesignFormat.NETLIST)
-    except Exception:  # noqa: BLE001 - no State or no netlist: nothing to limit
+        netlist, header = state.get(DesignFormat.NETLIST), state.get(DesignFormat.JSON_HEADER)
+    except Exception:  # noqa: BLE001 - no State: nothing to limit
         return config
-    kept = timeable_corners(config, netlist)
+    kept = timeable_corners(config, netlist, header)
     return config if kept == list(config.get("STA_CORNERS") or []) else config.copy(STA_CORNERS=kept)
 
 
@@ -169,15 +181,20 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
     per corner: cells it black-boxed because no Liberty defines them."""
     metrics, reports = {}, []
     try:
-        netlist = json.loads((Path(directory) / "state_in.json").read_text()).get("nl")
-    except (OSError, ValueError, AttributeError):
-        netlist = None
-    used = instantiated(netlist) if isinstance(netlist, str) else frozenset()
+        state = json.loads((Path(directory) / "state_in.json").read_text())
+    except (OSError, ValueError):
+        state = {}
+    views = [state.get(key) if isinstance(state, dict) and isinstance(state.get(key), str) else None
+             for key in ("nl", "json_h")]
+    used = instantiated(*views)
     if config.get("STA_CORNERS"):
         metrics[PLANNED] = list(config["STA_CORNERS"])
     if used:
+        # Synthesis maps every design onto the standard-cell library; other libraries count
+        # when the design instantiates their cells.
+        cells = {Path(path) for path in _paths(config.get("CELL_LIBS" if config.get("CELL_LIBS") else "LIB"))}
         metrics[INSTANTIATED] = sorted(label for label, files in characterized(config).items()
-                                       if used & _cell_names(str(files[0])))
+                                       if cells & set(files) or used & _cell_names(str(files[0])))
     for log in sorted(Path(directory).glob("*/sta.log")):
         modules = sorted(set(_BLACK_BOX.findall(log.read_text(errors="replace"))))
         if modules:

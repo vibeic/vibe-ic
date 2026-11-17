@@ -194,3 +194,14 @@ def test_the_plan_step_reads_the_corners_its_native_step_was_given(tmp_path):
     metrics = coverage.corner_report(tmp_path, given)["metrics"]
     checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics=metrics)
     assert [check["metric"] for check in checks] == ["corner_not_timeable:sc__ss_n40C_4v50"]
+
+
+def test_before_synthesis_the_rtl_json_header_names_the_instantiated_cells(tmp_path):
+    config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    header = tmp_path / "chip.h.json"
+    header.write_text('{"modules": {"chip": {"cells": {"u0": {"type": "pad"}, "u1": {"type": "$add"}}}}}')
+    assert coverage.timeable_corners(config, None, header) == [
+        corner for corner in config["STA_CORNERS"] if not corner.endswith("ss_n40C_4v50")]
+    (tmp_path / "state_in.json").write_text('{"json_h": "%s"}' % header)
+    # The standard-cell library always counts; the IO library because the RTL instantiates a pad.
+    assert len(coverage.corner_report(tmp_path, config)["metrics"][coverage.INSTANTIATED]) == 2
