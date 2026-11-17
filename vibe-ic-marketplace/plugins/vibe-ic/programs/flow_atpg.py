@@ -677,7 +677,9 @@ def _serial_timed_replay(project, directory, *, state, config):
         try:
             result = serial_scan_stil.timed_replay(project, path.parent.parent / ("timed_replay_" + model), path,
                                                    state=state, config=config,
-                                                   context=_context(project, state, config))
+                                                   context=_context(project, state, config),
+                                                   # The stuck-at set is the one every die gets.
+                                                   dump_activity=model == "stuck_at")
         except (StepException, OSError, ValueError) as exc:
             result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
         rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,

@@ -591,7 +591,7 @@ def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_t
     return "\n".join(lines), {"pins": index, "rows": len(times), "duration_ns": float(end)}
 
 
-def timed_replay(project, directory, native_path, *, state, config, context):
+def timed_replay(project, directory, native_path, *, state, config, context, dump_activity=False):
     """Replay the native STIL cycles on the final netlist with each corner's SDF.
 
     The flow's own SDF gate-level engine (Icarus with `-ginterconnect -gspecify`,
@@ -663,7 +663,7 @@ def timed_replay(project, directory, native_path, *, state, config, context):
             sdf.parent.mkdir(parents=True, exist_ok=True)
             sdf.write_text(bound)
         trace = directory / "activity" / str(corner) / "scan_replay.vcd"
-        dump = str(corner) == str(config.get("DEFAULT_CORNER"))
+        dump = dump_activity and str(corner) == str(config.get("DEFAULT_CORNER"))
         if dump:
             trace.parent.mkdir(parents=True, exist_ok=True)
         run = commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}", f"+FLOW_SDF_MTM={mtm}",

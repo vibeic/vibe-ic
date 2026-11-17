@@ -18,6 +18,18 @@ from pathlib import Path
 def _tick_seconds(vcd, scope):
     from ate_pattern_gen import vcd_header
 
+    timescale, _ = vcd_header(Path(vcd), scope)
+    match = re.fullmatch(r"(\d+)\s*(s|ms|us|ns|ps|fs)", timescale.strip())
+    if not match:
+        raise ValueError(f"replay trace has no native timescale: {timescale!r}")
+    return int(match[1]) * {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9, "ps": 1e-12, "fs": 1e-15}[match[2]]
+
+
+def mode_intervals(vcd, scope, pin, shift_level):
+    """[(begin_s, end_s, "shift"|"capture")] from the scan-enable pin in the trace."""
+    from ate_pattern_gen import vcd_changes
+    from psm_native_capacitance import _normal, _vcd_slots
+
     tick = _tick_seconds(vcd, scope)
     slot = _vcd_slots(Path(vcd), scope).get(_normal(pin))
     if slot is None or slot[2] != 1:
