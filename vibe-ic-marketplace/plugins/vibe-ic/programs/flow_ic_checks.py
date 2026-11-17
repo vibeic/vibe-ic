@@ -383,6 +383,7 @@ class WellSoftConnections(Step):
             raise StepException("NOT_MEASURED: the native soft-connection engine, LVS deck or metal stack is unavailable")
         root = Path(self.step_dir).resolve()
         report = root / "softcheck.json"
+        report.unlink(missing_ok=True)
         options = (["--pdk", "ihp-sg13g2"] if ihp else
                    ["--metal-level", parameters["metal_level"], "--metal-top", parameters["metal_top"]])
         process = Commands(root).run(["python3", engine, "--gds", state_in[DesignFormat.GDS],
