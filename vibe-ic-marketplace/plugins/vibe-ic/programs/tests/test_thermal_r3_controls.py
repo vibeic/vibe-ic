@@ -53,3 +53,55 @@ def test_declared_lower_bound_uses_native_coldest_not_hottest(tmp_path):
     results = measure(thermal.temperature_checks(tmp_path, config={}, metrics=metrics), metrics, {}, {}, tmp_path)
     assert any(row['status'] == 'FAIL' and row['metric'] == 'thermal__coldest_temperature_c' for row in results), results
     assert all(row['status'] == 'PASS' for row in results if row['metric'] == thermal.HOTTEST), results
+
+
+@pytest.mark.parametrize('power_text,sta_name,placed,reason', [
+    ('[{"name":"active0","total":0.0005}]', 'active0',
+     [('active0', 'CORE'), ('active1', 'CORE')], r'missing native power.*active1'),
+    ('[{"name":"literal/slash","total":0.0005}]', 'literal/slash',
+     [(r'literal\/slash', 'CORE')], r'name differs between OpenSTA and OpenDB:.*literal/slash'),
+    (r'[{"name":"sample\[3\]","total":0.0005}]', 'sample[3]',
+     [], r'native power report is not valid JSON at .*instance-power.json.*line 1'),
+    ('[{"name":"bad"quote","total":0.0005}]', 'bad"quote',
+     [], r'native power report is not valid JSON at .*instance-power.json.*line 1'),
+    ('[{"name":"active0","total":0.0005}]', 'active0',
+     [('active0', 'CORE'), ('arbitrary', 'CORE_SPACER'), ('tap', 'CORE_WELLTAP'),
+      ('padf', 'PAD_SPACER'), ('endcap', 'ENDCAP_PRE')], None),
+])
+def test_opensta_power_covers_placed_open_db_instances(
+        tmp_path, monkeypatch, power_text, sta_name, placed, reason):
+    import _pad_ring
+
+    power = tmp_path / 'instance-power.json'
+    power.write_text(power_text)
+    names = tmp_path / 'leaf-instances.txt'
+    names.write_text(sta_name + '\n')
+    activity = tmp_path / 'steps/functional_activity_and_external_loads/result.json'
+    activity.parent.mkdir(parents=True)
+    activity.write_text(json.dumps({'status': 'PASS', 'reports': [str(power), str(names)],
+                                    'native_metrics': {'power__total__corner:nom_tt': .0005}}))
+    odb = tmp_path / 'placed.odb'
+    odb.touch()
+    directory = tmp_path / 'steps/final_electrical_analysis/openroad_stapostpnr'
+    directory.mkdir(parents=True)
+    (directory / 'state_out.json').write_text(json.dumps({'odb': str(odb)}))
+    bounds = SimpleNamespace(xMin=lambda: 0, xMax=lambda: 1000,
+                             yMin=lambda: 0, yMax=lambda: 1000)
+    instances = {name: SimpleNamespace(getName=lambda name=name: name, isPlaced=lambda: True,
+                                       getMaster=lambda kind=kind: SimpleNamespace(getType=lambda: kind),
+                                       getBBox=lambda: bounds) for name, kind in placed}
+
+    @contextmanager
+    def block(*args, **kwargs):
+        yield SimpleNamespace(getDbUnitsPerMicron=lambda: 2000, getDieArea=lambda: bounds,
+                              findInst=instances.get, getInsts=lambda: instances.values())
+
+    monkeypatch.setattr(_pad_ring, 'def_block', block)
+    result = thermal.report(directory, {'DEFAULT_CORNER': 'nom_tt'}, project=tmp_path)
+    observation = next(item for item in result['observations'] if item['metric'] == 'thermal_region_power_w')
+    if reason is None:
+        assert observation['value'] == .0005
+    else:
+        import re
+        assert observation['status'] == 'NOT_MEASURED'
+        assert re.search(reason, observation['missing']), observation
