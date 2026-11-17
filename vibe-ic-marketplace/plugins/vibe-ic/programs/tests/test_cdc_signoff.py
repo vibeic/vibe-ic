@@ -30,7 +30,7 @@ SOURCE = ("reg a0,a1; always @(posedge clk_a or negedge rst_n) if(!rst_n) begin 
 @pytest.mark.parametrize("case,rules,unresolved", [
     ("synchronised", set(), 0),
     ("no_sync", {"CDC_REG_NO_SYNC"}, 1),
-    ("logic_before_sync", {"CDC_REG_NO_SYNC"}, 1),
+    ("logic_before_sync", {"CDC_REG_NO_SYNC"}, 2),
     ("reconvergence", {"CDC_RECONVERGENCE"}, 1),
     ("divergence", {"CDC_DIVERGENT_SYNC"}, 1),
 ])

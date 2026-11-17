@@ -236,7 +236,8 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
         return commands.result(reports=[raw, graph, script], detail=str(exc))
     native._load_combinational_clock_gates(project, netlist, config)
     crossing, reset = {}, {}
-    findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False)
+    findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
+                            register_names=not implemented)
     findings += native.judge(netlist, "async_input", is_probable_async_port, calibrate=False)
     findings += native.judge(netlist, "reset_dependency", metadata=reset, calibrate=False,
                              require_reset_roles=False)
@@ -245,7 +246,7 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
     # of the formal step (at most one bit changes per source edge), not a
     # structural verdict here; it is listed, never cleared by a name.
     violations = [r for r in findings if r.get("rule") != "RESET_ROLE_UNRESOLVED"
-                  and r.get("severity") != "PROOF"]
+                  and r.get("severity") not in ("PROOF", "OBSERVED")]
     report = directory / "cdc.json"
     report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset}, indent=2) + "\n")
     metrics, reports, native_steps = {}, [graph, report], []

@@ -1139,9 +1139,15 @@ def _chain_bits(lookup: _LookupSnapshot, flop: Flop, index: int, domain: str) ->
     return bits
 
 
+def _register(lookup: _LookupSnapshot, flop: Flop) -> str:
+    """The register a flop bit belongs to: its Q net name without a trailing bit index."""
+    return re.sub(r"\[\d+\]$", "", lookup.bit_label(flop.q[0])) if flop.q else flop.name
+
+
 def reg_crossing_findings(nl: Netlist,
                           lookup: Optional[_LookupSnapshot] = None, *,
-                          metadata: Optional[dict] = None, calibrate: bool = True) -> List[dict]:
+                          metadata: Optional[dict] = None, calibrate: bool = True,
+                          register_names: bool = True) -> List[dict]:
     """Register crossings between clock domains (clock_domain_reg_crossing).
 
     Per source register and destination domain: an unsynchronised capture is
@@ -1153,6 +1159,9 @@ def reg_crossing_findings(nl: Netlist,
     A multi-bit register crossing through per-bit synchronisers is a proof
     obligation (CDC_MULTIBIT_PROOF_REQUIRED, severity PROOF): only the formal
     step's proof that at most one bit changes per source clock edge clears it.
+    Both register-level rules need register identity. A gate-level netlist does
+    not keep it (synthesis renames nets), so with ``register_names=False`` a
+    reconvergence is reported OBSERVED and the RTL step judges it.
     """
     lookup = lookup or _LookupSnapshot(nl)
     domains = clock_domains(nl, lookup)
@@ -1187,7 +1196,7 @@ def reg_crossing_findings(nl: Netlist,
                         "captured through logic by a flop that is not a synchroniser")
                 elif synced and not qualification:
                     stage1_of.setdefault((bit, recv), set()).add((f.name, i))
-                    chains.setdefault((lookup.label(src), send, recv), set()).update(
+                    chains.setdefault((_register(lookup, src), send, recv), set()).update(
                         _chain_bits(lookup, f, i, recv))
                     synchronisers.append({
                         "source_cell": src.name, "source_q_index": idx, "source_label": lookup.label(src),
@@ -1219,7 +1228,7 @@ def reg_crossing_findings(nl: Netlist,
                   "control_path_synchronised": control, "cell": src.name}
             if ok:
                 if not qualified:
-                    groups.setdefault((label, send, recv), []).append((src, qualified))
+                    groups.setdefault((_register(lookup, src), send, recv), []).append((src, qualified))
                 continue
             findings.append(_finding(
                 "CDC_REG_NO_SYNC", "ERROR",
@@ -1260,7 +1269,7 @@ def reg_crossing_findings(nl: Netlist,
         if len(sources) > 1 and key not in reported:
             reported.add(key)
             findings.append(_finding(
-                "CDC_RECONVERGENCE", "ERROR",
+                "CDC_RECONVERGENCE", "ERROR" if register_names else "OBSERVED",
                 f"'{key[0]}' (clock '{recv}') combines separately synchronised signals "
                 + ", ".join(f"'{name}'" for name in sources),
                 register=key[0], cell=flop.name, to_domain=recv, sources=sources))
@@ -1459,11 +1468,13 @@ def reset_dependency_findings(
 
 def judge(nl: Netlist, rule: str, is_candidate=None, *,
           metadata: Optional[dict] = None, reset_roles: Optional[dict] = None,
-          calibrate: bool = True, require_reset_roles: bool = True) -> List[dict]:
+          calibrate: bool = True, require_reset_roles: bool = True,
+          register_names: bool = True) -> List[dict]:
     """Apply the selected structural rule to the native netlist."""
     lookup = _LookupSnapshot(nl)
     if rule == "reg_crossing":
-        return reg_crossing_findings(nl, lookup, metadata=metadata, calibrate=calibrate)
+        return reg_crossing_findings(nl, lookup, metadata=metadata, calibrate=calibrate,
+                                     register_names=register_names)
     if rule == "async_input":
         return async_input_findings(
             nl, is_candidate or (lambda _n: False), lookup, calibrate=calibrate)

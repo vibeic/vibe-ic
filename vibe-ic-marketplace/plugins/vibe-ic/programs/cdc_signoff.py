@@ -323,9 +323,11 @@ def _tcl_list(names: List[str]) -> str:
 
 
 def sta_script(inputs: dict, top: str, queries: List[Tuple[str, str, str]]) -> str:
-    lines = [f"read_liberty {{{path}}}" for path in inputs["liberties"]]
+    lines = ["set_cmd_units -time ns -capacitance pF -current mA -voltage V -resistance kOhm -distance um"]
+    lines += [f"read_liberty {{{path}}}" for path in inputs["liberties"]]
     lines += [f"read_verilog {{{inputs['sta_netlist']}}}", f"link_design {top}",
-              f"read_sdc {{{inputs['sdc']}}}", f"read_spef {{{inputs['spef']}}}",
+              f"read_sdc {{{inputs['sdc']}}}", "set_propagated_clock [all_clocks]",
+              f"read_spef {{{inputs['spef']}}}",
               "proc vibeic_cell {names} {",
               "  foreach n $names { set c [get_cells -quiet $n]; if {[llength $c] == 1} { return $c } }",
               "  return {}", "}",
@@ -333,7 +335,7 @@ def sta_script(inputs: dict, top: str, queries: List[Tuple[str, str, str]]) -> s
               "  if {[catch {set r [find_timing_paths -from $s -to $d -path_delay max -group_path_count 1]}]} {",
               "    set r [find_timing_paths -from $s -to $d -path_delay max -group_count 1] }",
               "  return $r", "}",
-              "puts \"VIBEIC_UNIT [sta::unit_scale time]\"",
+              "puts \"VIBEIC_UNIT 1e-9\"",
               "foreach clk [all_clocks] {",
               "  set sources {}",
               "  foreach p [get_property $clk sources] { lappend sources [get_full_name $p] }",
@@ -437,7 +439,7 @@ def run(project: Path, directory: Path, crossings: dict, findings: List[dict], c
               for key, value in inputs.items()}
     script = directory / "cdc_crosscheck.tcl"
     script.write_text(sta_script(inputs, config.get("DESIGN_NAME") or "", queries))
-    process = commands.run(["openroad", "-no_init", "-no_splash", "-exit", script])
+    process = commands.run(["sta", "-no_init", "-no_splash", "-exit", script])
     if process is None or process.returncode:
         return {"status": "NOT_MEASURED", "reason": "OpenSTA cross-check did not complete", "report": report}
     sta = parse_sta(process.stdout)
@@ -617,7 +619,11 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         wire = name if port else observers.setdefault(name, (f"cdc_obs_{len(observers)}", width))[0]
         return f"{wire}[{position}]" if width > 1 else wire
 
+    seen: Dict[str, str] = {}
+
     def quiet(flop) -> Optional[str]:
+        """Out of reset now and one step ago, after the reset has been applied once:
+        the formal model starts from an arbitrary state, the design from its reset."""
         guard = _reset_guard(nl, flop)
         if guard is None:
             return "1'b1"
@@ -626,7 +632,9 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         if signal is None or level is None:
             return None
         active = signal if level else f"!{signal}"
-        return f"!({active}) && !$past({active})"
+        if active not in seen:
+            seen[active] = f"cdc_reset_seen_{len(seen)}"
+        return f"{seen[active]} && !({active}) && !$past({active})"
 
     sync_by_source = {}
     for sync in metadata.get("synchronisers") or []:
@@ -641,10 +649,14 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         lane = next((i for i in range(len(cell.d)) if lookup.direct_source(cell, i) == source), None)
         return cell.q[lane] if lane is not None else None
 
-    def add(kind, subject, expression, guard_flop, detail):
+    def q_owner(bit):
+        return next((f for f in nl.flops if bit in f.q), None) if bit is not None else None
+
+    def add(kind, subject, expression, guard_flops, detail):
         number = len(obligations) + 1
         name = f"a_cdc_{kind}_{number}"
-        guard = quiet(guard_flop)
+        guards = [quiet(f) for f in guard_flops if f is not None]
+        guard = None if (not guards or None in guards) else " && ".join(dict.fromkeys(guards))
         row = {"id": f"CDC:{kind}:{subject}", "kind": kind, "register": subject, "property": name,
                "line": number, "text": detail, "must_prove": True}
         if expression is None or guard is None:
@@ -662,11 +674,14 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         if all(terms):
             now = "{" + ", ".join(terms) + "}"
             expression = f"$countones({now} ^ $past({now})) <= 1"
-        add("gray", item["register"], expression, cells[0] if cells else None,
+        add("gray", item["register"], expression, cells[:1],
             f"'{item['register']}' ({item['width']} bits, {item['from_domain']} -> {item['to_domain']}) "
             "changes at most one bit per source clock edge")
+    multibit = {c for item in metadata.get("proof_obligations") or [] for c in item["cells"]}
     for (cell, index), syncs in sorted(sync_by_source.items()):
         source = flops[cell]
+        if cell in multibit:
+            continue
         back = [s for s in metadata.get("synchronisers") or []
                 if s["from_domain"] == syncs[0]["to_domain"] and s["to_domain"] == syncs[0]["from_domain"]]
         cone = cones.get((id(source), index))
@@ -676,7 +691,7 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         stage = last_stage(syncs[0])
         src, dst = term(source.q[index]), term(stage) if stage is not None else None
         expression = f"({src} == $past({src})) || ($past({dst}) == $past({src}))" if src and dst else None
-        add("handshake", syncs[0]["source_label"], expression, source,
+        add("handshake", syncs[0]["source_label"], expression, [source, q_owner(stage)],
             f"'{syncs[0]['source_label']}' ({syncs[0]['from_domain']} -> {syncs[0]['to_domain']}) changes only "
             "after the destination synchroniser holds its previous value")
     stable_seen = set()
@@ -698,8 +713,12 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
         data = term(payload.q[row["source_q_index"]])
         expression = (f"({data} == $past({data})) || ($past({ctl}) == $past({dst}))"
                       if data and ctl and dst else None)
-        add("stable", f"{payload.label or payload.name}[{row['source_q_index']}]", expression, payload,
+        add("stable", f"{payload.label or payload.name}[{row['source_q_index']}]", expression,
+            [payload, control, q_owner(stage)],
             f"payload bit held while a change of '{sync['source_label']}' is in flight to {row['to_domain']}")
+    for active, register in seen.items():
+        lines.insert(0, f"    always @($global_clock) if ({active}) {register} <= 1'b1;")
+        lines.insert(0, f"    reg {register} = 1'b0;")
     declarations = []
     for name, (wire, width) in observers.items():
         declarations.append(f"    // @observe {wire} = dut.{name}")
@@ -713,6 +732,7 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     import _cdc_netlist as native
     from formal_property_run import emit_invariant_sby
     directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
     raw, graph_path = directory / "cdc_graph_raw.json", directory / "cdc_graph.json"
     script = directory / "cdc_elaborate.ys"
     script.write_text(native.yosys_script(list(map(Path, files)), top, raw, parameters=parameters) + "\n")
