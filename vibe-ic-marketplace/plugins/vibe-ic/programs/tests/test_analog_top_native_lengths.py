@@ -108,8 +108,10 @@ def test_native_tool_failure_cannot_publish_a_measurement(tmp_path):
     cli = shutil.which('openroad')
     assert cli is not None
     declare(tmp_path, {'sense': {'max': 150}})
-    with pytest.raises(subprocess.CalledProcessError):
-        producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path, cli)
+    routes = producer._route_measurements(tmp_path, tmp_path / 'absent.odb', tmp_path, cli)
+    assert routes == []
+    measured = _a18_metrics(tmp_path, {'route_measurements': routes})
+    assert measured['metrics']['analog_sensitive_route_constraints']['status'] == 'NOT_MEASURED'
 
 
 @pytest.mark.parametrize('stand_in', [False, True])
