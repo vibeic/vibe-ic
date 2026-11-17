@@ -125,6 +125,10 @@ def test_survey_layer_map_and_report_boxes_are_read(tmp_path):
                                            ("unrelated", 0), (None, 1)])
 def test_native_marker_implicates_only_a_layer_the_candidate_touches(tmp_path, layer, expected):
     import subprocess
+    import shutil
+    executable = shutil.which("openroad")
+    if executable is None:
+        pytest.skip("OpenROAD Tcl interpreter required")
     report = tmp_path / "router.rpt"
     suffix = "" if layer is None else " on Layer " + layer
     report.write_text("violation type: Metal Spacing\n"
@@ -146,6 +150,6 @@ proc bounds {method} {
     error "unexpected bounds method $method"
 }
 ''' + "set marker [lindex [rv_markers {" + str(report) + "}] 0]\n"
-        + "puts [rv_touches $marker candidate 0 0 1000 0.46]\n")
-    run = subprocess.run(["tclsh", str(script)], text=True, capture_output=True, check=True)
-    assert run.stdout.strip() == str(expected), run.stdout + run.stderr
+        + 'puts "IMPLICATED [rv_touches $marker candidate 0 0 1000 0.46]"\n')
+    run = subprocess.run([executable, "-no_init", "-no_splash", "-exit", str(script)], text=True, capture_output=True, check=True)
+    assert "IMPLICATED " + str(expected) in run.stdout.splitlines(), run.stdout + run.stderr
