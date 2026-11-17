@@ -603,7 +603,6 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
     """
     from _cdc_netlist import _LookupSnapshot
     lookup = _LookupSnapshot(nl)
-    cones = {(id(f), lane): bits for f, lane, bits in lookup.data_cones()}
     nets = _net_index(graph, nl.top)
     flops = {f.name: f for f in nl.flops}
     observers: Dict[str, Tuple[str, int]] = {}
@@ -693,7 +692,9 @@ def protocol_properties(nl, metadata: dict, graph: dict) -> Tuple[List[dict], Li
             continue
         back = [s for s in metadata.get("synchronisers") or []
                 if s["from_domain"] == syncs[0]["to_domain"] and s["to_domain"] == syncs[0]["from_domain"]]
-        cone = cones.get((id(source), index))
+        # The whole next-state cone: a constant-arm select (which the crossing
+        # rules read as a synchronous set/reset) is part of a handshake's logic.
+        cone = lookup.cone([source.d[index]])[0]
         feedback = [s for s in back if last_stage(s) in (cone or set())]
         if not feedback:
             continue

@@ -266,7 +266,11 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
                 if "metrics" in checked:
                     explained = sum(1 for r in violations if r.get("rule") == "CDC_REG_NO_SYNC"
                                     and r["evidence"].get("register") in checked["explained"])
-                    unexplained += checked["metrics"]["sdc_structure_disagreements"] - explained
+                    # An unsynchronised crossing the SDC leaves untimed confirms the
+                    # structural finding (counted once); a timed one is explained; a
+                    # synchroniser the SDC times is a disagreement of its own.
+                    unexplained += sum(1 for row in checked["report"]["disagreements"]
+                                       if row["rule"] == "CDC_SDC_TIMES_SYNCHRONISED") - explained
                     metrics.update(checked["metrics"])
                 native_steps.append({"name": "OpenSTA CDC cross-check and synchroniser MTBF",
                                      "ran": "metrics" in checked, "exit_code": 0 if "metrics" in checked else None,

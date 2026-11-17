@@ -121,3 +121,43 @@ def test_lifetime_from_documents(tmp_path):
     assert hours == 100000.0
     (docs / "signoff_requirements.md").write_text("# Signoff\n\n- Lifetime: not declared.\n")
     assert cdc_signoff.lifetime_hours(tmp_path)[0] is None
+
+
+def test_crosscheck_classifies_with_the_sta_answers(tmp_path, monkeypatch):
+    import subprocess
+    import librelane_contract
+    import path_spice_tool
+    monkeypatch.setattr(path_spice_tool, "native_sta_folder", lambda project: tmp_path)
+    monkeypatch.setattr(path_spice_tool, "worst_setup_corner", lambda folder: "max_ss")
+    monkeypatch.setattr(librelane_contract, "post_pnr_timing_inputs", lambda *a: {
+        "liberties": [], "sta_netlist": "n.v", "sdc": "s.sdc", "spef": "s.spef"})
+    crossing = {"crossings": [{"source_cell": "$flatten\\_1_.$auto$ff", "destination_cell": "\\_2_.IQ",
+                               "synchronised": False}],
+                "synchronisers": [{"source_cell": "\\_3_.IQ", "source_q_index": 0, "source_label": "req",
+                                   "from_domain": "clk_a", "to_domain": "clk_b", "stage1_cell": "\\_4_.IQ",
+                                   "stage1_d_index": 0, "stage1_label": "m", "stage2_cells": ["\\_5_.IQ"],
+                                   "stage2_labels": ["q"]}]}
+    findings = [{"rule": "CDC_REG_NO_SYNC", "severity": "ERROR", "message": "",
+                 "evidence": {"cell": "$flatten\\_1_.$auto$ff", "register": "bad",
+                              "from_domain": "clk_a", "to_domain": "clk_b"}}]
+
+    def answers(source_to_stage1, unsync):
+        class Commands:
+            def run(self, argv):
+                text = Path(argv[-1]).read_text()
+                assert "{_1_}" in text and "{_4_}" in text and "set_propagated_clock" in text
+                return subprocess.CompletedProcess(argv, 0, (
+                    "VIBEIC_UNIT 1e-9\nVIBEIC_CLOCK clk_a 20.0 clk_a\nVIBEIC_CLOCK clk_b 27.0 clk_b\n"
+                    f"VIBEIC_PATH x0 {unsync}\nVIBEIC_PATH x1 {source_to_stage1}\n"
+                    "VIBEIC_PATH x2 TIMED 25.1 clk_b clk_b\nVIBEIC_CELLS x2 _4_ DFF _5_ DFF\n"), "")
+        return Commands()
+    asynchronous = cdc_signoff.run(tmp_path, tmp_path, crossing, findings, {"DESIGN_NAME": "t"},
+                                   answers("UNTIMED", "UNTIMED"))
+    assert [d["rule"] for d in asynchronous["report"]["disagreements"]] == ["CDC_UNSYNC_UNTIMED"]
+    assert asynchronous["explained"] == []
+    synchronous = cdc_signoff.run(tmp_path, tmp_path, crossing, findings, {"DESIGN_NAME": "t"},
+                                  answers("TIMED 3.0 clk_a clk_b", "TIMED 2.0 clk_a clk_b"))
+    assert [d["rule"] for d in synchronous["report"]["disagreements"]] == ["CDC_SDC_TIMES_SYNCHRONISED"]
+    assert synchronous["explained"] == ["bad"]
+    row = synchronous["report"]["synchronisers"][0]
+    assert row["status"] == "NOT_MEASURED"  # no Liberty here: never a defaulted tau
