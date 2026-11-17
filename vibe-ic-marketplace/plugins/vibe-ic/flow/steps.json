@@ -5617,6 +5617,14 @@
           "operator": "within_declared_bounds",
           "limit": null,
           "when": "physical and requires_advanced_dfm"
+        },
+        {
+          "metric": "recommended_rule_counts",
+          "native_metrics": [
+            "dfm_recommended__*"
+          ],
+          "when": "physical",
+          "reason": "Per-rule counts of the design manual's DFM guidelines on the final GDS. The manual calls these rules recommended, so the counts are a score and never decide the step."
         }
       ],
       "milestone": "volume",
