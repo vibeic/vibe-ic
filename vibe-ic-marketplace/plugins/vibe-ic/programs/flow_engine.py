@@ -533,7 +533,8 @@ class NativeChain:
                     emitted.update(metrics)
                     return views, metrics
 
-            step = ObservedStep(self.owner.config, self.state)
+            from timing_corner_coverage import timeable_config
+            step = ObservedStep(timeable_config(self.owner.config, self.state), self.state)
             metric_name = getattr(step, "metric_name", None)
             if (metric_name and any((not item["ran"] or item.get("exit_code"))
                     and not (item.get("native_config_disabled") or item.get("native_no_change"))

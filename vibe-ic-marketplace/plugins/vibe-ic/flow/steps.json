@@ -1420,6 +1420,15 @@
         "kind": "librelane",
         "steps": [
           "Misc.LoadBaseSDC"
+        ],
+        "report_readers": [
+          {
+            "reader": "timing_corner_coverage.corner_report",
+            "native_step": "Misc.LoadBaseSDC"
+          }
+        ],
+        "check_readers": [
+          "timing_corner_coverage.characterized_corner_checks"
         ]
       },
       "checks": [],
@@ -5314,9 +5323,14 @@
                 "Misc.ReportManufacturability"
               ],
               "check_readers": [
-                "flow_config.declared_fanout_checks"
+                "flow_config.declared_fanout_checks",
+                "timing_corner_coverage.characterized_corner_checks"
               ],
               "report_readers": [
+                {
+                  "reader": "timing_corner_coverage.corner_report",
+                  "native_step": "OpenROAD.STAPostPNR"
+                },
                 {
                   "reader": "flow_native_timing.test_mode_scenes",
                   "native_step": "OpenROAD.STAPostPNR"

@@ -64,8 +64,9 @@ def chip_pad_locations(step, state_in, root):
 
 
 def every_corner(step, report_class, state_in, kwargs):
-    """Run one native step at every STA corner on the same State."""
-    corners = list(step.config["STA_CORNERS"])
+    """Run one native step at every supply-analysis corner (see supply_analysis_corners) on the same State."""
+    from timing_corner_coverage import supply_analysis_corners
+    corners = supply_analysis_corners(step.config)
     if not corners:
         raise StepException("NOT_MEASURED: STA_CORNERS names no corner")
     from flow_macro_views import validate_native_macro_power_input
