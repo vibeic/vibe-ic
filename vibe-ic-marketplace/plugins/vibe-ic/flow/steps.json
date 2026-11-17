@@ -5791,6 +5791,14 @@
           ],
           "when": "physical",
           "reason": "Per-rule counts of the design manual's DFM guidelines on the final GDS. The manual calls these rules recommended, so the counts are a score and never decide the step."
+        },
+        {
+          "metric": "critical_area",
+          "native_metrics": [
+            "critical_area__*"
+          ],
+          "when": "physical",
+          "reason": "KLayout geometric critical area by interconnect layer and defect type, with inverse-cube size weighting over the reported diameter range. Open PDKs publish no defect density or acceptance limit; no yield or verdict is inferred."
         }
       ],
       "milestone": "volume",
