@@ -113,9 +113,18 @@ Use the actual path components to support each classification.
    - Logic depth limited → pipeline / restructure RTL
    - Clock skew limited → useful skew, CTS re-balance
    - Hold → buffer insertion on min paths
-2. **Propose fix per endpoint** with an estimated slack gain
+2. **Propose fix per endpoint** from the native violation and path components.
+   For capacitance left after `repair_design`, compare the active SPEF's native
+   STA load with the repair tree's geometric capacitance in the same scene.
+   A legal geometric tree can still violate the annotated load limit; a count
+   of nets processed does not establish that buffers were inserted or the
+   violation closed. Use the existing native tool correction rather than a
+   wrapper scaling formula or a global margin derived from one diagnostic.
+   After a topology edit, use native parasitic updates for the edited nets,
+   preserve unedited annotations, and read the resulting native STA checks.
 3. **Flag paths that cannot be fixed by ECO** — require RTL change
-4. **Cross-corner view**: if a path fails only at one corner, adjust margin first
+4. **Cross-corner view**: compare the original views, constraints and parasitics
+   before changing repair settings. A diagnostic margin is not a new design bound.
 5. **Summarize**: WNS/TNS before → after, number of endpoints touched
 
 ## Output format
