@@ -54,8 +54,10 @@ def execute_report(tmp_path, monkeypatch):
     monkeypatch.setattr(producer.shutil, "which", lambda value: sys.executable)
     monkeypatch.setattr(pdn, "check", check)
 
-    def run(pg=0, pins=0, fail_check=False, stand_in=False):
+    def run(pg=0, pins=0, fail_check=False, stand_in=False, execution=None):
         generated["stand_in"] = stand_in
+        if execution is not None:
+            generated["execution"] = execution
         record.write_text(json.dumps(generated))
         metrics.update({"design__power_grid_violation__count": pg,
                         "design__disconnected_pin__count": pins, "route__drc_errors": 0})
