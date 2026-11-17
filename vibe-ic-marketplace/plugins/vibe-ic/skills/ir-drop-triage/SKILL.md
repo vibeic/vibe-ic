@@ -29,11 +29,19 @@ Power integrity failures can turn a timing-clean chip into a field failure. This
    `programs/ir_drop_budget_check.py` accepts a supplied budget; it provides no
    default acceptance limit. Without a declared target, disclose the measured
    value and missing target as observations instead of inventing a percentage.
-2. **Classify the measured cause.** Inspect the native voltage/current map,
+2. **Verify the declared native view population.** Match the required PVT/RC
+   views to the completed native IR and EM reports before reducing to a worst
+   value. A default nominal view or a subset selected by a corner-name pattern
+   does not establish coverage of the remaining required views. Use each view's
+   own supply voltage when reading percent drop. An unchanged worst value does
+   not prove an unchanged or complete population. Retain missing required views
+   as unmeasured obligations; use existing completed reports without rerunning
+   passing views merely to confirm them.
+3. **Classify the measured cause.** Inspect the native voltage/current map,
    grid connectivity, via arrays, strap pitch, metal width and switching
    activity at each hotspot. Separate sparse straps, narrow metal, weak via
    connections and local switching demand using the tool's actual data.
-3. **Choose a physical fix.** Add straps or vias, widen metal, add decoupling,
+4. **Choose a physical fix.** Add straps or vias, widen metal, add decoupling,
    or reduce local switching demand when the measured cause supports it.
    Rerun native IR and EM analysis against the same original budgets.
 
