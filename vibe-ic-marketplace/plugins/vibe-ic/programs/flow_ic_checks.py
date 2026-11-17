@@ -358,3 +358,43 @@ class LatchupRules(Step):
                 or sum(counts) != count or (measured["verdict"] == "PASS") != (count == 0)):
             raise StepException(f"NOT_MEASURED: KLayout latch-up did not complete: {measured}")
         return {}, {"final_perc_latchup_errors": count}
+
+
+@Step.factory.register()
+class WellSoftConnections(Step):
+    id = "VibeIC.WellSoftConnections"
+    name = "Native KLayout well and substrate soft-connection check"
+    inputs = [DesignFormat.GDS]
+    outputs = []
+
+    def run(self, state_in, **kwargs):
+        from flow_native_adapters import Commands
+        from _klayout_launch import find_engine
+        from pdk_family_identity import canonical_entry
+
+        if not self.config["PDK"].startswith("gf180mcu"):
+            raise StepException("NOT_MEASURED: the native soft-connection engine supports only the GF180 LVS deck")
+        engine = find_engine("lvs_softcheck", "softcheck.py")
+        _, entry = canonical_entry(self.config["PDK"], exact_distribution=True)
+        deck = entry.get("klayout_lvs_deck")
+        parameters = (entry.get("native_gds_lvs") or {}).get("parameters", {})
+        if engine is None or not deck or not parameters.get("metal_level") or not parameters.get("metal_top"):
+            raise StepException("NOT_MEASURED: the GF180 soft-connection engine, LVS deck or metal stack is unavailable")
+        root = Path(self.step_dir).resolve()
+        report = root / "softcheck.json"
+        process = Commands(root).run(["python3", engine, "--gds", state_in[DesignFormat.GDS],
+            "--cell", self.config["DESIGN_NAME"], "--out", report,
+            "--deck", Path(str(self.config["PDK_ROOT"])) / self.config["PDK"] / deck,
+            "--metal-level", parameters["metal_level"], "--metal-top", parameters["metal_top"]])
+        try:
+            measured = json.loads(report.read_text())
+        except (OSError, ValueError) as exc:
+            raise StepException(f"NOT_MEASURED: soft-connection engine left no readable report: {exc}") from exc
+        if (process is None or measured.get("status") not in {"PASS", "FAIL"}
+                or type(measured.get("soft_connection_errors")) is not int
+                or type(measured.get("extraction_errors")) is not int):
+            raise StepException(f"NOT_MEASURED: soft-connection engine did not complete: {measured.get('error')}")
+        floating = measured.get("floating_wells_observation") or {}
+        return {}, {"klayout__soft_connection_error__count": measured["soft_connection_errors"],
+                    "klayout__extraction_error__count": measured["extraction_errors"],
+                    "klayout__floating_well__count": sum(len(rows) for rows in floating.values())}
