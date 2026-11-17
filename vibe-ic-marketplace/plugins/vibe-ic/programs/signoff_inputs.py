@@ -150,6 +150,14 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
         value, where = _l_doc_field(project, "L1", "package_info")
         if isinstance(value, dict) and value.get("package_type"):
             return value, [{"document": where}]
+        provider = project / "input/submission_template/provider_target.json"
+        try:
+            packaging = (json.loads(provider.read_text()).get("technical_target") or {}).get("packaging")
+        except (OSError, ValueError, AttributeError):
+            packaging = None
+        if isinstance(packaging, str) and packaging.strip():
+            return packaging, [{"document": "input/submission_template/provider_target.json",
+                                "pointer": "#/technical_target/packaging"}]
         hits = _scan(project, r"\b(?:QFN|QFP|LQFP|TQFP|BGA|CSP|WLCSP|SOIC|SOP|TSSOP|DIP|PLCC|LGA|"
                               r"chip[- ]on[- ]board|bare[- ]die)\b|\bCoB\b",
                      exclude=_NEGATION)

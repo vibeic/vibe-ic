@@ -1115,9 +1115,7 @@ def signoff_input_record(project, directory, route, result):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False, default=str) + "\n")
     questions = "; ".join(item["input"] for item in record["questions"])
-    return {"metrics": {**(result.get("metrics") or {}),
-                        **{"signoff_inputs_" + key.lower(): value for key, value in record["counts"].items()}},
-            "reports": [*(result.get("reports") or []), str(path)],
+    return {"reports": [*(result.get("reports") or []), str(path)],
             "detail": (result.get("detail", "") + " Signoff inputs: " + json.dumps(record["counts"])
                        + (f"; IC expert asks: {questions}." if questions else ".")).strip()}
 

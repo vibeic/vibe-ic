@@ -106,3 +106,12 @@ def test_coverage_row_needs_its_own_fault_model(tmp_path):
     transition, _ = signoff_inputs.missing_declaration_checks(project, "early_transition_atpg", "ic")
     assert [check["metric"] for check in stuck] == ["signoff_input:iddq_requirement"]
     assert [check["metric"] for check in transition] == ["signoff_input:fault_coverage_targets"]
+
+
+def test_provider_packaging_declaration_states_the_package(tmp_path):
+    project = _project(tmp_path, "# Chip\n")
+    target = project / "input/submission_template/provider_target.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"provider": "any", "technical_target": {"packaging": "bare_die"}}))
+    item = signoff_inputs.resolve(project, "ic")["inputs"]["package_type"]
+    assert item["status"] == "STATED" and item["value"] == "bare_die"
