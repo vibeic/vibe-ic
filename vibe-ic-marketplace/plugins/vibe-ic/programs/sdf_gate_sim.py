@@ -2014,6 +2014,39 @@ def bind_dut_module(tb_text: str, dut_module: str, dut_instance: str,
                   "undriven_inputs": undriven}
 
 
+def connect_missing_functional_inputs(tb_text: str, dut_module: str, dut_instance: str,
+                                      netlist_text: str, values: dict) -> str:
+    """Add absent declared functional connections; preserve every authored port."""
+    from _specrtl_common import parse_rtl_ports
+
+    instance = next((match for match in _INSTANCE_STMT_RE.finditer(tb_text)
+                     if match[1] == dut_module and match[2].lstrip("\\") == dut_instance), None)
+    if instance is None:
+        return tb_text
+    connections = instance[3]
+    if (connections.strip() and not connections.lstrip().startswith(".")) or ".*" in connections:
+        return tb_text  # Positional and implicit connections belong to the author.
+    _, ports = parse_rtl_ports(netlist_text, dut_module)
+    declarations = []
+    for port in ports:
+        value = values.get(port.name)
+        if (port.direction != "input" or type(value) is not int or value not in (0, 1)
+                or re.search(r"\.\s*\\?" + re.escape(port.name) + r"\s*\(", connections)):
+            continue
+        if port.width != 1:
+            raise ValueError(f"The declared functional input {port.name!r} is not scalar.")
+        wire = "flow_functional_" + str(len(declarations))
+        while re.search(r"\b" + wire + r"\b", tb_text):
+            wire += "_"
+        declarations.append(f"wire {wire}; assign {wire} = 1'b{value};")
+        connections = connections.rstrip() + (", " if connections.strip() else "") + f".{port.name}({wire})"
+    if not declarations:
+        return tb_text
+    return (tb_text[:instance.start()] + "\n".join(declarations) + "\n"
+            + tb_text[instance.start():instance.start(3)] + connections
+            + tb_text[instance.end(3):])
+
+
 def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
                         inputs: Dict[str, int], netlist_text: str,
                         input_delays: Optional[Dict[str, str]] = None

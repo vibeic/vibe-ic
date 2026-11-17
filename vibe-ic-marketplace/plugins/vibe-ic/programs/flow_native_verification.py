@@ -1717,6 +1717,15 @@ def gls(project, directory, tool, commands, *, state, config):
                 if memory_files:
                     row["memory_files"] = memory_files
                 instance = native._tb_dut_instance(tb_text, top)
+                if instance:
+                    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+                    _, document = load_l_doc(project, "L20")
+                    fields = l_doc_fields(document) if isinstance(document, dict) else {}
+                    mode = fields.get("test_mode")
+                    values = mode.get("functional_values") if isinstance(mode, dict) else None
+                    if isinstance(values, dict) and values:
+                        tb_text = native.connect_missing_functional_inputs(
+                            tb_text, top, instance, signal_text, values)
                 if instance and (plan or generated):
                     tb_text, row["unobserved_output_connections"] = native.connect_unobserved_outputs(
                         tb_text, top, instance, signal_text)
