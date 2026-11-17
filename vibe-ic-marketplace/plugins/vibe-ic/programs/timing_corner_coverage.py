@@ -493,10 +493,10 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
                     "metric": "corner_not_timeable:" + row["corner"], "applicable": False,
                     "voltage_v": row["voltage_v"], "temperature_c": row["temperature_c"],
                     "libraries_without_corner": row["libraries_without"],
-                    "supply_variants": row["supply_variants"],
+                    **({"supply_variants": row["supply_variants"]} if row["supply_variants"] else {}),
                     "reason": (f"not timeable: {', '.join(row['libraries_without'])} has no Liberty at "
-                               f"{row['voltage_v']:g} V, {row['temperature_c']:g} C ({row['corner']}) that the "
-                               f"configuration maps; foundry data"
+                               f"{row['voltage_v']:g} V, {row['temperature_c']:g} C ({row['corner']}); "
+                               f"foundry data"
                                + "".join(f"; {library} ships it only with supplies "
                                          + ", ".join("/".join(f"{value:g} V" for value in group) for group in groups)
                                          for library, groups in row["supply_variants"].items()))})

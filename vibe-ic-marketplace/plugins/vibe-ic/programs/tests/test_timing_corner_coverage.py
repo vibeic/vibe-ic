@@ -339,6 +339,6 @@ def test_a_two_supply_library_has_data_only_where_the_configuration_maps_it(tmp_
     checks = coverage.characterized_corner_checks(project, config=config, metrics={})
     assert [check["metric"] for check in checks] == ["corner_not_timeable:hd__ss_n40C_1v60"]
     assert checks[0]["libraries_without_corner"] == ["io"]
-    assert checks[0]["reason"].endswith("io ships it only with supplies 1.6 V/1.65 V, 1.6 V/5.5 V")
+    assert checks[0]["reason"].endswith("foundry data; io ships it only with supplies 1.6 V/1.65 V, 1.6 V/5.5 V")
     # A single-supply library keeps the header reading (GF180 behaviour).
     assert coverage.liberty_supplies(cells / "hd__tt_025C_1v80.lib") == ()
