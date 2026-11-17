@@ -356,7 +356,7 @@ def measure(expected, stil, controls, directory, *, model, form="serial_scan_pro
         rebuilt = rebuild(json.loads(decoded.read_text()), controls, scan_enable_level)
         report.update(compare(expected, rebuilt, iddq_expected=iddq_expected, chain_expected=chain_expected))
         report["measured"] = True
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError) as exc:
         report["reason"] = str(exc)
     path.write_text(json.dumps(report, indent=2) + "\n")
     return report
@@ -372,6 +372,29 @@ def scan_enable_level(project):
     values = (l_doc_fields(document).get("test_mode") or {}).get("functional_values") or {}
     functional = values.get(controls["scan_enable"])
     return 1 - functional if functional in (0, 1) else 1
+
+
+def scan_tools_capable():
+    """Whether the OpenSTIL tools on PATH have the scan-protocol modes, asked of the tools.
+
+    The scan writer answers `--scan` with an empty input by refusing to open the
+    input; a writer without the mode answers with its plain usage line. The
+    expanding reader lists `--expand` in its help.
+    """
+    import subprocess
+
+    writer, reader = shutil.which("openstil-write"), shutil.which("openstil-read")
+    if not writer or not reader:
+        return False, "the OpenSTIL writer/reader is not on PATH"
+    probe = subprocess.run([writer, "--scan", "--input", "", "--output", ""],
+                           capture_output=True, text=True, timeout=60)
+    answer = (probe.stdout + probe.stderr).strip()
+    if "Cannot open input data" not in answer:
+        return False, "the image's openstil-write has no scan-protocol mode (" + (answer.splitlines() or [""])[-1] + ")"
+    usage = subprocess.run([reader, "--help"], capture_output=True, text=True, timeout=60)
+    if "--expand" not in usage.stdout + usage.stderr:
+        return False, "the image's openstil-read has no --expand mode"
+    return True, ""
 
 
 def _write(directory, name, data):

@@ -49,6 +49,11 @@ def _subject(tmp_path, monkeypatch, required=("stuck_at", "transition")):
         return {"native_steps": []}
 
     monkeypatch.setattr(flow_atpg, "transition", transition)
+    # The serial scan-protocol path depends on the OpenSTIL tools on PATH; this
+    # fixture is about the parallel export, so it pins tools without that mode.
+    import serial_scan_stil
+    monkeypatch.setattr(serial_scan_stil, "scan_tools_capable",
+                        lambda: (False, "the image's openstil-write has no scan-protocol mode"))
     return vectors, {"nl": str(tmp_path / "implementation.v"), "sdc": str(sdc)}, {
         "CLOCK_PERIOD": 123}
 

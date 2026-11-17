@@ -219,3 +219,56 @@ def test_native_writer_and_reader_round_trip_through_the_plugin_comparison(tmp_p
                    check=True, capture_output=True)
     result = _check(document, json.loads((tmp_path / "b.json").read_text()), chain_expected=4)
     assert (result["errors"], result["chain_test_mismatches"]) == (1, 1)
+
+
+def _tools(tmp_path, monkeypatch, capable):
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    writer = ('echo "openstil-write: Cannot open input data" >&2; exit 1' if capable else
+              'echo "openstil-write: Usage: openstil-write --input DATA --output STIL" >&2; exit 1')
+    reader = ('echo "Usage: openstil-read --input FILE.stil --output FILE.json"; '
+              + ('echo "       openstil-read --expand --input FILE.stil --output FILE.json"' if capable else "true"))
+    for name, body in (("openstil-write", writer), ("openstil-read", reader)):
+        (folder / name).write_text("#!/bin/sh\n" + body + "\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder) + os.pathsep + os.environ["PATH"])
+
+
+def test_a_writer_without_the_scan_mode_leaves_the_row_as_it_was(tmp_path, monkeypatch):
+    import flow_atpg
+    _tools(tmp_path, monkeypatch, capable=False)
+    monkeypatch.setattr(subject, "export", lambda *a, **k: pytest.fail("no export without the tool's scan mode"))
+    detail, steps = flow_atpg._serial_stil(tmp_path, tmp_path, state={}, config={})
+    assert steps == [] and "has no scan-protocol mode" in detail
+
+
+def test_a_capable_writer_whose_export_fails_decides_the_row_as_not_measured(tmp_path, monkeypatch):
+    import flow_atpg
+    _tools(tmp_path, monkeypatch, capable=True)
+    def refused(*args, **kwargs):
+        raise ValueError("native serial STIL writer unavailable or refused the patterns")
+    monkeypatch.setattr(subject, "export", refused)
+    detail, steps = flow_atpg._serial_stil(tmp_path, tmp_path, state={}, config={})
+    assert [step["status"] for step in steps] == ["NOT_MEASURED"]
+    assert "refused the patterns" in steps[0]["detail"]
+
+
+def test_our_own_errors_are_not_reported_as_a_missing_file(tmp_path, monkeypatch):
+    import flow_atpg
+    _tools(tmp_path, monkeypatch, capable=True)
+    def broken(*args, **kwargs):
+        raise KeyError("scan_out")
+    monkeypatch.setattr(subject, "export", broken)
+    with pytest.raises(KeyError):
+        flow_atpg._serial_stil(tmp_path, tmp_path, state={}, config={})
+
+
+def test_a_read_back_mismatch_fails_the_row(tmp_path, monkeypatch):
+    import flow_atpg
+    _tools(tmp_path, monkeypatch, capable=True)
+    readback = {"measured": True, "errors": 2, "chain_test_strobes": 4, "chain_test_mismatches": 0,
+                "iddq_points": 0, "tester_cycles": 10, "test_time_ns": 240.0}
+    facts = {"chain_patterns": 2, "patterns": 1, "cells": 2, "frames": 1, "period_ns": 24.0}
+    monkeypatch.setattr(subject, "export", lambda *a, **k: [(tmp_path / "s.stil", readback, facts)])
+    _, steps = flow_atpg._serial_stil(tmp_path, tmp_path, state={}, config={})
+    assert [(step["status"], step["exit_code"]) for step in steps] == [("FAIL", 1)]
