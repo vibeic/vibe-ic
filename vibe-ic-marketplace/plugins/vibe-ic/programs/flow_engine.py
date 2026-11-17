@@ -893,6 +893,11 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
                 reader_observations.append({**check, "status": "NOT_APPLICABLE"})
             else:
                 checks.append(check)
+    from signoff_inputs import missing_declaration_checks
+    declaration_checks, declarations = missing_declaration_checks(
+        project, row["name"], "ic" if features.get("ic") else "ip" if features.get("hard_ip") else None)
+    checks.extend(declaration_checks)
+    reader_observations.extend(declarations)
     observations, declared_checks = report_observations(row, directory, native, config, features, project)
     observations.extend(reader_observations)
     if kind == "aggregate":

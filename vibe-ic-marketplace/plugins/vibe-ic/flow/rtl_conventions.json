@@ -43,5 +43,174 @@
         "note": "Published initialization practice selected as a default, not a universal reset requirement. Explicit input always wins; do not apply to other counters or other encodings."
       }
     }
+  },
+  "signoff_inputs": {
+    "authority": "Owner rulings 2026-11-13 and 2026-11-14 (input-stated value wins; a silent input takes a recognized industry convention listed here, disclosed as a convention; otherwise the IC expert asks). Owner direction 2026-11-17: the flow targets volume production.",
+    "scope": "Physical delivery only. Each input names the routes it applies to. A bounded RTL task (task_nature_route) and a run without physical delivery never ask these questions.",
+    "precedence": [
+      "owner_answer",
+      "input_stated_value",
+      "recognized_industry_convention",
+      "question"
+    ],
+    "answers": "Record an answer in input/step_0_5ic_answers.json as answers.signoff_inputs.<name>, with answer_provenance['signoff_inputs.<name>'] = {answered_by: owner, citation: the person's reply quoted}.",
+    "absent": "A consumer step whose input is unresolved reports NOT_MEASURED naming the missing declaration. Its native measurements are kept; nothing is defaulted.",
+    "disclosure": "A convention is reported as a convention with its source in the Phase-1 record and on every consumer step; it never becomes an input-stated value.",
+    "inputs": {
+      "operating_supply_voltage_range": {
+        "routes": [
+          "ic",
+          "ip"
+        ],
+        "consumers": [
+          "mode_corner_and_constraint_plan",
+          "final_electrical_analysis"
+        ],
+        "convention": null,
+        "question": "What supply voltage (minimum, typical, maximum) must the chip work at? The selected standard-cell library's characterized corners can be offered as an option, not assumed."
+      },
+      "operating_temperature_range": {
+        "routes": [
+          "ic",
+          "ip"
+        ],
+        "consumers": [
+          "mode_corner_and_constraint_plan",
+          "candidate_electromigration",
+          "final_electrical_analysis"
+        ],
+        "convention": null,
+        "question": "What temperature range must the chip work in, and is it ambient or junction temperature? Typical choices: commercial 0 to 70 C, industrial -40 to 85 C, automotive grade 2 -40 to 105 C, grade 1 -40 to 125 C (agents/defaults/industry_std.yaml#temperature)."
+      },
+      "package_type": {
+        "routes": [
+          "ic"
+        ],
+        "consumers": [
+          "package_load_and_test_interface_feasibility",
+          "package_and_test_readiness"
+        ],
+        "convention": null,
+        "question": "How will the die be delivered: bare die, chip-on-board, or which package (type and pin count)?"
+      },
+      "package_pin_bond_map": {
+        "routes": [
+          "ic"
+        ],
+        "consumers": [
+          "package_and_test_readiness"
+        ],
+        "convention": null,
+        "question": "Which package pin does each pad bond to, and are there assembly-house bond rules to follow?"
+      },
+      "esd_targets": {
+        "routes": [
+          "ic"
+        ],
+        "consumers": [
+          "final_perc_esd_and_latch_up"
+        ],
+        "convention": {
+          "value": {
+            "hbm_v": 500,
+            "cdm_v": 250
+          },
+          "condition": "A chip with IO pads that is handled and assembled under a standard ESD control program.",
+          "source": [
+            {
+              "document": "JEDEC JEP155 (Industry Council on ESD Target Levels, White Paper 1), recommended ESD target levels for HBM qualification",
+              "url": "https://esda.org/assets/News/TheIndustryCouncilonESD.pdf",
+              "statement": "500 V HBM allows safe manufacturing with a standard ESD control process."
+            },
+            {
+              "document": "JEDEC JEP157 (Industry Council on ESD Target Levels, White Paper 2), recommended ESD-CDM target levels",
+              "url": "https://esda.org/assets/News/TheIndustryCouncilonESD.pdf",
+              "statement": "250 V CDM allows safe manufacturing with a standard ESD control process."
+            }
+          ]
+        },
+        "question": "Which ESD levels must every pin withstand (human-body model and charged-device model)?"
+      },
+      "latch_up_target": {
+        "routes": [
+          "ic"
+        ],
+        "consumers": [
+          "final_perc_esd_and_latch_up"
+        ],
+        "convention": {
+          "value": {
+            "standard": "JESD78F",
+            "i_test_ma": 100,
+            "temperature_class": "Class II at the declared maximum operating temperature, otherwise Class I"
+          },
+          "condition": "A CMOS chip with IO pads.",
+          "source": [
+            {
+              "document": "JEDEC JESD78F (November 2023), IC Latch-Up Test",
+              "url": "https://standards.globalspec.com/std/14490085/jesd78f",
+              "statement": "I-test Level A: +100 mA and -100 mA trigger current on every pin; Class I at room temperature, Class II at the maximum operating temperature of the data sheet."
+            }
+          ]
+        },
+        "question": "Which latch-up test level and temperature class must the chip pass?"
+      },
+      "fault_coverage_targets": {
+        "routes": [
+          "ic"
+        ],
+        "consumers": [
+          "final_test_patterns_and_test_activity",
+          "early_transition_atpg",
+          "path_delay_atpg",
+          "small_delay_defect_atpg"
+        ],
+        "convention": null,
+        "question": "What production-test fault coverage is required for each fault model (stuck-at, transition, path-delay, small-delay)?"
+      },
+      "iddq_requirement": {
+        "routes": [
+          "ic"
+        ],
+        "consumers": [
+          "final_test_patterns_and_test_activity"
+        ],
+        "convention": null,
+        "question": "Is IDDQ (quiescent supply current) testing required, and with what current limit?"
+      },
+      "test_time_budget": {
+        "routes": [
+          "ic"
+        ],
+        "consumers": [
+          "package_and_test_readiness"
+        ],
+        "convention": null,
+        "question": "How much tester time per die is allowed, on which tester and at which scan shift frequency?"
+      },
+      "lifetime_target": {
+        "routes": [
+          "ic",
+          "ip"
+        ],
+        "consumers": [
+          "candidate_electromigration",
+          "final_electrical_analysis"
+        ],
+        "convention": null,
+        "question": "How long must the chip work in the field (years, and the duty cycle and temperature over that life)?"
+      },
+      "power_budget": {
+        "routes": [
+          "ic",
+          "ip"
+        ],
+        "consumers": [
+          "candidate_power_analysis"
+        ],
+        "convention": null,
+        "question": "What is the maximum total power the chip may draw, and under which operating conditions?"
+      }
+    }
   }
 }
