@@ -440,11 +440,11 @@
       "bond_pad_rules": {
         "layers": {
           "pad": [37, 0],
-          "metal_top": [53, 0],
+          "metal_top": [81, 0],
           "guard_ring_mk": [167, 5],
           "probe_mk": [13, 17],
-          "metal_top_label": [53, 10],
-          "source": "https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_pr/blob/9f992d5a9186d1f7820c58f039c484ad35b2edea/rules/klayout/drc/gf180mcu.drc (layer definitions: metaltop 53/0, pad 37/0, guard_ring_mk 167/5, probe_mk 13/17)"
+          "metal_top_label": [81, 10],
+          "source": "https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_pr/blob/9f992d5a9186d1f7820c58f039c484ad35b2edea/rules/klayout/drc/gf180mcu.drc (layer definitions: metal5 81/0, pad 37/0, guard_ring_mk 167/5, probe_mk 13/17; METAL_LEVEL 5LM, this entry's metal_level, sets top_metal = metal5); Metal5_Label 81/10 per the PDK layer table"
         },
         "source": {
           "url": "https://github.com/google/gf180mcu-pdk/tree/de3240d7529a6970437ac3344820aaae7839f215/docs/physical_verification/design_manual",

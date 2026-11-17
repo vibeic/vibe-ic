@@ -92,7 +92,7 @@ def _gds(tmp_path, shift_um=0.0, guard=True):
     layout.dbu = 0.001
     top = layout.create_cell("chip")
     um = lambda v: int(round(v / layout.dbu))
-    pad, metal, ring = layout.layer(37, 0), layout.layer(53, 0), layout.layer(167, 5)
+    pad, metal, ring = layout.layer(37, 0), layout.layer(81, 0), layout.layer(167, 5)
     for i in range(4):
         x = 200 + 75 * i + (shift_um if i == 1 else 0)
         top.shapes(pad).insert(k.Box(um(x), um(60), um(x + 60), um(120)))
@@ -126,3 +126,33 @@ def test_no_guard_ring_marker_leaves_the_guard_ring_clauses_unmeasured(tmp_path)
     status = {r["id"]: r["status"] for r in report["rules"]}
     assert status["PAD.15"] == status["PAD.16"] == "NOT_MEASURED"
     assert report["verdict"] == "NOT_MEASURED"
+
+
+def test_without_a_marker_the_seal_ring_polygon_is_the_guard_ring(tmp_path):
+    k = pytest.importorskip("klayout.db")
+    path = _gds(tmp_path, guard=False)
+    layout = k.Layout(); layout.read(str(path))
+    um = lambda v: int(round(v / layout.dbu))
+    ring = k.Region(k.Box(0, 0, um(1000), um(1000))) - k.Region(k.Box(um(10), um(10), um(990), um(990)))
+    layout.top_cells()[0].shapes(layout.layer(37, 0)).insert(ring)
+    layout.write(str(path))
+    report = B.measure(path, "chip", B.pdk_rules("gf180mcuD"))
+    assert report["guard_ring_source"].startswith("seal-ring")
+    assert report["counts"]["bond_openings"] == 4 and report["verdict"] == "PASS"
+
+
+def test_a_declared_assembly_rule_set_replaces_the_defaults_and_is_named(tmp_path):
+    assembly = {"name": "house X wedge rules", "source": "fixture", "bond": "wedge", "limits": {"PAD.2": 20}}
+    report = B.measure(_gds(tmp_path), "chip", B.pdk_rules("gf180mcuD"), assembly=assembly)
+    rows = {r["id"]: r for r in report["rules"]}
+    assert report["limit_set"]["name"] == "house X wedge rules"
+    assert rows["PAD.2"]["value"] == 20 and rows["PAD.2"]["pdk_default"] == 9 and rows["PAD.2"]["status"] == "FAIL"
+    assert rows["PAD.4"]["status"] == "OBSERVED"
+
+
+def test_a_pdk_without_declared_clauses_keeps_the_row_verdict(tmp_path, monkeypatch):
+    import flow109_package_ready as R
+    notes = []
+    assert R._bond_pads(tmp_path, None, None, None, [], tmp_path / "x.gds", {"PDK": "sky130A"}, None, notes) == []
+    assert "observed only" in notes[0]
+    assert R.observations(tmp_path, {}) == ["SSO not evaluated: no package or bond RLC declared (bare die)"]

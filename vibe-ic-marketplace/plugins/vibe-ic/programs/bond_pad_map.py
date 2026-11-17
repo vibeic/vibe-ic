@@ -75,8 +75,13 @@ def _judged(rule, bond):
                    + " bonding only; the bond type is not declared")
 
 
-def measure(gds, top, rules, *, bond=None):
-    """KLayout region checks of the declared clauses on the final GDS."""
+def measure(gds, top, rules, *, assembly=None):
+    """KLayout region checks of the declared clauses on the final GDS.
+
+    ``assembly``: a declared assembly-house rule set {name, source, bond,
+    limits: {rule id: value}}; its values replace the PDK defaults, as the
+    design manual directs, and the report names the set used.
+    """
     import klayout.db as k
 
     layout = k.Layout()
@@ -94,6 +99,17 @@ def measure(gds, top, rules, *, bond=None):
         return k.Region(cell.begin_shapes_rec(index)).merged() if index is not None else k.Region()
 
     pads, metal_top, guard, probe = (region(n) for n in ("pad", "metal_top", "guard_ring_mk", "probe_mk"))
+    assembly = assembly or {}
+    bond = assembly.get("bond")
+    guard_source = "guard-ring marker"
+    if guard.is_empty():
+        # No marker: the seal ring the flow placed is the ring-shaped pad-layer
+        # polygon that encloses the die centre without covering it.
+        centre = cell.bbox().center()
+        dot = k.Region(k.Box(centre.x, centre.y, centre.x + 1, centre.y + 1))
+        guard = k.Region([p for p in pads.each() if p.holes() and p.bbox().contains(centre)
+                          and k.Region(p).interacting(dot).is_empty()])
+        guard_source = "seal-ring pad-layer polygon (no guard-ring marker)" if not guard.is_empty() else None
     seal = pads.interacting(guard)
     probes = pads.not_interacting(guard).interacting(probe)
     bonds = pads.not_interacting(guard).not_interacting(probe)
@@ -103,7 +119,10 @@ def measure(gds, top, rules, *, bond=None):
               "layers": layers, "counts": {"bond_openings": bonds.count(), "probe_openings": probes.count(),
                                            "seal_ring_openings": seal.count(),
                                            "guard_ring_shapes": guard.count(), "probe_mk_shapes": probe.count()},
-              "bond_type": bond, "rules": []}
+              "bond_type": bond, "guard_ring_source": guard_source,
+              "limit_set": ({"name": assembly["name"], "source": assembly.get("source")} if assembly.get("limits")
+                            else {"name": "PDK design-manual defaults", "source": rules.get("source")}),
+              "rules": []}
     pad_metal = metal_top.interacting(pads)
     checks = {
         "pad_opening_min_um": lambda v: _pairs(layout, bonds.width_check(d(v))),
@@ -123,12 +142,16 @@ def measure(gds, top, rules, *, bond=None):
     needs = {"pad_opening_to_guard_ring_min_um": guard, "pad_opening_to_guard_ring_max_um": guard}
     for rule in rules["rules"]:
         row = {key: rule.get(key) for key in ("id", "section", "kind", "check", "value")}
+        if rule["id"] in (assembly.get("limits") or {}):
+            rule = {**rule, "value": assembly["limits"][rule["id"]], "bond": [bond] if bond else rule.get("bond")}
+            row.update(value=rule["value"], pdk_default=row["value"], limit_from=assembly["name"])
         if rule["check"].startswith("probe_") and probes.is_empty():
             row.update(status="NOT_APPLICABLE", reason="no pad opening is covered by the probe-pad marker")
         elif rule["check"] not in checks:
             row.update(status="NOT_MEASURED", reason="no measurement for this clause")
         elif rule["check"] in needs and needs[rule["check"]].is_empty():
-            row.update(status="NOT_MEASURED", reason="the final GDS carries no guard-ring marker")
+            row.update(status="NOT_MEASURED",
+                       reason="the final GDS carries no guard-ring marker and no ring-shaped seal-ring polygon")
         elif bonds.is_empty() and not rule["check"].startswith("probe_"):
             row.update(status="NOT_MEASURED", reason="the final GDS has no bond opening")
         else:
