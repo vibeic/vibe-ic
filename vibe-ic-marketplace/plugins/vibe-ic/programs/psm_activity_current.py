@@ -72,6 +72,22 @@ def previous_gls_activity(project, corner):
     return None
 
 
+def any_gls_activity(project):
+    """The first native SDF-replayed workload at any corner: its input states bias the
+    on-die capacitance measurement of a corner that has no trace of its own."""
+    if project is None:
+        return None
+    result = Path(project) / "steps/candidate_gate_level_simulation/result.json"
+    if not result.is_file():
+        return None
+    for row in json.loads(result.read_text()).get("native_steps", []):
+        activity = row.get("activity")
+        if (row.get("name") == "Icarus.GLS" and row.get("status") == "PASS" and activity
+                and activity.get("status") == "PASS" and activity.get("scope_verified")):
+            return Path(activity["vcd"]).with_name("activity.json")
+    return None
+
+
 def _finer_vcd(path, coefficient, unit, destination):
     from librelane.steps import StepException
 

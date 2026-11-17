@@ -147,7 +147,9 @@ def test_the_tool_step_converts_the_decap_and_solves_a_reference():
     tcl = (_PLUGIN / "transient_ir.tcl").read_text()
     assert "-decap_cap $::env(VIBEIC_DECAP_CAP)" not in tcl
     assert "sta::capacitance_ui_sta 1.0" in tcl
-    assert tcl.index("VIBEIC_TRANSIENT_REF") < tcl.index("-decap_cap")
+    # In the reported per-net solve, the quasi-static reference comes before the decap.
+    reported = tcl[tcl.index("%OL_CREATE_REPORT transient_ir.rpt"):]
+    assert reported.index("VIBEIC_TRANSIENT_REF") < reported.index("-decap_cap")
 
 
 

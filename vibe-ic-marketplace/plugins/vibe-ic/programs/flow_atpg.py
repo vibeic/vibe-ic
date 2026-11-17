@@ -690,7 +690,9 @@ def _serial_timed_replay(project, directory, *, state, config):
         try:
             result = serial_scan_stil.timed_replay(project, path.parent.parent / ("timed_replay_" + model), path,
                                                    state=state, config=config,
-                                                   context=_context(project, state, config))
+                                                   context=_context(project, state, config),
+                                                   # The stuck-at set is the one every die gets.
+                                                   dump_activity=model == "stuck_at")
         except (StepException, OSError, ValueError) as exc:
             result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
         rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
@@ -702,6 +704,28 @@ def _serial_timed_replay(project, directory, *, state, config):
             metrics[f"stil_timed_replay_{model}_{short}"] = value
         details.append(f"{model}: " + result.get("detail", ""))
     return metrics, steps, " ".join(details)
+
+
+def _scan_mode_power(project, directory, timed_steps, *, state, config, metrics):
+    """Shift and capture power and the worst test-mode droop, from the replay's own switching."""
+    traces = [row["activity"] for row in timed_steps
+              if (row.get("activity") or {}).get("status") == "PASS" and row["activity"].get("scope_verified")]
+    if not traces:
+        return " Scan-shift and capture power: NOT_MEASURED (no replay switching trace at the default corner)."
+    from scan_mode_power import scan_mode_ir
+    found = scan_mode_ir(project, directory / "scan_mode_power", state=state, config=config, activity=traces[0])
+    if found["status"] != "MEASURED":
+        return " Scan-shift and capture power: NOT_MEASURED (" + found["detail"] + ")."
+    for mode, row in found["power"].items():
+        metrics[f"scan_{mode}_power_average_w"] = row["average_w"]
+        metrics[f"scan_{mode}_power_peak_window_w"] = row["peak_window_w"]
+    metrics["scan_test_dynamic_ir_worst_v"] = found["worst_drop_v"]
+    metrics["scan_test_dynamic_ir_worst_pct"] = found["worst_drop_v"] / found["supply_v"] * 100
+    return (f" Test mode at {found['corner']}: "
+            + ", ".join(f"{mode} power {row['average_w'] * 1e3:.3g} mW average, {row['peak_window_w'] * 1e3:.3g} mW "
+                        f"peak window" for mode, row in found["power"].items())
+            + f"; worst dynamic IR {found['worst_drop_v'] * 1e3:.3g} mV on {found['worst_net']}"
+            + (f" during {found['worst_mode']}" if found.get("worst_mode") else "") + ".")
 
 
 def _native_pattern_manifest(project, directory, *, state, config):
@@ -959,6 +983,7 @@ def final_patterns(project, directory, *, state, config):
     ran = report.is_file()
     timed, timed_steps, timed_detail = _serial_timed_replay(project, directory, state=state, config=config)
     metrics.update(timed)
+    scan_detail = _scan_mode_power(project, directory, timed_steps, state=state, config=config, metrics=metrics)
     graded, graded_steps, graded_detail = _production_test_grading(project, directory, state=state, config=config)
     metrics.update(graded)
     if timed.get("stil_timed_replay_errors") and metrics.get("final_pattern_good_machine_errors") is not None:
@@ -990,4 +1015,5 @@ def final_patterns(project, directory, *, state, config):
                              *timed_steps, *graded_steps, *missing],
             "detail": detail + " Native pattern-bench results only;" + export_detail
                       + (" Serial STIL timed replay: " + timed_detail if timed_steps else "")
+                      + scan_detail
                       + " " + graded_detail}

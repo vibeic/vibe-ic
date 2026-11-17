@@ -4277,6 +4277,20 @@
           "limit": null
         },
         {
+          "metric": "dynamic_ir_vectorless_bound",
+          "native_metrics": [
+            "ir__drop__dynamic_vectorless_bound__worst__pct"
+          ],
+          "reason": "Vectorless dynamic IR: every non-clock pin toggles once per clock cycle and every instance draws its cycle charge in the same time step, on the vector run's capacitance. It needs no simulation vectors. Reported; a documents-declared dynamic budget is the only limit."
+        },
+        {
+          "metric": "droop_aware_timing",
+          "native_metrics": [
+            "droop_aware_timing_covered"
+          ],
+          "reason": "At the slowest characterized corner, with the pads at the declared minimum supply, each instance's worst supply (pad less its dynamic droop and ground bounce) is compared with the slowest characterized Liberty voltage. At or above it the existing slow-corner timing covers the droop; below it, timing at the instance voltage needs re-characterized corners and is NOT_MEASURED, with the pad supply floor that would restore coverage."
+        },
+        {
           "metric": "ir__drop__worst__pct",
           "native_metrics": [
             "ir__drop__worst__pct"

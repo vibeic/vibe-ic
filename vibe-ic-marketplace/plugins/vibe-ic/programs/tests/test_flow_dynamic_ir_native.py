@@ -112,8 +112,12 @@ def test_native_transient_missing_net_result_stays_unmeasured(tmp_path, monkeypa
     monkeypatch.setattr(native.OpenROADStep, 'run', lambda *args, **kwargs: ({}, {}))
     monkeypatch.setattr(dynamic, 'derive_period_ns', lambda path: (20, 'sdc_create_clock'))
     (tmp_path / 'transient_ir.rpt').write_text('No dynamic solve output.\n')
-    with pytest.raises(StepException, match='NOT_MEASURED.*no dynamic IR line'):
-        step.run({DesignFormat.SPEF: {'nominal': 'selected.spef'}})
+    # Without a gate-level trace there is no dynamic measurement to miss: it is NOT_MEASURED
+    # with that reason, and no dynamic figure is published.
+    _, metrics = step.run({DesignFormat.SPEF: {'nominal': 'selected.spef'}})
+    record = json.loads((tmp_path / 'transient_ir.json').read_text())
+    assert record['verdict'] == 'NOT_MEASURED' and 'no gate-level trace' in record['reason']
+    assert not any(key.startswith('vibeic__ir_dynamic__drop__worst') for key in metrics)
 
 
 @pytest.mark.parametrize('declared_vdd', [None, ['supply_from_tool']])
@@ -136,8 +140,9 @@ def test_native_report_names_supply_nets_when_config_uses_tool_defaults(tmp_path
     report = fixture.read_text().replace('VDD', 'supply_from_tool').replace('VSS', 'ground_from_tool')
     (tmp_path / 'transient_ir.rpt').write_text(report)
     _, metrics = step.run({DesignFormat.SPEF: {'nominal': 'selected.spef'}})
-    assert float(metrics['vibeic__ir_dynamic__drop__worst__net:supply_from_tool']) == pytest.approx(.0146)
-    assert float(metrics['vibeic__ir_dynamic__drop__worst__net:ground_from_tool']) == pytest.approx(.0165)
-    assert metrics['vibeic__ir_dynamic__scaled_static_bound'] == 1
+    # A quasi-static vectorless solve is a static drop times a constant, not dynamic IR:
+    # without a trace nothing is published as dynamic, whatever nets the tool named.
+    assert not any(key.startswith('vibeic__ir_dynamic__drop__worst') for key in metrics)
+    assert metrics['vibeic__ir_dynamic__scaled_static_bound'] == 0
     record = json.loads((tmp_path / 'transient_ir.json').read_text())
-    assert record['nets_analysed'] == ['ground_from_tool', 'supply_from_tool']
+    assert record['verdict'] == 'NOT_MEASURED' and record['per_net'] == {}

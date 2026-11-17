@@ -52,8 +52,22 @@ def after_initial_reset(project, activity, destination):
     begin = max(row['release'] for row in records)
     if end is None or end <= begin:
         raise StepException('NOT_MEASURED: input-declared reset release leaves no operating activity')
+    rebase(waveform, begin, None, destination)
+    interval = {'kind': 'after_input_declared_initial_reset_release', 'source_vcd': str(waveform),
+                'source_timescale': vcd_header(waveform, activity['scope'])[0],
+                'begin_tick': begin, 'end_tick': end,
+                'reset_releases': {row['name']: row['release'] for row in records},
+                'declarations': declarations, 'bench': activity.get('tb')}
+    return dict(activity, vcd=str(destination), analysis_interval=interval)
+
+
+def rebase(waveform, begin, end, destination):
+    """Write the trace from tick `begin` (to `end`, else the end) with time starting at 0.
+
+    The first timestamp carries every signal's value at `begin`, so the cut starts from
+    the native state, not from unknowns."""
     header, widths = [], {}
-    with waveform.open() as stream:
+    with Path(waveform).open() as stream:
         for line in stream:
             header.append(line)
             words = line.split()
@@ -61,12 +75,13 @@ def after_initial_reset(project, activity, destination):
                 widths[words[3]] = int(words[2])
             if words[:1] == ['$enddefinitions']:
                 break
-    destination = Path(destination)
     snapshot = {}
     started = False
-    with destination.open('w') as output:
+    with Path(destination).open('w') as output:
         output.write(''.join(header))
-        for tick, updates in vcd_changes(waveform, set(widths)):
+        for tick, updates in vcd_changes(Path(waveform), set(widths)):
+            if end is not None and tick > end:
+                break
             if tick <= begin:
                 snapshot.update(updates)
                 continue
@@ -81,9 +96,3 @@ def after_initial_reset(project, activity, destination):
             output.write(f'#{tick - begin}\n')
             for tag, value in updates.items():
                 output.write((value + tag if widths[tag] == 1 else 'b' + value + ' ' + tag) + '\n')
-    interval = {'kind': 'after_input_declared_initial_reset_release', 'source_vcd': str(waveform),
-                'source_timescale': vcd_header(waveform, activity['scope'])[0],
-                'begin_tick': begin, 'end_tick': end,
-                'reset_releases': {row['name']: row['release'] for row in records},
-                'declarations': declarations, 'bench': activity.get('tb')}
-    return dict(activity, vcd=str(destination), analysis_interval=interval)
