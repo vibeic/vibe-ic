@@ -28,6 +28,8 @@ from flow_ppa_variants import (L2_SETTINGS, MAX_UTIL, RECOVERY, SAMPLE_SEED, SIZ
 
 ENTRY = Path(__file__).with_name("vibe_ic_one_shot_runner.py")
 OVERRIDES = Path("work/flow/native_overrides.json")
+#: Set in a search trial's environment; full-run-only observations skip there.
+SEARCH_TRIAL = "VIBEIC_PPA_SEARCH_TRIAL"
 METRICS = {
     "Cells": "design__instance__count", "Area (um2)": "design__instance__area",
     "Core (um2)": "design__core__area", "Die (um2)": "design__die__area",
@@ -91,7 +93,7 @@ def run_variant(project, output, variant, cpus, flow_args, ppa_level=0, *, entry
         (destination / OVERRIDES).write_text(json.dumps(overrides, indent=2) + "\n")
         command = [sys.executable, str(ENTRY),
                    str(destination), *flow_args, "--ppa-level", str(entry_level)]
-        environment = {**os.environ, "_OPENLANE_MAX_CORES": str(cpus)}
+        environment = {**os.environ, "_OPENLANE_MAX_CORES": str(cpus), SEARCH_TRIAL: name}
         environment.setdefault("OMP_NUM_THREADS", str(cpus))
         with (output / (name + ".log")).open("w") as log:
             with subprocess.Popen(command, cwd=destination, env=environment,

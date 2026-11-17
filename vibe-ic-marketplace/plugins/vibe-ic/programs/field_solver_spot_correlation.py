@@ -1,18 +1,26 @@
 """Observe kpex/FasterCap capacitance against OpenRCX on routed core nets.
 
-Input JSON names def, spef, lefs, map, pdk, out and halo_um. No accuracy
-limit is assumed. The geometry clip omits cell internals and distant coupling.
+Step 93 reads this after OpenROAD.RCX (``observe``); the CLI takes a JSON
+naming def, spef (one path or {corner: path}), lefs, map, pdk, out and halo_um.
+Every shape of the sampled net carries its name, so pieces joined only through
+a cell pin are still one conductor. No accuracy limit is assumed. The clip
+omits cell internals and coupling beyond the halo.
 """
 import csv
+import glob
 import json
-import re
 import os
+import re
+import shutil
 import signal
-import sys
 import subprocess
+import sys
 import time
 from pathlib import Path
-import klayout.db as kdb
+
+#: Execution budget per solved net (all nets run concurrently); not a limit.
+SOLVER_SECONDS = 1200
+
 
 def spef_totals(path):
     names, totals, scale = {}, {}, 1.0
@@ -51,6 +59,7 @@ def layer_map(path):
     return {(nets[k]): labels[k] for k in nets if k in labels}
 
 def load(def_path, lefs, mapfile, cfg):
+    import klayout.db as kdb
     opt = kdb.LoadLayoutOptions()
     c = opt.lefdef_config
     c.dbu = 1 / int(re.search(r'UNITS DISTANCE MICRONS (\d+)', Path(def_path).read_text())[1]); c.read_lef_with_def = False; c.lef_files = lefs; c.map_file = mapfile
@@ -61,6 +70,7 @@ def load(def_path, lefs, mapfile, cfg):
     return ly
 
 def core_bbox(path, dbu):
+    import klayout.db as kdb
     text = Path(path).read_text()
     units = int(re.search(r"UNITS DISTANCE MICRONS (\d+)", text)[1])
     rows = re.findall(r"^ROW\s+\S+\s+\S+\s+(-?\d+)\s+(-?\d+)\s+\S+\s+DO\s+(\d+)\s+BY\s+(\d+)\s+STEP\s+([\d.]+)\s+([\d.]+)", text, re.M)
@@ -75,23 +85,49 @@ def core_bbox(path, dbu):
 
 
 def fastercap_total(path, net):
+    """Total capacitance of every conductor carrying the net's name: the sum of
+    its block of the Maxwell matrix (pieces joined only through a cell pin are
+    one electrical node, so their mutual terms cancel), with the conductor count."""
     with path.open() as stream:
         rows = list(csv.reader(stream, delimiter=';'))
-    for index, name in enumerate(rows[0]):
-        if re.fullmatch(r'g\d+_' + re.escape(net), name):
-            return float(rows[index + 1][index]) * 1e15
-    raise ValueError(f"FasterCap matrix has no conductor {net}")
+    mine = [i for i, name in enumerate(rows[0]) if re.fullmatch(r'g\d+_' + re.escape(net), name)]
+    if not mine:
+        raise ValueError(f"FasterCap matrix has no conductor {net}")
+    return sum(float(rows[i + 1][j]) for i in mine for j in mine) * 1e15, len(mine)
 
 
-def main():
-    cfg = json.loads(Path(sys.argv[1]).read_text())
+def solver_not_converged(directory):
+    """FasterCap's own non-convergence message, if any: it keeps going after
+    GMRES stalls, so an exit code of 0 alone does not mean a converged solve."""
+    for path in Path(directory).rglob('*FasterCap_Output.txt'):
+        found = re.search(r'Error: not converging[^\n]*', path.read_text(errors='replace'))
+        if found:
+            return re.sub(r'\s+', ' ', found[0]).strip()
+    return None
+
+
+def _inside_point(poly):
+    import klayout.db as kdb
+    centre = poly.bbox().center()
+    if poly.inside(centre):
+        return centre
+    return next(kdb.Region(poly).decompose_trapezoids_to_region().each()).bbox().center()
+
+
+def correlate(cfg):
+    """Pick the largest, median and largest clock net wholly inside the core rows,
+    solve each clip with kpex/FasterCap concurrently and compare with every
+    OpenRCX corner SPEF."""
+    import klayout.db as kdb
     out = Path(cfg['out']).resolve(); out.mkdir(parents=True, exist_ok=True)
-    totals = spef_totals(cfg['spef'])
+    spefs = cfg['spef'] if isinstance(cfg['spef'], dict) else {'nom': cfg['spef']}
+    corners = {corner: spef_totals(path) for corner, path in sorted(spefs.items())}
+    reference = next((c for c in corners if c.startswith('nom')), next(iter(corners)))
+    totals = corners[reference]
     clocks = def_clock_nets(cfg['def'])
-    t = time.time(); ly = load(cfg['def'], cfg['lefs'], cfg['map'], cfg); print('load', time.time()-t)
+    ly = load(cfg['def'], cfg['lefs'], cfg['map'], cfg)
     top = ly.top_cell()
     labels = layer_map(cfg['map'])
-    print('labels', labels)
     netshapes = {}
     for li in ly.layer_indexes():
         info = ly.get_info(li)
@@ -104,18 +140,18 @@ def main():
               and all(poly is not None and (core & poly.bbox()) == poly.bbox() for _, poly in netshapes[n])}
     if not caps:
         raise ValueError('No positive-capacitance routed net lies wholly inside the core rows')
-    print('nets with shapes', len(netshapes), 'signal with cap', len(caps))
     ranked = sorted(caps, key=caps.get)
     picks = {'largest': ranked[-1], 'median': ranked[len(ranked)//2]}
     clk = [n for n in ranked if n in clocks]
     if clk: picks['clock'] = clk[-1]
-    print(picks, {k: caps[v] for k, v in picks.items()})
-    print('clock nets', len(clocks))
-    results = {'picks': picks, 'core_bbox_um': str(core.to_dtype(ly.dbu)),
-               'halo_um': cfg['halo_um'], 'observations': {},
-               'method': 'FasterCap Maxwell-matrix diagonal versus OpenRCX D_NET total; routing only, no cell internals; neighbor geometry clipped at halo; no accuracy limit'}
-    (out/'picks.json').write_text(json.dumps(results, indent=2)+'\n')
+    results = {'picks': picks, 'core_bbox_um': str(core.to_dtype(ly.dbu)), 'halo_um': cfg['halo_um'],
+               'reference_corner': reference, 'spef': {k: str(v) for k, v in spefs.items()},
+               'observations': {},
+               'method': 'FasterCap Maxwell-matrix block of the net versus OpenRCX D_NET total per RC corner; '
+                         'routing only, no cell internals; neighbor geometry clipped at the halo; no accuracy limit'}
     halo = int(round(cfg['halo_um'] / ly.dbu))
+    budget = cfg.get('timeout_seconds', SOLVER_SECONDS)
+    running = {}
     for role, net in picks.items():
         if role not in cfg.get("roles", picks):
             continue
@@ -129,38 +165,101 @@ def main():
             r = kdb.Region(top.begin_shapes_rec(li)) & foot
             if r.is_empty(): continue
             cc.shapes(clip.layer(info.layer, info.datatype)).insert(r)
-        li, poly = next((li, p) for li, p in netshapes[net] if p is not None)
-        info = ly.get_info(li); lab = labels[(info.layer, info.datatype)]
-        c = poly.bbox().center()
         safe = re.sub(r'[^A-Za-z0-9_]', '_', net)
-        cc.shapes(clip.layer(*lab)).insert(kdb.Text(safe, kdb.Trans(c)))
+        for li, poly in netshapes[net]:
+            info = ly.get_info(li)
+            cc.shapes(clip.layer(*labels[(info.layer, info.datatype)])).insert(
+                kdb.Text(safe, kdb.Trans(_inside_point(poly))))
         path = out / f'{role}.gds'; clip.write(str(path))
-        record = {'net': net, 'openrcx_ff': caps[net], 'status': 'NOT_MEASURED'}
+        record = {'net': net, 'openrcx_ff': {c: corners[c].get(net) for c in corners},
+                  'labelled_shapes': len(netshapes[net]), 'status': 'NOT_MEASURED'}
         results['observations'][role] = record
         command = ['kpex', '--pdk', cfg['pdk'], '--gds', str(path), '--cell', 'TOP',
-                   '--fastercap', '--threads', '1', '--out_dir', str(out/role)]
+                   '--fastercap', '--threads', str(cfg.get('threads', 1)), '--out_dir', str(out/role)]
         record['command'] = command
-        try:
-            with (out/f'{role}.log').open('w') as stream:
-                process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
-                                           cwd=out, start_new_session=True)
-                try:
-                    process.wait(timeout=cfg.get('timeout_seconds', 60))
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-                    raise
-                run = process
-            record['exit_code'] = run.returncode
-            matrices = list((out/role).rglob('*FasterCap_Result_Matrix_Avg.csv'))
-            if run.returncode == 0 and len(matrices) == 1:
-                record['fastercap_ff'] = fastercap_total(matrices[0], safe)
-                record['ratio'] = record['fastercap_ff'] / caps[net]
-                record['matrix'] = str(matrices[0])
-                record['status'] = 'OBSERVED'
-        except subprocess.TimeoutExpired:
-            record['detail'] = 'Field solver exceeded the time bound; no capacitance reported.'
-        (out/'correlation.json').write_text(json.dumps(results, indent=2)+'\n')
+        stream = (out/f'{role}.log').open('w')
+        running[role] = (subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
+                                          cwd=out, start_new_session=True), stream, safe, time.time())
+    deadline, ended = time.time() + budget, {}
+    while len(ended) < len(running) and time.time() < deadline:
+        ended.update({role: time.time() for role, (process, *_) in running.items()
+                      if role not in ended and process.poll() is not None})
+        time.sleep(1)
+    for role, (process, stream, safe, started) in running.items():
+        record = results['observations'][role]
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            record['detail'] = f'Field solver exceeded the {budget} s execution budget; no capacitance reported.'
+        stream.close()
+        record['exit_code'] = process.returncode
+        record['solver_seconds'] = round(ended.get(role, time.time()) - started, 1)
+        matrices = list((out/role).rglob('*FasterCap_Result_Matrix_Avg.csv'))
+        stalled = solver_not_converged(out/role)
+        if stalled:
+            record['detail'] = f'FasterCap did not converge ({stalled}); no capacitance reported.'
+        elif process.returncode == 0 and len(matrices) == 1:
+            value, count = fastercap_total(matrices[0], safe)
+            record.update(fastercap_ff=value, solver_conductors=count, matrix=str(matrices[0]), status='OBSERVED',
+                          ratio={c: value / v for c, v in record['openrcx_ff'].items() if v})
+        elif 'detail' not in record:
+            record['detail'] = f'kpex exited {process.returncode} with {len(matrices)} result matrices.'
+    measured = [r for r in results['observations'].values() if r['status'] == 'OBSERVED']
+    results['ratio_spread'] = {c: [min(r['ratio'][c] for r in measured if c in r['ratio']),
+                                   max(r['ratio'][c] for r in measured if c in r['ratio'])]
+                               for c in corners if any(c in r['ratio'] for r in measured)}
+    (out/'correlation.json').write_text(json.dumps(results, indent=2)+'\n')
+    return results
+
+
+def observe(directory, config, *, project=None):
+    """Step-93 report reader: field-solver spot correlation of the final OpenRCX
+    SPEFs as an observation. It never changes the step verdict."""
+    directory = Path(directory)
+    reason, results, started = None, None, time.perf_counter()
+    from flow_explore import SEARCH_TRIAL
+    if os.environ.get(SEARCH_TRIAL):
+        return {'observations': [{'metric': 'field_solver_spot_correlation', 'limit': None, 'operator': None,
+                                  'status': 'NOT_MEASURED', 'reason': 'Not run in a search trial.', 'values': {}}],
+                'detail': 'Field-solver correlation not run in a search trial.'}
+    try:
+        state = json.loads((directory / 'state_out.json').read_text())
+        pdk = config.get('PDK')
+        root = Path(str(config.get('PDK_ROOT') or '')) / str(pdk)
+        maps = ([config['KLAYOUT_DEF_LAYER_MAP']] if config.get('KLAYOUT_DEF_LAYER_MAP')
+                else sorted(glob.glob(str(root / 'libs.tech/klayout/tech/*.map'))))
+        tech = config.get('TECH_LEFS') or {}
+        lefs = [next((v for k, v in tech.items() if k.startswith('nom')), next(iter(tech.values()), None)),
+                *(config.get('CELL_LEFS') or []), *(config.get('PAD_LEFS') or []),
+                *(config.get('EXTRA_LEFS') or []), *(config.get('MACRO_LEFS') or [])]
+        if not state.get('def') or not isinstance(state.get('spef'), dict) or not state['spef']:
+            reason = 'OpenROAD.RCX left no DEF or corner SPEF.'
+        elif shutil.which('kpex') is None:
+            reason = 'kpex is not installed in this image.'
+        elif len(maps) != 1 or not lefs[0]:
+            reason = f'No single KLayout DEF layer map or technology LEF for {pdk}.'
+        else:
+            results = correlate({'def': state['def'], 'spef': state['spef'], 'lefs': [l for l in lefs if l],
+                                 'map': maps[0], 'pdk': pdk, 'halo_um': 2,
+                                 # The thread count the step gives its other native tools.
+                                 'threads': int(os.environ.get('_OPENLANE_MAX_CORES') or 1),
+                                 'out': str(directory.parent / 'field_solver_correlation')})
+    except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
+        reason = f'Field-solver correlation could not run: {exc}'
+    measured = results and any(r['status'] == 'OBSERVED' for r in results['observations'].values())
+    observation = {'metric': 'field_solver_spot_correlation', 'limit': None, 'operator': None,
+                   'status': 'OBSERVED' if measured else 'NOT_MEASURED',
+                   'reason': reason or 'kpex/FasterCap on a routing-only clip of representative core nets '
+                                       'versus the final OpenRCX SPEF at each RC corner; observation, no limit.',
+                   'values': results or {}}
+    report = directory.parent / 'field_solver_correlation' / 'correlation.json'
+    return {'observations': [observation], 'reports': [str(report)] if report.is_file() else [],
+            'detail': '' if measured else f'Field-solver correlation NOT_MEASURED: {observation["reason"]}',
+            'tool_seconds': time.perf_counter() - started}
+
+
+def main():
+    correlate(json.loads(Path(sys.argv[1]).read_text()))
 
 
 if __name__ == '__main__':
