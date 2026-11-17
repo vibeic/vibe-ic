@@ -1792,6 +1792,8 @@ def run_fault(
     json_out: "Path | str | None" = None,
     bypassing: list[str] | None = None,
     capture_reset_level: int | None = None,
+    liberty_paths: "list[str] | tuple" = (),
+    vector_budget: int | None = None,
 ) -> tuple[int, dict]:
     """Run Fault cut+atpg in the Docker container. Returns (exit, report_dict).
 
@@ -2054,10 +2056,31 @@ def run_fault(
     # decision, and unconditional is WRONG in the synchronous case — it is the
     # exact defect v1.8.43 fixed. Corrected here.
     _bypass_name, _bypass_note = _atpg_reset_bypass_name(Path(cut_abs), reset, clock)
+    atpg_cut_rel = (async_obs or {}).get("atpg_netlist", cut_out)
+    fault_model = "net (each site forced through its instance port)"
+    reset_in_capture = None
+    if liberty_paths:
+        # Branch faults: every instance input pin on its own wire, so a site is
+        # that pin alone, not the whole net (Icarus collapses ports into nets).
+        import production_test_fault_grade as grader
+        logic = grader.liberty_logic(liberty_paths)
+        active_text = (project / atpg_cut_rel).read_text()
+        branched, _branches = grader.branch_netlist(active_text, _first_module_name(active_text), logic)
+        atpg_cut_rel = str(Path(cut_out).with_name(Path(cut_out).stem + "_branched.v"))
+        (project / atpg_cut_rel).write_text(branched)
+        cut_abs = f"/work/{atpg_cut_rel}"
+        fault_model = f"branch ({len(_branches)} instance input pins on their own wires)"
+        if reset and capture_reset_level is not None:
+            reached = grader.asynchronous_pins_reached((project / netlist_rel).read_text(),
+                                                       _first_module_name((project / netlist_rel).read_text()),
+                                                       reset.strip(), logic)
+            reset_in_capture = ("free: the reset reaches no asynchronous pin of a sequential cell" if not reached
+                                else "held: the reset reaches asynchronous pins " + ", ".join(reached[:5]))
     normal_fixed = {}
-    if capture_reset_level is not None and _bypass_name == _ATPG_NO_RESET_BYPASS:
+    if (capture_reset_level is not None and _bypass_name == _ATPG_NO_RESET_BYPASS
+            and not (reset_in_capture or "").startswith("free")):
         import transition_fault_atpg_run as tdf
-        active_cut = project / (async_obs or {}).get("atpg_netlist", cut_out)
+        active_cut = project / atpg_cut_rel
         _top, primary_inputs, _outputs, _pairs = tdf.parse_cut_ports(active_cut.read_text())
         if any(name.lstrip("\\") == reset.strip().lstrip("\\") for name, _ in primary_inputs):
             normal_fixed[reset.strip()] = capture_reset_level
@@ -2071,6 +2094,8 @@ def run_fault(
     generation_target = min_coverage
     if generation_target is not None:
         atpg_cmd += ["-m", str(generation_target)]
+    if vector_budget is not None:
+        atpg_cmd += ["--ceiling", str(vector_budget)]
     atpg_cmd += [
         "-o", f"/work/{tv_out}",
         "--output-coverage-metadata", f"/work/{cov_out}",
@@ -2303,6 +2328,10 @@ def run_fault(
             "generation_stop_source": "declared target" if generation_target is not None else "Fault tool default; stop condition only",
             "missing_document_targets": ["stuck_at_coverage_pct"] if min_coverage is None else [],
             "bypassed_inputs": list(bypassing or []),
+            "atpg_fault_model": fault_model,
+            "atpg_netlist": atpg_cut_rel,
+            "reset_in_capture": reset_in_capture,
+            "vector_budget": vector_budget,
             "stuck_at_ge_target": None if min_coverage is None or not measured else coverage_ratio >= min_coverage,
             "atpg_exit": ec,
             # Retry history + crash classification, so a consumer can tell "the
@@ -2381,7 +2410,7 @@ def run_fault(
                         _activation_lib = _localise_mounted_paths(
                             _activation_lib, project, pdk_dir)
                     output_activation_recovery = activation.recover(
-                        project, cut_rel=cut_out, tv_rel=tv_out,
+                        project, cut_rel=atpg_cut_rel, tv_rel=tv_out,
                         coverage_rel=cov_out, liberty=_activation_lib,
                         cell_model=eff_cell_model, clock=clock,
                         target=generation_target,
@@ -2541,6 +2570,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-transition", action="store_true",
                    help="Skip the transition (at-speed) fault-model pass "
                         "entirely (stuck-at only).")
+    p.add_argument("--liberty", action="append", default=[],
+                   help="Liberty of the netlist's cells: generate for branch faults and decide whether the reset may be free in capture.")
+    p.add_argument("--vector-budget", type=int, default=None,
+                   help="Run budget: random vectors Fault may generate before compaction (passed as --ceiling).")
     p.add_argument("--bypassing", action="append", default=[],
                    help="Pass a documented fixed input, NAME=0 or NAME=1, to native Fault; repeat for multiple inputs.")
     p.add_argument("--tv-count", type=int, default=100,
@@ -2593,6 +2626,8 @@ def main(argv: list[str] | None = None) -> int:
         dff_cells_override=args.dff_cells,
         json_out=json_path,
         bypassing=args.bypassing,
+        liberty_paths=args.liberty,
+        vector_budget=args.vector_budget,
         capture_reset_level=args.capture_reset_level,
     )
 

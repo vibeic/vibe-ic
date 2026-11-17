@@ -329,3 +329,49 @@ def test_flip_flop_outputs_read_their_group_pins(tmp_path):
 """)
     reads = grader.liberty_logic([lib])["DFF"]["reads"]["Q"]
     assert reads == {"CLK", "D", "RN"}
+
+
+RESET_LOGIC = {
+    "NOR2": {"outputs": {"ZN"}, "asynchronous_inputs": set()},
+    "BUF": {"outputs": {"Z"}, "asynchronous_inputs": set()},
+    "SDFF": {"outputs": {"Q"}, "asynchronous_inputs": set()},            # synchronous scan flop
+    "DFFR": {"outputs": {"Q"}, "asynchronous_inputs": {"RN"}},           # asynchronous reset pin
+}
+
+
+def _reset_netlist(body):
+    return f"module chip (clk, rst, d, q);\n  input clk;\n  input rst;\n  input d;\n  output q;\n{body}endmodule\n"
+
+
+def test_a_synchronous_reset_reaches_no_asynchronous_pin():
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  NOR2 g0 (.A1(r1), .A2(d), .ZN(n));\n"
+                             "  SDFF f0 (.D(n), .CLK(clk), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == []
+
+
+def test_an_asynchronous_reset_flop_keeps_the_reset_constrained():
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  DFFR f0 (.D(d), .CLK(clk), .RN(r1), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == ["f0.RN"]
+
+
+def test_a_reset_reaching_one_asynchronous_pin_among_synchronous_gates_keeps_the_constraint():
+    netlist = _reset_netlist("  NOR2 g0 (.A1(rst), .A2(d), .ZN(n));\n  SDFF f0 (.D(n), .CLK(clk), .Q(q0));\n"
+                             "  SDFF f1 (.D(rst), .CLK(clk), .Q(s));\n  DFFR f2 (.D(d), .CLK(clk), .RN(s), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == ["f2.RN"]   # through a flop too
+
+
+def test_liberty_marks_clear_and_preset_pins_asynchronous(tmp_path):
+    pytest.importorskip("libparse")
+    lib = tmp_path / "cells.lib"
+    lib.write_text("""library (t) {
+  cell (DFFRS) {
+    ff ("IQ", "IQN") { clocked_on : "CLK"; next_state : "D"; clear : "!RN"; preset : "!SETN"; }
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RN) { direction : input; }
+    pin (SETN) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+}
+""")
+    assert grader.liberty_logic([lib])["DFFRS"]["asynchronous_inputs"] == {"RN", "SETN"}

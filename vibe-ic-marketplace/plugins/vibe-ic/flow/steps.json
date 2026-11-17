@@ -3949,7 +3949,7 @@
           "native_metrics": [
             "final_test_pattern_coverage"
           ],
-          "reason": "Fault's raw stuck-at fault coverage on the full-scan cut model, observed. Fault forces each site through the instance port, which Icarus collapses into the connected net, so its pin sites grade net faults, not branch faults. The declared stuck-at test-coverage target is judged once, on the production test set (branch faults on every input pin), by the final test-pattern replay row."
+          "reason": "Fault's raw stuck-at fault coverage on the full-scan cut model, observed. When the cells' Liberty is known, Fault generates and grades on a copy of the cut with every instance input pin on its own wire, so its sites are branch faults (the production grading's model); otherwise they are net faults. Untestable faults stay in its denominator. The declared stuck-at test-coverage target is judged once, on the production test set, by the final test-pattern replay row."
         }
       ],
       "milestone": "volume",

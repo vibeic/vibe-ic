@@ -383,7 +383,7 @@ def liberty_logic(liberty_paths):
         for cell in ([library] if library.id == "cell" else library.children):
             if cell.id != "cell":
                 continue
-            inputs, outputs, texts, functions, pin_texts, groups = set(), set(), [], {}, {}, []
+            inputs, outputs, texts, functions, pin_texts, groups, asynchronous = set(), set(), [], {}, {}, [], []
             stack = list(cell.children)
             while stack:
                 node = stack.pop()
@@ -393,6 +393,8 @@ def liberty_logic(liberty_paths):
                         group = [str(attr.value) for attr in node.children if hasattr(attr, "value")]
                         texts += group
                         groups.append(({str(arg).strip('"') for arg in node.args}, group))
+                        asynchronous += [str(attr.value) for attr in node.children
+                                         if hasattr(attr, "value") and attr.id in ("clear", "preset")]
                     continue
                 if node.id != "pin":
                     continue
@@ -423,7 +425,8 @@ def liberty_logic(liberty_paths):
                 "constant_outputs": {pin: int(text) for pin, text in functions.items() if text in ("0", "1")},
                 "buffer_outputs": {pin: text for pin, text in functions.items() if text in inputs},
                 "unread_inputs": inputs - read,
-                "reads": reads}
+                "reads": reads,
+                "asynchronous_inputs": tokens(asynchronous) & inputs}
     return cells
 
 
@@ -431,6 +434,39 @@ def _reads(info, output, pin):
     """Whether the Liberty function of `output` reads input `pin` (unknown: assume it does)."""
     reads = info.get("reads")
     return reads is None or output not in reads or pin in reads[output]
+
+
+def asynchronous_pins_reached(netlist_text, top, port, logic):
+    """Asynchronous set/reset pins (Liberty `clear`/`preset` of a flip-flop or
+    latch) that `port` reaches through any cell of the netlist, sequential cells
+    included. Every input is assumed to reach every output of its cell, so the
+    answer can only err towards finding a pin."""
+    import sdf_gate_sim as native
+
+    _ports, body = top_ports(netlist_text, top)
+    loads, outputs_of = {}, {}
+    for statement in native._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        name, info = statement[2].lstrip("\\").strip(), logic.get(statement[1], {})
+        connections = [(pin.lstrip("\\"), net.strip()) for pin, net in native._CONN_RE.findall(statement[3])]
+        outs = [net for pin, net in connections if pin in info.get("outputs", ())]
+        for pin, net in connections:
+            if pin not in info.get("outputs", ()) and net:
+                loads.setdefault(net, []).append((name, pin, statement[1], outs))
+    for left, right in re.findall(r"assign\s+(\\\S+|[\w\[\]$]+)\s*=\s*(\\\S+|[\w\[\]$]+)\s*;", body):
+        loads.setdefault(right.strip(), []).append((None, None, None, [left.strip()]))
+    reached, seen, stack = [], set(), [port]
+    while stack:
+        net = stack.pop()
+        if net in seen:
+            continue
+        seen.add(net)
+        for name, pin, cell, outs in loads.get(net, []):
+            if cell is not None and pin in logic.get(cell, {}).get("asynchronous_inputs", ()):
+                reached.append(f"{name}.{pin}")
+            stack.extend(outs)
+    return sorted(set(reached))
 
 
 def structural_classes(netlist_text, top, faults, logic, chain_cells):

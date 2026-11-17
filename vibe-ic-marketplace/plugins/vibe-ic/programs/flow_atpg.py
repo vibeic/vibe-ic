@@ -339,6 +339,11 @@ def transition(project, directory, *, state, config, canonical_report=True):
     return result
 
 
+# Run budget, not a limit: random vectors Fault may generate on the branch-wired
+# cut before its compaction keeps the ones that detect something.
+BRANCH_FAULT_VECTOR_BUDGET = 3000
+
+
 def _stuck_at_status(returncode, data, valid):
     """Row-74 verdict of fault_atpg_run: a declared target only sets Fault's
     generation stop, so coverage below it is not a tool failure; a tool error is."""
@@ -412,6 +417,14 @@ def stuck_at(project, directory, *, state, config):
              "--bypassing", chain["scan_in"] + "=0"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
+    try:
+        # Generate for branch faults (the production grading's fault model) and
+        # free the reset in capture only where the netlist shows it is synchronous.
+        for library in _atpg_libraries(config, state["nl"]):
+            argv += ["--liberty", library]
+        argv += ["--vector-budget", str(BRANCH_FAULT_VECTOR_BUDGET)]
+    except _LibrarySelectionError:
+        pass
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
     if report.is_file():
