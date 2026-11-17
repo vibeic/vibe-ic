@@ -372,20 +372,23 @@ class WellSoftConnections(Step):
         from _klayout_launch import find_engine
         from pdk_family_identity import canonical_entry
 
-        if not self.config["PDK"].startswith("gf180mcu"):
-            raise StepException("NOT_MEASURED: the native soft-connection engine supports only the GF180 LVS deck")
+        ihp = self.config["PDK"] == "ihp-sg13g2"
+        if not self.config["PDK"].startswith("gf180mcu") and not ihp:
+            raise StepException("NOT_MEASURED: the native soft-connection engine supports GF180 and IHP SG13G2 LVS decks")
         engine = find_engine("lvs_softcheck", "softcheck.py")
         _, entry = canonical_entry(self.config["PDK"], exact_distribution=True)
         deck = entry.get("klayout_lvs_deck")
         parameters = (entry.get("native_gds_lvs") or {}).get("parameters", {})
-        if engine is None or not deck or not parameters.get("metal_level") or not parameters.get("metal_top"):
-            raise StepException("NOT_MEASURED: the GF180 soft-connection engine, LVS deck or metal stack is unavailable")
+        if engine is None or not deck or (not ihp and (not parameters.get("metal_level") or not parameters.get("metal_top"))):
+            raise StepException("NOT_MEASURED: the native soft-connection engine, LVS deck or metal stack is unavailable")
         root = Path(self.step_dir).resolve()
         report = root / "softcheck.json"
+        options = (["--pdk", "ihp-sg13g2"] if ihp else
+                   ["--metal-level", parameters["metal_level"], "--metal-top", parameters["metal_top"]])
         process = Commands(root).run(["python3", engine, "--gds", state_in[DesignFormat.GDS],
             "--cell", self.config["DESIGN_NAME"], "--out", report,
             "--deck", Path(str(self.config["PDK_ROOT"])) / self.config["PDK"] / deck,
-            "--metal-level", parameters["metal_level"], "--metal-top", parameters["metal_top"]])
+            *options])
         try:
             measured = json.loads(report.read_text())
         except (OSError, ValueError) as exc:
