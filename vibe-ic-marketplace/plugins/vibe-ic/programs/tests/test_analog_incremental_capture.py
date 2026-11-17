@@ -816,7 +816,8 @@ def test_startup_offsets_bind_actual_switches_and_shared_capacitor_arrays(tmp_pa
 
 
 @pytest.mark.parametrize("different", [None, "temperature", "supply", "reference",
-                                       "process", "clock", "window", "missing_log"])
+                                       "process", "clock", "window", "missing_log",
+                                       "extra_same_name", "substituted_same_name"])
 def test_series_compares_declared_nominal_condition(tmp_path, monkeypatch, different):
     points = _series(tmp_path, monkeypatch)
     declaration = {
@@ -828,8 +829,13 @@ def test_series_compares_declared_nominal_condition(tmp_path, monkeypatch, diffe
     }
     deck = tmp_path / "conversion.sp"
     lib = tmp_path / "mos.lib"
-    lib.write_text(".lib tt\n.endl tt\n.lib ff\n.endl ff\n")
-    deck.write_text(f'* converter\n.lib "{lib}" {"ff" if different == "process" else "tt"}\n'
+    lib.write_text(".lib tt\n.model nominal nmos level=1 vto=.4\n.endl tt\n.lib ff\n.endl ff\n")
+    other = tmp_path / "other" / lib.name
+    other.parent.mkdir()
+    other.write_text(".lib tt\n.model nominal nmos level=1 vto=.7\n.endl tt\n")
+    selected = other if different == "substituted_same_name" else lib
+    extra = f'.lib "{other}" tt\n' if different == "extra_same_name" else ""
+    deck.write_text(f'* converter\n.lib "{selected}" {"ff" if different == "process" else "tt"}\n{extra}'
                     f'vdd vdd 0 pwl(0 0 1u {1.3 if different == "supply" else 1.2})\n'
                     f'vhi hi 0 {1.05 if different == "reference" else 1.1}\nvlo lo 0 .1\n'
                     f'vclk clk 0 pulse(0 1.2 0 1n 1n .4u {2 if different == "clock" else 1}u)\n.end\n')
@@ -855,9 +861,12 @@ def test_series_compares_declared_nominal_condition(tmp_path, monkeypatch, diffe
         assert result["status"] == "NOT_MEASURED", result
         assert not result.get("measurements")
         assert "nominal" in result["detail"]
+        if different in ("extra_same_name", "substituted_same_name"):
+            assert str(other.resolve()) in result["detail"]
     else:
         assert result["status"] == "PASS", result
         condition = result["operating_condition"]
+        assert condition["model_sections"] == {str(lib.resolve()): "tt"}
         assert condition["temperature_c"] == 27
         assert condition["supply_v"] == 1.2
         assert condition["reference_span_v"] == pytest.approx(1)
