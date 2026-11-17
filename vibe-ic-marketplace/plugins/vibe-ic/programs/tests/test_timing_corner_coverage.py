@@ -4,6 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import flow_engine  # noqa: E402
@@ -219,3 +221,152 @@ def test_a_mapped_but_unlisted_corner_is_opted_in_where_every_library_has_it(tmp
     assert coverage.timeable_corners(config, core) == coverage.mapped_corners(config)
     assert coverage.timeable_corners(config, chip) == config["STA_CORNERS"]
     assert coverage.timeable_corners(config, None) == config["STA_CORNERS"]
+
+
+def test_only_the_voltage_extremes_of_the_range_are_signoff_corners(tmp_path):
+    # SKY130-like: 1.60 to 1.95 V, -40 to 100 C; intermediate voltages are characterized too.
+    cells = tmp_path / "pdk/hd/lib"
+    points = {"tt_025C_1v80": (1.8, 25), "ss_100C_1v60": (1.6, 100), "ff_n40C_1v95": (1.95, -40),
+              "ss_n40C_1v60": (1.6, -40), "ff_100C_1v95": (1.95, 100), "ff_n40C_1v65": (1.65, -40),
+              "ff_100C_1v65": (1.65, 100), "ff_n40C_1v76": (1.76, -40), "tt_100C_1v80": (1.8, 100)}
+    for name, (volts, celsius) in points.items():
+        _liberty(cells / f"hd__{name}.lib", volts, celsius)
+    timed = ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"]
+    config = {"CELL_LIBS": {f"*_{name}": [str(cells / f"hd__{name}.lib")] for name in timed},
+              "STA_CORNERS": [f"nom_{name}" for name in timed]}
+    project = _project(tmp_path, "# Chip\n\nThe core operates from a 1.60 V to 1.95 V supply.\n\n"
+                                 "Operating temperature range -40 to 100 °C.\n")
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    assert sorted(check["metric"] for check in checks) == [
+        "characterized_corner_timed:hd__ff_100C_1v95", "characterized_corner_timed:hd__ss_n40C_1v60"]
+
+
+def test_a_library_whose_headers_do_not_name_their_corner_does_not_select_corners(tmp_path):
+    config = _pdk(tmp_path)
+    clamps = tmp_path / "pdk/io/lib"
+    for name in ("clamp_tt_025C_5v00", "clamp_ss_125C_4v50", "clamp_ff_n40C_5v50"):
+        _liberty(clamps / f"{name}.lib", 5.0, 125, cell="esd")   # every header says 5.0 V, 125 C
+    config["PAD_LIBS"] = {key: [*paths, str(clamps / ("clamp_" + key[2:] + ".lib"))]
+                          for key, paths in config["PAD_LIBS"].items()}
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics={})
+    names = sorted(check["metric"] for check in checks)
+    assert names == ["characterized_corner_timed:io__ff_125C_5v50",
+                     "characterized_corner_timed:sc__ff_125C_5v50",
+                     "corner_not_timeable:sc__ss_n40C_4v50",
+                     "liberty_corner_unstated:clamp_ff_n40C_5v50.lib"]
+
+
+def test_rc_rules_the_configuration_defines_must_be_timed(tmp_path):
+    rules = tmp_path / "rcx"
+    rules.mkdir()
+    for rc in ("nom", "min", "max"):
+        (rules / f"tech.{rc}.rules").write_text("")
+    config = {"RCX_RULESETS": {f"{rc}_*": str(rules / f"tech.{rc}.rules") for rc in ("nom", "min", "max")},
+              "STA_CORNERS": ["nom_typ", "nom_slow", "max_slow"]}
+    checks = coverage.rc_corner_checks(config)
+    assert [check["metric"] for check in checks] == ["rc_corner_timed:min"]
+    assert flow_engine.measure(checks, {}, config, {"ic": True})[0]["status"] == "NOT_MEASURED"
+    config["STA_CORNERS"].append("min_slow")
+    assert coverage.rc_corner_checks(config) == []
+
+
+def test_rule_files_the_configuration_leaves_unset_are_an_observation(tmp_path):
+    rules = tmp_path / "openrcx"
+    rules.mkdir()
+    for name in ("vendor_patterns.rules", "tech.nom.magic.rules", "tech.min.magic.rules", "tech.max.magic.rules"):
+        (rules / name).write_text("")
+    config = {"RCX_RULESETS": {"nom_*": str(rules / "vendor_patterns.rules")},
+              "STA_CORNERS": ["nom_fast", "nom_slow", "nom_typ"]}
+    checks = coverage.rc_corner_checks(config)
+    assert [check["metric"] for check in checks] == ["rc_corner_rules_not_configured:max,min"]
+    assert checks[0]["applicable"] is False
+    assert "timing covers the nom RC corner(s) only" in checks[0]["reason"]
+
+
+def test_the_extremes_are_taken_inside_a_declared_range_narrower_than_the_library(tmp_path):
+    # The library spans 1.40-2.00 V; the design declares 1.60-1.80 V. Its slowest (1.40 V) and
+    # fastest (2.00 V) corners are outside: the extremes are 1.60 V and 1.80 V.
+    cells = tmp_path / "pdk/lib/lib"
+    points = {"a": (1.4, -40), "b": (1.6, -40), "c": (1.6, 100), "d": (1.7, 25), "e": (1.8, -40),
+              "f": (1.8, 100), "g": (2.0, 100)}
+    for name, (volts, celsius) in points.items():
+        _liberty(cells / f"lib__{name}.lib", volts, celsius)
+    config = {"CELL_LIBS": {"*_d": [str(cells / "lib__d.lib")]}, "STA_CORNERS": ["nom_d"]}
+    project = _project(tmp_path, "# Chip\n\nThe core operates from a 1.60 V to 1.80 V supply.\n\n"
+                                 "Operating temperature range -40 to 100 °C.\n")
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    assert sorted(check["metric"] for check in checks) == [
+        f"characterized_corner_timed:lib__{name}" for name in ("b", "c", "e", "f")]
+
+
+@pytest.mark.parametrize("header", ["one_point", "no_point"])
+def test_a_stub_library_mapped_for_every_corner_does_not_select_corners(tmp_path, header):
+    config = _pdk(tmp_path)
+    stub = tmp_path / "pdk/io/lib/stubs.lib"
+    _liberty(stub, 1.8, 25, cell="stub")          # one file, mapped at every corner
+    if header == "no_point":
+        stub.write_text('library ("stubs") {\n  cell ("stub") {\n  }\n}\n')
+    for paths in config["PAD_LIBS"].values():
+        paths.append(str(stub))
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics={})
+    names = sorted(check["metric"] for check in checks)
+    assert names == ["characterized_corner_timed:io__ff_125C_5v50",
+                     "characterized_corner_timed:sc__ff_125C_5v50",
+                     "corner_not_timeable:sc__ss_n40C_4v50",
+                     "liberty_corner_unstated:stubs.lib"]
+
+
+def _io_liberty(path, core, io, celsius):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'library ("{path.stem}") {{\n  voltage_unit : "1V";\n  nom_voltage : {core};\n'
+                    f'  nom_temperature : {celsius};\n  voltage_map (VCCD, {core});\n  voltage_map (VDDIO, {io});\n'
+                    f'  voltage_map (VSSD, 0.0);\n  cell ("gpio") {{\n  }}\n}}\n')
+
+
+def _two_supply_pdk(tmp_path, mapped_pads):
+    cells, pads = tmp_path / "pdk/hd/lib", tmp_path / "pdk/io/lib"
+    corners = {"tt_025C_1v80": (1.8, 25, 3.3), "ss_100C_1v60": (1.6, 100, 3.0), "ff_n40C_1v95": (1.95, -40, 5.5),
+               "ss_n40C_1v60": (1.6, -40, None), "ff_100C_1v95": (1.95, 100, 5.5)}
+    for name, (core, celsius, io) in corners.items():
+        _liberty(cells / f"hd__{name}.lib", core, celsius)
+        if io:
+            _io_liberty(pads / f"io__{name}.lib", core, io, celsius)
+    # At the slow-cold core corner the IO library ships only 1.65 V and 5.50 V IO supplies.
+    _io_liberty(pads / "io__ss_n40C_1v60_1v65.lib", 1.6, 1.65, -40)
+    _io_liberty(pads / "io__ss_n40C_1v60_5v50.lib", 1.6, 5.5, -40)
+    listed = ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"]
+    config = {"CELL_LIBS": {f"*_{name}": [str(cells / f"hd__{name}.lib")] for name in corners},
+              "PAD_LIBS": {f"*_{name}": [str(pads / f"io__{name}.lib")] for name in mapped_pads},
+              "STA_CORNERS": [f"nom_{name}" for name in listed]}
+    project = _project(tmp_path, "# Chip\n\nThe core operates from a 1.60 V to 1.95 V supply.\n\n"
+                                 "Operating temperature range -40 to 100 °C.\n")
+    return project, config
+
+
+def test_a_two_supply_library_shipped_at_an_unmapped_corner_is_required(tmp_path):
+    # 1.95 V / 100 C ships the same 1.95 V / 5.5 V supply set the configuration maps at -40 C:
+    # characterized, so the omitted corner is NOT_MEASURED, not "not timeable".
+    project, config = _two_supply_pdk(tmp_path, ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"])
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    required = sorted(check["metric"] for check in checks if check.get("applicable") is not False)
+    assert required == ["characterized_corner_timed:hd__ff_100C_1v95", "characterized_corner_timed:io__ff_100C_1v95"]
+
+
+def test_a_two_supply_library_without_the_reference_supplies_is_not_timeable(tmp_path):
+    project, config = _two_supply_pdk(tmp_path, ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"])
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    note = next(check for check in checks if check["metric"] == "corner_not_timeable:hd__ss_n40C_1v60")
+    assert note["libraries_without_corner"] == ["io"]
+    assert note["reason"].endswith("io ships it only with supplies 1.6 V/1.65 V, 1.6 V/5.5 V, "
+                                   "not the configured 1.6 V/3 V")
+
+
+def test_a_two_supply_library_without_a_mapped_reference_is_not_timeable(tmp_path):
+    # Nothing of the IO library is mapped at 1.95 V core: no reference, so no inference.
+    project, config = _two_supply_pdk(tmp_path, ["tt_025C_1v80", "ss_100C_1v60"])
+    config["STA_CORNERS"] = ["nom_tt_025C_1v80", "nom_ss_100C_1v60"]
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    note = next(check for check in checks if check["metric"] == "corner_not_timeable:hd__ff_100C_1v95")
+    assert "io: no mapped reference for this core voltage" in note["reason"]
+    # A single-supply library keeps the header reading (GF180 behaviour).
+    assert coverage.liberty_supplies(tmp_path / "pdk/hd/lib/hd__tt_025C_1v80.lib") == ()
