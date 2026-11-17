@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 704
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 704)
+- **Total programs (excluding helpers / shims):** 705
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 705)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 703 |
+| `any` | 704 |
 
 ## Alphabetical listing
 
@@ -292,6 +292,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_pdn_rebuild` | any | — | flow_pdn_rebuild |
 | `flow_phase_attribution` | any | — | Describe Router decisions, RTL authorship, and native tool results. |
 | `flow_power` | any | — | Call the existing power-intent tools without initializing the physical chain. |
+| `flow_power_basis` | any | — | Re-measure one finished arm's power on a declared corner and activity basis. |
 | `flow_ppa_autotuner` | any | — | Run the shipped ORFS AutoTuner; install nothing and invent no search axes. |
 | `flow_ppa_chip` | any | — | Share the adopted chip boundary with the tools' native baseline flows. |
 | `flow_ppa_comparison` | any | — | Per-field arithmetic ported from _ppa/benchmark.py:score. |
@@ -756,7 +757,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (703 programs)
+### `any` (704 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1024,6 +1025,7 @@ _(no programs in this group)_
 - `flow_pdn_rebuild` — flow_pdn_rebuild
 - `flow_phase_attribution` — Describe Router decisions, RTL authorship, and native tool results.
 - `flow_power` — Call the existing power-intent tools without initializing the physical chain.
+- `flow_power_basis` — Re-measure one finished arm's power on a declared corner and activity basis.
 - `flow_ppa_autotuner` — Run the shipped ORFS AutoTuner; install nothing and invent no search axes.
 - `flow_ppa_chip` — Share the adopted chip boundary with the tools' native baseline flows.
 - `flow_ppa_comparison` — Per-field arithmetic ported from _ppa/benchmark.py:score.
