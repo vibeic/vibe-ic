@@ -247,13 +247,15 @@ def test_native_reader_refuses_unmeasured_setup_corner(tmp_path, value):
 
 def test_native_case_runs_without_requalifying_the_tool(tmp_path, monkeypatch):
     project, folder, _ = native_project(tmp_path)
+    base.put(project / 'phase1/generated_docs/L8_CLOCK.json', {'fields': {
+        'clocks': [{'name': 'clk', 'period_ns': 1.0}]}})
     import flow_native_adapters
     monkeypatch.setattr(flow_native_adapters, 'container_cpus', lambda: 8)
-    monkeypatch.setattr(PST, 'prepare_arm', lambda *a, **kw: {'prepared': 'native inputs'})
+    monkeypatch.setattr(PST, 'prepare_arm', lambda *a, **kw: {'prepared': 'native inputs', 'sta_rc': 0})
     seen = []
     def simulate(arm, **kwargs):
         seen.append(kwargs)
-        return {'paths': [{'status': 'MEASURED', 'verdict': 'CORRELATED'}]}
+        return {'paths': [{'status': 'MEASURED', 'verdict': 'CORRELATED', 'spice_ns': 0.9}]}
     monkeypatch.setattr(PST, 'simulate_arm', simulate)
     result = PST.run_case_correlation(project, BF.IMAGE, project / 'fixture_pdk',
                                        'neutral', sta_step_dir=folder)
