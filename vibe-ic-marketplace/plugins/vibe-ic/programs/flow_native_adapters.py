@@ -658,6 +658,21 @@ def _clock_model(commands, deck, cwd, task, work):
     built = commands.run(["yosys", "-q", "-p", "; ".join([*lines, f"write_json {_word(netlist)}"])], cwd=source)
     if built is None or built.returncode or not netlist.is_file():
         return None, "Yosys could not build the deck's netlist"
+    return clock_model_of_netlist(json.loads(netlist.read_text()).get("modules", {}))
+
+
+
+def _number(value):
+    """A Yosys parameter as a number: JSON carries it as an int or as a bit
+    string whose width varies (`"1"` and `"000…0001"` are the same value)."""
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    return int(text, 2) if text and set(text) <= {"0", "1"} else text
+
+
+def clock_model_of_netlist(modules):
+    """Single-clock (True) or multiclock (False), and the deciding reason."""
     # SymbiYosys with `multiclock off` runs `async2sync` and then
     # `formalff -clk2ff`, which "replaces all clocked flip-flops with $ff
     # cells that use the implicit global clock" and "assumes, without
@@ -665,7 +680,6 @@ def _clock_model(commands, deck, cwd, task, work):
     # is one clock edge. `multiclock on` runs `clk2fflogic` instead and keeps
     # the clock a signal. The two models agree only when every condition
     # below holds; each refusal names the condition that decided.
-    modules = json.loads(netlist.read_text()).get("modules", {})
     cells = [cell for module in modules.values() for cell in module.get("cells", {}).values()]
     driven = {bit for cell in cells for port, bits in cell.get("connections", {}).items()
               if cell.get("port_directions", {}).get(port) == "output" for bit in bits}
@@ -673,7 +687,7 @@ def _clock_model(commands, deck, cwd, task, work):
     for cell in cells:
         kind = cell["type"]
         if kind in _SINGLE_EDGE_FLOPS:
-            clocks.add((tuple(cell["connections"]["CLK"]), str(cell["parameters"].get("CLK_POLARITY"))))
+            clocks.add((tuple(cell["connections"]["CLK"]), _number(cell["parameters"].get("CLK_POLARITY"))))
         elif kind in {"$check", "$assert", "$assume", "$cover", "$live", "$fair"}:
             checks.append(cell)
         elif (re.search(r"ff|dlatch|\$sr$|\$mem|anyinit", kind, re.I) and not kind.startswith("$_")) or (
@@ -695,8 +709,8 @@ def _clock_model(commands, deck, cwd, task, work):
         if str(flavor).strip() in {"live", "fair"}:
             return False, f"condition 4: a {flavor} property needs the multiclock model"
         trigger = cell.get("connections", {}).get("TRG", [])
-        enabled = str(cell.get("parameters", {}).get("TRG_ENABLE", "1" if trigger else "0")).strip("0")
-        if enabled and (tuple(trigger) != clock or str(cell["parameters"].get("TRG_POLARITY")) != polarity):
+        enabled = _number(cell.get("parameters", {}).get("TRG_ENABLE", 1 if trigger else 0))
+        if enabled and (tuple(trigger) != clock or _number(cell["parameters"].get("TRG_POLARITY")) != polarity):
             return False, "condition 4: a property is triggered by another event than the flip-flop clock edge"
     clock_bits = set(clock)
     for cell in cells:
@@ -742,12 +756,21 @@ def formal(project, directory, tool, commands):
             # The included expert fragment may declare the tasks and execution
             # budgets its own properties need (`// @task ...`).
             fragment = harness.parent / "formal_expert_properties.svh"
-            pragmas = parse_harness_pragmas(harness.read_text()
-                                            + ("\n" + fragment.read_text() if fragment.is_file() else ""))
+            pragmas = parse_harness_pragmas(harness.read_text())
+            expert = parse_harness_pragmas(fragment.read_text() if fragment.is_file() else "")
+            tasks = pragmas["tasks"]
+            if expert["tasks"]:
+                # The fragment's tasks are added beside the harness's own (or the
+                # default prove/bmc), so a fragment task that does not close
+                # cannot take away what the existing tasks prove.
+                own = tasks or [{"name": "prove", "mode": "prove", "depth": None, "defines": ""},
+                                {"name": "bmc", "mode": "bmc", "depth": None, "defines": ""}]
+                names = {task["name"] for task in expert["tasks"]}
+                tasks = [task for task in own if task["name"] not in names] + expert["tasks"]
             path = harness.with_suffix(".sby")
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
-                authored["harness_module"], pragmas["connects"], pragmas["chparams"],
-                tasks=pragmas["tasks"] or None))
+                authored["harness_module"], pragmas["connects"] + expert["connects"],
+                pragmas["chparams"] + expert["chparams"], tasks=tasks or None))
             _ensure_expert_fragment_staged(path, harness.parent)
             paths = [path]
     if not paths or any(not path.is_file() for path in paths):
@@ -887,8 +910,15 @@ def formal(project, directory, tool, commands):
             return result
         if "$global_clock" not in model_text and re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+on", body):
             first_probe = len(commands.records)
-            single, reason = _clock_model(commands, native_source, source.parent,
-                                          (listing.stdout.split() or [""])[0], directory / f"clock_model_{index + 1}")
+            # Every task reads its own sources and defines; the deck qualifies
+            # only when each task's netlist does.
+            single, reason = True, ""
+            for number, probe_task in enumerate(listing.stdout.split() or [""]):
+                single, reason = _clock_model(commands, native_source, source.parent, probe_task,
+                                              directory / f"clock_model_{index + 1}_{number + 1}")
+                if not single:
+                    reason = (f"task {probe_task}: " if probe_task else "") + reason
+                    break
             frontend_failures.update(range(first_probe, len(commands.records)))
             clock_models.append({"deck": deck_name, "model": "single-clock" if single else "multiclock",
                                  "reason": reason})

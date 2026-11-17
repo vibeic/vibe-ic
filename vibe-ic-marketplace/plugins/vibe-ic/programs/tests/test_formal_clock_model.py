@@ -44,3 +44,23 @@ def test_clock_model_follows_the_netlist(tmp_path, name):
     single, reason = _clock_model(Commands(tmp_path), deck, tmp_path, "prove", tmp_path / "model")
     assert single is expected, reason
     assert condition in reason, reason
+
+
+def _flop(polarity, clock=2):
+    return {"type": "$dff", "parameters": {"CLK_POLARITY": polarity, "WIDTH": "1"},
+            "port_directions": {"CLK": "input", "D": "input", "Q": "output"},
+            "connections": {"CLK": [clock], "D": [3], "Q": [4 + len(str(polarity))]}}
+
+
+@pytest.mark.parametrize("spellings,expected", [
+    (("1", "00000000000000000000000000000001"), True),   # the same edge, two parameter widths
+    (("1", "0"), False),                                  # a real positive and negative edge
+    ((1, "00000000000000000000000000000001"), True),
+])
+def test_the_same_clock_edge_in_two_parameter_spellings_is_one_edge(spellings, expected):
+    from flow_native_adapters import clock_model_of_netlist
+    cells = {f"f{index}": _flop(value) for index, value in enumerate(spellings)}
+    single, reason = clock_model_of_netlist({"unit": {"cells": cells}})
+    assert single is expected, reason
+    if not expected:
+        assert "condition 1" in reason
