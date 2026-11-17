@@ -54,7 +54,7 @@ def execute(project, state_dir=None):
     project = Path(project).resolve()
     generated = json.loads((project / RECORD).read_text())
     selection = generated["execution"]
-    for key in ("pdk", "pdk_root", "scl", "pad"):
+    for key in ("pdk", "scl", "pad"):
         if not isinstance(selection.get(key), str) or not selection[key]:
             raise Refusal("A18_TOOL_SELECTION_ABSENT", key)
 
