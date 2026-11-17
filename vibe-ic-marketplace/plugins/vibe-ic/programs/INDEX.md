@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 710
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 710)
+- **Total programs (excluding helpers / shims):** 711
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 711)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 709 |
+| `any` | 710 |
 
 ## Alphabetical listing
 
@@ -495,6 +495,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `p0_tool_frontend_check` | any | — | P0 structural front ends: Yosys elaboration and Verilator diagnostic codes. |
 | `pad_assignment_gen` | any | — | the AUTHOR of `phase3/stage3/pnr/pad_assignment.json`. |
 | `pad_bterm_coincidence_check` | any | — | is a chip-top signal BTerm ACTUALLY on its pad's bond terminal? Measured per net, never declared for a class of nets. |
+| `pad_parametric` | any | — | Pad parametric tests at the chip pins, graded on the PDK pad cells' own DC behaviour. |
 | `pad_side_constraint_check` | any | — | Gate: verify IO pin placements match the L-doc pad-side table (North/South/East/West per signal). |
 | `parameter_range_contract` | any | — | Minimum legal elaboration values stated by the design input. |
 | `parametric_spec_extractor` | any | — | deterministic baseline extractors for the PROSE PARAMETRIC element types (the design parameters a spec states in words but in a regular w... |
@@ -762,7 +763,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (709 programs)
+### `any` (710 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1233,6 +1234,7 @@ _(no programs in this group)_
 - `p0_tool_frontend_check` — P0 structural front ends: Yosys elaboration and Verilator diagnostic codes.
 - `pad_assignment_gen` — the AUTHOR of `phase3/stage3/pnr/pad_assignment.json`.
 - `pad_bterm_coincidence_check` — is a chip-top signal BTerm ACTUALLY on its pad's bond terminal? Measured per net, never declared for a class of nets.
+- `pad_parametric` — Pad parametric tests at the chip pins, graded on the PDK pad cells' own DC behaviour.
 - `pad_side_constraint_check` — Gate: verify IO pin placements match the L-doc pad-side table (North/South/East/West per signal).
 - `parameter_range_contract` — Minimum legal elaboration values stated by the design input.
 - `parametric_spec_extractor` — deterministic baseline extractors for the PROSE PARAMETRIC element types (the design parameters a spec states in words but in a regular w...

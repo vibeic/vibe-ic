@@ -1,0 +1,128 @@
+{
+  "library": "gf180mcu_fd_io",
+  "source": {
+    "repository": "https://github.com/google/globalfoundries-pdk-libs-gf180mcu_fd_io",
+    "commit": "2aeec51ea2824b6cc0b396acfc39f4535f40b23a",
+    "limits": "docs/specs/18_Electrical_Characteristics.csv (DVDD = 4.50 V to 5.50 V, Temp = -40 to 125 degC)",
+    "corners": "docs/specs/21_Characterization_Corners.csv (5 V rows)",
+    "control_pins": "docs/specs/09_Control_Pins*.csv"
+  },
+  "corners": {
+    "ss_125C_4v50": {
+      "model_section": "ss",
+      "temperature": 125,
+      "supply": 4.5
+    },
+    "ff_n40C_5v50": {
+      "model_section": "ff",
+      "temperature": -40,
+      "supply": 5.5
+    },
+    "tt_025C_5v00": {
+      "model_section": "typical",
+      "temperature": 25,
+      "supply": 5.0
+    },
+    "ff_125C_5v50": {
+      "model_section": "ff",
+      "temperature": 125,
+      "supply": 5.5
+    }
+  },
+  "measurements": {
+    "IIL": {
+      "row": "Input Low Leakage Current, Vin = DVSS",
+      "pad_force_voltage": "0",
+      "measure": "pad_current",
+      "min": -5e-06,
+      "max": 5e-06,
+      "unit": "A",
+      "statement": [
+        "ForceV=0V",
+        "Min=-5uA",
+        "Max=5uA"
+      ]
+    },
+    "IIH": {
+      "row": "Input High Leakage Current, Vin = DVDD",
+      "pad_force_voltage": "supply",
+      "measure": "pad_current",
+      "min": -5e-06,
+      "max": 5e-06,
+      "unit": "A",
+      "statement": [
+        "ForceV=DVDD",
+        "Min=-5uA",
+        "Max=5uA"
+      ]
+    },
+    "VOL": {
+      "row": "Output Low Current IOL at V_OL = 0.5V",
+      "pad_sink_current": "rated",
+      "drive": 0,
+      "measure": "pad_voltage",
+      "max": 0.5,
+      "unit": "V",
+      "statement": [
+        "SinkI={rated}",
+        "Max=0.5V"
+      ]
+    },
+    "VOH": {
+      "row": "Output High Current IOH at V_OH = DVDD-0.8V",
+      "pad_source_current": "rated",
+      "drive": 1,
+      "measure": "pad_voltage",
+      "min_below_supply": 0.8,
+      "unit": "V",
+      "statement": [
+        "SourceI={rated}",
+        "Min=DVDD-0.8V"
+      ]
+    }
+  },
+  "cells": {
+    "gf180mcu_fd_io__in_c": {
+      "supplies": {
+        "DVDD": 1,
+        "VDD": 1,
+        "DVSS": 0,
+        "VSS": 0
+      },
+      "measurements": [
+        "IIL",
+        "IIH"
+      ]
+    },
+    "gf180mcu_fd_io__bi_24t": {
+      "supplies": {
+        "DVDD": 1,
+        "VDD": 1,
+        "DVSS": 0,
+        "VSS": 0
+      },
+      "data_input": "A",
+      "rated_current": 0.024,
+      "measurements": [
+        "VOL",
+        "VOH"
+      ]
+    }
+  },
+  "ngspice": {
+    "include": "libs.tech/ngspice/design.ngspice",
+    "library": "libs.tech/ngspice/sm141064.ngspice",
+    "companion_sections": [
+      "res_{section}",
+      "moscap_{section}",
+      "diode_{section}",
+      "mimcap_{section}",
+      "cap_mim",
+      "dio"
+    ],
+    "options": [
+      "wnflag=1"
+    ],
+    "note": "wnflag=1: multi-finger devices bin on W/NF, as the PDK's layout netlists (w=120u nf=2 output drivers) assume"
+  }
+}

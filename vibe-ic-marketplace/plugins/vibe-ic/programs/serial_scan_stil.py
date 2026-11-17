@@ -52,12 +52,18 @@ def chain_patterns(cells):
     return [value[::-1] for value in (stream, complement)]
 
 
-def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=1, iddq=False):
+def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=1, iddq=False, parametric=()):
     """The writer's input: encoded native rows in the native scan-list order.
 
     Every frame drives the primary inputs and strobes its outputs in one cycle
     without a clock edge or after the previous frame's edge; a final cycle gives
     the last capture edge. Consecutive edges are one clock period apart.
+
+    ``parametric`` items (pad_parametric.measurement_plan) become a DC section
+    after the chain test: each measurement follows a vector that holds the
+    chip in a quiet state (chain loaded, clocks static); an input is held at
+    the forced level, an output is driven to the measured value by the load and
+    inputs of a native pattern whose good-machine response gives that value.
     """
     from atpg_pattern_replay import _missing
     from sdc_constraints import bench_input_timing, bench_output_deadline
@@ -97,6 +103,32 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
     for load in chain_patterns(cells):
         # No capture: the next load_unload observes exactly what was shifted in.
         lines += ["L\t" + load, "U\t" + load.translate(str.maketrans("01", "LH"))]
+    quiet = "".join(held.get(name, "0") for name in inputs)
+    produced, unproduced = [], []
+    measured_inputs = [item for item in parametric if "level" in item]
+    if measured_inputs:
+        lines.append("L\t" + "0" * cells)
+        for item in measured_inputs:
+            levels = {item["pin"]: str(item["level"])} if item["pin"] in inputs else {}
+            lines.append("F\t0" + "".join(levels.get(name, quiet[i]) for i, name in enumerate(inputs))
+                         + "X" * len(outputs))
+            lines.append("M\t" + item["statement"])
+            produced.append(item["statement"])
+        lines.append("U\t" + "X" * cells)
+    first = located(frames[0].drive), located(frames[0].observe)
+    for item in (item for item in parametric if "drive" in item):
+        source = next((row for row in rows if item["pin"] in first[1]
+                       and row[width - 1 - first[1][item["pin"]]] == str(item["drive"])), None)
+        if source is None:
+            unproduced.append(item["statement"])
+            continue
+        bit = lambda index: source[width - 1 - index]
+        lines.append("L\t" + "".join(bit(index) for index in range(cells)))
+        lines.append("F\t0" + "".join(bit(first[0][name]) if name in first[0] else "0" for name in inputs)
+                     + "X" * len(outputs))
+        lines.append("M\t" + item["statement"])
+        lines.append("U\t" + "X" * cells)
+        produced.append(item["statement"])
     for row in rows:
         bit = lambda index: row[width - 1 - index]
         lines.append("L\t" + "".join(bit(index) for index in range(cells)))
@@ -112,6 +144,8 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
         lines.append("U\t" + "".join("H" if bit(state_offset + index) == "1" else "L"
                                      for index in range(cells)))
     return "\n".join(lines) + "\n", {"patterns": len(rows), "chain_patterns": 2, "cells": cells, "frames": len(frames),
+                                      "parametric_measurements": len(produced), "parametric_statements": produced,
+                                      "parametric_unproduced": unproduced,
                                       "inputs": len(inputs), "outputs": len(outputs),
                                       "period_ns": float(period), "input_arrival_ns": clocking["input_arrival_ns"],
                                       "strobe_ns": float(strobe), "rise_ns": float(rise),
@@ -183,6 +217,8 @@ def _timeline(native, roles):
         if cycle.get("iddq"):
             iddq.append(start)
             continue
+        if "pins" not in cycle:
+            continue  # a user statement (ParametricMeasure) between cycles
         pins = {_name(pin["name"]): pin for pin in cycle["pins"]}
         if set(pins) != set(roles):
             raise ValueError("A native cycle does not carry every declared signal")
@@ -296,7 +332,7 @@ def rebuild(native, controls, scan_enable_level=1):
     return {"cells": cells, "patterns": patterns, "extra_strobes": extra, "iddq_patterns": points,
             "chain_checks": chain["checks"], "chain_mismatches": chain["mismatches"],
             "duration_ns": float(end),
-            "tester_cycles": sum(1 for cycle in native["cycles"] if not cycle.get("iddq"))}
+            "tester_cycles": sum(1 for cycle in native["cycles"] if "pins" in cycle)}
 
 
 def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
@@ -337,7 +373,7 @@ def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
 
 
 def measure(expected, stil, controls, directory, *, model, form="serial_scan_protocol",
-            scan_enable_level=1, iddq_expected=0, chain_expected=0):
+            scan_enable_level=1, iddq_expected=0, chain_expected=0, statements=()):
     from flow_native_adapters import Commands
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -353,8 +389,13 @@ def measure(expected, stil, controls, directory, *, model, form="serial_scan_pro
         process = Commands(directory).run([reader, "--expand", "--input", stil, "--output", decoded])
         if process is None or process.returncode or not decoded.is_file():
             raise ValueError("Native OpenSTIL expansion unavailable; see command log")
-        rebuilt = rebuild(json.loads(decoded.read_text()), controls, scan_enable_level)
+        native = json.loads(decoded.read_text())
+        rebuilt = rebuild(native, controls, scan_enable_level)
         report.update(compare(expected, rebuilt, iddq_expected=iddq_expected, chain_expected=chain_expected))
+        read = [cycle.get("text") for cycle in native["cycles"] if cycle.get("user") == "ParametricMeasure"]
+        # Every planned parametric statement read back once, in order, and nothing else.
+        report["parametric_statements"] = len(read)
+        report["errors"] += sum(a != b for a, b in zip(read, statements)) + abs(len(read) - len(statements))
         report["measured"] = True
     except (OSError, ValueError) as exc:
         report["reason"] = str(exc)
@@ -414,7 +455,7 @@ def _write(directory, name, data):
     return output
 
 
-def export(project, directory, *, state, config, model="stuck_at", report=None):
+def export(project, directory, *, state, config, model="stuck_at", report=None, parametric=()):
     """Write the serial STIL(s) of one fault model through the image writer and read them back."""
     from atpg_pattern_replay import Frame, _context, _two_pattern_vectors, _vectors
     from transition_fault_atpg_run import parse_cut_ports
@@ -439,13 +480,14 @@ def export(project, directory, *, state, config, model="stuck_at", report=None):
         expected = expected_two_pattern(project, context, metadata)
         plans = [(model + "_serial", False)]
     for name, iddq in plans:
-        data, facts = build_data(context, rows, frames, state_offset, width,
-                                 scan_enable_level=level, iddq=iddq)
+        data, facts = build_data(context, rows, frames, state_offset, width, scan_enable_level=level, iddq=iddq,
+                                 parametric=parametric if name == "stuck_at_serial" else ())
         output = _write(directory, name, data)
         readback = measure(expected, output, context.controls, directory / ("native_" + name + "_readback"),
                            model=model if not iddq else "iddq", scan_enable_level=level,
                            iddq_expected=len(rows) if iddq else 0,
-                           chain_expected=facts["chain_patterns"] * facts["cells"])
+                           chain_expected=facts["chain_patterns"] * facts["cells"],
+                           statements=facts["parametric_statements"])
         results.append((output, readback, facts))
     return results
 
