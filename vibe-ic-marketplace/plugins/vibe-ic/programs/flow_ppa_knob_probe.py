@@ -4,6 +4,7 @@
 Two kinds of finding, kept apart:
 - structural: a fact of the synthesized netlist. Yosys ``clockgate`` only converts flip-flops
   that have a clock enable; with none in the netlist, clock gating cannot act at any setting.
+  Macro placement likewise cannot act on a native floorplan containing no macros.
 - reference_point: what the tool did at the reference clock and floorplan. A resizer that found
   no violation, or stayed below the lowest searched utilisation limit, makes those limits
   inactive there. Such a knob may be skipped only by trials that keep the reference clock and
@@ -17,6 +18,8 @@ import argparse
 import json
 import re
 from pathlib import Path
+
+from flow_macro_placement import SETTING as MACRO_PLACEMENT_SETTING
 
 CLOCK_GATE = ("SYNTH_CLOCKGATE_MIN_WIDTH", "SYNTH_CLOCKGATE_SYNC_RESET")
 RESIZER_STEPS = {
@@ -73,6 +76,23 @@ def _utilisation(directory: Path):
     return value if isinstance(value, (int, float)) else None
 
 
+def macro_placement(floorplan: Path | None) -> dict:
+    finding = {"settings": [MACRO_PLACEMENT_SETTING], "kind": "structural"}
+    path = floorplan / "state_out.json" if floorplan else None
+    metric = "design__instance__count__macros"
+    try:
+        count = json.loads(path.read_text())["metrics"][metric]
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return {**finding, "effect": None,
+                "evidence": f"NOT_MEASURED: no native Floorplan state_out.json {metric}"}
+    if type(count) not in (int, float) or count < 0 or count % 1 != 0:
+        return {**finding, "effect": None,
+                "evidence": f"NOT_MEASURED: invalid native Floorplan {path}: {metric}={count!r}"}
+    return {**finding, "effect": "possible" if count else "none",
+            "evidence": f"{path}: {metric}={count}; "
+                        + ("native floorplan contains macros" if count else "native floorplan contains no macros")}
+
+
 def resizer(calls: list, lowest_limit_pct: float) -> dict:
     findings = {}
     for call in calls:
@@ -113,7 +133,10 @@ def probe(calls: list, *, lowest_limit_pct: float = 80) -> dict:
     calls = [call for call in calls if call.get("ran") and call.get("exit_code") == 0]
     synthesis = next((Path(call["reports"]) for call in calls
                       if call.get("name") == "Yosys.Synthesis" and call.get("reports")), None)
-    return {"clock gating": clock_gating(synthesis), **resizer(calls, lowest_limit_pct)}
+    floorplan = next((Path(call["reports"]) for call in calls
+                     if call.get("name") == "OpenROAD.Floorplan" and call.get("reports")), None)
+    return {"clock gating": clock_gating(synthesis), "macro placement": macro_placement(floorplan),
+            **resizer(calls, lowest_limit_pct)}
 
 
 def inert_settings(knobs: dict, *, keeps_reference_point: bool) -> dict:
