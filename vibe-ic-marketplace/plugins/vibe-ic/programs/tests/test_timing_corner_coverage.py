@@ -309,3 +309,36 @@ def test_a_stub_library_mapped_for_every_corner_does_not_select_corners(tmp_path
                      "characterized_corner_timed:sc__ff_125C_5v50",
                      "corner_not_timeable:sc__ss_n40C_4v50",
                      "liberty_corner_unstated:stubs.lib"]
+
+
+def _io_liberty(path, core, io, celsius):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'library ("{path.stem}") {{\n  voltage_unit : "1V";\n  nom_voltage : {core};\n'
+                    f'  nom_temperature : {celsius};\n  voltage_map (VCCD, {core});\n  voltage_map (VDDIO, {io});\n'
+                    f'  voltage_map (VSSD, 0.0);\n  cell ("gpio") {{\n  }}\n}}\n')
+
+
+def test_a_two_supply_library_has_data_only_where_the_configuration_maps_it(tmp_path):
+    cells, pads = tmp_path / "pdk/hd/lib", tmp_path / "pdk/io/lib"
+    corners = {"tt_025C_1v80": (1.8, 25, 3.3), "ss_100C_1v60": (1.6, 100, 3.0), "ff_n40C_1v95": (1.95, -40, 5.5),
+               "ss_n40C_1v60": (1.6, -40, None), "ff_100C_1v95": (1.95, 100, 5.5)}
+    for name, (core, celsius, io) in corners.items():
+        _liberty(cells / f"hd__{name}.lib", core, celsius)
+    for name, (core, celsius, io) in corners.items():
+        if io:
+            _io_liberty(pads / f"io__{name}_{io}.lib", core, io, celsius)
+    # At the slow-cold core corner the IO library ships only 1.65 V and 5.50 V IO supplies.
+    _io_liberty(pads / "io__ss_n40C_1v60_1v65.lib", 1.6, 1.65, -40)
+    _io_liberty(pads / "io__ss_n40C_1v60_5v50.lib", 1.6, 5.5, -40)
+    listed = ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95", "ff_100C_1v95"]
+    config = {"CELL_LIBS": {f"*_{name}": [str(cells / f"hd__{name}.lib")] for name in [*listed, "ss_n40C_1v60"]},
+              "PAD_LIBS": {f"*_{name}": [str(pads / f"io__{name}_{corners[name][2]}.lib")] for name in listed},
+              "STA_CORNERS": [f"nom_{name}" for name in listed]}
+    project = _project(tmp_path, "# Chip\n\nThe core operates from a 1.60 V to 1.95 V supply.\n\n"
+                                 "Operating temperature range -40 to 100 °C.\n")
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    assert [check["metric"] for check in checks] == ["corner_not_timeable:hd__ss_n40C_1v60"]
+    assert checks[0]["libraries_without_corner"] == ["io"]
+    assert checks[0]["reason"].endswith("io ships it only with supplies 1.6 V/1.65 V, 1.6 V/5.5 V")
+    # A single-supply library keeps the header reading (GF180 behaviour).
+    assert coverage.liberty_supplies(cells / "hd__tt_025C_1v80.lib") == ()

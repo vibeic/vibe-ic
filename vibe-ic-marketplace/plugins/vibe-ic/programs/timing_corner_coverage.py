@@ -24,7 +24,9 @@ monotonically with supply voltage but not with temperature, so these corners
 bound every intermediate-voltage corner, which is therefore not required. A
 library whose Liberty files all state one operating point (headers that do not
 name their corner), or whose one file is mapped for every corner, is reported
-and does not select corners. RC corners: every
+and does not select corners. A library whose voltage_map carries more than one
+supply (core and IO) is identified by all of them, so it has data at a corner
+only where the configuration maps one of its files there. RC corners: every
 RC corner the configuration defines extraction rules for must be timed; rule
 files shipped for RC corners the configuration leaves unset are reported.
 
@@ -80,6 +82,23 @@ def liberty_pvt(path: Path) -> tuple[float, float] | None:
         return float(found["nom_voltage"]) * scale, float(found["nom_temperature"])
     except (KeyError, ValueError):
         return None
+
+
+def liberty_supplies(path: Path) -> tuple[float, ...]:
+    """The distinct non-zero supply voltages of the Liberty header's voltage_map, in volts."""
+    values, unit = set(), 1.0
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", errors="replace") as handle:
+        for line in handle:
+            if re.match(r"\s*cell\s*\(", line):
+                break
+            scale = re.match(rf'\s*voltage_unit\s*:\s*"?({_NUMBER})?\s*(V|mV|uV)"?\s*;', line)
+            if scale:
+                unit = float(scale[1] or 1) * _SCALE[scale[2]]
+            match = re.match(rf'\s*voltage_map\s*\(\s*"?[^,"]+"?\s*,\s*({_NUMBER})\s*\)', line)
+            if match and float(match[1]):
+                values.add(round(float(match[1]) * unit, 6))
+    return tuple(sorted(values))
 
 
 def _paths(value) -> list[str]:
@@ -296,22 +315,32 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
     read = {Path(path) for corner in corners for path in corner_libraries(config, corner)}
     (vlo, vhi), (tlo, thi) = declared["voltage"], declared["temperature"]
     libraries = {}
+    mapped = set(_paths(config.get("CELL_LIBS" if config.get("CELL_LIBS") else "LIB"))
+                 + _paths(config.get("PAD_LIBS")) + _paths(config.get("EXTRA_LIBS")))
     used = (metrics or {}).get(INSTANTIATED)
     for library, files in characterized(config).items():
         if used is not None and library not in used:
             continue
         points = {}
+        # A library with more than one supply (core and IO) is identified by all of them, and
+        # nom_voltage names one: it has data at a corner only where the configuration maps it.
+        supplies = {path: liberty_supplies(path) for path in files}
+        several = any(len(values) > 1 for values in supplies.values())
         for path in files:
             pvt = liberty_pvt(path)
             if pvt is not None:
-                entry = points.setdefault((round(pvt[0], 6), round(pvt[1], 6)), {"files": [], "timed": False})
+                entry = points.setdefault((round(pvt[0], 6), round(pvt[1], 6)),
+                                          {"files": [], "timed": False, "mapped": False})
                 entry["files"].append(path)
                 entry["timed"] = entry["timed"] or path in read
+                entry["mapped"] = entry["mapped"] or str(path) in mapped
         rows = []
         for (volts, celsius), entry in sorted(points.items()):
             inside = vlo - 1e-9 <= volts <= vhi + 1e-9 and tlo - 1e-9 <= celsius <= thi + 1e-9
             rows.append({"corner": entry["files"][0].name.split(".lib")[0], "voltage_v": volts,
                          "temperature_c": celsius, "in_declared_range": inside, "timed": entry["timed"],
+                         "has_data": entry["mapped"] or not several,
+                         "supplies": sorted({supplies[path] for path in entry["files"]}),
                          "liberty": [str(path) for path in entry["files"]]})
         libraries[library] = rows
     # A library whose Liberty files all state one operating point does not say which corner each
@@ -323,8 +352,11 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
                             rows[0]["liberty"][0] in paths for paths in every)))
     # A design is timed only where every library it instantiates has foundry data.
     names = {library: Path(files[0]).parent.parent.name for library, files in characterized(config).items()}
-    inside = {library: {(row["voltage_v"], row["temperature_c"]) for row in rows if row["in_declared_range"]}
+    inside = {library: {(row["voltage_v"], row["temperature_c"]) for row in rows
+                        if row["in_declared_range"] and row["has_data"]}
               for library, rows in libraries.items() if library not in unlabelled}
+    variants = {library: {(row["voltage_v"], row["temperature_c"]): row["supplies"] for row in rows
+                          if not row["has_data"]} for library, rows in libraries.items()}
     common = set.intersection(*inside.values()) if inside else set()
     # Delay falls monotonically with supply voltage but not with temperature: the signoff corners
     # are the common corners at the lowest and the highest voltage, at every temperature there.
@@ -337,6 +369,8 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
             row["voltage_extreme"] = low is not None and not low < row["voltage_v"] < high
             row["libraries_without"] = sorted({names[other] for other, points in inside.items()
                                                if point not in points})
+            row["supply_variants"] = {names[other]: variants[other][point] for other, points in inside.items()
+                                      if point not in points and point in variants.get(other, {})}
     return {"declared": declared, "timed_corners": corners, "libraries": libraries,
             "unlabelled": {library: libraries.pop(library)[0]["liberty"] for library in unlabelled}}
 
@@ -450,7 +484,7 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
     for library, rows in report["libraries"].items():
         timed = [row["corner"] for row in rows if row["in_declared_range"] and row["timed"]]
         for row in rows:
-            if not row["in_declared_range"] or row["timed"]:
+            if not row["in_declared_range"] or row["timed"] or not row["has_data"]:
                 continue
             if not row["voltage_extreme"]:
                 continue
@@ -459,9 +493,13 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
                     "metric": "corner_not_timeable:" + row["corner"], "applicable": False,
                     "voltage_v": row["voltage_v"], "temperature_c": row["temperature_c"],
                     "libraries_without_corner": row["libraries_without"],
+                    "supply_variants": row["supply_variants"],
                     "reason": (f"not timeable: {', '.join(row['libraries_without'])} has no Liberty at "
-                               f"{row['voltage_v']:g} V, {row['temperature_c']:g} C ({row['corner']}); "
-                               f"foundry data")})
+                               f"{row['voltage_v']:g} V, {row['temperature_c']:g} C ({row['corner']}) that the "
+                               f"configuration maps; foundry data"
+                               + "".join(f"; {library} ships it only with supplies "
+                                         + ", ".join("/".join(f"{value:g} V" for value in group) for group in groups)
+                                         for library, groups in row["supply_variants"].items()))})
                 continue
             checks.append({
                 "metric": "characterized_corner_timed:" + row["corner"], "operator": "==", "limit": True,
