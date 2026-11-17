@@ -1408,6 +1408,10 @@ def gls(project, directory, tool, commands, *, state, config):
             return lambda: (row, reports, commands)
         clock_unmeasured = False
         clock_trace = None
+        dump_activity = tool.get("dump_activity") and (bench.suffix == ".py" or not any(
+            previous.get("corner") == corner and previous.get("status") == "PASS"
+            and previous.get("activity", {}).get("status") == "PASS"
+            and previous["activity"].get("scope_verified") for previous in rows))
         models = [str(signal_netlist), *closure["files"], str(stub_file)]
         flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus())), "-DFUNCTIONAL"]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
@@ -1502,9 +1506,9 @@ def gls(project, directory, tool, commands, *, state, config):
                     reports.append(entry)
                     clock_ports = {port.name for port in ports if port.width == 1}
                     if set(clocks["clocks_s"]) <= clock_ports:
-                        targets = ("dut" if tool.get("dump_activity") else
+                        targets = ("dut" if dump_activity else
                                    ", ".join(f"dut.\\{name} " for name in clocks["clocks_s"]))
-                        depth = 1 if tool.get("dump_activity") else 0
+                        depth = 1 if dump_activity else 0
                         dump = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
                                 f'  $dumpvars({depth}, {targets});\nend\n')
                         wrapper = wrapper.replace("\nendmodule\n", dump + "\nendmodule\n", 1)
@@ -1551,7 +1555,7 @@ def gls(project, directory, tool, commands, *, state, config):
                         shutil.copyfileobj(source, destination)
                     clock_trace.unlink()
                     reports.append(compressed)
-                    if tool.get("dump_activity"):
+                    if dump_activity:
                         row["activity"] = {"vcd": str(compressed), "scope": "flow_sdf_tb/dut",
                                            "dut_module": top, "tb": str(bench), "corner": str(corner),
                                            "sdc": str(sdc) if sdc else None}
@@ -1760,12 +1764,12 @@ def gls(project, directory, tool, commands, *, state, config):
                 return lambda: (row, reports, commands)
             injected = work / "annotated_tb.v"
             observe_clock_trace = bool(clock_trace)
-            if tool.get("dump_activity"):
+            if dump_activity:
                 clock_trace = work / "flow_clocks.vcd"
             if clock_trace:
-                targets = (instance if tool.get("dump_activity") else
+                targets = (instance if dump_activity else
                            ", ".join(f"{instance}.\\{port} " for port in clocks["clocks_s"]))
-                depth = 1 if tool.get("dump_activity") else 0
+                depth = 1 if dump_activity else 0
                 probe = ('\ninitial begin\n  $dumpfile("flow_clocks.vcd");\n'
                          f'  $dumpvars({depth}, {targets});\nend\n')
                 header = r"(?m)^(\s*module\s+" + re.escape(module[1]) + r"\b[^;]*;)"
@@ -1830,7 +1834,7 @@ def gls(project, directory, tool, commands, *, state, config):
                             shutil.copyfileobj(source, destination)
                         clock_trace.unlink()
                         reports.append(compressed)
-                        if tool.get("dump_activity"):
+                        if dump_activity:
                             row["activity"] = {"vcd": str(compressed), "scope": f"{module[1]}/{instance}",
                                                "dut_module": top, "tb": str(bench), "corner": str(corner),
                                                "sdc": str(sdc) if sdc else None}
