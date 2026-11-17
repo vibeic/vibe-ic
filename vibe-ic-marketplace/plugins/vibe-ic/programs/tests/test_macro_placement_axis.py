@@ -31,3 +31,22 @@ def test_level_two_only_proposes_axis_with_native_macro_evidence():
         offered, skipped = axes(effect)
         assert 'macro_placement' not in offered
         assert skipped['macro placement'] == 'native macro count'
+
+
+def test_native_flow_replaces_only_manual_slot_and_keeps_generated_alias_classes(tmp_path):
+    import os
+    from librelane.flows import Flow
+    from flow_config import create_native_flow
+    rtl = tmp_path / 'axis_test.v'
+    rtl.write_text('module axis_test(input clk, input d, output reg q); always @(posedge clk) q <= d; endmodule\n')
+    flow = create_native_flow('Classic', {'PDK': 'sky130A', 'DESIGN_NAME': 'axis_test',
+        'VERILOG_FILES': [str(rtl)], 'CLOCK_PORT': 'clk', 'CLOCK_PERIOD': 10,
+        SETTING: True}, design_dir=str(tmp_path), pdk_root=os.environ['PDK_ROOT'])
+    original = Flow.factory.get('Classic').Steps
+    assert len(flow.Steps) == len(original)
+    assert any(step.id == REFERENCE_STEP for step in original)
+    for actual, reference in zip(flow.Steps, original):
+        if reference.id == REFERENCE_STEP:
+            assert actual.id == RTLMP_STEP
+        else:
+            assert actual is reference
