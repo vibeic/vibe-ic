@@ -251,6 +251,10 @@ def test_native_case_runs_without_requalifying_the_tool(tmp_path, monkeypatch):
         'clocks': [{'name': 'clk', 'period_ns': 1.0}]}})
     import flow_native_adapters
     monkeypatch.setattr(flow_native_adapters, 'container_cpus', lambda: 8)
+    read_text = Path.read_text
+    monkeypatch.setattr(Path, 'read_text', lambda path, *a, **kw:
+                        '800000 100000' if str(path) == '/sys/fs/cgroup/cpu.max'
+                        else read_text(path, *a, **kw))
     monkeypatch.setattr(PST, 'prepare_arm', lambda *a, **kw: {'prepared': 'native inputs', 'sta_rc': 0})
     seen = []
     def simulate(arm, **kwargs):
