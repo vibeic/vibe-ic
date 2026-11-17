@@ -214,3 +214,20 @@ real defect: KLayout DRC/XOR read every layer and stay the check for it.
 - Re-run DRC after LVS fix → `/drc-fix`
 - Layout edits → documented in `/eco-plan` log
 - Schematic change → back to `/rtl-repair` or `/analog-layout`
+
+## Captured rule — Compare fingered MOS dimensions as the PDK draws them
+
+For a Magic-gencell MOS parameter mismatch, inspect the selected PDK converter
+and the native drawn dimensions before changing the design or tolerance. A PDK
+can quantize each finger separately; snapping total W once can disagree at grid
+boundaries and can falsely accept wrong geometry. Hand-written rounding, an
+epsilon or a wider matching tolerance is not a substitute for the native answer.
+
+Use the existing analog comparison-preparation path to obtain supported dimensions
+from the selected runtime's PDK conversion and Magic drawing. Apply the answer
+only to the comparison representation. Preserve source SPICE/CDL, layout, W/L
+intent, multiplicity, finger count, terminal mapping and PDK matching tolerances.
+Keep unsupported or incomplete native answers on the existing fallback and
+disclose that scope; do not claim all MOS syntaxes were natively resolved.
+Preserve native rejection of genuinely wrong layouts. A correct comparison width
+or a passing preparation control alone does not establish LVS or block signoff.
