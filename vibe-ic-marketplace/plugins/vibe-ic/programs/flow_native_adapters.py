@@ -236,21 +236,56 @@ def cdc(project, directory, tool, commands, *, state=None, config=None):
         return commands.result(reports=[raw, graph, script], detail=str(exc))
     native._load_combinational_clock_gates(project, netlist, config)
     crossing, reset = {}, {}
-    findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False)
+    findings = native.judge(netlist, "reg_crossing", metadata=crossing, calibrate=False,
+                            register_names=not implemented)
     findings += native.judge(netlist, "async_input", is_probable_async_port, calibrate=False)
     findings += native.judge(netlist, "reset_dependency", metadata=reset, calibrate=False,
                              require_reset_roles=False)
     unresolved = [r for r in findings if r.get("rule") == "RESET_ROLE_UNRESOLVED"]
-    violations = [r for r in findings if r.get("rule") != "RESET_ROLE_UNRESOLVED"]
+    # A multi-bit crossing through per-bit synchronisers is a proof obligation
+    # of the formal step (at most one bit changes per source edge), not a
+    # structural verdict here; it is listed, never cleared by a name.
+    violations = [r for r in findings if r.get("rule") != "RESET_ROLE_UNRESOLVED"
+                  and r.get("severity") not in ("PROOF", "OBSERVED")]
     report = directory / "cdc.json"
     report.write_text(json.dumps({"findings": findings, "crossings": crossing, "resets": reset}, indent=2) + "\n")
-    metrics = {}
+    metrics, reports, native_steps = {}, [graph, report], []
+    detail = "Decoded structural CDC/RDC; protocol and MTBF require their own native proof."
     if crossing.get("traversal_complete") and reset.get("cycle_detection_complete") and not unresolved:
         metrics["unresolved_crossings"] = len(violations)
-        if tool.get("adapter") == "implemented_cdc":
-            metrics["new_unexplained_crossings"] = len(violations)
-    return commands.result(metrics, [graph, report],
-                           "Decoded structural CDC/RDC; protocol and MTBF require their own native proof.")
+        if crossing.get("proof_obligations"):
+            metrics["multibit_crossings_awaiting_proof"] = len(crossing["proof_obligations"])
+        if implemented:
+            unexplained = len(violations)
+            if crossing.get("crossings") or crossing.get("synchronisers"):
+                import cdc_signoff
+                checked = cdc_signoff.run(project, directory, crossing, findings, config, commands)
+                (directory / "cdc_crosscheck.json").write_text(
+                    json.dumps(checked["report"], indent=2, default=str) + "\n")
+                reports.append(directory / "cdc_crosscheck.json")
+                if "metrics" in checked:
+                    explained = sum(1 for r in violations if r.get("rule") == "CDC_REG_NO_SYNC"
+                                    and r["evidence"].get("register") in checked["explained"])
+                    # An unsynchronised crossing the SDC leaves untimed confirms the
+                    # structural finding (counted once); a timed one is explained; a
+                    # synchroniser the SDC times is a disagreement of its own.
+                    unexplained += sum(1 for row in checked["report"]["disagreements"]
+                                       if row["rule"] == "CDC_SDC_TIMES_SYNCHRONISED") - explained
+                    metrics.update(checked["metrics"])
+                native_steps.append({"name": "OpenSTA CDC cross-check and synchroniser MTBF",
+                                     "ran": "metrics" in checked, "exit_code": 0 if "metrics" in checked else None,
+                                     "status": "PASS" if checked["status"] == "MEASURED" else "NOT_MEASURED",
+                                     "detail": checked.get("reason", "")})
+                detail = ("Structural CDC/RDC cross-checked with OpenSTA on the routed netlist and SDC; "
+                          "synchroniser MTBF from ngspice-characterised PDK flops. " + checked.get("reason", ""))
+            else:
+                detail = (f"{len(crossing.get('clock_domains') or [])} clock domain(s) and no register crossing "
+                          "between domains: the OpenSTA cross-check and synchroniser MTBF do not apply.")
+            metrics["new_unexplained_crossings"] = unexplained
+    result = commands.result(metrics, reports, detail)
+    if native_steps:
+        result["native_steps"] = native_steps
+    return result
 
 
 def testbenches(project, tool):
@@ -773,6 +808,14 @@ def formal(project, directory, tool, commands):
                 pragmas["chparams"] + expert["chparams"], tasks=tasks or None))
             _ensure_expert_fragment_staged(path, harness.parent)
             paths = [path]
+        # Clock-domain crossings: protocol properties in their own multiclock
+        # deck beside the harness (none for one clock domain).
+        import cdc_signoff
+        formal_dir = project / "phase2/stage1/formal"
+        formal_dir.mkdir(parents=True, exist_ok=True)
+        protocol = cdc_signoff.protocol_deck(project, formal_dir, files, top, parameters, directory)
+        if protocol is not None:
+            paths.append(protocol)
     if not paths or any(not path.is_file() for path in paths):
         return commands.result(detail="The owner program has not emitted a native formal .sby input.")
     deck_names = Counter(path.name for path in paths)

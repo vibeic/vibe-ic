@@ -235,5 +235,28 @@
         "question": "Is scan (design-for-test insertion) part of this revision: scan_required, no_dft, or planned but not measured in this revision?"
       }
     }
+  },
+  "synchroniser_metastability": {
+    "authority": "Leader direction 2026-11-18 (plan item P1.11, CDC part). A PDK or library that publishes tau and T_W wins; the open GF180MCU and SKY130 libraries publish none, so the first-stage flop is characterised on the PDK's own subcircuit.",
+    "precedence": [
+      "pdk_published_metastability_parameters",
+      "pdk_cell_ngspice_characterisation",
+      "not_measured"
+    ],
+    "convention": "MTBF = exp(t_res / tau) / (T_W * f_clk * f_data) per synchroniser (Ginosar). t_res is the OpenSTA setup slack of the first-to-second synchroniser flop path at the worst setup corner on the routed netlist, SDC and SPEF; f_clk is the destination clock frequency from the SDC.",
+    "measurement": "ngspice on the first-stage cell's PDK SPICE subcircuit with the PDK device models of the same corner (Liberty nominal voltage and temperature), clock edge at the smallest clock transition of the cell's clock-to-Q table, Q loaded with the cell's own data-pin capacitance. For data rising and falling: bisect the data-to-clock offset to the balance point Delta0, measure the clock-to-Q delay t_d at Delta0 + delta for delta from 1e-11 s to 1e-17 s, fit t_d = a - tau ln(delta) over the monotone points at and below 1e-12 s. tau is the larger slope of the two directions; the one-sided window at t past the nominal clock-to-Q delay t_cq is exp((a - t_cq)/tau) exp(-t/tau), the window is two-sided, so T_W = w_rise + w_fall.",
+    "data_rate": "f_data = the source clock frequency: a register changes at most once per source clock cycle (an upper bound; the design documents may state a lower data rate).",
+    "limit": "The lifetime the design documents declare (signoff input lifetime_target). Without a declared lifetime the MTBF is observed, not judged.",
+    "source": [
+      {
+        "document": "R. Ginosar, Metastability and Synchronizers: A Tutorial, IEEE Design & Test of Computers 28(5), 2011, https://doi.org/10.1109/MDT.2011.113",
+        "statement": "MTBF = e^(S/tau) / (T_W F_C F_D); tau and T_W are obtained from simulation of the flip-flop by sweeping the data-to-clock offset and fitting the exponential resolution-time curve."
+      }
+    ],
+    "label": "synchroniser MTBF from the PDK cell's ngspice metastability characterisation (convention)",
+    "consumers": [
+      "implemented_netlist_cdc_and_rdc"
+    ],
+    "disclosure": "Each synchroniser row in cdc_crosscheck.json carries tau, T_W, the slack, both frequencies, the data-rate basis and the characterisation points and fit."
   }
 }

@@ -958,6 +958,10 @@ class _LookupSnapshot:
                 for _ordinal, flop, index, direct in rows]
 
     def sync_stage2(self, stage1: Flop, index: int, domain: str) -> bool:
+        return bool(self.sync_stage2_flops(stage1, index, domain))
+
+    def sync_stage2_flops(self, stage1: Flop, index: int, domain: str) -> List[Tuple[Flop, int]]:
+        """The (flop, D index) lanes of `domain` that sample stage1.Q[index] directly."""
         if self._direct_consumers is None:
             self._direct_consumers = {}
             for flop in self.nl.flops:
@@ -967,15 +971,15 @@ class _LookupSnapshot:
                         self._direct_consumers.setdefault(source, []).append(
                             (flop, d_index))
         bit = stage1.q[index]
-        return any(
-            self.domain(flop) == domain
+        return [
+            (flop, d_index) for flop, d_index in self._direct_consumers.get(bit, ())
+            if self.domain(flop) == domain
             # A two-flop synchroniser needs two samples on the same edge.
             # Compare at the root clock net: an inverted clock also changes
             # the sampling edge, even if both flop cells say positive edge.
             and self.sample_edges[id(flop)] == self.sample_edges[id(stage1)]
             and not (flop is stage1
-                     and (d_index == index or flop.q[d_index] == bit))
-            for flop, d_index in self._direct_consumers.get(bit, ()))
+                     and (d_index == index or flop.q[d_index] == bit))]
 
     def load_guards(self, flop: Flop, index: int) -> List[Tuple[object, int]]:
         """Necessary load conditions from native EN pins or Q-feedback muxes."""
@@ -1122,10 +1126,43 @@ def clock_domains(nl: Netlist, lookup: Optional[_LookupSnapshot] = None
     return sorted({current.domain(f) for f in nl.flops})
 
 
+def _chain_bits(lookup: _LookupSnapshot, flop: Flop, index: int, domain: str) -> Set[object]:
+    """Q bits of a synchroniser chain: stage 1 and every same-edge direct copy after it."""
+    bits, pending = set(), [(flop, index)]
+    while pending:
+        current, lane = pending.pop()
+        bit = current.q[lane]
+        if bit in bits:
+            continue
+        bits.add(bit)
+        pending.extend(lookup.sync_stage2_flops(current, lane, domain))
+    return bits
+
+
+def _register(lookup: _LookupSnapshot, flop: Flop) -> str:
+    """The register a flop bit belongs to: its Q net name without a trailing bit index."""
+    return re.sub(r"\[\d+\]$", "", lookup.bit_label(flop.q[0])) if flop.q else flop.name
+
+
 def reg_crossing_findings(nl: Netlist,
                           lookup: Optional[_LookupSnapshot] = None, *,
-                          metadata: Optional[dict] = None, calibrate: bool = True) -> List[dict]:
-    """A flop of domain A read by a flop of domain B (clock_domain_reg_crossing)."""
+                          metadata: Optional[dict] = None, calibrate: bool = True,
+                          register_names: bool = True) -> List[dict]:
+    """Register crossings between clock domains (clock_domain_reg_crossing).
+
+    Per source register and destination domain: an unsynchronised capture is
+    CDC_REG_NO_SYNC with its reason (no second flop; logic before the first
+    synchroniser flop; captured through logic). Further structural rules:
+    CDC_DIVERGENT_SYNC (one source bit synchronised by more than one chain in
+    the same domain) and CDC_RECONVERGENCE (one destination flop reads the
+    synchronised outputs of more than one source register of another domain).
+    A multi-bit register crossing through per-bit synchronisers is a proof
+    obligation (CDC_MULTIBIT_PROOF_REQUIRED, severity PROOF): only the formal
+    step's proof that at most one bit changes per source clock edge clears it.
+    Both register-level rules need register identity. A gate-level netlist does
+    not keep it (synthesis renames nets), so with ``register_names=False`` a
+    reconvergence is reported OBSERVED and the RTL step judges it.
+    """
     lookup = lookup or _LookupSnapshot(nl)
     domains = clock_domains(nl, lookup)
     if len(domains) < 2 and metadata is None:
@@ -1133,11 +1170,15 @@ def reg_crossing_findings(nl: Netlist,
     population = [] if metadata is not None else None
     source_bits_examined = 0
     findings: List[dict] = []
-    per_pair: Dict[Tuple[str, str], List[Tuple[Flop, bool, bool]]] = {}
+    per_pair: Dict[Tuple[str, str], List[Tuple[Flop, bool, bool, Set[str]]]] = {}
+    synchronisers: List[dict] = []
+    stage1_of: Dict[Tuple[object, str], Set[Tuple[str, int]]] = {}
+    chains: Dict[Tuple[str, str, str], Set[object]] = {}
     for src in nl.flops:
         send = lookup.domain(src)
         synced_all: Dict[str, bool] = {}
         qualified_all: Dict[str, bool] = {}
+        reasons: Dict[str, Set[str]] = {}
         for idx, bit in enumerate(src.q):
             source_bits_examined += 1
             for f, i, direct in _consumers(nl, bit, lookup, exclude_domain=send):
@@ -1145,7 +1186,25 @@ def reg_crossing_findings(nl: Netlist,
                 if recv == send:
                     continue
                 qualification = lookup.qualified_capture(src, idx, f, i)
-                ok = bool(qualification) or direct and _sync_stage2(nl, f, i, recv, lookup)
+                stage2 = lookup.sync_stage2_flops(f, i, recv)
+                synced = direct and bool(stage2)
+                ok = bool(qualification) or synced
+                if not ok:
+                    reasons.setdefault(recv, set()).add(
+                        "no second synchroniser flop" if direct else
+                        "combinational logic before the first synchroniser flop" if stage2 else
+                        "captured through logic by a flop that is not a synchroniser")
+                elif synced and not qualification:
+                    stage1_of.setdefault((bit, recv), set()).add((f.name, i))
+                    chains.setdefault((_register(lookup, src), send, recv), set()).update(
+                        _chain_bits(lookup, f, i, recv))
+                    synchronisers.append({
+                        "source_cell": src.name, "source_q_index": idx, "source_label": lookup.label(src),
+                        "source_width": len(src.q), "from_domain": send, "to_domain": recv,
+                        "stage1_cell": f.name, "stage1_d_index": i,
+                        "stage1_label": lookup.label(f),
+                        "stage2_cells": sorted({g.name for g, _lane in stage2}),
+                        "stage2_labels": sorted({lookup.label(g) for g, _lane in stage2})})
                 if population is not None:
                     population.append({
                         "source_cell": src.name, "source_q_index": idx, "source_q_bit": bit,
@@ -1156,28 +1215,64 @@ def reg_crossing_findings(nl: Netlist,
                 synced_all[recv] = synced_all.get(recv, True) and ok
                 qualified_all[recv] = qualified_all.get(recv, True) and bool(qualification)
         for recv, ok in synced_all.items():
-            per_pair.setdefault((send, recv), []).append((src, ok, qualified_all[recv]))
+            per_pair.setdefault((send, recv), []).append(
+                (src, ok, qualified_all[recv], reasons.get(recv, set())))
+    groups: Dict[Tuple[str, str, str], List[Tuple[Flop, bool]]] = {}
     for (send, recv), rows in sorted(per_pair.items()):
-        control = any(ok for _f, ok, _qualified in rows)
-        for src, ok, qualified in rows:
+        control = any(ok for _f, ok, _qualified, _reasons in rows)
+        for src, ok, qualified, why in rows:
             width = len(src.q)
             label = lookup.label(src)
             ev = {"register": label, "width": width, "from_domain": send,
                   "to_domain": recv, "synchronised": ok,
                   "control_path_synchronised": control, "cell": src.name}
             if ok:
-                if width > 1 and not qualified and "gray" not in label.lower():
-                    findings.append(_finding(
-                        "CDC_MULTIBIT_NO_GRAY", "WARN",
-                        f"{width}-bit '{label}' crosses '{send}'->'{recv}' "
-                        f"through per-bit synchronisers with no gray evidence",
-                        **ev, gray_evidence=False))
+                if not qualified:
+                    groups.setdefault((_register(lookup, src), send, recv), []).append((src, qualified))
                 continue
             findings.append(_finding(
                 "CDC_REG_NO_SYNC", "ERROR",
                 (f"'{label}' (clock '{send}') is read by clock '{recv}' "
-                 f"with no 2-flop synchroniser"),
-                **ev))
+                 f"with no 2-flop synchroniser: " + "; ".join(sorted(why))),
+                **ev, reasons=sorted(why)))
+    obligations = []
+    for (label, send, recv), members in sorted(groups.items()):
+        width = sum(len(src.q) for src, _q in members)
+        if width < 2:
+            continue
+        cells = sorted({src.name for src, _q in members})
+        obligations.append({"register": label, "width": width, "from_domain": send,
+                            "to_domain": recv, "cells": cells})
+        findings.append(_finding(
+            "CDC_MULTIBIT_PROOF_REQUIRED", "PROOF",
+            f"{width}-bit '{label}' crosses '{send}'->'{recv}' through per-bit synchronisers; "
+            "it is cleared only by a proof that at most one bit changes per source clock edge",
+            register=label, width=width, from_domain=send, to_domain=recv, cells=cells))
+    for (bit, recv), stages in sorted(stage1_of.items(), key=lambda item: (str(item[0][0]), item[0][1])):
+        if len(stages) > 1:
+            source = lookup.q_of[bit]
+            findings.append(_finding(
+                "CDC_DIVERGENT_SYNC", "ERROR",
+                f"'{lookup.bit_label(bit)}' (clock '{lookup.domain(source)}') is synchronised into "
+                f"clock '{recv}' by {len(stages)} separate synchronisers, which can resolve differently",
+                register=lookup.label(source), cell=source.name, from_domain=lookup.domain(source),
+                to_domain=recv, stage1_cells=sorted(name for name, _lane in stages)))
+    owner = {b: key for key, bits in chains.items() for b in bits}
+    chain_bits = set(owner)
+    reported: Set[Tuple[str, str]] = set()
+    for flop, _index, cone in lookup.data_cones():
+        recv = lookup.domain(flop)
+        if any(q in chain_bits for q in flop.q):
+            continue
+        sources = sorted({owner[b][0] for b in cone & chain_bits if owner[b][2] == recv})
+        key = (lookup.label(flop), recv)
+        if len(sources) > 1 and key not in reported:
+            reported.add(key)
+            findings.append(_finding(
+                "CDC_RECONVERGENCE", "ERROR" if register_names else "OBSERVED",
+                f"'{key[0]}' (clock '{recv}') combines separately synchronised signals "
+                + ", ".join(f"'{name}'" for name in sources),
+                register=key[0], cell=flop.name, to_domain=recv, sources=sources))
     if metadata is not None:
         metadata.update({"scope": "decoded_register_Q_to_D_cones",
                          "traversal_complete": not nl.ambiguous_drivers,
@@ -1186,6 +1281,8 @@ def reg_crossing_findings(nl: Netlist,
                          "decoded_flops": len(nl.flops),
                          "source_q_bits_examined": source_bits_examined,
                          "destination_d_bits": sum(len(f.d) for f in nl.flops),
+                         "synchronisers": synchronisers,
+                         "proof_obligations": obligations,
                          "crossings": population})
     return findings
 
@@ -1371,11 +1468,13 @@ def reset_dependency_findings(
 
 def judge(nl: Netlist, rule: str, is_candidate=None, *,
           metadata: Optional[dict] = None, reset_roles: Optional[dict] = None,
-          calibrate: bool = True, require_reset_roles: bool = True) -> List[dict]:
+          calibrate: bool = True, require_reset_roles: bool = True,
+          register_names: bool = True) -> List[dict]:
     """Apply the selected structural rule to the native netlist."""
     lookup = _LookupSnapshot(nl)
     if rule == "reg_crossing":
-        return reg_crossing_findings(nl, lookup, metadata=metadata, calibrate=calibrate)
+        return reg_crossing_findings(nl, lookup, metadata=metadata, calibrate=calibrate,
+                                     register_names=register_names)
     if rule == "async_input":
         return async_input_findings(
             nl, is_candidate or (lambda _n: False), lookup, calibrate=calibrate)

@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 714
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 714)
+- **Total programs (excluding helpers / shims):** 715
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 715)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 713 |
+| `any` | 714 |
 
 ## Alphabetical listing
 
@@ -158,6 +158,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `catalog_glue_closure_resolver` | any | — | REUSED-IP / catalog-glue staging instantiation-closure resolver + duplicate-module detector (ORGANIC #639). |
 | `catalog_synth_safe_params_check` | any | — | Step 1: every elaborated catalog-IP instance carries its synth-safe values. |
 | `cdc_async_input_check` | any | — | deterministic compliance check derived from <chip-class> v040 debug. |
+| `cdc_signoff` | any | — | Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF. |
 | `cellular_automaton_synth` | any | — | cellular_automaton_synth |
 | `child_input_prepare` | any | — | Prepare physical child inputs from the native, parent-bound port interface. |
 | `clause_smoke_tb` | any | — | ORGANIC #740 (G2) [chip-AGNOSTIC] |
@@ -766,7 +767,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (713 programs)
+### `any` (714 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -900,6 +901,7 @@ _(no programs in this group)_
 - `catalog_glue_closure_resolver` — REUSED-IP / catalog-glue staging instantiation-closure resolver + duplicate-module detector (ORGANIC #639).
 - `catalog_synth_safe_params_check` — Step 1: every elaborated catalog-IP instance carries its synth-safe values.
 - `cdc_async_input_check` — deterministic compliance check derived from <chip-class> v040 debug.
+- `cdc_signoff` — Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF.
 - `cellular_automaton_synth` — cellular_automaton_synth
 - `child_input_prepare` — Prepare physical child inputs from the native, parent-bound port interface.
 - `clause_smoke_tb` — ORGANIC #740 (G2) [chip-AGNOSTIC]
