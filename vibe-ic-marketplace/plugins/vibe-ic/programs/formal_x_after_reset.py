@@ -97,8 +97,10 @@ def _similar_port_name(declared, port):
         differences = [i for i, (a, b) in enumerate(zip(declared, port)) if a != b]
         if len(differences) <= 1:
             return True
-        first, second = differences if len(differences) == 2 else (-2, -1)
-        return (first >= 0 and second == first + 1
+        if len(differences) != 2:
+            return False
+        first, second = differences
+        return (second == first + 1
                 and declared[first:second + 1] == port[first:second + 1][::-1])
     shorter, longer = sorted((declared, port), key=len)
     return len(longer) == len(shorter) + 1 and any(
