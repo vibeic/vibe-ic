@@ -137,4 +137,7 @@ def test_non_fault_models_do_not_acquire_an_export_or_roundtrip_claim(tmp_path, 
         tmp_path, directory, state=state, config=config)
     assert missing == []
     assert [case["id"] for case in json.loads(path.read_text())["cases"]] == ["transition"]
-    assert "STIL" not in detail
+    # No Fault TVInfo export or stuck-at roundtrip claim; the transition patterns' own
+    # serial STIL is attempted and, without an implementation here, reported as not produced.
+    assert "stuck-at" not in detail and "stuck_at" not in detail
+    assert "Serial scan-protocol transition STIL not produced" in detail

@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 708
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 708)
+- **Total programs (excluding helpers / shims):** 709
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 709)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 707 |
+| `any` | 708 |
 
 ## Alphabetical listing
 
@@ -612,6 +612,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `serdes_width_synth` | any | — | Serial receive words from explicit sample validity, timing, reset and bit order. |
 | `serial_parallel_mul_synth` | any | — | Structured serial-parallel integer multiplier emitter with existing project contracts. |
 | `serial_protocol_fsm_synth` | any | — | Source-bound word-message and LSB-first serial arithmetic protocols. |
+| `serial_scan_stil` | any | — | Serial scan-protocol STIL at the package pins, its native read-back and timed replay. |
 | `sgmii_protocol_synth` | any | — | Serial-GMII (SGMII) protocol synth helper. |
 | `shape_b_sample_export` | any | — | export a complete standalone RTL artifact. |
 | `shift_counter_synth` | any | — | Shift/rotate datapaths and explicitly stated unit-step saturating counters. |
@@ -760,7 +761,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (707 programs)
+### `any` (708 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1348,6 +1349,7 @@ _(no programs in this group)_
 - `serdes_width_synth` — Serial receive words from explicit sample validity, timing, reset and bit order.
 - `serial_parallel_mul_synth` — Structured serial-parallel integer multiplier emitter with existing project contracts.
 - `serial_protocol_fsm_synth` — Source-bound word-message and LSB-first serial arithmetic protocols.
+- `serial_scan_stil` — Serial scan-protocol STIL at the package pins, its native read-back and timed replay.
 - `sgmii_protocol_synth` — Serial-GMII (SGMII) protocol synth helper.
 - `shape_b_sample_export` — export a complete standalone RTL artifact.
 - `shift_counter_synth` — Shift/rotate datapaths and explicitly stated unit-step saturating counters.

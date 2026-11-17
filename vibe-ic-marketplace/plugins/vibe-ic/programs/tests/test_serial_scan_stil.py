@@ -1,0 +1,221 @@
+"""Serial scan-protocol STIL: SDC timing, read-back reconstruction and the native CLI round trip."""
+import copy
+import json
+import os
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+import serial_scan_stil as subject
+from sdc_constraints import bench_input_timing
+
+CONTROLS = {"clock": "clk", "scan_enable": "se", "scan_in": "si", "scan_out": "so"}
+PAIRS = [("q0", "q0", "\\q0.d"), ("q1", "q1", "\\q1.d")]
+
+
+def _port(name, output=False):
+    return {"name": name, "from": 0, "to": 0, "ordinal": 0, "polarity": "output" if output else "input"}
+
+
+def _document(a=1, q0=1, q1=0, z=1, so=0, d0=0, d1=1):
+    golden = z | so << 1 | d0 << 2 | d1 << 3
+    return {"inputs": [_port("a"), _port("q0"), _port("q1")],
+            "outputs": [_port("z", True), _port("so", True), _port("\\q0.d", True), _port("\\q1.d", True)],
+            "coverageList": [{"vector": [["+", a], ["+", q0], ["+", q1]],
+                              "goldenOutput": format(golden, "x"), "coverage": {"sa0": [], "sa1": []}}]}
+
+
+def _cycle(clk, se, si, a, z, so):
+    def force(value):
+        return [{"event": "U" if value == "1" else "D", "time": "'2ns'"}]
+    def strobe(value):
+        return [{"event": value, "time": "'8ns'"}]
+    clock = ([{"event": "U", "time": "'0ns'"}, {"event": "D", "time": "'5ns'"}] if clk == "P"
+             else [{"event": "D", "time": "'0ns'"}])
+    pins = {"clk": (clk, clock), "se": (se, force(se)), "si": (si, force(si)), "a": (a, force(a)),
+            "z": (z, strobe(z)), "so": (so, strobe(so))}
+    return {"period": "'10ns'", "pins": [{"name": json.dumps(name), "wfc": wfc, "events": events}
+                                         for name, (wfc, events) in pins.items()]}
+
+
+def _native(cells=("q0", "q1"), load=("1", "0"), pi="1", po=("H", "L"), unload=("L", "H")):
+    """One pattern, chain q0 -> q1 -> so, written as the evaluator reports it."""
+    cycles = [_cycle("0", "1", "0", "0", "X", "X"),
+              _cycle("0", "1", load[1], "0", "X", "X"),      # pre-shift: cell next to so first
+              _cycle("P", "1", load[0], "0", "X", "X"),
+              _cycle("P", "1", load[0], "0", "X", "X"),      # post-shift edge
+              _cycle("0", "0", "0", pi, po[0], po[1]),       # capture frame: outputs before the edge
+              _cycle("P", "0", "0", pi, "X", "X"),           # capture edge
+              _cycle("0", "1", "0", "0", "X", unload[1]),    # unload: q1 observed first
+              _cycle("P", "1", "0", "0", "X", unload[0]),
+              _cycle("P", "1", "0", "0", "X", "X")]
+    return {"signals": [{"name": json.dumps(n), "role": "Out" if n in ("z", "so") else "In"}
+                        for n in ("clk", "se", "si", "a", "z", "so")],
+            "scan_chains": [{"name": '"c0"', "scan_in": '"si"', "scan_out": '"so"', "length": len(cells),
+                             "clocks": ['"clk"'], "cells": [json.dumps(c) for c in cells]}],
+            "cycles": cycles}
+
+
+def _check(document, native, **kwargs):
+    return subject.compare(subject.expected_stuck_at(document, PAIRS), subject.rebuild(native, CONTROLS), **kwargs)
+
+
+def test_every_flop_is_rebuilt_from_the_native_cycles():
+    result = _check(_document(), _native())
+    assert result["errors"] == 0, result["mismatches"]
+    assert (result["vectors"], result["readback_patterns"], result["scan_cells"]) == (1, 1, 2)
+
+
+@pytest.mark.parametrize("native, kind", [
+    (_native(unload=("H", "H")), "unload"),
+    (_native(load=("0", "0")), "load"),
+    (_native(pi="0"), "input"),
+    (_native(po=("L", "L")), "output"),
+    (_native(cells=("q1", "q0")), "load"),
+])
+def test_a_wrong_native_value_or_order_is_a_mismatch(native, kind):
+    result = _check(_document(), native)
+    assert result["errors"] > 0
+    assert any(item["kind"].endswith(kind) for item in result["mismatches"])
+
+
+def test_a_missing_capture_is_counted_not_filled():
+    native = _native()
+    native["cycles"] = native["cycles"][:5]
+    result = _check(_document(), native)
+    assert result["readback_patterns"] == 0 and result["errors"] >= 1
+
+
+def test_a_second_capture_edge_is_a_second_frame_and_iddq_points_are_counted():
+    native = _native()
+    cycles = native["cycles"]
+    # launch frame strobes, then the launch edge with its own strobes, then the capture edge
+    native["cycles"] = cycles[:5] + [_cycle("P", "0", "0", "1", "L", "H")] + cycles[5:]
+    native["cycles"].insert(5, {"iddq": True})
+    rebuilt = subject.rebuild(native, CONTROLS)
+    assert [len(p["frames"]) for p in rebuilt["patterns"]] == [2]
+    assert rebuilt["iddq_patterns"] == [0]
+    frames = rebuilt["patterns"][0]["frames"]
+    assert frames[1]["outputs"] == {"z": {"L"}, "so": {"H"}}
+    expected = subject.expected_stuck_at(_document(), PAIRS)
+    expected[0]["frames"].append({"inputs": {"a": "1"}, "outputs": {"z": "L", "so": "H"}})
+    assert subject.compare(expected, rebuilt, iddq_expected=1)["errors"] == 0
+    assert subject.compare(expected, rebuilt, iddq_expected=0)["errors"] == 1
+
+
+def test_timed_bench_transcribes_every_native_event_at_its_time(tmp_path):
+    from atpg_pattern_replay import Port
+
+    ports = tuple(Port(n, d, 0, 0) for n, d in (("clk", "input"), ("se", "input"), ("si", "input"),
+                                                  ("a", "input"), ("z", "output"), ("so", "output")))
+    bench, facts = subject.timed_bench(_native(), "chip", ports, {}, tmp_path / "events.hex")
+    rows = (tmp_path / "events.hex").read_text().split()
+    waits = (tmp_path / "events.waits").read_text().split()
+    assert facts["rows"] == len(rows) == len(waits)
+    assert sum(int(wait, 16) for wait in waits) == (8 * 10 + 8) * 1000  # ps; last strobe of the ninth cycle
+    pins = facts["pins"]
+    first_strobe = next(int(word, 16) for word in rows if (int(word, 16) >> 4 * pins["so"]) & 15 in (3, 4))
+    assert (first_strobe >> 4 * pins["so"]) & 15 == 3   # the first L/H strobe on so: the capture-frame L
+    assert "chip dut(" in bench and "check(so," in bench and "ORACLE_TB_DONE" in bench
+
+
+@pytest.mark.parametrize("change", ["race", "missing_pin", "two_chains", "wrong_scan_in"])
+def test_ambiguous_native_data_is_refused(change):
+    native = _native()
+    if change == "race":
+        native["cycles"][2]["pins"][2]["events"][0]["time"] = "'0ns'"
+    elif change == "missing_pin":
+        native["cycles"][3]["pins"].pop()
+    elif change == "two_chains":
+        native["scan_chains"].append(copy.deepcopy(native["scan_chains"][0]))
+    else:
+        native["scan_chains"][0]["scan_in"] = '"a"'
+    with pytest.raises(ValueError):
+        _check(_document(), native)
+
+
+SDC = """create_clock -name core -period 24.0000 [get_ports {clk}]
+set_input_delay 4.8000 -clock [get_clocks {core}] -add_delay [get_ports {a}]
+set_input_delay 3.0 -clock [get_clocks {core}] -add_delay [get_ports {x[1]}]
+set_input_delay 1.0 -clock [get_clocks {core}] -min -add_delay [get_ports {a}]
+"""
+
+
+def test_tester_timing_comes_from_the_sdc_clock_and_latest_input_delay():
+    timing = bench_input_timing(SDC, ["a", "x[1]"], "clk", 99)
+    assert (timing["clock_period_ns"], timing["rise_ns"], timing["fall_ns"], timing["input_arrival_ns"]) == (
+        24.0, 0.0, 12.0, 4.8)
+    waved = SDC.replace("-period 24.0000", "-period 24.0000 -waveform {6 18}")
+    assert bench_input_timing(waved, ["x[1]"], "clk", 24)["input_arrival_ns"] == 9.0
+
+
+@pytest.mark.parametrize("sdc, inputs", [
+    (SDC, ["a", "unconstrained"]),
+    (SDC.replace("-add_delay [get_ports {a}]\n", "-clock_fall -add_delay [get_ports {a}]\n", 1), ["a"]),
+    (SDC.replace("create_clock", "#"), ["a"]),
+])
+def test_missing_or_unsupported_sdc_timing_is_not_guessed(sdc, inputs):
+    with pytest.raises(ValueError):
+        bench_input_timing(sdc, inputs, "clk", 24)
+
+
+def _scan_cli():
+    writer, reader = shutil.which("openstil-write"), shutil.which("openstil-read")
+    if not writer or not reader:
+        return None
+    probe = subprocess.run([reader, "--help"], capture_output=True, text=True)
+    return (writer, reader) if "--expand" in probe.stdout else None
+
+
+@pytest.mark.skipif(_scan_cli() is None, reason="OpenSTIL scan writer/expanding reader not on PATH")
+def test_native_writer_and_reader_round_trip_through_the_plugin_comparison(tmp_path):
+    from atpg_pattern_replay import NativeChain, Port, ReplayContext
+
+    ports = tuple(Port(name, direction, 0, 0) for name, direction in (
+        ("clk", "input"), ("se", "input"), ("si", "input"), ("a", "input"), ("rst", "input"),
+        ("z", "output"), ("so", "output")))
+    context = ReplayContext("chip", ports, NativeChain(("q0", "q1"), {}),
+                            CONTROLS, {"signal": "rst", "shift_value": 0}, 24.0, (),
+                            sdc_text=SDC.replace("{a}]", "{a se si rst}]").replace("{clk}", "{clk}") +
+                            "set_output_delay 4.8 -clock [get_clocks {core}] [get_ports {z so}]\n")
+    document = _document()
+    document["inputs"].append(_port("rst"))
+    document["coverageList"][0]["vector"].append(["+", 0])
+    from atpg_pattern_replay import Frame, _vectors
+    rows, drive, observe, state_offset, width = _vectors(document, ports, context.chain, CONTROLS,
+                                                         PAIRS, ("se=0", "si=0"))
+    data, facts = subject.build_data(context, rows, (Frame(drive, observe),), state_offset, width)
+    assert (facts["patterns"], facts["cells"], facts["strobe_ns"]) == (1, 2, 19.2)
+    (tmp_path / "scan.data").write_text(data)
+    writer, reader = _scan_cli()
+    subprocess.run([writer, "--scan", "--input", tmp_path / "scan.data", "--output", tmp_path / "s.stil"],
+                   check=True, capture_output=True)
+    subprocess.run([reader, "--expand", "--input", tmp_path / "s.stil", "--output", tmp_path / "s.json"],
+                   check=True, capture_output=True)
+    native = json.loads((tmp_path / "s.json").read_text())
+    assert facts["chain_patterns"] == 2
+    clean = _check(document, native, chain_expected=4)
+    assert (clean["errors"], clean["chain_test_strobes"]) == (0, 4)
+    assert _check(document, native)["errors"] == 4  # chain strobes are counted, never dropped
+    text = (tmp_path / "s.stil").read_text()
+    corrupt = tmp_path / "c.stil"
+    import re
+    last = list(re.finditer(r'"so"=([LHX]+);', text))[-1]
+    flipped = {"L": "H", "H": "L"}[last[1][0]]
+    corrupt.write_text(text[:last.start(1)] + flipped + text[last.start(1) + 1:])
+    assert text != corrupt.read_text()
+    subprocess.run([reader, "--expand", "--input", corrupt, "--output", tmp_path / "c.json"],
+                   check=True, capture_output=True)
+    assert _check(document, json.loads((tmp_path / "c.json").read_text()), chain_expected=4)["errors"] == 1
+    text = (tmp_path / "s.stil").read_text()
+    start = text.index("Pattern ")
+    second = list(re.finditer(r'"so"=([LHX]+);', text[start:]))[1]  # observes the first chain pattern
+    at = start + second.start(1)
+    broken = tmp_path / "chain.stil"
+    broken.write_text(text[:at] + {"L": "H", "H": "L"}[text[at]] + text[at + 1:])
+    subprocess.run([reader, "--expand", "--input", broken, "--output", tmp_path / "b.json"],
+                   check=True, capture_output=True)
+    result = _check(document, json.loads((tmp_path / "b.json").read_text()), chain_expected=4)
+    assert (result["errors"], result["chain_test_mismatches"]) == (1, 1)
