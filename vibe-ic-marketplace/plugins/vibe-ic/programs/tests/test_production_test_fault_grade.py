@@ -179,3 +179,41 @@ def test_pad_parametric_detections_count_only_inside_the_parametric_group(tmp_pa
     assert covered == ["pa.PU sa1"] and ignored == ["g0.Z sa0"]
     lower, _ = grader.coverage_bounds(total=100, detected=80 + len(covered), undetectable_in_design=10, not_proven=0)
     assert lower == pytest.approx(100 * 81 / 90)
+
+
+def test_input_pins_are_graded_on_their_own_branch_wires():
+    text, branches = grader.branch_netlist(NETLIST.replace("(.I(t1)", "(.I(\\\\esc.net[3] )"), "chip", LOGIC)
+    assert branches["g0.A1"] and branches["f0.SI"] and "pa.Y" not in branches and "g0.Z" not in branches
+    wire = branches["g0.A1"]
+    assert f".A1({wire})" in text and f"assign {wire} = ai;" in text
+    assert f"assign {branches['spare.I']} = \\\\esc.net[3] ;" in text   # escaped name keeps its terminating space
+    assert grader._reference("g0.A1", [], branches) == f"dut.{wire}"
+    assert grader._reference("g0.Z", [], branches) == "dut.g0.Z"
+
+
+def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured(tmp_path, monkeypatch):
+    import flow_native_verification
+    import sdf_gate_sim
+    serial = tmp_path / "replay/run/stuck_at/serial/native_readback"
+    serial.mkdir(parents=True)
+    (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
+    (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "stuck_at", "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "faults": 4, "detected": 2, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+        "classes": {"detected": ["w.I sa0", "g.Z sa1"], "possibly_detected": [], "undetected": ["s.I sa1", "t.ZN sa0"]}})
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
+        "w.I sa0": "unobservable", "g.Z sa1": None, "s.I sa1": "unobservable", "t.ZN sa0": "tied"})
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    assert steps[0]["status"] == "NOT_MEASURED" and "w.I sa0" in detail
+    assert metrics == {"production_test_contradictions": 1}
+    report = json.loads((tmp_path / "replay/run/stuck_at/serial/production_test_grade/production_test_grade.json").read_text())
+    assert report["contradictions"] == ["w.I sa0"]
+    assert report["structural_cross_table"]["unobservable"] == {"detected": 1, "undetected": 1}

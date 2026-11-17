@@ -77,7 +77,47 @@ def fault_sites(netlist_text, top):
     return ports, list(dict.fromkeys(sites))
 
 
-def _reference(site, ports):
+def branch_netlist(netlist_text, top, logic):
+    """The netlist with every instance input pin on its own branch wire.
+
+    Icarus collapses a module port into the net it connects to, so forcing an
+    input pin forces the whole net (the stem). Driving each input pin from its
+    own wire, assigned from the net, makes a pin fault a fault on that pin
+    alone. Output and inout pins keep their nets: a fault there is the stem.
+    Returns the new text and {site: branch wire name}.
+    """
+    import sdf_gate_sim as native
+
+    match = re.search(r"\bmodule\s+" + re.escape(top) + r"\b[^;]*;(.*?)\bendmodule\b", netlist_text, re.S)
+    if not match:
+        raise ValueError(f"Top module {top} not found in the netlist")
+    body, branches, wires = match[1], {}, []
+
+    def rewire(statement):
+        cell, instance = statement[1], statement[2].lstrip("\\").strip()
+        info = logic.get(cell)
+        if info is None or cell in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            return statement[0]
+
+        def one(connection):
+            pin, net = connection[1].lstrip("\\"), connection[2].strip()
+            if pin in info.get("outputs", ()) or not net or "{" in net or "," in net:
+                return connection[0]
+            wire = f"__pin_{len(branches)}"
+            branches[f"{instance}.{pin}"] = wire
+            wires.append(f"wire {wire};\nassign {wire} = {net + ' ' if net.startswith(chr(92)) else net};")
+            return f".{connection[1]}({wire})"
+        return statement[0][:statement.start(3) - statement.start(0)] + native._CONN_RE.sub(
+            one, statement[3]) + statement[0][statement.end(3) - statement.start(0):]
+
+    body = native._INSTANCE_STMT_RE.sub(rewire, body)
+    text = (netlist_text[:match.start(1)] + body + "\n".join(wires) + "\n" + netlist_text[match.end(1):])
+    return text, branches
+
+
+def _reference(site, ports, branches=None):
+    if branches and site in branches:
+        return "dut." + branches[site]
     names = {port["name"] for port in ports}
     base = re.sub(r"\[\d+\]$", "", site)
     if base in names:
@@ -135,7 +175,7 @@ def scan_preload_cycles(native, value, compare=False):
     return built * max(chain["length"] for chain in chains)
 
 
-def bench(native, top, ports, sites, table_path):
+def bench(native, top, ports, sites, table_path, branches=None):
     """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
 
     The pin events, their times and the compares are exactly those of the flow's
@@ -216,9 +256,9 @@ def bench(native, top, ports, sites, table_path):
     tasks = ["task inject(input integer f); case (f)"]
     for number, site in enumerate(sites):
         for polarity in (0, 1):
-            tasks.append(f"{2 * number + polarity}: force {_reference(site, ports)} = 1'b{polarity};")
+            tasks.append(f"{2 * number + polarity}: force {_reference(site, ports, branches)} = 1'b{polarity};")
     tasks += ["default: ; endcase endtask", "task remove(input integer f); case (f)"]
-    tasks += [f"{2 * number}, {2 * number + 1}: release {_reference(site, ports)};" for number, site in enumerate(sites)]
+    tasks += [f"{2 * number}, {2 * number + 1}: release {_reference(site, ports, branches)};" for number, site in enumerate(sites)]
     tasks += ["default: ; endcase endtask", *task]
     begin = lines.index("initial begin")
     lines[begin:begin] = tasks
@@ -232,13 +272,18 @@ def bench(native, top, ports, sites, table_path):
 _GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
 
 
-def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp"):
+def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     native = json.loads(Path(expanded).read_text())
     text = Path(netlist).read_text()
     ports, sites = fault_sites(text, top)
-    source, facts = bench(native, top, ports, sites, directory / "events.hex")
+    branches = {}
+    if logic:
+        branched, branches = branch_netlist(text, top, logic)
+        netlist = directory / "branched_netlist.v"
+        netlist.write_text(branched)
+    source, facts = bench(native, top, ports, sites, directory / "events.hex", branches)
     tb = directory / "production_fault_grade_tb.v"
     tb.write_text(source)
     binary = directory / "grade.vvp"
@@ -247,6 +292,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     (directory / "compile.log").write_text(built.stdout + built.stderr)
     report = {"tool": "Icarus Verilog", "netlist": str(netlist), "top": top, "pattern_set": str(expanded),
               "fault_sites": len(sites), "faults": 2 * len(sites), "rows": facts["rows"],
+              "input_pin_branches": len(branches),
               "compile_exit": built.returncode}
     if built.returncode:
         report["status"] = "FAIL"
@@ -468,6 +514,18 @@ def pad_parametric_detections(path, group):
     covered = sorted({fault for fault in detected if fault in members})
     ignored = sorted({fault for fault in detected if fault not in members})
     return covered, ignored
+
+
+def cross_table(structural, simulated):
+    """Counts of structural class (tied, unobservable, needs_pad_parametric_test,
+    None) against the simulated class (detected, possibly, undetected)."""
+    table = {}
+    for name, faults in simulated.items():
+        for fault in faults:
+            key = str(structural.get(fault))
+            table.setdefault(key, {}).setdefault(name, 0)
+            table[key][name] += 1
+    return table
 
 
 def coverage_bounds(total, detected, undetectable_in_design, not_proven):

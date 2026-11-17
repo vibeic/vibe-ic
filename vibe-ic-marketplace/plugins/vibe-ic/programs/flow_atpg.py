@@ -810,16 +810,29 @@ def _production_test_grading(project, directory, *, state, config):
     stub_file = work / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     native_cycles = json.loads(expanded[0].read_text())
+    logic = grader.liberty_logic(libraries)
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded[0], work,
-                          jobs=os.cpu_count() or 1)
+                          jobs=os.cpu_count() or 1, logic=logic)
     if report.get("status") != "PASS":
         step.update(ran=True, exit_code=1, status="FAIL", detail=report.get("detail") or "Grading did not complete.")
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
         return {}, [step], step["detail"]
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     chain = [cell for item in native_cycles.get("scan_chains", []) for cell in item.get("cells", [])]
-    classes = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], left,
-                                        grader.liberty_logic(libraries), chain)
+    everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
+    every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
+    report["structural_cross_table"] = grader.cross_table(every_class, report["classes"])
+    contradictions = [fault for fault in report["classes"]["detected"]
+                      if every_class[fault] in ("tied", "unobservable")]
+    if contradictions:
+        # Built-in control: the netlist rule and the simulation disagree; neither number can be trusted.
+        report["contradictions"] = contradictions
+        (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
+        step.update(ran=True, exit_code=None, status="NOT_MEASURED",
+                    detail=f"{len(contradictions)} faults are detected by the pattern set but classified "
+                           f"undetectable in the design: {', '.join(contradictions[:10])}.")
+        return {"production_test_contradictions": len(contradictions)}, [step], step["detail"]
+    classes = {fault: every_class[fault] for fault in left}
     design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable"))
     parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
     not_proven = sum(1 for verdict in classes.values() if verdict is None)
