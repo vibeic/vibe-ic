@@ -178,3 +178,21 @@ the move, using the existing contextual include helper, and leave the canonical
 DUT and testbench unchanged. POST reuses the measured PRE stream with the same
 runtime PDK startup and staged model search order. A missing or changed PRE
 input remains unmeasured; do not launch another PRE run to hide that refusal.
+
+## Captured rule — Keep each post-layout study's operating context
+
+Before accepting a pre/post comparison, enumerate the source-bound studies in
+its requested scope. Carry each completed study's deck, analysis, load, corner
+and selected extraction style into its post-layout counterpart; repeating the
+first operating point does not measure the other required studies. Preserve the
+native values and their attributed pre/post pairing, not just a shared alias or
+corner label. Missing studies and producer failures remain visible by context.
+
+Compare each result against its original source bounds and analysis requirement.
+A supporting observation from another analysis or load does not replace the
+required measurement. For a regulation-dependent upper bound, retain the paired
+native output measurement at that operating condition and verify regulation
+against its original limits before crediting the bound. An unattributed alias,
+an unqualified bound or a reused failed result cannot establish PASS. Keep
+unmeasured obligations separate from the contexts that genuinely passed; neither
+an added study nor a valid numerical pair establishes complete post-layout closure.
