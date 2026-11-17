@@ -16,6 +16,7 @@ from flow_config import (SETTING_ALIASES, _input_docs, _load, _value, core_utili
                          native_excluded_cells, setting_scope_matches)
 from _prose_polarity import is_denied
 from flow_ppa_pdn import capacity_options, SETTINGS as PDN_SETTINGS
+from flow_ppa_knob_probe import inert_settings
 
 
 RECOVERY = "VIBEIC_PRR_RECOVER_POWER_PCT"
@@ -121,7 +122,16 @@ def level_two_axes(resolved, activity):
     active = set(activity.get("steps", []))
     axes, skipped = {}, {}
     strategy = resolved.get("SYNTH_STRATEGY")
-    if "Yosys.Synthesis" not in active:
+    knobs = activity.get("knob_probe") or {}
+    for name, knob in knobs.items():
+        if knob.get("effect") == "none" and knob.get("kind") == "reference_point":
+            skipped[name] = ("Not active at the reference point only (reference clock and floorplan); "
+                             "probe again when either moves: "
+                             + knob["evidence"])
+    gating = knobs.get("clock gating") or {}
+    if gating.get("effect") == "none":
+        skipped["clock gating"] = "Structural: no effect on this netlist at any setting: " + gating["evidence"]
+    elif "Yosys.Synthesis" not in active:
         skipped["clock gating"] = "Reference has no executed native Synthesis"
     elif strategy not in synthesis.STRATEGIES:
         skipped["clock gating"] = "Reference has no recognized native synthesis strategy"
@@ -210,6 +220,13 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
     ]
     activity = activity or {}
     active = set(activity.get("steps", []))
+    knobs = activity.get("knob_probe") or {}
+    inert = {keeps: inert_settings(knobs, keeps_reference_point=keeps) for keeps in (True, False)}
+
+    def live(settings):
+        """Drop settings the reference run's reports show cannot act in this trial."""
+        keeps = not {"FP_CORE_UTIL", "CLOCK_PERIOD", "DIE_AREA", "CORE_AREA"} & settings.keys()
+        return {key: value for key, value in settings.items() if key not in inert[keeps]}
     strategy = {}
     if ("Yosys.Synthesis" in active and "SYNTH_STRATEGY" not in pinned
             and resolved.get("SYNTH_STRATEGY") not in (None, "AREA 2")):
@@ -299,7 +316,8 @@ def native_candidates(project: Path, original: dict, resolved: dict, *, level: i
     candidates = []
     effective_seen = []
     for name, settings in proposals:
-        effective = {**base, **{key: value for key, value in settings.items() if key not in pinned}}
+        moved = settings if name == "reference" else live(settings)
+        effective = {**base, **{key: value for key, value in moved.items() if key not in pinned}}
         signature = _effective({**resolved, **effective})
         if signature not in effective_seen:
             candidates.append((name, effective))

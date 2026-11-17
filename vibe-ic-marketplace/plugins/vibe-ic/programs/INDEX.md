@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 717
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 717)
+- **Total programs (excluding helpers / shims):** 719
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 719)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 716 |
+| `any` | 718 |
 
 ## Alphabetical listing
 
@@ -299,6 +299,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_ppa_chip` | any | — | Share the adopted chip boundary with the tools' native baseline flows. |
 | `flow_ppa_comparison` | any | — | Per-field arithmetic ported from _ppa/benchmark.py:score. |
 | `flow_ppa_handoff` | any | — | Import native final views, then measure them with the ordinary native table. |
+| `flow_ppa_knob_probe` | any | — | Which search knobs can act on this design, read from the reference run's own reports. |
 | `flow_ppa_native` | any | — | Measure a native Level 3 baseline for the design adopted by Level 2. |
 | `flow_ppa_objective` | any | — | Native PPA comparison, porting _ppa/benchmark.py:score arithmetic. |
 | `flow_ppa_pdn` | any | — | Native PPA grid proposals from measured EM overload and PDK geometry. |
@@ -309,6 +310,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_security` | any | — | Run supplied security property decks through the existing native formal adapter. |
 | `flow_spare_cells` | any | — | flow_spare_cells |
 | `flow_system_scenarios` | any | — | Run produced full-stack HDL scenarios through the existing Icarus helper. |
+| `flow_timing_fmax` | any | — | Per-corner performance figures from LibreLane's own post-route STA reports. |
 | `fmeda_coverage_check` | any | — | Read native FMEDA injection counts against the requested ASIL/DC floor. |
 | `fmeda_fault_injection_coverage` | any | — | Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is... |
 | `formal_accounting` | any | — | What a SymbiYosys run actually proved, read from the tool's own records. |
@@ -769,7 +771,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (716 programs)
+### `any` (718 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1044,6 +1046,7 @@ _(no programs in this group)_
 - `flow_ppa_chip` — Share the adopted chip boundary with the tools' native baseline flows.
 - `flow_ppa_comparison` — Per-field arithmetic ported from _ppa/benchmark.py:score.
 - `flow_ppa_handoff` — Import native final views, then measure them with the ordinary native table.
+- `flow_ppa_knob_probe` — Which search knobs can act on this design, read from the reference run's own reports.
 - `flow_ppa_native` — Measure a native Level 3 baseline for the design adopted by Level 2.
 - `flow_ppa_objective` — Native PPA comparison, porting _ppa/benchmark.py:score arithmetic.
 - `flow_ppa_pdn` — Native PPA grid proposals from measured EM overload and PDK geometry.
@@ -1054,6 +1057,7 @@ _(no programs in this group)_
 - `flow_security` — Run supplied security property decks through the existing native formal adapter.
 - `flow_spare_cells` — flow_spare_cells
 - `flow_system_scenarios` — Run produced full-stack HDL scenarios through the existing Icarus helper.
+- `flow_timing_fmax` — Per-corner performance figures from LibreLane's own post-route STA reports.
 - `fmeda_coverage_check` — Read native FMEDA injection counts against the requested ASIL/DC floor.
 - `fmeda_fault_injection_coverage` — Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is...
 - `formal_accounting` — What a SymbiYosys run actually proved, read from the tool's own records.

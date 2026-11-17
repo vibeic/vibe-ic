@@ -22,6 +22,7 @@ from flow_config import _load
 from flow_ppa_autotuner import DEFAULT_SAMPLES
 from flow_ppa_comparison import compare_fields, trial_fields
 from flow_ppa_objective import compare_native, final_violation_metrics, objective_weights
+from flow_ppa_knob_probe import probe as knob_probe
 from flow_ppa_record import run_record, trial_record
 from flow_ppa_variants import (L2_SETTINGS, MAX_UTIL, RECOVERY, SAMPLE_SEED, SIZING,
                                level_two_axes, native_candidates, pinned_settings, selected_level)
@@ -57,7 +58,8 @@ def variants(project, *, level=1, resolved=None, activity=None):
 def native_activity(rows):
     calls = [call for row in rows for call in row.get("native_steps", [])
              if call.get("ran") and call.get("exit_code") == 0]
-    activity = {"steps": sorted({call["name"] for call in calls}), "cts_preclustering": None}
+    activity = {"steps": sorted({call["name"] for call in calls}), "cts_preclustering": None,
+                "knob_probe": knob_probe(calls)}
     em = []
     for row in rows:
         measured = row.get("native_metrics", {})
