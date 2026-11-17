@@ -1,0 +1,624 @@
+"""Serial scan-protocol STIL at the package pins, its native read-back and timed replay.
+
+Writer: the native ATPG vectors (Fault TVInfo for stuck-at, the native LOC models
+for transition), ordered by the implementation's own scan list exactly as the
+existing scan replay orders them, are handed to ``openstil-write --scan``.
+OpenSTIL writes Signals, ScanStructures, the SDC tester timing and the
+``load_unload`` procedure. Read-back: ``openstil-read --expand`` evaluates the STIL
+natively (procedures, Shift, scan data, timing) into tester cycles. A pin-level
+shift-register model rebuilds every flop's load and unload, and every capture
+frame's inputs and outputs, from those cycles alone and compares them with the
+native ATPG source data. The same native cycles drive the timed replay.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+import json
+from pathlib import Path
+import re
+import shutil
+
+
+def _quoted(name):
+    return '"' + str(name).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _ns(value):
+    return f"{Decimal(str(value)).normalize():f}ns"
+
+
+def _plain(name):
+    return str(name)[1:] if str(name).startswith("\\") else str(name)
+
+
+def _scalar_names(port):
+    """Scalar pin names from the port's LSB (``right``) upward."""
+    if not port.ranged and port.width == 1:
+        return [port.name]
+    step = 1 if port.left >= port.right else -1
+    return [f"{port.name}[{port.right + index * step}]" for index in range(port.width)]
+
+
+CHAIN_STREAM = "0011"
+
+
+def chain_patterns(cells):
+    """The chain (flush) test: 0011... shifted through the whole chain, then its complement.
+
+    Per-cell values in ScanCells order; the first bit shifted in ends next to scan-out.
+    """
+    stream = (CHAIN_STREAM * (cells // len(CHAIN_STREAM) + 1))[:cells]
+    complement = stream.translate(str.maketrans("01", "10"))
+    return [value[::-1] for value in (stream, complement)]
+
+
+def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=1, iddq=False):
+    """The writer's input: encoded native rows in the native scan-list order.
+
+    Every frame drives the primary inputs and strobes its outputs in one cycle
+    without a clock edge or after the previous frame's edge; a final cycle gives
+    the last capture edge. Consecutive edges are one clock period apart.
+    """
+    from atpg_pattern_replay import _missing
+    from sdc_constraints import bench_input_timing, bench_output_deadline
+
+    controls, chain, supplies = context.controls, context.chain, context.chain.supplies
+    clock = controls["clock"]
+    ports = [port for port in context.ports if port.name not in supplies]
+    if any(port.direction not in ("input", "output") for port in ports):
+        _missing("has no bidirectional-port stimulus")
+    inputs = [name for port in ports if port.direction == "input" and port.name != clock
+              for name in _scalar_names(port)]
+    outputs = [name for port in ports if port.direction == "output" for name in _scalar_names(port)]
+    try:
+        clocking = bench_input_timing(context.sdc_text, inputs, clock, context.period)
+        period = Decimal(str(clocking["clock_period_ns"]))
+        sample = max(Decimal(str(bench_output_deadline(context.sdc_text, name, clock, context.period)
+                                 ["sample_offset_ns"])) for name in outputs)
+    except ValueError as exc:
+        _missing(f"has no SDC tester timing: {exc}")
+    rise = Decimal(str(clocking["rise_ns"]))
+    strobe = (rise + sample) % period
+    lines = [_ns(period), _ns(clocking["input_arrival_ns"]), _ns(strobe),
+             "\t".join(["C", _quoted(clock), _ns(rise), _ns(clocking["fall_ns"])])]
+    lines += ["I\t" + _quoted(name) for name in inputs]
+    lines += ["O\t" + _quoted(name) for name in outputs]
+    lines += ["", "\t".join(["S", _quoted("chain0"), _quoted(controls["scan_in"]),
+                             _quoted(controls["scan_out"]), _quoted(clock),
+                             *map(_quoted, chain.cells)]), ""]
+    held = {controls["scan_enable"]: str(scan_enable_level),
+            context.reset["signal"]: str(context.reset["shift_value"])}
+    lines += ["".join(held.get(name, "0") for name in inputs), ""]
+
+    def located(fields):
+        return {name: field.offset + index for field in fields
+                for index, name in enumerate(_scalar_names(field.port))}
+    cells = len(chain.cells)
+    for load in chain_patterns(cells):
+        # No capture: the next load_unload observes exactly what was shifted in.
+        lines += ["L\t" + load, "U\t" + load.translate(str.maketrans("01", "LH"))]
+    for row in rows:
+        bit = lambda index: row[width - 1 - index]
+        lines.append("L\t" + "".join(bit(index) for index in range(cells)))
+        for number, frame in enumerate(frames):
+            driven, observed = located(frame.drive), located(frame.observe)
+            stimulus = "".join(bit(driven[name]) if name in driven else "0" for name in inputs)
+            expected = "".join(("H" if bit(observed[name]) == "1" else "L") if name in observed else "X"
+                               for name in outputs)
+            lines.append("F\t" + ("0" if number == 0 else "P") + stimulus + expected)
+            if iddq and number == 0:
+                lines.append("Q")
+        lines.append("F\t" + "P" + stimulus + "X" * len(outputs))
+        lines.append("U\t" + "".join("H" if bit(state_offset + index) == "1" else "L"
+                                     for index in range(cells)))
+    return "\n".join(lines) + "\n", {"patterns": len(rows), "chain_patterns": 2, "cells": cells, "frames": len(frames),
+                                      "inputs": len(inputs), "outputs": len(outputs),
+                                      "period_ns": float(period), "input_arrival_ns": clocking["input_arrival_ns"],
+                                      "strobe_ns": float(strobe), "rise_ns": float(rise),
+                                      "fall_ns": clocking["fall_ns"]}
+
+
+def expected_stuck_at(document, pairs):
+    """Per-pattern load/capture/unload straight from Fault's TVInfo."""
+    from native_stil_readback import _source
+
+    signals, rows = _source(document)
+    pairs = {_plain(cell): (_plain(pi), _plain(po)) for cell, pi, po in pairs}
+    signals = {_plain(name): role for name, role in signals.items()}
+    state = {name for pair in pairs.values() for name in pair}
+    patterns = []
+    for row in rows:
+        row = {_plain(name): value for name, value in row.items()}
+        patterns.append({
+            "load": {cell: row[pi] for cell, (pi, _) in pairs.items()},
+            "unload": {cell: row[po] for cell, (_, po) in pairs.items()},
+            "frames": [{"inputs": {n: row[n] for n, role in signals.items() if role == "In" and n not in state},
+                        "outputs": {n: row[n] for n, role in signals.items() if role == "Out" and n not in state}}]})
+    return patterns
+
+
+def expected_two_pattern(project, context, metadata):
+    """Per-pattern load/launch/capture/unload straight from the native LOC models."""
+    from atpg_pattern_replay import _model_ports, _name, _wave_values
+
+    inputs = _model_ports(metadata["primary_inputs"], "input")
+    outputs = _model_ports(metadata["primary_outputs"], "output")
+    states = {_name(item["instance"]): item for item in metadata["scan_state"]}
+    signals = metadata["primary_output_signals"]
+    clock = context.controls["clock"]
+    required = {port.name: port.width for port in inputs}
+    required.update({_name(item[key]): 1 for item in states.values() for key in ("initial", "capture")})
+    required.update({_name(item[key]): port.width for item, port in zip(signals, outputs)
+                     for key in ("launch", "capture")})
+    def scalars(port, value, kind):
+        names = _scalar_names(port)
+        return {name: (("H" if value >> index & 1 else "L") if kind == "Out" else str(value >> index & 1))
+                for index, name in enumerate(names)}
+    patterns = []
+    for model in metadata["models"]:
+        values = _wave_values((Path(project) / model["path"]).resolve(), required)
+        driven = {}
+        for port in inputs:
+            if port.name != clock:
+                driven.update(scalars(port, values[port.name], "In"))
+        frames = []
+        for key in ("launch", "capture"):
+            observed = {}
+            for item, port in zip(signals, outputs):
+                observed.update(scalars(port, values[_name(item[key])], "Out"))
+            frames.append({"inputs": dict(driven), "outputs": observed})
+        patterns.append({
+            "load": {cell: str(values[_name(item["initial"])]) for cell, item in states.items()},
+            "unload": {cell: "H" if values[_name(item["capture"])] else "L" for cell, item in states.items()},
+            "frames": frames})
+    return patterns
+
+
+def _timeline(native, roles):
+    """Every native pin event on one absolute time axis, cycle by cycle."""
+    from native_stil_readback import _name, _time
+
+    timeline, start, iddq = [], Decimal(0), []
+    for index, cycle in enumerate(native["cycles"]):
+        if cycle.get("iddq"):
+            iddq.append(start)
+            continue
+        pins = {_name(pin["name"]): pin for pin in cycle["pins"]}
+        if set(pins) != set(roles):
+            raise ValueError("A native cycle does not carry every declared signal")
+        period = _time(cycle["period"])
+        for name, pin in pins.items():
+            for event in pin["events"]:
+                time = _time(event["time"])
+                if not 0 <= time < period:
+                    raise ValueError("A native event lies outside its cycle")
+                timeline.append((start + time, name, event["event"], index))
+        start += period
+    return sorted(timeline, key=lambda item: item[0]), iddq, start
+
+
+def rebuild(native, controls, scan_enable_level=1):
+    """Patterns as a tester applies them, from the native cycles alone.
+
+    A shift register over the native ScanCells (scan-in to scan-out) is clocked
+    by each rising clock event while scan enable is active. A rising edge with
+    scan enable inactive is a capture frame: its inputs are the pin levels at
+    the edge and its outputs the strobes since the previous edge. Scan-out
+    strobes after the last capture are that pattern's unload, the first one
+    observing the cell next to scan-out.
+    """
+    from native_stil_readback import _name
+
+    if not isinstance(native, dict) or not all(isinstance(native.get(key), list)
+                                               for key in ("signals", "scan_chains", "cycles")):
+        raise ValueError("Incomplete native expanded parser result")
+    roles = {}
+    for item in native["signals"]:
+        name = _name(item["name"])
+        if name in roles or item["role"] not in ("In", "Out"):
+            raise ValueError("Ambiguous native signal declarations")
+        roles[name] = item["role"]
+    if len(native["scan_chains"]) != 1:
+        raise ValueError("Exactly one native ScanChain is supported")
+    chain = native["scan_chains"][0]
+    cells = [_name(cell) for cell in chain["cells"]]
+    scan_in, scan_out = _name(chain["scan_in"]), _name(chain["scan_out"])
+    clock, enable = controls["clock"], controls["scan_enable"]
+    if (roles.get(scan_in) != "In" or roles.get(scan_out) != "Out" or roles.get(clock) != "In"
+            or roles.get(enable) != "In" or [_name(c) for c in chain["clocks"]] != [clock]
+            or (scan_in, scan_out) != (controls["scan_in"], controls["scan_out"])):
+        raise ValueError("Native ScanChain pins do not match the documented scan interface")
+    timeline, iddq, end = _timeline(native, roles)
+    changes = {time for time, name, event, _ in timeline
+               if roles[name] == "In" and name != clock and event in ("D", "U")}
+    edges = {time for time, name, event, _ in timeline if name == clock and event == "U"}
+    if changes & edges:
+        raise ValueError("An input changes at a clock edge")
+    active = "U" if scan_enable_level else "D"
+    level, register, patterns, window, extra = {}, [None] * len(cells), [], [], []
+    origin = [None] * len(cells)  # "si" while a cell holds shifted-in data, "capture" after a capture
+    chain = {"checks": 0, "mismatches": 0}
+    since, last = None, None  # shift edges since the last capture; kind of the last edge
+
+    def settle(kind):
+        """Attribute the strobes since the previous edge, now that the next edge is known."""
+        nonlocal window
+        if kind == "capture":
+            return window
+        for name, event in window:
+            if name == scan_out and origin[-1] == "capture" and since is not None and since < len(cells):
+                patterns[-1]["unload"].setdefault(cells[len(cells) - 1 - since], set()).add(event)
+            elif name == scan_out and origin[-1] == "si":
+                # Chain (flush) test: no capture since the load; scan-out shows what was shifted in.
+                chain["checks"] += 1
+                if {"L": "0", "H": "1"}[event] != register[-1]:
+                    chain["mismatches"] += 1
+            else:
+                extra.append((name, event))
+        return []
+
+    for time, name, event, _ in timeline:
+        if roles[name] == "In" and event in ("D", "U"):
+            if name == clock and event == "U":
+                if level.get(enable) == active:
+                    window = settle("shift")
+                    register = [{"D": "0", "U": "1"}.get(level.get(scan_in))] + register[:-1]
+                    origin = ["si"] + origin[:-1]
+                    since = None if since is None else since + 1
+                    last = "shift"
+                else:
+                    outputs = {}
+                    for pin, value in settle("capture"):
+                        outputs.setdefault(pin, set()).add(value)
+                    frame = {"inputs": {pin: {"D": "0", "U": "1"}.get(value) for pin, value in level.items()
+                                        if pin != clock and roles[pin] == "In"}, "outputs": outputs}
+                    if last == "capture":
+                        patterns[-1]["frames"].append(frame)
+                    else:
+                        patterns.append({"load": dict(zip(cells, register)), "frames": [frame],
+                                         "unload": {}, "edge": time})
+                    window, since, last = [], 0, "capture"
+                    origin = ["capture"] * len(cells)
+            level[name] = event
+        elif roles[name] == "Out" and event in ("L", "H", "X"):
+            if event == "X":
+                continue
+            if time in edges:
+                raise ValueError("An output strobe coincides with a clock edge")
+            window.append((name, event))
+        else:
+            raise ValueError("Unsupported native event " + str(event) + " on " + name)
+    settle("end")
+    points = []
+    for time in iddq:
+        following = [index for index, pattern in enumerate(patterns) if pattern["edge"] >= time]
+        points.append(following[0] if following else None)
+    return {"cells": cells, "patterns": patterns, "extra_strobes": extra, "iddq_patterns": points,
+            "chain_checks": chain["checks"], "chain_mismatches": chain["mismatches"],
+            "duration_ns": float(end),
+            "tester_cycles": sum(1 for cycle in native["cycles"] if not cycle.get("iddq"))}
+
+
+def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
+    """Count every differing scan, input and output bit; never fill a missing one.
+
+    ``chain_expected`` is the number of scan-out strobes the chain test must make
+    (chain patterns x scan cells); each must show the bit shifted in.
+    """
+    errors = len(rebuilt["extra_strobes"]) + abs(len(expected) - len(rebuilt["patterns"]))
+    errors += rebuilt["chain_mismatches"] + abs(rebuilt["chain_checks"] - chain_expected)
+    errors += abs(len(rebuilt["iddq_patterns"]) - iddq_expected)
+    mismatches = []
+    def record(index, kind, name, got, want):
+        nonlocal errors
+        if got != want:
+            errors += 1
+            if len(mismatches) < 20:
+                mismatches.append({"pattern": index, "kind": kind, "name": name, "readback": got, "source": want})
+    joined = lambda values: "".join(sorted(values)) or None
+    for index, (want, got) in enumerate(zip(expected, rebuilt["patterns"])):
+        if set(want["load"]) != set(rebuilt["cells"]):
+            errors += len(set(want["load"]) ^ set(rebuilt["cells"]))
+        for cell in want["load"]:
+            record(index, "load", cell, got["load"].get(cell), want["load"][cell])
+            record(index, "unload", cell, joined(got["unload"].get(cell, ())), want["unload"][cell])
+        errors += abs(len(want["frames"]) - len(got["frames"]))
+        for number, (frame, actual) in enumerate(zip(want["frames"], got["frames"])):
+            for pin, value in frame["inputs"].items():
+                record(index, f"frame{number}_input", pin, actual["inputs"].get(pin), value)
+            for pin in set(frame["outputs"]) | set(actual["outputs"]):
+                record(index, f"frame{number}_output", pin, joined(actual["outputs"].get(pin, ())),
+                       frame["outputs"].get(pin))
+    return {"errors": errors, "vectors": len(expected), "readback_patterns": len(rebuilt["patterns"]),
+            "scan_cells": len(rebuilt["cells"]), "capture_frames": max((len(p["frames"]) for p in rebuilt["patterns"]), default=0),
+            "iddq_points": len(rebuilt["iddq_patterns"]), "tester_cycles": rebuilt["tester_cycles"],
+            "chain_test_strobes": rebuilt["chain_checks"], "chain_test_mismatches": rebuilt["chain_mismatches"],
+            "test_time_ns": rebuilt["duration_ns"], "mismatches": mismatches}
+
+
+def measure(expected, stil, controls, directory, *, model, form="serial_scan_protocol",
+            scan_enable_level=1, iddq_expected=0, chain_expected=0):
+    from flow_native_adapters import Commands
+
+    directory.mkdir(parents=True, exist_ok=True)
+    report = {"measured": False, "model": model, "form": form, "stil": str(stil),
+              "scope": "Serial scan-protocol STIL at the chip pins; every flop's load/unload and every "
+                       "capture frame rebuilt from the native OpenSTIL cycles."}
+    path = directory / "stil_roundtrip.json"
+    try:
+        reader = shutil.which("openstil-read")
+        if not reader:
+            raise ValueError("Image OpenSTIL reader unavailable")
+        decoded = directory / "native_stil_expanded.json"
+        process = Commands(directory).run([reader, "--expand", "--input", stil, "--output", decoded])
+        if process is None or process.returncode or not decoded.is_file():
+            raise ValueError("Native OpenSTIL expansion unavailable; see command log")
+        rebuilt = rebuild(json.loads(decoded.read_text()), controls, scan_enable_level)
+        report.update(compare(expected, rebuilt, iddq_expected=iddq_expected, chain_expected=chain_expected))
+        report["measured"] = True
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        report["reason"] = str(exc)
+    path.write_text(json.dumps(report, indent=2) + "\n")
+    return report
+
+
+def scan_enable_level(project):
+    """Shift level of scan enable: the opposite of its documented functional value."""
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    from flow_dft_steps import scan_intent
+
+    controls, _ = scan_intent(project)
+    _, document = load_l_doc(Path(project), "L20")
+    values = (l_doc_fields(document).get("test_mode") or {}).get("functional_values") or {}
+    functional = values.get(controls["scan_enable"])
+    return 1 - functional if functional in (0, 1) else 1
+
+
+def _write(directory, name, data):
+    from flow_native_adapters import Commands
+
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / (name + ".data")).write_text(data)
+    output = directory / (name + ".stil")
+    writer = shutil.which("openstil-write")
+    logs = directory / ("native_" + name)
+    logs.mkdir(exist_ok=True)
+    process = Commands(logs).run(
+        [writer, "--scan", "--input", directory / (name + ".data"), "--output", output]) if writer else None
+    if process is None or process.returncode or not output.is_file():
+        output.unlink(missing_ok=True)
+        raise ValueError("native serial STIL writer unavailable or refused the patterns")
+    return output
+
+
+def export(project, directory, *, state, config, model="stuck_at", report=None):
+    """Write the serial STIL(s) of one fault model through the image writer and read them back."""
+    from atpg_pattern_replay import Frame, _context, _two_pattern_vectors, _vectors
+    from transition_fault_atpg_run import parse_cut_ports
+
+    project, directory = Path(project), Path(directory)
+    context = _context(project, state, config)
+    level = scan_enable_level(project)
+    results = []
+    if model == "stuck_at":
+        source = project / "phase2/stage2/dft"
+        _, _, _, pairs = parse_cut_ports((source / "cut_netlist.v").read_text())
+        document = json.loads((source / "tv.json").read_text())
+        coverage = project / "reports/phase2/dft/coverage.json"
+        bypassing = json.loads(coverage.read_text()).get("bypassed_inputs", []) if coverage.is_file() else []
+        rows, drive, observe, state_offset, width = _vectors(
+            document, context.ports, context.chain, context.controls, pairs, bypassing)
+        frames, expected = (Frame(drive, observe),), expected_stuck_at(document, pairs)
+        plans = [("stuck_at_serial", False), ("iddq_serial", True)]
+    else:
+        metadata = report.get("native_two_pattern_models") if isinstance(report, dict) else None
+        rows, frames, state_offset, width = _two_pattern_vectors(project, context, metadata)
+        expected = expected_two_pattern(project, context, metadata)
+        plans = [(model + "_serial", False)]
+    for name, iddq in plans:
+        data, facts = build_data(context, rows, frames, state_offset, width,
+                                 scan_enable_level=level, iddq=iddq)
+        output = _write(directory, name, data)
+        readback = measure(expected, output, context.controls, directory / ("native_" + name + "_readback"),
+                           model=model if not iddq else "iddq", scan_enable_level=level,
+                           iddq_expected=len(rows) if iddq else 0,
+                           chain_expected=facts["chain_patterns"] * facts["cells"])
+        results.append((output, readback, facts))
+    return results
+
+
+def timed_bench(native, top, ports, supplies, table, module="stil_timed_replay_tb"):
+    """A bench that applies the native STIL cycles at the chip pins, event by event.
+
+    The native events are transcribed into a table, one row per distinct event
+    time (per pin: none, force 0/1, compare L/H) plus the wait before it in
+    picoseconds, that the bench walks in order. Nothing is reordered or retimed.
+    """
+    from flow_chip_inputs import _identifier
+    from native_stil_readback import _name
+
+    roles = {_name(item["name"]): item["role"] for item in native["signals"]}
+    timeline, _, end = _timeline(native, roles)
+    declared = {}
+    for port in ports:
+        if port.name in supplies:
+            continue
+        kind = "reg" if port.direction == "input" else "wire"
+        span = f"[{port.left}:{port.right}] " if port.ranged else ""
+        declared[port.name] = f"{kind} {span}{_identifier(port.name)};"
+
+    def reference(name):
+        match = re.fullmatch(r"(.+)\[(-?\d+)\]", name)
+        if name in declared:
+            return _identifier(name)
+        if match and match[1] in declared:
+            return f"{_identifier(match[1])}[{match[2]}]"
+        raise ValueError(f"STIL signal {name} is not a chip pin")
+    names = sorted(roles)
+    index = {name: number for number, name in enumerate(names)}
+    codes = {"D": 1, "U": 2, "L": 3, "H": 4}
+    rows = {}
+    for time, name, event, _ in timeline:
+        if event == "X" and roles[name] == "Out":
+            rows.setdefault(time, {})
+            continue
+        if (roles[name] == "In") != (event in ("D", "U")):
+            raise ValueError(f"Unsupported native event {event} on {name}")
+        row = rows.setdefault(time, {})
+        if name in row:
+            raise ValueError(f"Two native events on {name} at one time")
+        row[name] = codes[event]
+    times = sorted(rows)
+    width = 4 * len(names)
+    table, previous, waits, words = Path(table), Decimal(0), [], []
+    for time in times:
+        words.append(format(sum(code << (4 * index[name]) for name, code in rows[time].items()),
+                            f"0{len(names)}x"))
+        step = (time - previous) * 1000
+        if step != step.to_integral_value():
+            raise ValueError("A native event time is finer than 1 ps")
+        waits.append(format(int(step), "016x"))
+        previous = time
+    table.write_text("\n".join(words) + "\n")
+    delays = table.with_suffix(".waits")
+    delays.write_text("\n".join(waits) + "\n")
+    lines = ["`timescale 1ns/1ps", f"module {module};", *declared.values()]
+    lines += [f"wire {_identifier(name)}=1'b{level};" for name, level in supplies.items()
+              if any(port.name == name for port in ports)]
+    connections = ",".join(f".{_identifier(port.name)}({_identifier(port.name)})" for port in ports)
+    lines += [f"{_identifier(top)} dut({connections});",
+              f"reg [{width - 1}:0] events [0:{len(times) - 1}];",
+              f"reg [63:0] waits [0:{len(times) - 1}];",
+              "integer checks=0, errors=0, row;",
+              "task check(input actual, input expected, input integer at, input integer pin);",
+              "begin checks=checks+1; if (actual !== expected) begin errors=errors+1;",
+              '$display("STIL_REPLAY_MISMATCH row=%0d pin=%0d expected=%b actual=%b time=%0t", '
+              'at, pin, expected, actual, $realtime);',
+              "end end endtask", "initial begin",
+              f'$readmemh("{table}", events);',
+              f'$readmemh("{delays}", waits);',
+              f"for (row=0; row<{len(times)}; row=row+1) begin", "#(waits[row] / 1000.0);"]
+    for name in names:
+        field = f"events[row][{4 * index[name] + 3}:{4 * index[name]}]"
+        pin = reference(name)
+        if roles[name] == "In":
+            lines.append(f"case ({field}) 4'd1: {pin}=1'b0; 4'd2: {pin}=1'b1; default: ; endcase")
+        else:
+            lines.append(f"case ({field}) 4'd3: check({pin},1'b0,row,{index[name]}); "
+                         f"4'd4: check({pin},1'b1,row,{index[name]}); default: ; endcase")
+    lines += ["end",
+              '$display("STIL_TIMED_REPLAY rows=%0d checks=%0d errors=%0d", row, checks, errors);',
+              '$display("ORACLE_TB_DONE pass=%0d/%0d", checks-errors, checks);',
+              "$finish;", "end", "endmodule", ""]
+    return "\n".join(lines), {"pins": index, "rows": len(times), "duration_ns": float(end)}
+
+
+def timed_replay(project, directory, native_path, *, state, config, context):
+    """Replay the native STIL cycles on the final netlist with each corner's SDF.
+
+    The flow's own SDF gate-level engine (Icarus with `-ginterconnect -gspecify`,
+    the model closure, SDF scope binding and annotation census of the GLS step)
+    runs the STIL bench as written: the STIL already places every input at its
+    SDC arrival and every strobe at its SDC deadline, so no bench clock, input
+    bridge or sample re-timing is added. Icarus applies SDF delays but does not
+    execute timing checks; setup/hold during the replay is reported NOT_MEASURED
+    until a timing-checking simulator is qualified for SDF replay.
+    """
+    import shlex
+    import sdf_gate_sim as native
+    from flow_native_adapters import Commands
+    from flow_native_verification import hierarchy_netlist
+
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    commands = Commands(directory)
+    top, netlist = config["DESIGN_NAME"], Path(str(state.get("nl") or ""))
+    sdfs = state.get("sdf") or {}
+    sdfs = sdfs if isinstance(sdfs, dict) else {"default": sdfs}
+    if not netlist.is_file() or not sdfs or any(not Path(str(path)).is_file() for path in sdfs.values()):
+        return commands.result(detail="STIL timed replay needs the native netlist and every corner's SDF.")
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        return commands.result(detail="The native Icarus compiler or simulator is unavailable.")
+    native_cycles = json.loads(Path(native_path).read_text())
+    bench, facts = timed_bench(native_cycles, top, context.ports, context.chain.supplies,
+                               directory / "stil_events.hex")
+    (directory / "stil_bench_index.json").write_text(json.dumps(facts, indent=2) + "\n")
+    simulated, _ = hierarchy_netlist(directory, netlist, netlist.read_text(), config)
+    declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
+                for path in config.get(key) or []]
+    used = native.netlist_used_cells(simulated.read_text())
+    closure = native.verilog_model_closure(declared, used)
+    sources = {path: Path(path).read_text() for path in closure["files"]}
+    stubs = native.missing_empty_cell_stubs(simulated.read_text(), used, "\n".join(sources.values()))
+    unresolved = sorted(set(closure["unresolved"]) - set(stubs))
+    if unresolved or closure["clashes"]:
+        return commands.result(detail=f"STIL timed replay cell models incomplete: unresolved={unresolved}, "
+                                      f"clashes={closure['clashes']}.")
+    stub_file = directory / "physical_cells.v"
+    stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
+    module = "stil_timed_replay_tb"
+    tb = directory / "stil_timed_replay_tb.v"
+    tb.write_text(native.inject_sdf_annotation(bench, module, "dut", "", runtime=True))
+    binary = directory / "sim.vvp"
+    built = commands.run(["iverilog", *shlex.split(native._IVERILOG_FLAGS), "-s", module, "-o", binary,
+                          tb, simulated, *closure["files"], stub_file])
+    rows, reports = [], [tb, stub_file, directory / "stil_events.hex"]
+    for corner, path in sdfs.items():
+        row = {"name": "Icarus.STILReplay", "corner": corner, "ran": False, "exit_code": None,
+               "status": "NOT_MEASURED"}
+        mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0])
+        if built is None or built.returncode:
+            row["detail"] = "The STIL bench did not compile natively; see the command log."
+            row.update(ran=built is not None, exit_code=built.returncode if built else None,
+                       status="FAIL" if built is not None else "NOT_MEASURED")
+            rows.append(row)
+            continue
+        if mtm is None:
+            row["detail"] = f"Native SDF delay selection is unknown for corner {corner!r}."
+            rows.append(row)
+            continue
+        source = Path(path).read_text()
+        bound = native.bind_sdf_model_scopes(source, sources)
+        sdf = Path(path)
+        if bound != source:
+            sdf = directory / "sdf" / str(corner) / Path(path).name
+            sdf.parent.mkdir(parents=True, exist_ok=True)
+            sdf.write_text(bound)
+        run = commands.run(["vvp", binary, "-sdf-info", f"+FLOW_SDF={sdf}", f"+FLOW_SDF_MTM={mtm}"])
+        if run is None:
+            row["detail"] = "The native Icarus simulator is unavailable."
+            rows.append(row)
+            continue
+        transcript = run.stdout + run.stderr
+        match = re.search(r"STIL_TIMED_REPLAY rows=(\d+) checks=(\d+) errors=(\d+)", transcript)
+        applied = len(native._SDF_APPLIED_RE.findall(transcript))
+        errors = len(native._SDF_ERROR_RE.findall(transcript))
+        fatal = len(native._FATAL_LINE_RE.findall(transcript))
+        complete = bool(match) and int(match[1]) == facts["rows"]
+        mismatches = int(match[3]) if match else None
+        status = ("FAIL" if run.returncode or errors or fatal or mismatches else
+                  "PASS" if complete and applied and mismatches == 0 else "NOT_MEASURED")
+        row.update(ran=True, exit_code=run.returncode, status=status, sdf=str(sdf), mtm=mtm,
+                   rows=int(match[1]) if match else None, checks=int(match[2]) if match else None,
+                   mismatches=mismatches, sdf_delays_applied=applied, sdf_errors=errors,
+                   detail=("" if complete else "The STIL bench did not walk every native row. ")
+                          + ("" if applied else "Icarus reported no applied SDF delay records. ")
+                          + "Icarus applies SDF delays but runs no timing checks.")
+        rows.append(row)
+    summary = directory / "stil_timed_replay.json"
+    summary.write_text(json.dumps({"runs": rows, "bench": facts["rows"], "duration_ns": facts["duration_ns"],
+                                   "cell_models": closure}, indent=2) + "\n")
+    metrics = {}
+    if rows and all(row["status"] in ("PASS", "FAIL") for row in rows):
+        metrics["stil_timed_replay_errors"] = sum((row.get("mismatches") or 0) + row.get("sdf_errors", 0)
+                                                  + int(bool(row["exit_code"]) and not row.get("mismatches"))
+                                                  for row in rows)
+        metrics["sdf_delays_applied"] = sum(row.get("sdf_delays_applied", 0) for row in rows)
+        metrics["sdf_annotation_errors"] = sum(row.get("sdf_errors", 0) for row in rows)
+    result = commands.result(metrics, [*reports, summary],
+        f"STIL timed replay at the chip pins on corners {list(sdfs)}: "
+        + ", ".join(f"{row['corner']} {row['status']} ({row.get('checks')} strobes, {row.get('mismatches')} mismatches)"
+                    for row in rows) + ". Setup/hold during the STIL replay: NOT_MEASURED "
+        "(timing-checking simulator not yet qualified for SDF replay).")
+    result["native_steps"] = rows
+    return result

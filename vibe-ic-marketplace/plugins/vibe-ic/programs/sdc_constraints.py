@@ -390,3 +390,56 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
             'clock': clock_port, 'output': output,
             'basis': 'SDC capturing edge - set_output_delay -max' if values
                      else 'one precision tick before capturing edge'}
+
+
+def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float) -> dict:
+    """External driver's latest arrival and the clock's own waveform, from the SDC.
+
+    Every listed input needs a ``set_input_delay -max`` relative to the rising
+    edge of the clock on ``clock_port``; the latest one is returned. The clock
+    rise/fall come from ``create_clock -waveform`` (default 0 and half period).
+    """
+    from decimal import Decimal
+    text = _substitute_vars(text, _collect_tcl_vars(text))
+    units = re.findall(r"set_units[^\n]*?-time\s+(?:([\d.]+)\s*)?(ns|ps|us|ms|s)\b", text)
+    scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': .001}
+    factor = float(units[-1][0] or 1) * scale[units[-1][1]] if units else 1
+    selected = [c for c in create_clocks_in_text(text) if c['port_name'] == clock_port]
+    if len(selected) != 1 or selected[0]['period_ns'] is None:
+        raise ValueError('the scan clock has no single literal create_clock')
+    period = Decimal(str(selected[0]['period_ns'] * factor))
+    declaration = text.splitlines()[selected[0]['line'] - 1]
+    waveform = re.search(r'-waveform\s+\{\s*([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)\s*\}', declaration)
+    if ('-waveform' in declaration and not waveform) or declaration.rstrip().endswith('\\'):
+        raise ValueError('scan clock waveform needs supported literal rise/fall edges')
+    rise, fall = ((Decimal(waveform[1]) * Decimal(str(factor)), Decimal(waveform[2]) * Decimal(str(factor)))
+                  if waveform else (Decimal(0), period / 2))
+    if not 0 <= rise < fall < period:
+        raise ValueError('scan clock waveform is not one pulse inside its period')
+    clock_names = {clock_port, selected[0]['name'] or clock_port}
+    delays = {}
+    for line in text.splitlines():
+        if not re.match(r"\s*set_input_delay\b", line) or re.search(r"(?:^|\s)-min(?:\s|$)", line):
+            continue
+        ports = re.search(r"\[get_ports\s+(?:\{([^}]+)\}|([A-Za-z_][\w$]*(?:\[\d+\])?))\]", line)
+        if ports is None:
+            raise ValueError('input delay has no supported explicit port collection')
+        clock = re.search(r"-clock\s+(?:\[get_clocks\s+)?\{?([\w$]+)", line)
+        if not clock or clock[1] not in clock_names or '-clock_fall' in line:
+            raise ValueError('input delay is not relative to the scan clock rising edge')
+        numeric = re.sub(r'-clock\s+(?:\[get_clocks\s+\{?[^}\]]+\}?\]|\{?[^}\s]+\}?)', '', line)
+        numeric = re.sub(r'-(?:max|add_delay|rise|fall)\b', '', numeric)
+        number = re.search(r'set_input_delay\s+([+-]?[\d.]+(?:[eE][+-]?\d+)?)', numeric)
+        if not number:
+            raise ValueError('input delay has no supported numeric maximum')
+        for port in (ports[1] or ports[2]).split():
+            delays[port] = max(delays.get(port, Decimal('-Infinity')), Decimal(number[1]) * Decimal(str(factor)))
+    missing = [name for name in inputs if name not in delays and re.sub(r'\[\d+\]$', '', name) not in delays]
+    if missing:
+        raise ValueError('inputs without set_input_delay: ' + ', '.join(missing[:5]))
+    arrival = max(delays.get(name, delays.get(re.sub(r'\[\d+\]$', '', name))) for name in inputs)
+    if not 0 <= arrival < period:
+        raise ValueError('input arrival is not inside the clock period')
+    return {'clock_period_ns': float(period), 'rise_ns': float(rise), 'fall_ns': float(fall),
+            'input_arrival_ns': float((rise + arrival) % period),
+            'basis': 'SDC create_clock waveform; latest set_input_delay -max after the rising edge'}

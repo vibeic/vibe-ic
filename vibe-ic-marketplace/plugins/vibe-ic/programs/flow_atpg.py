@@ -548,13 +548,67 @@ def _stuck_at_stil_export(project, directory, *, state, config):
                 sample_ns=timing["sample_offset_ns"])
             observation = (f"Native export readback errors: {readback['errors']} on {readback['vectors']} stuck-at vectors."
                            if readback["measured"] else "Native export readback not measured: " + readback["reason"] + ".")
-            return "Native stuck-at STIL exported as cut parallel stimulus/response. " + observation
+            return ("Native stuck-at STIL exported as cut parallel stimulus/response. " + observation
+                    + " " + _serial_stil(project, directory, state=state, config=config))
         reason = ("Fault executable unavailable" if process is None else
                   f"native command exited {process.returncode} without a completed STIL export")
         output.unlink(missing_ok=True)
     except (StepException, OSError, ValueError, TypeError, KeyError) as exc:
         reason = str(exc)
     return "STIL export not produced for stuck_at: " + reason + "."
+
+
+def _serial_stil(project, directory, *, state, config, model="stuck_at", report=None):
+    import serial_scan_stil
+    from librelane.steps import StepException
+
+    try:
+        results = serial_scan_stil.export(project, directory / "serial", state=state, config=config,
+                                          model=model, report=report)
+    except (StepException, OSError, ValueError, TypeError, KeyError) as exc:
+        return f"Serial scan-protocol {model} STIL not produced: " + str(exc) + "."
+    details = []
+    for output, readback, facts in results:
+        if not readback["measured"]:
+            details.append(f"{output.name} written; native read-back not measured: {readback['reason']}.")
+            continue
+        details.append(f"{output.name} at the chip pins: a chain (flush) test of {facts['chain_patterns']} patterns "
+                       f"({readback['chain_test_strobes']} scan-out strobes, {readback['chain_test_mismatches']} mismatches) "
+                       f"then {facts['patterns']} patterns, {facts['cells']} scan cells, "
+                       f"{facts['frames']} capture frame(s), {readback['iddq_points']} IDDQ strobe points, "
+                       f"{readback['tester_cycles']} tester cycles of {facts['period_ns']} ns "
+                       f"({readback['test_time_ns']} ns); native read-back rebuilt every flop's load/unload "
+                       f"and every capture frame with {readback['errors']} mismatches.")
+    return " ".join(details)
+
+
+def _serial_timed_replay(project, directory, *, state, config):
+    import serial_scan_stil
+    from atpg_pattern_replay import _context
+    from librelane.steps import StepException
+
+    expanded = []
+    for path in sorted(directory.rglob("native_stil_expanded.json")):
+        model = json.loads((path.parent / "stil_roundtrip.json").read_text()).get("model")
+        if model in ("stuck_at", "transition"):
+            expanded.append((model, path))
+    metrics, steps, details = {}, [], []
+    for model, path in expanded:
+        try:
+            result = serial_scan_stil.timed_replay(project, path.parent.parent / ("timed_replay_" + model), path,
+                                                   state=state, config=config,
+                                                   context=_context(project, state, config))
+        except (StepException, OSError, ValueError, KeyError) as exc:
+            result = {"metrics": {}, "native_steps": [], "detail": str(exc)}
+        rows = result.get("native_steps") or [{"name": "Icarus.STILReplay", "ran": False, "exit_code": None,
+                                               "status": "NOT_MEASURED", "detail": result.get("detail", "")}]
+        steps.extend({**row, "name": f"{row['name']} ({model})"} for row in rows)
+        for key, value in result.get("metrics", {}).items():
+            short = key.replace("stil_timed_replay_", "")
+            metrics["stil_timed_replay_" + short] = metrics.get("stil_timed_replay_" + short, 0) + value
+            metrics[f"stil_timed_replay_{model}_{short}"] = value
+        details.append(f"{model}: " + result.get("detail", ""))
+    return metrics, steps, " ".join(details)
 
 
 def _native_pattern_manifest(project, directory, *, state, config):
@@ -605,6 +659,9 @@ def _native_pattern_manifest(project, directory, *, state, config):
             else:
                 path = producer.prepare_two_pattern_replay(project, folder, state=state, config=config,
                                                           report=report, model_name=model)
+                if model == "transition":
+                    details.append(_serial_stil(project, folder, state=state, config=config,
+                                                model=model, report=report))
             manifest = json.loads(path.read_text())
             cases.extend(manifest["cases"])
             models.extend(manifest.get("models") or [])
@@ -673,6 +730,11 @@ def final_patterns(project, directory, *, state, config):
         if data.get("good_machine_errors") is not None:
             metrics["final_pattern_good_machine_errors"] = data["good_machine_errors"]
     ran = report.is_file()
+    timed, timed_steps, timed_detail = _serial_timed_replay(project, directory, state=state, config=config)
+    metrics.update(timed)
+    if timed.get("stil_timed_replay_errors") and metrics.get("final_pattern_good_machine_errors") is not None:
+        # The STIL's own good-machine response, replayed with SDF, is part of the same population.
+        metrics["final_pattern_good_machine_errors"] += timed["stil_timed_replay_errors"]
     exports = {str(path) for path in directory.rglob("*.stil")}
     readbacks = [json.loads(path.read_text()) for path in directory.rglob("stil_roundtrip.json")]
     measured = {item["stil"]: item for item in readbacks if item.get("measured") is True}
@@ -680,6 +742,14 @@ def final_patterns(project, directory, *, state, config):
         metrics["export_roundtrip_errors"] = sum(measured[path]["errors"] for path in exports)
         metrics["export_roundtrip_models"] = sorted({measured[path]["model"] for path in exports})
         metrics["export_roundtrip_vectors"] = sum(measured[path]["vectors"] for path in exports)
+        metrics["export_roundtrip_forms"] = sorted({measured[path].get("form", "cut_parallel") for path in exports})
+        for item in measured.values():
+            if item.get("form") == "serial_scan_protocol":
+                # Test-time model: the tester cycles the native read-back counted, times the STIL period.
+                metrics[f"stil_{item['model']}_tester_cycles"] = item["tester_cycles"]
+                metrics[f"stil_{item['model']}_test_time_ns"] = item["test_time_ns"]
+                if item["iddq_points"]:
+                    metrics["stil_iddq_strobe_points"] = item["iddq_points"]
         export_detail = " Native export roundtrip covers only actual produced STIL artifacts: " + ", ".join(metrics["export_roundtrip_models"]) + ". Other fault models are not exported."
     else:
         export_detail = " export roundtrip errors have no native measurement."
@@ -687,5 +757,7 @@ def final_patterns(project, directory, *, state, config):
             "reports": [str(manifest), *map(str, directory.rglob("*.json")),
                         *map(str, directory.rglob("*.log")), *map(str, directory.rglob("*.stil"))],
             "tool_seconds": time.perf_counter() - started,
-            "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status}, *missing],
-            "detail": detail + " Native pattern-bench results only;" + export_detail}
+            "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status},
+                             *timed_steps, *missing],
+            "detail": detail + " Native pattern-bench results only;" + export_detail
+                      + (" Serial STIL timed replay: " + timed_detail if timed_steps else "")}
