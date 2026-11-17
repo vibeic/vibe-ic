@@ -105,6 +105,20 @@ _CHECKLIST_ITEMS = [
     ("layout_xor",         "reports/**/xor_report.json",               "advisory", "xor_layout_check"),
 ]
 
+# Native release snapshots and the reports emitted by the current table flow.
+_NATIVE_ARTIFACTS = {
+    "gds": "phase3/stage5/release/gds/*.gds",
+    "netlist": "phase3/stage5/release/nl/*.v",
+    "post_route_def": "phase3/stage5/release/def/*.def",
+    "sta_report": "steps/post_route_timing_repair/openroad_stapostpnr/summary.rpt",
+    "sta_rigor": "steps/post_route_timing_repair/openroad_stapostpnr/summary.rpt",
+    "drc_report": "steps/final_physical_verification/magic_drc/reports/drc.magic.rpt",
+    "lvs_report": "steps/final_physical_verification/netgen_lvs/reports/lvs.netgen.rpt",
+    "foundry_mask_spec": "phase3/stage5/release/mask_spec.json",
+    "foundry_wat_plan": "phase3/stage5/release/wat_plan.json",
+    "foundry_corner_kit": "phase3/stage5/release/corner_test_vectors.json",
+}
+
 # The canonical Step 23 report takes precedence. Retained direct-run reports
 # remain inventory inputs when that report is absent; no STA gate is bypassed.
 _LEGACY_STA_REPORTS = {
@@ -295,7 +309,12 @@ def main(argv=None) -> int:
     blockers_present = 0
     blockers_total = 0
     for name, pattern, severity, gate in _CHECKLIST_ITEMS:
-        f = _glob_first(project, pattern)
+        native_pattern = _NATIVE_ARTIFACTS.get(name)
+        f = _glob_first(project, native_pattern) if native_pattern else None
+        if f is not None:
+            pattern = native_pattern
+        else:
+            f = _glob_first(project, pattern)
         if f is None and name in _LEGACY_STA_REPORTS:
             legacy_pattern = _LEGACY_STA_REPORTS[name]
             f = _glob_first(project, legacy_pattern)
@@ -342,8 +361,10 @@ def main(argv=None) -> int:
             break
     if not pending_foundry:
         # fall back to scanning the pack members directly
-        for mf in sorted(project.glob(
-                "phase3/stage4/foundry_handoff/*.json")):
+        for item in items:
+            if item["name"] not in {"foundry_mask_spec", "foundry_wat_plan", "foundry_corner_kit"} or not item["present"]:
+                continue
+            mf = project / item["path"]
             try:
                 md = json.loads(mf.read_text(errors="replace"))
             except Exception:
