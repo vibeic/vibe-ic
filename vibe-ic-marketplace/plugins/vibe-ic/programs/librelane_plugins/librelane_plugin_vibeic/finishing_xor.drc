@@ -36,6 +36,8 @@
 # A pair missing from $final that $pre carries is a whole removed layer and
 # is counted in `removed` like any other removal.
 
+# Flush Ruby metrics before KLayout writes native report progress.
+$stdout.sync = true
 verbose
 
 $jobs = ($jobs.nil? || $jobs == "") ? 1 : $jobs.to_i
