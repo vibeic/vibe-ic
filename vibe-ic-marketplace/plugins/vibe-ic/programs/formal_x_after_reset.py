@@ -105,10 +105,8 @@ def prove(project, directory, commands, rtl_inputs):
     if not top or not files:
         return {"row": None, "reports": [],
                 "detail": "X-after-reset proof not formed: no produced RTL and declared top."}
-    if any(len(level) != 1 for level in levels.values()):
-        return {"row": None, "reports": [],
-                "detail": "X-after-reset proof not formed: a reset has conflicting documented polarities."}
-    levels = {name: next(iter(level)) for name, level in levels.items()}
+    documented_levels = levels
+    levels = {name: next(iter(level)) for name, level in levels.items() if len(level) == 1}
     cycles = cycles or 1
     output = Path(directory) / "x_after_reset"
     output.mkdir(parents=True, exist_ok=True)
@@ -145,11 +143,22 @@ def prove(project, directory, commands, rtl_inputs):
         row.update(exit_code=elaborated.returncode, detail="Yosys xprop could not encode the RTL.")
         return {"row": row, "reports": reports, "detail": "X-after-reset: " + row["detail"]}
     module, inputs, unknown = _ports(json.loads(model.with_suffix(".json").read_text()))
-    missing = sorted(set(levels) - {name for name, _ in inputs})
-    if module is None or missing:
-        row["detail"] = ("The xprop model has no top module." if module is None else
-                         "Documented reset ports are not top inputs: " + ", ".join(missing))
+    if module is None:
+        row["detail"] = "The xprop model has no top module."
         return {"row": row, "reports": [script, model.with_suffix(".json")], "detail": "X-after-reset: " + row["detail"]}
+    input_names = {name for name, _ in inputs}
+    missing = sorted(set(documented_levels) - input_names)
+    if missing:
+        row["out_of_scope_resets"] = [
+            {"name": name, "reason": f"Not an input of selected proof top {top}."}
+            for name in missing]
+    scoped = {name: values for name, values in documented_levels.items() if name in input_names}
+    if not scoped or any(len(values) != 1 for values in scoped.values()):
+        row["detail"] = ("No documented reset is an input of selected proof top " + top + "."
+                         if not scoped else "A proof-scope reset has conflicting documented polarities.")
+        return {"row": row, "reports": [script, model.with_suffix(".json")], "detail": "X-after-reset: " + row["detail"]}
+    levels = {name: next(iter(values)) for name, values in scoped.items()}
+    row["reset"]["levels"] = levels
     clock = None
     if clock_lowered:
         from l8_clock_reset_waveform_emit import _records, _scopes
@@ -192,5 +201,8 @@ def prove(project, directory, commands, rtl_inputs):
     detail = (f"X-after-reset {status or 'NOT_MEASURED'}: {len(labels)} flop/output signals checked after "
               f"{cycles} reset cycle(s) on {', '.join(sorted(levels))}"
               + (f"; X after reset: {', '.join(failed)}" if failed else "") + ".")
+    if missing:
+        detail += " OUT OF THIS PROOF SCOPE: " + "; ".join(
+            f"{item['name']} ({item['reason']})" for item in row["out_of_scope_resets"]) + "."
     row["detail"] = detail
     return {"row": row, "reports": reports, "detail": detail}

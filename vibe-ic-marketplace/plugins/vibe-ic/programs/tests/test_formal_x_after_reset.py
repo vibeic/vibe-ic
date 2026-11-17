@@ -150,3 +150,33 @@ def test_native_reset_propagation_needs_two_clock_cycles(tmp_path, sync, cycles)
     work.mkdir()
     result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
     assert result["row"]["status"] == ("FAIL" if cycles == 1 else "PASS"), result
+
+
+@pytest.mark.parametrize("typo_only", [False, True])
+@pytest.mark.parametrize("defect", [False, True])
+def test_native_reset_ports_are_scoped_to_selected_top(tmp_path, typo_only, defect):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=defect)
+    path = tmp_path / "phase1/generated_docs/L8_TIMING_WAVEFORM.json"
+    document = json.loads(path.read_text())
+    resets = document["clock_and_reset_waveform"]["resets"]
+    if typo_only:
+        resets[0]["name"] = "rst_n_typo"
+    else:
+        resets.append({"name": "chip_reset_n", "polarity": "active_low"})
+    path.write_text(json.dumps(document))
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    row = result["row"]
+    assert row["status"] == ("NOT_MEASURED" if typo_only else "FAIL" if defect else "PASS"), result
+    assert row["out_of_scope_resets"] == [{"name": "rst_n_typo" if typo_only else "chip_reset_n",
+        "reason": "Not an input of selected proof top dut."}]
+    if typo_only:
+        assert not (work / "x_after_reset/x_after_reset.sby").exists()
+    else:
+        assert row["reset"]["levels"] == {"rst_n": 0}
+        assert "OUT OF THIS PROOF SCOPE" in result["detail"]
