@@ -197,6 +197,7 @@ def _deck(view, ports, models, cells, power, ground, voltage, transition, load, 
     nets = {view["clock"]: "clk", view["data"]: "d", view["q"]: "q", power: "vpwr", ground: "vgnd"}
     lines = ["* synchroniser metastability characterisation (cdc_signoff)",
              f".include {models}", f".include {cells}",
+             ".option wnflag=1",
              ".options reltol=1e-6 abstol=1e-15 vntol=1e-9 chgtol=1e-18",
              f"VPWR vpwr 0 {voltage:.6g}", "VGND vgnd 0 0",
              f"VCLK clk 0 PWL({pwl(clock)})", f"VDATA d 0 PWL({pwl(data)})"]
