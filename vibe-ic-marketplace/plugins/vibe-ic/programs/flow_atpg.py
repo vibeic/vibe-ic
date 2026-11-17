@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -570,9 +571,16 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
     capable, reason = serial_scan_stil.scan_tools_capable()
     if not capable:
         return f"Serial scan-protocol {model} STIL not produced: {reason}.", []
+    pads, plan, note = [], [], ""
+    if model == "stuck_at" and state.get("nl"):
+        import pad_parametric
+        pads = pad_parametric.chip_pads(Path(str(state["nl"])).read_text(), config)
+        if pads and not pad_parametric.statements_capable():
+            pads, note = [], " Pad parametric section not written: the image's openstil-write has no ParametricMeasure records."
+        plan = pad_parametric.measurement_plan(pads)
     try:
         results = serial_scan_stil.export(project, directory / "serial", state=state, config=config,
-                                          model=model, report=report)
+                                          model=model, report=report, parametric=plan)
     except (StepException, OSError, ValueError) as exc:
         detail = f"Serial scan-protocol {model} STIL not produced: {exc}."
         return detail, [{"name": f"Serial {model} STIL export (OpenSTIL)", "ran": True, "exit_code": None,
@@ -594,7 +602,40 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
                        f"{readback['tester_cycles']} tester cycles of {facts['period_ns']} ns "
                        f"({readback['test_time_ns']} ns); native read-back rebuilt every flop's load/unload "
                        f"and every capture frame with {readback['errors']} mismatches.")
-    return " ".join(details), steps
+        if facts.get("parametric_measurements"):
+            details.append(f"{facts['parametric_measurements']} pad parametric measurements written and "
+                           f"{readback['parametric_statements']} read back"
+                           + (f"; not produced: {facts['parametric_unproduced']}" if facts["parametric_unproduced"] else "")
+                           + ".")
+    if pads:
+        detail, step = _pad_parametric_detections(directory / "serial", pads, results, state=state, config=config)
+        details.append(detail)
+        steps.extend([step] if step else [])
+    return " ".join(details) + note, steps
+
+
+def _pad_parametric_detections(directory, pads, results, *, state, config):
+    """Grade the pad faults on the PDK pad cells and write the detections file the fault grading reads."""
+    import pad_parametric
+
+    stuck = [readback for output, readback, facts in results if output.name == "stuck_at_serial.stil"]
+    expanded = directory / "native_stuck_at_serial_readback/native_stil_expanded.json"
+    if not stuck or not stuck[0].get("measured") or not expanded.is_file():
+        return "Pad parametric faults not graded: the stuck-at STIL was not read back.", None
+    try:
+        grading = pad_parametric.grade_cells(directory / "pad_parametric", pads, config)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        detail = f"Pad parametric grading (ngspice) not measured: {exc}."
+        return detail, {"name": "Pad parametric grading (ngspice)", "ran": True, "exit_code": None,
+                        "status": "NOT_MEASURED", "detail": detail}
+    measured = pad_parametric.measured_statements(json.loads(expanded.read_text()))
+    content = pad_parametric.classify(pads, grading, measured)
+    content["iddq_fault_free_prediction"] = pad_parametric.design_leakage(Path(str(state["nl"])).read_text(), config)
+    (directory / "pad_parametric_detections.json").write_text(json.dumps(content, indent=2) + "\n")
+    return (f"Pad parametric grading on the PDK pad cells: {len(content['detected'])} faults detected by "
+            f"read-back measurements against PDK limits, {len(content['iddq_observations'])} visible only in the "
+            f"quiescent supply current (not credited), {len(content['no_dc_effect'])} with no DC effect, "
+            f"{len(content['undetected'])} undetected."), None
 
 
 def _serial_timed_replay(project, directory, *, state, config):
