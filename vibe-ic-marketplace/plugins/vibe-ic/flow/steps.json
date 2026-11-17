@@ -1420,6 +1420,9 @@
         "kind": "librelane",
         "steps": [
           "Misc.LoadBaseSDC"
+        ],
+        "check_readers": [
+          "timing_corner_coverage.characterized_corner_checks"
         ]
       },
       "checks": [],
@@ -5314,7 +5317,8 @@
                 "Misc.ReportManufacturability"
               ],
               "check_readers": [
-                "flow_config.declared_fanout_checks"
+                "flow_config.declared_fanout_checks",
+                "timing_corner_coverage.characterized_corner_checks"
               ],
               "report_readers": [
                 {

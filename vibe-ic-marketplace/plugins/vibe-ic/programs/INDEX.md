@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 709
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 709)
+- **Total programs (excluding helpers / shims):** 710
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 710)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 708 |
+| `any` | 709 |
 
 ## Alphabetical listing
 
@@ -700,6 +700,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `threshold_ladder_synth` | any | — | Threshold ladders with source-bound direction, reset state and clock events. |
 | `tier_d_interconnect_detect` | any | v0.1.90 | Tier-D advanced-interconnect detection predicates (v0.1.90). |
 | `tilelink_protocol_synth` | any | v0.1.84 | TileLink-class protocol synth helper. |
+| `timing_corner_coverage` | any | — | Which characterized library corners inside the declared operating range were timed. |
 | `tpm_protocol_synth` | any | v0.1.84 | TPM 2.0 trusted-platform-module protocol synth helper. |
 | `transition_fault_atpg_run` | any | — | REAL open-source TRANSITION-DELAY-FAULT (TDF) ATPG via the forked vibeic/yosys SAT engine (launch-off-capture, 2-frame). |
 | `truth_table_rtl_gen` | any | v0.1.7 | deterministic truth-table → combinational RTL generator. |
@@ -761,7 +762,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (708 programs)
+### `any` (709 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1437,6 +1438,7 @@ _(no programs in this group)_
 - `threshold_ladder_synth` — Threshold ladders with source-bound direction, reset state and clock events.
 - `tier_d_interconnect_detect` — Tier-D advanced-interconnect detection predicates (v0.1.90).  _[v0.1.90]_
 - `tilelink_protocol_synth` — TileLink-class protocol synth helper.  _[v0.1.84]_
+- `timing_corner_coverage` — Which characterized library corners inside the declared operating range were timed.
 - `tpm_protocol_synth` — TPM 2.0 trusted-platform-module protocol synth helper.  _[v0.1.84]_
 - `transition_fault_atpg_run` — REAL open-source TRANSITION-DELAY-FAULT (TDF) ATPG via the forked vibeic/yosys SAT engine (launch-off-capture, 2-frame).
 - `truth_table_rtl_gen` — deterministic truth-table → combinational RTL generator.  _[v0.1.7]_

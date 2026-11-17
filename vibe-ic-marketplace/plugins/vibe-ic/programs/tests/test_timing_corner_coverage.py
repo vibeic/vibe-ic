@@ -1,0 +1,114 @@
+"""Every characterized library corner inside the declared operating range is timed, or NOT_MEASURED."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import flow_engine  # noqa: E402
+import timing_corner_coverage as coverage  # noqa: E402
+
+# The GF180 5 V standard-cell and IO corners shipped with the PDK (name, volts, degrees C).
+CELLS = [("ff_125C_5v50", 5.5, 125), ("ff_n40C_5v50", 5.5, -40), ("ss_125C_4v50", 4.5, 125),
+         ("ss_n40C_4v50", 4.5, -40), ("tt_025C_5v00", 5.0, 25), ("tt_025C_3v30", 3.3, 25)]
+PADS = [("ff_125C_5v50", 5.5, 125), ("ff_n40C_5v50", 5.5, -40), ("ss_125C_4v50", 4.5, 125),
+        ("tt_025C_5v00", 5.0, 25)]
+TODAY = ["tt_025C_5v00", "ss_125C_4v50", "ff_n40C_5v50"]
+
+
+def _liberty(path, volts, celsius, cell="inv"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'library ("{path.stem}") {{\n  voltage_unit : "1V";\n  nom_voltage : {volts:.6f};\n'
+                    f'  nom_temperature : {celsius:.6f};\n  cell ("{cell}") {{\n  nom_voltage : 9.0;\n  }}\n}}\n')
+
+
+def _pdk(tmp_path, timed=TODAY):
+    cells, pads = tmp_path / "pdk/sc/lib", tmp_path / "pdk/io/lib"
+    for name, volts, celsius in CELLS:
+        _liberty(cells / f"sc__{name}.lib", volts, celsius)
+    for name, volts, celsius in PADS:
+        _liberty(pads / f"io__{name}.lib", volts, celsius, cell="pad")
+    # Another cell family in the IO directory, characterized where the configured one is not.
+    _liberty(pads / "io_clamp__ss_n40C_4v50.lib", 4.5, -40, cell="clamp")
+    _liberty(tmp_path / "pdk/other/lib/other__ss_n40C_4v50.lib", 4.5, -40)
+    return {"CELL_LIBS": {f"*_{name}": [str(cells / f"sc__{name}.lib")] for name in timed},
+            "PAD_LIBS": {f"*_{name}": [str(pads / f"io__{name}.lib")] for name in timed
+                         if (pads / f"io__{name}.lib").is_file()},
+            "STA_CORNERS": [f"{rc}_{name}" for rc in ("nom", "min", "max") for name in timed]}
+
+
+def _project(tmp_path, text):
+    docs = tmp_path / "project/input/docs"
+    docs.mkdir(parents=True)
+    (docs / "signoff.md").write_text(text)
+    return tmp_path / "project"
+
+
+FULL = ("# Chip\n\n- Operating supply voltage range: minimum 4.50 V, typical 5.00 V and maximum 5.50 V.\n\n"
+        "- Operating junction temperature range: -40 °C to 125 °C.\n")
+
+
+def test_stock_corner_list_leaves_two_in_range_corners_untimed(tmp_path):
+    config = _pdk(tmp_path)
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics={})
+    assert sorted(check["metric"] for check in checks) == [
+        "characterized_corner_timed:io__ff_125C_5v50",
+        "characterized_corner_timed:sc__ff_125C_5v50",
+        "characterized_corner_timed:sc__ss_n40C_4v50"]
+    observed = flow_engine.measure(checks, {}, config, {"ic": True})
+    assert {item["status"] for item in observed} == {"NOT_MEASURED"}
+    assert all("inside the declared operating range" in item["missing"] for item in observed)
+    # The 3.3 V corner and the other library's files are outside the declared range or not configured.
+    assert not any("3v30" in check["metric"] or "other__" in check["metric"] for check in checks)
+
+
+def test_every_in_range_corner_timed_is_clean(tmp_path):
+    config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    project = _project(tmp_path, FULL)
+    assert coverage.characterized_corner_checks(project, config=config, metrics={}) == []
+    report = coverage.coverage(project, config)
+    rows = {row["corner"]: row for rows in report["libraries"].values() for row in rows}
+    assert rows["sc__tt_025C_3v30"]["in_declared_range"] is False
+    assert rows["sc__ss_n40C_4v50"]["timed"] is True
+
+
+def test_native_reported_corners_win_over_the_configured_list(tmp_path):
+    config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    metrics = {f"timing__setup__ws__corner:nom_{name}": 1.0 for name in TODAY}
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics=metrics)
+    assert len(checks) == 3
+
+
+def test_a_narrower_declared_range_selects_only_its_corners(tmp_path):
+    config = _pdk(tmp_path)
+    project = _project(tmp_path, "# Chip\n\nThe core operates from a 4.5 V to 5.5 V supply.\n\n"
+                                 "Operating temperature range 0 to 85 °C.\n")
+    # Only tt_025C_5v00 lies inside 0..85 C, and it is timed.
+    assert coverage.characterized_corner_checks(project, config=config, metrics={}) == []
+    report = coverage.coverage(project, config)
+    assert report["declared"]["temperature"] == (0.0, 85.0)
+    inside = sorted(row["corner"] for rows in report["libraries"].values() for row in rows
+                    if row["in_declared_range"])
+    assert inside == ["io__tt_025C_5v00", "sc__tt_025C_5v00"]
+
+
+def test_no_declared_range_requires_nothing_here(tmp_path):
+    project = _project(tmp_path, "# Adder\n\nA two-input adder.\n")
+    assert coverage.characterized_corner_checks(project, config=_pdk(tmp_path), metrics={}) == []
+
+
+def test_liberty_header_voltage_unit_is_applied(tmp_path):
+    path = tmp_path / "x.lib"
+    path.write_text('library (x) {\n voltage_unit : "1mV";\n nom_voltage : 1800;\n nom_temperature : 25;\n}\n')
+    assert coverage.liberty_pvt(path) == (1.8, 25.0)
+
+
+def test_rows_wire_the_reader_into_the_plan_and_the_final_timing_row():
+    import json
+    rows = {row["name"]: row for row in json.loads(flow_engine.TABLE.read_text())["steps"]}
+    plan = rows["mode_corner_and_constraint_plan"]["tool"]
+    final = next(profile["tool"] for profile in rows["final_electrical_analysis"]["tool"]["profiles"]
+                 if profile["when"] == "otherwise")
+    for tool in (plan, final):
+        assert "timing_corner_coverage.characterized_corner_checks" in tool["check_readers"]
