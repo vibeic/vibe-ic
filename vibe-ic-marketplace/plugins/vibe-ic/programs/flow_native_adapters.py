@@ -597,6 +597,63 @@ def simulation(project, directory, tool, commands):
     return result
 
 
+_SINGLE_EDGE_FLOPS = {"$dff", "$dffe", "$sdff", "$sdffe", "$sdffce"}
+
+
+def _clock_model(commands, deck, cwd, task, work):
+    """Which SymbiYosys clock model the design's own netlist calls for.
+
+    Yosys builds the deck's own script up to `prep` and reports every cell.
+    The single-clock model is SymbiYosys's standard model when every flip-flop
+    is a synchronous one clocked by the same clock bit on the same edge, with no
+    asynchronous set/reset, latch or memory; otherwise `multiclock on` is kept.
+    """
+    resolved = commands.run(["sby", "--dumpcfg", deck, *([task] if task else [])], cwd=cwd)
+    if resolved is None or resolved.returncode:
+        return None, "the task configuration could not be resolved"
+    config = resolved.stdout
+    script = re.search(r"(?ms)^\[script\]\s*\n(.*?)(?=^\[|\Z)", config)
+    files = re.search(r"(?ms)^\[files\]\s*\n(.*?)(?=^\[|\Z)", config)
+    if not script or not files:
+        return None, "the task has no script or files"
+    source = work / "src"
+    shutil.rmtree(work, ignore_errors=True)
+    source.mkdir(parents=True)
+    for line in files[1].splitlines():
+        words = line.split()
+        if not words:
+            continue
+        origin = Path(words[-1]) if Path(words[-1]).is_absolute() else Path(cwd) / words[-1]
+        target = source / (words[0] if len(words) > 1 else Path(words[0]).name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if origin.is_file():
+            shutil.copyfile(origin, target)
+    lines = []
+    for line in script[1].splitlines():
+        if re.match(r"\s*prep\b", line):
+            break
+        lines.append(line)
+    netlist = work / "clock_model.json"
+    built = commands.run(["yosys", "-q", "-p", "; ".join([*lines, f"write_json {_word(netlist)}"])], cwd=source)
+    if built is None or built.returncode or not netlist.is_file():
+        return None, "Yosys could not build the deck's netlist"
+    clocks, other = set(), set()
+    for module in json.loads(netlist.read_text()).get("modules", {}).values():
+        for cell in module.get("cells", {}).values():
+            kind = cell["type"]
+            if kind in _SINGLE_EDGE_FLOPS:
+                clocks.add((tuple(cell["connections"]["CLK"]), str(cell["parameters"].get("CLK_POLARITY"))))
+            elif re.search(r"ff|dlatch|\$sr$|\$mem", kind, re.I) and not kind.startswith("$_"):
+                other.add(kind)
+            elif kind.startswith("$_") and re.search(r"DFF|LATCH|SR_", kind):
+                other.add(kind)
+    if other:
+        return False, "cells " + ", ".join(sorted(other)) + " need the multiclock model"
+    if len(clocks) > 1:
+        return False, f"{len(clocks)} distinct clock/edge pairs drive flip-flops"
+    return True, ("every flip-flop is synchronous on one clock and edge" if clocks else "the model has no flip-flop")
+
+
 def formal(project, directory, tool, commands):
     from formal_property_run import (
         _ensure_expert_observers_bound, _model_texts, frontend_aborted_the_read, resolve_include_headers,
@@ -643,6 +700,7 @@ def formal(project, directory, tool, commands):
     unmodeled_inputs = set()
     task_parameters, binding_gaps = {}, {}
     accounted = []
+    clock_models = []
 
     def cover_model(output, key, options, *, inspect_only=False):
         model, cells = output / "model/design.il", output / "model/cover_inputs.json"
@@ -766,6 +824,20 @@ def formal(project, directory, tool, commands):
             result["native_steps"] = [{"name": "SymbiYosys.Input", "ran": True,
                 "exit_code": listing.returncode, "status": "NOT_MEASURED"}]
             return result
+        if "$global_clock" not in model_text and re.search(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+on", body):
+            first_probe = len(commands.records)
+            single, reason = _clock_model(commands, native_source, source.parent,
+                                          (listing.stdout.split() or [""])[0], directory / f"clock_model_{index + 1}")
+            frontend_failures.update(range(first_probe, len(commands.records)))
+            clock_models.append({"deck": deck_name, "model": "single-clock" if single else "multiclock",
+                                 "reason": reason})
+            scope.append(f"{deck_name}: {'single-clock' if single else 'multiclock'} model ({reason}).")
+            if single:
+                body = re.sub(r"(?m)^(?:\w+:[ \t]*)?multiclock[ \t]+on[ \t]*\n", "", body)
+                native_source = directory / f"native_input_{index + 1}.sby"
+                native_source.write_text(body)
+                if native_source not in reports:
+                    reports.append(native_source)
         for task_index, task in enumerate(listing.stdout.split() or [""]):
             key = f"{deck_name}:{task}"
             required.append(key)
@@ -937,6 +1009,7 @@ def formal(project, directory, tool, commands):
         metrics["proof_partition_coverage"] = {"required": required, "observed": observed}
     from formal_accounting import account, metrics as accounting_metrics, summary as accounting_summary
     accounting = account(project, accounted)
+    accounting["clock_models"] = clock_models
     accounting_report = directory / "formal_accounting.json"
     accounting_report.write_text(json.dumps(accounting, indent=2, default=str, ensure_ascii=False) + "\n")
     metrics.update(accounting_metrics(accounting))

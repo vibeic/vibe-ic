@@ -473,6 +473,30 @@ and retain the original reset model, engines and bounds. Preserve an explicit
 request/acknowledgement completion cover in the scoped model and measure it at
 the same bound; conditional-enable covers alone do not establish completion.
 
+## Captured rule — prove serial or iterative arithmetic against a reference accumulator by k-induction
+
+For a serial or iterative arithmetic requirement (a result built one bit or
+one digit per clock), an end-to-end property checked by bit-level PDR or BMC
+does not finish at production widths: each frame carries a full multiplier or
+divider cone. Prove it in three layers, all as `assert` in one task:
+1. a reference accumulator beside the design that runs the documents' own
+   algorithm on the consumed operand bits (e.g. shift-and-add), never a
+   testbench or golden model;
+2. a helper invariant that the design's state registers reduce to that
+   reference at every cycle (an adder-level relation, read through
+   `@observe` wires), plus helpers linking the reference to the arithmetic
+   the documents state;
+3. the document property itself, guarded by the documents' stated
+   preconditions (never `assume` them).
+Declare `// @task prove prove depth=<one full computation> engine=smtbmc:bitwuzla`
+(or `smtbmc:yices`): the base case to that depth refutes a wrong design with a
+counterexample, and the induction step proves all assertions without a bound.
+Step 22 uses the single-clock model when the netlist has one clock edge and no
+asynchronous flip-flop; under the multiclock model the induction needs about
+twice the depth. An induction step that fails leaves the task UNKNOWN, which is
+NOT_MEASURED, never PASS. Cover the check and its last bit so the proof is not
+vacuous.
+
 ## Captured rule — use a known witness step for bounded cover existence
 
 Read the input contract before changing cover search order. If it requires a
