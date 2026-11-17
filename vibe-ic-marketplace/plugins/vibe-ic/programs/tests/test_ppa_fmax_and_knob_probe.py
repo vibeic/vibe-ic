@@ -139,8 +139,8 @@ def test_dead_and_inactive_knobs_leave_the_candidates(tmp_path):
                for settings in level_one.values())
     axes, skipped = proposer.level_two_axes({"SYNTH_STRATEGY": "AREA 0"}, activity)
     assert "clock_gate" not in axes
-    assert skipped["clock gating"].startswith("No effect on this netlist at any setting")
-    assert skipped["OpenROAD.ResizerTimingPostCTS max utilisation"].startswith("Inactive at the reference clock")
+    assert skipped["clock gating"].startswith("Structural: no effect on this netlist at any setting")
+    assert skipped["OpenROAD.ResizerTimingPostCTS max utilisation"].startswith("Not active at the reference point only")
     level_two = proposer.native_candidates(project, {}, {"SYNTH_STRATEGY": "AREA 0"}, level=2, activity=activity)
     assert all("SYNTH_CLOCKGATE_MIN_WIDTH" not in settings for _, settings in level_two)
 

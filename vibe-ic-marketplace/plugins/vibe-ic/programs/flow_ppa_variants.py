@@ -125,11 +125,12 @@ def level_two_axes(resolved, activity):
     knobs = activity.get("knob_probe") or {}
     for name, knob in knobs.items():
         if knob.get("effect") == "none" and knob.get("kind") == "reference_point":
-            skipped[name] = ("Inactive at the reference clock and floorplan; probe again when either moves: "
+            skipped[name] = ("Not active at the reference point only (reference clock and floorplan); "
+                             "probe again when either moves: "
                              + knob["evidence"])
     gating = knobs.get("clock gating") or {}
     if gating.get("effect") == "none":
-        skipped["clock gating"] = "No effect on this netlist at any setting: " + gating["evidence"]
+        skipped["clock gating"] = "Structural: no effect on this netlist at any setting: " + gating["evidence"]
     elif "Yosys.Synthesis" not in active:
         skipped["clock gating"] = "Reference has no executed native Synthesis"
     elif strategy not in synthesis.STRATEGIES:
