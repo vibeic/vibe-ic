@@ -112,3 +112,13 @@ def test_rows_wire_the_reader_into_the_plan_and_the_final_timing_row():
                  if profile["when"] == "otherwise")
     for tool in (plan, final):
         assert "timing_corner_coverage.characterized_corner_checks" in tool["check_readers"]
+
+
+def test_ir_and_em_take_every_corner_but_the_slow_cold_one(tmp_path):
+    today = _pdk(tmp_path)
+    # Today's list has no corner at both the lowest voltage and the lowest temperature: unchanged.
+    assert coverage.supply_analysis_corners(today) == today["STA_CORNERS"]
+    full = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    kept = coverage.supply_analysis_corners(full)
+    assert kept == [corner for corner in full["STA_CORNERS"] if not corner.endswith("ss_n40C_4v50")]
+    assert "nom_ff_125C_5v50" in kept

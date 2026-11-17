@@ -160,6 +160,28 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
     return {"declared": declared, "timed_corners": corners, "libraries": libraries}
 
 
+def supply_analysis_corners(config) -> list[str]:
+    """STA corners for IR drop and electromigration.
+
+    Every STA corner, except a corner that is at both the lowest voltage and the lowest
+    temperature of the list (by its first library's own Liberty header): there supply current
+    and leakage are lowest, so it is never the IR-drop or current-density worst case, which is
+    high voltage and high temperature. A list without such a corner is returned unchanged."""
+    from flow_power_basis import corner_libraries
+    corners = list(config.get("STA_CORNERS") or [])
+    points = {}
+    for corner in corners:
+        libraries = [Path(path) for path in corner_libraries(config, corner)[:1]]
+        pvt = liberty_pvt(libraries[0]) if libraries and libraries[0].is_file() else None
+        if pvt is None:
+            return corners
+        points[corner] = pvt
+    if not points:
+        return corners
+    lowest = (min(volts for volts, _ in points.values()), min(celsius for _, celsius in points.values()))
+    return [corner for corner in corners if points[corner] != lowest] or corners
+
+
 def characterized_corner_checks(project: Path, *, config: dict | None = None,
                                 metrics: dict | None = None) -> list[dict]:
     """NOT_MEASURED for each characterized corner inside the declared range that no timed corner reads."""

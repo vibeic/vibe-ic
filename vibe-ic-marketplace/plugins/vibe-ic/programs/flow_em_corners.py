@@ -104,7 +104,8 @@ class EMCorners(IRDropCorners):
 
     def run(self, state_in, **kwargs):
         views, metrics = super().run(state_in, **kwargs)
-        corners = list(self.config["STA_CORNERS"])
+        from timing_corner_coverage import supply_analysis_corners
+        corners = supply_analysis_corners(self.config)
         for name, reducer, failed in (
             ("em_violations", sum, lambda value: value > 0),
             ("em_worst_utilization_pct", max, lambda value: value > 100),
