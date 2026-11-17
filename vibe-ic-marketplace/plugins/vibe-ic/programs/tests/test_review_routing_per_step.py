@@ -129,3 +129,12 @@ def test_every_captured_rule_has_a_step_review_or_benchmark_command_route():
                [*PLUGIN.glob("skills/*/SKILL.md"), PLUGIN / "agents/ic-expert-agent.md"]
                if rule_lines(path.relative_to(PLUGIN))}
     assert holders <= read, sorted(holders - read)
+
+
+@pytest.mark.parametrize("name", ["candidate_gate_level_simulation", "final_sdf_gate_level_replay"])
+def test_gls_review_receives_settled_reference_sampling_craft(tmp_path, name):
+    result = finished(tmp_path, name)
+    skill = next(entry for entry in result["review_skills"]
+                 if entry["skill"] == "skills/testbench-gen/SKILL.md")
+    assert any(rule["heading"] == "Skill: Reuse the reference model with physical propagation delays"
+               for rule in skill["captured_rules"])

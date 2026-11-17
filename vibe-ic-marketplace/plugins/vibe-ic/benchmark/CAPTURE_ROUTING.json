@@ -899,7 +899,8 @@
     "small_delay_defect_atpg": [],
     "final_test_patterns_and_test_activity": [],
     "candidate_gate_level_simulation": [
-      "skills/phase3-backend-verify/SKILL.md"
+      "skills/phase3-backend-verify/SKILL.md",
+      "skills/testbench-gen/SKILL.md"
     ],
     "post_layout_spice_correlation": [
       "skills/sta-review/SKILL.md"
@@ -961,7 +962,8 @@
       "skills/drc-fix/SKILL.md"
     ],
     "final_sdf_gate_level_replay": [
-      "skills/phase3-backend-verify/SKILL.md"
+      "skills/phase3-backend-verify/SKILL.md",
+      "skills/testbench-gen/SKILL.md"
     ],
     "final_geometry_mixed_signal_scenarios": [
       "skills/mixed-signal-cosim/SKILL.md"

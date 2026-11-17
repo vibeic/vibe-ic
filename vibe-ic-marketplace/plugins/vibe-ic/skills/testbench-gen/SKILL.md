@@ -114,6 +114,13 @@ same time step through a non-blocking assignment. If no output delay is declared
 just before the next active edge. Never use a fixed offset after the launching
 edge or choose a sample time from the DUT's measured propagation delay.
 
+An inactive-edge observation is valid only when it falls within the specified
+settled output window; it is not a universal half-cycle sampling rule. Give reset
+its contract-required setup/arrival cycle before the first transaction. Do not
+combine release and the first write when the input arrival makes reset reach the
+DUT on that write's capture edge. Preserve adjacent transactions and their checks;
+change the observation schedule, not the clock period or expected behavior.
+
 Prove asynchronous reset while the clock is held stopped: establish idle inputs,
 assert reset, allow propagation, check the specified reset outputs, and check
 that they remain reset without any active clock edge. Then release reset and
