@@ -736,3 +736,20 @@ native control. Keep rejected and failed candidates in the comparison. Report
 area, power, setup and hold separately against the reference, including any
 positive-but-reduced timing margin. Passing the original limits does not imply
 an improvement in every metric or establish an overall better result.
+
+## Captured rule — Printed SPICE nodes do not define the saved-vector population
+
+When reviewing a SPICE memory or runtime optimization, preserve the original
+native saving behavior, including source-authored saves and effective startup
+inputs. Do not insert a restricted `.save` derived only from `.print` nodes.
+Measurements, included decks, control blocks and the simulator's `.spiceinit`
+can observe unprinted histories or define aliases that depend on them. Reading
+only the top-level deck does not establish the effective observer population.
+
+A completed transient and process exit zero do not prove those observations
+survived. Compare the native original and candidate measurements, stored histories
+and required waveforms; a matching printed waveform alone is insufficient.
+If preservation cannot be established, keep the original native saving rather
+than replacing a missing observation with zero or claiming successful correlation.
+Do not override intentional source saves with a blanket save-all policy, alter
+measurement definitions, or discard startup observers to qualify the optimization.
