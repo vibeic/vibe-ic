@@ -77,8 +77,8 @@ def test_coverage_bounds_keep_unclassified_faults_in_the_lower_bound():
     (97.0, 99.0, "production_test_coverage_lower", None),           # straddles: NOT_MEASURED
 ])
 def test_declared_target_is_judged_on_the_bounds(monkeypatch, lower, upper, expected_metric, expected_limit):
-    monkeypatch.setattr(flow_atpg, "declared_stuck_at_checks",
-                        lambda project: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
+                        lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
                                           "limit": {"min": 98.0}, "source": {"file": "doc", "line": 1}}])
     checks = flow_atpg.declared_production_test_checks(
         Path("."), metrics={"production_test_coverage_lower": lower, "production_test_coverage_upper": upper})
@@ -88,7 +88,7 @@ def test_declared_target_is_judged_on_the_bounds(monkeypatch, lower, upper, expe
 
 
 def test_no_declared_target_makes_no_check(monkeypatch):
-    monkeypatch.setattr(flow_atpg, "declared_stuck_at_checks", lambda project: [])
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks", lambda project, metric: [])
     assert flow_atpg.declared_production_test_checks(Path("."), metrics={}) == []
 
 

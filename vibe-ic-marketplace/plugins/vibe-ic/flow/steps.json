@@ -3906,10 +3906,7 @@
       "when": "requires_dft",
       "tool": {
         "kind": "adapter",
-        "adapter": "final_atpg",
-        "check_readers": [
-          "flow_atpg.declared_stuck_at_checks"
-        ]
+        "adapter": "final_atpg"
       },
       "checks": [
         {
@@ -3932,8 +3929,6 @@
       "observations": [
         {
           "metric": "final_test_pattern_coverage",
-          "operator": "within_declared_bounds",
-          "limit": null,
           "when": "requires_dft",
           "source": {
             "file": "flow/flow109.json",
@@ -3942,11 +3937,7 @@
           "native_metrics": [
             "final_test_pattern_coverage"
           ],
-          "declared_limit_from": {
-            "kind": "design_or_pdk",
-            "metric": "final_test_pattern_coverage"
-          },
-          "reason": "Report measured native fault coverage without an undeclared acceptance target. Compare a document-declared bound when present; native generation, grading and replay failures remain blocking."
+          "reason": "Fault's raw stuck-at fault coverage on the full-scan cut model, observed. The declared stuck-at test-coverage target is judged once, on the production test set, by the final test-pattern replay row."
         }
       ],
       "milestone": "volume",
@@ -5786,11 +5777,7 @@
             "line": 696
           },
           "unit": "percent",
-          "reason": "Icarus fault-grades the serial production STIL (chain test and capture patterns) at the chip pins on every pin stuck-at fault. Undetectable-in-the-design faults (tied, unobservable by connectivity) leave the denominator; faults needing a pad parametric test and unclassified faults stay in it. The declared stuck-at target is judged on these bounds by the check reader.",
-          "operator": "within_declared_bounds",
-          "declared_limit_from": {
-            "metric": "production_test_coverage"
-          }
+          "reason": "Icarus fault-grades the serial production STIL (chain test and capture patterns) at the chip pins on every pin stuck-at fault. Undetectable-in-the-design faults (tied, unobservable by connectivity) leave the denominator; faults needing a pad parametric test and unclassified faults stay in it. The declared stuck-at target is judged on these bounds by the check reader."
         }
       ],
       "milestone": "volume",

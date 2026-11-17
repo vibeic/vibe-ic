@@ -411,13 +411,19 @@ def stuck_at(project, directory, *, state, config):
     if valid:
         metrics["final_test_pattern_coverage"] = data["coverage_pct"]
     result = commands.result(metrics, [report] if report.is_file() else [],
-        "Raw stuck-at fault coverage is observed; a document-declared target is compared by the flow. Derived test coverage is separate.")
+        "Raw stuck-at fault coverage on the cut model is observed; the declared test-coverage target is "
+        "judged on the production test set by the final test-pattern replay row.")
+    # A declared target only sets Fault's generation stop here; missing it is not a tool failure.
+    below_target = valid and process.returncode == 1 and data.get("stuck_at_ge_target") is False
+    if below_target:
+        result["exit_code"] = 0
     missing = process is None or process.returncode == 2 or process.returncode == 0 and not valid
-    status = "NOT_MEASURED" if missing else "FAIL" if process.returncode else "PASS"
+    status = "NOT_MEASURED" if missing else "FAIL" if process.returncode and not below_target else "PASS"
     if data.get("atpg_exit") not in (None, 0):
         status = "FAIL"
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
-                               "exit_code": process.returncode if process else None, "status": status}]
+                               "exit_code": 0 if below_target else process.returncode if process else None,
+                               "status": status}]
     before = time.perf_counter()
     try:
         if not state.get("odb") or not Path(str(state["odb"])).is_file():
@@ -832,7 +838,7 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
     """The declared stuck-at target, judged on the production test coverage bounds."""
     checks = []
     metrics = metrics or {}
-    for check in declared_stuck_at_checks(project):
+    for check in _standalone_coverage_checks(project, "final_test_pattern_coverage"):
         if check.get("missing") or not isinstance(check.get("limit"), dict):
             checks.append({**check, "metric": "production_test_coverage_lower"})
             continue

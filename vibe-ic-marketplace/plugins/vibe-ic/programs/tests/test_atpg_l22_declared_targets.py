@@ -9,11 +9,30 @@ import l22_coverage_goal_emit as emitter
 
 
 MODELS = [
-    ("Stuck-at", "final_test_patterns_and_test_activity", "final_test_pattern_coverage", "requires_dft"),
+    ("Stuck-at", "final_test_pattern_replay", "production_test_coverage_lower", "requires_dft"),
     ("Transition", "early_transition_atpg", "early_fault_coverage", "early_atpg"),
     ("Path-delay", "path_delay_atpg", "path_fault_coverage", "requires_path_atpg"),
     ("Small-delay", "small_delay_defect_atpg", "sdd_graded_fault_coverage", "requires_sdd"),
 ]
+
+def _metrics(metric, value):
+    """The production test-set row publishes both coverage bounds and its replay check."""
+    metrics = {metric: value, "test_protocol_errors": 0}
+    if metric.startswith("production_test_coverage"):
+        metrics.update(production_test_coverage_upper=value, final_pattern_good_machine_errors=0)
+    return metrics
+
+
+def _names(metric):
+    return {metric, "production_test_coverage_upper"} if metric.startswith("production_test_coverage") else {metric}
+
+
+def _check(result, metric):
+    return next(item for item in result["metrics"] if item["metric"] in _names(metric))
+
+
+def _observed(result, metric):
+    return next(item["values"][metric] for item in result["observations"] if metric in item.get("values", {}))
 
 
 def _emit(project, text):
@@ -34,9 +53,7 @@ def _emit(project, text):
 
 def _result(project, row_name, metric, feature, coverage=80):
     row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == row_name)
-    metrics = {"test_protocol_errors": 0}
-    if coverage is not None:
-        metrics[metric] = coverage
+    metrics = _metrics(metric, coverage) if coverage is not None else {"test_protocol_errors": 0}
     native = engine.ToolResult(True, 0, metrics, native_steps=[{
         "name": "ATPG", "ran": True, "exit_code": 0, "status": "PASS"}])
     return engine.finish_step(project, row, row["tool"], native, {}, {"always": True, feature: True}, elapsed=0)
@@ -51,7 +68,7 @@ def test_input_target_reaches_its_native_fault_model(tmp_path, model, row, metri
     assert goals[0]["signoff_gate"] is True
     result = _result(tmp_path, row, metric, feature)
     assert result["status"] == expected
-    check = next(item for item in result["metrics"] if item["metric"] == metric)
+    check = _check(result, metric)
     assert check["limit"] == {"min": target}
     assert check["source"]["file"] == "input/docs/production_test.md"
 
@@ -69,7 +86,7 @@ def test_no_document_target_keeps_the_native_coverage_observation(tmp_path, mode
     assert _emit(tmp_path, "Production testing shall generate and replay fault patterns.\n") == []
     result = _result(tmp_path, row, metric, feature)
     assert result["status"] == "PASS"
-    assert result["observations"][0]["values"][metric] == 80
+    assert _observed(result, metric) == 80
 
 
 @pytest.mark.parametrize("model,row,metric,feature", MODELS)
@@ -87,7 +104,7 @@ def test_advisory_target_does_not_become_an_acceptance_limit(tmp_path, qualifier
     assert goals[0]["signoff_gate"] is False
     result = _result(tmp_path, *MODELS[0][1:])
     assert result["status"] == "PASS"
-    assert all(item["metric"] == "test_protocol_errors" for item in result["metrics"])
+    assert all(item["metric"] in ("test_protocol_errors", "final_pattern_good_machine_errors") for item in result["metrics"])
 
 
 def test_unsettled_signoff_role_is_not_downgraded_to_an_observation(tmp_path):
@@ -139,7 +156,7 @@ def test_equal_percentage_targets_keep_both_model_scopes_after_emission(tmp_path
     for model, row, metric, feature in MODELS[:2]:
         result = _result(tmp_path, row, metric, feature)
         assert result["status"] == "FAIL"
-        assert any(item["metric"] == metric and item["limit"] == {"min": 99} for item in result["metrics"])
+        assert any(item["metric"] in _names(metric) and item["limit"] == {"min": 99} for item in result["metrics"])
 
 
 @pytest.mark.parametrize("advisory_first", [False, True])
@@ -206,8 +223,8 @@ def test_unbound_advisory_targets_do_not_become_mandatory(tmp_path, text):
     for model, row, metric, feature in MODELS:
         result = _result(tmp_path, row, metric, feature)
         assert result["status"] == "PASS"
-        assert not any(item["metric"] == metric for item in result["metrics"])
-        assert result["observations"][0]["values"][metric] == 80
+        assert not any(item["metric"] in _names(metric) for item in result["metrics"])
+        assert _observed(result, metric) == 80
 
 
 def test_unbound_prose_clone_preserves_the_explicit_advisory_table_role(tmp_path):
@@ -217,4 +234,4 @@ def test_unbound_prose_clone_preserves_the_explicit_advisory_table_role(tmp_path
     assert emitter.reconstruct_canonical_goals(tmp_path)["skipped"]
     result = _result(tmp_path, *MODELS[0][1:])
     assert result["status"] == "PASS"
-    assert not any(item["metric"] == MODELS[0][2] for item in result["metrics"])
+    assert not any(item["metric"] in _names(MODELS[0][2]) for item in result["metrics"])
