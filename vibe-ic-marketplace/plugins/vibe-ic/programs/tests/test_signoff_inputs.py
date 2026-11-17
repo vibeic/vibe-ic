@@ -148,6 +148,9 @@ def test_reused_producer_failure_is_not_masked_by_a_missing_declaration(tmp_path
                                                            engine.read_json(engine.TABLE)),
                                     elapsed=0, previous={"status": previous})
         assert result["status"] == expected
+        if expected == "NOT_MEASURED":
+            # The row says why it is not measured: the missing declaration and its question.
+            assert "Missing declaration package_type" in result["detail"]
 
 
 def test_a_lone_nominal_supply_is_a_question_with_the_nominal_offered(tmp_path):

@@ -944,6 +944,12 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         # A tool the kernel killed at our memory limit measured nothing.
         status = "NOT_MEASURED"
         native.detail = (native.detail + " " + stopped).strip()
+    if status == "NOT_MEASURED":
+        # A row that is not measured says why: each unmeasured check's own reason.
+        reasons = [item["missing"] for item in observed
+                   if item.get("status") == "NOT_MEASURED" and item.get("missing")]
+        native.detail = " ".join([native.detail.strip(), *(reason for reason in dict.fromkeys(reasons)
+                                                           if reason not in native.detail)]).strip()
     def missing_targets(value):
         if isinstance(value, dict):
             yield from value.get("missing_document_targets", [])
