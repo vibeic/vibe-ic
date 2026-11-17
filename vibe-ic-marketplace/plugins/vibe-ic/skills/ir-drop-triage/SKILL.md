@@ -139,3 +139,20 @@ child and corner before launching IR/EM. Preserve the effective authored
 post-read hook, including a root override. A repeated handoff regenerates
 power from the current child State and never sources an earlier generated
 power script.
+
+## Captured rule — Compare IR observations over the same population
+
+Before comparing native average IR drop across a model, geometry or library
+change, read what the tool averages. A mean over network nodes changes its
+population when pin metal or network discretization adds or removes nodes;
+its movement alone does not establish improved physical resistance or accuracy.
+Use native voltage or drop reports at the same instances or supply terminals,
+with matching loads, sources, corners and physical scope, for that comparison.
+Report the original average with its population scope rather than silently
+substituting a different metric or redefining an acceptance limit.
+
+A diagnostic control that simplifies pin geometry is not the production design.
+Keep its result separate from qualification of the original geometry, and use
+native reference controls to investigate a suspected network-model defect in
+the tool fork. Retain the original native IR/EM verdicts and required limits;
+neither a smaller average nor low IR drop clears a native EM violation.
