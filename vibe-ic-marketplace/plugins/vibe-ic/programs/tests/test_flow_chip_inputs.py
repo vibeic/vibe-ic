@@ -946,6 +946,19 @@ def test_current_geometry_reaches_floorplan_and_reserves_both_ring_rails(inputs,
     assert geometry["core_inset_um"] >= 8.4 + geometry["pad_depth_um"]
 
 
+def test_sized_floorplan_applies_explicit_native_core_override_last(inputs):
+    project, config, native, _, _ = inputs
+    generated = chip.prepare(project, config)
+    unchanged = chip.sized_floorplan(project, {**native, **generated}, {}, 40)
+    assert unchanged["DIE_AREA"] == generated["DIE_AREA"]
+    assert unchanged["CORE_AREA"] == generated["CORE_AREA"]
+    core = [generated["CORE_AREA"][0] + 1, *generated["CORE_AREA"][1:]]
+    _write(project / "work/flow/native_overrides.json", json.dumps({"CORE_AREA": core}))
+    sized = chip.sized_floorplan(project, {**native, **generated}, {}, 40)
+    assert sized["CORE_AREA"] == core
+    assert sized["DIE_AREA"] == generated["DIE_AREA"]
+
+
 def test_floorplan_row_reserves_the_ring_sized_after_initial_preparation(inputs, monkeypatch):
     pytest.importorskip("librelane")
     from types import SimpleNamespace
