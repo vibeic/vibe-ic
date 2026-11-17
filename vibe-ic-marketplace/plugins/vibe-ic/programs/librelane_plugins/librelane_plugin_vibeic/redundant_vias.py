@@ -261,7 +261,8 @@ class RedundantVias(OpenROADStep):
                 configs[(cand, *sigs)] += 1
         gds_layers = layer_map(str(self.config["KLAYOUT_DEF_LAYER_MAP"]))
         layout = kdb.Layout()
-        layout.dbu = 1.0 / dbu
+        # The stream unit Magic reads (1 nm), as in the flow's own GDS.
+        layout.dbu = 0.001
         cell = layout.create_cell(self.config["DESIGN_NAME"])
         pitch = int(CELL_PITCH_UM * dbu)
         keys = sorted(k for k in configs if "stack" not in k[1:])
@@ -274,7 +275,7 @@ class RedundantVias(OpenROADStep):
                                                       bottom_sig, top_sig, survey["width"], dbu):
                 ox, oy = origins[key]
                 cell.shapes(layout.layer(*gds_layers[layer])).insert(
-                    kdb.Box(ox + x1, oy + y1, ox + x2, oy + y2))
+                    kdb.DBox((ox + x1) / dbu, (oy + y1) / dbu, (ox + x2) / dbu, (oy + y2) / dbu))
         gds = os.path.join(self.step_dir, "redundant_vias_cells.gds")
         layout.write(gds)
         clean = {}
