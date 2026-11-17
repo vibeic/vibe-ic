@@ -571,12 +571,20 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
     capable, reason = serial_scan_stil.scan_tools_capable()
     if not capable:
         return f"Serial scan-protocol {model} STIL not produced: {reason}.", []
-    pads, plan, note = [], [], ""
+    pads, plan, note, untested = [], [], "", {}
     if model == "stuck_at" and state.get("nl"):
         import pad_parametric
-        pads = pad_parametric.chip_pads(Path(str(state["nl"])).read_text(), config)
+        netlist_text = Path(str(state["nl"])).read_text()
+        pads = pad_parametric.chip_pads(netlist_text, config)
+        try:
+            untested = pad_parametric.untested_pads(netlist_text, config)
+        except OSError as exc:
+            untested, note = {}, f" Pad cells without parametric data not identified: {exc}."
+        if untested:
+            note = (f" {sum(untested.values())} pad instances of cells {', '.join(untested)} have no "
+                    "parametric data: not tested.")
         if pads and not pad_parametric.statements_capable():
-            pads, note = [], " Pad parametric section not written: the image's openstil-write has no ParametricMeasure records."
+            pads, note = [], note + " Pad parametric section not written: the image's openstil-write has no ParametricMeasure records."
         plan = pad_parametric.measurement_plan(pads)
     try:
         results = serial_scan_stil.export(project, directory / "serial", state=state, config=config,
@@ -608,13 +616,14 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
                            + (f"; not produced: {facts['parametric_unproduced']}" if facts["parametric_unproduced"] else "")
                            + ".")
     if pads:
-        detail, step = _pad_parametric_detections(directory / "serial", pads, results, state=state, config=config)
+        detail, step = _pad_parametric_detections(directory / "serial", pads, results, state=state, config=config,
+                                                  untested=untested)
         details.append(detail)
         steps.extend([step] if step else [])
     return " ".join(details) + note, steps
 
 
-def _pad_parametric_detections(directory, pads, results, *, state, config):
+def _pad_parametric_detections(directory, pads, results, *, state, config, untested=None):
     """Grade the pad faults on the PDK pad cells and write the detections file the fault grading reads."""
     import pad_parametric
 
@@ -631,6 +640,7 @@ def _pad_parametric_detections(directory, pads, results, *, state, config):
     measured = pad_parametric.measured_statements(json.loads(expanded.read_text()))
     content = pad_parametric.classify(pads, grading, measured)
     content["iddq_fault_free_prediction"] = pad_parametric.design_leakage(Path(str(state["nl"])).read_text(), config)
+    content["pad_cells_without_parametric_data"] = untested or {}
     (directory / "pad_parametric_detections.json").write_text(json.dumps(content, indent=2) + "\n")
     return (f"Pad parametric grading on the PDK pad cells: {len(content['detected'])} faults detected by "
             f"read-back measurements against PDK limits, {len(content['iddq_observations'])} visible only in the "

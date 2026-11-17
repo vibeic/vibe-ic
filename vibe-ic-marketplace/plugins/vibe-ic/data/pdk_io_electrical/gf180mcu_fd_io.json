@@ -83,16 +83,6 @@
   },
   "cells": {
     "gf180mcu_fd_io__in_c": {
-      "pins": [
-        "DVDD",
-        "DVSS",
-        "PAD",
-        "PD",
-        "PU",
-        "VDD",
-        "VSS",
-        "Y"
-      ],
       "supplies": {
         "DVDD": 1,
         "VDD": 1,
@@ -105,21 +95,6 @@
       ]
     },
     "gf180mcu_fd_io__bi_24t": {
-      "pins": [
-        "A",
-        "CS",
-        "DVDD",
-        "DVSS",
-        "IE",
-        "OE",
-        "PAD",
-        "PD",
-        "PU",
-        "SL",
-        "VDD",
-        "VSS",
-        "Y"
-      ],
       "supplies": {
         "DVDD": 1,
         "VDD": 1,

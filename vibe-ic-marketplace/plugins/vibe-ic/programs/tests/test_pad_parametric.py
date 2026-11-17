@@ -119,3 +119,42 @@ R1 n1 n2 1k
 """
     assert subject.reaches(cell, "EN") == ["Y"]
     assert subject.reaches(cell, "A") == ["PAD"]
+
+
+def _pdk(tmp_path, header):
+    spice = tmp_path / "pdk/gf180mcuD/libs.ref/gf180mcu_fd_io/spice"
+    spice.mkdir(parents=True)
+    (spice / "io.spice").write_text(f".subckt gf180mcu_fd_io__in_c {header}\n* body\n.ends\n")
+    return {**CONFIG, "PDK_ROOT": str(tmp_path / "pdk"), "PDK": "gf180mcuD"}
+
+
+def test_the_simulated_pin_order_is_the_pdk_netlists_own(tmp_path, monkeypatch):
+    config = _pdk(tmp_path, "Y PU PAD PD VSS VDD DVSS DVDD")
+    decks = []
+    monkeypatch.setattr(subject, "_run", lambda directory, name, deck, probes: decks.append(deck) or {
+        probe: 0.0 for probe in probes})
+    pads = [pad for pad in subject.chip_pads(NETLIST, config) if pad["cell"].endswith("in_c")]
+    subject.grade_cells(tmp_path / "work", pads, config)
+    assert decks and all("XDUT Y PU PAD PD VSS VDD DVSS DVDD gf180mcu_fd_io__in_c" in deck for deck in decks)
+
+
+def test_a_pdk_netlist_pin_with_no_known_role_refuses_the_grading(tmp_path, monkeypatch):
+    config = _pdk(tmp_path, "DVDD DVSS PAD PD PU VDD VSS Y IE")
+    monkeypatch.setattr(subject, "_run", lambda *args: pytest.fail("no simulation with an unknown pin"))
+    pads = [pad for pad in subject.chip_pads(NETLIST, config) if pad["cell"].endswith("in_c")]
+    with pytest.raises(ValueError, match="IE"):
+        subject.grade_cells(tmp_path / "work", pads, config)
+
+
+def test_pad_cells_without_parametric_data_are_listed_not_skipped(tmp_path):
+    liberty = tmp_path / "io.lib"
+    liberty.write_text('library (io) {\n cell ("gf180mcu_fd_io__in_s") {\n  pad_cell : true;\n'
+                       '  pin ("PAD") {\n   is_pad : true;\n   direction : "input";\n  }\n }\n'
+                       ' cell ("gf180mcu_fd_io__dvdd") {\n  pad_cell : true;\n  pin ("DVDD") {\n   is_pad : true;\n  }\n }\n'
+                       ' cell ("gf180mcu_fd_io__in_c") {\n  pad_cell : true;\n  pin ("PAD") {\n   is_pad : true;\n  }\n }\n}\n')
+    netlist = NETLIST.replace("endmodule", " gf180mcu_fd_io__in_s u_s1 (.PAD(b), .Y(yb));\n"
+                              " gf180mcu_fd_io__in_s u_s2 (.PAD(c), .Y(yc));\n gf180mcu_fd_io__dvdd u_p ();\nendmodule")
+    config = {**CONFIG, "PAD_LIBS": {"*_tt": [str(liberty)]}}
+    assert subject.untested_pads(netlist, config) == {"gf180mcu_fd_io__in_s": 2}
+    assert {pad["cell"] for pad in subject.chip_pads(netlist, config)} == {
+        "gf180mcu_fd_io__in_c", "gf180mcu_fd_io__bi_24t"}

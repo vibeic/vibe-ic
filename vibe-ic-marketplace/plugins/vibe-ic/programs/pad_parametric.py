@@ -63,7 +63,7 @@ def chip_pads(netlist_text, config):
     for name, master, pins in instances:
         library = cell_data(master)
         if library is None:
-            continue
+            continue  # reported by untested_pads()
         spec = library["cells"][master]
         fixed = set(spec["supplies"]) | {"PAD", "Y", spec.get("data_input")}
         controls = {}
@@ -75,6 +75,41 @@ def chip_pads(netlist_text, config):
         if "PAD" in pins:
             pads.append({"instance": name, "cell": master, "port": _plain(pins["PAD"]), "controls": controls})
     return pads
+
+
+def _liberty_pad_cells(config):
+    """Liberty pad cells of the configured pad libraries: {cell: pins marked is_pad}."""
+    cells = {}
+    for paths in (config.get("PAD_LIBS") or {}).values():
+        for path in (paths if isinstance(paths, list) else [paths]):
+            text = Path(str(path)).read_text(errors="replace")
+            for block in re.split(r"(?m)^\s*cell\s*\(", text)[1:]:
+                name = re.match(r'\s*"?([^")\s]+)', block)
+                body = block
+                if name and re.search(r"pad_cell\s*:\s*true", body):
+                    pins = re.findall(r'pin\s*\(\s*"?(\w+)"?\s*\)\s*\{[^{}]*?is_pad\s*:\s*true', body)
+                    cells.setdefault(name[1], set()).update(pins)
+        if cells:
+            break  # one corner's libraries name every pad cell
+    return cells
+
+
+def untested_pads(netlist_text, config):
+    """Signal pad instances (Liberty pad cells with a connected, non-supply is_pad pin) that the
+    PDK parametric data does not describe: {cell: instance count}. They get no parametric test."""
+    import sdf_gate_sim as native
+
+    liberty = _liberty_pad_cells(config)
+    supplies = {str(name) for key in ("VDD_NETS", "GND_NETS") for name in (config.get(key) or [])}
+    counts = {}
+    for statement in native._INSTANCE_STMT_RE.finditer(netlist_text):
+        master = statement[1]
+        if master not in liberty or cell_data(master) is not None:
+            continue
+        pins = {pin.lstrip("\\"): net.strip() for pin, net in native._CONN_RE.findall(statement[3])}
+        if any(pin in liberty[master] and _plain(net) not in supplies for pin, net in pins.items()):
+            counts[master] = counts.get(master, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _statement(port, kind, library, cell):
@@ -168,6 +203,13 @@ def grade_cells(directory, pads, config):
             continue
         spice_path, text = _subckt(root, library["library"], pad["cell"])
         cell = library["cells"][pad["cell"]]
+        # The pin order is the PDK netlist's own; every pin must have a known role.
+        header = re.sub(r"\n\+", " ", text).splitlines()[0].split()[2:]
+        known = set(cell["supplies"]) | {"PAD", "Y", cell.get("data_input")} | set(ties)
+        unknown = [pin for pin in header if pin not in known]
+        if unknown:
+            raise ValueError(f"{pad['cell']} pins {unknown} in the PDK netlist are neither supplies, PAD, Y, "
+                             "the data input nor tied control pins")
         sim = library["ngspice"]
         include = directory / (pad["cell"] + ".sp")
         include.write_text(text + "\n")
@@ -205,7 +247,7 @@ def grade_cells(directory, pads, config):
                     lines += [f"V{name} {name} 0 DC " + ("{supply}" if level else "0") for name, level in levels.items()]
                     if source:
                         lines.append(source)
-                    lines.append("XDUT " + " ".join(cell["pins"]) + " " + pad["cell"])
+                    lines.append("XDUT " + " ".join(header) + " " + pad["cell"])
                     want = {**probes, **{f"supply_{name}": f"i(V{name})"
                                          for name, level in cell["supplies"].items() if level}}
                     name = re.sub(r"[^A-Za-z0-9_]+", "_", f"{key}_{variant}_{state}_{corner}")
