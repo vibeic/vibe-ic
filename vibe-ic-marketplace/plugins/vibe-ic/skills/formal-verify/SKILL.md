@@ -488,9 +488,14 @@ divider cone. Prove it in three layers, all as `assert` in one task:
    the documents state;
 3. the document property itself, guarded by the documents' stated
    preconditions (never `assume` them).
-Declare `// @task prove prove depth=<one full computation> engine=smtbmc:bitwuzla`
-(or `smtbmc:yices`): the base case to that depth refutes a wrong design with a
+Give these properties their own task, e.g.
+`// @task spec_prove prove depth=<one full computation> engine=smtbmc:bitwuzla -- -DSPEC_TASK`
+(or `smtbmc:yices`), and put them inside `` `ifdef SPEC_TASK `` (observer wires
+stay outside it): the base case to that depth refutes a wrong design with a
 counterexample, and the induction step proves all assertions without a bound.
+A task with its own name runs beside the harness's `prove` / `bmc` tasks, so
+what those already prove is kept if the induction does not close; a task named
+`prove` would replace the harness's.
 Step 22 uses the single-clock model when the netlist has one clock edge and no
 asynchronous flip-flop; under the multiclock model the induction needs about
 twice the depth. An induction step that fails leaves the task UNKNOWN, which is
