@@ -75,11 +75,13 @@ def test_measurement_survives_a_missing_stdout_fault_site_line():
     """
     got = fatpg.parse_atpg_coverage(_coverage_yaml(), _REAL_LOG_TAIL, 0)
     assert got["coverage_pct"] == pytest.approx(90.3999984264374)
-    assert got["faults_total"] == 1000
-    assert got["faults_covered"] == 904
+    # Fault grades two faults per site; covered is the count of its own lists.
+    assert got["fault_sites"] == 1000
+    assert got["faults_total"] == 2000
+    assert got["faults_covered"] == 6
     assert got["coverage_measured"] is True
     # The number must be attributable, not anonymous.
-    assert got["faults_total_source"] == "fault_coverage_metadata_yaml:faultPoints"
+    assert got["faults_total_source"].startswith("fault_coverage_metadata_yaml:faultPoints")
     assert got["coverage_source"] == "fault_coverage_metadata_yaml:ratio"
 
 
@@ -92,7 +94,8 @@ def test_faultpoints_count_is_the_engines_own_universe_not_an_estimate():
     assert fatpg._count_yaml_block_items(text, "faultPoints") == 37
     assert fatpg._count_yaml_block_items(text, "sa0Covered") == 3
     assert fatpg._count_yaml_block_items(text, "absent_key") == 0
-    assert fatpg.parse_atpg_coverage(text, _REAL_LOG_TAIL, 0)["faults_total"] == 37
+    assert fatpg.parse_atpg_coverage(text, _REAL_LOG_TAIL, 0)["fault_sites"] == 37
+    assert fatpg.parse_atpg_coverage(text, _REAL_LOG_TAIL, 0)["faults_total"] == 74
 
 
 def test_stdout_scrape_still_wins_when_present():
@@ -102,8 +105,9 @@ def test_stdout_scrape_still_wins_when_present():
     directly reported value."""
     log = _REAL_LOG_TAIL + "Found 1000 fault sites\n"
     got = fatpg.parse_atpg_coverage(_coverage_yaml(), log, 0)
-    assert got["faults_total"] == 1000
-    assert got["faults_total_source"] == "atpg_stdout:Found N fault sites"
+    assert got["fault_sites"] == 1000
+    assert got["faults_total"] == 2000
+    assert got["faults_total_source"].startswith("atpg_stdout:Found N fault sites")
     assert got["coverage_measured"] is True
 
 
@@ -127,7 +131,7 @@ def test_a_non_run_is_never_a_measurement(cov_text, log, rc, why):
 
 
 def test_a_native_zero_ratio_is_a_measurement_and_not_overwritten_by_stdout():
-    got = fatpg.parse_atpg_coverage("ratio: 0.0\nfaultPoints:\n- a\n",
+    got = fatpg.parse_atpg_coverage("ratio: 0.0\nfaultPoints:\n- a\nsa0Covered: []\nsa1Covered: []\n",
         "Final coverage: 80%\n", 0)
     assert got["coverage_measured"] is True
     assert got["coverage_pct"] == 0
@@ -171,3 +175,24 @@ _MAPPED_SG13 = (
     "  sg13g2_dfrbpq_1 _1_ (.CLK(clk), .D(y), .Q(p));\n"
     "endmodule\n"
 )
+
+
+def test_native_classes_are_counted_from_the_tool_lists_not_the_ratio():
+    """Retained SPM-DFT shape: Fault's sa1Uncovered list is written from
+    sa0Covered, so undetected faults are faultPoints minus each Covered list."""
+    points = [f"u{i}.Z" for i in range(10)]
+    text = "\n".join(["ratio: 0.65", "faultPoints:", *[f"- {p}" for p in points],
+                      "sa0Covered:", *[f"- {p}" for p in points[:6]],
+                      "sa1Covered:", *[f"- {p}" for p in points[:7]],
+                      "sa0Uncovered:", *[f"- {p}" for p in points[6:]],
+                      "sa1Uncovered:", *[f"- {p}" for p in points[6:]]]) + "\n"
+    got = fatpg.parse_atpg_coverage(text, "Found 10 fault sites\n", 0)
+    assert (got["fault_sites"], got["faults_total"], got["faults_covered"]) == (10, 20, 13)
+    assert (got["sa0_detected"], got["sa1_detected"], got["faults_undetected"]) == (6, 7, 7)
+    fewer = text.replace("- u6.Z\nsa0Uncovered", "sa0Uncovered")
+    assert fatpg.parse_atpg_coverage(fewer, "Found 10 fault sites\n", 0)["faults_covered"] == 12
+
+
+def test_no_native_lists_means_no_covered_count():
+    got = fatpg.parse_atpg_coverage("ratio: 0.5\nfaultPoints:\n- a\n- b\n", "", 0)
+    assert got["faults_covered"] is None and got["faults_undetected"] is None

@@ -512,7 +512,7 @@ def _engine_metadata_left_behind(project: Path) -> Optional[dict]:
         pct = parsed.get("coverage_pct") or 0.0
         if not (0.0 < pct <= 100.0):
             continue
-        points = parsed.get("faults_total") or 0
+        points = parsed.get("fault_sites") or 0
         covered = parsed.get("faults_covered") or 0
         delta = None
         if not_run.is_file():
