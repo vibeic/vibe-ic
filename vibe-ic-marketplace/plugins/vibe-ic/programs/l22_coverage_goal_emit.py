@@ -330,6 +330,45 @@ def _acceptance_table_goals(project: Path) -> List[Dict[str, Any]]:
     return result
 
 
+_PROOF_LEAD_RE = re.compile(
+    r"^(?:證明|证明|prove\b|formally\s+(?:prove|verify)\b)", re.I)
+_PROOF_MODAL_RE = re.compile(
+    r"(?:\b(?:must|shall)\s+be\s+(?:formally\s+)?prov(?:en|ed)\b"
+    r"|(?:必須|必须|須|须|應|应)\s*(?:以形式驗證)?\s*證明)", re.I)
+_OPTIONAL_RE = re.compile(r"optional|recommended|\bmay\b|建議|建议|可選|可选|選擇性", re.I)
+
+
+def proof_obligations(project: Path) -> List[Dict[str, Any]]:
+    """Statements in which the design requires a proof, one row per line.
+
+    Only a line that opens with a proof verb, or binds one with a modal
+    ("must be proven", "必須證明"), is lifted; a line the design marks
+    optional or non-sign-off is not.  The statement is kept verbatim with its
+    document and line so a property can trace to it.
+    """
+    rows: List[Dict[str, Any]] = []
+    seen: set = set()
+    for path, text in input_doc_texts(project):
+        for number, raw in enumerate(text.splitlines(), 1):
+            line = re.sub(r"^\s*(?:[-*+]|\d+[.)]|#+|>)\s*", "", raw).strip().strip("*_").strip()
+            if not (_PROOF_LEAD_RE.search(line) or _PROOF_MODAL_RE.search(line)):
+                continue
+            if _OPTIONAL_RE.search(raw) or signoff_qualifier(raw):
+                continue
+            key = (path.stem.lower(), line)
+            if key in seen:
+                continue
+            seen.add(key)
+            src, outside = project_relative_source(path, project)
+            row = {"name": f"proof_obligation_{path.stem}_{number}", "statement": line,
+                   "must_prove": True, "source": src, "line": number,
+                   "extraction_strategy": TOOL + ".proof_obligation"}
+            if outside:
+                row["source_outside_project"] = True
+            rows.append(row)
+    return rows
+
+
 def reconstruct_canonical_goals(project: Path) -> Dict[str, Any]:
     """Rebuild producer-owned goals from design inputs, without reading L22.
 
@@ -442,8 +481,17 @@ def run(project: Path, dry_run: bool = False) -> Dict[str, Any]:
             emitted.append(goal)
             table_have.add(key)
 
+    existing_properties = payload.get("formal_properties")
+    properties: List[Any] = list(existing_properties) if isinstance(existing_properties, list) else []
+    property_have = {(g.get("source"), g.get("line")) for g in properties if isinstance(g, dict)}
+    lifted = [row for row in proof_obligations(project)
+              if (row["source"], row["line"]) not in property_have]
+    properties.extend(lifted)
+
     wrote = False
-    if emitted and not dry_run:
+    if lifted and not dry_run:
+        payload["formal_properties"] = properties
+    if (emitted or lifted) and not dry_run:
         payload[_GOAL_KEY] = goals
         # The layer no longer merely ASSERTS a plan — it now carries
         # comparable targets, so the honest status is no longer
@@ -461,6 +509,7 @@ def run(project: Path, dry_run: bool = False) -> Dict[str, Any]:
         "pre_existing_goals": len(existing) if isinstance(existing, list) else 0,
         "emitted_count": len(emitted),
         "emitted": emitted,
+        "proof_obligations_lifted": lifted,
         "skipped": skipped,
         "doc_written": str(l22_path) if wrote else None,
     }
