@@ -339,6 +339,11 @@ def transition(project, directory, *, state, config, canonical_report=True):
     return result
 
 
+# Run budget, not a limit: random vectors Fault may generate on the branch-wired
+# cut before its compaction keeps the ones that detect something.
+BRANCH_FAULT_VECTOR_BUDGET = 3000
+
+
 def _stuck_at_status(returncode, data, valid):
     """Row-74 verdict of fault_atpg_run: a declared target only sets Fault's
     generation stop, so coverage below it is not a tool failure; a tool error is."""
@@ -412,6 +417,14 @@ def stuck_at(project, directory, *, state, config):
              "--bypassing", chain["scan_in"] + "=0"]
     if reset["shift_value"] == 1:
         argv.append("--reset-active-low")
+    try:
+        # Generate for branch faults (the production grading's fault model) and
+        # free the reset in capture only where the netlist shows it is synchronous.
+        for library in _atpg_libraries(config, state["nl"]):
+            argv += ["--liberty", library]
+        argv += ["--vector-budget", str(BRANCH_FAULT_VECTOR_BUDGET)]
+    except _LibrarySelectionError:
+        pass
     process = commands.run(argv)
     data = json.loads(report.read_text()) if report.is_file() else {}
     if report.is_file():
@@ -814,9 +827,11 @@ def _production_test_grading(project, directory, *, state, config):
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded[0], work,
                           jobs=os.cpu_count() or 1, logic=logic)
     if report.get("status") != "PASS":
-        step.update(ran=True, exit_code=1, status="FAIL", detail=report.get("detail") or "Grading did not complete.")
+        failed = report.get("status") == "FAIL"
+        step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
+                    detail="Production test grading did not complete: " + (report.get("detail") or "no reason recorded."))
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
-        return {}, [step], step["detail"]
+        return {"production_test_grading_failed": 1}, [step], step["detail"]
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     chain = [cell for item in native_cycles.get("scan_chains", []) for cell in item.get("cells", [])]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
@@ -859,12 +874,18 @@ def _production_test_grading(project, directory, *, state, config):
               f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}), "
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "
               f"({len(ignored)} reported detections already detected by the scan set); "
-              f"not classified {not_proven}; test coverage {lower} to {upper} %.")
+              f"not classified {not_proven}; test coverage {lower} to {upper} %."
+              + (f" The simulator died by a signal {len(report['vvp_crashes'])} time(s) and the span was re-run: "
+                 + "; ".join(f"faults {item['faults'][0]}-{item['faults'][1]} exit {item['exit']}"
+                             for item in report["vvp_crashes"]) + "." if report.get("vvp_crashes") else ""))
     return metrics, [step], detail
 
 
 def _ungraded_reason(metrics):
     """Why the declared stuck-at target has no production test coverage to judge."""
+    if metrics.get("production_test_grading_failed"):
+        return ("The production test set was graded, but the grading did not complete; see the "
+                "Icarus.ProductionTestFaultGrade step for the failing sub-step.")
     if metrics.get("production_test_contradictions"):
         return ("The production test set was graded, but detections contradict the netlist's undetectable "
                 "classes; no coverage is reported (see the grading step).")

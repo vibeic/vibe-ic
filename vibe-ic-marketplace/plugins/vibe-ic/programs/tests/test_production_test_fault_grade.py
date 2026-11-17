@@ -293,3 +293,208 @@ def test_branch_wired_netlist_compiles_and_grades_in_icarus(tmp_path):
     detected = set(report["classes"]["detected"])
     assert {"g0.A1 sa0", "g0.A1 sa1", "b1.I sa0", "a sa0"} <= detected
     assert "g1.A2 sa1" not in detected                                   # pin tied to 1, stuck at 1
+
+
+def test_an_input_read_only_by_an_unloaded_output_is_unobservable():
+    netlist = """module chip (a, en, oe, p);
+  input a;
+  input en;
+  input oe;
+  inout p;
+  BIDI pd (.A(a), .OE(oe), .IE(en), .PAD(p), .Y(unused));
+endmodule
+"""
+    logic = {"BIDI": {"outputs": {"PAD", "Y"}, "constant_outputs": {}, "buffer_outputs": {}, "unread_inputs": set(),
+                      "reads": {"PAD": {"A", "OE"}, "Y": {"IE"}}}}
+    classes = grader.structural_classes(netlist, "chip", ["pd.IE sa1", "pd.A sa0", "pd.OE sa0"], logic, [])
+    assert classes["pd.IE sa1"] == "unobservable"     # read only by Y, and Y has no load
+    assert classes["pd.A sa0"] is None and classes["pd.OE sa0"] is None
+    without = {"BIDI": {key: value for key, value in logic["BIDI"].items() if key != "reads"}}
+    assert grader.structural_classes(netlist, "chip", ["pd.IE sa1"], without, [])["pd.IE sa1"] is None
+
+
+def test_flip_flop_outputs_read_their_group_pins(tmp_path):
+    pytest.importorskip("libparse")
+    lib = tmp_path / "cells.lib"
+    lib.write_text("""library (t) {
+  cell (DFF) {
+    ff ("IQ", "IQN") { clocked_on : "CLK"; next_state : "D"; clear : "!RN"; }
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RN) { direction : input; }
+    pin (SPARE) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+}
+""")
+    reads = grader.liberty_logic([lib])["DFF"]["reads"]["Q"]
+    assert reads == {"CLK", "D", "RN"}
+
+
+def test_clock_gate_statetable_inputs_are_read_and_observable_through_gclk(tmp_path):
+    pytest.importorskip("libparse")
+    lib = tmp_path / "cells.lib"
+    lib.write_text("""library (t) {
+  cell (ICG) {
+    clock_gating_integrated_cell : "latch_posedge";
+    statetable ("CLK GATE", "M0") {
+      table : "L L : - : L, L H : - : H, H - : - : N";
+    }
+    pin (CLK) { direction : input; clock_gate_clock_pin : true; }
+    pin (GATE) { direction : input; clock_gate_enable_pin : true; }
+    pin (M0) { direction : internal; internal_node : "M0"; }
+    pin (GCLK) { direction : output; clock_gate_out_pin : true; state_function : "(CLK*M0)"; }
+  }
+}
+""")
+    logic = grader.liberty_logic([lib])
+    assert logic["ICG"]["unread_inputs"] == set()
+    assert logic["ICG"]["reads"]["GCLK"] == {"CLK", "GATE"}
+    netlist = ("module chip (clk, en, d, q);\n  input clk;\n  input en;\n  input d;\n  output q;\n"
+               "  ICG g0 (.CLK(clk), .GATE(en), .GCLK(gc));\n  SDFF f0 (.D(d), .CLK(gc), .Q(q));\nendmodule\n")
+    faults = ["g0.CLK sa0", "g0.GATE sa0", "g0.GATE sa1"]
+    classes = grader.structural_classes(netlist, "chip", faults, logic, ["f0"])
+    assert classes == {fault: None for fault in faults}      # observable through GCLK, not classed out
+
+
+RESET_LOGIC = {
+    "NOR2": {"outputs": {"ZN"}, "asynchronous_inputs": set()},
+    "BUF": {"outputs": {"Z"}, "asynchronous_inputs": set()},
+    "SDFF": {"outputs": {"Q"}, "asynchronous_inputs": set()},            # synchronous scan flop
+    "DFFR": {"outputs": {"Q"}, "asynchronous_inputs": {"RN"}},           # asynchronous reset pin
+}
+
+
+def _reset_netlist(body):
+    return f"module chip (clk, rst, d, q);\n  input clk;\n  input rst;\n  input d;\n  output q;\n{body}endmodule\n"
+
+
+def test_a_synchronous_reset_reaches_no_asynchronous_pin():
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  NOR2 g0 (.A1(r1), .A2(d), .ZN(n));\n"
+                             "  SDFF f0 (.D(n), .CLK(clk), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == []
+
+
+def test_an_asynchronous_reset_flop_keeps_the_reset_constrained():
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  DFFR f0 (.D(d), .CLK(clk), .RN(r1), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == ["f0.RN"]
+
+
+def test_a_reset_reaching_one_asynchronous_pin_among_synchronous_gates_keeps_the_constraint():
+    netlist = _reset_netlist("  NOR2 g0 (.A1(rst), .A2(d), .ZN(n));\n  SDFF f0 (.D(n), .CLK(clk), .Q(q0));\n"
+                             "  SDFF f1 (.D(rst), .CLK(clk), .Q(s));\n  DFFR f2 (.D(d), .CLK(clk), .RN(s), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == ["f2.RN"]   # through a flop too
+
+
+def test_a_reset_reaching_a_cell_outside_the_liberty_keeps_the_constraint():
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  MACRO u1 (.RN(r1), .D(d), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", RESET_LOGIC) == [
+        "u1.RN (cell not in Liberty)"]
+
+
+def test_a_reset_reaching_a_statetable_cell_keeps_the_constraint():
+    logic = dict(RESET_LOGIC, ICG={"outputs": {"GCLK"}, "asynchronous_inputs": set(), "statetable": True})
+    netlist = _reset_netlist("  BUF b0 (.I(rst), .Z(r1));\n  ICG g1 (.CLK(clk), .GATE(r1), .GCLK(gc));\n"
+                             "  SDFF f0 (.D(d), .CLK(gc), .Q(q));\n")
+    assert grader.asynchronous_pins_reached(netlist, "chip", "rst", logic) == ["g1.GATE (statetable cell)"]
+
+
+def test_liberty_marks_clear_and_preset_pins_asynchronous(tmp_path):
+    pytest.importorskip("libparse")
+    lib = tmp_path / "cells.lib"
+    lib.write_text("""library (t) {
+  cell (DFFRS) {
+    ff ("IQ", "IQN") { clocked_on : "CLK"; next_state : "D"; clear : "!RN"; preset : "!SETN"; }
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RN) { direction : input; }
+    pin (SETN) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+}
+""")
+    assert grader.liberty_logic([lib])["DFFRS"]["asynchronous_inputs"] == {"RN", "SETN"}
+
+
+def test_a_failed_grading_is_not_reported_as_a_missing_stil():
+    reason = flow_atpg._ungraded_reason({"production_test_grading_failed": 1})
+    assert "grading did not complete" in reason and "no serial" not in reason
+
+
+def test_a_simulator_signal_death_is_retried_once_and_named(tmp_path, monkeypatch):
+    calls = []
+
+    class Done:
+        def __init__(self, code, out):
+            self.returncode, self.stdout, self.stderr = code, out, ""
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "iverilog":
+            return Done(0, "")
+        first = int(argv[3].split("=")[1])
+        calls.append(first)
+        if first == -1:
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+        return Done(-11, "")
+    monkeypatch.setattr(grader.subprocess, "run", fake_run)
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0], "pin_names": [],
+                                                                       "preload_cycles": 0, "readback_strobes": 0}))
+    (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
+    (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
+    assert report["status"] == "NOT_MEASURED" and "exit -11 on faults 0-1" in report["detail"]
+    assert calls.count(0) == 2 and len(report["vvp_crashes"]) == 2
+    assert report["detected"] == 0 and report["undetected"] == 0      # nothing counted as undetected
+    assert report["vvp_command"][0] == "vvp"
+
+
+def test_a_crash_that_passes_on_retry_is_graded_and_disclosed(tmp_path, monkeypatch):
+    attempts = []
+
+    class Done:
+        def __init__(self, code, out):
+            self.returncode, self.stdout, self.stderr = code, out, ""
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "iverilog":
+            return Done(0, "")
+        first = int(argv[3].split("=")[1])
+        if first == -1:
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+        attempts.append(first)
+        if len(attempts) == 1:
+            return Done(-11, "")
+        return Done(0, "FAULT_GRADE 0 1 1 0 1 2 1\nFAULT_GRADE 1 0 0 0 2 2 0\n")
+    monkeypatch.setattr(grader.subprocess, "run", fake_run)
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0, 1], "pin_names": [],
+                                                                       "preload_cycles": 0, "readback_strobes": 0}))
+    (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
+    (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
+    assert report["status"] == "PASS" and report["vvp_crashes"] == [{"faults": [0, 1], "attempt": 1, "exit": -11}]
+    assert report["detected"] == 1 and report["undetected"] == 1
+
+
+def test_a_retried_crash_reaches_the_row_detail(tmp_path, monkeypatch):
+    import flow_native_verification
+    import sdf_gate_sim
+    serial = tmp_path / "replay/run/stuck_at/serial/native_readback"
+    serial.mkdir(parents=True)
+    (serial / "native_stil_expanded.json").write_text(json.dumps({"signals": [], "cycles": [], "scan_chains": []}))
+    (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "stuck_at", "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "faults": 2, "detected": 1, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+        "vvp_crashes": [{"faults": [0, 1], "attempt": 1, "exit": -11}],
+        "classes": {"detected": ["g.Z sa1"], "possibly_detected": [], "undetected": ["g.Z sa0"]}})
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {f: None for f in faults})
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    assert steps[0]["status"] == "PASS"
+    assert "died by a signal 1 time(s)" in detail and "faults 0-1 exit -11" in detail

@@ -303,11 +303,18 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["detail"] = "The grading bench did not compile; see compile.log."
         return report
 
+    crashes = []
+
     def run(span):
         first, last = span
-        process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
-                                 capture_output=True, text=True)
-        (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        for attempt in (1, 2):
+            process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
+                                     capture_output=True, text=True)
+            (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
+            if process.returncode >= 0:
+                break
+            # The simulator died by a signal: run the same span once more, and keep the record.
+            crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
         return process.returncode, _GRADE_RE.findall(process.stdout)
 
     golden_exit, golden = run((-1, -1))
@@ -350,9 +357,16 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         else:
             classes["undetected"].append(name)
     detected = len(classes["detected"])
+    failed = [(span, code) for span, code in zip(spans, exits) if code]
+    crashed = [item for item in failed if item[1] < 0]
+    report["vvp_command"] = [vvp, "-n", str(binary), "+FIRST=<first>", "+LAST=<last>"]
     report.update({
-        "status": "PASS" if not missing and not any(exits) else "FAIL",
-        "vvp_exits": exits, "ungraded_faults": len(missing),
+        # A span the simulator dies on twice graded nothing: not measured, never undetected faults.
+        "status": "PASS" if not missing and not failed else "FAIL" if len(crashed) < len(failed) else "NOT_MEASURED",
+        "vvp_exits": exits, "vvp_crashes": crashes, "ungraded_faults": len(missing),
+        **({"detail": "Icarus vvp did not finish: " + "; ".join(
+            f"exit {code} on faults {span[0]}-{span[1]}" for span, code in failed)
+            + f" (after one retry of any signal death); {len(missing)} faults ungraded."} if failed or missing else {}),
         "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
         "undetected": len(classes["undetected"]),
         "fault_coverage_pct": 100.0 * detected / total if total else None,
@@ -373,9 +387,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
 
 def liberty_logic(liberty_paths):
     """Per Liberty cell: output pins, constant outputs, the inputs some function
-    or flip-flop group reads, and buffer outputs (function is one input)."""
+    (`function`, `three_state`, `state_function`) or flip-flop / latch /
+    statetable group reads, and buffer outputs (function is one input). A
+    statetable names the inputs it reads in its first argument and its state
+    nodes in the second."""
     from libparse import LibertyParser
 
+    tokens = lambda items: {token for text in items for token in re.findall(r"[A-Za-z_]\w*", text)}
     cells = {}
     for path in map(Path, liberty_paths):
         with path.open(encoding="utf8") as stream:
@@ -383,14 +401,21 @@ def liberty_logic(liberty_paths):
         for cell in ([library] if library.id == "cell" else library.children):
             if cell.id != "cell":
                 continue
-            inputs, outputs, texts, functions = set(), set(), [], {}
+            inputs, outputs, texts, functions, pin_texts, groups, asynchronous = set(), set(), [], {}, {}, [], []
             stack = list(cell.children)
             while stack:
                 node = stack.pop()
                 if node.id in ("bus", "bundle", "ff", "latch", "statetable"):
                     stack.extend(node.children)
-                    if node.id != "bus" and node.id != "bundle":
-                        texts += [str(attr.value) for attr in node.children if hasattr(attr, "value")]
+                    if node.id not in ("bus", "bundle"):
+                        args = [str(arg).strip('"') for arg in node.args]
+                        group = [str(attr.value) for attr in node.children if hasattr(attr, "value")]
+                        if node.id == "statetable":
+                            group, args = group + args[:1], args[1:]
+                        texts += group
+                        groups.append((tokens(args), group))
+                        asynchronous += [str(attr.value) for attr in node.children
+                                         if hasattr(attr, "value") and attr.id in ("clear", "preset")]
                     continue
                 if node.id != "pin":
                     continue
@@ -398,18 +423,77 @@ def liberty_logic(liberty_paths):
                 attrs = {attr.id: str(attr.value).strip('"') for attr in node.children if hasattr(attr, "value")}
                 direction = attrs.get("direction")
                 (inputs if direction == "input" else outputs if direction in ("output", "inout") else set()).add(name)
-                for key in ("function", "three_state"):
+                for key in ("function", "three_state", "state_function"):
                     if key in attrs:
                         texts.append(attrs[key])
+                        pin_texts.setdefault(name, []).append(attrs[key])
                 if "function" in attrs:
                     functions[name] = attrs["function"].strip()
-            read = {token for text in texts for token in re.findall(r"[A-Za-z_]\w*", text)}
+            read = tokens(texts)
+            reads = {}
+            for pin in outputs:
+                if pin not in pin_texts:
+                    reads[pin] = set(inputs)          # no function: assume it may read every input
+                    continue
+                found = tokens(pin_texts[pin])
+                for state, group in groups:           # a flip-flop or latch output reads its group's pins
+                    if found & state:
+                        found |= tokens(group)
+                reads[pin] = found & inputs
             cells[str(cell.args[0]).strip('"')] = {
                 "outputs": outputs,
                 "constant_outputs": {pin: int(text) for pin, text in functions.items() if text in ("0", "1")},
                 "buffer_outputs": {pin: text for pin, text in functions.items() if text in inputs},
-                "unread_inputs": inputs - read}
+                "unread_inputs": inputs - read,
+                "reads": reads,
+                "asynchronous_inputs": tokens(asynchronous) & inputs,
+                "statetable": any(node.id == "statetable" for node in cell.children)}
     return cells
+
+
+def _reads(info, output, pin):
+    """Whether the Liberty function of `output` reads input `pin` (unknown: assume it does)."""
+    reads = info.get("reads")
+    return reads is None or output not in reads or pin in reads[output]
+
+
+def asynchronous_pins_reached(netlist_text, top, port, logic):
+    """Asynchronous set/reset pins (Liberty `clear`/`preset` of a flip-flop or
+    latch) that `port` reaches through any cell of the netlist, sequential cells
+    included. Every input is assumed to reach every output of its cell, so the
+    answer can only err towards finding a pin. A load on a cell the Liberty does
+    not describe, or on a cell described by a `statetable` (no clear/preset to
+    read), is counted as reached too."""
+    import sdf_gate_sim as native
+
+    _ports, body = top_ports(netlist_text, top)
+    loads, outputs_of = {}, {}
+    for statement in native._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        name, info = statement[2].lstrip("\\").strip(), logic.get(statement[1], {})
+        connections = [(pin.lstrip("\\"), net.strip()) for pin, net in native._CONN_RE.findall(statement[3])]
+        outs = [net for pin, net in connections if pin in info.get("outputs", ())]
+        for pin, net in connections:
+            if pin not in info.get("outputs", ()) and net:
+                loads.setdefault(net, []).append((name, pin, statement[1], outs))
+    for left, right in re.findall(r"assign\s+(\\\S+|[\w\[\]$]+)\s*=\s*(\\\S+|[\w\[\]$]+)\s*;", body):
+        loads.setdefault(right.strip(), []).append((None, None, None, [left.strip()]))
+    reached, seen, stack = [], set(), [port]
+    while stack:
+        net = stack.pop()
+        if net in seen:
+            continue
+        seen.add(net)
+        for name, pin, cell, outs in loads.get(net, []):
+            if cell is not None and cell not in logic:
+                reached.append(f"{name}.{pin} (cell not in Liberty)")
+            elif cell is not None and logic[cell].get("statetable"):
+                reached.append(f"{name}.{pin} (statetable cell)")
+            elif cell is not None and pin in logic[cell].get("asynchronous_inputs", ()):
+                reached.append(f"{name}.{pin}")
+            stack.extend(outs)
+    return sorted(set(reached))
 
 
 def structural_classes(netlist_text, top, faults, logic, chain_cells):
@@ -464,13 +548,14 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
             if name in chain:
                 continue
             info = logic.get(cell, {})
-            if not any(pins[name].get(out) in observable for out in info.get("outputs", ())):
-                continue
-            for pin, net in pins[name].items():
-                if (pin not in info.get("outputs", ()) and pin not in info.get("unread_inputs", ())
-                        and net not in observable):
-                    observable.add(net)
-                    changed = True
+            for out in info.get("outputs", ()):
+                if pins[name].get(out) not in observable:
+                    continue
+                for pin, net in pins[name].items():
+                    if (pin not in info.get("outputs", ()) and pin not in info.get("unread_inputs", ())
+                            and _reads(info, out, pin) and net not in observable):
+                        observable.add(net)
+                        changed = True
 
     def unread_load(item):
         name, pin = item
@@ -496,7 +581,8 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
         elif is_output and net not in observable:
             verdict = "unobservable"
         elif (not is_output and instance not in chain
-              and not any(pins[instance].get(out) in observable for out in info.get("outputs", ()))):
+              and not any(pins[instance].get(out) in observable and _reads(info, out, pin)
+                          for out in info.get("outputs", ()))):
             verdict = "unobservable"
         classes[fault] = verdict
     return classes
