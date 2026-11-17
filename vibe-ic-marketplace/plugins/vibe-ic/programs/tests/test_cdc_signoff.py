@@ -127,6 +127,7 @@ def test_lifetime_from_documents(tmp_path):
     "steps/final_electrical_analysis/openroad_stapostpnr",
     "steps/post_route_timing_repair/openroad_stapostpnr",
     "runs/native/sta",
+    "runs/native/sta_with_flow_copy",
 ])
 def test_crosscheck_reads_the_native_sta_view(tmp_path, monkeypatch, sta_path):
     import subprocess
@@ -139,6 +140,14 @@ def test_crosscheck_reads_the_native_sta_view(tmp_path, monkeypatch, sta_path):
     (folder / "state_out.json").write_text(json.dumps({
         "metrics": {"timing__setup__ws__corner:slow": 2.0}}))
     (folder / "slow/sta.log").write_text("native timing report\n")
+    if sta_path.endswith("_with_flow_copy"):
+        copied = tmp_path / "steps/final_electrical_analysis/openroad_stapostpnr"
+        (copied / "copy").mkdir(parents=True)
+        (copied / "config.json").write_text(json.dumps({
+            "meta": {"step": "OpenROAD.STAPostPNR"}, "STA_CORNERS": ["copy"]}))
+        (copied / "state_out.json").write_text(json.dumps({
+            "metrics": {"timing__setup__ws__corner:copy": 3.0}}))
+        (copied / "copy/sta.log").write_text("copied timing report\n")
     monkeypatch.setattr(librelane_contract, "post_pnr_timing_inputs", lambda *args: {
         "liberties": [], "sta_netlist": "n.v", "sdc": "s.sdc", "spef": "s.spef"})
 
