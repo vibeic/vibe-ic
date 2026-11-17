@@ -177,3 +177,42 @@ def test_sta_inventory_follows_canonical_output_and_retains_legacy(tmp_path, rep
     assert items["sta_rigor"]["presence_is_pass"] is False
     assert payload["gate_references"]["sta_rigor"] == "sta_signoff_rigor_check"
     assert payload["verdict"] == "BLOCKER_MISSING"
+
+
+@pytest.mark.parametrize('legacy_present', [False, True])
+def test_inventory_reads_native_release_views_and_signoff_reports(tmp_path, legacy_present):
+    native = {
+        'gds': 'phase3/stage5/release/gds/neutral_chip.gds',
+        'netlist': 'phase3/stage5/release/nl/neutral_chip.nl.v',
+        'post_route_def': 'phase3/stage5/release/def/neutral_chip.def',
+        'sta_report': 'steps/post_route_timing_repair/openroad_stapostpnr/summary.rpt',
+        'drc_report': 'steps/final_physical_verification/magic_drc/reports/drc.magic.rpt',
+        'lvs_report': 'steps/final_physical_verification/netgen_lvs/reports/lvs.netgen.rpt',
+        'foundry_mask_spec': 'phase3/stage5/release/mask_spec.json',
+        'foundry_wat_plan': 'phase3/stage5/release/wat_plan.json',
+        'foundry_corner_kit': 'phase3/stage5/release/corner_test_vectors.json',
+    }
+    for rel in native.values():
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('Native artifact; inventory presence is not signoff acceptance.\n')
+    if legacy_present:
+        for name, pattern, _, _ in _checklist_items():
+            if name in native:
+                f = tmp_path / pattern.replace('*', 'legacy')
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text('Retained legacy artifact.\n')
+    result = _run(tmp_path)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads((tmp_path / 'reports/audit/tapeout_checklist.json').read_text())
+    items = {item['name']: item for item in payload['items']}
+    for name, rel in native.items():
+        assert items[name]['present'], (name, items[name])
+        assert items[name]['path'] == rel
+    assert items['sta_rigor']['path'] == native['sta_report']
+    assert items['sta_rigor']['presence_is_pass'] is False
+    assert items['lvs_report']['gate'] == 'lvs_tapeout_signoff_check'
+    assert payload['summary']['blockers_present'] == 9
+    assert payload['summary']['blockers_missing'] == 1
+    assert items['fpga_attestation']['present'] is False
+    assert payload['verdict'] == 'BLOCKER_MISSING'
