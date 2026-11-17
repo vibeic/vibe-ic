@@ -5215,6 +5215,12 @@
               "kind": "librelane",
               "steps": [
                 "OpenROAD.RCX"
+              ],
+              "report_readers": [
+                {
+                  "reader": "field_solver_spot_correlation.observe",
+                  "native_step": "OpenROAD.RCX"
+                }
               ]
             }
           }
