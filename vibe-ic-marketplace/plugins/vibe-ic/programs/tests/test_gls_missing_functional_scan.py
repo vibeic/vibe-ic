@@ -9,7 +9,7 @@ from flow_native_verification import gls
 
 
 @pytest.mark.parametrize("inactive", [0, 1])
-@pytest.mark.parametrize("mode", ["missing", "preload", "wrong", "non_scan"])
+@pytest.mark.parametrize("mode", ["missing", "preload", "escaped_preload", "wrong", "non_scan"])
 def test_native_missing_functional_scan_connection(tmp_path, inactive, mode):
     if not all(shutil.which(name) for name in ("iverilog", "vvp")):
         pytest.skip("Native Icarus required")
@@ -39,8 +39,10 @@ def test_native_missing_functional_scan_connection(tmp_path, inactive, mode):
     benches = project / "phase2/stage1/sim"
     benches.mkdir(parents=True)
     bench = benches / "tb_unit.v"
-    preload = mode == "preload"
+    preload = mode in {"preload", "escaped_preload"}
     connection = ",.scan_enable(scan_enable)" if preload or not scan else ""
+    if mode == "escaped_preload":
+        connection = ",.\\scan_enable (scan_enable)"
     bench.write_text("`timescale 1ns/1ps\nmodule bench;\n"
         f"reg clk=0, scan_enable={1-inactive}, serial_data=1, a=0; wire q;\n"
         "unit dut(.clk(clk),.serial_data(serial_data),.a(a),.q(q)" + connection + ");\n"
@@ -63,4 +65,4 @@ def test_native_missing_functional_scan_connection(tmp_path, inactive, mode):
     assert all(p.read_bytes() == before for p, before in originals.items())
     if preload:
         injected = (directory / "corner_1/annotated_tb.v").read_text()
-        assert ".scan_enable(scan_enable)" in injected
+        assert connection.lstrip(",") in injected

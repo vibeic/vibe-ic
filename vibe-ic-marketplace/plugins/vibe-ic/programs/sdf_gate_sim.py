@@ -2026,13 +2026,12 @@ def connect_missing_functional_inputs(tb_text: str, dut_module: str, dut_instanc
     connections = instance[3]
     if (connections.strip() and not connections.lstrip().startswith(".")) or ".*" in connections:
         return tb_text  # Positional and implicit connections belong to the author.
-    connected = set(_NAMED_CONN_RE.findall(connections))
     _, ports = parse_rtl_ports(netlist_text, dut_module)
     declarations = []
     for port in ports:
         value = values.get(port.name)
-        if (port.direction != "input" or port.name in connected
-                or type(value) is not int or value not in (0, 1)):
+        if (port.direction != "input" or type(value) is not int or value not in (0, 1)
+                or re.search(r"\.\s*\\?" + re.escape(port.name) + r"\s*\(", connections)):
             continue
         if port.width != 1:
             raise ValueError(f"The declared functional input {port.name!r} is not scalar.")
