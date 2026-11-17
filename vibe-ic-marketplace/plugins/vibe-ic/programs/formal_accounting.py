@@ -59,8 +59,25 @@ def native_properties(output: Path) -> list[dict]:
         return []
     finally:
         connection.close()
-    return [{"name": name, "kind": kind, "src": src, "status": status or "UNKNOWN"}
-            for _, name, kind, src, status in rows]
+    properties = [{"name": name, "kind": kind, "src": src, "status": status or "UNKNOWN"}
+                  for _, name, kind, src, status in rows]
+    # An ABC engine without an SMT replay (`aigsmt none`) records no per-property
+    # status on FAIL; it names the failing AIGER output and its frame, and the
+    # model's witness map names the assertion behind that output.
+    log = output / "logfile.txt"
+    failed = re.findall(r'Output (\d+) of miter "[^"]*" was asserted in frame (\d+)',
+                        log.read_text(errors="replace")) if log.is_file() else []
+    try:
+        order = json.loads((output / "model/design_aiger.ywa").read_text()).get("asserts", [])
+    except (OSError, ValueError):
+        order = []
+    for index, frame in failed:
+        if int(index) < len(order):
+            target = _short(order[int(index)][-1])
+            for row in properties:
+                if row["kind"] == "ASSERT" and _short(row["name"]) == target and row["status"] != "FAIL":
+                    row.update(status="FAIL", counterexample_frame=int(frame), status_source="abc output map")
+    return properties
 
 
 def model_assumptions(model_json: Path) -> list[str]:
@@ -160,6 +177,7 @@ def _short(name: str) -> str:
 def account(project: Path, tasks: list[dict]) -> dict:
     """tasks: [{"task", "output" (Path), "config" (text), "model" (Path)}]."""
     per_task, verdicts, covers, assumptions = [], {}, {}, set()
+    enables, sources, counterexamples = {}, {}, {}
     for task in tasks:
         options = sby_options(task.get("config") or "")
         kind = proof_kind(options)
@@ -190,6 +208,13 @@ def account(project: Path, tasks: list[dict]) -> dict:
             if row["kind"] == "COVER":
                 covers.setdefault(_short(row["name"]), []).append(
                     (row["status"], cover_options["depth"] or 20))
+                # The companion cover of an assertion's own enable shares its source.
+                enables.setdefault(row["src"], []).append(row["status"])
+        for row in properties:
+            if row["kind"] == "ASSERT" and row.get("counterexample_frame") is not None:
+                counterexamples[_short(row["name"])] = row["counterexample_frame"]
+            if row["kind"] == "ASSERT":
+                sources.setdefault(_short(row["name"]), row["src"])
 
     def assertion_status(state):
         if state["refuted"]:
@@ -200,6 +225,9 @@ def account(project: Path, tasks: list[dict]) -> dict:
             return f"BOUNDED_{max(state['bounded'])}"
         return "UNKNOWN"
     assertions = {name: assertion_status(state) for name, state in sorted(verdicts.items())}
+    # An assertion whose enable is never reached holds vacuously.
+    vacuous = sorted(name for name, src in sources.items()
+                     if enables.get(src) and "PASS" not in enables[src] and "FAIL" in enables[src])
     cover_status = {}
     for name, seen in sorted(covers.items()):
         statuses = {status for status, _ in seen}
@@ -224,6 +252,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
             status = "NO_PROPERTY"
         elif "REFUTED" in states:
             status = "REFUTED"
+        elif any(name in vacuous for name in linked):
+            status = "VACUOUS"
         elif all(state == "PROVEN" for state in states):
             status = "PROVEN"
         else:
@@ -239,7 +269,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
                        "refuted": counts(assertions.values(), "REFUTED"),
                        "bounded_only": counts(assertions.values(), "BOUNDED"),
                        "unknown": counts(assertions.values(), "UNKNOWN"),
-                       "per_property": assertions},
+                       "per_property": assertions,
+                       "vacuous": vacuous, "counterexample_frames": counterexamples},
         "covers": {"reached": counts(cover_status.values(), "REACHED"),
                    "not_reached": counts(cover_status.values(), "NOT_REACHED"),
                    "unknown": counts(cover_status.values(), "UNKNOWN"),
@@ -264,6 +295,7 @@ def metrics(accounting: dict) -> dict:
         "formal_assertions_refuted": accounting["assertions"]["refuted"],
         "formal_assertions_bounded_only": accounting["assertions"]["bounded_only"],
         "formal_assertions_unknown": accounting["assertions"]["unknown"],
+        "formal_assertions_vacuous": len(accounting["assertions"]["vacuous"]),
         "formal_covers_reached": accounting["covers"]["reached"],
         "formal_covers_not_reached": accounting["covers"]["not_reached"],
         "formal_assumptions": len(accounting["assumptions"]),

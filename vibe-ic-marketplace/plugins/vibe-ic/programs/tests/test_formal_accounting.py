@@ -98,3 +98,34 @@ def test_document_proof_obligation_reaches_the_expert_request(tmp_path):
     rows = [row for row in declaration_obligations(project)["obligations"] if row["layer"] == "L22"]
     assert [(row["id"], row["source"], row["line"]) for row in rows] == [
         ("L22.proof_obligation_plan_3", "input/docs/plan.md", 3)]
+
+
+def test_abc_failing_output_is_mapped_to_its_assertion(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    task = _sby_task(tmp_path / "run/bmc", "bmc", 48, "abc bmc3",
+                     [("a_reset", "ASSERT", "UNKNOWN"), ("a_product", "ASSERT", "UNKNOWN")])
+    (task["output"] / "model").mkdir()
+    (task["output"] / "model/design_aiger.ywa").write_text(json.dumps({"asserts": [["\\a_reset"], ["\\a_product"]]}))
+    (task["output"] / "logfile.txt").write_text(
+        'SBY 1:00:00 [x] engine_0: Output 1 of miter "model/design_aiger" was asserted in frame 11.\n')
+    result = account(project, [task])
+    assert result["assertions"]["per_property"]["a_product"] == "REFUTED"
+    assert result["assertions"]["counterexample_frames"] == {"a_product": 11}
+    assert result["assertions"]["per_property"]["a_reset"] == "UNKNOWN"
+
+
+def test_assertion_whose_enable_is_never_reached_is_vacuous(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    emit_l22(project)
+    formal = project / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [
+        {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3}]}))
+    task = _sby_task(tmp_path / "run/prove", "prove", 20, "abc pdr", [("a_product", "ASSERT", "PASS")])
+    cover = tmp_path / "run/prove/cover"
+    _sby_task(cover, "cover", 20, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
+    result = account(project, [task])
+    assert result["assertions"]["vacuous"] == ["a_product"]
+    assert result["requirements"][0]["status"] == "VACUOUS"
+    assert result["requirements"][0]["verdict"] == "NOT_MEASURED"
+    assert "must_prove_requirement_coverage" not in metrics(result)
