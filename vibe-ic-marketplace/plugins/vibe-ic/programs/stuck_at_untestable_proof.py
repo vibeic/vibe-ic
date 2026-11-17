@@ -83,7 +83,7 @@ def prove(work, top, liberty, good, fault_text, timeout):
     (work / "gate.v").write_text(fault_text)
     script = "\n".join([*(f"read_liberty -ignore_miss_func {path}" for path in liberty),
                         f"read_verilog {good}", f"read_verilog {work / 'gate.v'}",
-                        "hierarchy -check", "flatten", "opt_clean",
+                        "hierarchy -check", "flatten", "tribuf -logic -formal", "opt_clean",
                         f"miter -equiv -flatten -make_outputs -ignore_gold_x {top} {top}__fault miter",
                         "hierarchy -top miter", "sat -verify -tempinduct -prove trigger 0 -show-inputs"])
     (work / "proof.ys").write_text(script + "\n")
