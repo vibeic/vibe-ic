@@ -11,6 +11,8 @@ halo options to twice those values as `-min_channel_size`; the step uses that
 same conversion. It offers only hard macros to the placer. Fixed pads retain
 their placement status. The remaining placement, routing and checks are the
 ordinary native flow.
+RTLMP's temporary standard-cell cluster locations are discarded; non-macro
+locations, orientations and placement status retain their input values.
 
 Level 2 can select the `macro_placement` axis when the successful reference
 `OpenROAD.Floorplan` reports macros. The knob probe reports structural `none`
