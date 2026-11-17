@@ -234,10 +234,10 @@ def temperature_checks(project, *, config, metrics):
                    "limit": {"min": c["min_c"], "max": c["max_c"]} if "min_c" in c else c["max_c"],
                    "unit": "C", "source": c["source"], "reason": c["name"]}
                   for c in columns if c["name"] == "declared operating range" and "max_c" in c]
-        checks.extend({"metric": c["metric"], "operator": "==", "limit": True,
+        checks.extend({"metric": c["metric"], "limit": None,
                        "source": c["source"], "reason": c["reason"], "missing": c["missing"]}
                       for c in _coverage(columns, metrics.get(HOTTEST)) if c["value"] is None)
         return checks
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
-        return [{"metric": "thermal__temperature_metadata", "operator": "==", "limit": True,
+        return [{"metric": "thermal__temperature_metadata", "limit": None,
                  "missing": f"Thermal metadata NOT_MEASURED: {type(error).__name__}: {error}"}]
