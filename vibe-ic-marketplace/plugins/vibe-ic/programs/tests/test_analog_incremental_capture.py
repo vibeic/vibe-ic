@@ -813,3 +813,56 @@ def test_startup_offsets_bind_actual_switches_and_shared_capacitor_arrays(tmp_pa
     separate['transfer_devices'][0] = 'unexecuted_switch'
     with pytest.raises(ValueError, match='startup path differs from the actual switches'):
         capture._transfer_timing(topology, 'xdut.nrstb')
+
+
+@pytest.mark.parametrize("different", [None, "temperature", "supply", "reference",
+                                       "process", "clock", "window", "missing_log"])
+def test_series_compares_declared_nominal_condition(tmp_path, monkeypatch, different):
+    points = _series(tmp_path, monkeypatch)
+    declaration = {
+        "temperature_c": 27, "clock_hz": 1e6, "window_clocks": 512,
+        "model_sections": {"mos.lib": "tt"},
+        "voltages": {"supply_v": {"node": "vdd", "value": 1.2},
+                     "reference_high_v": {"node": "hi", "value": 1.1},
+                     "reference_low_v": {"node": "lo", "value": .1}},
+    }
+    deck = tmp_path / "conversion.sp"
+    lib = tmp_path / "mos.lib"
+    lib.write_text(".lib tt\n.endl tt\n.lib ff\n.endl ff\n")
+    deck.write_text(f'* converter\n.lib "{lib}" {"ff" if different == "process" else "tt"}\n'
+                    f'vdd vdd 0 pwl(0 0 1u {1.3 if different == "supply" else 1.2})\n'
+                    f'vhi hi 0 {1.05 if different == "reference" else 1.1}\nvlo lo 0 .1\n'
+                    f'vclk clk 0 pulse(0 1.2 0 1n 1n .4u {2 if different == "clock" else 1}u)\n.end\n')
+    log = tmp_path / "ngspice.log"
+    if different != "missing_log":
+        log.write_text(f'Doing analysis at TEMP = {85 if different == "temperature" else 27} and TNOM = 27\n')
+    for point in points:
+        point["project"] = str(tmp_path)
+        point["native_inputs"]["deck"] = {"path": str(deck)}
+        point["executions"] = [{"returncode": 0, "log": str(log)}]
+        point["settings"]["nominal_condition"] = declaration
+        point["clock"] = [0, 2e-6 if different == "clock" else 1e-6, 1.2]
+        window = 256 if different == "window" else 512
+        point["incremental_decode"] = {"window_clocks": window}
+        point["decoded"]["conversions"][0].update(
+            release_s=3e-6, next_release_s=3e-6 + window * point["clock"][1],
+            reset_period_clocks=window)
+        angle = 2 * math.pi * 9 * point["settings"]["phase_index"] / 64
+        point["decoded"]["conversions"][0]["decoded"] = .6 + .3 * math.sin(angle) + 1e-6 * math.sin(3 * angle)
+
+    result = capture.coherent_sndr(points, 64, 9, 14)
+    if different:
+        assert result["status"] == "NOT_MEASURED", result
+        assert not result.get("measurements")
+        assert "nominal" in result["detail"]
+    else:
+        assert result["status"] == "PASS", result
+        condition = result["operating_condition"]
+        assert condition["temperature_c"] == 27
+        assert condition["supply_v"] == 1.2
+        assert condition["reference_span_v"] == pytest.approx(1)
+        assert condition["amplitude_peak_v"] == .3
+        assert condition["amplitude_dbfs"] == pytest.approx(20 * math.log10(.6))
+        assert condition["window_clocks"] == 512
+        assert condition["clock_hz"] == pytest.approx(1e6)
+        assert condition["equivalent_tone_hz"] == pytest.approx(1e6 / 512 * 9 / 64)
