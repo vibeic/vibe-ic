@@ -23,7 +23,7 @@ endmodule
 def _project(tmp_path, *, defect, cycles=None):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
-    waveform = {"clock_and_reset_waveform": {"resets": [{"name": "rst_n", "polarity": "active_low"}]}}
+    waveform = {"clock_and_reset_waveform": {"clocks": [{"name": "clk", "edge": "posedge"}], "resets": [{"name": "rst_n", "polarity": "active_low"}]}}
     if cycles is not None:
         waveform["timing_constants"] = {"reset_release_cycles": cycles}
     (docs / "L8_TIMING_WAVEFORM.json").write_text(json.dumps(waveform))
@@ -126,3 +126,27 @@ def test_native_gated_clock_x_after_reset(tmp_path, defect):
     work.mkdir()
     result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
     assert result["row"]["status"] == ("FAIL" if defect else "PASS"), result
+
+
+@pytest.mark.parametrize("sync", [True, False])
+@pytest.mark.parametrize("cycles", [1, 2])
+def test_native_reset_propagation_needs_two_clock_cycles(tmp_path, sync, cycles):
+    _native()
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False, cycles=cycles)
+    if sync:
+        text = """module dut(input clk, rst_n, output reg a,b);
+        always @(posedge clk) if (!rst_n) begin a<=0; b<=a; end
+        endmodule"""
+    else:
+        text = """module dut(input clk, rst_n, output reg a,b,c);
+        always @(posedge clk or negedge rst_n) if (!rst_n) a<=0; else a<=1;
+        always @(posedge clk) begin b<=a; c<=b; end
+        endmodule"""
+    rtl.write_text(text)
+    work = tmp_path / "native"
+    work.mkdir()
+    result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+    assert result["row"]["status"] == ("FAIL" if cycles == 1 else "PASS"), result
