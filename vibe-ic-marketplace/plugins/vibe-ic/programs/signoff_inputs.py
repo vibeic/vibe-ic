@@ -50,6 +50,8 @@ _FAULT_MODEL = {
     "path_delay": r"path[-_\s]+delay",
     "small_delay": r"small[-_\s]+delay|\bsdd\b",
 }
+# An explicit statement that no budget applies is a declaration, not silence.
+_NO_BUDGET = r"\bno\s+(?:[\w-]+\s+){0,2}budget\b|\bwithout\s+(?:a\s+)?budget\b|\bnot\s+budgeted\b"
 _NEGATION = r"\b(?:no|not|without|none)\b|不(?:需|要求|指定)|無"
 
 
@@ -199,7 +201,10 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
         return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
     if name == "test_time_budget":
         hits = _scan(project, rf"(?:test(?:er)?[- ]time)[^|]{{0,60}}?{_NUM}\s*(?:ms|s|sec(?:onds?)?|us|µs)\b")
-        return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
+        if not hits:
+            hits = _scan(project, _NO_BUDGET, require=r"test(?:er)?[- ]time")
+            return (None, []) if not hits else ("no_budget_stated", hits)
+        return [hit["text"] for hit in hits], hits
     if name == "lifetime_target":
         value, where = _l_doc_field(project, "L25", "mission_profile")
         if value is not None:
@@ -211,9 +216,11 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
         from flow_config import declared_power_checks
         bounds = [check for check in declared_power_checks(project)
                   if isinstance(check.get("limit"), dict) and check["limit"]]
-        return ((None, []) if not bounds else
-                ([{key: str(value) for key, value in check["limit"].items()} for check in bounds],
-                 [check["source"] for check in bounds]))
+        if not bounds:
+            hits = _scan(project, _NO_BUDGET, require=r"\bpower\b")
+            return (None, []) if not hits else ("no_budget_stated", hits)
+        return ([{key: str(value) for key, value in check["limit"].items()} for check in bounds],
+                [check["source"] for check in bounds])
     raise KeyError(name)
 
 

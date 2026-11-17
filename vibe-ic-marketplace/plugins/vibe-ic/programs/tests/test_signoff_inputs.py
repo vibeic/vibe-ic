@@ -115,3 +115,13 @@ def test_provider_packaging_declaration_states_the_package(tmp_path):
     target.write_text(json.dumps({"provider": "any", "technical_target": {"packaging": "bare_die"}}))
     item = signoff_inputs.resolve(project, "ic")["inputs"]["package_type"]
     assert item["status"] == "STATED" and item["value"] == "bare_die"
+
+
+def test_explicit_no_budget_is_a_declaration(tmp_path):
+    project = _project(tmp_path, (
+        "# Chip\n\nTest-time budget: no budget; the test time is reported.\n"
+        "Power budget: no power budget; total power is reported.\n"))
+    inputs = signoff_inputs.resolve(project, "ic")["inputs"]
+    assert inputs["test_time_budget"]["status"] == "STATED"
+    assert inputs["power_budget"]["status"] == "STATED"
+    assert inputs["power_budget"]["value"] == "no_budget_stated"
