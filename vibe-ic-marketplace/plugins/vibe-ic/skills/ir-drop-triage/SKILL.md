@@ -37,11 +37,21 @@ Power integrity failures can turn a timing-clean chip into a field failure. This
    not prove an unchanged or complete population. Retain missing required views
    as unmeasured obligations; use existing completed reports without rerunning
    passing views merely to confirm them.
-3. **Classify the measured cause.** Inspect the native voltage/current map,
+3. **Identify the native analysis and its claim.** Keep static solutions,
+   scaled-static bounds, native vectorless dynamic bounds and activity-driven
+   transient results distinct. Multiplying a static drop by a constant does not
+   measure a dynamic waveform; a vectorless bound is not an operating trace.
+   Compare each declared requirement with its own eligible native result and
+   original limit. If the required dynamic evidence is absent, retain that
+   unmeasured obligation alongside any valid static result; do not substitute
+   the larger bound or invent a dynamic requirement when the input is silent.
+   Preserve a required native transient failure rather than clearing it because
+   static IR passed. Keep the model, stimulus and unmeasured reason visible.
+4. **Classify the measured cause.** Inspect the native voltage/current map,
    grid connectivity, via arrays, strap pitch, metal width and switching
    activity at each hotspot. Separate sparse straps, narrow metal, weak via
    connections and local switching demand using the tool's actual data.
-4. **Choose a physical fix.** Add straps or vias, widen metal, add decoupling,
+5. **Choose a physical fix.** Add straps or vias, widen metal, add decoupling,
    or reduce local switching demand when the measured cause supports it.
    Rerun native IR and EM analysis against the same original budgets.
 
