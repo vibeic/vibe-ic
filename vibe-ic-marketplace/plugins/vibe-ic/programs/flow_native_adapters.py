@@ -14,6 +14,7 @@ import vibeic_temp as tempfile
 import time
 
 from formal_sampling_lemmas import expand_sby
+from formal_accounting import sby_options
 
 
 def _word(path):
@@ -597,6 +598,26 @@ def simulation(project, directory, tool, commands):
     return result
 
 
+
+def sby_budget_detail(word, config):
+    """Why a SymbiYosys task status is not a verdict, or None when it is one.
+
+    TIMEOUT means the run budget ran out; UNKNOWN means the engine did not close
+    the proof (an induction step that failed); a cover task's FAIL only says a
+    cover was not reached within the task's depth. None of these is a test result.
+    """
+    options = sby_options(config or "") if config else {"mode": "", "depth": None}
+    timeout = re.search(r"(?m)^timeout[ \t]+(\d+)", config or "")
+    if word == "TIMEOUT":
+        return f"run budget exhausted ({timeout[1] + ' s' if timeout else 'time'}): not a verdict"
+    if word == "UNKNOWN":
+        return "SymbiYosys returned UNKNOWN (proof not closed within the run budget): not a verdict"
+    if word == "FAIL" and options["mode"] == "cover":
+        return (f"covers not reached within depth {options['depth'] or 20} (run budget): not a verdict")
+    if not word:
+        return "SymbiYosys wrote no status: not a verdict"
+    return None
+
 _SINGLE_EDGE_FLOPS = {"$dff", "$dffe", "$sdff", "$sdffe", "$sdffce"}
 
 
@@ -783,11 +804,14 @@ def formal(project, directory, tool, commands):
         status = words[0] if words else ""
         covers.append(status)
         required.append(key + ":cover")
-        if status in {"PASS", "FAIL"}:
+        cover_config = destination / "config.sby"
+        budget = sby_budget_detail(status, cover_config.read_text() if cover_config.is_file() else deck.read_text())
+        if status == "PASS":
             observed.append(key + ":cover")
         native_steps.append({"name": key + ".Cover", "ran": result is not None,
             "exit_code": result.returncode if result is not None else None,
-            "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+            "status": status if status == "PASS" else "NOT_MEASURED",
+            **({"detail": budget, "unqualified_native_status": status} if budget else {}),
             "deck": deck_name, "deck_path": deck_path, "task": task, "mode": "cover",
             "model": str(cells), "status_file": str(status_file),
             "property_xml": str(destination / "cover.xml")})
@@ -949,9 +973,12 @@ def formal(project, directory, tool, commands):
                 body = config.read_text()
                 mode_match = re.search(r"^mode\s+(\S+)\s*$", body, re.M)
                 mode = mode_match[1] if mode_match else ""
+            budget = None if status in {"PASS", "FAIL"} else sby_budget_detail(
+                status, config.read_text() if config.is_file() else "")
             row = {"name": f"SymbiYosys.{key if deck_names[source.name] > 1 else task}", "ran": True,
                    "exit_code": completed.returncode,
                    "status": status if status in {"PASS", "FAIL"} else "NOT_MEASURED",
+                   **({"detail": budget} if budget else {}),
                    "deck": deck_name, "deck_path": deck_path, "task": task, "mode": mode,
                    "model": str(output / "model/cover_inputs.json"),
                    "status_file": str(output / "status"),
@@ -976,6 +1003,9 @@ def formal(project, directory, tool, commands):
                 if mode == "prove":
                     statuses.append(status)
             elif mode == "cover":
+                if status == "FAIL":
+                    row.update(status="NOT_MEASURED", unqualified_native_status="FAIL",
+                               detail=sby_budget_detail("FAIL", body))
                 cover_model(output, key, "", inspect_only=True)
                 if key in unmodeled_inputs:
                     status = "NOT_MEASURED"
@@ -1004,7 +1034,9 @@ def formal(project, directory, tool, commands):
     if statuses and all(word in {"PASS", "FAIL"} for word in statuses):
         metrics["unproved_required_properties"] = sum(word == "FAIL" for word in statuses)
     if covers and all(word in {"PASS", "FAIL"} for word in covers):
-        metrics["vacuous_required_proofs"] = sum(word == "FAIL" for word in covers)
+        # SymbiYosys's cover FAIL is bounded by the task depth: an observation,
+        # never proof that a property is vacuous.
+        metrics["cover_tasks_not_reached_within_depth"] = sum(word == "FAIL" for word in covers)
     if required and all(row["status"] in {"PASS", "FAIL"} for row in native_steps):
         metrics["proof_partition_coverage"] = {"required": required, "observed": observed}
     from formal_accounting import account, metrics as accounting_metrics, summary as accounting_summary

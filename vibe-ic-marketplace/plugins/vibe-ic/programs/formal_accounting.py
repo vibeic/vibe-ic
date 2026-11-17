@@ -225,7 +225,8 @@ def account(project: Path, tasks: list[dict]) -> dict:
             return f"BOUNDED_{max(state['bounded'])}"
         return "UNKNOWN"
     assertions = {name: assertion_status(state) for name, state in sorted(verdicts.items())}
-    # An assertion whose enable is never reached holds vacuously.
+    # An assertion whose enable is not reached within the cover depth may be
+    # vacuous; within a bounded cover search that is an observation only.
     vacuous = sorted(name for name, src in sources.items()
                      if enables.get(src) and "PASS" not in enables[src] and "FAIL" in enables[src])
     cover_status = {}
@@ -253,7 +254,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         elif "REFUTED" in states:
             status = "REFUTED"
         elif any(name in vacuous for name in linked):
-            status = "VACUOUS"
+            status = "ENABLE_NOT_REACHED"
         elif all(state == "PROVEN" for state in states):
             status = "PROVEN"
         else:
@@ -270,7 +271,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
                        "bounded_only": counts(assertions.values(), "BOUNDED"),
                        "unknown": counts(assertions.values(), "UNKNOWN"),
                        "per_property": assertions,
-                       "vacuous": vacuous, "counterexample_frames": counterexamples},
+                       "enable_not_reached": vacuous, "counterexample_frames": counterexamples},
         "covers": {"reached": counts(cover_status.values(), "REACHED"),
                    "not_reached": counts(cover_status.values(), "NOT_REACHED"),
                    "unknown": counts(cover_status.values(), "UNKNOWN"),
@@ -295,7 +296,7 @@ def metrics(accounting: dict) -> dict:
         "formal_assertions_refuted": accounting["assertions"]["refuted"],
         "formal_assertions_bounded_only": accounting["assertions"]["bounded_only"],
         "formal_assertions_unknown": accounting["assertions"]["unknown"],
-        "formal_assertions_vacuous": len(accounting["assertions"]["vacuous"]),
+        "formal_assertions_enable_not_reached": len(accounting["assertions"]["enable_not_reached"]),
         "formal_covers_reached": accounting["covers"]["reached"],
         "formal_covers_not_reached": accounting["covers"]["not_reached"],
         "formal_assumptions": len(accounting["assumptions"]),

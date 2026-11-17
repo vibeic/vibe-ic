@@ -125,7 +125,18 @@ def test_assertion_whose_enable_is_never_reached_is_vacuous(tmp_path):
     cover = tmp_path / "run/prove/cover"
     _sby_task(cover, "cover", 20, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
     result = account(project, [task])
-    assert result["assertions"]["vacuous"] == ["a_product"]
-    assert result["requirements"][0]["status"] == "VACUOUS"
+    assert result["assertions"]["enable_not_reached"] == ["a_product"]
+    assert result["requirements"][0]["status"] == "ENABLE_NOT_REACHED"
     assert result["requirements"][0]["verdict"] == "NOT_MEASURED"
     assert "must_prove_requirement_coverage" not in metrics(result)
+
+
+def test_run_budget_statuses_are_not_verdicts():
+    from flow_native_adapters import sby_budget_detail
+    assert sby_budget_detail("TIMEOUT", "[options]\nmode prove\ntimeout 900\n") == (
+        "run budget exhausted (900 s): not a verdict")
+    assert "not a verdict" in sby_budget_detail("UNKNOWN", "[options]\nmode prove\ndepth 16\n")
+    assert sby_budget_detail("FAIL", "[options]\nmode cover\ndepth 48\n") == (
+        "covers not reached within depth 48 (run budget): not a verdict")
+    assert sby_budget_detail("FAIL", "[options]\nmode prove\n") is None
+    assert sby_budget_detail("PASS", "[options]\nmode prove\n") is None
