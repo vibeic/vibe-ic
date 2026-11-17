@@ -23,7 +23,8 @@ characterized there, read from the Liberty headers only. Delay falls
 monotonically with supply voltage but not with temperature, so these corners
 bound every intermediate-voltage corner, which is therefore not required. A
 library whose Liberty files all state one operating point (headers that do not
-name their corner) is reported and does not select corners. RC corners: every
+name their corner), or whose one file is mapped for every corner, is reported
+and does not select corners. RC corners: every
 RC corner the configuration defines extraction rules for must be timed; rule
 files shipped for RC corners the configuration leaves unset are reported.
 
@@ -314,9 +315,12 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
                          "liberty": [str(path) for path in entry["files"]]})
         libraries[library] = rows
     # A library whose Liberty files all state one operating point does not say which corner each
-    # file is; its headers cannot select corners and it is reported, not used to select.
+    # file is, and a single file the configuration maps for every timed corner is corner-
+    # independent by the PDK's own mapping: neither selects corners; both are reported.
+    every = [set(corner_libraries(config, corner)) for corner in config.get("STA_CORNERS") or []]
     unlabelled = sorted(library for library, rows in libraries.items()
-                        if len(rows) == 1 and len(rows[0]["liberty"]) > 1)
+                        if len(rows) == 1 and (len(rows[0]["liberty"]) > 1 or every and all(
+                            rows[0]["liberty"][0] in paths for paths in every)))
     # A design is timed only where every library it instantiates has foundry data.
     names = {library: Path(files[0]).parent.parent.name for library, files in characterized(config).items()}
     inside = {library: {(row["voltage_v"], row["temperature_c"]) for row in rows if row["in_declared_range"]}
@@ -439,9 +443,10 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
     (vlo, vhi), (tlo, thi) = report["declared"]["voltage"], report["declared"]["temperature"]
     for library, files in report["unlabelled"].items():
         checks.append({"metric": "liberty_corner_unstated:" + library, "applicable": False, "liberty": files,
-                       "reason": (f"The {len(files)} Liberty files of {library}'s library state one operating "
-                                  f"point between them, so their headers do not say which corner each is; "
-                                  f"that library does not select the timed corners.")})
+                       "reason": (f"The Liberty files of {library}'s library ({len(files)}) state one operating "
+                                  f"point between them, or one file is mapped for every corner, so they do "
+                                  f"not say which corner each is; that library does not select the timed "
+                                  f"corners.")})
     for library, rows in report["libraries"].items():
         timed = [row["corner"] for row in rows if row["in_declared_range"] and row["timed"]]
         for row in rows:

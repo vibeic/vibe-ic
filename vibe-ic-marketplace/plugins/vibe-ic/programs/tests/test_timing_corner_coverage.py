@@ -295,3 +295,17 @@ def test_the_extremes_are_taken_inside_a_declared_range_narrower_than_the_librar
     checks = coverage.characterized_corner_checks(project, config=config, metrics={})
     assert sorted(check["metric"] for check in checks) == [
         f"characterized_corner_timed:lib__{name}" for name in ("b", "c", "e", "f")]
+
+
+def test_a_stub_library_mapped_for_every_corner_does_not_select_corners(tmp_path):
+    config = _pdk(tmp_path)
+    stub = tmp_path / "pdk/io/lib/stubs.lib"
+    _liberty(stub, 1.8, 25, cell="stub")          # one file, mapped at every corner
+    for paths in config["PAD_LIBS"].values():
+        paths.append(str(stub))
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics={})
+    names = sorted(check["metric"] for check in checks)
+    assert names == ["characterized_corner_timed:io__ff_125C_5v50",
+                     "characterized_corner_timed:sc__ff_125C_5v50",
+                     "corner_not_timeable:sc__ss_n40C_4v50",
+                     "liberty_corner_unstated:stubs.lib"]
