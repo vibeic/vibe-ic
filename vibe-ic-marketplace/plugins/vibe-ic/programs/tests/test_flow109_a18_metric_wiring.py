@@ -153,3 +153,38 @@ def test_partial_measurements_remain_visible(carrier):
     assert result["measurements"]["status"] == "NOT_MEASURED", result
     assert rows["analog_top_pad_core_connectivity_errors"]["status"] == "PASS", result
     assert rows["analog_sensitive_route_constraints"]["status"] == "NOT_MEASURED", result
+
+
+
+@pytest.mark.parametrize("lengths,expected", [
+    ({"VREF": 9, "BIAS": 20}, "PASS"),
+    ({"VREF": 11, "BIAS": 20}, "FAIL"),
+    ({"VREF": 9}, "NOT_MEASURED"),
+])
+def test_native_per_net_lengths_reach_public_row(carrier, monkeypatch, lengths, expected):
+    import flow_engine as engine
+    import flow_native_analog as bridge
+    from test_flow_native_analog import CapturedCommands
+
+    project, evidence, run = carrier
+    bounds = {"VREF": {"max": 10}, "BIAS": {"min": 20}}
+    put(project, LIMITS, {"limits": bounds, "units": dict.fromkeys(bounds, "um")})
+    put(project, "phase1/generated_docs/L5_ADI_SPEC.json",
+        {"analog_blocks": [{"name": "core", "type": "ldo"}]})
+    evidence["route_measurements"] = [
+        {"net": net, "length_um": length} for net, length in lengths.items()
+    ]
+    monkeypatch.setattr(native, "_dispatch", lambda *args: {**run(), "native_ran": True})
+    name = "analog_top_interconnect_pads_and_power"
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"] if item["name"] == name)
+    output = project / "steps" / name
+    output.mkdir(parents=True)
+    result = bridge.execute(project, output, {"step": name}, CapturedCommands(output))
+    measured = engine.measure(row["checks"], result["metrics"], {},
+                              {"analog_physical": True}, project)
+    route = next(item for item in measured if item["metric"] == "analog_sensitive_route_constraints")
+    assert route["status"] == expected
+    if expected != "NOT_MEASURED":
+        assert {item["net"]: item["value"] for item in route["routes"]} == lengths
+        assert {item["net"]: item["limit"] for item in route["routes"]} == bounds
+    assert engine.evaluate(engine.ToolResult(**result), measured) == expected
