@@ -624,7 +624,11 @@ def formal(project, directory, tool, commands):
         report.write_text(json.dumps(authored, indent=2) + "\n")
         harness = Path(authored["harness_path"]) if authored.get("harness_path") else None
         if harness and harness.is_file():
-            pragmas = parse_harness_pragmas(harness.read_text())
+            # The included expert fragment may declare the tasks and execution
+            # budgets its own properties need (`// @task ...`).
+            fragment = harness.parent / "formal_expert_properties.svh"
+            pragmas = parse_harness_pragmas(harness.read_text()
+                                            + ("\n" + fragment.read_text() if fragment.is_file() else ""))
             path = harness.with_suffix(".sby")
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
                 authored["harness_module"], pragmas["connects"], pragmas["chparams"],
@@ -638,6 +642,7 @@ def formal(project, directory, tool, commands):
     frontend_failures = set()
     unmodeled_inputs = set()
     task_parameters, binding_gaps = {}, {}
+    accounted = []
 
     def cover_model(output, key, options, *, inspect_only=False):
         model, cells = output / "model/design.il", output / "model/cover_inputs.json"
@@ -880,6 +885,8 @@ def formal(project, directory, tool, commands):
                    "status_file": str(output / "status"),
                    "property_xml": next((str(path) for path in sorted(output.glob("*.xml"))), None)}
             native_steps.append(row)
+            accounted.append({"task": key, "output": output, "model": output / "model/cover_inputs.json",
+                              "config": config.read_text() if config.is_file() else ""})
             if mode in {"prove", "bmc"}:
                 options = re.search(r"(?ms)^\[options\]\s*\n(.*?)(?=^\[|\Z)", body)
                 assertions = cover_model(output, key, options[1] if options else "mode cover\n")
@@ -928,6 +935,12 @@ def formal(project, directory, tool, commands):
         metrics["vacuous_required_proofs"] = sum(word == "FAIL" for word in covers)
     if required and all(row["status"] in {"PASS", "FAIL"} for row in native_steps):
         metrics["proof_partition_coverage"] = {"required": required, "observed": observed}
+    from formal_accounting import account, metrics as accounting_metrics, summary as accounting_summary
+    accounting = account(project, accounted)
+    accounting_report = directory / "formal_accounting.json"
+    accounting_report.write_text(json.dumps(accounting, indent=2, default=str, ensure_ascii=False) + "\n")
+    metrics.update(accounting_metrics(accounting))
+    scope.append(accounting_summary(accounting))
     cover_detail = ("Native SBY cover tasks use existing covers and conditional assertion enables." if covers else
         "No native cover targets were present; no vacuity count is reported."
         if scope and not any(row["name"].endswith(".Cover.Input") for row in native_steps) else
@@ -938,7 +951,7 @@ def formal(project, directory, tool, commands):
         "tasks": proof_scopes, "authoring": {key: authored[key] for key in (
             "top", "declared_top", "descended_to_leaf", "proves_declared_top", "selection") if key in authored},
         "scope": "Properties of the actual harness subjects only; top-level function uses simulation, ISA suites and GLS."}, indent=2) + "\n")
-    result = commands.result(metrics, [*reports, scope_report], " ".join([*scope, cover_detail,
+    result = commands.result(metrics, [*reports, scope_report, accounting_report], " ".join([*scope, cover_detail,
         f"proves_declared_top={str(proves_top).lower()}; scope is the actual harness subjects in {scope_report}."]))
     result["exit_code"] = next((r["exit_code"] for i, r in enumerate(commands.records)
                                 if i not in frontend_failures and r["exit_code"]),

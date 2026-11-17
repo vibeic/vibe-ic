@@ -55,6 +55,24 @@ writes `formal_authoring_request.json`, invocation of this skill is mandatory:
    the row INCOMPLETE and names what declaration/property is missing.
 5. Run `formal_property_run.py`, then `formal_proof_evidence_check.py`.
 
+**Document requirements (`L22.*` obligation IDs).** Phase 1 lifts every
+statement in which the documents require a proof into L22
+`formal_properties` with its document and line, and the request carries each
+as an `L22.<name>` obligation. For each one:
+- Derive the property from the documents only (function, interface, stated
+  timing). A choice the documents leave to the design (latency, bit order) is
+  stated in the fragment as the design's choice; never read it off a
+  testbench, golden model or harness. Guard on the stated preconditions
+  (e.g. "x must not change") instead of assuming them.
+- Pair every assertion with a `cover` of its guard, and of the last point it
+  checks, so a vacuous property shows as a cover not reached.
+- Put `source` and `line` of the requirement in the disposition row; step 22
+  traces the property to the requirement by them.
+- Declare the execution budget the property needs in the fragment
+  (`// @task prove prove timeout=<s>`, `// @task bmc bmc depth=<n>`). A
+  prove that does not finish leaves the requirement NOT_MEASURED; a refuted
+  property is a finding and is never rewritten to pass.
+
 The PROGRAM `formal_property_run.py` emits the `.sby`, runs `sby` in the
 container, parses the transcript, and writes `formal/results.json` plus the
 report that `formal_proof_evidence_check` verifies (`all_proved:true` ONLY when

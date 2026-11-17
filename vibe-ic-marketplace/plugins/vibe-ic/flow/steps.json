@@ -1039,6 +1039,18 @@
             "tool": "SymbiYosys task listing and native per-task status reports"
           },
           "tool_gap": "SymbiYosys task listing and native per-task status reports. Wire only this native report; both sides must come from the tool."
+        },
+        {
+          "metric": "must_prove_requirement_coverage",
+          "operator": "covers_all",
+          "limit": null,
+          "when": "has_digital",
+          "source": {
+            "file": "programs/formal_accounting.py",
+            "line": 241,
+            "note": "Requirements the documents mark must-prove (Phase 1 L22 formal_properties, document and line) against SBY per-property status of the properties traced to that line. Emitted only when each such requirement is proven unbounded or refuted."
+          },
+          "missing": "A must-prove document requirement has no traced property, or its property is only bounded or unknown; formal_accounting.json names each requirement."
         }
       ],
       "legacy_id": {

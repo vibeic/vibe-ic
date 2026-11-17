@@ -1,0 +1,131 @@
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from formal_accounting import account, metrics, proof_kind, sby_options  # noqa: E402
+from l22_coverage_goal_emit import proof_obligations, run as emit_l22  # noqa: E402
+
+
+def _sby_task(output: Path, mode: str, depth: int, engine: str, properties):
+    output.mkdir(parents=True)
+    (output / "config.sby").write_text(
+        f"[options]\nmode {mode}\ndepth {depth}\n\n[engines]\n{engine}\n\n[script]\nprep\n")
+    db = sqlite3.connect(output / "status.sqlite")
+    db.executescript(
+        "CREATE TABLE task_property (id INTEGER PRIMARY KEY, task INTEGER, src TEXT, name TEXT,"
+        " hdlname TEXT, kind TEXT, created REAL);"
+        "CREATE TABLE task_property_status (id INTEGER PRIMARY KEY, task_property INTEGER,"
+        " task_trace INTEGER, status TEXT, data TEXT, created REAL);")
+    for index, (name, kind, status) in enumerate(properties, 1):
+        db.execute("INSERT INTO task_property VALUES (?,1,'h.sv:1',?,?,?,0)",
+                   (index, json.dumps(["h", name]), "h." + name, kind))
+        db.execute("INSERT INTO task_property_status VALUES (?,?,NULL,?,'{}',0)", (index, index, status))
+    db.commit()
+    db.close()
+    return {"task": f"h.sby:{mode}", "output": output, "model": output / "model/cover_inputs.json",
+            "config": (output / "config.sby").read_text()}
+
+
+def _project(tmp_path, doc_line):
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "plan.md").write_text("# Plan\n\n" + doc_line + "\n"
+                                  "Formal equivalence check (optional but recommended).\n")
+    generated = tmp_path / "phase1/generated_docs"
+    generated.mkdir(parents=True)
+    (generated / "L22_VERIFICATION_PLAN.json").write_text(json.dumps(
+        {"fields": {"coverage_goals": [], "formal_properties": []}}))
+    return tmp_path
+
+
+def test_proof_kind_separates_unbounded_from_bounded():
+    assert proof_kind(sby_options("[options]\nmode prove\n[engines]\nabc pdr\n")) == "unbounded (PDR)"
+    assert proof_kind(sby_options("[options]\nmode bmc\ndepth 25\n[engines]\nabc bmc3\n")) == "bounded to depth 25"
+
+
+def test_only_stated_proof_obligations_are_lifted(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    rows = proof_obligations(project)
+    assert [(row["line"], row["must_prove"]) for row in rows] == [(3, True)]
+    emit_l22(project)
+    l22 = json.loads((project / "phase1/generated_docs/L22_VERIFICATION_PLAN.json").read_text())
+    assert l22["fields"]["formal_properties"][0]["source"] == "input/docs/plan.md"
+    emit_l22(project)
+    l22 = json.loads((project / "phase1/generated_docs/L22_VERIFICATION_PLAN.json").read_text())
+    assert len(l22["fields"]["formal_properties"]) == 1
+
+
+def test_must_prove_requirement_without_property_is_not_measured(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    emit_l22(project)
+    task = _sby_task(tmp_path / "run/prove", "prove", 20, "abc pdr", [("a_reset", "ASSERT", "PASS")])
+    result = account(project, [task])
+    assert result["assertions"]["proven_unbounded"] == 1
+    assert result["must_prove_not_measured"] == ["L22:plan.md:3"]
+    assert "must_prove_requirement_coverage" not in metrics(result)
+
+
+def test_traced_property_decides_the_requirement_only_when_unbounded(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    emit_l22(project)
+    formal = project / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [
+        {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3}]}))
+    bounded = _sby_task(tmp_path / "run/bmc", "bmc", 25, "abc bmc3",
+                        [("a_product", "ASSERT", "PASS"), ("c_product", "COVER", "PASS")])
+    result = account(project, [bounded])
+    assert result["assertions"]["per_property"]["a_product"] == "BOUNDED_25"
+    assert result["requirements"][0]["verdict"] == "NOT_MEASURED"
+    assert result["covers"]["reached"] == 1
+    proved = _sby_task(tmp_path / "run/prove", "prove", 20, "abc pdr", [("a_product", "ASSERT", "PASS")])
+    result = account(project, [proved, bounded])
+    assert metrics(result)["must_prove_requirement_coverage"] == {
+        "required": ["L22:plan.md:3"], "observed": ["L22:plan.md:3"]}
+    refuted = _sby_task(tmp_path / "run/refuted", "prove", 20, "abc pdr", [("a_product", "ASSERT", "FAIL")])
+    result = account(project, [refuted])
+    assert result["requirements"][0]["verdict"] == "REFUTED"
+    assert metrics(result)["must_prove_requirement_coverage"]["observed"] == []
+
+
+def test_document_proof_obligation_reaches_the_expert_request(tmp_path):
+    from formal_harness_gen import declaration_obligations
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    emit_l22(project)
+    rows = [row for row in declaration_obligations(project)["obligations"] if row["layer"] == "L22"]
+    assert [(row["id"], row["source"], row["line"]) for row in rows] == [
+        ("L22.proof_obligation_plan_3", "input/docs/plan.md", 3)]
+
+
+def test_abc_failing_output_is_mapped_to_its_assertion(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    task = _sby_task(tmp_path / "run/bmc", "bmc", 48, "abc bmc3",
+                     [("a_reset", "ASSERT", "UNKNOWN"), ("a_product", "ASSERT", "UNKNOWN")])
+    (task["output"] / "model").mkdir()
+    (task["output"] / "model/design_aiger.ywa").write_text(json.dumps({"asserts": [["\\a_reset"], ["\\a_product"]]}))
+    (task["output"] / "logfile.txt").write_text(
+        'SBY 1:00:00 [x] engine_0: Output 1 of miter "model/design_aiger" was asserted in frame 11.\n')
+    result = account(project, [task])
+    assert result["assertions"]["per_property"]["a_product"] == "REFUTED"
+    assert result["assertions"]["counterexample_frames"] == {"a_product": 11}
+    assert result["assertions"]["per_property"]["a_reset"] == "UNKNOWN"
+
+
+def test_assertion_whose_enable_is_never_reached_is_vacuous(tmp_path):
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    emit_l22(project)
+    formal = project / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    (formal / "formal_expert_review.json").write_text(json.dumps({"dispositions": [
+        {"status": "AUTHORED", "property": "a_product", "source": "input/docs/plan.md", "line": 3}]}))
+    task = _sby_task(tmp_path / "run/prove", "prove", 20, "abc pdr", [("a_product", "ASSERT", "PASS")])
+    cover = tmp_path / "run/prove/cover"
+    _sby_task(cover, "cover", 20, "smtbmc yices", [("enable_cover", "COVER", "FAIL")])
+    result = account(project, [task])
+    assert result["assertions"]["vacuous"] == ["a_product"]
+    assert result["requirements"][0]["status"] == "VACUOUS"
+    assert result["requirements"][0]["verdict"] == "NOT_MEASURED"
+    assert "must_prove_requirement_coverage" not in metrics(result)

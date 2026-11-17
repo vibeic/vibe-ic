@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 712
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 712)
+- **Total programs (excluding helpers / shims):** 713
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 713)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 711 |
+| `any` | 712 |
 
 ## Alphabetical listing
 
@@ -308,6 +308,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_system_scenarios` | any | — | Run produced full-stack HDL scenarios through the existing Icarus helper. |
 | `fmeda_coverage_check` | any | — | Read native FMEDA injection counts against the requested ASIL/DC floor. |
 | `fmeda_fault_injection_coverage` | any | — | Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is... |
+| `formal_accounting` | any | — | What a SymbiYosys run actually proved, read from the tool's own records. |
 | `formal_harness_gen` | any | — | Step 5 DETERMINISTIC formal-property authoring. |
 | `formal_invariant_lemmas` | any | — | Check PDR control invariants as extra native assertions on the complete model. |
 | `formal_proof_evidence_check` | any | — | Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448). |
@@ -764,7 +765,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (711 programs)
+### `any` (712 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1048,6 +1049,7 @@ _(no programs in this group)_
 - `flow_system_scenarios` — Run produced full-stack HDL scenarios through the existing Icarus helper.
 - `fmeda_coverage_check` — Read native FMEDA injection counts against the requested ASIL/DC floor.
 - `fmeda_fault_injection_coverage` — Measure per-mechanism fault injection and native fault-free baselines. ASIL selects applicability; only a declared mechanism DC target is...
+- `formal_accounting` — What a SymbiYosys run actually proved, read from the tool's own records.
 - `formal_harness_gen` — Step 5 DETERMINISTIC formal-property authoring.
 - `formal_invariant_lemmas` — Check PDR control invariants as extra native assertions on the complete model.
 - `formal_proof_evidence_check` — Step 5 formal proof EVIDENCE-CHAIN gate (ORGANIC-20260606 #448).
