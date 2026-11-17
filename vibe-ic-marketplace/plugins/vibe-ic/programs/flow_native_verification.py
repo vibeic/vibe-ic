@@ -105,8 +105,11 @@ def eqy_scan_mode(project):
     _, document = load_l_doc(Path(project), "L20")
     fields = l_doc_fields(document) if isinstance(document, dict) else {}
     chains = fields.get("scan_chains")
+    tap = fields.get("jtag_tap") if isinstance(fields.get("jtag_tap"), dict) else {}
+    # IEEE 1149.1 TRST* is active low: functional mode holds the TAP in reset.
+    tap = {f"tap_{role.lower()}": name for role, name in (tap.get("pins") or {}).items()}
     if chains is None or chains == []:
-        return None, ""
+        return ({"chain": tap, "value": None, "constants": {"tap_trst": 0}} if tap else None), ""
     if (not isinstance(chains, list) or len(chains) != 1 or not isinstance(chains[0], dict)
             or any(not isinstance(chains[0].get(role), str) or not chains[0][role].strip()
                    for role in ("scan_enable", "scan_in", "scan_out"))):
@@ -118,6 +121,8 @@ def eqy_scan_mode(project):
     value = values.get(chain["scan_enable"]) if isinstance(values, dict) else None
     if type(value) is not int or value not in (0, 1):
         return None, "EQY needs the documented functional scan-enable level."
+    if tap:
+        return {"chain": {**chain, **tap}, "value": value, "constants": {"scan_enable": value, "tap_trst": 0}}, ""
     return {"chain": chain, "value": value}, ""
 
 
@@ -263,7 +268,11 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                         signal_boundaries[side].setdefault(name, set()).add(instance)
         wrapped = any(signal_boundaries.values())
         scan_error = "EQY_SCAN_PREPARATION_INVALID: " if wrapped else ""
-        bindings = {role: scan["chain"][role] for role in ("scan_enable", "scan_in", "scan_out")}
+        roles = [role for role in ("scan_enable", "scan_in", "scan_out", "tap_trst", "tap_tck", "tap_tms",
+                                   "tap_tdi", "tap_tdo") if role in scan["chain"]]
+        constants = scan.get("constants", {"scan_enable": scan["value"]})
+        outputs = [role for role in ("scan_out", "tap_tdo") if role in roles]
+        bindings = {role: scan["chain"][role] for role in roles}
         if wrapped:
             if (route or {}).get("delivery_target") == "ip_hardmacro":
                 return None, None, reports, scan_error + "The hard-macro subject has a signal-pad boundary."
@@ -293,26 +302,32 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
             if len(set(bindings.values())) != len(bindings):
                 return None, None, reports, scan_error + "The current scan-pad terminals must be distinct."
         scan = {**scan, "bindings": bindings}
-        enable, serial, output = (scan["bindings"][role] for role in ("scan_enable", "scan_in", "scan_out"))
-        for name, direction in ((enable, "input"), (serial, "input"), (output, "output")):
+        fixed = {scan["bindings"][role]: value for role, value in constants.items() if role in bindings}
+        for role, name in scan["bindings"].items():
+            direction = "output" if role in outputs else "input"
             port = original_ports["gate"].get(name) or views["gate"]["ports"].get(name, {})
             if port.get("direction") != direction or len(port.get("bits", [])) != 1:
                 return None, None, reports, scan_error + f"EQY functional scan terminal {name} is missing or has the wrong direction."
-        functional_output = output in views["gold"]["ports"]
-        for instance, cell in views["gold"]["cells"].items():
-            for pin, bits in cell["connections"].items():
-                if f"{instance}.{pin}" != output:
-                    continue
-                other = {bit for name, item in views["gold"]["cells"].items() if name != instance
-                         for connected in item["connections"].values() for bit in connected}
-                other.update(bit for port in views["gold"]["ports"].values() for bit in port["bits"])
-                functional_output = bool(set(bits) & (other | {"0", "1"}))
+        functional = {}
+        for role in outputs:
+            output = scan["bindings"][role]
+            functional[role] = output in views["gold"]["ports"]
+            for instance, cell in views["gold"]["cells"].items():
+                for pin, bits in cell["connections"].items():
+                    if f"{instance}.{pin}" != output:
+                        continue
+                    other = {bit for name, item in views["gold"]["cells"].items() if name != instance
+                             for connected in item["connections"].values() for bit in connected}
+                    other.update(bit for port in views["gold"]["ports"].values() for bit in port["bits"])
+                    functional[role] = bool(set(bits) & (other | {"0", "1"}))
         for side in views:
-            if enable in original_ports[side]:
-                scan_commands[side] += [f"connect -set \\{enable} 1'b{scan['value']} {top}",
-                                        f"delete -input {top}/{enable}"]
-            if not functional_output:
-                scan_commands[side].append(f"delete -output {top}/{output}")
+            for enable, value in fixed.items():
+                if enable in original_ports[side]:
+                    scan_commands[side] += [f"connect -set \\{enable} 1'b{value} {top}",
+                                            f"delete -input {top}/{enable}"]
+            for role in outputs:
+                if not functional[role]:
+                    scan_commands[side].append(f"delete -output {top}/{scan['bindings'][role]}")
             for role, name in scan["bindings"].items():
                 signal = scan["chain"][role]
                 if signal not in views["gold"]["ports"]:
@@ -323,12 +338,12 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
                     bits = gold_cell.get("connections", {}).get(pin, [])
                     connected = {bit for cell_name, cell in views["gold"]["cells"].items() if cell_name != instance
                                  for values in cell["connections"].values() for bit in values}
-                    if not set(bits) & (connected | {"0", "1"}) and (role != "scan_out" or not functional_output):
+                    if not set(bits) & (connected | {"0", "1"}) and (role not in outputs or not functional[role]):
                         scan_ignored[side].add(f"pad:{instance}:{pin}:0")
         final_gold_inputs = {name for name, port in original_ports["gold"].items() if port["direction"] == "input"
                              and f"{top}/{name}" not in disconnected_ports["gold"]}
         for name, port in original_ports["gate"].items():
-            if (name != enable and port["direction"] == "input" and name not in final_gold_inputs
+            if (name not in fixed and port["direction"] == "input" and name not in final_gold_inputs
                     and f"{top}/{name}" not in disconnected_ports["gate"]):
                 if name in original_ports["gold"]:
                     if original_ports["gold"][name]["direction"] != "input":

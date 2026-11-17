@@ -228,6 +228,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         observe("requires_spares", layer, "eco_readiness", "eco_ready", "spare_cells_required")
         observe("requires_spice", layer, "post_layout_spice_required", "postlayout_spice_required")
     observe("requires_dft", "L20", "dft_present", "scan_chains", "bist_mbist", "jtag_tap", "test_compression")
+    observe("requires_boundary_scan", "L20", "jtag_tap")
     if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "PLANNED_UNMEASURED":
         observe("requires_dft", "L20", "dft_intent_status")
     observe("requires_security", "L23", "security_requirements_present", "secure_boot",

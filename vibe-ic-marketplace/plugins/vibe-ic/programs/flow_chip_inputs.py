@@ -71,6 +71,15 @@ def _scan_ports(project: Path, core_ports: list[dict]) -> list[dict]:
             result.append({"name": name, "direction": direction, "width": 1,
                            "msb": 0, "lsb": 0, "indexed": False})
             directions[name] = direction
+    tap = l_doc_fields(document).get("jtag_tap")
+    for role, name in (tap.get("pins") or {}).items() if isinstance(tap, dict) else ():
+        direction = "output" if role == "TDO" else "input"
+        if directions.get(name, direction) != direction:
+            raise ValueError(f"Conflicting TAP pin direction: {name}")
+        if name not in directions:
+            result.append({"name": name, "direction": direction, "width": 1,
+                           "msb": 0, "lsb": 0, "indexed": False})
+            directions[name] = direction
     return result
 
 
