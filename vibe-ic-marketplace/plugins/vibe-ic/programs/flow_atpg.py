@@ -777,8 +777,8 @@ def _production_test_grading(project, directory, *, state, config):
     step = {"name": "Icarus.ProductionTestFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
     netlist = Path(str(state.get("nl") or ""))
     if len(expanded) != 1 or not netlist.is_file():
-        step["detail"] = "Production-test grading needs the native serial stuck-at STIL and the netlist."
-        return {}, [step], step["detail"]
+        # Nothing to grade; a declared target then reads as NOT_MEASURED through its missing metric.
+        return {}, [], ""
     try:
         libraries = _atpg_libraries(config, str(netlist))
     except _LibrarySelectionError as exc:
