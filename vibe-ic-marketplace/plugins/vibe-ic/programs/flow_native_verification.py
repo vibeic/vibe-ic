@@ -522,8 +522,11 @@ def eqy_pad_views(directory, top, script, pads, models, commands, boundary, *, p
     return reset_script(prepared, boundary), len(differences) if pads["types"] else None, reports, detail
 
 
-def eqy_clock_gates(used, libraries):
-    """Select the native edge-aware model only for instantiated Liberty ICGs."""
+def eqy_clock_gates(used, libraries, edges=None):
+    """Select the native edge-aware model only for instantiated Liberty ICGs.
+
+    When ``edges`` is a set, it also collects the active edge ("rise"/"fall")
+    of every instantiated Liberty flip-flop."""
     import gzip
     import shutil
     from contextlib import ExitStack
@@ -549,7 +552,12 @@ def eqy_clock_gates(used, libraries):
             pins, pending = [], list(reversed(master.children))
             while pending:
                 node = pending.pop()
-                if node.id == "pin":
+                if node.id in ("ff", "ff_bank") and edges is not None:
+                    for attr in node.children:
+                        if attr.id == "clocked_on":
+                            expression = str(attr.value).strip('"').replace("(", "").replace(")", "").strip()
+                            edges.add("fall" if expression.startswith("!") or expression.endswith("'") else "rise")
+                elif node.id == "pin":
                     pins.append(node)
                 elif node.id in ("bus", "bundle"):
                     pending.extend(reversed(node.children))
@@ -721,11 +729,15 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
             return commands.result(reports=wrapper_reports, detail=wrapper_detail)
     else:
         source = reset_script(source, reset_boundary(project))
-    clock_gates = eqy_clock_gates(used, liberty)
-    if clock_gates:
+    edges = set()
+    clock_gates = eqy_clock_gates(used, liberty, edges)
+    both_edges = edges == {"rise", "fall"}
+    if clock_gates or both_edges:
         # async2sync leaves distinct gated clocks on FFs; EQY's single-edge
         # engines cannot compare them to an ungated enable FF. The native
         # generic clock-edge model preserves both latch and FF behavior.
+        # EQY's sat strategy (formalff -clk2ff) also rejects one clock used on
+        # both edges and asks for clk2fflogic instead.
         source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nclk2fflogic\n")
     script.write_text(source)
     jobs = min(container_cpus(), max(1, int(os.environ.get("VIBEIC_EDA_THREADS", "8"))))
@@ -779,7 +791,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         result["exit_code"] = completed.returncode
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
-        "clock_model": "clk2fflogic" if clock_gates else "async2sync",
+        "clock_model": "clk2fflogic" if clock_gates or both_edges else "async2sync",
         "clock_gates": clock_gates, "logical_netlist": str(state.get("nl"))}]
     if wrapper_count is not None:
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,
