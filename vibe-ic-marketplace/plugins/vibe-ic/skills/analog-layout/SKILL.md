@@ -370,3 +370,19 @@ bookkeeping strips) depends on the PDK's extraction dialect and stays a
 per-PDK recorded recipe; the library ships the invariant pieces only.
 
 _Captured by benchmark-enhancement-capture 2026-09-01 (u_hawaii_adc)._
+
+## Captured rule — Map diode terminals from native numbered ports
+
+For a PDK-classified diode gencell, read the selected generator's numbered port
+interface when binding the netlist terminals. Do not assume that a guard-ring
+contact is the last SPICE terminal, or use label enumeration order to assign nets.
+A geometric ring and an electrical terminal order answer different questions;
+a wrong binding can connect both diode terminals to the same signal or supply.
+
+Use the existing analog layout producer's numbered-port mapping. Missing,
+duplicated, non-contiguous or incomplete port declarations remain unmapped for
+resolution; do not repair them by guessing from label names or ring geometry.
+Keep the schematic connections, PDK device classification and ring-geometry
+handling intact. Compare the native extracted terminal connectivity with the
+schematic and read native LVS before crediting the mapping repair. Correct port
+assignment alone does not establish DRC, full block verification or route closure.
