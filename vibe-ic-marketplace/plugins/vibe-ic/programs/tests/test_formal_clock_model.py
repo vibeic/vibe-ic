@@ -64,3 +64,52 @@ def test_the_same_clock_edge_in_two_parameter_spellings_is_one_edge(spellings, e
     assert single is expected, reason
     if not expected:
         assert "condition 1" in reason
+
+
+@pytest.mark.parametrize("kind", ["$ff", "$_FF_"])
+@pytest.mark.parametrize("clocked", [False, True])
+def test_global_clock_cells_always_keep_multiclock(kind, clocked):
+    from flow_native_adapters import clock_model_of_netlist
+
+    cells = {"global": {"type": kind, "parameters": {},
+                        "port_directions": {"D": "input", "Q": "output"},
+                        "connections": {"D": [3], "Q": [4]}}}
+    if clocked:
+        cells["clocked"] = _flop(1)
+    single, reason = clock_model_of_netlist({"unit": {"cells": cells}})
+    assert single is False, reason
+    assert "condition 2" in reason and kind in reason
+
+
+@pytest.mark.parametrize("kind", ["$ff", "$_FF_"])
+@pytest.mark.parametrize("mutant", [False, True])
+def test_native_global_clock_state_does_not_become_a_vacuous_proof(tmp_path, kind, mutant):
+    if not (shutil.which("sby") and shutil.which("yosys")):
+        pytest.skip("Native formal tools are required")
+    from flow_native_adapters import formal
+
+    next_high = "1'b0" if mutant else "n[0]"
+    if kind == "$_FF_":
+        cells = (r"\$_FF_ f0(.D(n[1]),.Q(n[0]));" + "\n"
+                 + rf"\$_FF_ f1(.D({next_high}),.Q(n[1]));")
+    else:
+        cells = rf"\$ff #(.WIDTH(2)) ff(.D({{{next_high}, n[1]}}),.Q(n));"
+    (tmp_path / "unit.sv").write_text(
+        "module unit(input clk);\n(* init=2'b01 *) wire [1:0] n; reg q=0;\n"
+        + cells + "\nalways @(posedge clk) q <= 1;\n"
+        "always @* begin assume (!q); one_hot: assert(n[0] != n[1]); end\nendmodule\n")
+    deck = tmp_path / "unit.sby"
+    deck.write_text(
+        "[tasks]\nprove\n[options]\nmode prove\ndepth 8\ntimeout 60\nmulticlock on\n"
+        "[engines]\nabc pdr\n[script]\nread_verilog -formal -sv -icells unit.sv\n"
+        "hierarchy -top unit\nproc\nflatten\nprep -top unit\n[files]\nunit.sv\n")
+    output = tmp_path / "native"
+    output.mkdir()
+    commands = Commands(output)
+    single, reason = _clock_model(commands, deck, tmp_path, "prove", output / "probe")
+    result = formal(tmp_path, output, {"top": "unit", "properties": [str(deck)]}, commands)
+    statuses = [step["status"] for step in result["native_steps"]
+                if step["name"] == "SymbiYosys.prove"]
+    assert statuses == ["FAIL" if mutant else "PASS"], result
+    assert single is False, reason
+    assert "condition 2" in reason and kind in reason
