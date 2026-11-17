@@ -120,6 +120,11 @@ def document_requirements(project: Path) -> list[dict]:
     for item in l22.get("coverage_goals") or []:
         if isinstance(item, dict) and item.get("signoff_gate"):
             add("L22", item, str(item.get("evidence") or item.get("name") or ""), False, "simulation")
+    l10 = fields("L10_TEST_CASES.json")
+    for item in [*(l10.get("test_cases") or []), *(l10.get("verification_intent_refusals") or [])]:
+        if isinstance(item, dict):
+            add("L10", item, str(item.get("description") or item.get("expected") or item.get("name") or ""),
+                False, "simulation")
     for item in fields("L16_COMPLIANCE_PROPERTIES.json").get("properties") or []:
         if isinstance(item, dict):
             item = {"source": item.get("source") or item.get("evidence_source"), **item}
