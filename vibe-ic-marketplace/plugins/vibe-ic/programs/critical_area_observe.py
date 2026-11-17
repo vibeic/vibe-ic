@@ -10,6 +10,7 @@ def observe(state, config, directory):
     from flow_native_adapters import Commands
 
     directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
     output = directory / "critical_area.json"
     engine = find_engine("caa", "layout_caa.py")
     rules_engine = find_engine("dfm_recommended", "dfm_recommended.py")
@@ -46,14 +47,15 @@ def observe(state, config, directory):
         except (OSError, ValueError):
             report = {}
         if process is None or process.returncode != 0 or report.get("state") != "OBSERVED":
-            missing = str(report.get("error") or "KLayout critical-area run did not produce observations; see command log")
+            missing = str(report.get("reason") or report.get("error") or
+                          "KLayout critical-area run did not produce observations; see command log")
         else:
             report["layer_stack_source"] = str(table_path)
             report.setdefault("not_measured", []).append(
                 "FEOL/contact masks and transistor-aware electrical redundancy are outside this interconnect model")
     if missing:
         report = {"state": "NOT_MEASURED", "reason": missing, "layers": [],
-                  "defect_density": None, "yield": None}
+                  "defect_density": None, "yield_estimate": None}
     directory.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")
     metrics = {}
