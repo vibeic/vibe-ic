@@ -22,6 +22,7 @@ from flow_config import _load
 from flow_ppa_autotuner import DEFAULT_SAMPLES
 from flow_ppa_comparison import compare_fields, trial_fields
 from flow_ppa_objective import compare_native, final_violation_metrics, objective_weights
+from flow_ppa_record import run_record, trial_record
 from flow_ppa_variants import (L2_SETTINGS, MAX_UTIL, RECOVERY, SAMPLE_SEED, SIZING,
                                level_two_axes, native_candidates, pinned_settings, selected_level)
 
@@ -32,6 +33,9 @@ OVERRIDES = Path("work/flow/native_overrides.json")
 SEARCH_TRIAL = "VIBEIC_PPA_SEARCH_TRIAL"
 METRICS = {
     "Cells": "design__instance__count", "Area (um2)": "design__instance__area",
+    "Std-cell area (um2)": "design__instance__area__stdcell",
+    "Utilisation": "design__instance__utilization",
+    "Std-cell utilisation": "design__instance__utilization__stdcell",
     "Core (um2)": "design__core__area", "Die (um2)": "design__die__area",
     "Power (W)": "power__total",
     "Wirelength (um)": "route__wirelength",
@@ -106,6 +110,7 @@ def run_variant(project, output, variant, cpus, flow_args, ppa_level=0, *, entry
         rows = report.get("steps", [])
         metrics = {}
         settings = {}
+        floorplan = {}
         for step in rows:
             metrics.update(step.get("native_metrics", {}))
             for call in step.get("native_steps", []):
@@ -120,6 +125,8 @@ def run_variant(project, output, variant, cpus, flow_args, ppa_level=0, *, entry
                     if call["name"] == "OpenROAD.Floorplan":
                         settings.update({key: config[key] for key in (
                             "FP_CORE_UTIL", "DIE_AREA", "CORE_AREA", "FP_DEF_TEMPLATE") if key in config})
+                        floorplan.update({key: config[key] for key in (
+                            "FP_SIZING", "FP_CORE_UTIL", "DIE_AREA") if key in config})
                     if call["name"] == "OpenROAD.CTS":
                         settings.update({key: config[key] for key in (
                             "CTS_MAX_CAP", "CTS_MAX_SLEW") if key in config})
@@ -129,6 +136,7 @@ def run_variant(project, output, variant, cpus, flow_args, ppa_level=0, *, entry
             resolved_settings=settings,
             native_activity=native_activity(rows),
             violation_metrics=final_violation_metrics(metrics),
+            record=trial_record(rows, metrics, floorplan),
             state="COMPLETED" if completed.returncode == 0 else "FAILED",
             all_pass=completed.returncode == 0 and bool(rows) and all(step["status"] == "PASS" for step in rows))
     except (OSError, ValueError) as exc:
@@ -221,6 +229,7 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
               "planned_trials": len(candidates), "reference": reference["name"],
               "cpu_budget": cpus, "jobs": workers, "public_args": list(flow_args),
               "executor": "spool" if spool else "local", "weights": weights, "variants": rows,
+              "record": run_record(),
               "sampling_seed": SAMPLE_SEED if level == 2 else None,
               "pinned_native_settings": sorted(document_pins),
               "knob_families": ["minimum drive exclusion", "recover_power", "resizer max utilization",
@@ -370,6 +379,8 @@ def explore(project, output, *, cpus=8, jobs=2, flow_args=(), ppa_level=None, sp
                          + f" | {comparison['verdict']} |")
     lines += ["", "Selected: " + (winner["name"] if winner else "none; no comparable all-PASS native PPA result."),
               "", "Area is native design__instance__area (including physical fill when present); "
+              "standard-cell area, utilisation and die are reported beside it; a die that is the same "
+              "in both trials is a fixed die, not an area result. "
               "power is native power__total. Only the winning native overrides are adopted into the source project. "
               "Measured outputs remain in the selected project copy; scope is the public run window. "
               "Objective percentages use native instance area/power and ORFS's clipped effective period, "
