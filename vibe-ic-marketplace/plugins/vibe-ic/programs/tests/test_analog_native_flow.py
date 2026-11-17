@@ -273,6 +273,35 @@ def test_a17_selects_explicit_native_binary_without_changing_gds_producer(tmp_pa
     assert calls[1][1][-2:] == ["--ngspice-bin", str(selected)]
 
 
+@pytest.mark.parametrize("timing_scope", ["native_tran_clock_to_output", "NOT_MEASURED"])
+def test_a17_consumes_emitter_scope_and_measurement_from_its_json(tmp_path, timing_scope):
+    root = project(tmp_path)
+    directory = root / "phase3/analog/cell_alpha"
+    (directory / "layout.mag").write_text("magic\n")
+    scope = {"interface": "ports_and_power_ground",
+             "dc_power": "native_op_at_delivered_testbench_conditions",
+             "timing_arcs": timing_scope, "full_timing_characterization": False}
+    measurement = "phase3/analog/cell_alpha/a8_measurement.json"
+    calls = []
+
+    def run(program, argv):
+        calls.append((program, argv))
+        if program == "analog_a8_hardmacro_emit.py" and "--json" in argv:
+            report = Path(argv[argv.index("--json") + 1])
+            report.write_text(json.dumps({"blocks": [
+                {"block": "other", "characterization_scope": {"timing_arcs": "other"}},
+                {"block": "cell_alpha", "characterization_scope": scope,
+                 "native_measurement": measurement}], "rc": 0}))
+        return {"returncode": 0}
+
+    result = native._views("A17", root, {"name": "cell_alpha"}, {"container": ""}, run)
+    assert result["metrics"] == {"characterization_scope": scope,
+                                 "native_measurement": measurement}
+    assert calls[0][1] == [str(root), "--block", "cell_alpha", "--container", ""]
+    assert calls[1][1][-2:] == ["--json", str(directory / "a8_views.json")]
+    assert result["status"] != "PASS"
+
+
 def test_container_subprocess_loads_native_tool_environment_without_shell_interpolation(tmp_path, monkeypatch):
     seen = []
     def run(command, **kwargs):
