@@ -57,14 +57,19 @@ def _id(name):
     return "\\" + name + " "
 
 
-def wrapper(top, inputs, unknown, levels, cycles):
+def wrapper(top, inputs, unknown, levels, cycles, clock=None):
     """The reset sequence and one assertion per X mask (outputs and exposed flops)."""
-    width = max(1, cycles.bit_length())
+    reset_steps = 2 * cycles if clock else cycles
+    width = max(1, reset_steps.bit_length())
     lines = [f"module {WRAPPER} (" + ", ".join(_id(name) for name, _ in inputs) + ");"]
     lines += [f"  input [{width_ - 1}:0] {_id(name)};" for name, width_ in inputs]
     lines += [f"  reg [{width - 1}:0] vibeic_xr_cycles = 0;",
-              f"  wire vibeic_xr_released = vibeic_xr_cycles >= {cycles};",
+              f"  wire vibeic_xr_released = vibeic_xr_cycles >= {reset_steps};",
               "  always @($global_clock) if (!vibeic_xr_released) vibeic_xr_cycles <= vibeic_xr_cycles + 1;"]
+    if clock:
+        lines += [f"  reg vibeic_xr_clock = {int(clock[1] == 'negedge')};",
+                  "  always @($global_clock) vibeic_xr_clock <= !vibeic_xr_clock;",
+                  f"  always @* if (!vibeic_xr_released) assume ({_id(clock[0])} == vibeic_xr_clock);"]
     connections = []
     for name, width_ in inputs:
         if name in levels:
@@ -117,6 +122,7 @@ def prove(project, directory, commands, rtl_inputs):
     row = {"name": NAME, "ran": True, "exit_code": None, "status": "NOT_MEASURED", "task": KEY,
            "mode": "prove", "reset": {"levels": levels, "cycles": cycles}}
     reports = [script]
+    clock_lowered = False
     for frontend in frontends:
         script.write_text(frontend + f"\nprep -top {top} -flatten\n"
             "delete t:$print t:$check t:$assert t:$assume t:$cover t:$live t:$fair\n"
@@ -126,7 +132,14 @@ def prove(project, directory, commands, rtl_inputs):
         elaborated = commands.run(["yosys", "-q", "-s", script], cwd=output)
         if elaborated is None:
             return {"row": None, "reports": [], "detail": "X-after-reset proof not formed: Yosys is unavailable."}
-        if elaborated.returncode == 0 and model.is_file():
+        if elaborated.returncode != 0 and "Only non-x CLK inputs are currently supported" in (
+                (elaborated.stdout or "") + (elaborated.stderr or "")):
+            (output / "xprop_native.ys").write_text(script.read_text())
+            script.write_text(script.read_text().replace(
+                "memory_map\nasync2sync\n", "memory_map\nclk2fflogic\nasync2sync\n"))
+            elaborated = commands.run(["yosys", "-q", "-s", script], cwd=output)
+            clock_lowered = elaborated is not None and elaborated.returncode == 0 and model.is_file()
+        if elaborated is not None and elaborated.returncode == 0 and model.is_file():
             break
     else:
         row.update(exit_code=elaborated.returncode, detail="Yosys xprop could not encode the RTL.")
@@ -137,7 +150,26 @@ def prove(project, directory, commands, rtl_inputs):
         row["detail"] = ("The xprop model has no top module." if module is None else
                          "Documented reset ports are not top inputs: " + ", ".join(missing))
         return {"row": row, "reports": [script, model.with_suffix(".json")], "detail": "X-after-reset: " + row["detail"]}
-    text, labels = wrapper(module, inputs, unknown, levels, cycles)
+    clock = None
+    if clock_lowered:
+        from l8_clock_reset_waveform_emit import _records, _scopes
+        clocks = set()
+        for path in sorted((Path(project) / "phase1/generated_docs").glob("L8*.json")):
+            for scope in _scopes(json.loads(path.read_text())):
+                containers = [scope]
+                if isinstance(scope.get("clock_and_reset_waveform"), dict):
+                    containers.append(scope["clock_and_reset_waveform"])
+                for container in containers:
+                    for record in _records(container, "clocks", "clock_domains"):
+                        name = record.get("source_pin") or record.get("name")
+                        if (name, 1) in inputs:
+                            clocks.add((name, record.get("edge", "posedge")))
+        if len(clocks) != 1 or next(iter(clocks))[1] not in {"posedge", "negedge"}:
+            row["detail"] = "Clock-lowered X model needs one documented primary input clock."
+            return {"row": row, "reports": [script, model.with_suffix(".json")],
+                    "detail": "X-after-reset: " + row["detail"]}
+        clock = next(iter(clocks))
+    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock)
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
     deck = output / "x_after_reset.sby"
