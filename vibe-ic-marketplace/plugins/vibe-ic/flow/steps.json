@@ -1987,7 +1987,8 @@
         "adapter": "analog",
         "step": "analog_layout"
       },
-      "checks": [
+      "checks": [],
+      "observations": [
         {
           "metric": "matching_symmetry_guard_constraints",
           "operator": "within_declared_bounds",
@@ -1997,11 +1998,14 @@
             "file": "flow/flow109.json",
             "line": 7516
           },
-          "limit_from": {
+          "declared_limit_from": {
             "kind": "design_or_pdk",
             "metric": "matching_symmetry_guard_constraints"
           },
-          "tool_gap": "ngspice/Xyce native measurements or native mixed-signal simulator report; wire the report/input adapter without population emitters or requirement traces."
+          "native_metrics": [
+            "matching_symmetry_guard_constraints*"
+          ],
+          "reason": "Without a design- or PDK-declared numeric acceptance bound, matching/symmetry/guard quantities are observations. Unavailable quantities are not measured; native layout PASS alone does not certify matching quality."
         }
       ],
       "legacy_id": {

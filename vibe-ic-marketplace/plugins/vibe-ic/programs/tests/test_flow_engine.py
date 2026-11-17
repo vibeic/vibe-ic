@@ -893,3 +893,68 @@ def test_characterized_views_remain_unselected_without_analog_macros(tmp_path):
     result = execute(tmp_path, [row])
     assert result["selected"] == 0 and result["steps"] == []
     assert result["not_selected"][0]["name"] == "analog_characterized_views"
+
+
+@pytest.mark.parametrize("ran,native_status,code,expected", [
+    (True, "PASS", 0, "PASS"), (True, "FAIL", 1, "FAIL"),
+    (True, "NOT_MEASURED", 2, "NOT_MEASURED"),
+    (False, "NOT_MEASURED", None, "NOT_MEASURED"),
+])
+def test_layout_without_matching_measurement_keeps_native_verdict(
+        tmp_path, ran, native_status, code, expected):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_layout")
+    metrics = {"block": {"layout": {"result": "OK", "common_centroid": [],
+                                    "deviations": []}}}
+    native = engine.ToolResult(ran, code, metrics, native_steps=[{
+        "name": "A11.block", "ran": ran, "status": native_status, "exit_code": code}])
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {},
+                                {"analog_physical": True, "ic": True}, elapsed=0)
+    assert result["status"] == expected
+    observation = next(item for item in result["observations"]
+                       if item["metric"] == "matching_symmetry_guard_constraints")
+    assert observation["status"] == "NOT_MEASURED"
+    assert observation["values"] == {} and observation["limit"] is None
+    assert "does not certify matching quality" in observation["reason"]
+    assert result["metrics"] == []
+    assert result["native_metrics"] == metrics
+
+
+@pytest.mark.parametrize("bound,values,expected", [
+    (None, {"pair1": 0.4, "pair2": 0.1}, "PASS"),
+    ({"max": 0.5}, {"pair1": 0.4, "pair2": 0.1}, "PASS"),
+    ({"max": 0.5}, {"pair1": 0.6, "pair2": 0.1}, "FAIL"),
+    ({"max": 0.5}, {}, "NOT_MEASURED"),
+])
+def test_layout_matching_checks_only_a_document_declared_bound(tmp_path, bound, values, expected):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_layout")
+    if bound is not None:
+        docs = tmp_path / "phase1/generated_docs"
+        docs.mkdir(parents=True)
+        (docs / "L9_CONSTRAINTS.json").write_text(json.dumps({
+            "matching_symmetry_guard_constraints": bound}))
+    metrics = {f"matching_symmetry_guard_constraints.block.{pair}": value
+               for pair, value in values.items()}
+    native = engine.ToolResult(True, 0, metrics, native_steps=[{
+        "name": "A11.block", "ran": True, "status": "PASS", "exit_code": 0}])
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {},
+                                {"analog_physical": True, "ic": True}, elapsed=0)
+    assert result["status"] == expected
+    observation = next(item for item in result["observations"]
+                       if item["metric"] == "matching_symmetry_guard_constraints")
+    assert observation["values"] == metrics and observation["limit"] == bound
+    assert result["native_metrics"] == metrics
+    if bound is None:
+        assert result["metrics"] == []
+    else:
+        assert result["metrics"]
+        assert all(item["limit"] == bound for item in result["metrics"])
+
+
+def test_layout_remains_unselected_without_analog_macros(tmp_path):
+    row = next(item for item in engine.read_json(engine.TABLE)["steps"]
+               if item["name"] == "analog_layout")
+    result = execute(tmp_path, [row])
+    assert result["selected"] == 0 and result["steps"] == []
+    assert result["not_selected"][0]["name"] == "analog_layout"
