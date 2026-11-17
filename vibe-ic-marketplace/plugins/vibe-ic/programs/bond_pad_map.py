@@ -64,7 +64,7 @@ def _pairs(layout, pairs, subject=None):
             found.append({"distance_um": distance,
                           "first": _box(layout, pair.first.bbox()), "second": _box(layout, pair.second.bbox())})
     if subject is not None and found:
-        found[0]["subjects"] = subject.interacting(pairs.first_edges()).count()
+        found[0]["subjects"] = subject.interacting(pairs.edges()).count()
         found[0]["nearest_um"] = nearest
     return pairs.count(), found
 
