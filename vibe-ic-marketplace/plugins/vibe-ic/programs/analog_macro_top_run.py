@@ -120,8 +120,14 @@ def execute(project, state_dir=None):
         status, reason = "FAIL", "A18_NATIVE_CONNECTIVITY_OR_ROUTE_FAILED"
     else:
         status, reason = "PASS", "A18_MACRO_ONLY_IMPLEMENTATION_COMPLETE"
+    counts = [measured.get(key) for key in (
+        "design__power_grid_violation__count", "design__disconnected_pin__count")]
+    checks = {}
+    if (generated.get("stand_in", False) is False
+            and all(type(value) is int and value >= 0 for value in counts)):
+        checks["analog_top_pad_core_connectivity_errors"] = sum(counts)
     return {"producer": "analog_macro_top_run", "component_status": status,
-            "reason": reason, "outputs": outputs, "native_metrics": measured,
+            "reason": reason, "outputs": outputs, "native_metrics": measured, "checks": checks,
             "steps": list(STEPS),
             "native_tools": tools,
             "core_inputs": [path for path in generated["inputs"] if Path(path).suffix == ".gds"],
