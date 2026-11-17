@@ -624,7 +624,11 @@ def formal(project, directory, tool, commands):
         report.write_text(json.dumps(authored, indent=2) + "\n")
         harness = Path(authored["harness_path"]) if authored.get("harness_path") else None
         if harness and harness.is_file():
-            pragmas = parse_harness_pragmas(harness.read_text())
+            # The included expert fragment may declare the tasks and execution
+            # budgets its own properties need (`// @task ...`).
+            fragment = harness.parent / "formal_expert_properties.svh"
+            pragmas = parse_harness_pragmas(harness.read_text()
+                                            + ("\n" + fragment.read_text() if fragment.is_file() else ""))
             path = harness.with_suffix(".sby")
             path.write_text(emit_invariant_sby(list(map(str, files)), str(harness),
                 authored["harness_module"], pragmas["connects"], pragmas["chparams"],

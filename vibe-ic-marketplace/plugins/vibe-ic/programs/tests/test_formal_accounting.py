@@ -89,3 +89,12 @@ def test_traced_property_decides_the_requirement_only_when_unbounded(tmp_path):
     result = account(project, [refuted])
     assert result["requirements"][0]["verdict"] == "REFUTED"
     assert metrics(result)["must_prove_requirement_coverage"]["observed"] == []
+
+
+def test_document_proof_obligation_reaches_the_expert_request(tmp_path):
+    from formal_harness_gen import declaration_obligations
+    project = _project(tmp_path, "Prove that out equals a times b for every legal input.")
+    emit_l22(project)
+    rows = [row for row in declaration_obligations(project)["obligations"] if row["layer"] == "L22"]
+    assert [(row["id"], row["source"], row["line"]) for row in rows] == [
+        ("L22.proof_obligation_plan_3", "input/docs/plan.md", 3)]

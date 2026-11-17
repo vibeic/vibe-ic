@@ -203,6 +203,13 @@ def account(project: Path, tasks: list[dict]) -> dict:
                               else "UNKNOWN")
 
     traces = property_traces(project)
+    try:
+        contract = json.loads((project / "phase2/stage1/formal/property_contract.json").read_text())
+    except (OSError, ValueError):
+        contract = {}
+    authoring = {key: contract.get(key) for key in ("verdict", "property_denominator", "authored_property_count")}
+    authoring["unresolved_obligations"] = [row.get("id") for row in contract.get("unresolved_obligations") or []
+                                           if isinstance(row, dict)]
     requirements = []
     for row in document_requirements(project):
         linked = sorted({trace["property"] for trace in traces
@@ -215,7 +222,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         elif all(state == "PROVEN" for state in states):
             status = "PROVEN"
         else:
-            status = "NOT_PROVEN_UNBOUNDED"
+            status = "BOUNDED_OR_UNKNOWN"
         requirements.append({**row, "properties": linked, "status": status,
                              "verdict": (status if status in {"PROVEN", "REFUTED"} else
                                          "NOT_MEASURED" if row["must_prove"] else "OBSERVED")})
@@ -236,6 +243,7 @@ def account(project: Path, tasks: list[dict]) -> dict:
         "tasks": per_task,
         "requirements": requirements,
         "property_traces": traces,
+        "authoring_contract": authoring,
         "requirements_with_property": sum(bool(row["properties"]) for row in requirements),
         "requirements_without_property": [row["id"] for row in requirements if not row["properties"]],
         "must_prove_not_measured": [row["id"] for row in must if row["verdict"] == "NOT_MEASURED"],

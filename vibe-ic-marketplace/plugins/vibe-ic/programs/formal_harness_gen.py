@@ -814,6 +814,22 @@ def declaration_obligations(project: Optional[Path]) -> dict:
                         row["binding"] = binding
                     obligations.append(row)
 
+    # Requirements the documents state must be PROVEN (L22 formal_properties,
+    # lifted with their document and line). No program rule can translate a
+    # stated function into SVA, so each one is an expert obligation that keeps
+    # the document trace; the property authored for it traces to that line.
+    for path, data in docs.get("L22", []):
+        fields = data.get("fields") if isinstance(data.get("fields"), dict) else data
+        for item in fields.get("formal_properties") or []:
+            if not (isinstance(item, dict) and item.get("must_prove") is not False
+                    and item.get("source") and item.get("line")):
+                continue
+            statement = str(item.get("statement") or item.get("property") or item.get("text") or "")
+            row = _obligation("L22", str(item.get("name") or f"{Path(str(item['source'])).stem}_{item['line']}"),
+                              f"document requirement {item['source']}:{item['line']}: {statement}", path)
+            row.update({"source": str(item["source"]), "line": item["line"]})
+            obligations.append(row)
+
     # Stable IDs are part of the handoff contract. Multiple L8 files can carry
     # the same declaration; de-duplicate rather than inflate the denominator.
     uniq: Dict[str, dict] = {}
@@ -1863,6 +1879,9 @@ def emit_harness(iface: ModuleIface, clock: str, reset_name: str,
     # property FAILs with a counterexample, a true one passes — so the gate can
     # be satisfied by real work rather than by relaxing it.
     prop_lines, assert_lines = [], []
+    # Each distinct guard gets a cover companion: a property whose guard is
+    # never reached is vacuous, and SBY reports that cover as not reached.
+    cover_guards: List[Tuple[str, str]] = []
     idx = 0
     for p, guard in ([(p, "rst_active_q") for p in sync_props]
                      + [(p, "rst_active") for p in async_props]):
@@ -1876,6 +1895,7 @@ def emit_harness(iface: ModuleIface, clock: str, reset_name: str,
             # at the very first reset-sampling edge. An after-reset-only guard
             # misses that edge. Retain its registered-zero check on release too.
             full_guard = f"rst_active || ({full_guard})"
+        cover_guards.append((f"posedge {clock}", full_guard))
         if assertion_form == "immediate":
             # v1.15.67 — the IMMEDIATE form, for the `read_slang` frontend.
             # The equivalence is the one this function's own comment states
@@ -1953,6 +1973,7 @@ def emit_harness(iface: ModuleIface, clock: str, reset_name: str,
             body_parts += ["    reg f_sync_past_valid = 1'b0;",
                            "    always @($global_clock) f_sync_past_valid <= 1'b1;"]
         for p in l8_props:
+            cover_guards.append(("$global_clock" if p.global_step else f"posedge {clock}", p.guard))
             if p.global_step:
                 body_parts += [
                     f"    always @($global_clock) if ({p.guard})",
@@ -1971,6 +1992,11 @@ def emit_harness(iface: ModuleIface, clock: str, reset_name: str,
                     f"    endproperty",
                     f"    a_{p.name[2:]}: assert property ({p.name});",
                 ]
+    distinct_covers = list(dict.fromkeys(cover_guards))
+    if distinct_covers:
+        body_parts.append("")
+        body_parts += [f"    always @({event}) c_guard_{number}: cover ({guard});"
+                       for number, (event, guard) in enumerate(distinct_covers, 1)]
     # THE EXPERT ROLE'S PROPERTIES, IF THIS RUN HAS ANY.
     #
     # WHY: measured 2026-09-15 on `subservient` x gf180mcuD. This program
