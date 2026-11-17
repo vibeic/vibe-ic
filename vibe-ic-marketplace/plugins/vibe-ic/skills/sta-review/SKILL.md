@@ -719,3 +719,20 @@ Compare the original external behavior with native simulation or equivalence,
 then remeasure setup and hold at every original signoff view and the same clock.
 Report mapped and routed area at their actual stages as well; a timing recovery
 can cost area and does not establish power or whole-design acceptance.
+
+## Captured rule — Diagnose implemented clock power before attributing an area win
+
+A smaller mapped netlist or floorplan does not establish lower implemented power.
+When native power fails to improve with area, compare final clock-tree and
+timing-repair cells, their loads and the native power breakdown at the same
+activity, corner and extraction scope. Buffer area is diagnostic context, not a
+substitute for measured power. Keep the input's clock and electrical limits.
+
+If optimization is authorized, hand the diagnosis to the existing native CTS and
+power-recovery proposal path, preserving document-pinned settings. A result from
+joint characterization, clustering or other changes establishes that combined
+candidate's outcome; do not attribute its gain to one knob without an isolating
+native control. Keep rejected and failed candidates in the comparison. Report
+area, power, setup and hold separately against the reference, including any
+positive-but-reduced timing margin. Passing the original limits does not imply
+an improvement in every metric or establish an overall better result.
