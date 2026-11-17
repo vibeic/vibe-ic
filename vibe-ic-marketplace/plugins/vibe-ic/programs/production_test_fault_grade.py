@@ -86,20 +86,62 @@ def _reference(site, ports):
     return f"dut.{_ident(instance)}.{_ident(pin)}"
 
 
+def scan_preload_cycles(native, value):
+    """Tester cycles that load every scan chain with `value`: the program's own
+    first shift cycle (its clock pulse and shift-state inputs), repeated for the
+    longest chain, with each scan-in forced to `value` and no compares."""
+    chains = native.get("scan_chains") or []
+    if not chains:
+        return []
+    clocks = {clock for chain in chains for clock in chain.get("clocks", [])}
+    scan_ins = {chain["scan_in"] for chain in chains}
+    shift = next((cycle for cycle in native["cycles"] if not cycle.get("iddq") and any(
+        pin["name"] in clocks and any(event["event"] == "U" for event in pin.get("events") or [])
+        for pin in cycle["pins"])), None)
+    if shift is None:
+        return []
+    force = "U" if value else "D"
+    pins = []
+    for pin in shift["pins"]:
+        events = [event for event in pin.get("events") or [] if event["event"] in ("U", "D")]
+        if pin["name"] in scan_ins:
+            time = events[0]["time"] if events else "'0ns'"
+            events = [{"event": force, "time": time}]
+        pins.append({**pin, "events": events})
+    return [{**shift, "pins": pins}] * max(chain["length"] for chain in chains)
+
+
 def bench(native, top, ports, sites, table_path):
     """The STIL timed-replay bench of serial_scan_stil, with a fault loop around it.
 
     The pin events, their times and the compares are exactly those of the flow's
-    STIL replay; only a loop that forces one fault per pass is added, and the
-    compare also records whether a miss saw the opposite value or only X/Z.
+    STIL replay. Per fault, the program is graded twice: once after a fault-free
+    run of the program that ends with every scan cell loaded with 0, once with 1
+    (state a tester can establish through the chain). Each pass records whether
+    a compare saw the opposite value (hard) or only X/Z (soft).
     """
+    from bisect import bisect_left
+    from decimal import Decimal
     from types import SimpleNamespace
     import serial_scan_stil
 
+    program = [cycle for cycle in native["cycles"]]
+    combined = {**native, "cycles": program + scan_preload_cycles(native, 0) + scan_preload_cycles(native, 1)}
     pins = [SimpleNamespace(name=port["name"], direction=port["direction"], left=port["left"],
                             right=port["right"], ranged=port["left"] is not None) for port in ports]
-    source, facts = serial_scan_stil.timed_bench(native, top, pins, {}, table_path,
+    source, facts = serial_scan_stil.timed_bench(combined, top, pins, {}, table_path,
                                                  module="production_fault_grade_tb")
+    roles = {json.loads(item["name"]): item["role"] for item in native["signals"]}
+    times = sorted({time for time, *_ in serial_scan_stil._timeline(combined, roles)[0]})
+    from native_stil_readback import _time
+    starts, start = [], Decimal(0)
+    for cycle in combined["cycles"]:
+        starts.append(start)
+        if not cycle.get("iddq"):
+            start += _time(cycle["period"])
+    preload = (len(combined["cycles"]) - len(program)) // 2
+    edge = lambda index: bisect_left(times, starts[index]) if index < len(starts) else len(times)
+    r0, r1, r2 = edge(len(program)), edge(len(program) + preload), len(times)
     lines = source.split("\n")
 
     def replace(old, new):
@@ -109,44 +151,51 @@ def bench(native, top, ports, sites, table_path):
         lines[index:index + 1] = new
 
     replace("integer checks=0, errors=0, row;",
-            ["integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft, pass, quiet;"])
+            ["integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft, quiet=0,",
+             "  state, hard0, hard1, soft_any, first, last;"])
     replace("begin checks=checks+1; if (actual !== expected) begin errors=errors+1;",
             ["begin if (!quiet) begin checks=checks+1;",
              "if (actual === ~expected) hit_hard=1; else if (actual !== expected) hit_soft=1;",
              "if (actual !== expected) begin errors=errors+1; if (fault < 0)"])
     replace("end end endtask", ["end end end endtask"])
-    rows = facts["rows"]
-    loop = f"for (row=0; row<{rows}; row=row+1) begin"
-    replace(loop, ['if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;',
-                   'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;',
-                   "for (fault = fault_first; fault <= fault_last; fault = fault + 1) begin",
-                   # Each fault starts from the state a fault-free pass of the whole program
-                   # leaves, so a verdict never depends on which fault ran before it.
-                   "for (pass = (fault < 0) ? 1 : 0; pass < 2; pass = pass + 1) begin",
-                   "checks=0; errors=0; hit_hard=0; hit_soft=0; quiet = (pass == 0);",
-                   "if (pass == 1 && fault >= 0) inject(fault);",
-                   f"for (row=0; row<{rows} && (fault < 0 || quiet || !hit_hard); row=row+1) begin"])
+    loop = f"for (row=0; row<{facts['rows']}; row=row+1) begin"
+    head = lines.index(loop)
     tail = lines.index('$display("STIL_TIMED_REPLAY rows=%0d checks=%0d errors=%0d", row, checks, errors);')
-    lines[tail:tail] = ["end",
-                        '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d", fault, hit_hard, hit_soft, row, checks, errors);',
-                        "if (fault >= 0) remove(fault);", "end"]
+    body = lines[head + 1:tail - 1]
+    task = ["task walk(input integer from, input integer to, input integer stop_on_hit);",
+            "begin for (row=from; row<to && !(stop_on_hit && hit_hard); row=row+1) begin", *body, "end end endtask"]
+    lines[head:tail] = [
+        'if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;',
+        'if (!$value$plusargs("LAST=%d", fault_last)) fault_last = -1;',
+        "for (fault = fault_first; fault <= fault_last; fault = fault + 1) begin",
+        "hard0 = 0; hard1 = 0; soft_any = 0;",
+        "for (state = 0; state < ((fault < 0) ? 1 : 2); state = state + 1) begin",
+        "if (fault >= 0) begin quiet = 1; walk(0, %d, 0); walk(state ? %d : %d, state ? %d : %d, 0); inject(fault); end"
+        % (r0, r1, r0, r2, r1),
+        "quiet = 0; checks = 0; errors = 0; hit_hard = 0; hit_soft = 0;",
+        "walk(0, %d, fault >= 0);" % r0,
+        "if (state) hard1 = hit_hard; else begin hard0 = hit_hard; first = row; end",
+        "soft_any = soft_any | hit_soft;",
+        "if (fault >= 0) remove(fault);",
+        "end",
+        "if (fault < 0) hard1 = hard0;",
+        '$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hard0, hard1, soft_any, first, checks, errors);',
+        "end"]
     tasks = ["task inject(input integer f); case (f)"]
     for number, site in enumerate(sites):
         for polarity in (0, 1):
             tasks.append(f"{2 * number + polarity}: force {_reference(site, ports)} = 1'b{polarity};")
     tasks += ["default: ; endcase endtask", "task remove(input integer f); case (f)"]
     tasks += [f"{2 * number}, {2 * number + 1}: release {_reference(site, ports)};" for number, site in enumerate(sites)]
-    tasks += ["default: ; endcase endtask"]
+    tasks += ["default: ; endcase endtask", *task]
     begin = lines.index("initial begin")
     lines[begin:begin] = tasks
-    times = sorted({time for time, *_ in serial_scan_stil._timeline(
-        native, {json.loads(item["name"]): item["role"] for item in native["signals"]})[0]})
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
-    return "\n".join(lines), {"rows": rows, "times_ps": [int(time * 1000) for time in times],
-                               "pin_names": pin_names}
+    return "\n".join(lines), {"rows": r0, "times_ps": [int(time * 1000) for time in times], "pin_names": pin_names,
+                               "preload_cycles": preload}
 
 
-_GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
+_GRADE_RE = re.compile(r"^FAULT_GRADE (-?\d+) (\d) (\d) (\d) (\d+) (\d+) (\d+)$", re.M)
 
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp"):
@@ -183,9 +232,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         {"row": int(m[1]), "pin": facts["pin_names"][int(m[2])], "expected": m[3], "actual": m[4],
          "time_ns": m[5]} for m in re.finditer(
             r"STIL_REPLAY_MISMATCH row=(\d+) pin=(\d+) expected=(\S+) actual=(\S+) time=(\S+)", log)][:200]
-    report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][4]), "mismatches": int(golden[0][5])}
+    report["fault_free"] = ({"exit": golden_exit, "checks": int(golden[0][5]), "mismatches": int(golden[0][6])}
                             if golden else {"exit": golden_exit})
-    if golden_exit or not golden or int(golden[0][5]) or not int(golden[0][4]):
+    if golden_exit or not golden or int(golden[0][6]) or not int(golden[0][5]):
         report["status"] = "FAIL"
         report["detail"] = "The fault-free replay does not match every compare; no fault is graded."
         return report
@@ -197,20 +246,22 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for code, found in pool.map(run, spans):
             exits.append(code)
-            for fault, hard, soft, row, _checks, _miss in found:
-                results[int(fault)] = (int(hard), int(soft), int(row))
+            for fault, hard0, hard1, soft, row, _checks, _miss in found:
+                results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
     missing = [fault for fault in range(total) if fault not in results]
     classes = {"detected": [], "possibly_detected": [], "undetected": []}
-    first_time = {}
+    first_time, state_dependent = {}, []
     for fault in range(total):
         if fault not in results:
             continue
-        hard, soft, row = results[fault]
+        hard0, hard1, soft, row = results[fault]
         name = f"{sites[fault // 2]} sa{fault % 2}"
-        if hard:
+        if hard0 and hard1:
             classes["detected"].append(name)
             first_time[name] = facts["times_ps"][row - 1]
-        elif soft:
+        elif hard0 or hard1 or soft:
+            if hard0 != hard1:
+                state_dependent.append(name)
             classes["possibly_detected"].append(name)
         else:
             classes["undetected"].append(name)
@@ -225,6 +276,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         "test_coverage_pct": None,
         "test_coverage_reason": "No fault of this universe has a tool proof of untestability here.",
         "first_detection_time_ps": first_time,
+        "detected_definition": ("detected whatever the scan state: a hard compare mismatch after a fault-free "
+                                "run ending with the scan chains loaded all 0 and again all 1; detected in "
+                                "only one of the two, or seen only as X/Z, is possibly detected"),
+        "state_dependent": state_dependent,
+        "preload_cycles": facts["preload_cycles"],
         "classes": classes,
     })
     return report

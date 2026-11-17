@@ -134,3 +134,21 @@ def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_p
         "name": "TestPatternReplay", "ran": True, "exit_code": 0, "status": "PASS"}])
     result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {"requires_dft": True}, elapsed=0)
     assert result["status"] == "NOT_MEASURED"
+
+
+def test_scan_preload_repeats_the_programs_shift_cycle_with_a_constant_scan_in():
+    shift = {"period": "'24ns'", "pins": [
+        {"name": '"clk"', "wfc": "P", "events": [{"event": "U", "time": "'0ns'"}, {"event": "D", "time": "'12ns'"}]},
+        {"name": '"se"', "wfc": "1", "events": [{"event": "U", "time": "'4.8ns'"}]},
+        {"name": '"si"', "wfc": "1", "events": [{"event": "U", "time": "'4.8ns'"}]},
+        {"name": '"so"', "wfc": "H", "events": [{"event": "H", "time": "'19.2ns'"}]}]}
+    initial = {"period": "'24ns'", "pins": [{**pin, "events": [e for e in pin["events"] if e["event"] != "U"]}
+                                            for pin in shift["pins"]]}
+    native = {"signals": [], "cycles": [initial, shift],
+              "scan_chains": [{"scan_in": '"si"', "scan_out": '"so"', "clocks": ['"clk"'], "length": 3}]}
+    cycles = grader.scan_preload_cycles(native, 0)
+    assert len(cycles) == 3
+    pins = {pin["name"]: pin for pin in cycles[0]["pins"]}
+    assert pins['"si"']["events"] == [{"event": "D", "time": "'4.8ns'"}]
+    assert pins['"clk"']["events"][0]["event"] == "U" and pins['"so"']["events"] == []
+    assert grader.scan_preload_cycles({**native, "scan_chains": []}, 1) == []
