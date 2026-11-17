@@ -181,7 +181,7 @@ def rtl(tap, register, module="vibeic_bscan"):
         "  E1I: next = tms ? UIR : PIR;  PIR: next = tms ? E2I : PIR;",
         "  E2I: next = tms ? UIR : SIR;  default: next = tms ? SDS : RTI;",
         "endcase",
-        "always @(posedge tck or negedge trst_n) state <= !trst_n ? TLR : next;",
+        "always @(posedge tck or negedge trst_n) if (!trst_n) state <= TLR; else state <= next;",
         f"reg [{IR_LENGTH - 1}:0] ir_shift, ir;",
         f"always @(posedge tck) if (state == CIR) ir_shift <= {IR_LENGTH}'b{IR_CAPTURE:0{IR_LENGTH}b};",
         f"  else if (state == SIR) ir_shift <= {{tdi, ir_shift[{IR_LENGTH - 1}:1]}};",
