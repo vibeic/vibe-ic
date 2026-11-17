@@ -13,8 +13,8 @@ only the corners inside it.
 
 A characterized in-range corner whose Liberty is read by none of the timed
 corners is NOT_MEASURED, naming it. Timed corners are the corners the native
-STA reported (``timing__setup__ws__corner:*``), or the configured
-``STA_CORNERS`` before STA has run. Without a declared range nothing is
+STA reported (``timing__setup__ws__corner:*``), or before STA has run the
+``STA_CORNERS`` the native step was given. Without a declared range nothing is
 required here: the missing declaration is already reported by its signoff input.
 
 A design is timed only where every library it instantiates has foundry data:
@@ -156,11 +156,12 @@ def timed_corners(config: dict, metrics: dict) -> list[str]:
     """Corners the native STA reported, less those where it black-boxed cells without a Liberty."""
     reported = [key.split("__corner:", 1)[1] for key in metrics
                 if key.startswith("timing__setup__ws__corner:")]
-    return [corner for corner in reported or list(config.get("STA_CORNERS") or [])
-            if not metrics.get(BLACK_BOX + corner)]
+    planned = metrics.get(PLANNED) or list(config.get("STA_CORNERS") or [])
+    return [corner for corner in reported or planned if not metrics.get(BLACK_BOX + corner)]
 
 
 INSTANTIATED = "timing__instantiated_libraries"
+PLANNED = "timing__planned_corners"
 
 
 def corner_report(directory: Path, config: dict, *, project: Path | None = None) -> dict:
@@ -172,6 +173,8 @@ def corner_report(directory: Path, config: dict, *, project: Path | None = None)
     except (OSError, ValueError, AttributeError):
         netlist = None
     used = instantiated(netlist) if isinstance(netlist, str) else frozenset()
+    if config.get("STA_CORNERS"):
+        metrics[PLANNED] = list(config["STA_CORNERS"])
     if used:
         metrics[INSTANTIATED] = sorted(label for label, files in characterized(config).items()
                                        if used & _cell_names(str(files[0])))

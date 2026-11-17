@@ -168,6 +168,7 @@ def test_a_corner_where_opensta_black_boxed_pad_cells_is_not_timed(tmp_path):
                      "Warning: There are 64 unclocked register/latch pins.\n")
         (sta / corner / "sta.log").write_text(text)
     report = coverage.corner_report(sta, config)
+    assert report["metrics"].pop(coverage.PLANNED) == config["STA_CORNERS"]
     assert report["metrics"] == {coverage.BLACK_BOX + f"{rc}_ss_n40C_4v50": ["io_cor", "io_in_c"]
                                  for rc in ("nom", "min", "max")}
     metrics = {f"timing__setup__ws__corner:{corner}": 1.0 for corner in config["STA_CORNERS"]}
@@ -182,3 +183,14 @@ def test_a_corner_where_opensta_black_boxed_pad_cells_is_not_timed(tmp_path):
     assert box["libraries_without_corner"] == ["io"]
     guards = [check for check in checks if check.get("applicable") is not False]
     assert {item["status"] for item in flow_engine.measure(guards, metrics, config, {"ic": True})} == {"NOT_MEASURED"}
+
+
+def test_the_plan_step_reads_the_corners_its_native_step_was_given(tmp_path):
+    config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    chip = tmp_path / "chip.v"
+    chip.write_text("module top (a);\n  inv u1 (.A(a));\n  pad p0 (.PAD(a));\nendmodule\n")
+    given = {**config, "STA_CORNERS": coverage.timeable_corners(config, chip)}
+    (tmp_path / "state_in.json").write_text('{"nl": "%s"}' % chip)
+    metrics = coverage.corner_report(tmp_path, given)["metrics"]
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics=metrics)
+    assert [check["metric"] for check in checks] == ["corner_not_timeable:sc__ss_n40C_4v50"]
