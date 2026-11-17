@@ -5734,7 +5734,10 @@
       "when": "requires_dft",
       "tool": {
         "kind": "adapter",
-        "adapter": "final_patterns"
+        "adapter": "final_patterns",
+        "check_readers": [
+          "flow_atpg.declared_production_test_checks"
+        ]
       },
       "checks": [
         {
@@ -5770,6 +5773,23 @@
           "operator": "<=",
           "declared_limit_from": {
             "metric": "export_roundtrip_errors"
+          }
+        },
+        {
+          "metric": "production_test_coverage",
+          "native_metrics": [
+            "production_test_*"
+          ],
+          "when": "requires_dft",
+          "source": {
+            "file": "programs/flow_atpg.py",
+            "line": 696
+          },
+          "unit": "percent",
+          "reason": "Icarus fault-grades the serial production STIL (chain test and capture patterns) at the chip pins on every pin stuck-at fault. Undetectable-in-the-design faults (tied, unobservable by connectivity) leave the denominator; faults needing a pad parametric test and unclassified faults stay in it. The declared stuck-at target is judged on these bounds by the check reader.",
+          "operator": "within_declared_bounds",
+          "declared_limit_from": {
+            "metric": "production_test_coverage"
           }
         }
       ],

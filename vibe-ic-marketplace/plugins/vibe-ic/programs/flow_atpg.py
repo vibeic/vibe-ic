@@ -764,6 +764,90 @@ def _native_pattern_manifest(project, directory, *, state, config):
     return path, missing, " ".join(details)
 
 
+def _production_test_grading(project, directory, *, state, config):
+    """Fault-grade the serial stuck-at STIL (chain test and capture patterns
+    together) at the chip pins, and classify what it leaves undetected."""
+    import production_test_fault_grade as grader
+    import sdf_gate_sim as native
+    from flow_native_verification import hierarchy_netlist
+
+    expanded = [path for path in sorted(directory.rglob("native_stil_expanded.json"))
+                if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("model") == "stuck_at"
+                and json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
+    step = {"name": "Icarus.ProductionTestFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    netlist = Path(str(state.get("nl") or ""))
+    if len(expanded) != 1 or not netlist.is_file():
+        step["detail"] = "Production-test grading needs the native serial stuck-at STIL and the netlist."
+        return {}, [step], step["detail"]
+    try:
+        libraries = _atpg_libraries(config, str(netlist))
+    except _LibrarySelectionError as exc:
+        step["detail"] = str(exc)
+        return {}, [step], step["detail"]
+    work = expanded[0].parent.parent / "production_test_grade"
+    work.mkdir(parents=True, exist_ok=True)
+    simulated, _ = hierarchy_netlist(work, netlist, netlist.read_text(), config)
+    declared = [Path(str(path)) for key in ("CELL_VERILOG_MODELS", "PAD_VERILOG_MODELS")
+                for path in config.get(key) or []]
+    used = native.netlist_used_cells(simulated.read_text())
+    closure = native.verilog_model_closure(declared, used)
+    stubs = native.missing_empty_cell_stubs(simulated.read_text(), used,
+                                            "\n".join(Path(path).read_text() for path in closure["files"]))
+    stub_file = work / "physical_cells.v"
+    stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
+    native_cycles = json.loads(expanded[0].read_text())
+    report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded[0], work,
+                          jobs=os.cpu_count() or 1)
+    if report.get("status") != "PASS":
+        step.update(ran=True, exit_code=1, status="FAIL", detail=report.get("detail") or "Grading did not complete.")
+        (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
+        return {}, [step], step["detail"]
+    left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
+    chain = [cell for item in native_cycles.get("scan_chains", []) for cell in item.get("cells", [])]
+    classes = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], left,
+                                        grader.liberty_logic(libraries), chain)
+    design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable"))
+    parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
+    not_proven = sum(1 for verdict in classes.values() if verdict is None)
+    lower, upper = grader.coverage_bounds(report["faults"], report["detected"], design, not_proven)
+    report["structural_classes"] = classes
+    (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
+    metrics = {"production_test_faults": report["faults"], "production_test_detected": report["detected"],
+               "production_test_possibly_detected": report["possibly_detected"],
+               "production_test_fault_coverage": report["fault_coverage_pct"],
+               "production_test_undetectable_in_design": design,
+               "production_test_not_classified": not_proven,
+               "production_test_needs_pad_parametric_test": len(parametric),
+               "production_test_coverage_lower": lower, "production_test_coverage_upper": upper}
+    step.update(ran=True, exit_code=0, status="PASS")
+    pins = sorted({fault.rsplit(" sa", 1)[0].rsplit(".", 1)[-1] for fault in parametric})
+    detail = (f"Production test set graded at the chip pins: {report['detected']} of {report['faults']} stuck-at "
+              f"faults detected ({report['possibly_detected']} possibly); undetectable in the design {design}; "
+              f"needs a pad parametric test {len(parametric)} (pins {', '.join(pins) or 'none'}); "
+              f"not classified {not_proven}; test coverage {lower} to {upper} %.")
+    return metrics, [step], detail
+
+
+def declared_production_test_checks(project, *, config=None, metrics=None):
+    """The declared stuck-at target, judged on the production test coverage bounds."""
+    checks = []
+    metrics = metrics or {}
+    for check in declared_stuck_at_checks(project):
+        if check.get("missing") or not isinstance(check.get("limit"), dict):
+            checks.append({**check, "metric": "production_test_coverage_lower"})
+            continue
+        target = check["limit"]["min"]
+        lower, upper = metrics.get("production_test_coverage_lower"), metrics.get("production_test_coverage_upper")
+        if _coverage_number(lower) and lower >= target or not (_coverage_number(lower) and _coverage_number(upper)):
+            checks.append({**check, "metric": "production_test_coverage_lower"})
+        elif upper < target:
+            checks.append({**check, "metric": "production_test_coverage_upper"})
+        else:
+            checks.append({**check, "metric": "production_test_coverage_lower", "limit": None,
+                           "missing": "Test coverage bounds straddle the declared target; the unclassified faults decide it."})
+    return checks
+
+
 def final_patterns(project, directory, *, state, config):
     from flow_native_adapters import Commands
     from librelane.state import DesignFormat
@@ -803,6 +887,8 @@ def final_patterns(project, directory, *, state, config):
     ran = report.is_file()
     timed, timed_steps, timed_detail = _serial_timed_replay(project, directory, state=state, config=config)
     metrics.update(timed)
+    graded, graded_steps, graded_detail = _production_test_grading(project, directory, state=state, config=config)
+    metrics.update(graded)
     if timed.get("stil_timed_replay_errors") and metrics.get("final_pattern_good_machine_errors") is not None:
         # The STIL's own good-machine response, replayed with SDF, is part of the same population.
         metrics["final_pattern_good_machine_errors"] += timed["stil_timed_replay_errors"]
@@ -829,6 +915,7 @@ def final_patterns(project, directory, *, state, config):
                         *map(str, directory.rglob("*.log")), *map(str, directory.rglob("*.stil"))],
             "tool_seconds": time.perf_counter() - started,
             "native_steps": [{"name": TestPatternReplay.id, "ran": ran, "exit_code": code, "status": status},
-                             *timed_steps, *missing],
+                             *timed_steps, *graded_steps, *missing],
             "detail": detail + " Native pattern-bench results only;" + export_detail
-                      + (" Serial STIL timed replay: " + timed_detail if timed_steps else "")}
+                      + (" Serial STIL timed replay: " + timed_detail if timed_steps else "")
+                      + " " + graded_detail}

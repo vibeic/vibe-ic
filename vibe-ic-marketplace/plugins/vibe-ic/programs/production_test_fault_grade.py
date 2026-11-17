@@ -224,6 +224,146 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     return report
 
 
+def liberty_logic(liberty_paths):
+    """Per Liberty cell: output pins, constant outputs, the inputs some function
+    or flip-flop group reads, and buffer outputs (function is one input)."""
+    from libparse import LibertyParser
+
+    cells = {}
+    for path in map(Path, liberty_paths):
+        with path.open(encoding="utf8") as stream:
+            library = LibertyParser(stream).ast
+        for cell in ([library] if library.id == "cell" else library.children):
+            if cell.id != "cell":
+                continue
+            inputs, outputs, texts, functions = set(), set(), [], {}
+            stack = list(cell.children)
+            while stack:
+                node = stack.pop()
+                if node.id in ("bus", "bundle", "ff", "latch", "statetable"):
+                    stack.extend(node.children)
+                    if node.id != "bus" and node.id != "bundle":
+                        texts += [str(attr.value) for attr in node.children if hasattr(attr, "value")]
+                    continue
+                if node.id != "pin":
+                    continue
+                name = str(node.args[0]).strip('"')
+                attrs = {attr.id: str(attr.value).strip('"') for attr in node.children if hasattr(attr, "value")}
+                direction = attrs.get("direction")
+                (inputs if direction == "input" else outputs if direction in ("output", "inout") else set()).add(name)
+                for key in ("function", "three_state"):
+                    if key in attrs:
+                        texts.append(attrs[key])
+                if "function" in attrs:
+                    functions[name] = attrs["function"].strip()
+            read = {token for text in texts for token in re.findall(r"[A-Za-z_]\w*", text)}
+            cells[str(cell.args[0]).strip('"')] = {
+                "outputs": outputs,
+                "constant_outputs": {pin: int(text) for pin, text in functions.items() if text in ("0", "1")},
+                "buffer_outputs": {pin: text for pin, text in functions.items() if text in inputs},
+                "unread_inputs": inputs - read}
+    return cells
+
+
+def structural_classes(netlist_text, top, faults, logic, chain_cells):
+    """Classify faults by plain connectivity, without a solver.
+
+    tied: the site's net carries a constant (a tie output, followed through
+      buffers only) and the fault sticks it at that same value.
+    unobservable: the fault's effect has no path, through pins the cells'
+      Liberty functions read, to a scan-chain flop or an output port.
+    needs_pad_parametric_test: a pin no Liberty function reads, on a tied net,
+      stuck at the opposite value; or a tie output stuck at the opposite value
+      whose every load is such a pin. Only a parametric test sees these.
+    Anything else is None (not classified here).
+    """
+    import sdf_gate_sim as native
+
+    ports, body = top_ports(netlist_text, top)
+    pins, cell_of, drivers, loads = {}, {}, {}, {}
+    for statement in native._INSTANCE_STMT_RE.finditer(body):
+        if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
+            continue
+        name = statement[2].lstrip("\\").strip()
+        cell_of[name] = statement[1]
+        pins[name] = {pin.lstrip("\\"): net.strip() for pin, net in native._CONN_RE.findall(statement[3])}
+        info = logic.get(statement[1], {})
+        for pin, net in pins[name].items():
+            (drivers if pin in info.get("outputs", ()) else loads).setdefault(net, []).append((name, pin))
+    constant = {}
+    for name, cell in cell_of.items():
+        for pin, value in logic.get(cell, {}).get("constant_outputs", {}).items():
+            if pin in pins[name]:
+                constant[pins[name][pin]] = value
+    changed = True
+    while changed:
+        changed = False
+        for name, cell in cell_of.items():
+            for out, source in logic.get(cell, {}).get("buffer_outputs", {}).items():
+                net, feed = pins[name].get(out), pins[name].get(source)
+                if net and feed in constant and net not in constant:
+                    constant[net] = constant[feed]
+                    changed = True
+    chain = {cell.strip('"') for cell in chain_cells}
+    observable = {port["name"] for port in ports if port["direction"] != "input"}
+    observable |= {f"{port['name']}[{bit}]" for port in ports if port["direction"] != "input"
+                   and port["left"] is not None
+                   for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
+    observable |= {net for name in chain if name in pins for net in pins[name].values()}
+    changed = True
+    while changed:
+        changed = False
+        for name, cell in cell_of.items():
+            if name in chain:
+                continue
+            info = logic.get(cell, {})
+            if not any(pins[name].get(out) in observable for out in info.get("outputs", ())):
+                continue
+            for pin, net in pins[name].items():
+                if (pin not in info.get("outputs", ()) and pin not in info.get("unread_inputs", ())
+                        and net not in observable):
+                    observable.add(net)
+                    changed = True
+
+    def unread_load(item):
+        name, pin = item
+        return pin in logic.get(cell_of[name], {}).get("unread_inputs", ())
+
+    classes = {}
+    for fault in faults:
+        site, polarity = fault.rsplit(" sa", 1)
+        value = int(polarity)
+        instance, _, pin = site.rpartition(".")
+        if instance in pins and pin in pins[instance]:
+            net, info = pins[instance][pin], logic.get(cell_of[instance], {})
+            is_output = pin in info.get("outputs", ())
+        else:
+            net, info, is_output = site, {}, True
+        verdict = None
+        if constant.get(net) == value:
+            verdict = "tied"
+        elif not is_output and pin in info.get("unread_inputs", ()):
+            verdict = "needs_pad_parametric_test" if net in constant else None
+        elif is_output and net in constant and loads.get(net) and all(map(unread_load, loads[net])):
+            verdict = "needs_pad_parametric_test"
+        elif is_output and net not in observable:
+            verdict = "unobservable"
+        elif (not is_output and instance not in chain
+              and not any(pins[instance].get(out) in observable for out in info.get("outputs", ()))):
+            verdict = "unobservable"
+        classes[fault] = verdict
+    return classes
+
+
+def coverage_bounds(total, detected, undetectable_in_design, not_proven):
+    """Test coverage bounds: every unclassified fault in the denominator (lower)
+    or out of it (upper). The parametric group always stays in."""
+    lower = 100.0 * detected / (total - undetectable_in_design) if total > undetectable_in_design else None
+    rest = total - undetectable_in_design - not_proven
+    upper = 100.0 * detected / rest if rest > 0 else None
+    return lower, upper
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--netlist", required=True)
