@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 707
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 707)
+- **Total programs (excluding helpers / shims):** 708
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 708)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 706 |
+| `any` | 707 |
 
 ## Alphabetical listing
 
@@ -620,6 +620,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `si_mcf_sta` | any | — | SI-aware STA via Miller Coupling Factor (MCF) bounding. |
 | `si_signoff_timing_aware` | any | — | OPEN-SOURCE timing-window-aware SI ADVISORY screen. |
 | `signal_gen_synth` | any | — | Signal generators with explicit initialization and complete counting or clock equations. |
+| `signoff_inputs` | any | — | Resolve the signoff inputs a physical delivery is judged against. |
 | `signoff_ladder_run` | any | — | Chip-level sign-off ladder runner (B1 from spm pilot) — REAL-gate wired. |
 | `signoff_waiver_emit` | any | v0.1.49 | Chipignite/foundry signoff-waiver scaffold emitter. |
 | `signoff_waivers` | any | — | Match owner-approved DRC waivers while preserving native tool verdicts. |
@@ -759,7 +760,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (706 programs)
+### `any` (707 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1355,6 +1356,7 @@ _(no programs in this group)_
 - `si_mcf_sta` — SI-aware STA via Miller Coupling Factor (MCF) bounding.
 - `si_signoff_timing_aware` — OPEN-SOURCE timing-window-aware SI ADVISORY screen.
 - `signal_gen_synth` — Signal generators with explicit initialization and complete counting or clock equations.
+- `signoff_inputs` — Resolve the signoff inputs a physical delivery is judged against.
 - `signoff_ladder_run` — Chip-level sign-off ladder runner (B1 from spm pilot) — REAL-gate wired.
 - `signoff_waiver_emit` — Chipignite/foundry signoff-waiver scaffold emitter.  _[v0.1.49]_
 - `signoff_waivers` — Match owner-approved DRC waivers while preserving native tool verdicts.

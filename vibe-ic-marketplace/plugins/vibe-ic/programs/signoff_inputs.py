@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Resolve the signoff inputs a physical delivery is judged against.
+
+Operating voltage and temperature, package, ESD and latch-up targets, test
+requirements, lifetime and power budget come from the design input. For each
+input listed in ``flow/rtl_conventions.json#signoff_inputs`` this program
+reports, in precedence order:
+
+  ANSWERED    the owner answered the IC expert's question
+              (input/step_0_5ic_answers.json answers.signoff_inputs.<name>)
+  STATED      the design documents state it (cited by document and line)
+  CONVENTION  the documents are silent and the table lists a recognized
+              industry convention (reported with its source)
+  QUESTION    nothing applies; the IC expert asks the table's question
+
+Only physical delivery asks: inputs name the routes (ic, ip) they apply to.
+A consumer step whose input is a QUESTION reports NOT_MEASURED naming the
+missing declaration; nothing is defaulted.
+
+    python3 signoff_inputs.py <project> --route ic|ip [--out FILE]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+TABLE = _HERE.parent / "flow" / "rtl_conventions.json"
+ANSWERS_REL = "input/step_0_5ic_answers.json"
+DECLARED = {"ANSWERED", "STATED", "CONVENTION"}
+_DOC_SUFFIXES = {".md", ".markdown", ".txt", ".rst", ".adoc"}
+_NUM = r"[+-]?\d+(?:\.\d+)?"
+
+# Coverage rows: the fault model each consumer row grades.
+_ROW_FAULT_MODEL = {
+    "final_test_patterns_and_test_activity": "stuck_at",
+    "early_transition_atpg": "transition",
+    "path_delay_atpg": "path_delay",
+    "small_delay_defect_atpg": "small_delay",
+}
+_FAULT_MODEL = {
+    "stuck_at": r"stuck[-_\s]*at",
+    "transition": r"transition(?:[-_\s]+delay)?[-_\s]+faults?|\btdf\b",
+    "path_delay": r"path[-_\s]+delay",
+    "small_delay": r"small[-_\s]+delay|\bsdd\b",
+}
+# An explicit statement that no budget applies is a declaration, not silence.
+_NO_BUDGET = r"\bno\s+(?:[\w-]+\s+){0,2}budget\b|\bwithout\s+(?:a\s+)?budget\b|\bnot\s+budgeted\b"
+_NEGATION = r"\b(?:no|not|without|none)\b|不(?:需|要求|指定)|無"
+
+
+def table() -> dict:
+    return json.loads(TABLE.read_text())["signoff_inputs"]
+
+
+def _documents(project: Path) -> list[Path]:
+    root = project / "input" / "docs"
+    found = sorted(p for p in root.rglob("*") if p.is_file()
+                   and p.suffix.lower() in _DOC_SUFFIXES) if root.is_dir() else []
+    prompt = project / "input" / "phase1_prompt.md"
+    if prompt.is_file() and not any(p.read_bytes() == prompt.read_bytes() for p in found):
+        found.append(prompt)
+    return found
+
+
+def sentences(project: Path):
+    """Yield (document, first line, sentence, paragraph): paragraphs joined, split at full stops."""
+    for path in _documents(project):
+        rel = path.relative_to(project).as_posix()
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        block, start = [], 0
+        for number, line in enumerate([*lines, ""], 1):
+            table_row = line.lstrip().startswith("|")
+            if line.strip() and not table_row:
+                if not block:
+                    start = number
+                block.append((number, line.strip()))
+                continue
+            if block:
+                text, offsets = "", []
+                for row, part in block:
+                    offsets.append((len(text), row))
+                    text += part + " "
+                for match in re.finditer(r".+?(?:[.。!?](?=\s|$)|$)", text):
+                    begin = match.start() + len(match.group(0)) - len(match.group(0).lstrip())
+                    row = max(r for offset, r in offsets if offset <= begin)
+                    if match.group(0).strip():
+                        yield rel, row, match.group(0).strip(), text
+                block = []
+            if table_row:
+                yield rel, number, line.strip(), line.strip()
+
+
+def _cite(document, line, text):
+    return {"document": document, "line": line, "text": text[:400]}
+
+
+def _scan(project: Path, pattern: str, *, require: str | None = None,
+          exclude: str | None = None, paragraph: bool = False) -> list[dict]:
+    """Sentences matching ``pattern``; ``require`` is sought in the sentence or, with
+    ``paragraph``, anywhere in its paragraph."""
+    hits = []
+    for document, line, text, block in sentences(project):
+        if (re.search(pattern, text, re.I)
+                and (require is None or re.search(require, block if paragraph else text, re.I))
+                and (exclude is None or not re.search(exclude, text, re.I))):
+            hits.append(_cite(document, line, text))
+    return hits
+
+
+def _electrical(project: Path, kind: str) -> list[dict]:
+    from spec_electrical_extract import extract
+    hits = []
+    for document, line, text, _ in sentences(project):
+        for item in extract(text):
+            if item.get("kind") == kind:
+                value = {key: item[key] for key in ("value", "lo", "hi", "unit") if item.get(key) is not None}
+                hits.append({**_cite(document, line, text), "value": value})
+    return hits
+
+
+def _l_doc_field(project: Path, code: str, field: str):
+    from l_doc_consumer_contract import load_l_doc
+    path, doc = load_l_doc(project, code)
+    if not isinstance(doc, dict):
+        return None, None
+    fields = doc.get("fields") if isinstance(doc.get("fields"), dict) else doc
+    value = fields.get(field)
+    if value in (None, "", [], {}):
+        return None, None
+    return value, f"{Path(path).relative_to(project).as_posix() if path else code}#/{field}"
+
+
+def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
+    """Return (value, citations) the design documents state for one input."""
+    if name == "operating_supply_voltage_range":
+        hits = _electrical(project, "supply_voltage")
+        return ([hit["value"] for hit in hits], hits) if hits else (None, [])
+    if name == "operating_temperature_range":
+        value, where = _l_doc_field(project, "L25", "temp_range")
+        if value is not None:
+            return value, [{"document": where}]
+        hits = _electrical(project, "temperature_range")
+        return ([hit["value"] for hit in hits], hits) if hits else (None, [])
+    if name == "package_type":
+        value, where = _l_doc_field(project, "L1", "package_info")
+        if isinstance(value, dict) and value.get("package_type"):
+            return value, [{"document": where}]
+        provider = project / "input/submission_template/provider_target.json"
+        try:
+            packaging = (json.loads(provider.read_text()).get("technical_target") or {}).get("packaging")
+        except (OSError, ValueError, AttributeError):
+            packaging = None
+        if isinstance(packaging, str) and packaging.strip():
+            return packaging, [{"document": "input/submission_template/provider_target.json",
+                                "pointer": "#/technical_target/packaging"}]
+        hits = _scan(project, r"\b(?:QFN|QFP|LQFP|TQFP|BGA|CSP|WLCSP|SOIC|SOP|TSSOP|DIP|PLCC|LGA|"
+                              r"chip[- ]on[- ]board|bare[- ]die)\b|\bCoB\b",
+                     exclude=_NEGATION)
+        return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
+    if name == "package_pin_bond_map":
+        hits = _scan(project, r"\bpackage\s+pins?\b", require=r"\bbonds?\b|\bbond\s+(?:map|pad)|\|")
+        return (None, []) if not hits else ({"rows": len(hits)}, hits)
+    if name == "esd_targets":
+        value, hits = {}, []
+        for key, model in (("hbm_v", r"\bHBM\b|human[- ]body"), ("cdm_v", r"\bCDM\b|charged[- ]device")):
+            for hit in _scan(project, rf"(?:{model})[^|]{{0,80}}?(?:±\s*)?{_NUM}\s*k?V\b"):
+                number = re.search(rf"(?:{model})[^|]{{0,80}}?(?:±\s*)?({_NUM})\s*(k?)V\b", hit["text"], re.I)
+                if number and key not in value:
+                    value[key] = float(number[1]) * (1000 if number[2] else 1)
+                    hits.append(hit)
+        return (value, hits) if value else (None, [])
+    if name == "latch_up_target":
+        hits = _scan(project, rf"latch[- ]?up[^|]{{0,80}}?{_NUM}\s*mA\b|\bJESD\s*78")
+        return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
+    if name == "fault_coverage_targets":
+        value, hits = {}, []
+        for hit in _scan(project, r"coverage", require=r"\bfaults?\b|\batpg\b|stuck[-_\s]*at|故障",
+                         paragraph=True):
+            text = hit["text"]
+            numeric = re.search(rf"({_NUM})\s*%", text)
+            explicit_none = (not numeric and re.search(
+                r"\bno\s+(?:numeric\s+)?(?:fault\s+)?coverage\s+(?:requirement|target)|"
+                r"coverage\s+(?:requirement|target)\s+is\s+not\s+(?:specified|stated|required)", text, re.I))
+            if not (numeric or explicit_none):
+                continue
+            models = [model for model, pattern in _FAULT_MODEL.items() if re.search(pattern, text, re.I)]
+            for model in (models or list(_FAULT_MODEL) if explicit_none else models):
+                value.setdefault(model, float(numeric[1]) if numeric else "none_stated")
+            if models or explicit_none:
+                hits.append(hit)
+        return (value, hits) if value else (None, [])
+    if name == "iddq_requirement":
+        hits = _scan(project, r"\bI_?DDQ\b")
+        return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
+    if name == "test_time_budget":
+        hits = _scan(project, rf"(?:test(?:er)?[- ]time)[^|]{{0,60}}?{_NUM}\s*(?:ms|s|sec(?:onds?)?|us|µs)\b")
+        if not hits:
+            hits = _scan(project, _NO_BUDGET, require=r"test(?:er)?[- ]time")
+            return (None, []) if not hits else ("no_budget_stated", hits)
+        return [hit["text"] for hit in hits], hits
+    if name == "lifetime_target":
+        value, where = _l_doc_field(project, "L25", "mission_profile")
+        if value is not None:
+            return value, [{"document": where}]
+        hits = _scan(project, rf"(?:lifetime|service\s+life|operating\s+life|mission\s+life|壽命)"
+                              rf"[^|]{{0,60}}?{_NUM}\s*(?:years?|yrs?|hours?|h|年)\b")
+        return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
+    if name == "power_budget":
+        from flow_config import declared_power_checks
+        bounds = [check for check in declared_power_checks(project)
+                  if isinstance(check.get("limit"), dict) and check["limit"]]
+        if not bounds:
+            hits = _scan(project, _NO_BUDGET, require=r"\bpower\b")
+            return (None, []) if not hits else ("no_budget_stated", hits)
+        return ([{key: str(value) for key, value in check["limit"].items()} for check in bounds],
+                [check["source"] for check in bounds])
+    raise KeyError(name)
+
+
+def _answer(project: Path, name: str):
+    try:
+        answers = json.loads((project / ANSWERS_REL).read_text())
+    except (OSError, ValueError):
+        return None
+    value = ((answers.get("answers") or {}).get("signoff_inputs") or {}).get(name)
+    who = (answers.get("answer_provenance") or {}).get("signoff_inputs." + name) or {}
+    if value is None or who.get("answered_by") not in {"owner", "user"} or not str(who.get("citation", "")).strip():
+        return None
+    return {"value": value, "answered_by": who["answered_by"], "citation": who["citation"]}
+
+
+def resolve(project: Path, route: str) -> dict:
+    """Resolve every signoff input for one physical route (``ic`` or ``ip``)."""
+    project = Path(project)
+    spec = table()
+    records = {}
+    for name, entry in spec["inputs"].items():
+        if route not in entry["routes"]:
+            records[name] = {"status": "NOT_APPLICABLE",
+                             "reason": f"Not an input of the {route} route; routes: {', '.join(entry['routes'])}."}
+            continue
+        answer = _answer(project, name)
+        if answer:
+            records[name] = {"status": "ANSWERED", **answer}
+            continue
+        value, citations = _stated(project, name)
+        if value is not None:
+            records[name] = {"status": "STATED", "value": value, "citations": citations}
+        elif entry.get("convention"):
+            convention = entry["convention"]
+            records[name] = {"status": "CONVENTION", "value": convention["value"],
+                             "condition": convention["condition"], "source": convention["source"],
+                             "table": "flow/rtl_conventions.json#signoff_inputs/inputs/" + name}
+        else:
+            records[name] = {"status": "QUESTION", "question": entry["question"]}
+        records[name]["consumers"] = entry["consumers"]
+    counts = {status: sum(1 for record in records.values() if record["status"] == status)
+              for status in ("ANSWERED", "STATED", "CONVENTION", "QUESTION", "NOT_APPLICABLE")}
+    return {"schema": "vibe-ic/signoff_inputs/1", "route": route, "inputs": records, "counts": counts,
+            "questions": [{"input": name, "question": record["question"]}
+                          for name, record in records.items() if record["status"] == "QUESTION"]}
+
+
+def missing_declaration_checks(project: Path, row: str, route: str | None) -> tuple[list, list]:
+    """Checks (NOT_MEASURED) for unresolved inputs of one consumer row, and observations.
+
+    Declared inputs are returned as observations with their status and source,
+    so a convention is disclosed on every step that uses it.
+    """
+    if route not in {"ic", "ip"}:
+        return [], []
+    spec = table()["inputs"]
+    if not any(row in entry["consumers"] for entry in spec.values()):
+        return [], []
+    record = resolve(project, route)["inputs"]
+    checks, observations = [], []
+    for name, entry in spec.items():
+        if row not in entry["consumers"] or record[name]["status"] == "NOT_APPLICABLE":
+            continue
+        item = record[name]
+        if name == "fault_coverage_targets" and item["status"] == "STATED":
+            model = _ROW_FAULT_MODEL[row]
+            if model not in item["value"]:
+                item = {"status": "QUESTION", "question": f"{spec[name]['question']} ({model} is not stated)"}
+        if item["status"] in DECLARED:
+            observations.append({"metric": "signoff_input:" + name, "status": "OBSERVED",
+                                 "declaration_status": item["status"], "value": item.get("value"),
+                                 **{key: item[key] for key in ("citations", "source", "citation", "condition")
+                                    if key in item}})
+            continue
+        checks.append({"metric": "signoff_input:" + name, "operator": "within_declared_bounds",
+                       "limit": None, "when": "always",
+                       "source": {"file": "flow/rtl_conventions.json", "pointer": "#/signoff_inputs/inputs/" + name},
+                       "missing": (f"Missing declaration {name}: the design documents do not state it, "
+                                   f"no recognized convention applies and no answer is recorded. "
+                                   f"Question: {item['question']}")})
+    return checks, observations
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("project", type=Path)
+    parser.add_argument("--route", choices=("ic", "ip"), required=True)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args(argv)
+    report = resolve(args.project.resolve(), args.route)
+    text = json.dumps(report, indent=2, ensure_ascii=False, default=str) + "\n"
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text)
+    print(text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

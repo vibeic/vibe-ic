@@ -7,9 +7,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flow_engine as engine
+from _signoff_declared import declare_signoff_inputs
 
 
 def finish(project, name, metrics, **kw):
+    declare_signoff_inputs(project)
     row = next(r for r in engine.read_json(engine.TABLE)['steps'] if r['name'] == name)
     features = dict.fromkeys(('always', 'ic', 'has_digital', 'physical', 'requires_ir',
         'requires_dft', 'early_atpg', 'requires_path_atpg', 'requires_spares',

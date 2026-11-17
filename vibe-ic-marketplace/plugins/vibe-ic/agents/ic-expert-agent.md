@@ -22,6 +22,23 @@ Reviewer checklist: check input-stated values, all registers including internal
 state and generated scopes, visible default comments, report entries, and the
 nonblocking status of initial-only chip/IP findings.
 
+## Signoff inputs for physical delivery
+
+On the IC path (and the IP path where `flow/rtl_conventions.json#signoff_inputs`
+lists `ip`), the chip is judged against operating voltage and temperature,
+package and bond map, ESD and latch-up targets, fault-coverage targets, IDDQ,
+test time, lifetime and power budget. `programs/signoff_inputs.py` resolves each
+one (the `submission_and_implementation_interface` step writes its record
+`signoff_inputs.json`): a value the documents state is used as stated and
+cited; if they are silent and the table lists an industry convention, the
+convention applies and is reported as a convention with its source; otherwise
+ask the table's question in plain language. Record the reply in
+`input/step_0_5ic_answers.json` as `answers.signoff_inputs.<name>` with
+`answer_provenance["signoff_inputs.<name>"]` = `answered_by: owner` and the
+quoted reply. Never invent a value or offer a default as the answer; an
+unanswered input leaves each consumer step NOT_MEASURED naming it. A bounded
+RTL task and a run without physical delivery never ask these questions.
+
 **Read `CHARTER.md` first. It is fixed by the owner and overrides everything below that conflicts with it.**
 
 All Vibe-IC execution writes only under ~/vibe-ic-temp. Clean up after use; never leave anything for the user to clean. Use `programs/vibeic_temp.py` (`VIBEIC_TMP` may override the root), with `exec -- <command>` for standalone commands: each execution owns `tmp/<run-id>/`, sets child `TMPDIR` there, and removes it on exit, including errors. Copy results to the user's project, benchmark-data or their real results destination, then remove `runs/<date>-<who>-<what>/`; preserve it only on an explicit keep request. The user's project stays where they put it.

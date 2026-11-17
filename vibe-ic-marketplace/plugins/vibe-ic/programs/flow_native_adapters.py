@@ -1103,6 +1103,23 @@ def physical_declarations(project, directory, tool, commands, route):
 
 
 
+def signoff_input_record(project, directory, route, result):
+    """Phase-1 record of the signoff inputs: stated, convention, answered or question."""
+    import signoff_inputs
+    target = "ic" if route["delivery_target"] in {"gds", "shippable_gds", "foundry_handoff"} else (
+        "ip" if route["delivery_target"] == "ip_hardmacro" else None)
+    if target is None:
+        return {}
+    record = signoff_inputs.resolve(project, target)
+    path = Path(directory) / "signoff_inputs.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2, ensure_ascii=False, default=str) + "\n")
+    questions = "; ".join(item["input"] for item in record["questions"])
+    return {"reports": [*(result.get("reports") or []), str(path)],
+            "detail": (result.get("detail", "") + " Signoff inputs: " + json.dumps(record["counts"])
+                       + (f"; IC expert asks: {questions}." if questions else ".")).strip()}
+
+
 ADAPTERS = {"cdc": cdc, "simulation": simulation, "formal": formal, "technology": technology, "macro_views": macro_views}
 
 
@@ -1300,7 +1317,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                                   "exit_code": code, "status": result["verdict"],
                                   "checks": result.get("checks", [])}]}
     if tool.get("adapter") == "physical_declarations":
-        return physical_declarations(project, work, tool, commands, route)
+        result = physical_declarations(project, work, tool, commands, route)
+        return {**result, **signoff_input_record(project, work, route, result)}
     if tool.get("adapter") == "functional_activity":
         from flow_activity import execute as activity
         return activity(project, work, tool, route, state=state, config=config)
