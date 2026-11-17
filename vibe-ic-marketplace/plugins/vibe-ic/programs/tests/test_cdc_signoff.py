@@ -123,6 +123,35 @@ def test_lifetime_from_documents(tmp_path):
     assert cdc_signoff.lifetime_hours(tmp_path)[0] is None
 
 
+@pytest.mark.parametrize("sta_path", [
+    "steps/final_electrical_analysis/openroad_stapostpnr",
+    "steps/post_route_timing_repair/openroad_stapostpnr",
+    "runs/native/sta",
+])
+def test_crosscheck_reads_the_native_sta_view(tmp_path, monkeypatch, sta_path):
+    import subprocess
+    import librelane_contract
+
+    folder = tmp_path / sta_path
+    (folder / "slow").mkdir(parents=True)
+    (folder / "config.json").write_text(json.dumps({
+        "meta": {"step": "OpenROAD.STAPostPNR"}, "STA_CORNERS": ["slow"]}))
+    (folder / "state_out.json").write_text(json.dumps({
+        "metrics": {"timing__setup__ws__corner:slow": 2.0}}))
+    (folder / "slow/sta.log").write_text("native timing report\n")
+    monkeypatch.setattr(librelane_contract, "post_pnr_timing_inputs", lambda *args: {
+        "liberties": [], "sta_netlist": "n.v", "sdc": "s.sdc", "spef": "s.spef"})
+
+    class Commands:
+        def run(self, argv):
+            return subprocess.CompletedProcess(argv, 0, "VIBEIC_UNIT 1e-9\n", "")
+
+    result = cdc_signoff.run(tmp_path, tmp_path, {}, [], {"DESIGN_NAME": "unit"}, Commands())
+    assert result["status"] == "MEASURED"
+    assert result["report"]["corner"] == "slow"
+    assert result["metrics"]["sdc_structure_disagreements"] == 0
+
+
 def test_crosscheck_classifies_with_the_sta_answers(tmp_path, monkeypatch):
     import subprocess
     import librelane_contract
