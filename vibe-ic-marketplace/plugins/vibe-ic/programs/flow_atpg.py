@@ -339,6 +339,20 @@ def transition(project, directory, *, state, config, canonical_report=True):
     return result
 
 
+def _stuck_at_status(returncode, data, valid):
+    """Row-74 verdict of fault_atpg_run: a declared target only sets Fault's
+    generation stop, so coverage below it is not a tool failure; a tool error is."""
+    below_target = valid and returncode == 1 and data.get("stuck_at_ge_target") is False
+    code = 0 if below_target else returncode
+    if returncode is None or returncode == 2 or returncode == 0 and not valid:
+        status = "NOT_MEASURED"
+    else:
+        status = "FAIL" if code else "PASS"
+    if data.get("atpg_exit") not in (None, 0):
+        status = "FAIL"
+    return status, code
+
+
 def stuck_at(project, directory, *, state, config):
     from flow_native_adapters import Commands
     from flow_dft_steps import replay, scan_intent
@@ -413,17 +427,11 @@ def stuck_at(project, directory, *, state, config):
     result = commands.result(metrics, [report] if report.is_file() else [],
         "Raw stuck-at fault coverage on the cut model is observed; the declared test-coverage target is "
         "judged on the production test set by the final test-pattern replay row.")
-    # A declared target only sets Fault's generation stop here; missing it is not a tool failure.
-    below_target = valid and process.returncode == 1 and data.get("stuck_at_ge_target") is False
-    if below_target:
-        result["exit_code"] = 0
-    missing = process is None or process.returncode == 2 or process.returncode == 0 and not valid
-    status = "NOT_MEASURED" if missing else "FAIL" if process.returncode and not below_target else "PASS"
-    if data.get("atpg_exit") not in (None, 0):
-        status = "FAIL"
+    status, code = _stuck_at_status(process.returncode if process else None, data, valid)
+    if process is not None and code != process.returncode:
+        result["exit_code"] = code
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
-                               "exit_code": 0 if below_target else process.returncode if process else None,
-                               "status": status}]
+                               "exit_code": code, "status": status}]
     before = time.perf_counter()
     try:
         if not state.get("odb") or not Path(str(state["odb"])).is_file():

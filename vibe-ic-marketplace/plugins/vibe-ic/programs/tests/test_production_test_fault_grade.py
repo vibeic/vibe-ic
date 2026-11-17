@@ -104,3 +104,33 @@ def test_bench_adds_one_fault_loop_to_the_stil_replay_bench(tmp_path):
     assert source.count("force ") == 4 and source.count("release ") == 2
     assert "fault = fault_first; fault <= fault_last" in source
     assert "hit_hard" in source and "STIL_REPLAY_MISMATCH" in source
+
+
+@pytest.mark.parametrize("returncode,data,valid,expected", [
+    (1, {"atpg_exit": 0, "stuck_at_ge_target": False}, True, ("PASS", 0)),   # below the target: observed only
+    (1, {"atpg_exit": 70}, False, ("FAIL", 1)),                              # a real tool failure still fails row 74
+    (0, {"atpg_exit": 0}, True, ("PASS", 0)),
+    (2, {}, False, ("NOT_MEASURED", 2)),
+    (None, {}, False, ("NOT_MEASURED", None)),
+])
+def test_row_74_fails_on_tool_errors_not_on_the_declared_target(returncode, data, valid, expected):
+    assert flow_atpg._stuck_at_status(returncode, data, valid) == expected
+
+
+def test_no_serial_stuck_at_stil_gives_no_production_metrics(tmp_path):
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    assert flow_atpg._production_test_grading(tmp_path, tmp_path, state={"nl": str(netlist)},
+                                              config={"DESIGN_NAME": "chip"}) == ({}, [], "")
+
+
+def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_path, monkeypatch):
+    import flow_engine as engine
+    monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
+                        lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
+                                                  "limit": {"min": 98.0}, "source": {"file": "doc", "line": 1}}])
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "final_test_pattern_replay")
+    native = engine.ToolResult(True, 0, {"final_pattern_good_machine_errors": 0}, native_steps=[{
+        "name": "TestPatternReplay", "ran": True, "exit_code": 0, "status": "PASS"}])
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {"requires_dft": True}, elapsed=0)
+    assert result["status"] == "NOT_MEASURED"
