@@ -219,6 +219,29 @@ def test_public_runner_copies_native_reports_and_rewrites_paths_before_cleanup(r
     assert all(not path.exists() for path in temporary)
 
 
+def test_published_tcl_script_names_the_published_files(root, tmp_path, monkeypatch):
+    import flow_engine as engine
+    project = tmp_path / "project"
+    project.mkdir()
+    def command(current_project, directory, tool):
+        work = temp.current_run()
+        trace = work / "activity/case.vcd"
+        trace.parent.mkdir(parents=True)
+        trace.write_text("$enddefinitions $end\n")
+        script = work / "power.tcl"
+        script.write_text("read_vcd -scope {tb/dut} {" + str(trace) + "}\nreport_power\n")
+        return engine.ToolResult(True, 0, reports=[str(script)])
+    monkeypatch.setattr(engine, "command_tool", command)
+    row = {"name": "unit", "title": "Unit", "when": "always", "legacy_id": {},
+           "tool": {"kind": "command", "argv": ["neutral"]}, "checks": []}
+    route = {"entry_step": "unit", "verify_through": "unit", "delivery_target": "rtl", "input_contract": "structured"}
+    result = engine.run(project, table={"steps": [row]}, route=route)
+    script = Path(result["steps"][0]["reports"][0])
+    trace = re.search(r"\{([^{}]*case\.vcd)\}", script.read_text()).group(1)
+    assert Path(trace).is_relative_to(project / "reports/native")
+    assert Path(trace).is_file()
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_mcp_bridge_owns_and_cleans_its_execution_on_exit(root, fails):
     if not __import__("shutil").which("node"):
