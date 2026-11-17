@@ -383,14 +383,16 @@ def liberty_logic(liberty_paths):
         for cell in ([library] if library.id == "cell" else library.children):
             if cell.id != "cell":
                 continue
-            inputs, outputs, texts, functions = set(), set(), [], {}
+            inputs, outputs, texts, functions, pin_texts, groups = set(), set(), [], {}, {}, []
             stack = list(cell.children)
             while stack:
                 node = stack.pop()
                 if node.id in ("bus", "bundle", "ff", "latch", "statetable"):
                     stack.extend(node.children)
-                    if node.id != "bus" and node.id != "bundle":
-                        texts += [str(attr.value) for attr in node.children if hasattr(attr, "value")]
+                    if node.id not in ("bus", "bundle"):
+                        group = [str(attr.value) for attr in node.children if hasattr(attr, "value")]
+                        texts += group
+                        groups.append(({str(arg).strip('"') for arg in node.args}, group))
                     continue
                 if node.id != "pin":
                     continue
@@ -401,15 +403,34 @@ def liberty_logic(liberty_paths):
                 for key in ("function", "three_state"):
                     if key in attrs:
                         texts.append(attrs[key])
+                        pin_texts.setdefault(name, []).append(attrs[key])
                 if "function" in attrs:
                     functions[name] = attrs["function"].strip()
-            read = {token for text in texts for token in re.findall(r"[A-Za-z_]\w*", text)}
+            tokens = lambda items: {token for text in items for token in re.findall(r"[A-Za-z_]\w*", text)}
+            read = tokens(texts)
+            reads = {}
+            for pin in outputs:
+                if pin not in pin_texts:
+                    reads[pin] = set(inputs)          # no function: assume it may read every input
+                    continue
+                found = tokens(pin_texts[pin])
+                for state, group in groups:           # a flip-flop or latch output reads its group's pins
+                    if found & state:
+                        found |= tokens(group)
+                reads[pin] = found & inputs
             cells[str(cell.args[0]).strip('"')] = {
                 "outputs": outputs,
                 "constant_outputs": {pin: int(text) for pin, text in functions.items() if text in ("0", "1")},
                 "buffer_outputs": {pin: text for pin, text in functions.items() if text in inputs},
-                "unread_inputs": inputs - read}
+                "unread_inputs": inputs - read,
+                "reads": reads}
     return cells
+
+
+def _reads(info, output, pin):
+    """Whether the Liberty function of `output` reads input `pin` (unknown: assume it does)."""
+    reads = info.get("reads")
+    return reads is None or output not in reads or pin in reads[output]
 
 
 def structural_classes(netlist_text, top, faults, logic, chain_cells):
@@ -464,13 +485,14 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
             if name in chain:
                 continue
             info = logic.get(cell, {})
-            if not any(pins[name].get(out) in observable for out in info.get("outputs", ())):
-                continue
-            for pin, net in pins[name].items():
-                if (pin not in info.get("outputs", ()) and pin not in info.get("unread_inputs", ())
-                        and net not in observable):
-                    observable.add(net)
-                    changed = True
+            for out in info.get("outputs", ()):
+                if pins[name].get(out) not in observable:
+                    continue
+                for pin, net in pins[name].items():
+                    if (pin not in info.get("outputs", ()) and pin not in info.get("unread_inputs", ())
+                            and _reads(info, out, pin) and net not in observable):
+                        observable.add(net)
+                        changed = True
 
     def unread_load(item):
         name, pin = item
@@ -496,7 +518,8 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
         elif is_output and net not in observable:
             verdict = "unobservable"
         elif (not is_output and instance not in chain
-              and not any(pins[instance].get(out) in observable for out in info.get("outputs", ()))):
+              and not any(pins[instance].get(out) in observable and _reads(info, out, pin)
+                          for out in info.get("outputs", ()))):
             verdict = "unobservable"
         classes[fault] = verdict
     return classes

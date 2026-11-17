@@ -293,3 +293,39 @@ def test_branch_wired_netlist_compiles_and_grades_in_icarus(tmp_path):
     detected = set(report["classes"]["detected"])
     assert {"g0.A1 sa0", "g0.A1 sa1", "b1.I sa0", "a sa0"} <= detected
     assert "g1.A2 sa1" not in detected                                   # pin tied to 1, stuck at 1
+
+
+def test_an_input_read_only_by_an_unloaded_output_is_unobservable():
+    netlist = """module chip (a, en, oe, p);
+  input a;
+  input en;
+  input oe;
+  inout p;
+  BIDI pd (.A(a), .OE(oe), .IE(en), .PAD(p), .Y(unused));
+endmodule
+"""
+    logic = {"BIDI": {"outputs": {"PAD", "Y"}, "constant_outputs": {}, "buffer_outputs": {}, "unread_inputs": set(),
+                      "reads": {"PAD": {"A", "OE"}, "Y": {"IE"}}}}
+    classes = grader.structural_classes(netlist, "chip", ["pd.IE sa1", "pd.A sa0", "pd.OE sa0"], logic, [])
+    assert classes["pd.IE sa1"] == "unobservable"     # read only by Y, and Y has no load
+    assert classes["pd.A sa0"] is None and classes["pd.OE sa0"] is None
+    without = {"BIDI": {key: value for key, value in logic["BIDI"].items() if key != "reads"}}
+    assert grader.structural_classes(netlist, "chip", ["pd.IE sa1"], without, [])["pd.IE sa1"] is None
+
+
+def test_flip_flop_outputs_read_their_group_pins(tmp_path):
+    pytest.importorskip("libparse")
+    lib = tmp_path / "cells.lib"
+    lib.write_text("""library (t) {
+  cell (DFF) {
+    ff ("IQ", "IQN") { clocked_on : "CLK"; next_state : "D"; clear : "!RN"; }
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RN) { direction : input; }
+    pin (SPARE) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+}
+""")
+    reads = grader.liberty_logic([lib])["DFF"]["reads"]["Q"]
+    assert reads == {"CLK", "D", "RN"}
