@@ -1,0 +1,36 @@
+{
+  "scope": "Handoff rules each shuttle provider publishes for the submitted stream. Only these values are limits; every other handoff item is reported as an observation.",
+  "providers": {
+    "ihp": {
+      "name": "IHP Open-Silicon MPW (SG13G2 / SG13CMOS5L)",
+      "precheck": "IHP Open PDK run_drc.py --minimum_drc",
+      "sources": [
+        "https://github.com/IHP-GmbH/Open-Silicon-MPW/blob/cadc8a0f9e65e099188ec60bcb09f7e95fa79dea/IP-development-steps.md#checklist",
+        "https://github.com/IHP-GmbH/Open-Silicon-MPW/blob/cadc8a0f9e65e099188ec60bcb09f7e95fa79dea/fig/klayout_save.png",
+        "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/main/ihp-sg13g2/libs.tech/klayout/tech/drc/docs/precheck_rules.md"
+      ],
+      "checklist": [
+        {"item": 1, "text": "A seal ring must be present.", "covered_by": "step 86 seal ring and the provider minimum DRC (Seal.l, Seal.n)"},
+        {"item": 2, "text": "Filler cells must be generated and included.", "covered_by": "step 87 fill and the provider minimum DRC density rules"},
+        {"item": 3, "text": "The layout must be DRC clean, including the minimal rules.", "covered_by": "provider minimum DRC (this step)"},
+        {"item": 4, "text": "The layout must be LVS clean against the final netlist.", "covered_by": "step 89 LVS"},
+        {"item": 5, "text": "The final release must be saved using the documented KLayout options.", "covered_by": "handoff lint (this step)"}
+      ],
+      "limits": {
+        "stream_format": "GDS2",
+        "database_unit_um": 0.001,
+        "max_vertices": 8000,
+        "pcell_context_info": false,
+        "zero_length_paths": 0
+      }
+    },
+    "chipfoundry": {
+      "name": "ChipFoundry chipIgnite (Caravel harness, SKY130 / GF180MCU)",
+      "precheck": "cf-precheck",
+      "sources": [
+        "https://github.com/chipfoundry/cf-precheck/tree/9ed31213395308360e6cfb21481279d3233e3ec6"
+      ],
+      "limits": {}
+    }
+  }
+}

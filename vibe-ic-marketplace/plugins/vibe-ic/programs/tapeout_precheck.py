@@ -1140,11 +1140,23 @@ def _seal_frame(project: Path, gds, geometry: dict, deliverable) -> dict:
 def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dict:
     import shutil
     import vibeic_temp as tempfile
-    from die_finishing_gen import provider_target
+    from die_finishing_gen import provider_declaration, provider_target
     from flow_native_adapters import Commands, container_cpus
+    import provider_native_precheck
 
     result = {"check": "operator_precheck", "name": "Provider precheck",
               "status": "NOT_MEASURED", "ran": False, "exit_code": None}
+    try:
+        declared = provider_declaration(project)
+    except (OSError, ValueError) as exc:
+        return {**result, "detail": str(exc)}
+    if declared is not None and provider_native_precheck.applies(declared["provider"]):
+        final = Path(gds) if gds is not None else None
+        if final is not None and not final.is_absolute():
+            final = project / final
+        if final is None or not final.is_file():
+            return {**result, "detail": "The final native GDS is unavailable."}
+        return provider_native_precheck.run(declared["provider"], final, config, directory)
     try:
         profile = provider_target(project)
     except (OSError, ValueError) as exc:

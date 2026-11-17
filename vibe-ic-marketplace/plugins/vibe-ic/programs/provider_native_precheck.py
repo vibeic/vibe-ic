@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""The declared shuttle provider's own precheck for IHP and ChipFoundry.
+
+wafer.space keeps its packaged gf180mcu-precheck path in tapeout_precheck.
+IHP: the IHP Open PDK's run_drc.py --minimum_drc, the rule set IHP rejects
+on; its exit code is the verdict. ChipFoundry: cf-precheck on the final
+stream, staged under its own top-cell name; its exit code is the verdict
+(it refuses a stream that is not one of its Caravel harness wrappers).
+The handoff lint then compares the stream with the provider's published
+handoff values (handoff_lint.py).
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import sys
+
+import handoff_lint
+
+
+def _status(process) -> str:
+    if process is None or process.returncode < 0:
+        return "NOT_MEASURED"
+    return "PASS" if process.returncode == 0 else "FAIL"
+
+
+def _ihp(gds, top, config, out, commands):
+    pdk, root = str(config.get("PDK") or ""), config.get("PDK_ROOT")
+    script = Path(root or "/nonexistent") / pdk / "libs.tech/klayout/tech/drc/run_drc.py"
+    if not pdk.startswith("ihp-") or not script.is_file():
+        return {"status": "NOT_MEASURED", "name": "IHP minimum DRC",
+                "detail": f"IHP publishes its minimum DRC for the IHP SG13 PDKs; {script} is unavailable."}
+    from flow_native_adapters import container_cpus
+    argv = [sys.executable, str(script), f"--path={gds}", f"--run_dir={out}",
+            "--minimum_drc", f"--mp={container_cpus()}"]
+    if top:
+        argv.append(f"--topcell={top}")
+    process = commands.run(argv)
+    return {"status": _status(process), "name": "IHP minimum DRC (run_drc.py --minimum_drc)",
+            "command": argv, "exit_code": process.returncode if process else None}
+
+
+def _chipfoundry(gds, top, config, out, commands):
+    command = shutil.which("cf-precheck")
+    golden = os.environ.get("GOLDEN_CARAVEL")
+    if golden is None and command is not None:
+        golden = str(Path(command).resolve().parent.parent / "share/cf-precheck/caravel")
+    pdk = Path(config.get("PDK_ROOT") or "/nonexistent") / str(config.get("PDK") or "")
+    if command is None or not golden or not Path(golden).is_dir() or not pdk.is_dir():
+        return {"status": "NOT_MEASURED", "name": "cf-precheck",
+                "detail": f"cf-precheck, its golden Caravel root or the PDK is unavailable "
+                          f"(command={command}, caravel={golden}, pdk={pdk})."}
+    project = out / "project"
+    (project / "gds").mkdir(parents=True, exist_ok=True)
+    staged = project / "gds" / f"{top or Path(gds).stem}.gds"
+    staged.unlink(missing_ok=True)
+    staged.symlink_to(Path(gds).resolve())
+    argv = [command, "-i", str(project), "-p", str(pdk), "-c", str(golden),
+            "-o", str(out / "results")]
+    process = commands.run(argv)
+    return {"status": _status(process), "name": "cf-precheck", "command": argv,
+            "exit_code": process.returncode if process else None,
+            "results": str(project / ".cf/project.json")}
+
+
+RUNNERS = {"ihp": _ihp, "chipfoundry": _chipfoundry}
+
+
+def applies(provider) -> bool:
+    return handoff_lint.provider_key(provider) in RUNNERS
+
+
+def run(provider, gds, config, directory) -> dict:
+    from flow_native_adapters import Commands, container_cpus
+    key = handoff_lint.provider_key(provider)
+    out = Path(directory) / f"provider_{key}"
+    out.mkdir(parents=True, exist_ok=True)
+    commands = Commands(out)
+    top = config.get("DESIGN_NAME")
+    precheck = RUNNERS[key](Path(gds), top, config, out / "precheck", commands)
+    lint_argv = [sys.executable, str(Path(handoff_lint.__file__).resolve()), "--gds", str(gds),
+                 "--provider", key, "--pdk-root", str(config.get("PDK_ROOT") or ""),
+                 "--pdk", str(config.get("PDK") or ""), "--out", str(out / "handoff_lint"),
+                 "--threads", str(container_cpus())] + (["--top", str(top)] if top else [])
+    linted = commands.run(lint_argv)
+    lint_status = ("NOT_MEASURED" if linted is None or linted.returncode not in (0, 1)
+                   else "PASS" if linted.returncode == 0 else "FAIL")
+    statuses = [precheck["status"], lint_status]
+    status = "FAIL" if "FAIL" in statuses else "PASS" if all(s == "PASS" for s in statuses) else "NOT_MEASURED"
+    return {"check": "operator_precheck", "name": f"{key} provider precheck", "status": status,
+            "ran": bool(commands.records), "exit_code": next(
+                (r["exit_code"] for r in commands.records if r["exit_code"]), 0) if commands.records else None,
+            "provider": provider, "precheck": precheck,
+            "handoff_lint": {"status": lint_status, "report": str(out / "handoff_lint/handoff_lint.json")},
+            "reports": str(out), "commands": commands.records, "tool_seconds": commands.seconds}
