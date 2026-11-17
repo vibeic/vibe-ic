@@ -8,7 +8,8 @@ Metal opens use rectilinear minimal-break generators between facing edges,
 following Papadopoulou, ISPD 2000, sections 2 and 5:
 https://www.inf.usi.ch/faculty/papadopoulou/publications/ispd00.pdf
 This geometric open model ignores redundant electrical paths and non-conducting
-branches. Non-rectilinear metal opens are disclosed as NOT_MEASURED.
+branches. Nonrectangular metal opens are disclosed as NOT_MEASURED: facing-edge
+generators alone do not cover corner and branch generators.
 
 CAA_GDS, CAA_CONFIG, CAA_OUT and optional CAA_CELL select the inputs/output.
 Config supplies metals [{name,layer}], vias [{name,layer,bottom,top}], and
@@ -171,16 +172,18 @@ def run(gds, cfg, cell_name=None):
     for layer in cfg['metals']:
         name = layer['name']
         generators, diagonal = _break_generators(pya, regions[name], math.ceil(diameters[-1] / dbu))
+        nonrectangular = sum(not polygon.is_box() for polygon in regions[name].each())
         short, opened = [], []
         for diameter in diameters:
             radius = int(round(diameter / (2 * dbu)))
             short.append((diameter, (_short_region(pya, nets[name], radius) & window).area() * dbu ** 2))
             opened.append((diameter, (_open_region(pya, generators, 2 * radius) & window).area() * dbu ** 2))
         rows.append(_observation(name, 'short', short, connected_nets=len(nets[name])))
-        if diagonal:
+        if nonrectangular:
             rows.append(dict(layer=name, defect_type='open', state='NOT_MEASURED',
-                             reason='non-rectilinear metal boundaries are outside the minimal-break model',
-                             non_rectilinear_edges=diagonal, weighted_critical_area_um2=None,
+                             reason='nonrectangular corner and branch generators are outside the facing-edge model',
+                             non_rectilinear_edges=diagonal, nonrectangular_polygons=nonrectangular,
+                             weighted_critical_area_um2=None,
                              observed_partial_weighted_critical_area_um2=inverse_cube_average(opened),
                              per_diameter=[dict(diameter_um=d, critical_area_um2=None,
                                                 observed_partial_critical_area_um2=a) for d, a in opened]))
