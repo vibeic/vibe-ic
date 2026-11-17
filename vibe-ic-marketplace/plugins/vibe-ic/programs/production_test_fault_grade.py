@@ -72,8 +72,9 @@ def fault_sites(netlist_text, top):
         if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
             continue
         instance = statement[2].lstrip("\\").strip()
-        for pin, _net in native._CONN_RE.findall(statement[3]):
-            sites.append(f"{instance}.{pin.lstrip(chr(92))}")
+        for pin, net in native._CONN_RE.findall(statement[3]):
+            if net.strip():   # an unconnected pin is not a connection
+                sites.append(f"{instance}.{pin.lstrip(chr(92))}")
     return ports, list(dict.fromkeys(sites))
 
 
@@ -105,13 +106,16 @@ def branch_netlist(netlist_text, top, logic):
                 return connection[0]
             wire = f"__pin_{len(branches)}"
             branches[f"{instance}.{pin}"] = wire
-            wires.append(f"wire {wire};\nassign {wire} = {net + ' ' if net.startswith(chr(92)) else net};")
+            wires.append((f"wire {wire};", f"assign {wire} = {net + ' ' if net.startswith(chr(92)) else net};"))
             return f".{connection[1]}({wire})"
         return statement[0][:statement.start(3) - statement.start(0)] + native._CONN_RE.sub(
             one, statement[3]) + statement[0][statement.end(3) - statement.start(0):]
 
     body = native._INSTANCE_STMT_RE.sub(rewire, body)
-    text = (netlist_text[:match.start(1)] + body + "\n".join(wires) + "\n" + netlist_text[match.end(1):])
+    # Icarus binds a name only after its declaration: declare the branch wires
+    # at the top of the module body, drive them at the end.
+    text = (netlist_text[:match.start(1)] + "\n" + "\n".join(declaration for declaration, _ in wires) + "\n"
+            + body + "\n".join(assign for _, assign in wires) + "\n" + netlist_text[match.end(1):])
     return text, branches
 
 

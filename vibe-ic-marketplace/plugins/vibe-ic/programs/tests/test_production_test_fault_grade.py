@@ -186,11 +186,11 @@ def test_pad_parametric_detections_credit_faults_the_scan_set_misses(tmp_path):
 
 
 def test_input_pins_are_graded_on_their_own_branch_wires():
-    text, branches = grader.branch_netlist(NETLIST.replace("(.I(t1)", "(.I(\\\\esc.net[3] )"), "chip", LOGIC)
+    text, branches = grader.branch_netlist(NETLIST.replace("(.I(t1)", "(.I(\\esc.net[3] )"), "chip", LOGIC)
     assert branches["g0.A1"] and branches["f0.SI"] and "pa.Y" not in branches and "g0.Z" not in branches
     wire = branches["g0.A1"]
     assert f".A1({wire})" in text and f"assign {wire} = ai;" in text
-    assert f"assign {branches['spare.I']} = \\\\esc.net[3] ;" in text   # escaped name keeps its terminating space
+    assert f"assign {branches['spare.I']} = \\esc.net[3] ;" in text   # escaped name keeps its terminating space
     assert grader._reference("g0.A1", [], branches) == f"dut.{wire}"
     assert grader._reference("g0.Z", [], branches) == "dut.g0.Z"
 
@@ -228,3 +228,59 @@ def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured
     assert metrics == {"production_test_contradictions": 1}
     report = json.loads((tmp_path / "replay/run/stuck_at/serial/production_test_grade/production_test_grade.json").read_text())
     assert report["contradictions"] == [named]
+
+
+COMPILE_MODELS = """`timescale 1ns/1ps
+module BUF(input I, output Z); assign Z = I; endmodule
+module AND2(input A1, input A2, output Z); assign Z = A1 & A2; endmodule
+module BIDI(input A, input OE, inout PAD); assign PAD = OE ? A : 1'bz; endmodule
+module TIEH(output Z); assign Z = 1'b1; endmodule
+"""
+
+COMPILE_NETLIST = """module chip (a, x, y, p);
+  input a;
+  input [1:0] x;
+  output y;
+  inout p;
+  wire \\esc.n[3] ;
+  wire [1:0] bus;
+  wire n1, hi, dang;
+  BUF b0 (.I(a), .Z(\\esc.n[3] ));
+  BUF b1 (.I(x[1]), .Z(bus[0]));
+  AND2 g0 (.A1(\\esc.n[3] ), .A2(bus[0]), .Z(n1));
+  TIEH t0 (.Z(hi));
+  AND2 g1 (.A1(n1), .A2(1'b1), .Z(y));
+  BUF b2 (.I(), .Z(dang));
+  BIDI pd (.A(n1), .OE(hi), .PAD(p));
+endmodule
+"""
+
+COMPILE_LOGIC = {"BUF": {"outputs": {"Z"}}, "AND2": {"outputs": {"Z"}}, "BIDI": {"outputs": {"PAD"}},
+                 "TIEH": {"outputs": {"Z"}, "constant_outputs": {"Z": 1}}}
+
+
+def _cycle(a, x0, x1, y):
+    pins = [_pin("a", a, ("U" if a == "1" else "D", "'0ns'")), _pin("x[0]", x0, ("U" if x0 == "1" else "D", "'0ns'")),
+            _pin("x[1]", x1, ("U" if x1 == "1" else "D", "'0ns'")), _pin("y", y, (y, "'5ns'"))]
+    return {"period": "'10ns'", "pins": pins}
+
+
+def test_branch_wired_netlist_compiles_and_grades_in_icarus(tmp_path):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(COMPILE_MODELS)
+    (tmp_path / "chip.v").write_text(COMPILE_NETLIST)
+    native = {"signals": [{"name": '"a"', "role": "In"}, {"name": '"x[0]"', "role": "In"},
+                          {"name": '"x[1]"', "role": "In"}, {"name": '"y"', "role": "Out"}],
+              "cycles": [_cycle("1", "0", "1", "H"), _cycle("0", "0", "1", "L"), _cycle("1", "0", "0", "L"),
+                         _cycle("1", "1", "1", "H")]}
+    (tmp_path / "patterns.json").write_text(json.dumps(native))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                          tmp_path / "work", jobs=2, logic=COMPILE_LOGIC)
+    assert report["compile_exit"] == 0, (tmp_path / "work/compile.log").read_text()
+    assert report["status"] == "PASS" and report["fault_free"]["mismatches"] == 0
+    assert "b2.I sa0" not in report["classes"]["detected"] + report["classes"]["undetected"]   # unconnected pin
+    detected = set(report["classes"]["detected"])
+    assert {"g0.A1 sa0", "g0.A1 sa1", "b1.I sa0", "a sa0"} <= detected
+    assert "g1.A2 sa1" not in detected                                   # pin tied to 1, stuck at 1
