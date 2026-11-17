@@ -4904,6 +4904,7 @@
           "KLayout.DRC",
           "Checker.MagicDRC",
           "Checker.KLayoutDRC",
+          "VibeIC.WellSoftConnections",
           "Magic.SpiceExtraction",
           "Checker.IllegalOverlap",
           "Netgen.LVS",
@@ -4911,7 +4912,8 @@
           "VibeIC.BondPadGuidelines"
         ],
         "imports": [
-          "flow_manual_guidelines"
+          "flow_manual_guidelines",
+          "flow_ic_checks"
         ]
       },
       "checks": [
@@ -4982,6 +4984,30 @@
           "enabled_by": "ERROR_ON_LVS_ERROR",
           "enabled_default": true,
           "when": "otherwise"
+        },
+        {
+          "metric": "klayout__soft_connection_error__count",
+          "operator": "==",
+          "limit": 0,
+          "unit": "count",
+          "when": "otherwise",
+          "source": {
+            "file": "programs/flow_ic_checks.py",
+            "note": "KLayout fork lvs-softcheck runs the PDK's own GF180 LVS extraction with native well and substrate soft connections; each native soft-connection-check Error is a set of taps of one net joined only through a well or the substrate. Acceptance is zero native Errors."
+          },
+          "missing": "The soft-connection engine supports only the GF180 LVS deck; other PDKs are NOT_MEASURED."
+        },
+        {
+          "metric": "klayout__extraction_error__count",
+          "operator": "==",
+          "limit": 0,
+          "unit": "count",
+          "when": "otherwise",
+          "source": {
+            "file": "programs/flow_ic_checks.py",
+            "note": "All native Error-severity entries the same GF180 soft-connection extraction logs, including the soft-connection Errors."
+          },
+          "missing": "The soft-connection engine supports only the GF180 LVS deck; other PDKs are NOT_MEASURED."
         }
       ],
       "legacy_id": {
@@ -4997,6 +5023,14 @@
         "basis": "engineering mapping of published practice, not a universal provider requirement"
       },
       "observations": [
+        {
+          "metric": "floating_wells",
+          "native_metrics": [
+            "klayout__floating_well__count"
+          ],
+          "limit": null,
+          "reason": "Merged n-well and deep n-well regions with no tap, from the same native GF180 soft-connection run. An observation only: the engine does not grade it."
+        },
         {
           "metric": "bond_pad_wedge",
           "native_metrics": [

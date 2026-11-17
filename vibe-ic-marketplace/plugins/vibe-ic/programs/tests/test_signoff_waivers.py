@@ -158,7 +158,8 @@ def test_step_89_keeps_native_failure_and_waives_only_complete_drc(tmp_path, cha
     waiver.write_json(tmp_path / 'input/waiver_register.json', {'waivers': [approved]} if change != 'clean' else {'waivers': []})
     metrics = {'klayout__drc_error__count': 0 if change == 'clean' else 2 if change == 'mixed' else 1,
                'magic__drc_error__count': 0, 'magic__illegal_overlap__count': 0,
-               'design__lvs_error__count': 1 if change == 'lvs' else 0}
+               'design__lvs_error__count': 1 if change == 'lvs' else 0,
+               'klayout__soft_connection_error__count': 0, 'klayout__extraction_error__count': 0}
     native = engine.ToolResult(True, 0 if change == 'clean' else 1, metrics,
         native_steps=[{'name': 'Checker.KLayoutDRC', 'ran': True,
                        'exit_code': 0 if change == 'clean' else 1, 'status': 'PASS' if change == 'clean' else 'FAIL'}])
@@ -313,7 +314,8 @@ def test_aggregate_preserves_native_pass_and_revalidates_cached_waivers(tmp_path
         row['when'] = 'always'
     native = engine.ToolResult(True, 1,
         {'klayout__drc_error__count': 1, 'magic__drc_error__count': 0,
-         'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0},
+         'magic__illegal_overlap__count': 0, 'design__lvs_error__count': 0,
+         'klayout__soft_connection_error__count': 0, 'klayout__extraction_error__count': 0},
         native_steps=[{'name': 'Checker.KLayoutDRC', 'status': 'FAIL', 'ran': True, 'exit_code': 1}])
     def measured(*args):
         native_project(tmp_path)
