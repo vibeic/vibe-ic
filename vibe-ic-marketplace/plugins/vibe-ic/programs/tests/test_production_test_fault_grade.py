@@ -375,3 +375,33 @@ def test_liberty_marks_clear_and_preset_pins_asynchronous(tmp_path):
 }
 """)
     assert grader.liberty_logic([lib])["DFFRS"]["asynchronous_inputs"] == {"RN", "SETN"}
+
+
+def test_a_failed_grading_is_not_reported_as_a_missing_stil():
+    reason = flow_atpg._ungraded_reason({"production_test_grading_failed": 1})
+    assert "grading did not complete" in reason and "no serial" not in reason
+
+
+def test_a_simulator_signal_death_is_retried_once_and_named(tmp_path, monkeypatch):
+    calls = []
+
+    class Done:
+        def __init__(self, code, out):
+            self.returncode, self.stdout, self.stderr = code, out, ""
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "iverilog":
+            return Done(0, "")
+        first = int(argv[3].split("=")[1])
+        calls.append(first)
+        if first == -1:
+            return Done(0, "FAULT_GRADE -1 0 0 0 1 2 0\n")
+        return Done(-11, "")
+    monkeypatch.setattr(grader.subprocess, "run", fake_run)
+    monkeypatch.setattr(grader, "bench", lambda *args, **kwargs: ("", {"rows": 1, "times_ps": [0], "pin_names": [],
+                                                                       "preload_cycles": 0, "readback_strobes": 0}))
+    (tmp_path / "chip.v").write_text("module chip (a);\n  input a;\nendmodule\n")
+    (tmp_path / "p.json").write_text(json.dumps({"signals": [], "cycles": []}))
+    report = grader.grade(tmp_path / "chip.v", "chip", [], tmp_path / "p.json", tmp_path / "w", jobs=1)
+    assert report["status"] == "FAIL" and "exit -11 on faults 0-1" in report["detail"]
+    assert calls.count(0) == 2 and len(report["vvp_crashes"]) == 2

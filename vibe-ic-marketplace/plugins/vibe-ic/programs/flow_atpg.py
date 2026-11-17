@@ -827,9 +827,10 @@ def _production_test_grading(project, directory, *, state, config):
     report = grader.grade(simulated, config["DESIGN_NAME"], [*closure["files"], stub_file], expanded[0], work,
                           jobs=os.cpu_count() or 1, logic=logic)
     if report.get("status") != "PASS":
-        step.update(ran=True, exit_code=1, status="FAIL", detail=report.get("detail") or "Grading did not complete.")
+        step.update(ran=True, exit_code=1, status="FAIL",
+                    detail="Production test grading did not complete: " + (report.get("detail") or "no reason recorded."))
         (work / "production_test_grade.json").write_text(json.dumps(report, indent=1) + "\n")
-        return {}, [step], step["detail"]
+        return {"production_test_grading_failed": 1}, [step], step["detail"]
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     chain = [cell for item in native_cycles.get("scan_chains", []) for cell in item.get("cells", [])]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
@@ -878,6 +879,9 @@ def _production_test_grading(project, directory, *, state, config):
 
 def _ungraded_reason(metrics):
     """Why the declared stuck-at target has no production test coverage to judge."""
+    if metrics.get("production_test_grading_failed"):
+        return ("The production test set was graded, but the grading did not complete; see the "
+                "Icarus.ProductionTestFaultGrade step for the failing sub-step.")
     if metrics.get("production_test_contradictions"):
         return ("The production test set was graded, but detections contradict the netlist's undetectable "
                 "classes; no coverage is reported (see the grading step).")

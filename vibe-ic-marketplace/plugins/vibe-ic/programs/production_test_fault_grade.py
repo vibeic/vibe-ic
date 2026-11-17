@@ -303,11 +303,18 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["detail"] = "The grading bench did not compile; see compile.log."
         return report
 
+    crashes = []
+
     def run(span):
         first, last = span
-        process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
-                                 capture_output=True, text=True)
-        (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
+        for attempt in (1, 2):
+            process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={first}", f"+LAST={last}"],
+                                     capture_output=True, text=True)
+            (directory / f"vvp_{first}_{last}.log").write_text(process.stdout + process.stderr)
+            if process.returncode >= 0:
+                break
+            # The simulator died by a signal: run the same span once more, and keep the record.
+            crashes.append({"faults": [first, last], "attempt": attempt, "exit": process.returncode})
         return process.returncode, _GRADE_RE.findall(process.stdout)
 
     golden_exit, golden = run((-1, -1))
@@ -350,9 +357,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         else:
             classes["undetected"].append(name)
     detected = len(classes["detected"])
+    failed = [(span, code) for span, code in zip(spans, exits) if code]
     report.update({
-        "status": "PASS" if not missing and not any(exits) else "FAIL",
-        "vvp_exits": exits, "ungraded_faults": len(missing),
+        "status": "PASS" if not missing and not failed else "FAIL",
+        "vvp_exits": exits, "vvp_crashes": crashes, "ungraded_faults": len(missing),
+        **({"detail": "Icarus vvp did not finish: " + "; ".join(
+            f"exit {code} on faults {span[0]}-{span[1]}" for span, code in failed)
+            + f" (after one retry of any signal death); {len(missing)} faults ungraded."} if failed or missing else {}),
         "detected": detected, "possibly_detected": len(classes["possibly_detected"]),
         "undetected": len(classes["undetected"]),
         "fault_coverage_pct": 100.0 * detected / total if total else None,
