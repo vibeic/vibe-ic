@@ -77,6 +77,7 @@ def rebase(waveform, begin, end, destination):
                 break
     snapshot = {}
     started = False
+    ended = False
     with Path(destination).open('w') as output:
         output.write(''.join(header))
         for tick, updates in vcd_changes(Path(waveform), set(widths)):
@@ -96,3 +97,14 @@ def rebase(waveform, begin, end, destination):
             output.write(f'#{tick - begin}\n')
             for tag, value in updates.items():
                 output.write((value + tag if widths[tag] == 1 else 'b' + value + ' ' + tag) + '\n')
+            ended = tick == end
+        if end is not None:
+            if not started:
+                if snapshot.keys() != widths.keys():
+                    raise StepException('NOT_MEASURED: native VCD has no complete boundary snapshot')
+                output.write('#0\n$dumpvars\n')
+                for tag, value in snapshot.items():
+                    output.write((value + tag if widths[tag] == 1 else 'b' + value + ' ' + tag) + '\n')
+                output.write('$end\n')
+            if not ended:
+                output.write(f'#{end - begin}\n')

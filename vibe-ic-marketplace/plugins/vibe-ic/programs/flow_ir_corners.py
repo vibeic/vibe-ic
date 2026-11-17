@@ -13,7 +13,7 @@ from librelane.state import State
 from librelane.steps import Step, StepException
 from librelane.steps.openroad import IRDropReport
 
-from librelane_plugins.librelane_plugin_vibeic.ir_drop import TransientIR
+from librelane_plugins.librelane_plugin_vibeic.ir_drop import WindowedTransientIR as TransientIR
 
 
 def chip_pad_locations(step, state_in, root):
@@ -322,7 +322,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if percentage is not None and not result.metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
         result.metrics["dynamic_model"] = "transient"
         result.metrics["ir__drop__dynamic__worst__pct"] = percentage
-        result.detail += " dynamic_model=transient."
+        result.detail += (" dynamic_model=transient; worst of the native-power-selected windows,"
+                          " not a full-trace worst. Source intervals are in each corner's transient_ir.json.")
     elif percentage is not None:
         # No on-die decoupling capacitance is declared, so the solve is the
         # static drop times a constant: a bound, not a dynamic measurement.

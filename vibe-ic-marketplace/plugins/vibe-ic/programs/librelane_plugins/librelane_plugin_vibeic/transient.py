@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # vibe-ic programs
 NET_MARKER = "=== VIBEIC_TRANSIENT_NET "
 REF_MARKER = "=== VIBEIC_TRANSIENT_REF "
 _MARK_RE = re.compile(r"^=== VIBEIC_TRANSIENT_(NET|REF) (\S+)[ \t]*$", re.M)
+_WINDOW_RE = re.compile(r"^=== VIBEIC_TRANSIENT_WINDOW (\d+) ([0-9.eE+-]+)[ \t]*$", re.M)
 
 
 def transient_blocks(report: str) -> Dict[tuple, str]:
@@ -33,6 +34,34 @@ def transient_findings(report: str, nets: List[str], voltage: float,
                        period_ns: float, period_source: str,
                        decap_f: Optional[float] = None) -> Dict[str, Any]:
     import dynamic_ir_vectored_emit as dyn
+    windows = list(_WINDOW_RE.finditer(report))
+    if windows:
+        measured = []
+        for index, window in enumerate(windows):
+            end = windows[index + 1].start() if index + 1 < len(windows) else len(report)
+            row = transient_findings(report[window.end():end], nets, voltage,
+                                     float(window[2]), period_source, decap_f)
+            measured.append(dict(row, window_index=int(window[1])))
+        missing = [row for row in measured if row["verdict"] != "MEASURED"]
+        if missing:
+            return {"verdict": "NOT_MEASURED", "per_net": {}, "windows": measured,
+                    "reason": "A selected window has no complete native dynamic IR result."}
+        result = dict(max(measured, key=lambda row: row["worst_dynamic_drop_v"]))
+        result["per_net"] = {}
+        for net in nets:
+            winner = max(measured, key=lambda row: row["per_net"][net]["dynamic_drop_v"])
+            result["per_net"][net] = dict(winner["per_net"][net], window_index=winner["window_index"])
+        if result.get("decap_evidence"):
+            decap = dict(result["decap_evidence"], genuine=all(
+                row["decap"].get("genuine") is True for row in result["per_net"].values()))
+            peak = result["per_net"][result["power_net"]]
+            result.update(dyn.build_result(peak["dynamic_drop_v"] * 1000, voltage,
+                peak["static_drop_v"] * 1000 if peak["static_drop_v"] is not None else None,
+                peak["ratio"], None, result["power_net"], result["period_ns"], period_source,
+                result["steps"], result["timestep_s"], result["current_model"],
+                result["capacitance_model"], decap=decap))
+        result["windows"] = measured
+        return result
     blocks = transient_blocks(report)
     per_net: Dict[str, Dict[str, Any]] = {}
     missing: List[str] = []

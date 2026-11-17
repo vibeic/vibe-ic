@@ -5,6 +5,7 @@ allocation can be excluded for the native SPICE current producer.
 """
 from decimal import Decimal
 from pathlib import Path
+from bisect import bisect_left, bisect_right
 import json
 import gzip
 import math
@@ -154,7 +155,18 @@ def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination, *, excl
             return window_power_tcl(refined, scope, voltage, period_ns, steps, destination,
                                     exclude_instances=exclude_instances)
         boundaries[index] = boundary
-    windows = " ".join(f"{begin} {end}" for begin, end in zip(boundaries, boundaries[1:]))
+    times = sorted(timestamps)
+    groups = []
+    for begin, end in zip(boundaries, boundaries[1:]):
+        idle = bisect_right(times, end) == bisect_left(times, begin)
+        width = end - begin
+        if idle and groups and groups[-1][3:] == [True, width]:
+            groups[-1][1] = end
+            groups[-1][2] += 1
+        else:
+            groups.append([begin, end, 1, idle, width])
+    windows = " ".join(f"{begin} {end}" for begin, end, *_ in groups)
+    spans = " ".join(str(row[2]) for row in groups)
     quote = TclUtils.escape
     excluded = " ".join(quote(name) for name in exclude_instances)
     exclude_command = f"    if {{$name in {{{excluded}}}}} {{continue}}\n" if excluded else ""
@@ -162,6 +174,7 @@ def window_power_tcl(vcd, scope, voltage, period_ns, steps, destination, *, excl
 read_vcd -scope {quote(scope)} {quote(str(vcd))}
 report_activity_annotation -report_annotated
 set profile_instances {{}}
+set energy {{}}
 set scene [sta::cmd_scene]
 set ::env(_VIBEIC_ACTIVITY_PERIOD) [sta::time_sta_ui [expr {{{last} * {tick_s}}}]]
 set native_dt [expr {{[sta::time_ui_sta $::env(_VIBEIC_ACTIVITY_PERIOD)] / {count}}}]
@@ -172,6 +185,7 @@ foreach inst [sta::network_leaf_instances] {{
     set name [get_full_name $inst]
 {exclude_command}    set power [lindex [sta::instance_power $inst $scene] 3]
     set outputs [get_pins -of_objects [get_cells $name] -filter {{direction == output || direction == inout}}]
+    dict set energy $name 0.0
     if {{$power != 0.0 || [llength $outputs]}} {{
         set db_inst [[ord::get_db_block] findInst $name]
         set pg_only [expr {{$db_inst ne "NULL"}}]
@@ -190,21 +204,25 @@ foreach inst [sta::network_leaf_instances] {{
             continue
         }}
         lappend profile_instances $inst
-        dict set energy $name 0.0
+    }} else {{
+        puts $currents [format "%s 0 %.17g 0" $name $native_end]
     }}
 }}
 set pending {{}}
 set index 0
+set group_index 0
+set spans {{{spans}}}
 foreach {{begin end}} {{{windows}}} {{
+    set span [lindex $spans $group_index]
     read_vcd -scope {quote(scope)} -begin_time $begin -end_time $end {quote(str(vcd))}
     set begin_s [expr {{$index * $native_dt}}]
-    set end_s [expr {{($index + 1) * $native_dt}}]
+    set end_s [expr {{($index + $span) * $native_dt}}]
     set raw_dt [expr {{($end - $begin) * {tick_s}}}]
     foreach inst $profile_instances {{
         set name [get_full_name $inst]
         set watts [lindex [sta::instance_power $inst $scene] 3]
         set joules [expr {{$watts * $raw_dt}}]
-        set sampled_watts [expr {{$joules / $native_dt}}]
+        set sampled_watts [expr {{$joules / ($span * $native_dt)}}]
         if {{[dict exists $pending $name]}} {{
             lassign [dict get $pending $name] start previous
             if {{$sampled_watts != $previous}} {{
@@ -216,7 +234,8 @@ foreach {{begin end}} {{{windows}}} {{
         }}
         dict set energy $name [expr {{[dict get $energy $name] + $joules}}]
     }}
-    incr index
+    incr index $span
+    incr group_index
 }}
 dict for {{name window}} $pending {{
     lassign $window start watts
@@ -230,6 +249,7 @@ dict for {{name joules}} $energy {{
 close $means
 """
     return script, {"duration_s": str(last * tick_s), "windows": count,
+                    "power_intervals": len(groups),
                     "steps_per_period": steps, "clock_period_ns": period_ns, "scope": scope,
                     "model": "OpenSTA Liberty power per VCD time window"}
 

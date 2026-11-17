@@ -64,3 +64,24 @@ def test_no_finer_standard_precision_is_explicitly_unmeasured(tmp_path):
     original = waveform(tmp_path / 'activity.vcd', 1, 'fs')
     with pytest.raises(StepException, match='NOT_MEASURED:.*no finer standard'):
         window_power_tcl(original, 'unit/dut', 1.8, Decimal('0.001'), 100, tmp_path)
+
+
+def test_idle_intervals_keep_every_grid_step_with_fewer_native_power_queries(tmp_path):
+    original=waveform(tmp_path/'idle.vcd',dense=False)
+    script,profile=window_power_tcl(original,'unit/dut',1.8,1,100,tmp_path)
+    assert profile['windows']==8
+    assert profile['power_intervals']==3
+    spans=list(map(int,re.search(r'set spans \{([^}]+)\}',script)[1].split()))
+    assert sum(spans)==profile['windows']
+    assert spans==[1,6,1]
+
+
+def test_idle_rounding_widths_are_not_averaged_between_native_grid_steps(tmp_path):
+    original=waveform(tmp_path/'idle.vcd',dense=False)
+    original.write_text(original.read_text().replace('#80','#83'))
+    script,profile=window_power_tcl(original,'unit/dut',1.8,1,100,tmp_path)
+    cuts=list(map(int,re.search(r'foreach \{begin end\} \{([^}]+)\}',script)[1].split()))
+    spans=list(map(int,re.search(r'set spans \{([^}]+)\}',script)[1].split()))
+    assert sum(spans)==profile['windows']==9
+    assert cuts[0]==0 and cuts[-1]==83
+    assert all((end-begin)/span in (9,10) for begin,end,span in zip(cuts[::2],cuts[1::2],spans))

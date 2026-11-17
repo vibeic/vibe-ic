@@ -29,7 +29,7 @@ from .ir_rules import ir_findings
 from .transient import (transient_blocks, transient_findings, vectorless_bound_basis,
                         vectorless_bound_findings)
 
-__all__ = ["IRDropChecker", "TransientIR"]
+__all__ = ["IRDropChecker", "TransientIR", "WindowedTransientIR"]
 
 
 @Step.factory.register()
@@ -90,6 +90,8 @@ class TransientIR(OpenROADStep):
     the solve did not model as declared stays NOT_MEASURED.
     """
 
+    windowed = False
+
     id = "Vibeic.TransientIR"
     name = "vibe-ic Transient IR"
     long_name = "vibe-ic transient (dynamic) IR drop, OpenROAD PSM fork"
@@ -99,7 +101,7 @@ class TransientIR(OpenROADStep):
     config_vars = OpenROADStep.config_vars + [
         Variable("VIBEIC_ACTIVITY_MANIFEST", Optional[Path],
                  "Native gate-level activity.json with a passing VCD and DUT scope. "
-                 "When supplied, estimate instance currents with OpenSTA over the full trace."),
+                 "When supplied, solve native instance currents; Step79 selects power windows."),
         Variable("VSRC_LOC_FILES", Optional[Dict[str, Path]],
                  "Map of power and ground nets to PSM location files."),
         Variable("VIBEIC_PAD_SUPPLY_V", Optional[Decimal],
@@ -215,37 +217,63 @@ class TransientIR(OpenROADStep):
                         capacitance = measured.metrics["vibeic__on_die_capacitance__total"]
                     self.config = self.config.copy(VIBEIC_DECAP_CAP=capacitance)
                     env["VIBEIC_DECAP_CAP"] = str(capacitance)
+            if self.windowed:
+                from psm_window_select import rank_inputs, selected_activity
+                from .transient import BOUND_PERIODS
+                ranking_dir = Path(self.step_dir) / "window-ranking"
+                try:
+                    rank_env, rank_info = rank_inputs(waveform, activity["scope"], period, ranking_dir, context_periods=BOUND_PERIODS)
+                    WindowPowerRank(self.config, state_in).start(toolbox=self.toolbox,
+                        step_dir=str(ranking_dir), env={**env, **rank_env})
+                    selection = selected_activity(rank_info, ranking_dir)
+                except ValueError as exc:
+                    raise StepException(f"NOT_MEASURED: native power window selection: {exc}") from exc
+            else:
+                selection = {"windows": [{"index": None, "vcd": str(waveform)}]}
             steps = self.config.get("VIBEIC_TRANSIENT_STEPS")
             options = {"exclude_instances": pg_cells} if pg_cells else {}
-            profile_script, profile = window_power_tcl(
-                waveform, activity["scope"], float(voltage), period,
-                100 if steps is None else steps, Path(self.step_dir), **options)
-            if activity.get("analysis_interval"):
-                profile["analysis_interval"] = activity["analysis_interval"]
-            if pg_cells:
-                from psm_pg_current import characterize_currents, merge_current_tcl
-                from librelane.common import TclUtils
-                nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
-                files = characterize_currents(native_directory, pg_cells, dict(activity, vcd=str(waveform)),
-                    profile, nets, Path(self.step_dir) / "per_supply", float(voltage), self.run_subprocess)
-                merge_script, mapping = merge_current_tcl(files, Path(self.step_dir) / "instance-current.txt", self.step_dir)
-                profile_script += merge_script
-                env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(TclUtils.escape(item) for pair in mapping.items() for item in pair)
-                env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
-                    TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
-                profile["per_supply"] = files
-                profile["model"] = "OpenSTA Liberty window power with native per-supply SPICE charge for multi-supply cells"
-            producer = Path(self.step_dir) / "activity-current.tcl"
-            producer.write_text(profile_script)
-            (Path(self.step_dir) / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")
-            env["_VIBEIC_ACTIVITY_CURRENT_TCL"] = str(producer)
-            env["_VIBEIC_ACTIVITY_CURRENT_FILE"] = str(Path(self.step_dir) / "instance-current.txt")
-            env["_VIBEIC_ACTIVITY_MEAN_POWER"] = str(Path(self.step_dir) / "mean-power.tcl")
-            env["_VIBEIC_ACTIVITY_STEPS"] = str(profile["windows"])
-            period = Decimal(profile["duration_s"]) * Decimal("1e9")
-            period_source = ("input-declared operating VCD interval" if activity.get("analysis_interval")
-                             else "full gate-level VCD duration")
-            env["_VIBEIC_PERIOD"] = str(period)
+            settings = []
+            from librelane.common import TclUtils
+            for window in selection["windows"]:
+                window_dir = (Path(self.step_dir) if window["index"] is None
+                              else Path(self.step_dir) / f"window-{window['index']}")
+                window_dir.mkdir(exist_ok=True)
+                profile_script, profile = window_power_tcl(
+                    window["vcd"], activity["scope"], float(voltage), period,
+                    100 if steps is None else steps, window_dir, **options)
+                window_env = {
+                    "_VIBEIC_ACTIVITY_CURRENT_TCL": str(window_dir / "activity-current.tcl"),
+                    "_VIBEIC_ACTIVITY_CURRENT_FILE": str(window_dir / "instance-current.txt"),
+                    "_VIBEIC_ACTIVITY_MEAN_POWER": str(window_dir / "mean-power.tcl"),
+                    "_VIBEIC_ACTIVITY_STEPS": str(profile["windows"]),
+                    "_VIBEIC_PERIOD": str(Decimal(profile["duration_s"]) * Decimal("1e9"))}
+                if pg_cells:
+                    from psm_pg_current import characterize_currents, merge_current_tcl
+                    nets = [*(self.config.get("VDD_NETS") or []), *(self.config.get("GND_NETS") or [])]
+                    files = characterize_currents(native_directory, pg_cells,
+                        dict(activity, vcd=window["vcd"]), profile, nets,
+                        window_dir / "per_supply", float(voltage), self.run_subprocess)
+                    merge_script, mapping = merge_current_tcl(files, window_dir / "instance-current.txt", window_dir)
+                    profile_script += merge_script
+                    window_env["_VIBEIC_NET_CURRENT_FILES"] = " ".join(TclUtils.escape(item) for pair in mapping.items() for item in pair)
+                    window_env["_VIBEIC_NET_MEAN_POWER"] = " ".join(
+                        TclUtils.escape(item) for net, paths in files.items() for item in (net, paths["mean"]))
+                    profile["per_supply"] = files
+                (window_dir / "activity-current.tcl").write_text(profile_script)
+                (window_dir / "activity-current.json").write_text(json.dumps(profile, cls=GenericDictEncoder, indent=2) + "\n")
+                setting = window_dir / "settings.tcl"
+                setting.write_text("\n".join(f"set ::env({key}) {TclUtils.escape(value)}" for key, value in window_env.items()) + "\n")
+                settings.append(str(setting))
+            if self.windowed:
+                env["_VIBEIC_FULL_TRACE_MEAN_POWER"] = str(ranking_dir / "full-mean-power.tcl")
+                selection["mean_power_basis"] = "native OpenSTA full-trace mean; native per-supply SPICE interval overrides when present"
+                env["_VIBEIC_ACTIVITY_WINDOW_SETTINGS"] = " ".join(TclUtils.escape(path) for path in settings)
+                period_source = "selected native-power windows of the gate-level VCD"
+            else:
+                env.update(window_env)
+                period = Decimal(profile["duration_s"]) * Decimal("1e9")
+                period_source = "full gate-level VCD duration"
+
         else:
             # No trace at this corner: no dynamic measurement. Only the vectorless bound is
             # solved, on this corner's on-die capacitance, measured with another corner's
@@ -303,6 +331,9 @@ class TransientIR(OpenROADStep):
             doc = {"verdict": "NOT_MEASURED", "per_net": {}, "scaled_static_bound": False,
                    "reason": "no gate-level trace at this corner: a vectorless current profile is "
                              "not a dynamic measurement (the vectorless bound is reported instead)"}
+        if activity_file and self.windowed:
+            doc["window_selection"] = selection
+            doc["measurement_scope"] = "worst of solved windows; unselected intervals are not solved"
         bound_report = Path(self.step_dir) / "transient_ir_bound.rpt"
         doc["vectorless_bound"] = vectorless_bound_findings(
             bound, bound_report.read_text() if bound_report.is_file() else "", nets, doc,
@@ -328,3 +359,22 @@ class TransientIR(OpenROADStep):
         metrics["vibeic__ir_dynamic__pad_supply_v"] = Decimal(str(voltage))
         metrics["vibeic__ir_dynamic__liberty_v"] = Decimal(str(liberty_voltage))
         return views, metrics
+
+
+@Step.factory.register()
+class WindowedTransientIR(TransientIR):
+    """Step79's bounded measurement; full-profile consumers retain TransientIR."""
+    id = "Vibeic.WindowedTransientIR"
+    windowed = True
+
+
+class WindowPowerRank(OpenROADStep):
+    id = "Vibeic.IRWindowPowerRank"
+    name = "Native power window ranking"
+    long_name = name
+    inputs = TransientIR.inputs
+    outputs = []
+    config_vars = TransientIR.config_vars
+
+    def get_script_path(self):
+        return os.path.join(os.path.dirname(__file__), "ir_window_rank.tcl")
