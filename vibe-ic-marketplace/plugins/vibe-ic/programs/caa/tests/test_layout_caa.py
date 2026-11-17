@@ -99,6 +99,15 @@ def test_unlanded_cut_is_explicitly_not_measured(tmp_path):
     assert via['weighted_critical_area_um2'] is None
 
 
+def test_rectilinear_bend_does_not_claim_missing_corner_generators(tmp_path):
+    path = layout_file(tmp_path, 'bend', [(0, 0, 10, 1), (9, 0, 10, 10)])
+    opened = row(caa.run(path, CFG), 'm1', 'open')
+    assert opened['state'] == 'NOT_MEASURED'
+    assert opened['non_rectilinear_edges'] == 0
+    assert opened['nonrectangular_polygons'] == 1
+    assert opened['weighted_critical_area_um2'] is None
+
+
 def test_inverse_cube_is_normalized_on_finite_range():
     assert caa.inverse_cube_average([(1, 7), (2, 7), (3, 7)]) == pytest.approx(7)
     # A(d)=d gives integral(1/d^2)/integral(1/d^3)=1.5 on [1,3].
