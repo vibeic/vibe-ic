@@ -181,7 +181,7 @@ def test_native_per_net_lengths_reach_public_row(carrier, monkeypatch, lengths, 
     output.mkdir(parents=True)
     result = bridge.execute(project, output, {"step": name}, CapturedCommands(output))
     measured = engine.measure(row["checks"], result["metrics"], {},
-                              {"analog_physical": True}, project)
+                              {"analog_physical": True, "digital_physical": False}, project)
     route = next(item for item in measured if item["metric"] == "analog_sensitive_route_constraints")
     assert route["status"] == expected
     if expected != "NOT_MEASURED":
