@@ -17,6 +17,12 @@ STA reported (``timing__setup__ws__corner:*``), or the configured
 ``STA_CORNERS`` before STA has run. Without a declared range nothing is
 required here: the missing declaration is already reported by its signoff input.
 
+A design is timed only where every library it instantiates has foundry data:
+the required corners are the characterized in-range corners common to the
+libraries its netlist instantiates. A corner one of them lacks is left out of
+every native step's STA_CORNERS (``timeable_config``) and published as a
+"not timeable" observation naming that library, not as NOT_MEASURED.
+
 A corner where OpenSTA black-boxed cells because no Liberty defines them there
 (its own link warning, e.g. pad cells of an IO library not characterized at that
 corner) is not a timed corner: it is NOT_MEASURED, naming the cells and the
@@ -31,6 +37,7 @@ import gzip
 import json
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -75,6 +82,50 @@ def _cells(path: Path) -> frozenset:
         return frozenset(re.findall(rb'^\s*cell\s*\(\s*"?([^"\s)]+)', handle.read(), re.M))
 
 
+@lru_cache(maxsize=None)
+def _cell_names(path: str) -> frozenset:
+    return frozenset(name.decode() for name in _cells(Path(path)))
+
+
+@lru_cache(maxsize=8)
+def _instantiated(netlist: str, stamp: float) -> frozenset:
+    text = Path(netlist).read_text(errors="replace")
+    return frozenset(re.findall(r"^\s*([A-Za-z_][\w$]*)\s+(?:#\s*\([^;]*?\)\s*)?\\?[^\s(;]+\s*\(", text, re.M))
+
+
+def instantiated(netlist) -> frozenset:
+    """Module names the Verilog netlist instantiates."""
+    path = Path(str(netlist))
+    return _instantiated(str(path), path.stat().st_mtime) if path.is_file() else frozenset()
+
+
+def timeable_corners(config, netlist) -> list[str]:
+    """STA corners at which every library cell the netlist instantiates has a Liberty.
+
+    A corner where some instantiated cell's library maps no Liberty cannot be timed
+    (STA would black-box the cell); it is left out. Without a netlist the list is unchanged."""
+    from flow_power_basis import corner_libraries
+    corners = list(config.get("STA_CORNERS") or [])
+    used = instantiated(netlist) if netlist else frozenset()
+    if not used:
+        return corners
+    held = {corner: frozenset().union(*[_cell_names(str(path)) for path in corner_libraries(config, corner)
+                                        if Path(path).is_file()]) for corner in corners}
+    needed = used & frozenset().union(*held.values())
+    return [corner for corner in corners if needed <= held[corner]] or corners
+
+
+def timeable_config(config, state):
+    """The step's config with STA_CORNERS limited to the corners its State's netlist can be timed at."""
+    try:
+        from librelane.state import DesignFormat
+        netlist = state.get(DesignFormat.NETLIST)
+    except Exception:  # noqa: BLE001 - no State or no netlist: nothing to limit
+        return config
+    kept = timeable_corners(config, netlist)
+    return config if kept == list(config.get("STA_CORNERS") or []) else config.copy(STA_CORNERS=kept)
+
+
 def characterized(config: dict) -> dict[str, list[Path]]:
     """Per configured library: every Liberty file in its directory with the same cells, i.e. the
     same library characterized at another corner. Keyed by the configured file's name."""
@@ -109,16 +160,28 @@ def timed_corners(config: dict, metrics: dict) -> list[str]:
             if not metrics.get(BLACK_BOX + corner)]
 
 
-def black_box_report(directory: Path, config: dict, *, project: Path | None = None) -> dict:
-    """OpenSTA's own link warnings per corner: cells it black-boxed because no Liberty defines them."""
+INSTANTIATED = "timing__instantiated_libraries"
+
+
+def corner_report(directory: Path, config: dict, *, project: Path | None = None) -> dict:
+    """Which configured libraries the step's netlist instantiates, and OpenSTA's own link warnings
+    per corner: cells it black-boxed because no Liberty defines them."""
     metrics, reports = {}, []
+    try:
+        netlist = json.loads((Path(directory) / "state_in.json").read_text()).get("nl")
+    except (OSError, ValueError, AttributeError):
+        netlist = None
+    used = instantiated(netlist) if isinstance(netlist, str) else frozenset()
+    if used:
+        metrics[INSTANTIATED] = sorted(label for label, files in characterized(config).items()
+                                       if used & _cell_names(str(files[0])))
     for log in sorted(Path(directory).glob("*/sta.log")):
         modules = sorted(set(_BLACK_BOX.findall(log.read_text(errors="replace"))))
         if modules:
             metrics[BLACK_BOX + log.parent.name] = modules
             reports.append(str(log))
     detail = "; ".join(f"{key.split(':', 1)[1]}: OpenSTA black-boxed {len(value)} cell types"
-                       for key, value in metrics.items())
+                       for key, value in metrics.items() if key.startswith(BLACK_BOX))
     return {"metrics": metrics, "reports": reports, "detail": detail}
 
 
@@ -178,7 +241,10 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
     read = {Path(path) for corner in corners for path in corner_libraries(config, corner)}
     (vlo, vhi), (tlo, thi) = declared["voltage"], declared["temperature"]
     libraries = {}
+    used = (metrics or {}).get(INSTANTIATED)
     for library, files in characterized(config).items():
+        if used is not None and library not in used:
+            continue
         points = {}
         for path in files:
             pvt = liberty_pvt(path)
@@ -193,6 +259,17 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
                          "temperature_c": celsius, "in_declared_range": inside, "timed": entry["timed"],
                          "liberty": [str(path) for path in entry["files"]]})
         libraries[library] = rows
+    # A design is timed only where every library it instantiates has foundry data.
+    names = {library: Path(files[0]).parent.parent.name for library, files in characterized(config).items()}
+    inside = {library: {(row["voltage_v"], row["temperature_c"]) for row in rows if row["in_declared_range"]}
+              for library, rows in libraries.items()}
+    common = set.intersection(*inside.values()) if inside else set()
+    for library, rows in libraries.items():
+        for row in rows:
+            point = (row["voltage_v"], row["temperature_c"])
+            row["timeable"] = point in common
+            row["libraries_without"] = sorted({names[other] for other, points in inside.items()
+                                               if point not in points})
     return {"declared": declared, "timed_corners": corners, "libraries": libraries}
 
 
@@ -244,6 +321,15 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
         timed = [row["corner"] for row in rows if row["in_declared_range"] and row["timed"]]
         for row in rows:
             if not row["in_declared_range"] or row["timed"]:
+                continue
+            if not row["timeable"]:
+                checks.append({
+                    "metric": "corner_not_timeable:" + row["corner"], "applicable": False,
+                    "voltage_v": row["voltage_v"], "temperature_c": row["temperature_c"],
+                    "libraries_without_corner": row["libraries_without"],
+                    "reason": (f"not timeable: {', '.join(row['libraries_without'])} has no Liberty at "
+                               f"{row['voltage_v']:g} V, {row['temperature_c']:g} C ({row['corner']}); "
+                               f"foundry data")})
                 continue
             checks.append({
                 "metric": "characterized_corner_timed:" + row["corner"], "operator": "==", "limit": True,

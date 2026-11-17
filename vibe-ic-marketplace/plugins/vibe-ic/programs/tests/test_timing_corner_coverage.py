@@ -49,18 +49,50 @@ FULL = ("# Chip\n\n- Operating supply voltage range: minimum 4.50 V, typical 5.0
         "- Operating junction temperature range: -40 °C to 125 °C.\n")
 
 
-def test_stock_corner_list_leaves_two_in_range_corners_untimed(tmp_path):
+def _observed(checks, config):
+    return {check["metric"]: check for check in checks if check.get("applicable") is False}
+
+
+def test_stock_corner_list_on_a_pad_ring_design(tmp_path):
     config = _pdk(tmp_path)
     checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics={})
-    assert sorted(check["metric"] for check in checks) == [
+    required = [check for check in checks if check.get("applicable") is not False]
+    assert sorted(check["metric"] for check in required) == [
         "characterized_corner_timed:io__ff_125C_5v50",
-        "characterized_corner_timed:sc__ff_125C_5v50",
-        "characterized_corner_timed:sc__ss_n40C_4v50"]
-    observed = flow_engine.measure(checks, {}, config, {"ic": True})
+        "characterized_corner_timed:sc__ff_125C_5v50"]
+    observed = flow_engine.measure(required, {}, config, {"ic": True})
     assert {item["status"] for item in observed} == {"NOT_MEASURED"}
     assert all("inside the declared operating range" in item["missing"] for item in observed)
-    # The 3.3 V corner and the other library's files are outside the declared range or not configured.
-    assert not any("3v30" in check["metric"] or "other__" in check["metric"] for check in checks)
+    # The IO library has no Liberty at ss_n40C_4v50: a named observation, not a NOT_MEASURED check.
+    note = _observed(checks, config)["corner_not_timeable:sc__ss_n40C_4v50"]
+    assert note["reason"].startswith("not timeable: io has no Liberty at 4.5 V, -40 C")
+    assert not any("3v30" in check["metric"] or "other__" in check["metric"] or "clamp" in check["metric"]
+                   for check in checks)
+
+
+def test_a_hard_macro_without_pad_cells_requires_the_slow_cold_corner(tmp_path):
+    config = _pdk(tmp_path)
+    core = next(label for label in coverage.characterized(config) if label.startswith("sc__"))
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config,
+                                                  metrics={coverage.INSTANTIATED: [core]})
+    assert sorted(check["metric"] for check in checks) == [
+        "characterized_corner_timed:sc__ff_125C_5v50",
+        "characterized_corner_timed:sc__ss_n40C_4v50"]
+
+
+def test_native_steps_time_only_corners_every_instantiated_library_has(tmp_path):
+    config = _pdk(tmp_path, timed=TODAY + ["ss_n40C_4v50", "ff_125C_5v50"])
+    chip, core = tmp_path / "chip.v", tmp_path / "core.v"
+    chip.write_text("module top (a);\n  inv u1 (.A(a));\n  pad \\p0 (.PAD(a));\nendmodule\n")
+    core.write_text("module top (a);\n  inv u1 (.A(a));\nendmodule\n")
+    assert coverage.timeable_corners(config, chip) == [
+        corner for corner in config["STA_CORNERS"] if not corner.endswith("ss_n40C_4v50")]
+    assert coverage.timeable_corners(config, core) == config["STA_CORNERS"]
+    assert coverage.timeable_corners(config, None) == config["STA_CORNERS"]
+    report = coverage.corner_report(tmp_path, config)
+    assert coverage.INSTANTIATED not in report["metrics"]
+    (tmp_path / "state_in.json").write_text('{"nl": "%s"}' % chip)
+    assert len(coverage.corner_report(tmp_path, config)["metrics"][coverage.INSTANTIATED]) == 2
 
 
 def test_every_in_range_corner_timed_is_clean(tmp_path):
@@ -135,17 +167,18 @@ def test_a_corner_where_opensta_black_boxed_pad_cells_is_not_timed(tmp_path):
                      "Warning 198: /work/x.nl.v line 7478, module io_cor not found. Creating black box for c0.\n"
                      "Warning: There are 64 unclocked register/latch pins.\n")
         (sta / corner / "sta.log").write_text(text)
-    report = coverage.black_box_report(sta, config)
+    report = coverage.corner_report(sta, config)
     assert report["metrics"] == {coverage.BLACK_BOX + f"{rc}_ss_n40C_4v50": ["io_cor", "io_in_c"]
                                  for rc in ("nom", "min", "max")}
     metrics = {f"timing__setup__ws__corner:{corner}": 1.0 for corner in config["STA_CORNERS"]}
     metrics.update(report["metrics"])
     checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics=metrics)
     names = sorted(check["metric"] for check in checks)
-    assert names == ["characterized_corner_timed:sc__ss_n40C_4v50",
+    assert names == ["corner_not_timeable:sc__ss_n40C_4v50",
                      "timing_without_black_boxes:max_ss_n40C_4v50",
                      "timing_without_black_boxes:min_ss_n40C_4v50",
                      "timing_without_black_boxes:nom_ss_n40C_4v50"]
     box = next(check for check in checks if check["metric"].endswith("nom_ss_n40C_4v50"))
     assert box["libraries_without_corner"] == ["io"]
-    assert {item["status"] for item in flow_engine.measure(checks, metrics, config, {"ic": True})} == {"NOT_MEASURED"}
+    guards = [check for check in checks if check.get("applicable") is not False]
+    assert {item["status"] for item in flow_engine.measure(guards, metrics, config, {"ic": True})} == {"NOT_MEASURED"}

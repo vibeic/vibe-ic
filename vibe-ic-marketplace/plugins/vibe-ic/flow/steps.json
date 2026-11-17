@@ -1421,6 +1421,12 @@
         "steps": [
           "Misc.LoadBaseSDC"
         ],
+        "report_readers": [
+          {
+            "reader": "timing_corner_coverage.corner_report",
+            "native_step": "Misc.LoadBaseSDC"
+          }
+        ],
         "check_readers": [
           "timing_corner_coverage.characterized_corner_checks"
         ]
@@ -5322,7 +5328,7 @@
               ],
               "report_readers": [
                 {
-                  "reader": "timing_corner_coverage.black_box_report",
+                  "reader": "timing_corner_coverage.corner_report",
                   "native_step": "OpenROAD.STAPostPNR"
                 },
                 {
