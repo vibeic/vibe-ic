@@ -23,8 +23,8 @@ characterized there, read from the Liberty headers only. Delay falls
 monotonically with supply voltage but not with temperature, so these corners
 bound every intermediate-voltage corner, which is therefore not required. A
 library whose Liberty files all state one operating point (headers that do not
-name their corner), or whose one file is mapped for every corner, is reported
-and does not select corners. A library whose voltage_map carries more than one
+name their corner), whose headers state no operating point, or whose one file
+is mapped for every corner, is reported and does not select corners. A library whose voltage_map carries more than one
 supply (core and IO) is identified by all of them, so it has data at a corner
 only where the configuration maps one of its files there. RC corners: every
 RC corner the configuration defines extraction rules for must be timed; rule
@@ -348,7 +348,7 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
     # independent by the PDK's own mapping: neither selects corners; both are reported.
     every = [set(corner_libraries(config, corner)) for corner in config.get("STA_CORNERS") or []]
     unlabelled = sorted(library for library, rows in libraries.items()
-                        if len(rows) == 1 and (len(rows[0]["liberty"]) > 1 or every and all(
+                        if not rows or len(rows) == 1 and (len(rows[0]["liberty"]) > 1 or every and all(
                             rows[0]["liberty"][0] in paths for paths in every)))
     # A design is timed only where every library it instantiates has foundry data.
     names = {library: Path(files[0]).parent.parent.name for library, files in characterized(config).items()}
@@ -372,7 +372,9 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
             row["supply_variants"] = {names[other]: variants[other][point] for other, points in inside.items()
                                       if point not in points and point in variants.get(other, {})}
     return {"declared": declared, "timed_corners": corners, "libraries": libraries,
-            "unlabelled": {library: libraries.pop(library)[0]["liberty"] for library in unlabelled}}
+            "unlabelled": {library: [path for row in libraries.pop(library) for path in row["liberty"]]
+                                    or [str(path) for path in characterized(config)[library]]
+                           for library in unlabelled}}
 
 
 def supply_analysis_corners(config) -> list[str]:

@@ -4,6 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import flow_engine  # noqa: E402
@@ -297,10 +299,13 @@ def test_the_extremes_are_taken_inside_a_declared_range_narrower_than_the_librar
         f"characterized_corner_timed:lib__{name}" for name in ("b", "c", "e", "f")]
 
 
-def test_a_stub_library_mapped_for_every_corner_does_not_select_corners(tmp_path):
+@pytest.mark.parametrize("header", ["one_point", "no_point"])
+def test_a_stub_library_mapped_for_every_corner_does_not_select_corners(tmp_path, header):
     config = _pdk(tmp_path)
     stub = tmp_path / "pdk/io/lib/stubs.lib"
     _liberty(stub, 1.8, 25, cell="stub")          # one file, mapped at every corner
+    if header == "no_point":
+        stub.write_text('library ("stubs") {\n  cell ("stub") {\n  }\n}\n')
     for paths in config["PAD_LIBS"].values():
         paths.append(str(stub))
     checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics={})
