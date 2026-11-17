@@ -152,7 +152,7 @@ def test_step90_declares_exact_public_scope_and_retains_electrical_limits():
     assert "private" in row["applicability_reason"]
     assert {c["metric"]: c["limit"] for c in row["checks"]} == {
         "final_perc_latchup_errors": 0, "cvc_electrical_errors": 0,
-        "final_esd_topology_errors": 0}
+        "cvc_overvoltage_errors_at_declared_max_supply": 0, "final_esd_topology_errors": 0}
 
 
 def test_corrupt_magic_report_is_not_an_empty_clean_run(tmp_path, monkeypatch):
