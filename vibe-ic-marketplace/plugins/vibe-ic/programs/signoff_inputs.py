@@ -52,6 +52,8 @@ _FAULT_MODEL = {
 }
 # An explicit statement that no budget applies is a declaration, not silence.
 _NO_BUDGET = r"\bno\s+(?:[\w-]+\s+){0,2}budget\b|\bwithout\s+(?:a\s+)?budget\b|\bnot\s+budgeted\b"
+# A stated range names its limits: minimum/maximum, a span or a tolerance.
+_RANGE = r"\b(?:min(?:imum)?|max(?:imum)?|range|tolerance|between)\b|±|\+/-|\d\s*%|\d\s*V?\s*(?:to|–|—|\.\.)\s*\d"
 _NEGATION = r"\b(?:no|not|without|none)\b|不(?:需|要求|指定)|無"
 
 
@@ -141,7 +143,10 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
     """Return (value, citations) the design documents state for one input."""
     if name == "operating_supply_voltage_range":
         hits = _electrical(project, "supply_voltage")
-        return ([hit["value"] for hit in hits], hits) if hits else (None, [])
+        ranges = [hit for hit in hits if re.search(_RANGE, hit["text"], re.I)
+                  and len({hit2["value"].get("value") for hit2 in hits if hit2["text"] == hit["text"]}) > 1]
+        # A lone nominal supply is not an operating range: it is offered with the question.
+        return ([hit["value"] for hit in ranges], ranges) if ranges else (None, hits)
     if name == "operating_temperature_range":
         value, where = _l_doc_field(project, "L25", "temp_range")
         if value is not None:
@@ -212,6 +217,23 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
         hits = _scan(project, rf"(?:lifetime|service\s+life|operating\s+life|mission\s+life|壽命)"
                               rf"[^|]{{0,60}}?{_NUM}\s*(?:years?|yrs?|hours?|h|年)\b")
         return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
+    if name == "dft_intent":
+        from l20_dft_scan_topology_extract import extract_dft_scan_topology
+        from l_doc_consumer_contract import load_l_doc
+        _, l20 = load_l_doc(project, "L20")
+        fields = (l20.get("fields") if isinstance((l20 or {}).get("fields"), dict) else l20) or {}
+        where = [{"document": "phase1/generated_docs/L20#/fields"}]
+        if fields.get("dft_intent_status") == "PLANNED_UNMEASURED":
+            return "planned_unmeasured", where
+        # The Phase-1 L20 layer is the typed declaration the flow selects DFT rows from.
+        if fields.get("scan_required") is True or fields.get("scan_chains") or fields.get("dft_intent_status") == "REQUIRED":
+            return "scan_required", where
+        if fields.get("dft_intent_status") == "NOT_REQUIRED":
+            return "no_dft", where
+        found = extract_dft_scan_topology(project) or {}
+        value = {"REQUIRED": "scan_required", "NOT_REQUIRED": "no_dft"}.get(found.get("dft_intent_status"))
+        cited = [{**record["source"], "text": record["literal"][:400]} for record in found.get("dft_intent_evidence", [])]
+        return (value, cited) if value else (None, cited)
     if name == "power_budget":
         from flow_config import declared_power_checks
         bounds = [check for check in declared_power_checks(project)
@@ -234,6 +256,13 @@ def _answer(project: Path, name: str):
     if value is None or who.get("answered_by") not in {"owner", "user"} or not str(who.get("citation", "")).strip():
         return None
     return {"value": value, "answered_by": who["answered_by"], "citation": who["citation"]}
+
+
+def answered_dft_intent(project: Path):
+    """The owner's answered DFT intent, which decides DFT row selection over prose reading."""
+    answer = _answer(Path(project), "dft_intent")
+    value = answer["value"] if answer else None
+    return value if value in table()["inputs"]["dft_intent"]["values"] else None
 
 
 def resolve(project: Path, route: str) -> dict:
@@ -260,6 +289,8 @@ def resolve(project: Path, route: str) -> dict:
                              "table": "flow/rtl_conventions.json#signoff_inputs/inputs/" + name}
         else:
             records[name] = {"status": "QUESTION", "question": entry["question"]}
+            if citations:
+                records[name]["offered"] = citations
         records[name]["consumers"] = entry["consumers"]
     counts = {status: sum(1 for record in records.values() if record["status"] == status)
               for status in ("ANSWERED", "STATED", "CONVENTION", "QUESTION", "NOT_APPLICABLE")}

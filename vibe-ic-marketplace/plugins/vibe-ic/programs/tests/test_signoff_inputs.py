@@ -37,7 +37,7 @@ def test_silent_documents_ask_or_apply_listed_conventions(tmp_path):
 def test_stated_values_are_cited_and_win_over_conventions(tmp_path):
     project = _project(tmp_path, (
         "# Chip\n\n"
-        "The core operates from a 1.8 V supply.\n"
+        "The core supply is minimum 1.62 V, typical 1.8 V and maximum 1.98 V.\n"
         "Operating temperature range -40 to 85 °C.\n"
         "Every pin withstands HBM 2 kV and CDM 500 V.\n"
         "Latch-up per JESD78 at 100 mA.\n"
@@ -100,7 +100,8 @@ def test_consumer_row_reports_not_measured_naming_the_declaration(tmp_path):
 
 
 def test_coverage_row_needs_its_own_fault_model(tmp_path):
-    project = _project(tmp_path, "# Chip\n\nStuck-at fault coverage must be at least 98 %.\n")
+    project = _project(tmp_path, ("# Chip\n\nThis revision requires production test by full scan of all "
+                                  "functional flip-flops.\n\nStuck-at fault coverage must be at least 98 %.\n"))
     stuck, _ = signoff_inputs.missing_declaration_checks(
         project, "final_test_patterns_and_test_activity", "ic")
     transition, _ = signoff_inputs.missing_declaration_checks(project, "early_transition_atpg", "ic")
@@ -147,3 +148,58 @@ def test_reused_producer_failure_is_not_masked_by_a_missing_declaration(tmp_path
                                                            engine.read_json(engine.TABLE)),
                                     elapsed=0, previous={"status": previous})
         assert result["status"] == expected
+
+
+def test_a_lone_nominal_supply_is_a_question_with_the_nominal_offered(tmp_path):
+    project = _project(tmp_path, "# Chip\n\nPower domains: vccd1 (user area, 1.8 V digital supply).\n")
+    item = signoff_inputs.resolve(project, "ic")["inputs"]["operating_supply_voltage_range"]
+    assert item["status"] == "QUESTION"
+    assert "1.8 V" in item["offered"][0]["text"]
+
+
+def test_two_rails_with_nominal_values_are_not_a_range(tmp_path):
+    project = _project(tmp_path, "# ADC\n\n| Supplies | IO 1.8 V supply · core 1.2 V supply |\n")
+    assert signoff_inputs.resolve(project, "ic")["inputs"]["operating_supply_voltage_range"]["status"] == "QUESTION"
+
+
+def test_the_designs_own_signoff_corner_list_is_its_temperature_range(tmp_path):
+    project = _project(tmp_path, "# ADC\n\n| Sign-off | multi-corner analog coverage (TT/SS/FF × −40/27/125 °C) |\n")
+    item = signoff_inputs.resolve(project, "ic")["inputs"]["operating_temperature_range"]
+    assert item["status"] == "STATED"
+    assert {"lo": -40.0, "hi": 125.0}.items() <= item["value"][0].items()
+
+
+def test_dft_intent_is_stated_from_an_explicit_denial_or_a_scan_requirement(tmp_path):
+    denial = _project(tmp_path / "a", "# Chip\n\n- This revision has no scan chain and no DFT insertion is requested.\n")
+    scan = _project(tmp_path / "b", "# Chip\n\nThis revision requires production test by full scan of all functional flip-flops.\n")
+    silent = _project(tmp_path / "c", "# Chip\n\nA multiplier.\n")
+    assert signoff_inputs.resolve(denial, "ic")["inputs"]["dft_intent"]["value"] == "no_dft"
+    assert signoff_inputs.resolve(scan, "ic")["inputs"]["dft_intent"]["value"] == "scan_required"
+    assert signoff_inputs.resolve(silent, "ic")["inputs"]["dft_intent"]["status"] == "QUESTION"
+
+
+def test_an_answered_dft_intent_decides_dft_row_selection(tmp_path):
+    import flow_engine as engine
+
+    project = _project(tmp_path, "# Chip\n")
+    l20 = project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+    l20.parent.mkdir(parents=True)
+    l20.write_text(json.dumps({"fields": {"dft_intent_status": "UNDETERMINED"}}))
+    table = engine.read_json(engine.TABLE)
+    route = {"delivery_target": "shippable_gds"}
+    assert engine.design_features(project, route, table)["requires_dft"] is True  # undetermined: forced, NOT_MEASURED
+    for value, expected in (("no_dft", False), ("scan_required", True)):
+        (project / "input/step_0_5ic_answers.json").write_text(json.dumps({
+            "answers": {"signoff_inputs": {"dft_intent": value}},
+            "answer_provenance": {"signoff_inputs.dft_intent": {"answered_by": "owner", "citation": value}}}))
+        features = engine.design_features(project, route, table)
+        assert features["requires_dft"] is expected and features["requires_scan"] is expected
+
+
+def test_a_typed_l20_scan_declaration_states_dft_intent(tmp_path):
+    project = _project(tmp_path, "# Chip\n")
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_TEST.json").write_text(json.dumps({"scan_required": True, "scan_chains": [{"clock": "clk"}]}))
+    item = signoff_inputs.resolve(project, "ic")["inputs"]["dft_intent"]
+    assert item["status"] == "STATED" and item["value"] == "scan_required"
