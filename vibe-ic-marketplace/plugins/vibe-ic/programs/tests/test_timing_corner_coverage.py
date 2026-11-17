@@ -219,3 +219,58 @@ def test_a_mapped_but_unlisted_corner_is_opted_in_where_every_library_has_it(tmp
     assert coverage.timeable_corners(config, core) == coverage.mapped_corners(config)
     assert coverage.timeable_corners(config, chip) == config["STA_CORNERS"]
     assert coverage.timeable_corners(config, None) == config["STA_CORNERS"]
+
+
+def test_only_the_voltage_extremes_of_the_range_are_signoff_corners(tmp_path):
+    # SKY130-like: 1.60 to 1.95 V, -40 to 100 C; intermediate voltages are characterized too.
+    cells = tmp_path / "pdk/hd/lib"
+    points = {"tt_025C_1v80": (1.8, 25), "ss_100C_1v60": (1.6, 100), "ff_n40C_1v95": (1.95, -40),
+              "ss_n40C_1v60": (1.6, -40), "ff_100C_1v95": (1.95, 100), "ff_n40C_1v65": (1.65, -40),
+              "ff_100C_1v65": (1.65, 100), "ff_n40C_1v76": (1.76, -40), "tt_100C_1v80": (1.8, 100)}
+    for name, (volts, celsius) in points.items():
+        _liberty(cells / f"hd__{name}.lib", volts, celsius)
+    timed = ["tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95"]
+    config = {"CELL_LIBS": {f"*_{name}": [str(cells / f"hd__{name}.lib")] for name in timed},
+              "STA_CORNERS": [f"nom_{name}" for name in timed]}
+    project = _project(tmp_path, "# Chip\n\nThe core operates from a 1.60 V to 1.95 V supply.\n\n"
+                                 "Operating temperature range -40 to 100 °C.\n")
+    checks = coverage.characterized_corner_checks(project, config=config, metrics={})
+    assert sorted(check["metric"] for check in checks) == [
+        "characterized_corner_timed:hd__ff_100C_1v95", "characterized_corner_timed:hd__ss_n40C_1v60"]
+
+
+def test_a_library_whose_headers_do_not_name_their_corner_does_not_select_corners(tmp_path):
+    config = _pdk(tmp_path)
+    clamps = tmp_path / "pdk/io/lib"
+    for name in ("clamp_tt_025C_5v00", "clamp_ss_125C_4v50", "clamp_ff_n40C_5v50"):
+        _liberty(clamps / f"{name}.lib", 5.0, 125, cell="esd")   # every header says 5.0 V, 125 C
+    config["PAD_LIBS"] = {key: [*paths, str(clamps / ("clamp_" + key[2:] + ".lib"))]
+                          for key, paths in config["PAD_LIBS"].items()}
+    checks = coverage.characterized_corner_checks(_project(tmp_path, FULL), config=config, metrics={})
+    names = sorted(check["metric"] for check in checks)
+    assert names == ["characterized_corner_timed:io__ff_125C_5v50",
+                     "characterized_corner_timed:sc__ff_125C_5v50",
+                     "corner_not_timeable:sc__ss_n40C_4v50",
+                     "liberty_corner_unstated:clamp_ff_n40C_5v50.lib"]
+
+
+def test_rc_corners_the_pdk_ships_rules_for_must_be_timed(tmp_path):
+    rules = tmp_path / "openrcx"
+    rules.mkdir()
+    for name in ("IHP_rcx_patterns.rules", "ihp.nom.magic.rules", "ihp.min.magic.rules", "ihp.max.magic.rules"):
+        (rules / name).write_text("")
+    config = {"RCX_RULESETS": {"nom_*": str(rules / "IHP_rcx_patterns.rules")},
+              "STA_CORNERS": ["nom_fast_1p32V_m40C", "nom_slow_1p08V_125C", "nom_typ_1p20V_25C"]}
+    checks = coverage.rc_corner_checks(config)
+    assert [check["metric"] for check in checks] == ["rc_corner_timed:max", "rc_corner_timed:min"]
+    assert flow_engine.measure(checks, {}, config, {"ic": True})[0]["status"] == "NOT_MEASURED"
+    # Every shipped RC corner timed (SKY130 style, two rule formats): nothing to report.
+    sky = tmp_path / "librelane"
+    sky.mkdir()
+    for rc in ("nom", "min", "max"):
+        for kind in ("spef_extractor", "calibre"):
+            (sky / f"rules.openrcx.sky130A.{rc}.{kind}").write_text("")
+    config = {"RCX_RULESETS": {f"{rc}_*": str(sky / f"rules.openrcx.sky130A.{rc}.spef_extractor")
+                               for rc in ("nom", "min", "max")},
+              "STA_CORNERS": [f"{rc}_tt_025C_1v80" for rc in ("nom", "min", "max")]}
+    assert coverage.rc_corner_checks(config) == []

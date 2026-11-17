@@ -17,6 +17,15 @@ STA reported (``timing__setup__ws__corner:*``), or before STA has run the
 ``STA_CORNERS`` the native step was given. Without a declared range nothing is
 required here: the missing declaration is already reported by its signoff input.
 
+The signoff corners are the selected corners at the lowest and the highest
+characterized voltage inside the range, at every temperature characterized
+there: delay falls monotonically with supply voltage, not with temperature, so
+an intermediate-voltage corner is bounded by them and is not required. A
+library whose Liberty files all state one operating point (headers that do not
+name their corner) is reported and does not select corners. RC corners: every
+RC corner the PDK ships extraction rules for (rule files beside the configured
+ones that differ only in the RC corner's name) must be timed.
+
 A design is timed only where every library it instantiates has foundry data:
 the required corners are the characterized in-range corners common to the
 libraries its netlist instantiates. Each native step's STA_CORNERS
@@ -303,18 +312,28 @@ def coverage(project: Path, config: dict, metrics: dict | None = None) -> dict |
                          "temperature_c": celsius, "in_declared_range": inside, "timed": entry["timed"],
                          "liberty": [str(path) for path in entry["files"]]})
         libraries[library] = rows
+    # A library whose Liberty files all state one operating point does not say which corner each
+    # file is; its headers cannot select corners and it is reported, not used to select.
+    unlabelled = sorted(library for library, rows in libraries.items()
+                        if len(rows) == 1 and len(rows[0]["liberty"]) > 1)
     # A design is timed only where every library it instantiates has foundry data.
     names = {library: Path(files[0]).parent.parent.name for library, files in characterized(config).items()}
     inside = {library: {(row["voltage_v"], row["temperature_c"]) for row in rows if row["in_declared_range"]}
-              for library, rows in libraries.items()}
+              for library, rows in libraries.items() if library not in unlabelled}
     common = set.intersection(*inside.values()) if inside else set()
+    # Delay falls monotonically with supply voltage but not with temperature: the signoff corners
+    # are the common corners at the lowest and the highest voltage, at every temperature there.
+    low = min((volts for volts, _ in common), default=None)
+    high = max((volts for volts, _ in common), default=None)
     for library, rows in libraries.items():
         for row in rows:
             point = (row["voltage_v"], row["temperature_c"])
             row["timeable"] = point in common
+            row["voltage_extreme"] = low is not None and not low < row["voltage_v"] < high
             row["libraries_without"] = sorted({names[other] for other, points in inside.items()
                                                if point not in points})
-    return {"declared": declared, "timed_corners": corners, "libraries": libraries}
+    return {"declared": declared, "timed_corners": corners, "libraries": libraries,
+            "unlabelled": {library: libraries.pop(library)[0]["liberty"] for library in unlabelled}}
 
 
 def supply_analysis_corners(config) -> list[str]:
@@ -339,9 +358,53 @@ def supply_analysis_corners(config) -> list[str]:
     return [corner for corner in corners if points[corner] != lowest] or corners
 
 
+def rc_corners(config) -> dict[str, list[str]]:
+    """RC corners the PDK ships extraction rules for, by name, with their rule files.
+
+    The configured rule sets name RC corners (``nom_*``); rule files next to a configured one
+    whose names differ in one dot-separated field, one value of which is a configured RC
+    corner name, are the same rules at the other RC corners."""
+    rules = config.get("RCX_RULESETS")
+    if not isinstance(rules, dict):
+        return {}
+    found = {}
+    for pattern, path in rules.items():
+        if pattern.endswith("_*"):
+            found.setdefault(pattern[:-2], []).append(str(path))
+    names = set(found)
+    for directory in {Path(str(path)).parent for path in _paths(rules)}:
+        if not directory.is_dir():
+            continue
+        files = [path for path in directory.iterdir() if path.is_file()]
+        groups = {}
+        for path in files:
+            parts = path.name.split(".")
+            for index in range(len(parts)):
+                groups.setdefault((len(parts), index, tuple(parts[:index] + parts[index + 1:])), []).append(path)
+        for (_, index, _), members in groups.items():
+            tokens = {member.name.split(".")[index]: member for member in members}
+            if len(tokens) > 1 and names & set(tokens):
+                for token, member in tokens.items():
+                    found.setdefault(token, [])
+                    if str(member) not in found[token]:
+                        found[token].append(str(member))
+    return found
+
+
+def rc_corner_checks(config: dict) -> list[dict]:
+    """NOT_MEASURED for each RC corner the PDK ships rules for that no STA corner times."""
+    timed = {corner.split("_", 1)[0] for corner in config.get("STA_CORNERS") or []}
+    return [{"metric": "rc_corner_timed:" + name, "operator": "==", "limit": True, "unit": "corner",
+             "rule_files": files, "source": {"files": files},
+             "missing": (f"RC corner {name}: the PDK ships extraction rules for it ({', '.join(files)}) "
+                         f"and no STA corner is timed at it. Timed RC corners: {', '.join(sorted(timed))}.")}
+            for name, files in sorted(rc_corners(config).items()) if name not in timed]
+
+
 def characterized_corner_checks(project: Path, *, config: dict | None = None,
                                 metrics: dict | None = None) -> list[dict]:
-    """NOT_MEASURED for each characterized corner inside the declared range that no timed corner reads."""
+    """NOT_MEASURED for each signoff corner inside the declared range that no timed corner reads, and
+    for each RC corner the PDK ships rules for that no timed corner uses."""
     checks = []
     for key, modules in sorted((metrics or {}).items()):
         if not key.startswith(BLACK_BOX) or not modules:
@@ -357,14 +420,22 @@ def characterized_corner_checks(project: Path, *, config: dict | None = None,
                         f"and black-boxed them, so paths through them are untimed. "
                         + (f"Not characterized at this corner: {', '.join(libraries)}."
                            if libraries else ""))})
+    checks.extend(rc_corner_checks(config or {}))
     report = coverage(Path(project), config or {}, metrics)
     if report is None:
         return checks
     (vlo, vhi), (tlo, thi) = report["declared"]["voltage"], report["declared"]["temperature"]
+    for library, files in report["unlabelled"].items():
+        checks.append({"metric": "liberty_corner_unstated:" + library, "applicable": False, "liberty": files,
+                       "reason": (f"The {len(files)} Liberty files of {library}'s library state one operating "
+                                  f"point between them, so their headers do not say which corner each is; "
+                                  f"that library does not select the timed corners.")})
     for library, rows in report["libraries"].items():
         timed = [row["corner"] for row in rows if row["in_declared_range"] and row["timed"]]
         for row in rows:
             if not row["in_declared_range"] or row["timed"]:
+                continue
+            if not row["voltage_extreme"]:
                 continue
             if not row["timeable"]:
                 checks.append({
