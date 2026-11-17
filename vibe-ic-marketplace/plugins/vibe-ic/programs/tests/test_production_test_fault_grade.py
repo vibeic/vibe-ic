@@ -124,8 +124,15 @@ def test_no_serial_stuck_at_stil_gives_no_production_metrics(tmp_path):
                                               config={"DESIGN_NAME": "chip"}) == ({}, [], "")
 
 
-def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_path, monkeypatch):
+@pytest.mark.parametrize("capable,reason", [
+    ((False, "the image's openstil-write has no scan-protocol mode (unknown option)"),
+     "could not be graded: the image's openstil-write has no scan-protocol mode"),
+    ((True, ""), "no serial scan-protocol stuck-at STIL"),
+])
+def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_path, monkeypatch, capable, reason):
     import flow_engine as engine
+    import serial_scan_stil
+    monkeypatch.setattr(serial_scan_stil, "scan_tools_capable", lambda: capable)
     monkeypatch.setattr(flow_atpg, "_standalone_coverage_checks",
                         lambda project, metric: [{"metric": "final_test_pattern_coverage", "operator": "within_declared_bounds",
                                                   "limit": {"min": 98.0}, "source": {"file": "doc", "line": 1}}])
@@ -134,6 +141,8 @@ def test_a_declared_target_without_a_production_grading_reads_not_measured(tmp_p
         "name": "TestPatternReplay", "ran": True, "exit_code": 0, "status": "PASS"}])
     result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {"requires_dft": True}, elapsed=0)
     assert result["status"] == "NOT_MEASURED"
+    check = next(item for item in result["metrics"] if item["metric"] == "production_test_coverage_lower")
+    assert check["status"] == "NOT_MEASURED" and reason in check["missing"]
 
 
 def _pin(name, wfc, *events):

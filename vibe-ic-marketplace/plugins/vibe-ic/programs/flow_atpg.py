@@ -863,6 +863,19 @@ def _production_test_grading(project, directory, *, state, config):
     return metrics, [step], detail
 
 
+def _ungraded_reason(metrics):
+    """Why the declared stuck-at target has no production test coverage to judge."""
+    if metrics.get("production_test_contradictions"):
+        return ("The production test set was graded, but detections contradict the netlist's undetectable "
+                "classes; no coverage is reported (see the grading step).")
+    import serial_scan_stil
+    capable, reason = serial_scan_stil.scan_tools_capable()
+    if not capable:
+        return f"The production test set could not be graded: {reason}."
+    return ("The production test set could not be graded: no serial scan-protocol stuck-at STIL with native "
+            "read-back was produced on this row.")
+
+
 def declared_production_test_checks(project, *, config=None, metrics=None):
     """The declared stuck-at target, judged on the production test coverage bounds."""
     checks = []
@@ -873,7 +886,10 @@ def declared_production_test_checks(project, *, config=None, metrics=None):
             continue
         target = check["limit"]["min"]
         lower, upper = metrics.get("production_test_coverage_lower"), metrics.get("production_test_coverage_upper")
-        if _coverage_number(lower) and lower >= target or not (_coverage_number(lower) and _coverage_number(upper)):
+        if not (_coverage_number(lower) and _coverage_number(upper)):
+            checks.append({**check, "metric": "production_test_coverage_lower", "limit": None,
+                           "missing": _ungraded_reason(metrics)})
+        elif lower >= target:
             checks.append({**check, "metric": "production_test_coverage_lower"})
         elif upper < target:
             checks.append({**check, "metric": "production_test_coverage_upper"})
