@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 import flow_engine as engine
+from _signoff_declared import declare_signoff_inputs
 
 NAME='candidate_power_analysis'
 NL='module assembly_power(input a, output z); sky130_fd_sc_hd__inv_1 u0 (.A(a), .Y(z)); endmodule\n'
@@ -85,6 +86,7 @@ def test_native_power_uses_all_corners_and_original_declared_limit(tmp_path,targ
     from librelane.common import Path as NativePath
     limit=0 if condition=='declared_fail' else 100 if condition=='declared_pass' else None
     p=project(tmp_path,limit)
+    declare_signoff_inputs(p)
     netlist=p/'routed.v';netlist.write_text('not a Verilog module' if condition=='bad_nl' else NL)
     sdc=p/'constraints.sdc';sdc.write_text('create_clock -name virtual -period 10\nset_input_delay 0 -clock virtual [get_ports a]\nset_output_delay 0 -clock virtual [get_ports z]\n')
     config=create_native_flow('Classic',{'DESIGN_NAME':'assembly_power','PDK':'sky130A',

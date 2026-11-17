@@ -7,6 +7,7 @@ import flow_engine as engine
 import flow_engine_frontend as frontend
 import pad_assignment_gen
 import io_pad_chip_top_gen
+from _signoff_declared import declare_signoff_inputs
 
 
 @pytest.mark.parametrize('status,code,ran', [('PASS', 0, True), ('FAIL', 1, True),
@@ -14,6 +15,7 @@ import io_pad_chip_top_gen
 def test_early_package_row_defers_to_native_pad_placement(tmp_path, monkeypatch, status, code, ran):
     docs = tmp_path / 'phase1/generated_docs'
     docs.mkdir(parents=True)
+    declare_signoff_inputs(tmp_path)
     (docs / 'L1_DATASHEET.json').write_text(json.dumps({'no_package_in_input': True}))
     (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {'pdk_target': 'gf180mcuD'}}))
     calls = []

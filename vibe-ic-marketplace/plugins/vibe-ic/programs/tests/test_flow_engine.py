@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flow_engine as engine
+from _signoff_declared import declare_signoff_inputs
 
 
 @pytest.mark.parametrize("ran,native_status,code,expected", [
@@ -657,6 +658,7 @@ def test_final_electrical_enforces_only_document_declared_fanout(
         tmp_path, physical_step_table, declared, value, status, fanout_metric):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
+    declare_signoff_inputs(tmp_path)
     (docs / "L19_CONSTRAINTS_PDK.json").write_text(json.dumps({"fields": {
         "constraint_declarations": ([{"kind": "flow_setting", "token": declared, "value": 4}]
                                    if declared else [])}}))

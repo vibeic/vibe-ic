@@ -923,9 +923,14 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
     elapsed += time.perf_counter() - finishing
     status = evaluate(native, observed)
-    if (kind == "native_report" and not observed
+    own = [item for item in observed if not item["metric"].startswith("signoff_input:")]
+    if (kind == "native_report" and not own
             and (not preparation.native_steps or evaluate(preparation, []) == "PASS")):
+        # A reused producer verdict stands; a missing signoff declaration only
+        # keeps a reused PASS from being reported as PASS.
         status = previous.get("status", "NOT_MEASURED")
+        if status == "PASS" and observed:
+            status = "NOT_MEASURED"
     stopped = memory_budget_stop()
     if stopped and status != "PASS":
         # A tool the kernel killed at our memory limit measured nothing.

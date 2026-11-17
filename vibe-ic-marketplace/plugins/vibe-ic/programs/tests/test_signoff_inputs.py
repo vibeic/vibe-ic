@@ -131,3 +131,19 @@ def test_a_decimal_point_does_not_end_a_sentence(tmp_path):
     project = _project(tmp_path, "# Chip\n\n- Lifetime: electromigration lifetime T0.1 of at least 100,000 hours at 85 °C.\n")
     item = signoff_inputs.resolve(project, "ic")["inputs"]["lifetime_target"]
     assert item["status"] == "STATED" and "T0.1" in item["citations"][0]["text"]
+
+
+def test_reused_producer_failure_is_not_masked_by_a_missing_declaration(tmp_path):
+    import flow_engine as engine
+
+    _project(tmp_path, "# Chip\n")
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"]
+               if r["name"] == "package_load_and_test_interface_feasibility")
+    (tmp_path / "steps" / row["name"]).mkdir(parents=True)
+    for previous, expected in (("FAIL", "FAIL"), ("PASS", "NOT_MEASURED")):
+        result = engine.finish_step(tmp_path, row, {"kind": "native_report", "from": "x"},
+                                    engine.ToolResult(True, 0), {},
+                                    engine.design_features(tmp_path, {"delivery_target": "shippable_gds"},
+                                                           engine.read_json(engine.TABLE)),
+                                    elapsed=0, previous={"status": previous})
+        assert result["status"] == expected
