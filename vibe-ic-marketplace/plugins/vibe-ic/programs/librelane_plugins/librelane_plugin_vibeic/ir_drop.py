@@ -102,6 +102,9 @@ class TransientIR(OpenROADStep):
                  "When supplied, estimate instance currents with OpenSTA over the full trace."),
         Variable("VSRC_LOC_FILES", Optional[Dict[str, Path]],
                  "Map of power and ground nets to PSM location files."),
+        Variable("VIBEIC_PAD_SUPPLY_V", Optional[Decimal],
+                 "Supply held at the pads for this solve, from the declared operating range; "
+                 "None holds the pads at the corner's Liberty voltage."),
         Variable("VIBEIC_TRANSIENT_STEPS", Optional[int],
                  "Time steps per period for the transient solve."),
         Variable("VIBEIC_DECAP_CAP", Optional[Decimal],
@@ -129,6 +132,9 @@ class TransientIR(OpenROADStep):
         voltage = self.toolbox.get_lib_voltage(str(libs[0])) if libs else None
         if not voltage:
             raise StepException("NOT_MEASURED: no supply voltage from the library")
+        liberty_voltage = voltage
+        if self.config.get("VIBEIC_PAD_SUPPLY_V") is not None:
+            voltage = self.config["VIBEIC_PAD_SUPPLY_V"]
         sdc = state_in.get(DesignFormat.SDC) or self.config.get("PNR_SDC_FILE")
         period, period_source = dyn.derive_period_ns(Path(str(sdc)) if sdc else None)
         clock_period, clock_source = period, period_source
@@ -279,4 +285,6 @@ class TransientIR(OpenROADStep):
             metrics["vibeic__ir_dynamic_bound__drop__worst"] = Decimal(
                 str(doc["vectorless_bound"]["worst_drop_v"]))
         metrics["vibeic__ir_dynamic__scaled_static_bound"] = int(doc["scaled_static_bound"])
+        metrics["vibeic__ir_dynamic__pad_supply_v"] = Decimal(str(voltage))
+        metrics["vibeic__ir_dynamic__liberty_v"] = Decimal(str(liberty_voltage))
         return views, metrics

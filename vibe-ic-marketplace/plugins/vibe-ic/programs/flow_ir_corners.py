@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+from decimal import Decimal
 from pathlib import Path
 
 from librelane.common import GenericDictEncoder, Toolbox, TclUtils
@@ -63,7 +64,89 @@ def chip_pad_locations(step, state_in, root):
     return locations
 
 
-def every_corner(step, report_class, state_in, kwargs):
+def declared_supply_minimum(project):
+    """The declared minimum supply at the pads, with how it was declared, or (None, reason)."""
+    from signoff_inputs import resolve
+
+    if project is None:
+        return None, "no design directory"
+    record = resolve(Path(project), "ic")["inputs"].get("operating_supply_voltage_range") or {}
+    if record.get("status") not in ("STATED", "ANSWERED"):
+        return None, ("operating_supply_voltage_range is not declared"
+                      + (f": {record['question']}" if record.get("question") else ""))
+    values = record.get("value")
+    values = values if isinstance(values, list) else [values]
+    lows = []
+    for value in values:
+        if isinstance(value, dict):
+            low = next((value[key] for key in ("lo", "min", "minimum") if value.get(key) is not None), None)
+            unit = str(value.get("unit") or "V")
+            if low is not None and unit in ("V", "v"):
+                lows.append(float(low))
+            elif low is not None and unit.lower() == "mv":
+                lows.append(float(low) / 1000.0)
+    if not lows:
+        return None, f"the declared supply range {values} names no minimum in volts"
+    return min(lows), record["status"]
+
+
+def liberty_voltage_scaling(path):
+    """Whether a Liberty file scales delay with voltage (any non-zero k_volt delay factor)."""
+    import gzip
+    import re
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt", errors="ignore") as stream:
+        text = stream.read()
+    return any(float(value) != 0 for value in re.findall(
+        r"^\s*k_volt_(?:cell_rise|cell_fall|rise_transition|fall_transition)\s*:\s*([-0-9.eE+]+)", text, re.M))
+
+
+def droop_timing_coverage(rows, lowest_characterized, slow_corners, pad, scaling):
+    """Whether the slow corner's timing covers every instance at its own dynamic supply.
+
+    Per corner the worst instance supply is the pad supply less the worst supply droop and
+    the worst ground bounce of that corner's dynamic solve (each net's worst, so never
+    optimistic). A timing view exists only at characterized voltages; an instance below the
+    slowest one is outside every characterized library."""
+    findings = {}
+    for corner in slow_corners:
+        metrics = rows[corner]["metrics"]
+        if metrics.get("vibeic__ir_dynamic__scaled_static_bound"):
+            supply = float(metrics.get("vibeic__ir_dynamic__pad_supply_v", rows[corner]["voltage"]))
+            below = supply <= lowest_characterized
+            findings[corner] = {"state": "NOT_MEASURED", "pad_supply_v": supply, "reason": (
+                (f"the pads are held at {supply} V, not above the slowest characterized {lowest_characterized} V, "
+                 "so any drop puts instances outside every characterized library; needs re-characterized "
+                 "corners (P2.1). " if below else "")
+                + "No dynamic drop at this corner (its solve is a scaled static bound), so the pad floor "
+                  "at which the slow corner would cover it is not measured")}
+            continue
+        drops = {key.split("net:", 1)[1]: float(value) for key, value in metrics.items()
+                 if key.startswith("vibeic__ir_dynamic__drop__worst__net:")}
+        droop = sum(drops.values())
+        supply = float(metrics.get("vibeic__ir_dynamic__pad_supply_v", rows[corner]["voltage"]))
+        instance = supply - droop
+        row = {"pad_supply_v": supply, "pad_supply_from": pad.get(corner, "Liberty corner voltage"),
+               "droop_v": droop, "per_net_drop_v": drops, "worst_instance_supply_v": instance,
+               "slowest_characterized_v": lowest_characterized,
+               "pad_floor_for_slow_corner_v": lowest_characterized + droop}
+        if instance >= lowest_characterized:
+            row.update(state="COVERED", reason=(
+                f"every instance stays at or above {lowest_characterized} V, the slowest characterized "
+                "voltage, so the slow-corner timing already bounds it"))
+        else:
+            row.update(state="NOT_MEASURED", reason=(
+                f"instances reach {instance:.4f} V, below {lowest_characterized} V, the slowest "
+                "characterized voltage; "
+                + ("the Liberty files carry voltage factors but per-instance timing is not run"
+                   if scaling else "the Liberty files carry no voltage scaling factors")
+                + f"; needs re-characterized corners (P2.1). The existing slow corner covers it with "
+                  f"the pads held at or above {lowest_characterized + droop:.4f} V"))
+        findings[corner] = row
+    return findings
+
+
+def every_corner(step, report_class, state_in, kwargs, pad_supply=None):
     """Run one native step at every supply-analysis corner (see supply_analysis_corners) on the same State."""
     from timing_corner_coverage import supply_analysis_corners
     corners = supply_analysis_corners(step.config)
@@ -86,6 +169,9 @@ def every_corner(step, report_class, state_in, kwargs):
             raise StepException(f"NOT_MEASURED: supply voltage is missing for {corner}")
         destination = root / corner
         destination.mkdir(parents=True, exist_ok=True)
+        if (pad_supply or {}).get(corner) is not None:
+            voltage = pad_supply[corner]
+            config = config.copy(VIBEIC_PAD_SUPPLY_V=Decimal(str(voltage)))
         if locations:
             sources = dict(config.get("VSRC_LOC_FILES") or {})
             for index, (net, boxes) in enumerate(locations.items()):
@@ -145,8 +231,20 @@ class TransientIRCorners(TransientIR):
     report_class = TransientIR
 
     def run(self, state_in, **kwargs):
+        from timing_corner_coverage import supply_analysis_corners
+        from flow_power_basis import corner_libraries
         metrics, percentages, bounds, scaled = {}, [], [], False
-        for corner, row in every_corner(self, self.report_class, state_in, kwargs).items():
+        liberty = {}
+        for corner in supply_analysis_corners(self.config):
+            files = corner_libraries(self.config, corner)[:1]
+            liberty[corner] = (float(self.toolbox.get_lib_voltage(str(files[0]))), files[0]) if files else None
+        known = {corner: item for corner, item in liberty.items() if item}
+        lowest = min(volts for volts, _ in known.values()) if known else None
+        slow = [corner for corner, item in known.items() if item[0] == lowest]
+        minimum, declared = declared_supply_minimum(self.config.get("DESIGN_DIR"))
+        pads = {corner: minimum for corner in slow} if minimum is not None else {}
+        rows = every_corner(self, self.report_class, state_in, kwargs, pad_supply=pads)
+        for corner, row in rows.items():
             emitted = row["metrics"]
             if "vibeic__ir_dynamic__drop__worst" not in emitted:
                 raise StepException(f"NOT_MEASURED: native transient IR has no worst drop for {corner}")
@@ -161,6 +259,24 @@ class TransientIRCorners(TransientIR):
             metrics["vibeic__ir_dynamic_bound__drop__worst__pct"] = max(bounds)
             metrics["vibeic__ir_dynamic_bound__corner__count"] = len(bounds)
         metrics["vibeic__ir_dynamic__scaled_static_bound"] = int(scaled)
+        if minimum is None:
+            coverage = {"state": "NOT_MEASURED", "reason": f"no declared pad supply minimum: {declared}"}
+        else:
+            findings = droop_timing_coverage(
+                rows, lowest, slow, {corner: f"declared minimum ({declared})" for corner in slow},
+                any(liberty_voltage_scaling(path) for _, path in known.values()))
+            states = {row["state"] for row in findings.values()}
+            coverage = {"state": "COVERED" if states == {"COVERED"} else "NOT_MEASURED",
+                        "declared_pad_minimum_v": minimum, "slow_corners": findings}
+            worst = [row for row in findings.values() if "worst_instance_supply_v" in row]
+            if worst:
+                metrics["vibeic__droop_timing__instance_supply__min_v"] = min(
+                    row["worst_instance_supply_v"] for row in worst)
+                metrics["vibeic__droop_timing__pad_floor_v"] = max(
+                    row["pad_floor_for_slow_corner_v"] for row in worst)
+        metrics["vibeic__droop_timing__covered"] = int(coverage["state"] == "COVERED")
+        (Path(self.step_dir).resolve() / "droop_timing.json").write_text(
+            json.dumps(coverage, cls=GenericDictEncoder, indent=2) + "\n")
         return {}, metrics
 
 
@@ -214,6 +330,15 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if bound is not None:
         result.metrics["ir__drop__dynamic_vectorless_bound__worst__pct"] = bound
         result.detail += f" Vectorless dynamic IR bound {bound:.4g} % of the supply (no vectors)."
+    if "vibeic__droop_timing__covered" in result.metrics:
+        covered = bool(result.metrics["vibeic__droop_timing__covered"])
+        result.metrics["droop_aware_timing_covered"] = int(covered)
+        floor = result.metrics.get("vibeic__droop_timing__pad_floor_v")
+        result.detail += (" Droop-aware timing: the slow-corner timing covers every instance at its own supply."
+                          if covered else
+                          " Droop-aware timing NOT_MEASURED (see droop_timing.json)"
+                          + (f"; the slow corner would cover it with the pads at or above {floor:.4f} V." if floor
+                             else "."))
     return result.__dict__
 
 
