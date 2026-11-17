@@ -188,6 +188,8 @@ def _a18_metrics(project, evidence):
                 if (declared and all(isinstance(limit, (int, float))
                         and not isinstance(limit, bool) and math.isfinite(limit) for limit in declared)
                         and (low is None or high is None or low <= high)):
+                    result["limit"] = {edge: limit for edge, limit in (("min", low), ("max", high))
+                                       if limit is not None}
                     result["status"] = "FAIL" if (low is not None and value < low
                         or high is not None and value > high) else "PASS"
             comparisons.append(result)

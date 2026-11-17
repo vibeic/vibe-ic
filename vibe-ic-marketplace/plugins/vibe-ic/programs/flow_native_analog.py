@@ -451,9 +451,12 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                                      "reason": result.get("detail", "")})
                 reports.extend(result.get("outputs") or [])
                 if step == "A18" and ran:
-                    metrics.update({key: item["value"] for key, item in
-                                    result.get("measurements", {}).get("metrics", {}).items()
+                    measurements = result.get("measurements", {}).get("metrics", {})
+                    metrics.update({key: item["value"] for key, item in measurements.items()
                                     if item.get("status") in ("PASS", "FAIL") and "value" in item})
+                    route_metric = "analog_sensitive_route_constraints"
+                    if measurements.get(route_metric, {}).get("routes"):
+                        metrics[route_metric] = measurements[route_metric]
                 values = result.get("metrics")
                 if isinstance(values, list):
                     values = {"measurements": values}
