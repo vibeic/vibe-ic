@@ -87,7 +87,7 @@ def sentences(project: Path):
                 for row, part in block:
                     offsets.append((len(text), row))
                     text += part + " "
-                for match in re.finditer(r"[^.。!?]+(?:[.。!?](?!\d)|$)", text):
+                for match in re.finditer(r".+?(?:[.。!?](?=\s|$)|$)", text):
                     begin = match.start() + len(match.group(0)) - len(match.group(0).lstrip())
                     row = max(r for offset, r in offsets if offset <= begin)
                     if match.group(0).strip():

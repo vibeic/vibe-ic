@@ -125,3 +125,9 @@ def test_explicit_no_budget_is_a_declaration(tmp_path):
     assert inputs["test_time_budget"]["status"] == "STATED"
     assert inputs["power_budget"]["status"] == "STATED"
     assert inputs["power_budget"]["value"] == "no_budget_stated"
+
+
+def test_a_decimal_point_does_not_end_a_sentence(tmp_path):
+    project = _project(tmp_path, "# Chip\n\n- Lifetime: electromigration lifetime T0.1 of at least 100,000 hours at 85 °C.\n")
+    item = signoff_inputs.resolve(project, "ic")["inputs"]["lifetime_target"]
+    assert item["status"] == "STATED" and "T0.1" in item["citations"][0]["text"]
