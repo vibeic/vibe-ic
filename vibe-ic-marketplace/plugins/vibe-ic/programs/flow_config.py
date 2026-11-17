@@ -198,8 +198,8 @@ def create_native_flow(kind, config, **kwargs):
     meta.flow = kind
     flow.config = Config(flow.config, meta=meta)
     if flow.config.get(SETTING, False):
-        from librelane.steps import Step
-        flow.Steps = [Step.factory.get(selected_step(step.id, flow.config)) for step in flow.Steps]
+        flow.Steps = [RTLMacroPlacement if selected_step(step.id, flow.config) != step.id else step
+                      for step in flow.Steps]
     return flow
 
 

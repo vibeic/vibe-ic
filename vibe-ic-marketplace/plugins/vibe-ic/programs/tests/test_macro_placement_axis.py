@@ -8,6 +8,7 @@ def test_default_preserves_every_native_step():
         assert selected_step(name, {SETTING: False}) == name
     assert selected_step(REFERENCE_STEP, {SETTING: True}) == RTLMP_STEP
     assert selected_step('OpenROAD.PadRing', {SETTING: True}) == 'OpenROAD.PadRing'
+    assert selected_step('OpenROAD.STAPostPNR-1', {SETTING: True}) == 'OpenROAD.STAPostPNR-1'
 
 
 def test_registered_native_variable_defaults_off():
