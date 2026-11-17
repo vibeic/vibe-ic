@@ -496,7 +496,40 @@ def _docker(image: str, project: Path, mounts: List[Tuple[Path, str]], argv: Lis
         environment = {**os.environ, **(env or {})}
         environment = {key: ce.localise_mounted_paths(value, mapping)
                        for key, value in environment.items()}
-        return subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True)
+        import locale
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+
+        def retain(read_fd, saved):
+            with os.fdopen(read_fd, 'rb', buffering=0) as pipe:
+                while chunk := pipe.read(65536):
+                    saved.write(chunk)
+                    saved.flush()
+
+        tool = Path(command[0]).name
+        with tempfile.NamedTemporaryFile(prefix=tool + '-stdout-', suffix='.log',
+                                         dir=cwd, delete=False) as output, \
+             tempfile.NamedTemporaryFile(prefix=tool + '-stderr-', suffix='.log',
+                                         dir=cwd, delete=False) as error:
+            out_read, out_write = os.pipe()
+            err_read, err_write = os.pipe()
+            with ThreadPoolExecutor(max_workers=2) as readers:
+                stdout = readers.submit(retain, out_read, output)
+                stderr = readers.submit(retain, err_read, error)
+                try:
+                    result = subprocess.run(command, cwd=cwd, env=environment,
+                                            stdout=out_write, stderr=err_write, text=True)
+                finally:
+                    os.close(out_write)
+                    os.close(err_write)
+                stdout.result()
+                stderr.result()
+            output.seek(0)
+            error.seek(0)
+            encoding = locale.getpreferredencoding(False)
+            result.stdout = output.read().decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+            result.stderr = error.read().decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+        return result
     volumes = ['-v', f'{project.resolve()}:{project.resolve()}']
     for host, guest in mounts:
         volumes += ['-v', f'{Path(host).resolve()}:{guest}:ro']
