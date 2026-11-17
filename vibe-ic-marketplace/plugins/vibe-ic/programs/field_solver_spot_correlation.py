@@ -180,19 +180,20 @@ def correlate(cfg):
         stream = (out/f'{role}.log').open('w')
         running[role] = (subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
                                           cwd=out, start_new_session=True), stream, safe, time.time())
-    deadline = time.time() + budget
+    deadline, ended = time.time() + budget, {}
+    while len(ended) < len(running) and time.time() < deadline:
+        ended.update({role: time.time() for role, (process, *_) in running.items()
+                      if role not in ended and process.poll() is not None})
+        time.sleep(1)
     for role, (process, stream, safe, started) in running.items():
         record = results['observations'][role]
-        try:
-            process.wait(timeout=max(0.0, deadline - time.time()))
-        except subprocess.TimeoutExpired:
+        if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             record['detail'] = f'Field solver exceeded the {budget} s execution budget; no capacitance reported.'
-        finally:
-            stream.close()
+        stream.close()
         record['exit_code'] = process.returncode
-        record['solver_seconds'] = round(time.time() - started, 1)
+        record['solver_seconds'] = round(ended.get(role, time.time()) - started, 1)
         matrices = list((out/role).rglob('*FasterCap_Result_Matrix_Avg.csv'))
         stalled = solver_not_converged(out/role)
         if stalled:
