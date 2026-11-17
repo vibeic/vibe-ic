@@ -114,3 +114,20 @@ starting at the requested zero preserves the bias and measurement target.
 Repair the project deck and rerun the native measurement, rather than
 substituting the nearby trace value. A successful model/device check does not
 measure converter accuracy, supply rejection or electrical noise budgets.
+
+## Captured rule — Separate study samples do not establish joint yield
+
+When reviewing statistical results for several source-bound studies, distinguish
+each study's measured yield from the yield of satisfying all required properties.
+A joint result needs those properties evaluated for the same circuit realization
+under each property's required conditions. Independent runs at different loads
+or analysis contexts do not establish that relationship merely because their
+sample counts, seeds or row positions match.
+
+Keep each native study's results, load, analysis and applicable source bounds
+visible. Do not pool or multiply marginal results and present the number as a
+measured joint yield. If required joint observations are absent, retain the
+existing NOT_MEASURED result for that obligation alongside the separate results;
+a native failure in any required study remains a failure. Preserve the declared
+population and limits rather than inventing sample correspondence or discarding
+a study to obtain a passing aggregate.
