@@ -246,3 +246,21 @@ tie-cell instances, synthesis check results and equivalence result; do not waive
 the assignment checker, hand-edit the netlist, or remove constant outputs to pass.
 The mapped standard-cell area excludes an uncharacterized macro and must not be
 reported as the complete design area.
+
+## Captured rule — Review storage lifetimes before duplicating accumulation state
+
+When native synthesis exceeds an applicable input-declared mapped-area bound,
+inspect the register banks and their consumers before proposing an RTL change. In an iterative
+accumulator, a separate stable-baseline or pending-result bank can duplicate
+information available from the unchanged previous result and stable working
+state. This requires an input-derived lifetime review, not automatic removal.
+
+Keep the previous result readable while busy. Latch the accepted command's
+baseline selector and accumulate stable working state into the selected constant
+or previous result on the original completion edge. Retain a snapshot whenever
+an input requirement or internal consumer needs it. Hand the proposal to the RTL
+author using the existing `spec-to-rtl` storage-lifetime craft; preserve reset
+aborts, acceptance, mode latching, chaining and the entire READY/VALID/data timeline.
+Check behavior with native simulation or formal evidence and remeasure mapped
+area at the same synthesis settings. A smaller register count or mapped area
+does not establish routed timing, power or physical acceptance.
