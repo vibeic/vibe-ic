@@ -8,16 +8,21 @@ import flow_thermal as thermal
 from flow_engine import measure
 
 
-def test_duplicate_native_leaf_cannot_move_power_between_regions(tmp_path, monkeypatch):
+@pytest.mark.parametrize('records,total', [
+    ([{'name': 'left', 'total': .001}, {'name': 'left', 'total': .001}], .002),
+    ([{'name': 'left', 'total': .001}], .001),
+    ([{'name': 'left', 'total': .001}, {'name': 'outside', 'total': 0}], .001),
+])
+def test_duplicate_native_leaf_cannot_move_power_between_regions(tmp_path, monkeypatch, records, total):
     import _pad_ring
     powers = tmp_path / 'instance-power.json'
-    powers.write_text(json.dumps([{'name': 'left', 'total': .001}, {'name': 'left', 'total': .001}]))
+    powers.write_text(json.dumps(records))
     names = tmp_path / 'leaf-instances.txt'
     names.write_text('left\nright\n')
     row = tmp_path / 'steps/functional_activity_and_external_loads/result.json'
     row.parent.mkdir(parents=True)
     row.write_text(json.dumps({'status': 'PASS', 'reports': [str(powers), str(names)],
-                              'native_metrics': {'power__total__corner:nom_tt': .002}}))
+                              'native_metrics': {'power__total__corner:nom_tt': total}}))
     odb = tmp_path / 'placed.odb'; odb.touch()
     @contextmanager
     def block(*args, **kwargs):
@@ -28,7 +33,7 @@ def test_duplicate_native_leaf_cannot_move_power_between_regions(tmp_path, monke
         yield SimpleNamespace(getDbUnitsPerMicron=lambda: 2000, getDieArea=lambda: SimpleNamespace(
             xMin=lambda: 0, xMax=lambda: 10000, yMin=lambda: 0, yMax=lambda: 10000), findInst=inst)
     monkeypatch.setattr(_pad_ring, 'def_block', block)
-    with pytest.raises(ValueError, match='(?i)(duplicate|exactly once|repeated)'):
+    with pytest.raises(ValueError, match='(?i)(duplicate|exactly once|repeated|missing|unexpected)'):
         thermal._power_map(tmp_path, {'odb': str(odb)}, {'DEFAULT_CORNER': 'nom_tt'})
 
 

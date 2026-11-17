@@ -5,6 +5,7 @@ boundary/material declarations remain unmeasured, including a bare die.
 """
 from __future__ import annotations
 
+from collections import Counter
 import json
 import math
 from pathlib import Path
@@ -13,6 +14,7 @@ from flow_activity import _paths
 
 DECLARATION = "input/thermal/package.json"
 HOTTEST = "thermal__hottest_temperature_c"
+COLDEST = "thermal__coldest_temperature_c"
 
 
 def region_map(instances, bounds, divisions=4):
@@ -51,6 +53,21 @@ def _power_map(project, state, config):
         raise ValueError("Step 77 has no finite native power total for " + corner)
     if not isinstance(powers, list) or any(not isinstance(item, dict) or type(item.get("total")) not in (int, float) for item in powers):
         raise ValueError("Native instance-power report has no numeric leaf power list")
+    if any(not isinstance(item.get("name"), str) or not item["name"] for item in powers):
+        raise ValueError("Native leaf power has no instance name")
+    counts = Counter(item["name"] for item in powers)
+    duplicates = sorted(name for name, count in counts.items() if count != 1)
+    if duplicates:
+        raise ValueError("Native leaf power must appear exactly once; duplicate instances: " + ", ".join(duplicates))
+    names_reports = [Path(path) for path in result.get("reports", []) if Path(path).name == "leaf-instances.txt"]
+    if len(names_reports) != 1 or not names_reports[0].is_file():
+        raise ValueError("Missing unique native leaf-instances.txt from step 77")
+    native_names = names_reports[0].read_text().splitlines()
+    if any(not name for name in native_names) or len(native_names) != len(set(native_names)):
+        raise ValueError("Native leaf-instance name report is not a unique instance set")
+    missing, unexpected = set(native_names) - counts.keys(), counts.keys() - set(native_names)
+    if missing or unexpected:
+        raise ValueError(f"Native leaf power set is incomplete: missing {sorted(missing)}; unexpected {sorted(unexpected)}")
     watts = [float(item["total"]) for item in powers]
     if any(not math.isfinite(value) or value < 0 for value in watts):
         raise ValueError("Native leaf power is not finite and nonnegative")
@@ -87,7 +104,7 @@ def _power_map(project, state, config):
     if missing:
         raise ValueError("Native powered leaves lack placement: " + ", ".join(missing))
     return {"method": "4x4 equal die regions; whole native leaf power in its placed bbox centroid bin",
-            "source": str(reports[0]), "corner": corner, "die_bounds_m": bounds,
+            "source": str(reports[0]), "leaf_instances_source": str(names_reports[0]), "corner": corner, "die_bounds_m": bounds,
             "instance_count": len(powers), "total_power_w": native_total,
             "leaf_sum_power_w": leaf_sum, "native_rounding_interval_w": precision,
             "regions": region_map(instances, bounds)}
@@ -179,6 +196,7 @@ def _report(directory, config, *, project=None):
         observations.extend(_coverage(columns, solved.get("hottest_temperature_c")))
     if solved["status"] == "MEASURED":
         metrics[HOTTEST] = solved["hottest_temperature_c"]
+        metrics[COLDEST] = solved["coldest_temperature_c"]
         observations.append(_observed("thermal_temperature_rise_c", solved["temperature_rise_c"],
                                       unit="C", source=str(model)))
     else:
@@ -229,11 +247,17 @@ def temperature_checks(project, *, config, metrics):
                     raise ValueError("Declared thermal range metadata has no finite numeric bounds")
                 if column.get("min_c", column["max_c"]) > column["max_c"]:
                     raise ValueError("Declared thermal range metadata has reversed bounds")
-        checks = [{"metric": HOTTEST,
-                   "operator": "within_declared_bounds" if "min_c" in c else "<=",
-                   "limit": {"min": c["min_c"], "max": c["max_c"]} if "min_c" in c else c["max_c"],
-                   "unit": "C", "source": c["source"], "reason": c["name"]}
-                  for c in columns if c["name"] == "declared operating range" and "max_c" in c]
+        checks = []
+        for column in columns:
+            if column["name"] != "declared operating range" or "max_c" not in column:
+                continue
+            if "min_c" in column:
+                checks.append({"metric": COLDEST, "operator": ">=", "limit": column["min_c"],
+                               "unit": "C", "source": column["source"],
+                               "reason": "declared operating range minimum"})
+            checks.append({"metric": HOTTEST, "operator": "<=", "limit": column["max_c"],
+                           "unit": "C", "source": column["source"],
+                           "reason": "declared operating range maximum"})
         checks.extend({"metric": c["metric"], "limit": None,
                        "source": c["source"], "reason": c["reason"], "missing": c["missing"]}
                       for c in _coverage(columns, metrics.get(HOTTEST)) if c["value"] is None)

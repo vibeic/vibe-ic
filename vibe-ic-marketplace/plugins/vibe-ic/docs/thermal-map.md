@@ -8,6 +8,10 @@ records the native total, leaf sum, region bounds in metres, source report and p
 The aggregate and leaf rounding intervals must overlap at OpenSTA PowerResult
 binary32 precision; no watt or percentage acceptance tolerance is introduced.
 Unreconciled leaf power is unmeasured, and native leaf values are never rescaled.
+Step 77 also writes `leaf-instances.txt` directly from the same native OpenSTA
+leaf-instance collection. Each of those names must appear exactly once in the
+power report: duplicates, missing names and unexpected names are unmeasured,
+including zero-power leaves. No total-power agreement can replace this join.
 This is a spatial observation at that activity/corner, not a worst-case power
 claim or a device-level temperature model.
 
@@ -42,7 +46,8 @@ measurement. The region map is a coarse spatial approximation; it does not
 resolve local transistor/interconnect hot spots or a heterogeneous package.
 
 When a thermal model is declared, only the original declared operating junction
-temperature range is a physical limit that can FAIL. The hottest actually timed
+temperature range is a physical limit that can FAIL: its lower bound uses
+the native coldest point and its upper bound uses the native hottest point. The hottest actually timed
 Liberty temperature and reported EM per-cut column are analysis-coverage facts.
 A die hotter than those columns has NOT_MEASURED temperature coverage, with the
 missing analysis named; it is never a thermal FAIL from a characterization point.
