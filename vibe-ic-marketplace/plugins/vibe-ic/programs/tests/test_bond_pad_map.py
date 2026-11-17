@@ -1,0 +1,128 @@
+"""Bond-pad clauses and the bonding diagram: clean layouts pass, seeded defects are caught."""
+import copy
+import json
+
+import pytest
+
+import bond_pad_map as B
+
+PADS = [
+    {"instance": "u_a", "master": "io_in", "terminal": "PAD", "net": "a", "use": "SIGNAL", "box_um": [100, 0, 175, 350]},
+    {"instance": "u_b", "master": "io_in", "terminal": "PAD", "net": "b", "use": "SIGNAL", "box_um": [176, 0, 251, 350]},
+    {"instance": "u_vdd", "master": "io_vdd", "terminal": "DVDD", "net": "VDD", "use": "POWER", "box_um": [0, 400, 350, 475]},
+    {"instance": "u_vss", "master": "io_vss", "terminal": "DVSS", "net": "VSS", "use": "GROUND", "box_um": [0, 476, 350, 551]},
+]
+OPENINGS = [
+    {"box_um": [107.5, 10, 167.5, 70], "probe": False, "labels": ["a"]},
+    {"box_um": [183.5, 10, 243.5, 70], "probe": False, "labels": ["b"]},
+    {"box_um": [10, 407.5, 70, 467.5], "probe": False, "labels": []},
+    {"box_um": [10, 483.5, 70, 543.5], "probe": False, "labels": []},
+]
+DIE = [0, 0, 1000, 1000]
+PORTS = [{"name": "a", "width": 1}, {"name": "b", "width": 1}]
+CONFIG = {"PAD_SOUTH": ["u_a", "u_b"], "PAD_WEST": ["u_vdd", "u_vss"]}
+
+
+def _diagram():
+    return B.diagram(OPENINGS, PADS, DIE, DIE)
+
+
+def _errors(doc, ports=PORTS, config=CONFIG):
+    return [e["error"] for e in B.check(doc, PADS, ports, config)["errors"]]
+
+
+def test_generated_diagram_matches_layout_pin_list_and_order(tmp_path):
+    doc = _diagram()
+    assert [(r["number"], r["side"], r["net"]) for r in doc["pads"]] == [
+        (1, "S", "a"), (2, "S", "b"), (3, "W", "VDD"), (4, "W", "VSS")]
+    assert doc["pads"][1]["pitch_um"] == 76 and doc["pads"][0]["die_edge_um"] == 10
+    result = B.check(doc, PADS, PORTS, CONFIG)
+    assert result["verdict"] == "PASS" and result["errors"] == []
+    files = B.write(doc, tmp_path)
+    assert json.loads(files[0].read_text())["pads"][0]["net"] == "a"
+    assert files[1].read_text().splitlines()[0].startswith("number,side")
+    assert "<svg" in files[2].read_text()
+
+
+def test_swapped_pads_in_the_diagram_are_errors():
+    doc = _diagram()
+    doc["pads"][0]["net"], doc["pads"][1]["net"] = "b", "a"
+    assert _errors(doc).count("swapped") == 4
+
+
+def test_missing_duplicated_and_undeclared_pads_are_errors():
+    doc = _diagram()
+    assert _errors(doc, ports=PORTS + [{"name": "c", "width": 1}]) == ["missing"]
+    assert _errors(doc, ports=[{"name": "a", "width": 1}]) == ["undeclared"]
+    twice = copy.deepcopy(doc)
+    twice["pads"][1].update(net="a", instance="u_a")
+    assert "duplicated" in _errors(twice)
+
+
+def test_unbonded_supply_and_pad_ring_order_are_errors():
+    doc = _diagram()
+    without = copy.deepcopy(doc)
+    without["pads"] = [r for r in without["pads"] if r["net"] != "VSS"]
+    assert "supply_not_bonded" in _errors(without)
+    assert _errors(doc, config={**CONFIG, "PAD_SOUTH": ["u_b", "u_a"]}) == ["order"]
+
+
+def test_bus_ports_expand_to_bits_and_no_pin_list_is_not_measured():
+    assert B._bits([{"name": "x", "width": 3, "msb": 2, "lsb": 0}]) == ["x[0]", "x[1]", "x[2]"]
+    assert B.check(_diagram(), PADS, None, CONFIG)["verdict"] == "NOT_MEASURED"
+
+
+def test_registry_declares_the_gf180_clauses_with_their_sources():
+    rules = B.pdk_rules("gf180mcuD")
+    ids = {r["id"]: r for r in rules["rules"]}
+    assert ids["PAD.1"]["value"] == 40 and ids["PAD.2"]["value"] == 9 and ids["PM.3"]["value"] == 80
+    assert all(r["section"] for r in rules["rules"]) and rules["source"]["commit"]
+    assert B.pdk_rules("sky130A") is None
+
+
+def test_wire_bond_type_decides_whether_a_clause_is_judged():
+    assert B._judged({"bond": ["wedge", "ball"]}, None)[0] is True
+    assert B._judged({"bond": ["ball"]}, None)[0] is False
+    assert B._judged({"bond": ["ball"]}, "ball")[0] is True
+
+
+def _gds(tmp_path, shift_um=0.0, guard=True):
+    k = pytest.importorskip("klayout.db")
+    layout = k.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("chip")
+    um = lambda v: int(round(v / layout.dbu))
+    pad, metal, ring = layout.layer(37, 0), layout.layer(53, 0), layout.layer(167, 5)
+    for i in range(4):
+        x = 200 + 75 * i + (shift_um if i == 1 else 0)
+        top.shapes(pad).insert(k.Box(um(x), um(60), um(x + 60), um(120)))
+        top.shapes(metal).insert(k.Box(um(x - 2), um(58), um(x + 62), um(122)))
+    if guard:
+        outer = k.Region(k.Box(0, 0, um(1000), um(1000)))
+        top.shapes(ring).insert(outer - k.Region(k.Box(um(30), um(30), um(970), um(970))))
+    path = tmp_path / "chip.gds"
+    layout.write(str(path))
+    return path
+
+
+def test_clean_pad_row_passes_the_gf180_clauses(tmp_path):
+    report = B.measure(_gds(tmp_path), "chip", B.pdk_rules("gf180mcuD"))
+    status = {r["id"]: r["status"] for r in report["rules"]}
+    assert report["counts"]["bond_openings"] == 4
+    assert status["PAD.1"] == status["PAD.2"] == status["PAD.15"] == status["PAD.16"] == "PASS"
+    assert status["PAD.4"] == "OBSERVED" and status["PM.2"] == "NOT_APPLICABLE"
+    assert report["verdict"] == "PASS"
+
+
+def test_a_pad_moved_off_pitch_fails_the_opening_space_clause(tmp_path):
+    report = B.measure(_gds(tmp_path, shift_um=10), "chip", B.pdk_rules("gf180mcuD"))
+    status = {r["id"]: r for r in report["rules"]}
+    assert status["PAD.2"]["status"] == "FAIL" and status["PAD.2"]["violations"] >= 1
+    assert report["verdict"] == "FAIL"
+
+
+def test_no_guard_ring_marker_leaves_the_guard_ring_clauses_unmeasured(tmp_path):
+    report = B.measure(_gds(tmp_path, guard=False), "chip", B.pdk_rules("gf180mcuD"))
+    status = {r["id"]: r["status"] for r in report["rules"]}
+    assert status["PAD.15"] == status["PAD.16"] == "NOT_MEASURED"
+    assert report["verdict"] == "NOT_MEASURED"
