@@ -481,13 +481,31 @@ does not finish at production widths: each frame carries a full multiplier or
 divider cone. Prove it in three layers, all as `assert` in one task:
 1. a reference accumulator beside the design that runs the documents' own
    algorithm on the consumed operand bits (e.g. shift-and-add), never a
-   testbench or golden model;
+   testbench or golden model. Make it structurally different from the design:
+   against a carry-save design, a carry-propagating long multiplication or
+   column sum;
 2. a helper invariant that the design's state registers reduce to that
    reference at every cycle (an adder-level relation, read through
-   `@observe` wires), plus helpers linking the reference to the arithmetic
-   the documents state;
+   `@observe` wires, e.g. sum register + carry register == reference
+   partial remainder), plus helpers linking the reference to the arithmetic
+   the documents state: the bits already emitted plus the remainder shifted
+   to the next bit position equal the sum of the partial products consumed
+   so far. Write that sum with shifts, not `*`, which the solver cannot
+   reason about at production widths;
 3. the document property itself, guarded by the documents' stated
    preconditions (never `assume` them).
+Keep every operand and the reset free after the first reset (`anyseq`, no
+`assume`): the reference restarts on every reset, so the helpers hold for every
+input stream, including back-to-back computations and a reset in mid-computation,
+and only layer 3 carries the guard. A result the documents define modulo 2^N
+has the same bit pattern for two's-complement and unsigned operands, so one
+reference covers both; say so in the fragment. Sign-extend in the reference
+only when the documents require result bits at or above 2^N.
+Before you sign, run a negative control: the same deck and task on a scratch
+copy of the RTL with the result output inverted. The base case must refute it
+with a counterexample. If the control still passes, the property does not
+check the output, so it is no evidence. Keep the control out of
+`phase2/stage1/rtl` and record its native result in the disposition rationale.
 Give these properties their own task, e.g.
 `// @task spec_prove prove depth=<one full computation> engine=smtbmc:bitwuzla -- -DSPEC_TASK`
 (or `smtbmc:yices`), and put them inside `` `ifdef SPEC_TASK `` (observer wires
@@ -495,7 +513,9 @@ stay outside it): the base case to that depth refutes a wrong design with a
 counterexample, and the induction step proves all assertions without a bound.
 A task with its own name runs beside the harness's `prove` / `bmc` tasks, so
 what those already prove is kept if the induction does not close; a task named
-`prove` would replace the harness's.
+`prove` would replace the harness's. When no deck stages the fragment yet,
+rerunning the `formal_verification` row regenerates the harness and its deck
+with the fragment's include and task.
 Step 22 uses the single-clock model when the netlist has one clock edge and no
 asynchronous flip-flop; under the multiclock model the induction needs about
 twice the depth. An induction step that fails leaves the task UNKNOWN, which is
