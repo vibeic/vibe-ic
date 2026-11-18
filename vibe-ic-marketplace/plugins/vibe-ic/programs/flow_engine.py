@@ -446,6 +446,11 @@ class NativeChain:
                                         pdk_root=os.environ.get("PDK_ROOT"))
         self.toolbox = Toolbox(str(vibeic_temp.current_run() / "tool_tmp"))
         self.owner.config = native_defaults(self.owner.config)
+        if self.route["delivery_target"] == "ip_hardmacro":
+            from _tapeout_declaration import requests_pad_ring
+            if not requests_pad_ring(self.project):
+                # Classic implements the core, not the chip wrapper or its pads.
+                self.owner.config = self.owner.config.copy(PAD_LIBS={})
         self.config = self.owner.config.to_raw_dict()
         self.state = State()
 
