@@ -121,12 +121,16 @@ def _electrical(project: Path, kind: str) -> list[dict]:
     return hits
 
 
-def _l_doc_field(project: Path, code: str, field: str):
+def _l_doc_field(project: Path, code: str, field: str, *, nested_only=False):
     from l_doc_consumer_contract import load_l_doc
     path, doc = load_l_doc(project, code)
     if not isinstance(doc, dict):
         return None, None
-    fields = doc.get("fields") if isinstance(doc.get("fields"), dict) else doc
+    fields = doc.get("fields")
+    if not isinstance(fields, dict):
+        if nested_only:
+            return None, None
+        fields = doc
     value = fields.get(field)
     if value in (None, "", [], {}):
         return None, None
@@ -230,9 +234,11 @@ def _answer(project: Path, name: str):
         return None
     value = ((answers.get("answers") or {}).get("signoff_inputs") or {}).get(name)
     who = (answers.get("answer_provenance") or {}).get("signoff_inputs." + name) or {}
-    if value is None or who.get("answered_by") not in {"owner", "user"} or not str(who.get("citation", "")).strip():
+    citation = who.get("citation")
+    if (value is None or who.get("answered_by") not in {"owner", "user"}
+            or not isinstance(citation, str) or not citation.strip()):
         return None
-    return {"value": value, "answered_by": who["answered_by"], "citation": who["citation"]}
+    return {"value": value, "answered_by": who["answered_by"], "citation": citation}
 
 
 def answered_dft_intent(project: Path):
@@ -245,7 +251,7 @@ def answered_dft_intent(project: Path):
 def _production_coverage(project, entry):
     answer = _answer(project, "fault_coverage_targets")
     owner = answer["value"] if answer and isinstance(answer["value"], dict) else {}
-    typed, source = _l_doc_field(project, "L24", "fault_coverage_targets")
+    typed, source = _l_doc_field(project, "L24", "fault_coverage_targets", nested_only=True)
     typed = typed if isinstance(typed, dict) else {}
     values, citations, pending = {}, [], {}
     for model in _ROW_FAULT_MODEL.values():
