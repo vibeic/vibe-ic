@@ -363,17 +363,25 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
     invocation = process.invocation
     # Standalone native child collection does not claim coordinator readiness.
     # Actual run-owned processes must present the current producer's window.
-    if invocation is not None and ("native_gate_evidence" in invocation
-                                   or (project / "reports/flow_engine.json").exists()):
+    router = invocation is not None and ("native_gate_evidence" in invocation
+                                        or (project / "reports/flow_engine.json").exists())
+    def refusal(exc):
+        reason = f"PROGRAM gates NOT_MEASURED: {exc}"
+        return {"id": pid, "ok": False, "reason": reason,
+                "runner_diagnostics": {**(diagnostic or {}), "status": "NOT_MEASURED",
+                                       "reason": reason, "reason_class": "NOT_MEASURED"}}
+
+    if router:
         try:
             _require_current_native_gate_evidence(project, invocation)
+        except (OSError, ValueError) as exc:
+            return refusal(exc)
+    got = bio.collect(fmt, pid, project, **kwargs)
+    if router and got.get("ok"):
+        try:
             _complete_native_window_rows(project)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            reason = f"PROGRAM gates NOT_MEASURED: {exc}"
-            return {"id": pid, "ok": False, "reason": reason,
-                    "runner_diagnostics": {**(diagnostic or {}), "status": "NOT_MEASURED",
-                                           "reason": reason, "reason_class": "NOT_MEASURED"}}
-    got = bio.collect(fmt, pid, project, **kwargs)
+            return refusal(exc)
     if diagnostic:
         got = {**got, "runner_diagnostics": diagnostic}
     return got
