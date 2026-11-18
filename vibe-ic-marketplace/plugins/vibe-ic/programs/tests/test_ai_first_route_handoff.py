@@ -703,7 +703,7 @@ def test_unsigned_rtl_arriving_at_runner_launch_is_not_admitted(tmp_path, monkey
     ("dangling", "RETAINED_RTL_NOT_REGULAR"),
     ("unreadable", "PROJECT_SNAPSHOT_OPEN_REFUSED"),
 ])
-def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, code):
+def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, monkeypatch, shape, code):
     """Exercise the real Router through refusal, remediation and accepted export."""
     from test_benchmark_program_first_ai_review import _write_review
     from test_runner_report_generation import _export_human_sample, _human_review
@@ -745,7 +745,22 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
                 pytest.skip("runner user can enumerate a mode-000 directory")
         assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
         result, = json.loads((run / "solve_report.json").read_text())["results"]
-        # Another resume while still obstructed must not offer backup either.
+        # A returning worker that publishes no new window must not authorize
+        # backup using the previous invocation's retained-RTL result.
+        launch = bd.subprocess.run
+
+        def no_publication(argv, **kwargs):
+            if len(argv) > 2 and Path(argv[1]).name == "vibe_ic_one_shot_runner.py":
+                return SimpleNamespace(returncode=2, stdout="", stderr="")
+            return launch(argv, **kwargs)
+
+        with monkeypatch.context() as context:
+            context.setattr(bd.subprocess, "run", no_publication)
+            assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+        stale, = json.loads((run / "solve_report.json").read_text())["results"]
+        assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+
+        # A real remeasurement while still obstructed must also refuse.
         assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
         still_blocked, = json.loads((run / "solve_report.json").read_text())["results"]
         assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
@@ -791,7 +806,10 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
     backup = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
     assert len(backup) == 1, (resumed.get("retained_handoff_recovery"),
                               resumed.get("runner_diagnostics"))
-    assert resumed["runner_invocation"]["invocation_id"] != still_blocked["runner_invocation"]["invocation_id"]
+    assert stale["worker_retryable"] is True and not stale["candidate_ready"]
+    assert "refusal" not in stale["runner_diagnostics"]
+    assert (resumed["runner_invocation"]["invocation_id"]
+            != still_blocked["runner_invocation"]["invocation_id"])
     assert resumed["awaiting_ai_backup"] and not resumed["candidate_ready"]
     assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
     assert (rtl / "TopModule.v").read_bytes() == source
