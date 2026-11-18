@@ -7178,17 +7178,18 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     return task
 
 
-def _retained_program_rtl_reason(project: Path, route_task: dict) -> str | None:
-    """Only the issued public input can authorize reusing pre-existing RTL."""
+def _retained_program_rtl_reason(project: Path, route_task: dict,
+                                 invocation: dict | None) -> str | None:
+    """Require source or producer authority for the completed collection."""
     import benchmark_io_adapter as bio
     from design_one_shot_runner import retained_rtl_candidates, retained_rtl_refusal
 
     candidates = retained_rtl_candidates(project)
-    if not candidates:
-        return None
     refusal = retained_rtl_refusal(project, candidates)
     if refusal:
         return refusal
+    if _current_program_produced_rtl(project, invocation):
+        return None
     try:
         public = bio.public_original_input(project, str(route_task["id"]),
                                            route_task["prompt_sha256"],
@@ -7201,8 +7202,14 @@ def _retained_program_rtl_reason(project: Path, route_task: dict) -> str | None:
             source = sources / row["relative_path"]
             supplied.setdefault(source.name, set()).add(source.read_bytes())
         root = project / "phase2/stage1/rtl"
-        if all(path.read_bytes() in supplied.get(path.name, ())
-               for path in root.rglob("*") if path.is_file()):
+        # Consume's generated index describes the staged source; it is not
+        # supplied RTL. Exclude it only for a current, non-reused owner row.
+        generated_index = root / "SOURCE_MANIFEST.json"
+        ignore_index = generated_index.is_file() and _current_program_produced_rtl(
+            project, invocation, require_generator=False)
+        if candidates and all(path.read_bytes() in supplied.get(path.name, ())
+                              for path in root.rglob("*") if path.is_file()
+                              and not (ignore_index and path == generated_index)):
             return None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"PROGRAM gates NOT_MEASURED: {exc}"
@@ -7210,7 +7217,8 @@ def _retained_program_rtl_reason(project: Path, route_task: dict) -> str | None:
             "a validated AI backup completion is required")
 
 
-def _current_program_produced_rtl(project: Path, invocation: dict | None) -> bool:
+def _current_program_produced_rtl(project: Path, invocation: dict | None,
+                                  *, require_generator: bool = True) -> bool:
     """Only the current bound authoring row can attest a Program emission."""
     import flow_phase_attribution as fpa
 
@@ -7220,7 +7228,8 @@ def _current_program_produced_rtl(project: Path, invocation: dict | None) -> boo
         window = _read_json_regular(project / "reports/flow_engine.json")
         if not any(step.get("name") == "rtl_output" and step.get("status") == "PASS"
                    and step.get("reused") is not True
-                   and step.get("source", {}).get("author", {}).get("kind") == "PROGRAM"
+                   and (not require_generator or
+                        step.get("source", {}).get("author", {}).get("kind") == "PROGRAM")
                    for row in window["steps"] if row["name"] == "rtl_authoring"
                    for step in row["native_steps"]):
             return False
@@ -7282,8 +7291,8 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
     review, backup = None, None
     public = state["task"]["public_original_input"]
     if got.get("ok"):
-        reason = _retained_program_rtl_reason(project, state["task"])
-        if reason and not _current_program_produced_rtl(project, invocation):
+        reason = _retained_program_rtl_reason(project, state["task"], invocation)
+        if reason:
             raise ValueError(reason)
         review = _make_ai_review_task(
             pid, project, got, routing, invocation["rc"], run_p, "PROGRAM",
@@ -7625,7 +7634,6 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                     runner, proj, effective_entry, exit_step,
                     str(verdict.get("delivery_route") or "ip"), input_contract,
                     _rtl_delivery_target(route_receipt))
-                retained_reason = _retained_program_rtl_reason(proj, route_task)
                 process = runner_budget.run(argv)
                 if process.error is not None:
                     raise RuntimeError(process.error)
@@ -7633,8 +7641,9 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                 got = _collect_runner_result(
                     process, argv, fmt, pid, proj,
                     required_top=_required_scorer_top(_entry(bench), fmt))
-                if (got.get("ok") and retained_reason
-                        and not _current_program_produced_rtl(proj, process.invocation)):
+                retained_reason = (_retained_program_rtl_reason(proj, route_task, process.invocation)
+                                   if got.get("ok") else None)
+                if retained_reason:
                     got = {"id": pid, "ok": False, "reason": retained_reason,
                            "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
                                "status": "NOT_MEASURED", "reason": retained_reason,
@@ -8367,8 +8376,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         if got.get("ok") and plan["candidate_origin"] == "PROGRAM" and not program_reentry:
             route_task = route_task_by_id.get(pid)
             if route_task is not None:
-                reason = _retained_program_rtl_reason(proj, route_task)
-                if reason and not _current_program_produced_rtl(proj, outcome.invocation):
+                reason = _retained_program_rtl_reason(proj, route_task, outcome.invocation)
+                if reason:
                     got = {"id": pid, "ok": False, "reason": reason,
                            "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
                                "status": "NOT_MEASURED", "reason": reason,
