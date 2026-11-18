@@ -424,6 +424,23 @@ def test_structured_budget_is_preferred_and_retains_exact_literal_and_scope(proj
     assert "PDK" in unmatched["reason"] and "CLOCK_PERIOD" in unmatched["reason"]
 
 
+@pytest.mark.parametrize("root_budget", [None, 5])
+def test_malformed_l24_fields_do_not_abort_power_declaration(project, root_budget):
+    path = project / "phase1/generated_docs/L24_SIGNOFF.json"
+    payload = {"fields": []}
+    if root_budget is not None:
+        payload["power_budget_mw"] = root_budget
+    path.write_text(json.dumps(payload))
+
+    checks = declared_power_checks(project)
+    if root_budget is None:
+        assert checks == []
+    else:
+        check, = checks
+        assert check["limit"] == {"max": Decimal("0.005")}
+        assert check["source"]["field"] == "power_budget_mw"
+
+
 def test_power_reader_uses_original_prompt_without_tools_or_artifact_writes(project, monkeypatch):
     path = project / "input/phase1_prompt.md"
     path.parent.mkdir()
