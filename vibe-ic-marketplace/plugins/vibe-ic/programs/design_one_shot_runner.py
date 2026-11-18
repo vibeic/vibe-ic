@@ -2466,6 +2466,29 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                           extras={"fallback_skill": skill, "program_first": True,
                                   "spec_clarification": declaration, **extras})
     if not supplied and _pl.rtl_input(project) == "structured":
+        # A present watchdog contract owns generation; refusal is not a
+        # fallback to arithmetic, a prose emitter, or an AI author.
+        try:
+            watchdog = primitive.declared_watchdog(project)
+            if watchdog is not None:
+                if any(path.is_symlink() for path in (rtl_dir, *rtl_dir.parents)):
+                    raise ValueError("linked watchdog RTL destination")
+                rtl, timescale_note, extras = _emit_states_declared_timescale(project, watchdog["rtl"])
+                path = rtl_dir / (watchdog["module"] + ".v")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("x", encoding="utf-8") as output:
+                    output.write(rtl)
+                contract = {key: value for key, value in watchdog.items() if key != "rtl"}
+                return StepResult("rtl_gen", "PASS", time.monotonic() - started,
+                                  "Deterministic RTL via canonical_primitive_synth[in_order_watchdog]"
+                                  + timescale_note, [str(path)],
+                                  extras={"deterministic_generator": "canonical_primitive_synth",
+                                          "program_first": True, "shape": contract["shape"],
+                                          "module": contract["module"], "watchdog_contract": contract,
+                                          **extras})
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+            return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
+                              f"WATCHDOG_CONTRACT_REFUSED: {exc}")
         command = [sys.executable, str(PROGRAMS_DIR / "serial_parallel_mul_synth.py"),
                    str(project), "--ic-class", ic_class, "--emit"]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
