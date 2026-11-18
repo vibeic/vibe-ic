@@ -8201,9 +8201,17 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
 )
 
     queued = set(task_by_id) | {str(row.get("id")) for row in backup}
+    # A refused tree has no completed handoff to recover. Re-enter its
+    # admitted Program route instead, and let the new native result decide.
+    retained_rtl_retries = {
+        pid for pid, result in result_by_id.items()
+        if pid not in queued and result.get("accepted") is False
+        and not result.get("candidate_ready") and not result.get("ok")
+        and (result.get("runner_diagnostics") or {}).get("refusal")
+    }
     for result in results:
         pid = str(result.get("id"))
-        if (pid in queued or result.get("accepted") is not False
+        if (pid in queued or pid in retained_rtl_retries or result.get("accepted") is not False
                 or result.get("candidate_ready") or result.get("ok")
                 or result.get("candidate_origin") not in (None, "NONE")
                 or result.get("awaiting_ai")
@@ -8478,7 +8486,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     retry_blocked = []
     for result in results:
         if (result.get("id") == program_reentry[0] if program_reentry else
-                result.get("worker_status") == "ERROR" and result.get("worker_retryable") is True):
+                str(result.get("id")) in retained_rtl_retries or
+                (result.get("worker_status") == "ERROR" and result.get("worker_retryable") is True)):
             pid = str(result.get("id"))
             reentry_state = _route_reentry_state(pid, result, allow_d1_only=True)
             if reentry_state.get("status") == "REFUSED":
@@ -8526,6 +8535,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             result.update({"rc": outcome.rc, "worker_status": "ERROR",
                            "worker_error": outcome.error, "runner_invocation": outcome.invocation,
                            "ok": False, "candidate_ready": False, "accepted": False})
+            if pid in retained_rtl_retries:
+                result["worker_retryable"] = True
             if plan["candidate_origin"] == "AI_BACKUP":
                 refreshed.add(pid)
             print(f"  {pid:44s} Program worker retry ERROR: {outcome.error}")
@@ -8568,6 +8579,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         if program_reentry is not None:
             break  # An explicit PROGRAM retry grants no AI backup permission.
         if (got.get("runner_diagnostics") or {}).get("refusal"):
+            print(f"  {pid:44s} NOT_MEASURED: {got['reason']}")
             continue  # Do not ask backup to author into a refused working tree.
         waive = _rtl_gen_waive(proj)
         route_backup = _declared_route_ai_backup(

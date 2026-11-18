@@ -704,7 +704,9 @@ def test_unsigned_rtl_arriving_at_runner_launch_is_not_admitted(tmp_path, monkey
     ("unreadable", "PROJECT_SNAPSHOT_OPEN_REFUSED"),
 ])
 def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, code):
-    """Public routed resume, with the real Router and its retained-RTL check."""
+    """Exercise the real Router through refusal, remediation and accepted export."""
+    from test_benchmark_program_first_ai_review import _write_review
+    from test_runner_report_generation import _export_human_sample, _human_review
     prompt = ("Design a combinational inverter named TopModule. Input a and output y "
               "are one bit. Assign y = ~a.")
     bench = "verilogeval-human"
@@ -731,7 +733,7 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
     else:
         bad = rtl / "nested"
         bad.mkdir()
-        (bad / "contents.v").write_bytes(source)
+        (bad / "keep.txt").write_bytes(b"unchanged\n")
         bad.chmod(0)
     try:
         if shape == "unreadable":
@@ -754,7 +756,7 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
         if shape == "unreadable":
             bad.chmod(0o700)
     if shape == "unreadable":
-        assert (bad / "contents.v").read_bytes() == source
+        assert (bad / "keep.txt").read_bytes() == b"unchanged\n"
 
     report = json.loads((project / "reports/flow_engine.json").read_text())
     native, = [n for row in report["steps"] for n in row["native_steps"] if n.get("refusal")]
@@ -774,3 +776,52 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
     with pytest.raises(SystemExit, match="Program First [+] AI Review acceptance BLOCKED"):
         bd.cmd_score(bench, str(run), str(dataset))
     assert not (run / "samples").exists()
+
+    if shape == "directory":
+        bad.rmdir()
+    elif shape == "dangling":
+        bad.unlink()
+    # For the unreadable tree only the user’s chmod above was needed.
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+    resumed, = json.loads((run / "solve_report.json").read_text())["results"]
+    backup = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+    assert len(backup) == 1, (resumed.get("retained_handoff_recovery"),
+                              resumed.get("runner_diagnostics"))
+    assert resumed["runner_invocation"]["invocation_id"] != result["runner_invocation"]["invocation_id"]
+    assert resumed["awaiting_ai_backup"] and not resumed["candidate_ready"]
+    assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert (rtl / "TopModule.v").read_bytes() == source
+
+    authored = source.replace(b"~a", b"(a ^ 1'b1)")
+    (rtl / "TopModule.v").write_bytes(authored)
+    item, = backup
+    Path(item["completion_record_path"]).write_text(json.dumps({
+        "schema": "vibeic.benchmark.ai_backup_record.v1",
+        "id": item["id"], "task_sha256": item["task_sha256"],
+        "prompt_sha256": item["prompt_sha256"],
+        "source_sha256": item["public_original_input"]["source_sha256"],
+        "output_manifest": bd._backup_output_manifest(project),
+        "rtl_sha256": bd._sha256_text(bd._candidate_text(bd._rtl_files(project))),
+        "author": {"kind": "AI", "model": "backup-control"}, "oracle_accessed": False,
+        "disposition": "CHANGED", "rationale": "Implement the inverter by XOR with one.",
+    }))
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 2
+    review_task, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert review_task["candidate_origin"] == "AI_BACKUP"
+    review = _human_review(review_task)
+    challenge = Path(review["verification_test"]["path"])
+    text = (challenge.read_text().replace("y !== 1'b0", "y !== 1'bX")
+            .replace("y !== 1'b1", "y !== 1'b0").replace("y !== 1'bX", "y !== 1'b1"))
+    challenge.write_text(text)
+    review["verification_test"].update(
+        sha256=bd._sha256_text(text),
+        prompt_evidence=[{"excerpt": "Assign y = ~a", "supports": "Check both inverter outputs."}],
+        expected_behavior="The output inverts the input.",
+        rationale="Compare both binary inputs to the expected outputs from the prompt alone.")
+    _write_review(review_task, review)
+    assert bd.cmd_resume(bench, str(dataset), str(run)) == 0
+    final, = json.loads((run / "solve_report.json").read_text())["results"]
+    assert final["candidate_ready"] is final["accepted"] is True
+    _export_human_sample(run, review_task)
+    if shape == "unreadable":
+        assert (bad / "keep.txt").read_bytes() == b"unchanged\n"
