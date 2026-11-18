@@ -68,8 +68,7 @@ $finish;
 end
 if (1'b0) begin'''
     forces = '\n'.join(f"{i}: force {ref} = 1'b{i % 2};" for i, ref in enumerate(references))
-    setup = f'''integer candidate;
-initial begin
+    setup = f'''initial begin
 if (!$value$plusargs("CANDIDATE=%d", candidate)) $fatal;
 case (candidate)
 -1: ;
@@ -77,7 +76,8 @@ case (candidate)
 default: $fatal;
 endcase
 $readmemh'''
-    return (source.replace(start, compare).replace('initial begin\n$readmemh', setup)
+    return (source.replace('task check(', 'integer candidate;\ntask check(', 1)
+            .replace(start, compare).replace('initial begin\n$readmemh', setup)
             .replace(end, '$display("SERIAL_DIAGNOSIS_RESULT %0d 1", candidate);'))
 
 
