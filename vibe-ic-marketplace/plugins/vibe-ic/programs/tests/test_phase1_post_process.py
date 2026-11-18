@@ -322,3 +322,68 @@ class TestL19StagedSdcPath:
     def test_no_project_dir_is_unchanged(self):
         sk = mod.emit_l_doc_skeleton("L19", "unknown")
         assert sk["fields"]["sdc_constraints_path"] is None
+
+
+@pytest.mark.parametrize("review_change",
+                         ["deleted", "field_omitted", "model_omitted", "stale_quote", "invalid_path"])
+def test_l24_refreshes_coverage_from_current_expert_review(tmp_path, review_change):
+    source = tmp_path / "input/docs/spec.md"
+    source.parent.mkdir(parents=True)
+    lines = [
+        "Stuck-at floor: 92 percent.",
+        "Transition coverage is planned for a future delivery.",
+        "Path-delay coverage has no target.",
+        "Small-delay coverage may be required.",
+    ]
+    source.write_text("\n".join(lines) + "\n")
+    phase1 = tmp_path / "phase1"
+    phase1.mkdir()
+    sidecar = phase1 / "ai_deep_review_patches.json"
+    models = {
+        model: {"declaration": state, "citations": [
+            {"document": "input/docs/spec.md", "line": line, "text": lines[line - 1]}]}
+        for line, (model, state) in enumerate([
+            ("stuck_at", "STATED"), ("transition", "NOT_THIS_DELIVERY"),
+            ("path_delay", "EXPLICIT_NONE"), ("small_delay", "QUESTION")], 1)
+    }
+    models["stuck_at"]["value"] = 92
+    models["small_delay"]["question"] = "Is a small-delay floor required?"
+    l24 = phase1 / "generated_docs/L24_SIGNOFF.json"
+
+    def materialize():
+        mod.post_process(tmp_path, "unknown")
+        return json.loads(l24.read_text())["fields"]["fault_coverage_targets"]
+
+    fresh = materialize()
+    assert fresh.keys() == models.keys()
+    assert all(item["declaration"] == "QUESTION" for item in fresh.values())
+
+    sidecar.write_text(json.dumps({"fault_coverage_targets": models}))
+    assert materialize() == models
+
+    if review_change == "deleted":
+        sidecar.unlink()
+    elif review_change == "field_omitted":
+        sidecar.write_text("{}")
+    elif review_change == "model_omitted":
+        sidecar.write_text(json.dumps({"fault_coverage_targets": {
+            model: entry for model, entry in models.items() if model != "stuck_at"}}))
+    elif review_change == "invalid_path":
+        invalid = {**models["stuck_at"], "citations": [
+            {"document": "input/docs/spec.md\u0000", "line": 1, "text": lines[0]}]}
+        sidecar.write_text(json.dumps({"fault_coverage_targets": {**models, "stuck_at": invalid}}))
+    if review_change in ("deleted", "stale_quote"):
+        lines[0] = "Stuck-at floor: 99 percent."
+        source.write_text("\n".join(lines) + "\n")
+
+    actual = materialize()
+    expected = fresh
+    if review_change in ("model_omitted", "stale_quote", "invalid_path"):
+        expected = {**models, "stuck_at": fresh["stuck_at"]}
+    assert actual == expected
+
+    if review_change in ("deleted", "stale_quote"):
+        models["stuck_at"]["value"] = 99
+        models["stuck_at"]["citations"][0]["text"] = lines[0]
+        sidecar.write_text(json.dumps({"fault_coverage_targets": models}))
+        assert materialize() == models

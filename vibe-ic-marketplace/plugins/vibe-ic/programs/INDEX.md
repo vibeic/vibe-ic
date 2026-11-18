@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 721
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 721)
+- **Total programs (excluding helpers / shims):** 722
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 722)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 720 |
+| `any` | 721 |
 
 ## Alphabetical listing
 
@@ -405,6 +405,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `l22_coverage_goal_emit` | any | — | lift measurable coverage targets out of the design's own input docs and into L22, the layer that CONSUMES them. |
 | `l22_verification_plan_measurable_check` | any | — | SEMANTIC gate for L22_VERIFICATION_PLAN (batch layergate-7). |
 | `l23_security_requirements_extract` | any | — | Preserve source-declared security clauses in L23's existing typed fields. |
+| `l24_fault_coverage` | any | — | Carry Phase 1 expert declarations into L24 without interpreting source prose. |
 | `l24_signoff_requirements_extract` | any | — | R-0915-38. |
 | `l25_reliability_negative_extract` | any | — | Extract explicit negative reliability facts into L25. |
 | `l2_half_duplex_reconcile` | any | — | The L2's own `duplex` text may VETO a keyword-derived half_duplex=true (R-0915-164 b). |
@@ -773,7 +774,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (720 programs)
+### `any` (721 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1154,6 +1155,7 @@ _(no programs in this group)_
 - `l22_coverage_goal_emit` — lift measurable coverage targets out of the design's own input docs and into L22, the layer that CONSUMES them.
 - `l22_verification_plan_measurable_check` — SEMANTIC gate for L22_VERIFICATION_PLAN (batch layergate-7).
 - `l23_security_requirements_extract` — Preserve source-declared security clauses in L23's existing typed fields.
+- `l24_fault_coverage` — Carry Phase 1 expert declarations into L24 without interpreting source prose.
 - `l24_signoff_requirements_extract` — R-0915-38.
 - `l25_reliability_negative_extract` — Extract explicit negative reliability facts into L25.
 - `l2_half_duplex_reconcile` — The L2's own `duplex` text may VETO a keyword-derived half_duplex=true (R-0915-164 b).
