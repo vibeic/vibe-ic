@@ -392,6 +392,36 @@ def power_netlist_sha256(project: Path, state) -> str | None:
         return None
 
 
+def routed_activity_input(project: Path, netlist_digest: str | None) -> bool:
+    """A repair row can write fallback State; the State alone is not adoption."""
+    if not netlist_digest:
+        return False
+    producer = project / "steps" / "post_route_timing_repair"
+    try:
+        result = read_json(producer / "result.json")
+        state = read_json(producer / "state_out.json")
+    except (OSError, ValueError):
+        return False
+    if not isinstance(result, dict) or not isinstance(state, dict):
+        return False
+    calls = result.get("native_steps")
+    if not isinstance(calls, list) or any(not isinstance(call, dict) for call in calls):
+        return False
+    # Use native execution status, not timing/DRV acceptance limits. A real
+    # routed netlist can be measured even when it misses an original limit.
+    def completed(call):
+        return (call.get("ran") is True and call.get("exit_code") == 0
+                and call.get("status") == "PASS")
+
+    return (result.get("tool_exit_code") == 0
+            and any(call.get("name") == "OpenROAD.STAPostPNR" and completed(call) for call in calls)
+            and all(completed(call) or (call.get("ran") is False and call.get("exit_code") is None
+                    and (call.get("native_config_disabled") is True or call.get("native_no_change") is True))
+                    for call in calls)
+            and netlist_digest == power_netlist_sha256(project, state)
+            and netlist_digest == result.get("power_netlist_sha256", netlist_digest))
+
+
 def command_tool(project: Path, directory: Path, tool: dict) -> ToolResult:
     missing = [item for item in tool.get("inputs", []) if not (project / item).exists()]
     if missing:
@@ -1224,6 +1254,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         and (step_root / row["name"] / "result.json").is_file()]
     deferred, summary = [], {}
     activity_name = "functional_activity_and_external_loads"
+    routed_activity = any(row["name"] == "post_route_timing_repair" for row in complete_selection)
 
     def write_summary():
         nonlocal summary
@@ -1386,10 +1417,14 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             from flow_native_adapters import execute
             power_measurement = row["name"] in {activity_name, "candidate_power_analysis"}
             netlist_digest = power_netlist_sha256(project, chain.state) if power_measurement else None
-            native = ToolResult(**execute(project, directory, tool, route, state=chain.state, config=chain.config))
-            if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)
-                    and netlist_digest == power_netlist_sha256(project, chain.state)):
-                native.power_netlist_sha256 = netlist_digest
+            if row["name"] == activity_name and routed_activity and not routed_activity_input(project, netlist_digest):
+                native = ToolResult(detail="No adopted netlist from a completed post_route_timing_repair; "
+                                           "refusing activity power on fallback or unverified State.")
+            else:
+                native = ToolResult(**execute(project, directory, tool, route, state=chain.state, config=chain.config))
+                if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)
+                        and netlist_digest == power_netlist_sha256(project, chain.state)):
+                    native.power_netlist_sha256 = netlist_digest
         elif kind == "adapter" and tool.get("function") == "doc_extract":
             native = ToolResult(**owner_session.result(directory, "phase1"))
         else:

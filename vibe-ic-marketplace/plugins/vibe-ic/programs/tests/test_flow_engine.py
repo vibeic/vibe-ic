@@ -1131,3 +1131,28 @@ def test_declared_power_uses_qualified_workload_before_vectorless(
     if case == "vectorless_over_limit":
         assert "outside the declared limit" in second["detail"]
         assert "Step 77 judged" in second["detail"]
+
+
+@pytest.mark.parametrize("control", ["success", "limit_fail", "fallback", "missing", "truncated", "wrong_hash"])
+def test_routed_activity_requires_adopted_route_state(tmp_path, control):
+    producer = tmp_path / "steps/post_route_timing_repair"
+    producer.mkdir(parents=True)
+    netlist = tmp_path / "input.v"
+    netlist.write_text("module example; endmodule\n")
+    state = {"nl": str(netlist)}
+    digest = engine.power_netlist_sha256(tmp_path, state)
+    (producer / "state_out.json").write_text(json.dumps(state))
+    result = {"tool_exit_code": 0, "status": "FAIL" if control == "limit_fail" else "PASS",
+              "power_netlist_sha256": digest,
+              "native_steps": [{"name": "Vibeic.PostRouteSizing", "ran": True,
+                                "exit_code": 0, "status": "PASS"},
+                               {"name": "OpenROAD.STAPostPNR", "ran": True,
+                                "exit_code": 0, "status": "PASS"}]}
+    if control == "fallback":
+        # Even a later STA call on the fallback netlist is not adoption.
+        result["native_steps"][0].update(exit_code=1, status="FAIL")
+    if control == "wrong_hash":
+        result["power_netlist_sha256"] = "0" * 64
+    if control != "missing":
+        (producer / "result.json").write_text("{" if control == "truncated" else json.dumps(result))
+    assert engine.routed_activity_input(tmp_path, digest) == (control in {"success", "limit_fail"})
