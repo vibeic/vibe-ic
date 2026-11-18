@@ -2481,6 +2481,9 @@ def _structured_rtl_spec_refusal(project: Path, started: float) -> Optional[Step
                     if isinstance(exc, yaml.reader.ReaderError) and exc.encoding != "unicode":
                         raise UnicodeError(str(exc)) from exc
                     raise ValueError(str(exc)) from exc
+                except (IndexError, KeyError, AttributeError, TypeError, OverflowError) as exc:
+                    # Explicit YAML tags can reach constructors with an invalid scalar.
+                    raise ValueError(str(exc)) from exc
         except UnicodeError as exc:
             reason = "STRUCTURED_RTL_SPEC_PARSE_REFUSED"
             return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,

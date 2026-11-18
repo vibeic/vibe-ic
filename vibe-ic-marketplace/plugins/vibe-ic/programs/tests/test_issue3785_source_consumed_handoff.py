@@ -307,6 +307,28 @@ def test_malformed_selected_yaml_refuses_before_author_handoff(tmp_path, directo
     assert set(tmp_path.rglob("*")) == before
 
 
+@pytest.mark.parametrize("text", [
+    pytest.param('field: !!int ""\n', id="empty-int"),
+    pytest.param('field: !!float ""\n', id="empty-float"),
+    pytest.param('field: !!bool yesno\n', id="invalid-bool"),
+    pytest.param('field: !!timestamp ""\n', id="empty-timestamp"),
+    pytest.param('field: !!timestamp 2026-21-01\n', id="invalid-date"),
+    pytest.param('module: first\n---\nmodule: second\n', id="multiple-documents"),
+])
+def test_selected_yaml_decoder_failure_is_a_named_fail(tmp_path, text):
+    path = "input/rtl_spec.yaml"
+    _write(tmp_path, path, text)
+    _write(tmp_path, "phase1/input_doc/design.md", PROSE)
+    before = set(tmp_path.rglob("*"))
+    result = runner.step_rtl_gen(tmp_path, "__neutral_logic__")
+    assert result.status == "FAIL", result.detail
+    assert f"deterministic_rtl_dispatcher rejected rtl_spec.yaml: {path}:" in result.detail
+    assert not result.output_files
+    assert set(tmp_path.rglob("*")) == before
+    assert (tmp_path / path).read_text() == text
+    assert (tmp_path / "phase1/input_doc/design.md").read_text() == PROSE
+
+
 def test_selected_yaml_illegal_character_is_a_named_fail(tmp_path):
     _write(tmp_path, "input/rtl_spec.yaml", "module: bad\x00name")
     result = runner.step_rtl_gen(tmp_path, "__neutral_logic__")
