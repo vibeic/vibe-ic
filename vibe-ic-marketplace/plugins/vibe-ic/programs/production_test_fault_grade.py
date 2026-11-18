@@ -503,7 +503,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         for code, found in pool.map(run, spans):
             if any((checks == "0" or int(misses) > int(checks)
                     or (fresh and checks != golden[0][5])
-                    or (hard0 == hard1 == "1" and (misses == "0" or not 1 <= int(row) <= facts["rows"])))
+                    or (hard0 == hard1 == "1" and (int(misses) == 0 or not 1 <= int(row) <= facts["rows"])))
                    for _, hard0, hard1, _, row, checks, misses in found):
                 found = []
             exits.append(code)

@@ -833,7 +833,7 @@ def test_native_fresh_pad_grade_does_not_create_a_reset_edge(tmp_path):
 
 @pytest.mark.parametrize("bridged", [False, True], ids=["batched", "independent"])
 @pytest.mark.parametrize("mutation", ["flag-2", "truncated", "missing-finish", "duplicate", "nonzero", "dut-error",
-                                      "short-table", "inconsistent"])
+                                      "short-table", "inconsistent", "inconsistent-00"])
 def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monkeypatch, bridged, mutation):
     import re
     import subprocess
@@ -880,8 +880,9 @@ def test_native_grade_refuses_invalid_or_incomplete_fault_output(tmp_path, monke
         hit.append(result.returncode)
         if mutation == "flag-2":
             result.stdout = result.stdout[:match.start()] + "FAULT_GRADE 2 2 2 0 0 1 0\n" + result.stdout[match.end():]
-        elif mutation == "inconsistent":
-            result.stdout = result.stdout[:match.start()] + "FAULT_GRADE 2 1 1 0 2 1 0\n" + result.stdout[match.end():]
+        elif mutation in ("inconsistent", "inconsistent-00"):
+            misses = "00" if mutation == "inconsistent-00" else "0"
+            result.stdout = result.stdout[:match.start()] + f"FAULT_GRADE 2 1 1 0 2 1 {misses}\n" + result.stdout[match.end():]
         elif mutation == "truncated":
             result.stdout = result.stdout[:match.end() - 1]
         elif mutation == "missing-finish":
