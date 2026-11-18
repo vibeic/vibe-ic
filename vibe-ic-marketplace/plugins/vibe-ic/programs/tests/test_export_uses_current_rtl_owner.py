@@ -1,5 +1,4 @@
 import json
-import time
 
 import pytest
 
@@ -20,7 +19,7 @@ def binding_inputs(root, origin, owner_status="PASS"):
     rtl.write_text(completion)
     reports = project / "reports"
     reports.mkdir()
-    started_ns = time.time_ns()
+    started_ns = rtl.stat().st_mtime_ns
     (reports / "flow_engine.json").write_text(json.dumps({
         "route": {"entry_step": "2", "verify_through": "2"},
         "selected": 2, "run": 2,
