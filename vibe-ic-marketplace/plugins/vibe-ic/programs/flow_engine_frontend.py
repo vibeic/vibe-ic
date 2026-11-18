@@ -455,8 +455,13 @@ class OwnerSession:
             judgement = self.project / "reports/audit/ai_judgements/1.json"
             if judgement.is_file():
                 author_sources.append(judgement)
-            native = [{"name": "rtl_output", "ran": True, "exit_code": 0 if produced else 1,
-                           "status": "PASS" if produced else "FAIL",
+            from design_one_shot_runner import ORIGINAL_PUBLIC_TOP_NOT_UNIQUE
+            refused = (not produced and handoff and handoff["status"] == "NOT_MEASURED"
+                       and handoff["extras"].get("refusal") == ORIGINAL_PUBLIC_TOP_NOT_UNIQUE)
+            output_status = "PASS" if produced else "NOT_MEASURED" if refused else "FAIL"
+            native = [{"name": "rtl_output", "ran": not refused,
+                           "exit_code": None if refused else 0 if produced else 1,
+                           "status": output_status,
                            "detail": ("C7 reused existing canonical RTL; its authoring owner was not rerun."
                                       if self.reused_rtl else "Owner produced RTL.") if produced else
                                "The owner produced no RTL." + (
@@ -465,7 +470,7 @@ class OwnerSession:
                            **({"reused": True} if self.reused_rtl else {})}]
         metrics.update({row["name"]: row["status"] for row in own})
         if authoring:
-            metrics["rtl_gen"] = "PASS" if produced else "FAIL"
+            metrics["rtl_gen"] = output_status
         sources = [path, *author_sources, *([lint_path] if measured else [])]
         if authoring and self.reused_rtl:
             sources.extend(self.reused_rtl)

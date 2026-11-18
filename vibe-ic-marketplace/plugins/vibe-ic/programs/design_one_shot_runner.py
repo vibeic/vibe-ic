@@ -1347,6 +1347,9 @@ def _design_supplied_build_rtl(project: Path) -> List[Path]:
         return []
 
 
+ORIGINAL_PUBLIC_TOP_NOT_UNIQUE = "ORIGINAL_PUBLIC_TOP_NOT_UNIQUE"
+
+
 def _phase1_declared_module_name(spec_text: str) -> Optional[str]:
     """Return the ONE explicitly declared Phase-1 top name, else ``None``.
 
@@ -2570,6 +2573,14 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     top = _phase1_declared_module_name(text)
     if top is None and interface_text:
         top = json.loads(interface_text).get("top_module")
+    if not top and not supplied and _pl.rtl_input(project) == "original":
+        skill = "spec-to-rtl"
+        hint, extras = _stage_fallback_skill(project, skill)
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                          ORIGINAL_PUBLIC_TOP_NOT_UNIQUE + ": original input must declare one public module name." + hint,
+                          reason_class=_V.ReasonClass.INCONCLUSIVE,
+                          extras={"fallback_skill": skill, "program_first": True,
+                                  "refusal": ORIGINAL_PUBLIC_TOP_NOT_UNIQUE, **extras})
     top = top or "chip_top"
     rejected: list = []
     if not supplied:

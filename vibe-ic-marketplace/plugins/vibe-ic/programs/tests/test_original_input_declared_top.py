@@ -1,4 +1,5 @@
 """Original public module metadata reaches the existing deterministic producer."""
+import json
 import re
 import shutil
 import subprocess
@@ -9,6 +10,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _path_layout as pl
+import benchmark_io_adapter as bio
+from benchmark_dispatch import _solver_argv
+from programs.tests._route_fixture import stage_owner_route
 import design_one_shot_runner as runner
 import port_parser
 from _prose_handoff_assertions import assert_program_candidate
@@ -51,6 +55,9 @@ def test_original_program_emit_uses_only_unique_public_module_name(tmp_path, dec
     files = list((root / "phase2/stage1/rtl").glob("*.sv"))
     if declaration != "unique":
         assert not files
+        assert not result.output_files
+        assert result.status == "NOT_MEASURED"
+        assert "ORIGINAL_PUBLIC_TOP_NOT_UNIQUE" in result.detail
         assert result.extras["fallback_skill"] == "spec-to-rtl"
         return
     assert_program_candidate(result, prompt)
@@ -65,3 +72,97 @@ def test_original_program_emit_uses_only_unique_public_module_name(tmp_path, dec
                                    "-o", str(tmp_path / "native.vvp"), str(files[0])],
                                   capture_output=True, text=True)
         assert compiled.returncode == 0, compiled.stderr
+
+
+HEADER = "module cedar_vote(input x3, x2, x1, output f);"
+OTHER = "module other_owner(input x3, x2, x1, output f);"
+HELPER = "module vote_helper(input x3,x2,x1, output f); assign f=(x3&x2)|(x3&x1)|(x2&x1); endmodule"
+TESTBENCH = "module cedar_vote_tb(); reg x3,x2,x1; wire f; cedar_vote dut(x3,x2,x1,f); endmodule"
+
+
+@pytest.mark.parametrize(("declaration", "extra", "passes"), [
+    pytest.param("Module name:\n    cedar_vote\n", "", True, id="indented_field"),
+    pytest.param("Implement a module named cedar_vote.\n", "", True, id="legacy_prose"),
+    pytest.param("Module name: cedar_vote\n", "\nMODULE NAME: \tcedar_vote\n", True, id="equivalent_fields"),
+    pytest.param("Module name: cedar_vote\n", f"\n```verilog\n{HEADER} endmodule\n```\n", True, id="agree_header"),
+    pytest.param("Module name: cedar_vote\n", f"\n```verilog\n{HEADER} endmodule {OTHER} endmodule\n```\n",
+                 True, id="inline_disagree_header"),
+    pytest.param("Module name: cedar_vote\n", f"\n```\n{HEADER} endmodule {OTHER} endmodule\n```\n",
+                 True, id="inline_disagree_unlabeled"),
+    pytest.param("Module name: cedar_vote\n", f"\n{HEADER} endmodule {OTHER} endmodule\n",
+                 True, id="inline_disagree_plain"),
+    pytest.param("Module name: cedar_vote\n",
+                 f"\n```verilog\n{HEADER} vote_helper u_vote(x3,x2,x1,f); endmodule {HELPER}\n```\n",
+                 True, id="connected_helper_inline"),
+    pytest.param("Module name: cedar_vote\n",
+                 f"\n```verilog\n{HEADER} assign f=(x3&x2)|(x3&x1)|(x2&x1); endmodule {TESTBENCH}\n```\n",
+                 True, id="testbench_inline"),
+    pytest.param("", "\n```verilog\nmodule cedar_vote; endmodule\n```\n",
+                 False, id="new_name_from_portless_fence"),
+    pytest.param("", f'\n```verilog\n(* keep_hierarchy = "yes" *) {HEADER} endmodule\n```\n',
+                 False, id="new_name_from_inline_fence"),
+    pytest.param("Module name: cedar_vote\n", '\n```json\n{"top_module":"other_owner"}\n```\n', False, id="mixed_json"),
+    pytest.param("Module name: cedar_vote\n", '\n```json\n{"top_module":"cedar_vote"}\n```\n', True, id="agree_json"),
+    pytest.param("Module name: cedar_vote\n", '\n```json\n{"top_module":null}\n```\n', True, id="legit_name_case_json_null"),
+])
+def test_original_public_name_sources(tmp_path, declaration, extra, passes):
+    source = tmp_path / "input/phase1_prompt.md"
+    source.parent.mkdir()
+    source.write_text(declaration + BODY + extra)
+    with pl.rtl_input_view(tmp_path, "original"):
+        result = runner.step_rtl_gen(tmp_path, "unknown")
+    files = sorted(p.name for p in pl.rtl_dir(tmp_path).rglob("*") if p.is_file())
+    if passes:
+        assert result.status == "PASS", result
+        assert files == ["cedar_vote.sv"]
+    else:
+        assert result.status == "NOT_MEASURED", result
+        assert "ORIGINAL_PUBLIC_TOP_NOT_UNIQUE" in result.detail
+        assert not files and not result.output_files
+
+
+def _public_step1(project, delivery, target=None):
+    stage_owner_route(project, delivery)
+    entrypoint = Path(runner.__file__).with_name("vibe_ic_one_shot_runner.py")
+    return subprocess.run(_solver_argv(entrypoint, project, "1", "1", delivery, "original", target),
+                          capture_output=True, text=True, timeout=30)
+
+
+def _public_author_status(project):
+    report = json.loads((project / "reports/flow_engine.json").read_text())
+    return next(row["status"] for row in report["steps"] if row["name"] == "rtl_authoring")
+
+
+@pytest.mark.parametrize("delivery", ["ip", "ic"])
+@pytest.mark.parametrize(("named", "invalid_finding"), [
+    pytest.param(False, False, id="missing_top"),
+    pytest.param(True, True, id="real_failure"),
+    pytest.param(False, True, id="missing_invalid_report"),
+])
+def test_original_public_author_verdict_preserves_owner_status(tmp_path, delivery, named, invalid_finding):
+    source = tmp_path / "input/phase1_prompt.md"
+    source.parent.mkdir()
+    source.write_text(("Module name: cedar_vote\n" if named else "") + BODY)
+    if invalid_finding:
+        finding = tmp_path / "reports/spec_clarification_review.json"
+        finding.parent.mkdir()
+        finding.write_text("{not JSON")
+    proc = _public_step1(tmp_path, delivery)
+    assert proc.returncode != 0
+    report = json.loads((tmp_path / "reports/orchestrator/phase2_one_shot.json").read_text())
+    author = next(row for row in report["steps"] if row["name"] == "rtl_gen")
+    expected = "FAIL" if invalid_finding else "NOT_MEASURED"
+    assert author["status"] == expected
+    assert _public_author_status(tmp_path) == expected
+    assert ("Invalid source ambiguity finding" if invalid_finding else "ORIGINAL_PUBLIC_TOP_NOT_UNIQUE") in author["detail"]
+    assert not any(p.is_file() for p in pl.rtl_dir(tmp_path).rglob("*"))
+
+
+def test_prompt_only_verilogeval_still_emits_named_top(tmp_path):
+    prompt = Path(__file__).parent / "phase1_fixtures/verilogeval_v2_topmodule/Prob001_zero_prompt.txt"
+    bio.stage("verilogeval", {"id": "Prob001_zero", "prompt_path": prompt, "root": prompt.parent}, tmp_path)
+    proc = _public_step1(tmp_path, "ip", "rtl")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _public_author_status(tmp_path) == "PASS"
+    files = sorted(p.name for p in pl.rtl_dir(tmp_path).rglob("*") if p.is_file())
+    assert files == ["TopModule.sv"]
