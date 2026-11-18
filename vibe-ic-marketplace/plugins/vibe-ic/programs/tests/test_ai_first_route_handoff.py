@@ -771,6 +771,6 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, shape, cod
     assert native["detail"] in capsys.readouterr().out
     assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
     assert not bd._read_jsonl(run / bd._REVIEW_WORKLIST)
-    with pytest.raises(SystemExit, match="acceptance is incomplete"):
+    with pytest.raises(SystemExit, match="Program First \+ AI Review acceptance BLOCKED"):
         bd.cmd_score(bench, str(run), str(dataset))
     assert not (run / "samples").exists()

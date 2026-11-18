@@ -286,7 +286,7 @@ def test_retained_rtl_diagnostic_requires_current_structured_publication(tmp_pat
             "truncated": f"temporary = window.with_suffix('.new')\n"
                          f"temporary.write_text({raw[:-1]!r})\ntemporary.replace(window)\n"}[publication])
         + "sys.exit(2)\n")
-    outcome = dispatch._RunnerBudget(1).run(argv)
+    outcome = dispatch._RunnerBudget(1, 1, 1).run(argv)
     assert outcome.rc == 2 and outcome.error is None
     diagnostic = dispatch._runner_diagnostics(outcome, argv, project)
     if publication == "fresh":
