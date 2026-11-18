@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 724
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 724)
+- **Total programs (excluding helpers / shims):** 725
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 725)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 723 |
+| `any` | 724 |
 
 ## Alphabetical listing
 
@@ -777,7 +777,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (723 programs)
+### `any` (724 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
