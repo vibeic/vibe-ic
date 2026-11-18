@@ -2498,15 +2498,43 @@ def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
 
 
 RETAINED_RTL_NOT_REGULAR = "RETAINED_RTL_NOT_REGULAR"
+PROJECT_SNAPSHOT_OPEN_REFUSED = "PROJECT_SNAPSHOT_OPEN_REFUSED"
 
 
-def retained_rtl_candidates(project: Path) -> List[Path]:
+def retained_rtl_candidates(project: Path) -> List[Path] | OSError:
+    import stat
+
     rtl_dir = _pl.rtl_dir(project)
-    return sorted([*rtl_dir.rglob("*.v"), *rtl_dir.rglob("*.sv")])
+    try:
+        mode = rtl_dir.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        return exc
+    if not stat.S_ISDIR(mode):
+        return []
+    pending = [rtl_dir]
+    candidates = []
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    if entry.name.endswith((".v", ".sv")):
+                        candidates.append(path)
+                    # As with rglob, do not recurse through descendant links.
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(path)
+    except OSError as exc:
+        # Never present a partial inventory as a usable or empty tree.
+        return exc
+    return sorted(candidates)
 
 
-def retained_rtl_refusal(project: Path, candidates: List[Path]) -> str:
-    """Check the entire retained population before any consumer opens it."""
+def retained_rtl_refusal(project: Path, candidates: List[Path] | OSError) -> tuple[str, str] | None:
+    """Return the typed refusal code and detail before any consumer opens RTL."""
+    if isinstance(candidates, OSError):
+        return PROJECT_SNAPSHOT_OPEN_REFUSED, f"{PROJECT_SNAPSHOT_OPEN_REFUSED}: {candidates}"
     import stat
     root = project.resolve()
     for path in candidates:
@@ -2519,8 +2547,9 @@ def retained_rtl_refusal(project: Path, candidates: List[Path]) -> str:
                     continue
         except (OSError, RuntimeError):
             pass
-        return f"{RETAINED_RTL_NOT_REGULAR}: {path.relative_to(project)} is not a nonempty regular file inside the project."
-    return ""
+        return (RETAINED_RTL_NOT_REGULAR,
+                f"{RETAINED_RTL_NOT_REGULAR}: {path.relative_to(project)} is not a nonempty regular file inside the project.")
+    return None
 
 
 def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = None) -> StepResult:
@@ -2533,16 +2562,17 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     try:
         retained = retained_rtl_candidates(project)
     except OSError as exc:
-        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
-                          f"PROJECT_SNAPSHOT_OPEN_REFUSED: {exc}",
-                          reason_class=_V.ReasonClass.INCONCLUSIVE,
-                          extras={"output_refusal": {"reason": "PROJECT_SNAPSHOT_OPEN_REFUSED"},
-                                  "write_performed": False})
+        retained = exc
     refusal = retained_rtl_refusal(project, retained)
     if refusal:
-        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, refusal,
+        reason, detail = refusal
+        if reason == PROJECT_SNAPSHOT_OPEN_REFUSED:
+            return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, detail,
+                              reason_class=_V.ReasonClass.INCONCLUSIVE,
+                              extras={"output_refusal": {"reason": reason}, "write_performed": False})
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, detail,
                           reason_class=_V.ReasonClass.INPUT_ABSENT,
-                          extras={"refusal": RETAINED_RTL_NOT_REGULAR})
+                          extras={"refusal": reason})
     if retained:
         detail, extras = "Using the existing RTL.", {"program_first": True}
         if force_regen is True:

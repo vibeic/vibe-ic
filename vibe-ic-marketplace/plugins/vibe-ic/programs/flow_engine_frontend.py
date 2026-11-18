@@ -397,14 +397,14 @@ class OwnerSession:
                         "source": "task_nature_route.route_decision_receipt supplied output"}],
                     "detail": "C7 reuse of the unchanged Router selection for bounded requirements; no physical document extraction."}
         if kind != "phase1":
-            from design_one_shot_runner import (RETAINED_RTL_NOT_REGULAR, retained_rtl_candidates,
-                                                retained_rtl_refusal)
+            from design_one_shot_runner import retained_rtl_candidates, retained_rtl_refusal
             refusal = retained_rtl_refusal(self.project, retained_rtl_candidates(self.project))
             if refusal:
-                return {"ran": True, "metrics": {"rtl_gen": "NOT_MEASURED"}, "detail": refusal,
+                reason, detail = refusal
+                return {"ran": True, "metrics": {"rtl_gen": "NOT_MEASURED"}, "detail": detail,
                         "native_steps": [{"name": "rtl_output", "ran": False, "exit_code": None,
-                                          "status": "NOT_MEASURED", "detail": refusal,
-                                          "refusal": RETAINED_RTL_NOT_REGULAR, "output_files": []}]}
+                                          "status": "NOT_MEASURED", "detail": detail,
+                                          "refusal": reason, "output_files": []}]}
         if kind != "phase1" and not self.executed:
             from _rtl_include_hub import silicon_rtl_selection
             self.reused_rtl = list(silicon_rtl_selection(self.project / "phase2/stage1/rtl"))
