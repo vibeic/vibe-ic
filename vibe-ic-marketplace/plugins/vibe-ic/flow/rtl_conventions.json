@@ -258,5 +258,32 @@
       "implemented_netlist_cdc_and_rdc"
     ],
     "disclosure": "Each synchroniser row in cdc_crosscheck.json carries tau, T_W, the slack, both frequencies, the data-rate basis and the characterisation points and fit."
+  },
+  "receiver_noise_margin": {
+    "authority": "Leader direction 2026-11-17 (plan item P1.7) and leader ruling 2026-11-18 (verdict order): a design-stated margin wins, then the library's own groups; this convention applies only where neither states a usable margin, and a core receiver with no margin leaves its case NOT_MEASURED.",
+    "precedence": [
+      "design_documents_receiver_noise_margin_v",
+      "liberty_input_output_voltage_groups",
+      "pdk_cell_dc_transfer_curve",
+      "not_measured"
+    ],
+    "convention": "The static noise margin of a receiving input is the unity-gain points of the receiving cell's own DC transfer curve, simulated with ngspice on the cell's PDK SPICE subcircuit and the PDK device models at the analysed corner: VIL is the lowest input where |dVout/dVin| reaches 1 and VIH the highest; a low-held victim is judged against VIL and a high-held victim against VDD - VIH of its weakest receiver.",
+    "measurement": "Every input of every receiving cell type is swept from 0 to VDD and back with every vector of the other inputs; the curve is read at each static CMOS node the input switches directly or through a series stack, and only full-swing curves count; the extreme unity-gain points over curves give the pin's margin. Each core receiver is judged against its own margin.",
+    "holding_resistance": "A victim driver holds with the chord resistance of its PDK subcircuit's output forced HOLD_DEVIATION x VDD from its rail, the largest over the input sets that hold that rail; a tier-1 pass needs it and a driver-node bound within that deviation.",
+    "source": [
+      {
+        "document": "N. Weste, D. Harris, CMOS VLSI Design, 4th ed., section 2.5 DC Transfer Characteristics (Noise Margin)",
+        "statement": "VIL and VIH are the input voltages at which the DC transfer characteristic has unity gain (dVout/dVin = -1)."
+      },
+      {
+        "document": "J. Rabaey, A. Chandrakasan, B. Nikolic, Digital Integrated Circuits, 2nd ed., chapter 1.3 (noise margins)",
+        "statement": "VIH and VIL are defined as the points where the gain dVout/dVin of the voltage-transfer characteristic equals -1."
+      }
+    ],
+    "label": "noise margin from the PDK cell's DC transfer curve (convention)",
+    "consumers": [
+      "candidate_signal_integrity"
+    ],
+    "disclosure": "Every verdict that used this margin carries the label; inputs of sequential cells that change state (clock, asynchronous set or reset, latch enable) are listed first."
   }
 }

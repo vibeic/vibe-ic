@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 728
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 728)
+- **Total programs (excluding helpers / shims):** 729
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 729)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 727 |
+| `any` | 728 |
 
 ## Alphabetical listing
 
@@ -347,6 +347,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `general_precheck` | any | — | the tape-out precheck for a design with NO operator. |
 | `general_synth` | any | — | Emit input-specified arithmetic structures, or return None. |
 | `gf_synth` | any | — | Emit input-specified finite-field multiplication structures, or return None. |
+| `glitch_noise` | any | — | Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty. |
 | `gls_workload` | any | — | gls_workload |
 | `graycode_parity_synth` | any | — | a DETERMINISTIC solver for the CVDP gray-code and parity families. |
 | `gshare_predictor_synth` | any | — | Emit a gshare predictor from explicit indexing and state-update facts. |
@@ -780,7 +781,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (727 programs)
+### `any` (728 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1103,6 +1104,7 @@ _(no programs in this group)_
 - `general_precheck` — the tape-out precheck for a design with NO operator.
 - `general_synth` — Emit input-specified arithmetic structures, or return None.
 - `gf_synth` — Emit input-specified finite-field multiplication structures, or return None.
+- `glitch_noise` — Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty.
 - `gls_workload` — gls_workload
 - `graycode_parity_synth` — a DETERMINISTIC solver for the CVDP gray-code and parity families.
 - `gshare_predictor_synth` — Emit a gshare predictor from explicit indexing and state-update facts.
