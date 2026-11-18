@@ -59,11 +59,15 @@ from test_issue1903_shape_c_accepted_export_control import _fixture
 from _benchmark_io_fixture import issue_io_fixture
 
 
-def _solve(exit_step="2", ran=None, not_attempted=None, **extra):
+def _solve(exit_step="2", ran=None, not_attempted=None, *, native_counts=None, **extra):
     row = {"id": "synthetic-task", "exit": exit_step,
            "phases": {"phase3_verifying": {
                "ran": dict(ran or {}),
                "not_attempted": dict(not_attempted or {})}}}
+    if native_counts is not None:
+        selected, recorded = native_counts
+        row["phases"]["phase3_verifying"].update(
+            selected_steps=selected, steps_recorded=recorded)
     row.update(extra)
     return row
 
@@ -378,7 +382,8 @@ def test_an_unplaceable_gate_is_recorded_and_never_blocks(tmp_path):
 @pytest.mark.parametrize("status", ["BLOCKED", "INCOMPLETE", ""])
 def test_a_required_gate_that_never_reported_is_not_measured(status):
     ledger = BD._required_gate_ledger(_solve(
-        ran={"rtl_gen": "PASS"}, not_attempted={"rtl_validate": status}))
+        ran={"rtl_gen": "PASS"}, not_attempted={"rtl_validate": status},
+        native_counts=(2, 2)))
     assert ledger["eligibility"] == BD._NOT_MEASURED
     assert ledger["unmeasured_required"] == ["rtl_validate"]
     note = BD._gate_status_note(ledger)
@@ -404,7 +409,7 @@ def test_supplied_rtl_re_entry_with_skipped_by_entry_still_accepts():
         # R-0915-85 — `SKIPPED-BY-ENTRY` is `NOT_APPLICABLE`, declared by
         # the run's own `--entry-step`; `flow_phase_attribution` books it
         # under `not_attempted` exactly as before.
-        not_attempted={"rtl_gen": "NOT_APPLICABLE"}))
+        not_attempted={"rtl_gen": "NOT_APPLICABLE"}, native_counts=(1, 1)))
     assert ledger["failed_required"] == []
     assert ledger["eligibility"] == "ELIGIBLE"
 
@@ -412,7 +417,7 @@ def test_supplied_rtl_re_entry_with_skipped_by_entry_still_accepts():
 @pytest.mark.parametrize("status", ["SKIP", "WAIVED", "ADVISORY", "PASS"])
 def test_documented_nonblocking_statuses_accept(status):
     ledger = BD._required_gate_ledger(_solve(
-        ran={"rtl_gen": "PASS", "rtl_validate": status}))
+        ran={"rtl_gen": "PASS", "rtl_validate": status}, native_counts=(2, 2)))
     assert ledger["eligibility"] == "ELIGIBLE"
     assert ledger["failed_required"] == []
 
@@ -609,3 +614,11 @@ def test_retained_acceptance_cannot_export_unmeasured_gates(tmp_path, monkeypatc
     except SystemExit:
         accepted = False
     assert accepted == (status == "PASS")
+
+
+@pytest.mark.parametrize("counts", [None, (None, 1), (1, None), ("1", 1), (1, True), (1, -1)])
+def test_native_counts_cannot_be_defaulted_or_coerced(counts):
+    ledger = BD._required_gate_ledger(_solve(
+        ran={"rtl_validation_and_lint": "PASS"}, native_counts=counts))
+    assert ledger["eligibility"] == "NOT_MEASURED"
+    assert ledger["unmeasured_required"] == ["native step counts"]
