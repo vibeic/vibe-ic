@@ -8519,30 +8519,39 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         pid = plan["id"]
         result = plan["result"]
         proj = plan["project"]
-        if outcome.error is not None:
+        got = (_strict_json_loads(outcome.collected_json)
+               if outcome.collected_json is not None else {})
+        diagnostic = got.get("runner_diagnostics") or {}
+        error = outcome.error
+        if diagnostic.get("reason") and not diagnostic.get("refusal"):
+            # A missing/unbound current window cannot authorize backup. Keep
+            # the ordinary worker retry live, even if the runner returned.
+            error = diagnostic["reason"]
+        if error is not None:
             result.pop("runner_diagnostics", None)
-            if outcome.diagnostics_json:
+            if diagnostic:
+                result["runner_diagnostics"] = diagnostic
+            elif outcome.diagnostics_json:
                 result["runner_diagnostics"] = _strict_json_loads(outcome.diagnostics_json)
             repairs.append({
                 "schema": "vibeic.benchmark.ai_repair_task.v2",
                 "id": pid, "project": str(proj),
                 "status": "PROJECT_WORKER_ERROR",
-                "reasons": [outcome.error],
+                "reasons": [error],
                 "required_next": (
                     "fix the named worker failure and run --resume again; "
                     "other coordinator-committed project results are retained"),
             })
             result.update({"rc": outcome.rc, "worker_status": "ERROR",
-                           "worker_error": outcome.error, "runner_invocation": outcome.invocation,
+                           "worker_error": error, "runner_invocation": outcome.invocation,
                            "ok": False, "candidate_ready": False, "accepted": False})
             if pid in retained_rtl_retries:
                 result["worker_retryable"] = True
             if plan["candidate_origin"] == "AI_BACKUP":
                 refreshed.add(pid)
-            print(f"  {pid:44s} Program worker retry ERROR: {outcome.error}")
+            print(f"  {pid:44s} Program worker retry ERROR: {error}")
             continue
         rc = int(outcome.rc)
-        got = _strict_json_loads(str(outcome.collected_json))
         if got.get("ok") and plan["candidate_origin"] == "PROGRAM" and not program_reentry:
             route_task = route_task_by_id.get(pid)
             if route_task is not None:
