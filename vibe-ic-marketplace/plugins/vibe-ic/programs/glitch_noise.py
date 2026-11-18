@@ -708,6 +708,8 @@ def _set(case, verdict, reason, basis):
 
 #: Discretisation allowance on a linear-deck peak (ngspice's adaptive transient samples the peak).
 LINEAR_ALLOWANCE = 1.02
+#: Largest linear-deck time step as a fraction of its window (ngspice's own control may take smaller ones).
+LINEAR_STEPS = 1000
 
 
 def linear_deck(cases, spef, *, start=1e-9):
@@ -777,7 +779,7 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
         place = folder / f"linear_{index:04d}"
         place.mkdir(parents=True, exist_ok=True)
         path = place / "linear.sp"
-        path.write_text(text + f"\n.option method=gear\n.tran {stop / 1000:.6g} {stop:.6g} 0 {stop / 1000:.6g}\n.end\n")
+        path.write_text(text + f"\n.option method=gear\n.tran {stop / LINEAR_STEPS:.6g} {stop:.6g} 0 {stop / LINEAR_STEPS:.6g}\n.end\n")
         process = run(["ngspice", "-b", path], place)
         if process is None or process.returncode:
             return group, probes, None
