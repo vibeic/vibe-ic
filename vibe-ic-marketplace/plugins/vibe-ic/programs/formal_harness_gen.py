@@ -1792,6 +1792,9 @@ def _expert_closed_obligations(formal_dir: Path, unresolved: List[dict],
                     "receipt": receipt_path.name})
         if d.get("reason"):
             out["disposition_reason"] = str(d["reason"])
+        if isinstance(d.get("native_assertion"), dict):
+            # The author's exact SBY result binding (deck, task, name).
+            out["native_assertion"] = dict(d["native_assertion"])
         closed.append(out)
     return closed
 

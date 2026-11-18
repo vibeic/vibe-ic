@@ -781,6 +781,11 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     graph = json.loads(graph_path.read_text())
     obligations, declarations, lines = protocol_properties(nl, metadata, graph)
     formal_dir = Path(formal_dir)
+    deck = formal_dir / PROTOCOL_DECK
+    for item in obligations:
+        if not item.get("refused"):
+            item["native_assertion"] = {"deck": deck.relative_to(project).as_posix(), "task": "cdc_prove",
+                                        "name": "cdc_protocol." + item["property"]}
     (formal_dir / PROTOCOL_OBLIGATIONS).write_text(json.dumps(
         {"source": "structural crossings decoded by _cdc_netlist on the RTL", "obligations": obligations},
         indent=2) + "\n")
@@ -815,7 +820,6 @@ def protocol_deck(project: Path, formal_dir: Path, files, top: str, parameters: 
     script = reads + [f"read_verilog -formal {harness.name}", "hierarchy -top cdc_protocol", "proc", "flatten"]
     script += [f"connect -nomap -set {lhs} {rhs}" for lhs, rhs in connects]
     script += ["opt -fast", "prep -top cdc_protocol"]
-    deck = formal_dir / PROTOCOL_DECK
     # Every property is decided on its own (--keep-going) and a refuted one
     # leaves its counterexample trace (the default aigsmt replay).
     deck.write_text("[tasks]\ncdc_prove\n\n[options]\nmode prove\ndepth 40\ntimeout 900\nmulticlock on\n\n"

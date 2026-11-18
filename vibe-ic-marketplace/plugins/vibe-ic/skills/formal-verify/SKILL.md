@@ -51,8 +51,18 @@ writes `formal_authoring_request.json`, invocation of this skill is mandatory:
 4. Write `formal_expert_review.json` with `invocation_status: INVOKED`,
    `fallback_skill: formal-verify`, and a `dispositions` list with one
    `AUTHORED`, `DECLARATION_MISSING`, or `UNANSWERABLE` row for every request
-   ID. Every `AUTHORED` row names the exact `property`; `UNANSWERABLE` keeps
-   the row INCOMPLETE and names what declaration/property is missing.
+   ID. Every `AUTHORED` row names the exact `property` and its
+   `native_assertion` binding: `{"deck": "<project-relative .sby>", "task":
+   "<SBY task>", "name": "<SBY HDL name>"}`. The deck is the one the
+   `formal_verification` row runs. That is the harness's own
+   `phase2/stage1/formal/formal_<top>.sby`, or an authored deck in that folder.
+   The task is the `prove` task that elaborates the assertion, such as the
+   fragment's own `// @task` name or the default `prove`. Use `""` when the deck
+   has no `[tasks]`. The name is the deck top module plus the assertion label,
+   for example `formal_spm.a_spec_product_bit`. Requirement accounting credits
+   only that exact native result. A row without the binding stays
+   NOT_MEASURED, even when its label is unique. `UNANSWERABLE` keeps the row
+   INCOMPLETE and names what declaration/property is missing.
 5. Run `formal_property_run.py`, then `formal_proof_evidence_check.py`.
 
 **Document requirements (`L22.*` obligation IDs).** Phase 1 lifts every
@@ -67,7 +77,8 @@ as an `L22.<name>` obligation. For each one:
 - Pair every assertion with a `cover` of its guard, and of the last point it
   checks, so a vacuous property shows as a cover not reached.
 - Put `source` and `line` of the requirement in the disposition row; step 22
-  traces the property to the requirement by them.
+  traces the property to the requirement by them. The step credits the
+  requirement only through the row's `native_assertion` (step 4).
 - Declare the execution budget the property needs in the fragment
   (`// @task prove prove timeout=<s>`, `// @task bmc bmc depth=<n>`). A
   prove that does not finish leaves the requirement NOT_MEASURED; a refuted

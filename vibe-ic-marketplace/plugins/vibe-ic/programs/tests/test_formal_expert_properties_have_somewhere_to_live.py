@@ -227,6 +227,20 @@ def test_a_correct_receipt_closes_its_obligations(tmp_path):
     assert all(c["status"] == "AUTHORED" for c in closed)
 
 
+def test_the_contract_mirror_keeps_the_authored_native_binding(tmp_path):
+    """Requirement credit needs the author's exact SBY result binding."""
+    d = _formal_dir(tmp_path)
+    _receipt(d)
+    receipt = json.loads((d / "formal_expert_review.json").read_text())
+    binding = {"deck": "phase2/stage1/formal/formal_fixture_core.sby", "task": "prove",
+               "name": "formal_fixture_core.a_expert_one"}
+    receipt["dispositions"][0]["native_assertion"] = binding
+    (d / "formal_expert_review.json").write_text(json.dumps(receipt))
+    closed = {c["id"]: c for c in G._expert_closed_obligations(d, OBLIGATIONS, HARNESS)}
+    assert closed[OBLIGATIONS[0]["id"]]["native_assertion"] == binding
+    assert "native_assertion" not in closed[OBLIGATIONS[1]["id"]]
+
+
 def test_no_receipt_closes_nothing(tmp_path):
     d = _formal_dir(tmp_path)
     assert G._expert_closed_obligations(d, OBLIGATIONS, HARNESS) == []
