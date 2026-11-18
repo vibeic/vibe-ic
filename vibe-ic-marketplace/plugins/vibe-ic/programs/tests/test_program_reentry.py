@@ -34,6 +34,7 @@ import inspect
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -167,7 +168,26 @@ def _emit_validation_window(project, argv, rc):
     flow_engine.refresh_report(project)
 
 
-def _gate(monkeypatch, produce: str):
+def _seed_native_top(monkeypatch):
+    """Freeze the prior native top binding before a task signs its L-docs."""
+    create_project = fx._project
+
+    def project_with_top(root):
+        project = create_project(root)
+        seeded = root / "native-top-seed"
+        shutil.copytree(project, seeded)
+        runner = Path(bd.__file__).with_name("vibe_ic_one_shot_runner.py")
+        argv = bd._solver_argv(runner, seeded, "2", "2", "ip", "original", "rtl")
+        outcome = bd._RunnerBudget(1, 1, 1).run(argv)
+        assert outcome.rc == 0 and not outcome.error, (outcome.stdout, outcome.stderr)
+        relative = Path("phase1/generated_docs/L9_INTEGRATION_SPEC.json")
+        shutil.copyfile(seeded / relative, project / relative)
+        return project
+
+    monkeypatch.setattr(fx, "_project", project_with_top)
+
+
+def _gate(monkeypatch, produce: str, *, native=False):
     """Model the PROGRAM gates: normalize the work tree, then report PASS.
 
     The merged operation runs in a STAGED project, so the boundary takes the
@@ -183,6 +203,10 @@ def _gate(monkeypatch, produce: str):
         seen.append(list(argv))
         project = Path(str(argv[2]))
         (project / "phase2" / "stage1" / "rtl" / "dut.v").write_text(produce)
+        if native:
+            # The transform is injected, but the real Step 2 tool judges
+            # the resulting RTL and publishes its own bound gate evidence.
+            return real_run(argv, *args, **kwargs)
         _emit_validation_window(project, argv, 0)
         return SimpleNamespace(returncode=0)
 
@@ -307,7 +331,7 @@ def _request(run, task, signed, *, before=_OLD_PROGRAM, after=None, **over):
 
 
 def _case(tmp_path, monkeypatch, *, reviewed=False, exit_step="2",
-          public_parameter=False):
+          public_parameter=False, native_gate=False):
     """The Program-transform entry state (the v1.17.71 fixture, re-pointed).
 
     Built under the OLD Program version so the merged operation's version-pair
@@ -315,6 +339,8 @@ def _case(tmp_path, monkeypatch, *, reviewed=False, exit_step="2",
     """
     monkeypatch.setattr(bd, "_program_version", lambda: _OLD_PROGRAM,
                         raising=False)
+    if native_gate:
+        _seed_native_top(monkeypatch)
     run = tmp_path / "run"
     project = fx._project(tmp_path)
     rtl = project / "phase2/stage1/rtl/dut.v"
@@ -362,6 +388,9 @@ def _case(tmp_path, monkeypatch, *, reviewed=False, exit_step="2",
             current.write_text(current.read_text().replace("y = a", "y = 1'b0"))
         if state["mode"] == "drop_parameter":
             current.write_text(current.read_text().replace(" #(parameter MODE = 0)", ""))
+        if native_gate:
+            assert kwargs["env"]["OMP_NUM_THREADS"] == "1"
+            return real_run(argv, **kwargs)
         _emit_validation_window(candidate, argv, state["rc"])
         if state["on_run"]:
             state["on_run"](candidate)
@@ -491,10 +520,12 @@ def test_the_stale_signature_refusal_still_fires_without_a_regate_record(
 ])
 def test_a_fixed_program_regates_from_the_preserved_signed_input(
         tmp_path, monkeypatch, capsys, fixed_output, third_hash):
+    if third_hash:
+        _seed_native_top(monkeypatch)
     run, stuck, signed, signed_record, record_path = _stuck(tmp_path, monkeypatch)
     stale = stuck["rtl_sha256"]
     request_path, _ = _request(run, stuck, signed)
-    _gate(monkeypatch, fixed_output)
+    _gate(monkeypatch, fixed_output, native=third_hash)
 
     assert _resume(run, request_path) == 2
     new = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
@@ -886,7 +917,7 @@ def test_a_symlinked_request_is_refused_without_reading_its_target(
 # ── the Program-transform entry state (the v1.17.71 tests, re-pointed) ──
 
 def test_retry_replaces_frozen_output_from_signed_input_then_normal_review_accepts(tmp_path, monkeypatch):
-    run, old, path, request, state = _case(tmp_path, monkeypatch, reviewed=True)
+    run, old, path, request, state = _case(tmp_path, monkeypatch, reviewed=True, native_gate=True)
     old_signature = Path(old["repair_provenance"]["path"]).read_bytes()
     old_rtl = [Path(p).read_bytes() for p in old["rtl_paths"]]
     assert _resume(run, path) == 2
