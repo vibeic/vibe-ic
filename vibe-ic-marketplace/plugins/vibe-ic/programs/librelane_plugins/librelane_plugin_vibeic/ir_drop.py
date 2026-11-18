@@ -17,6 +17,7 @@ import sys
 from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
+from subprocess import CalledProcessError
 from typing import Dict, Optional, Tuple
 
 from librelane.common import GenericDictEncoder
@@ -92,6 +93,13 @@ class TransientIR(OpenROADStep):
 
     windowed = False
 
+    @staticmethod
+    def _aborted(exc):
+        import signal
+        code = getattr(getattr(exc, 'underlying_error', None) or exc, 'returncode', None)
+        return ((isinstance(code, int) and (code < 0 or code in {128 + int(s) for s in signal.valid_signals()}))
+                or 'killed by signal' in str(exc) or 'Interrupted (SIG' in str(exc))
+
     id = "Vibeic.TransientIR"
     name = "vibe-ic Transient IR"
     long_name = "vibe-ic transient (dynamic) IR drop, OpenROAD PSM fork"
@@ -154,7 +162,10 @@ class TransientIR(OpenROADStep):
                 import shutil
                 from psm_activity_current import window_power_tcl
 
-                activity = json.loads(Path(str(activity_file)).read_text())
+                record = json.loads(Path(str(activity_file)).read_text())
+                if not isinstance(record, dict):
+                    raise StepException('NOT_MEASURED: activity manifest is not an object')
+                activity = record
                 if activity.get("status") != "PASS" or not activity.get("scope_verified"):
                     raise StepException("NOT_MEASURED: gate-level activity has no passing DUT-scoped VCD")
                 from psm_activity_current import pg_current_cells
@@ -246,6 +257,8 @@ class TransientIR(OpenROADStep):
                     profile_script, profile = window_power_tcl(
                         window["vcd"], activity["scope"], float(voltage), period,
                         100 if steps is None else steps, window_dir, **options)
+                    if not self.windowed and activity.get('analysis_interval'):
+                        profile['analysis_interval'] = activity['analysis_interval']
                     window_env = {
                         "_VIBEIC_ACTIVITY_CURRENT_TCL": str(window_dir / "activity-current.tcl"),
                         "_VIBEIC_ACTIVITY_CURRENT_FILE": str(window_dir / "instance-current.txt"),
@@ -277,10 +290,14 @@ class TransientIR(OpenROADStep):
                 else:
                     env.update(window_env)
                     period = Decimal(profile["duration_s"]) * Decimal("1e9")
-                    period_source = "full gate-level VCD duration"
+                    period_source = ("input-declared operating VCD interval" if activity.get('analysis_interval')
+                                     else "full gate-level VCD duration")
 
-            except (OSError, ValueError, KeyError, TypeError, StepException) as exc:
-                if not self.windowed or (isinstance(exc, StepException) and not str(exc).startswith('NOT_MEASURED:')):
+            except (OSError, ValueError, KeyError, TypeError, StepError, CalledProcessError) as exc:
+                if self._aborted(exc):
+                    raise StepException(f'NOT_MEASURED: native process aborted: {exc}') from exc
+                if not self.windowed or (isinstance(exc, (StepError, CalledProcessError)) and
+                        (not isinstance(exc, StepException) or not str(exc).startswith('NOT_MEASURED:'))):
                     raise
                 vector_problem = str(exc)
                 env = {key:value for key,value in env.items() if not key.startswith('_VIBEIC_ACTIVITY_')
@@ -330,8 +347,8 @@ class TransientIR(OpenROADStep):
             env["_VIBEIC_BOUND_PERIODS"] = str(bound["periods"])
         try:
             views, metrics = super().run(state_in, env=env, **kwargs)
-        except StepError as exc:
-            if "analyze_power_grid -instance_current_file is not a known keyword or flag." in str(exc):
+        except (StepError, CalledProcessError) as exc:
+            if self._aborted(exc) or "analyze_power_grid -instance_current_file is not a known keyword or flag." in str(exc):
                 raise StepException(f"NOT_MEASURED: {exc}") from exc
             raise
         report = open(os.path.join(self.step_dir, "transient_ir.rpt")).read()
@@ -355,17 +372,14 @@ class TransientIR(OpenROADStep):
         if activity_file and activity.get("analysis_interval"):
             doc["analysis_interval"] = activity["analysis_interval"]
         selected = bool(activity_file and self.windowed)
-        complete = bool(selected and selection and selection.get('coverage_complete')
-                        and doc['verdict'] == 'MEASURED')
         published = doc
-        if selected and not complete:
+        if selected:
             published = {'verdict': 'OBSERVED' if doc['verdict'] == 'MEASURED' else 'NOT_MEASURED',
                 'selected_observation': {key:value for key,value in doc.items()
                                          if key not in ('window_selection','vectorless_bound')},
                 'window_selection': selection, 'vectorless_bound': doc['vectorless_bound'],
-                'coverage_complete': False, 'reason': vector_problem or 'unselected windows not solved'}
-        elif selected:
-            published['coverage_complete'] = True
+                'coverage_complete': bool(selection and selection.get('coverage_complete')),
+                'reason': vector_problem or 'selected-window observation only; full-trace dynamic IR not measured'}
         with open(os.path.join(self.step_dir, "transient_ir.json"), "w") as stream:
             json.dump(published, stream, indent=2, cls=GenericDictEncoder)
         if selected:
@@ -373,7 +387,7 @@ class TransientIR(OpenROADStep):
             metrics = {key:value for key,value in metrics.items()
                        if 'design_powergrid__' not in key or
                        ('__window:' in key and doc['verdict'] == 'MEASURED')}
-            metrics['vibeic__ir_selected__coverage_complete'] = int(complete)
+            metrics['vibeic__ir_selected__coverage_complete'] = int(bool(selection and selection.get('coverage_complete')))
             metrics['vibeic__ir_selected__full_trace_mean'] = int(bool(selection))
             metrics['vibeic__ir_selected__per_supply_overrides'] = int(bool(pg_cells) and
                 not vector_problem and doc['verdict'] == 'MEASURED')
@@ -382,14 +396,10 @@ class TransientIR(OpenROADStep):
         prefix = 'vibeic__ir_selected' if selected else 'vibeic__ir_dynamic'
         for net, row in doc['per_net'].items():
             metrics[f'{prefix}__drop__worst__net:{net}'] = Decimal(str(row['dynamic_drop_v']))
-            if complete:
-                metrics[f'vibeic__ir_dynamic__drop__worst__net:{net}'] = Decimal(str(row['dynamic_drop_v']))
         if doc['verdict'] == 'MEASURED':
             metrics[f'{prefix}__drop__worst'] = Decimal(str(doc['worst_dynamic_drop_v']))
             if selected and 'genuine_selected_drop_v' in doc:
                 metrics['vibeic__ir_selected__genuine_drop__worst'] = Decimal(str(doc['genuine_selected_drop_v']))
-            if complete:
-                metrics['vibeic__ir_dynamic__drop__worst'] = Decimal(str(doc['worst_dynamic_drop_v']))
         metrics[f'{prefix}__scaled_static_bound'] = int(doc.get('scaled_static_bound', False))
         if doc["vectorless_bound"]["state"] == "SOLVED":
             for net, row in doc["vectorless_bound"]["per_net"].items():

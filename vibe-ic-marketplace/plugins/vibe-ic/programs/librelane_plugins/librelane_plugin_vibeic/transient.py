@@ -8,6 +8,7 @@ text.
 from __future__ import annotations
 
 import re
+import math
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -61,14 +62,28 @@ def transient_findings(report: str, nets: List[str], voltage: float,
         for index, window in enumerate(windows):
             end = windows[index + 1].start() if index + 1 < len(windows) else len(report)
             body = report[window.end():end]
-            marks = [(m[1],m[2]) for m in _MARK_RE.finditer(body)]
-            required = [('NET',net) for net in nets]
-            if decap_f is not None:
-                required += [('REF',net) for net in nets]
-            if sorted(marks) != sorted(required) or len(list(_DONE_RE.finditer(body))) != 1:
+            done = list(_DONE_RE.finditer(body))
+            if len(done) != 1 or re.search(r'Worst\s+dynamic\s+IR\s+drop|=== VIBEIC_TRANSIENT_', body[done[0].end():], re.I):
                 return refusal
-            row = transient_findings(body, nets, voltage,
-                                     float(window[2]), 'native selected-window solve', decap_f)
+            body = body[:done[0].start()]
+            marks = [(m[1],m[2]) for m in _MARK_RE.finditer(body)]
+            required = [(kind,net) for net in nets for kind in (('REF','NET') if decap_f is not None else ('NET',))]
+            if marks != required:
+                return refusal
+            blocks = transient_blocks(body)
+            try:
+                for block in blocks.values():
+                    readings = list(dyn._DYN_TEXT_RE.finditer(block))
+                    if len(readings) != 1 or not math.isfinite(float(readings[0][1])):
+                        return refusal
+                    # Refuse non-finite native fields before the existing numerical readers.
+                    tokens = re.findall(r'(?<!\S)[+-]?(?:\d[\d.eE+-]*|nan|inf(?:inity)?)(?!\S)', block, re.I)
+                    if any(not math.isfinite(float(token)) for token in tokens):
+                        return refusal
+                row = transient_findings(body, nets, voltage,
+                                         float(window[2]), 'native selected-window solve', decap_f)
+            except (ValueError, ArithmeticError):
+                return refusal
             measured.append(dict(row, window_index=int(window[1])))
         missing = [row for row in measured if row["verdict"] != "MEASURED"]
         if missing:

@@ -295,19 +295,24 @@ def completion_record(transcript, junit=None):
     import xml.etree.ElementTree as ET
     ended = re.findall(r'^VIBEIC_ACTIVITY_END_S=(\S+)$', transcript, re.M)
     source = 'iverilog_final_realtime'
-    if not ended and junit is not None and Path(junit).is_file():
-        stops = []
-        for test in ET.parse(junit).iter('testcase'):
-            properties = {p.get('name'):p.get('value') for p in test.findall('properties/property')}
-            if properties.get('sim_time_unit') != 'ns' or 'sim_time_stop' not in properties:
-                stops = []
-                break
-            stops.append(Decimal(properties['sim_time_stop']) * Decimal('1e-9'))
-        ended = [str(max(stops))] if stops else []
-        source = 'cocotb_junit_sim_time_stop'
     try:
+        if junit is not None and Path(junit).is_file():
+            tests = list(ET.parse(junit).iter('testcase'))
+            if not ended:
+                stops = []
+                for test in tests:
+                    properties = {p.get('name'):p.get('value') for p in test.findall('properties/property')}
+                    if properties.get('sim_time_unit') != 'ns' or 'sim_time_stop' not in properties:
+                        stops = []
+                        break
+                    stop = Decimal(properties['sim_time_stop']) * Decimal('1e-9')
+                    if not stop.is_finite():
+                        raise ValueError('non-finite simulator endpoint')
+                    stops.append(stop)
+                ended = [str(max(stops))] if stops else []
+                source = 'cocotb_junit_sim_time_stop'
         stop = Decimal(ended[0]) if len(ended) == 1 else None
-    except InvalidOperation:
+    except (InvalidOperation, ET.ParseError, OSError, ValueError, TypeError):
         stop = None
     return {'simulation_end_s': str(stop) if stop is not None and stop.is_finite() and stop > 0 else None,
             'simulation_end_source': source,

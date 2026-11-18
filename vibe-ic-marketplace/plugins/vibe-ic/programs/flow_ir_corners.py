@@ -112,8 +112,10 @@ def droop_timing_coverage(rows, lowest_characterized, slow_corners, pad, scaling
     findings = {}
     for corner in slow_corners:
         metrics = rows[corner]["metrics"]
-        if metrics.get('vibeic__ir_selected__coverage_complete') == 0:
-            findings[corner] = {'state': 'NOT_MEASURED', 'reason': 'unselected windows not solved'}
+        if 'vibeic__ir_selected__coverage_complete' in metrics:
+            findings[corner] = {'state': 'NOT_MEASURED', 'reason': 'unselected windows not solved'
+                if not metrics['vibeic__ir_selected__coverage_complete'] else
+                'selected-window scope metadata does not establish full-trace timing coverage'}
             continue
         drops = {key.split("net:", 1)[1]: float(value) for key, value in metrics.items()
                  if key.startswith("vibeic__ir_dynamic__drop__worst__net:")}
@@ -270,7 +272,7 @@ class TransientIRCorners(TransientIR):
                 bounds.append(float(emitted["vibeic__ir_dynamic_bound__drop__worst"]) / float(row["voltage"]) * 100)
             scaled |= bool(emitted.get("vibeic__ir_dynamic__scaled_static_bound"))
             metrics.update({f"{key}__corner:{corner}": value for key, value in emitted.items()})
-        if percentages and complete:
+        if percentages and not sampled:
             # Measured only at corners with a gate-level trace (see the per-corner metrics).
             metrics["vibeic__ir_dynamic__drop__worst__pct"] = max(percentages)
         metrics["vibeic__ir_dynamic__corner__count"] = len(percentages)
@@ -298,10 +300,10 @@ class TransientIRCorners(TransientIR):
             states = {row["state"] for row in findings.values()}
             coverage = {"state": "COVERED" if states == {"COVERED"} else "NOT_MEASURED",
                         "declared_pad_minimum_v": minimum, "slow_corners": findings}
-            if sampled and not complete:
-                coverage.update(state='NOT_MEASURED', reason='unselected windows not solved')
+            if sampled:
+                coverage.update(state='NOT_MEASURED', reason='selected-window observation only')
             worst = [row for row in findings.values() if "worst_instance_supply_v" in row]
-            if worst and complete:
+            if worst and not sampled:
                 metrics["vibeic__droop_timing__instance_supply__min_v"] = min(
                     row["worst_instance_supply_v"] for row in worst)
                 metrics["vibeic__droop_timing__pad_floor_v"] = max(
@@ -356,7 +358,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     # ir__drop__dynamic__worst__pct, and then its absence is NOT_MEASURED.
     percentage = result.metrics.get("vibeic__ir_dynamic__drop__worst__pct")
     sampled = 'vibeic__ir_selected__coverage_complete' in result.metrics
-    if sampled and not result.metrics['vibeic__ir_selected__coverage_complete']:
+    if sampled:
         percentage = None
         result.metrics.pop('vibeic__ir_dynamic__drop__worst__pct', None)
         result.metrics.pop('ir__drop__dynamic__worst__pct', None)
@@ -387,9 +389,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                           + ((dynamic or {}).get("detail") or "native transient IR produced no dynamic drop."))
     if sampled:
         result.detail += (" Selected-window observation; full-trace acceptance and timing coverage are"
-                          " NOT_MEASURED: unselected windows not solved."
-                          if not result.metrics['vibeic__ir_selected__coverage_complete'] else
-                          " The solved windows cover the complete simulator-qualified trace.")
+                          " NOT_MEASURED; coverage_complete is scope metadata only."
+                          + (" Unselected windows not solved." if not result.metrics['vibeic__ir_selected__coverage_complete'] else ""))
         result.detail += (" Mean basis: native OpenSTA full-trace instance_power. Per-supply native SPICE"
                           " interval mean overrides: " +
                           ('applied.' if result.metrics.get('vibeic__ir_selected__per_supply_overrides') else 'none.') +
@@ -399,7 +400,7 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         result.metrics["ir__drop__dynamic_vectorless_bound__worst__pct"] = bound
         result.detail += f" Vectorless dynamic IR bound {bound:.4g} % of the supply (no vectors)."
     if "vibeic__droop_timing__covered" in result.metrics:
-        incomplete = sampled and not result.metrics['vibeic__ir_selected__coverage_complete']
+        incomplete = sampled
         covered = bool(result.metrics["vibeic__droop_timing__covered"]) and not incomplete
         if incomplete:
             result.metrics.pop('droop_aware_timing_covered', None)

@@ -3,6 +3,7 @@ import hashlib
 import inspect
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -94,7 +95,8 @@ source [lindex $argv 0]
 ''')
     script = Path(ir.__file__).parent / 'librelane_plugins/librelane_plugin_vibeic/ir_window_rank.tcl'
     shim.write_text(shim.read_text().replace('source [lindex $argv 0]', 'source {' + str(script) + '}'))
-    subprocess.run(['openroad', '-no_init', '-exit', str(shim)], env={**os.environ, **env}, check=True)
+    command = (['openroad', '-no_init', '-exit'] if shutil.which('openroad') else ['tclsh'])
+    subprocess.run([*command, str(shim)], env={**os.environ, **env}, check=True)
     result = rank.selected_activity(info, tmp_path)
     assert [(w['begin_tick'], w['end_tick']) for w in result['windows']] == [(15, 36), (60, 81), (110, 131)]
     assert not any(w['begin_tick'] <= 220 <= w['end_tick'] for w in result['windows'])
@@ -137,10 +139,12 @@ def test_selected_windows_do_not_claim_timing_coverage():
 
 @pytest.mark.parametrize('static,complete,expected', [(1., False, 'PASS'), (6., False, 'FAIL'), (1., True, 'PASS')])
 def test_static_bound_and_complete_trace_paths_remain_available(tmp_path, monkeypatch, static, complete, expected):
-    metrics = {'ir__drop__worst__pct': static, 'vibeic__ir_selected__coverage_complete': int(complete),
-        'vibeic__ir_selected__drop__worst__pct': 1., 'vibeic__ir_dynamic_bound__drop__worst__pct': 4.}
+    metrics = {'ir__drop__worst__pct': static, 'vibeic__ir_dynamic_bound__drop__worst__pct': 4.}
     if complete:
+        # The legacy full-profile path is independent of selected-window scope metadata.
         metrics['vibeic__ir_dynamic__drop__worst__pct'] = 1.
+    else:
+        metrics.update(vibeic__ir_selected__coverage_complete=0, vibeic__ir_selected__drop__worst__pct=1.)
     native = engine.ToolResult(True, 0, metrics, native_steps=[{
         'name': 'VibeIC.TransientIRCorners', 'status': 'PASS', 'ran': True, 'exit_code': 0}])
     monkeypatch.setattr(engine.NativeChain, 'execute', lambda *a, **k: native)
