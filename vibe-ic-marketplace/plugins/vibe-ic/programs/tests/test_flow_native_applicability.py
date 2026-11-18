@@ -7,6 +7,7 @@ import pytest
 
 import flow_engine as engine
 import flow_native_adapters as adapters
+from test_macro_native_view_reads import package as macro_package
 
 
 def row(name):
@@ -68,20 +69,31 @@ def test_bought_slot_hard_ip_still_fails(tmp_path):
 
 
 
-def test_native_technology_conflict_is_a_failure_without_context_or_image(tmp_path, monkeypatch):
-    import flow109_technology_qualification as technology
+def _technology_project(tmp_path, monkeypatch):
     root = tmp_path / 'pdk'
     root.mkdir()
-    monkeypatch.setenv('PDK_ROOT', str(root))
+    monkeypatch.setenv('VIBEIC_LIBRELANE_PDK_ROOT', str(root))
     monkeypatch.delenv('VIBEIC_EDA_IMAGE', raising=False)
+    docs = tmp_path / 'phase1/generated_docs'
+    docs.mkdir(parents=True)
+    (docs / 'L19_CONSTRAINTS_PDK.json').write_text(json.dumps({'fields': {'pdk_target': 'sky130A'}}))
     config = tmp_path / 'phase3/librelane/config.json'
     config.parent.mkdir(parents=True)
     config.write_text('{}')
-    with patch.object(technology, 'declared_distribution', return_value=('neutral_pdk', [])), patch.object(
-            technology, '_resolve', side_effect=technology.D03Refusal('D03_PDK_DECLARATION_CONFLICT', 'config differs')):
+    return root, config
+
+
+def test_native_technology_conflict_is_a_failure_without_context_or_image(tmp_path, monkeypatch):
+    import flow109_technology_qualification as technology
+
+    root, config = _technology_project(tmp_path, monkeypatch)
+    reason = 'Native configuration rejects an unreadable library'
+    with patch.object(technology, '_resolve', side_effect=ValueError(reason)) as native:
         result = technology.execute(tmp_path, tmp_path / 'step')
+    native.assert_called_once_with(config, root, pdk='sky130A', project=tmp_path)
     assert engine.evaluate(engine.ToolResult(**result), []) == 'FAIL'
-    assert 'D03_PDK_DECLARATION_CONFLICT' in result['detail']
+    assert result['ran'] and result['exit_code'] == 1
+    assert result['detail'] == reason
 
 
 def test_document_operator_template_runs_both_existing_producers(tmp_path):
@@ -133,15 +145,14 @@ def test_restored_conditional_rows_remain_visible_without_inputs(tmp_path, name,
 
 @pytest.mark.parametrize('complete,status', [(True, 'PASS'), (False, 'FAIL')])
 def test_existing_macro_producer_retains_its_own_view_set_verdict(tmp_path, complete, status):
-    macro = tmp_path / 'input/pdk_local/neutral/block'
-    macro.mkdir(parents=True)
-    (macro / 'block.lef').write_text('MACRO block\n CLASS BLOCK ;\n SIZE 10 BY 10 ;\nEND block\n')
-    (macro / 'block.gds').write_bytes(b'neutral view-set fixture')
-    if complete:
-        (macro / 'block.lib').write_text('library(neutral) { cell(block) { area: 100; } }\n')
+    macro = macro_package(tmp_path)
+    if not complete:
+        (macro / 'plain.lib').unlink()
     result = adapters.execute(tmp_path, tmp_path / 'step', {'adapter': 'macro_views'}, {'delivery_target': 'ip_hardmacro'})
     assert engine.evaluate(engine.ToolResult(**result), []) == status
     assert result['metrics']['macro_count'] == 1
+    if complete:
+        assert [(item['status'], item['exit_code']) for item in result['native_steps']] == [('PASS', 0)]
 
 
 def test_physical_declaration_refusal_cannot_reuse_an_earlier_pass(tmp_path):
@@ -156,7 +167,10 @@ def test_physical_declaration_refusal_cannot_reuse_an_earlier_pass(tmp_path):
         'operator_template': {'slot': 'neutral_slot'}}))
     report = engine.run(tmp_path, table=table, route=route)
     assert report['steps'][0]['status'] == 'FAIL'
-    assert report['steps'][0]['retained'] is False
+    result = report['steps'][0]
+    assert result['tool_ran'] and result['tool_exit_code'] == 1
+    assert 'bought shuttle slot' in result['detail']
+    assert engine.read_json(tmp_path / 'steps' / physical['name'] / 'result.json')['status'] == 'FAIL'
 
 
 def test_only_actual_merged_rows_are_unconditionally_unselected():
@@ -180,41 +194,44 @@ def test_interface_and_ic_prechecks_do_not_require_optional_package_or_provider_
     report = engine.run(tmp_path, table=table, route=route)
     assert report['selected'] == 1
     assert report['steps'][0]['status'] == 'NOT_MEASURED'
-    assert 'State' in report['steps'][0]['detail']
+    result = report['steps'][0]
+    if name == 'package_load_and_test_interface_feasibility':
+        assert not result['tool_ran']
+        assert result['reused_from'] == 'die_floorplan_and_macros'
+        assert 'Missing declaration package_type' in result['detail']
+    elif name == 'package_and_test_readiness':
+        assert 'no package or bond RLC declared' in result['detail']
+        assert 'Missing declaration test_time_budget' in result['detail']
+    else:
+        assert 'State' in result['detail']
     features = engine.design_features(tmp_path, route, table)
     assert not features.get('package_declared')
     assert not features.get('provider_deck_declared')
 
 
 def test_macro_audit_does_not_reuse_a_pass_after_a_view_disappears(tmp_path):
+    macro = macro_package(tmp_path)
     docs = tmp_path / 'phase1/generated_docs'
-    docs.mkdir(parents=True)
     (docs / 'L1_DATASHEET.json').write_text(json.dumps({'uses_macros': True}))
-    macro = tmp_path / 'input/pdk_local/neutral/block'
-    macro.mkdir(parents=True)
-    for ext in ('lef', 'gds', 'lib'):
-        (macro / ('block.' + ext)).write_text('neutral view-set fixture')
     name = 'macro_logical_and_timing_views'
     route = {'entry_step': name, 'verify_through': name, 'delivery_target': 'ip_hardmacro'}
     table = engine.read_json(engine.TABLE)
     assert engine.run(tmp_path, table=table, route=route)['steps'][0]['status'] == 'PASS'
-    (macro / 'block.lib').unlink()
+    (macro / 'plain.lib').unlink()
     result = engine.run(tmp_path, table=table, route=route)['steps'][0]
     assert result['status'] == 'FAIL'
-    assert result['retained'] is False
+    assert result['tool_ran'] and result['tool_exit_code'] == 1
+    assert engine.read_json(tmp_path / 'steps' / name / 'result.json')['status'] == 'FAIL'
 
 
 def test_missing_native_technology_package_is_not_a_design_failure(tmp_path, monkeypatch):
     import flow109_technology_qualification as technology
-    root = tmp_path / 'pdk'
-    root.mkdir()
-    monkeypatch.setenv('PDK_ROOT', str(root))
-    config = tmp_path / 'phase3/librelane/config.json'
-    config.parent.mkdir(parents=True)
-    config.write_text('{}')
-    with patch.object(technology, 'declared_distribution', return_value=('neutral_pdk', [])), patch.object(
-            technology, '_resolve', side_effect=ImportError('Native Python tool package unavailable')):
+    root, config = _technology_project(tmp_path, monkeypatch)
+    reason = 'Native Python tool package unavailable'
+    with patch.object(technology, '_resolve', side_effect=ImportError(reason)) as native:
         result = technology.execute(tmp_path, tmp_path / 'step')
+    native.assert_called_once_with(config, root, pdk='sky130A', project=tmp_path)
+    assert result['detail'] == reason
     assert engine.evaluate(engine.ToolResult(**result), []) == 'NOT_MEASURED'
     assert result['ran'] is False
     assert result['exit_code'] is None

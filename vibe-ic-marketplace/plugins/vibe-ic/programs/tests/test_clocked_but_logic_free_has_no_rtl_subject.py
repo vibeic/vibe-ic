@@ -425,7 +425,13 @@ def test_a_digital_subject_keeps_the_ic_spare_default(tmp_path):
     actual = flow_engine.design_features(
         project, {"delivery_target": "shippable_gds"}, flow_engine.read_json(flow_engine.TABLE))
     assert actual["has_digital"] and actual["digital_physical"] and actual["mixed_physical"]
-    assert actual["requires_spares"]
+    assert not actual["requires_spares"]
+
+    declaration = project / "phase1/generated_docs/L24_SIGNOFF.json"
+    declaration.write_text(json.dumps({"fields": {"spare_cells_required": True}}))
+    declared = flow_engine.design_features(
+        project, {"delivery_target": "shippable_gds"}, flow_engine.read_json(flow_engine.TABLE))
+    assert declared["has_digital"] and declared["requires_spares"]
 
 
 @pytest.mark.parametrize("field", ["type", "kind", "class", "signal_type", "description"])
