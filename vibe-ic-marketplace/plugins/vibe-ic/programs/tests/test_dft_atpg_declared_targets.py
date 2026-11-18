@@ -5,6 +5,7 @@ import json
 import pytest
 
 import flow_engine as engine
+from _atpg_declared_fixture import atpg_features, stated_stuck_at
 
 
 ROWS = [
@@ -30,16 +31,19 @@ def _check(result, metric):
 @pytest.mark.parametrize("name,metric,feature", ROWS)
 @pytest.mark.parametrize("target,expected", [(None, "PASS"), (80, "FAIL"), (50, "PASS")])
 def test_coverage_is_judged_only_against_a_declared_target(tmp_path, name, metric, feature, target, expected):
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == name)
-    if target is not None:
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == name)
+    replay = name == "final_test_pattern_replay"
+    if target is not None and not replay:
         docs = tmp_path / "phase1/generated_docs"
         docs.mkdir(parents=True)
-        declared = "final_test_pattern_coverage" if metric.startswith("production_test_coverage") else metric
         (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({
-            "fields": {declared: {"min": target}}}))
+            "fields": {metric: {"min": target}}}))
     native = engine.ToolResult(True, 0, _metrics(metric, 60), native_steps=[{
         "name": "ATPG", "ran": True, "exit_code": 0, "status": "PASS"}])
-    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {feature: True}, elapsed=0)
+    floor = stated_stuck_at(target) if replay and target is not None else None
+    features = atpg_features(tmp_path, table, feature, floor)
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, features, elapsed=0)
     assert result["status"] == expected
     assert result["native_metrics"][metric] == 60
     if target is None:
@@ -55,10 +59,12 @@ def test_coverage_is_judged_only_against_a_declared_target(tmp_path, name, metri
 @pytest.mark.parametrize("name,metric,feature", ROWS)
 @pytest.mark.parametrize("native_status,code", [("NOT_MEASURED", 2), ("FAIL", 1)])
 def test_no_declared_target_preserves_native_failure(tmp_path, name, metric, feature, native_status, code):
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == name)
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == name)
     native = engine.ToolResult(True, code, {"test_protocol_errors": 0, "final_pattern_good_machine_errors": 0}, native_steps=[{
         "name": "ATPG", "ran": True, "exit_code": code, "status": native_status}])
-    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {feature: True}, elapsed=0)
+    features = atpg_features(tmp_path, table, feature)
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, features, elapsed=0)
     assert result["status"] == native_status
 
 
@@ -67,8 +73,10 @@ def test_a_missing_declared_coverage_measurement_remains_unmeasured(tmp_path):
     docs.mkdir(parents=True)
     (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({
         "fields": {"path_fault_coverage": {"min": 80}}}))
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "path_delay_atpg")
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == "path_delay_atpg")
     native = engine.ToolResult(True, 0, {}, native_steps=[{
         "name": "ATPG", "ran": True, "exit_code": 0, "status": "PASS"}])
-    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, {"requires_path_atpg": True}, elapsed=0)
+    features = atpg_features(tmp_path, table, "requires_path_atpg")
+    result = engine.finish_step(tmp_path, row, row["tool"], native, {}, features, elapsed=0)
     assert result["status"] == "NOT_MEASURED"

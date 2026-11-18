@@ -13,7 +13,7 @@ and the contribution guides for extending it.
 | | |
 |---|---|
 | Plugins in this marketplace | **1** — [`plugins/vibe-ic`](plugins/vibe-ic/) |
-| Plugin version | **1.45.59** |
+| Plugin version | **1.45.60** |
 | Deterministic programs | **834** top level (`plugins/vibe-ic/programs/*.py`), of which **723** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
 | Skills | **71** (`plugins/vibe-ic/skills/*/SKILL.md`) |
 | Slash commands | **7** (`plugins/vibe-ic/commands/*.md`) |
@@ -402,7 +402,7 @@ vibe-ic-marketplace/
 ├── templates/partner-plugin-skeleton/
 ├── community/backlogs/
 └── plugins/
-    └── vibe-ic/                         ← the single plugin (v1.45.59)
+    └── vibe-ic/                         ← the single plugin (v1.45.60)
         ├── .claude-plugin/plugin.json
         ├── flow/
         │   ├── steps.json, native_limits.json ← executable rows and original limits
@@ -415,7 +415,7 @@ vibe-ic-marketplace/
         │       ├── ic_expert_L1..L9.md  ← prose lessons per layer
         │       └── manifests/L1_manifest.json  ← 40-fact Q-bank (PoC)
         ├── skills/                      ← 71 skills, each with a SKILL.md
-        ├── programs/                    ← 4153 *.py at any depth (834 top level)
+        ├── programs/                    ← 4154 *.py at any depth (834 top level)
         │   ├── vibe_ic_one_shot_runner.py ← public entry
         │   ├── flow_engine.py, flow_native_adapters.py
         │   ├── pdk_registry.json, ic_class_registry.json

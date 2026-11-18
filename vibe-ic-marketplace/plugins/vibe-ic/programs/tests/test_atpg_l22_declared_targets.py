@@ -6,6 +6,7 @@ import pytest
 
 import flow_engine as engine
 import l22_coverage_goal_emit as emitter
+from _atpg_declared_fixture import atpg_features, stated_stuck_at, unsettled_stuck_at
 
 
 MODELS = [
@@ -51,12 +52,20 @@ def _emit(project, text):
     return json.loads((docs / "L22_VERIFICATION_PLAN.json").read_text())["fields"]["coverage_goals"]
 
 
-def _result(project, row_name, metric, feature, coverage=80):
-    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == row_name)
+def _result(project, row_name, metric, feature, coverage=80, *, stuck_at=None):
+    table = engine.read_json(engine.TABLE)
+    row = next(row for row in table["steps"] if row["name"] == row_name)
     metrics = _metrics(metric, coverage) if coverage is not None else {"test_protocol_errors": 0}
     native = engine.ToolResult(True, 0, metrics, native_steps=[{
         "name": "ATPG", "ran": True, "exit_code": 0, "status": "PASS"}])
-    return engine.finish_step(project, row, row["tool"], native, {}, {"always": True, feature: True}, elapsed=0)
+    features = atpg_features(project, table, feature, stuck_at)
+    return engine.finish_step(project, row, row["tool"], native, {}, features, elapsed=0)
+
+
+def _production_floor(project, target):
+    path = "input/docs/production_test.md"
+    return stated_stuck_at(target, citation={
+        "document": path, "line": 1, "text": (project / path).read_text().splitlines()[0]})
 
 
 @pytest.mark.parametrize("model,row,metric,feature", MODELS)
@@ -66,11 +75,14 @@ def test_input_target_reaches_its_native_fault_model(tmp_path, model, row, metri
     assert goals[0]["name"] == "fault coverage"
     assert goals[0]["target_pct"] == target
     assert goals[0]["signoff_gate"] is True
-    result = _result(tmp_path, row, metric, feature)
+    replay = row == "final_test_pattern_replay"
+    result = _result(tmp_path, row, metric, feature,
+                     stuck_at=_production_floor(tmp_path, target) if replay else None)
     assert result["status"] == expected
     check = _check(result, metric)
     assert check["limit"] == {"min": target}
-    assert check["source"]["file"] == "input/docs/production_test.md"
+    source = check["source"]["citations"][0]["document"] if replay else check["source"]["file"]
+    assert source == "input/docs/production_test.md"
 
 
 @pytest.mark.parametrize("model,row,metric,feature", MODELS[1:])
@@ -93,7 +105,8 @@ def test_no_document_target_keeps_the_native_coverage_observation(tmp_path, mode
 def test_a_generic_fault_target_keeps_its_model_unresolved(tmp_path, model, row, metric, feature):
     goals = _emit(tmp_path, "Fault coverage shall be at least 99%.\n")
     assert goals[0]["target_pct"] == 99
-    result = _result(tmp_path, row, metric, feature)
+    question = unsettled_stuck_at("Declared fault-coverage target has an unresolved fault model.")
+    result = _result(tmp_path, row, metric, feature, stuck_at=question)
     assert result["status"] == "NOT_MEASURED"
     assert any("unresolved fault model" in item.get("missing", "") for item in result["metrics"])
 
@@ -111,14 +124,15 @@ def test_unsettled_signoff_role_is_not_downgraded_to_an_observation(tmp_path):
     goals = _emit(tmp_path, "| Metric | Acceptance criterion | Signoff gate |\n"
         "| --- | --- | --- |\n| Stuck-at fault coverage | 99% PASS | TBD |\n")
     assert any(goal["signoff_gate"] is None for goal in goals)
-    result = _result(tmp_path, *MODELS[0][1:])
+    question = unsettled_stuck_at("Declared fault-coverage target has an unsettled signoff role.")
+    result = _result(tmp_path, *MODELS[0][1:], stuck_at=question)
     assert result["status"] == "NOT_MEASURED"
     assert any("unsettled signoff role" in item.get("missing", "") for item in result["metrics"])
 
 
 def test_an_explicit_target_without_native_coverage_stays_unmeasured(tmp_path):
     _emit(tmp_path, "Stuck-at fault coverage shall be at least 99%.\n")
-    result = _result(tmp_path, *MODELS[0][1:], coverage=None)
+    result = _result(tmp_path, *MODELS[0][1:], coverage=None, stuck_at=_production_floor(tmp_path, 99))
     assert result["status"] == "NOT_MEASURED"
 
 
@@ -154,7 +168,8 @@ def test_equal_percentage_targets_keep_both_model_scopes_after_emission(tmp_path
     assert len(reconstructed) == 2
     assert all(goal["name"] == "fault coverage" and goal["target_pct"] == 99 for goal in reconstructed)
     for model, row, metric, feature in MODELS[:2]:
-        result = _result(tmp_path, row, metric, feature)
+        floor = _production_floor(tmp_path, 99) if row == "final_test_pattern_replay" else None
+        result = _result(tmp_path, row, metric, feature, stuck_at=floor)
         assert result["status"] == "FAIL"
         assert any(item["metric"] in _names(metric) and item["limit"] == {"min": 99} for item in result["metrics"])
 
@@ -168,7 +183,8 @@ def test_equal_percentage_targets_preserve_each_models_signoff_role(tmp_path, ad
     else:
         second += " (advisory only)"
     assert len(_emit(tmp_path, first + ".\n" + second + ".\n")) == 1
-    stuck = _result(tmp_path, *MODELS[0][1:])
+    floor = None if advisory_first else _production_floor(tmp_path, 99)
+    stuck = _result(tmp_path, *MODELS[0][1:], stuck_at=floor)
     transition = _result(tmp_path, *MODELS[1][1:])
     assert stuck["status"] == ("PASS" if advisory_first else "FAIL")
     assert transition["status"] == ("FAIL" if advisory_first else "PASS")
@@ -182,7 +198,8 @@ def test_manual_l22_goals_remain_available_with_reconstructed_source_goals(tmp_p
         "signoff_gate": True, "source": "owner declaration", "evidence": "Transition fault coverage target is 99%."})
     path.write_text(json.dumps(doc))
     for model, row, metric, feature in MODELS[:2]:
-        assert _result(tmp_path, row, metric, feature)["status"] == "FAIL"
+        floor = _production_floor(tmp_path, 99) if row == "final_test_pattern_replay" else None
+        assert _result(tmp_path, row, metric, feature, stuck_at=floor)["status"] == "FAIL"
 
 
 def test_explicit_advisory_table_role_is_not_overridden_by_its_prose_clone(tmp_path):
@@ -204,7 +221,9 @@ def test_unbound_document_targets_are_not_confused_with_absent_targets(tmp_path,
     assert reconstructed["skipped"]
     assert "multiple percentages" in reconstructed["skipped"][0]["reason"]
     for model, row, metric, feature in MODELS[:2]:
-        result = _result(tmp_path, row, metric, feature)
+        question = (unsettled_stuck_at("Declared fault-coverage target could not be bound.")
+                    if expected == "NOT_MEASURED" else None)
+        result = _result(tmp_path, row, metric, feature, stuck_at=question)
         assert result["status"] == expected
         if expected == "NOT_MEASURED":
             assert any("could not be bound" in item.get("missing", "") for item in result["metrics"])

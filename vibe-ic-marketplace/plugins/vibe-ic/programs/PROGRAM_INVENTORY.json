@@ -15,8 +15,8 @@
     },
     "programs_tree_all_py": {
       "definition": "Every *.py at ANY depth under plugins/vibe-ic/programs/, including programs/tests/ and the sub-packages. Roughly programs_top_level + test_files + sub-package modules.",
-      "count": 4153,
-      "sha256_of_sorted_paths": "a407548231c8ca6bc5f32d0f233608ce40b5a41df4b3a52a6ee89cd22bc00a25"
+      "count": 4154,
+      "sha256_of_sorted_paths": "f4f75d76b0c30eadfa06879b949d3d5bcc669029d948322f3816b61dc791710b"
     },
     "test_files": {
       "definition": "Every test_*.py at any depth under plugins/vibe-ic/programs/tests/.",
