@@ -2616,6 +2616,7 @@ def _source_contract_metadata(shape: str, desc_text: str) -> Dict:
 def _write_project_candidate(project: Path, module: str, rtl: str) -> Path:
     # Open each component relative to its held parent, never through a link.
     # O_EXCL preserves occupied destinations, including dangling links.
+    out = project / "phase2/stage1/rtl" / (module + ".v")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as stack:
         parent = os.open(project, flags)
@@ -2631,11 +2632,14 @@ def _write_project_candidate(project: Path, module: str, rtl: str) -> Path:
                 child = os.open(name, flags, dir_fd=parent)
             stack.callback(os.close, child)
             parent = child
-        fd = os.open(module + ".v", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                     0o666, dir_fd=parent)
+        try:
+            fd = os.open(out.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                         0o666, dir_fd=parent)
+        except FileExistsError as exc:
+            raise FileExistsError(exc.errno, exc.strerror, str(out)) from exc
         with os.fdopen(fd, "w", encoding="utf-8") as destination:
             destination.write(rtl)
-    return project / "phase2/stage1/rtl" / (module + ".v")
+    return out
 
 
 def _publish_source_bound_project(project: Path, desc: str, source: str) -> Dict:
@@ -2731,9 +2735,7 @@ def main(argv=None) -> int:
             print(json.dumps(_publish_source_bound_project(proj, desc, _src)))
             return 0
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-            reason = ("occupied output preserved"
-                      if isinstance(exc, FileExistsError)
-                      else "SOURCE_BOUND_PROJECT_REFUSED: " + str(exc))
+            reason = "SOURCE_BOUND_PROJECT_REFUSED: " + str(exc)
             print(json.dumps({"verdict": "REFUSED", "shape": shape,
                               "module": module_name_of(desc),
                               "reason": reason}))
