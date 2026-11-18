@@ -1588,7 +1588,14 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
         rpt = out_dir / f'path_{i}.rpt'
         blocks = (['Startpoint: ' + b for b in rpt.read_text(errors='replace')
                    .split('Startpoint: ')[1:]] if rpt.is_file() else [])
-        for n, block in enumerate(blocks, 1):
+        # The selected set is every path this session exported for the same
+        # arguments (its decks and dcalc listings), not only the report blocks
+        # that survived: an exported path without its block stays unmeasured.
+        exported = [int(m.group(1)) for f in out_dir.iterdir()
+                    for m in [re.fullmatch(rf'(?:path_{i}\.(?:measure\.)?sp|dcalc_{i})_(\d+)\.(?:sp|tsv)',
+                                           f.name)] if m]
+        for n in range(1, max([len(blocks), *exported]) + 1):
+            block = blocks[n - 1] if n <= len(blocks) else None
             deck = out_dir / f'path_{i}.sp_{n}.sp'
             lookup = out_dir / f'dcalc_{i}_{n}.tsv'
             dcalc = {}
@@ -1596,7 +1603,8 @@ def prepare_arm(project: Path, image: str, state_path: Path, corner: str, *,
                 for line in lookup.read_text().splitlines():
                     source_pin, target_pin, report = line.split('\t')
                     dcalc[(source_pin, target_pin)] = report
-            prepared.append({'path': len(prepared) + 1, 'parsed': parse_path_report(block, libraries), 'dcalc': dcalc,
+            prepared.append({'path': len(prepared) + 1,
+                             'parsed': parse_path_report(block, libraries) if block else None, 'dcalc': dcalc,
                              'deck': deck if deck.is_file() else None,
                              'wps_fail': [f for k, f in failed if int(k) == i]})
     return {'corner': corner, 'simulator': simulator, 'inputs': inputs,
@@ -1879,6 +1887,39 @@ def native_sta_folder(project: Path, sta_step_dir: Optional[Path] = None) -> Pat
     return folder
 
 
+def _corner_timing_views(config: dict, state: dict, corner: str) -> Optional[list]:
+    """The native inputs `MultiCornerSTA` compares before it skips a corner as
+    identical to an earlier one (cell and pad libraries, macro views, the
+    state's SPEF), resolved with LibreLane's wildcard rule; None when the
+    native configuration does not declare them."""
+    import fnmatch
+
+    def matching(views):
+        if not isinstance(views, dict):
+            return None
+        keys = ([key for key in views if not key.startswith('!') and fnmatch.fnmatch(corner, key)]
+                + [key for key in views if key.startswith('!')
+                   and not fnmatch.fnmatch(corner, key[1:])])
+        return [views[key] for key in keys]
+
+    libs = matching(config.get('LIB'))
+    spefs = matching(state.get('spef') or {})
+    macros = config.get('MACROS') or {}
+    if not libs or not spefs or not isinstance(macros, dict):
+        return None
+    macro_views = []
+    for name, macro in macros.items():
+        if not isinstance(macro, dict):
+            return None
+        lib, spef = matching(macro.get('lib') or {}), matching(macro.get('spef') or {})
+        if lib is None or spef is None:
+            return None
+        macro_views.append([name, lib, spef, macro.get('nl'), macro.get('instances')])
+    return [libs, matching(config.get('PAD_LIBS') or {}), macro_views,
+            [pattern for pattern in ('min_*', 'nom_*', 'max_*') if fnmatch.fnmatch(corner, pattern)]
+            if config.get('EXTRA_SPEFS') else None, spefs[0]]
+
+
 def setup_slack_by_corner(folder: Path) -> Dict[str, float]:
     """Read each analysed corner's worst setup slack from native metrics."""
     folder = Path(folder).resolve(strict=True)
@@ -1894,6 +1935,15 @@ def setup_slack_by_corner(folder: Path) -> Dict[str, float]:
             or len(set(declared)) != len(declared) or not set(logs) <= set(declared)):
         raise Refusal('LL_CORNER_NOT_ANALYSED', str(folder))
     state = _load(folder / 'state_out.json')
+    # A declared corner without its own scene is covered only when LibreLane's
+    # rule skipped it: its native timing views equal an earlier timed corner's.
+    for index, corner in enumerate(declared or []):
+        if corner in logs:
+            continue
+        views = _corner_timing_views(config, state, corner)
+        if views is None or not any(_corner_timing_views(config, state, timed) == views
+                                    for timed in declared[:index] if timed in logs):
+            raise Refusal('LL_CORNER_NOT_ANALYSED', f'{corner}: {sorted(logs)}')
     metrics = state.get('metrics') or {}
     if not isinstance(metrics, dict):
         raise Refusal('LL_STEP30_CORNER_UNDECLARED', str(folder / 'state_out.json'))

@@ -86,13 +86,25 @@ def test_native_config_owns_identity_even_with_a_foreign_receipt(tmp_path):
     assert context['corner'] == 'slow_scene'
 
 
-def test_native_corner_aliases_without_tool_outputs_are_not_missing_scenes(tmp_path):
+@pytest.mark.parametrize('alias_lib, expected', [
+    ('/pdk/neutral/slow.lib', 'slow_scene'),
+    ('/pdk/neutral/other.lib', 'LL_CORNER_NOT_ANALYSED'),
+])
+def test_native_corner_aliases_without_tool_outputs_are_not_missing_scenes(tmp_path, alias_lib, expected):
+    # LibreLane skips a corner whose timing views equal an earlier timed one's;
+    # only that native mapping covers a declared corner without its own scene.
     project, folder, _ = native_project(tmp_path)
     config = json.loads((folder / 'config.json').read_text())
     config['STA_CORNERS'] = ['nom_typ', 'slow_scene', 'equivalent_alias']
+    config['LIB'] = {'nom_*': ['/pdk/neutral/neutral.lib'], 'slow_*': ['/pdk/neutral/slow.lib'],
+                     'equivalent_alias': [alias_lib]}
     base.put(folder / 'config.json', config)
-    _, context = PST.current_context(project, BF.IMAGE, project / 'fixture_pdk', 'neutral')
-    assert context['corner'] == 'slow_scene'
+    try:
+        _, context = PST.current_context(project, BF.IMAGE, project / 'fixture_pdk', 'neutral')
+        outcome = context['corner']
+    except LC.Refusal as exc:
+        outcome = str(exc)
+    assert expected in outcome
 
 
 @pytest.mark.parametrize('archive', ['steps', 'reports/step_versions'])
