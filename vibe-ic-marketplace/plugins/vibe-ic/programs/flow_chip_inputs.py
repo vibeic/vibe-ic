@@ -495,11 +495,21 @@ def _library(native: dict):
 def _ring(project: Path, native: dict, ports: list[dict], library: dict):
     sides, placement, scanned = _side_ports(project, ports)
     directions = {bit: port["direction"] for port in ports for bit in _bits(port)}
+    try:
+        switched = electrical.output_enable_bindings(
+            project, directions, library["roles"], library["cells"])
+    except electrical.Refusal as exc:
+        raise ValueError(str(exc)) from exc
     chosen, ordered = {}, {side: [] for side in SIDES}
     for side, bits in sides.items():
         for bit in bits:
-            master, _, _ = electrical._select_master(directions[bit], library["classes"],
-                library["sizes"], library["prefix"], library["terminals"])
+            if bit in switched:
+                master = switched[bit][0]
+                if library["classes"].get(master) != "PAD INOUT":
+                    raise ValueError(f"{bit}: L9 output-enable binding requires its PAD INOUT master")
+            else:
+                master, _, _ = electrical._select_master(directions[bit], library["classes"],
+                    library["sizes"], library["prefix"], library["terminals"])
             instance = f"u_pad_signal_{len(chosen)}"
             chosen[instance] = {"port": bit, "master": master,
                                 "direction": directions[bit]}
@@ -570,6 +580,12 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
         core_power_pins = [pin for pin, net in entry.get("power_connections", {}).items() if net == power]
         faces = pads.pad_cell_faces(pins, entry["direction"], declared.get(entry["port"]),
                                     master=master, core_power_pins=core_power_pins)
+        if entry["port"] in switched:
+            try:
+                entry["enable_connections"] = electrical.bind_output_enable(
+                    entry["port"], pins, faces, switched[entry["port"]])
+            except electrical.Refusal as exc:
+                raise ValueError(str(exc)) from exc
         if faces.refused:
             raise ValueError(f"Cannot connect {entry['port']} through {master}: {faces.refused}")
         entry.update(terminal=faces.terminal, core_pin=faces.core_pin,
@@ -905,6 +921,8 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
                 suffix = port[len(match["name"]):]
                 pairs[entry["terminal"]] = _identifier(match["name"]) + suffix
                 pairs[entry["core_pin"]] = net_for_bit.get(port, "")
+            pairs.update({pin: ("~" if invert else "") + net_for_bit[net]
+                          for pin, (net, invert) in entry.get("enable_connections", {}).items()})
             pairs.update(aux.get(instance, {}))
             pairs.update({tie["pin"]: tie["net"] for tie in used.values()
                           if tie.get("source") == "pad" and tie["instance"] == instance})

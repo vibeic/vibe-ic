@@ -60,9 +60,9 @@ verified from that PDK; every claimed connector is instantiated in the wrapper.
 
 MASTER SELECTION -- a stated rule, and it is recorded per port
 ==============================================================
-An `input` port takes the narrowest ``CLASS PAD INPUT`` master; an `output` or
-`inout` port takes the narrowest ``CLASS PAD INOUT`` master; ties break on the
-master name so the choice is stable across runs and across filesystems. Where
+An `input` port prefers ``CLASS PAD INPUT``; an `output` port prefers
+``CLASS PAD OUTPUT``. Both fall back to ``CLASS PAD INOUT``, which an `inout`
+port requires. Within a class, the narrowest master wins, then its name. Where
 a library ships no ``PAD INPUT`` at all -- sky130's does not, measured: its
 IO LEFs carry 2 ``PAD INOUT`` and 0 ``PAD INPUT`` -- inputs fall back to
 ``PAD INOUT`` and the fallback is NAMED in the record, per port.
@@ -157,7 +157,7 @@ SIDES = ("S", "E", "N", "W")
 #: is recorded per port when it is taken.
 CLASS_PREFERENCE: Dict[str, Tuple[str, ...]] = {
     "input": ("PAD INPUT", "PAD INOUT"),
-    "output": ("PAD INOUT",),
+    "output": ("PAD OUTPUT", "PAD INOUT"),
     "inout": ("PAD INOUT",),
 }
 
@@ -1889,6 +1889,9 @@ def _emit_verilog(top: str, core: str,
             # zero_/one_ nets; direct rails put these signal ITerms into
             # regular VDD/VSS NETS that neither PDN nor detailed routing
             # completed.  A PDK tie-cell output is an ordinary routed signal.
+            for pin, (net, invert) in rec.get("enable_connections", {}).items():
+                signal = _core_bit(net) if net in by_port else net
+                pairs.append((pin, "~" + signal if invert else signal))
             pairs.extend(sorted(auxiliary_signals.get(inst, {}).items()))
             pairs.extend(sorted({(str(tie["pin"]), str(tie["net"]))
                                  for tie in used_ties.values()
@@ -2232,6 +2235,60 @@ def bind_io_timing_scenes(
     }
 
 
+def output_enable_bindings(project: Path, directions: Dict[str, str],
+                           pin_roles: dict, cells: dict) -> dict:
+    """Read pin-to-net bindings from the existing L9 pad instance table."""
+    from l_doc_consumer_contract import l_doc_fields, load_l_doc
+
+    _, document = load_l_doc(project, "L9")
+    bindings = {}
+    for row in l_doc_fields(document).get("pad_instances") or []:
+        connections = row.get("connections") or {}
+        terminal = row.get("terminal")
+        port = connections.get(terminal)
+        if directions.get(port) != "output":
+            continue
+        master = row.get("master")
+        roles = pin_roles.get(master, {})
+        pins = cells.get(master, {})
+        driver = PR._product_literals(pins.get(terminal, {}).get("function"))
+        controls = {pin: net for pin, net in connections.items()
+                    if pin != terminal and not (net == port and driver == [(False, pin)]
+                                                and pins.get(pin, {}).get("direction") == "input")
+                    and roles.get(pin, ("", ""))[1] not in {"POWER", "GROUND"}}
+        if not controls:
+            continue
+        if port in controls.values():
+            raise Refusal("EXPOSED_OUTPUT_SPLIT_INVALID",
+                          f"{port}: output enable aliases the pad data port")
+        if port in bindings or any(directions.get(net) != "output" for net in controls.values()):
+            raise Refusal("EXPOSED_OUTPUT_SPLIT_INVALID",
+                          f"{port}: enable binding must name a unique pad and an RTL output")
+        sense = row.get("output_enable_sense")
+        if sense not in ("release-high", "enable-high"):
+            raise Refusal("EXPOSED_OUTPUT_SPLIT_INVALID",
+                          f"{port}: L9 output_enable_sense must declare release-high or enable-high")
+        bindings[port] = (master, terminal, connections, controls, sense)
+    return bindings
+
+
+def bind_output_enable(port: str, pins: dict, faces: PR.PadFaces, binding: tuple) -> dict:
+    _, terminal, connections, controls, sense = binding
+    tri = PR._product_literals(pins.get(terminal, {}).get("three_state"))
+    if (faces.refused or faces.terminal != terminal
+            or connections.get(faces.core_pin) != port or not tri
+            or len(tri) != 1 or set(controls) != {tri[0][1]}
+            or tri[0][1] in {terminal, faces.core_pin}
+            or pins.get(tri[0][1], {}).get("direction") != "input"):
+        raise Refusal("NO_PAD_MASTER_FOR_DIRECTION",
+                      f"{port}: L9 pad binding needs a compatible Liberty enable input")
+    negated, pin = tri[0]
+    faces.ties.pop(pin)
+    faces.reasons.pop(pin)
+    # Liberty says when the pad is high impedance, so compare release senses.
+    return {pin: (controls[pin], negated != (sense == "enable-high"))}
+
+
 def _declared_pad_masters(project: Path, nets: List[str]) -> Dict[str, str]:
     """Port -> master from L1 tables stating "Signal" and "Required master"."""
     path = project / "phase1/generated_docs/L1_DATASHEET.json"
@@ -2409,10 +2466,12 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
     for side, test_nets in test_sides.items():
         side_ports.setdefault(side, []).extend(test_nets)
 
+    implemented_directions = {p["name"]: p["direction"]
+                              for p in selected_core[1]} if selected_core else {}
     nets: List[str] = []
     direction_of: Dict[str, str] = {}
     for p in ports:
-        d = str(p.get("direction") or p.get("mode") or "").lower()
+        d = implemented_directions.get(p["name"]) or str(p.get("direction") or p.get("mode") or "").lower()
         for net in _bit_names(p):
             nets.append(net)
             direction_of[net] = d
@@ -2519,6 +2578,9 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
     chosen: Dict[str, Dict[str, object]] = {}
     ordered: Dict[str, List[str]] = {}
     declared_masters = _declared_pad_masters(project, nets)
+    lib_paths = PR.discover_io_liberty(pdk_root, pdk)
+    lib_cells, lib_conflicts = merge_liberty_pad_cells(lib_paths)
+    switched = output_enable_bindings(project, direction_of, pin_roles, lib_cells)
     for side in SIDES:
         ordered[side] = []
         for net in side_ports.get(side, []):
@@ -2527,7 +2589,13 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                 raise Refusal("INSTANCE_NAME_COLLISION",
                               f"two ports map to instance {inst!r}")
             declines: List[str] = []
-            if net in declared_masters:
+            if net in switched:
+                master = switched[net][0]
+                cls, fallback = classes.get(master), False
+                if cls != "PAD INOUT" or declared_masters.get(net, master) != master:
+                    raise Refusal("DECLARED_PAD_MASTER_UNRESOLVED",
+                                  f"{net}: L9 output-enable binding requires its PAD INOUT master")
+            elif net in declared_masters:
                 master, cls, fallback = declared_masters[net], classes.get(declared_masters[net]), False
                 if cls is None:
                     raise Refusal("DECLARED_PAD_MASTER_UNKNOWN",
@@ -2810,7 +2878,6 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
     # reason is recorded against the port BY NAME.
     declared_aux = declared_aux_levels(
         [project / f for f in (rec.get("documents_scanned") or [])])
-    lib_paths = PR.discover_io_liberty(pdk_root, pdk)
     rec["io_library_liberty"] = [str(x) for x in lib_paths]
     if timing_scenes is not None:
         if not pdk_root or not pdk:
@@ -2820,14 +2887,20 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
             str(pdk_root), str(pdk), timing_scenes,
             [str(value.get("master") or "") for value in chosen.values()],
             lib_paths, context=native_config)
-    lib_cells, lib_conflicts = merge_liberty_pad_cells(lib_paths)
     faces_refused: Dict[str, str] = {}
     aux_defaulted: List[Dict[str, object]] = []
     aux_declared: List[Dict[str, object]] = []
     for inst, rc in chosen.items():
         if rc.get("is_supply_pad") or rc.get("is_ring_connector"):
             continue
+        port = str(rc["port"])
         master = str(rc["master"])
+        if rc["direction"] == "inout":
+            raise Refusal("EXPOSED_OUTPUT_SPLIT_INVALID",
+                          f"{port}: RTL inout needs a split data and enable binding")
+        if port in switched and (master not in lib_cells or master in lib_conflicts):
+            raise Refusal("NO_PAD_MASTER_FOR_DIRECTION",
+                          f"{port}: no unambiguous pad Liberty for the enable binding")
         if not lib_paths:
             faces_refused[inst] = (
                 "the PDK ships no Liberty view for this IO library, so which "
@@ -2849,6 +2922,8 @@ def run(project: Path, pdk_root: Optional[str], pdk: Optional[str],
                                   master=master,
                                   **({'core_power_pins': core_power_pins}
                                      if core_power_pins else {}))
+        if port in switched:
+            rc["enable_connections"] = bind_output_enable(port, lib_cells[master], faces, switched[port])
         if faces.refused:
             faces_refused[inst] = faces.refused
             continue

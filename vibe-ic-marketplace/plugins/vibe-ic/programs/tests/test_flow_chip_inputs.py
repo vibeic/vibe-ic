@@ -2403,3 +2403,32 @@ def test_chip_magic_rc_sources_installed_io_recipe_after_pdk_rc(inputs, tmp_path
     with_recipe = Path(prepared["MAGICRC"]).read_text()
     assert with_recipe == without_recipe.replace(
         native_source, native_source + "source " + chip._tcl_word(str(recipe)) + "\n", 1)
+
+
+@pytest.mark.parametrize("enable_pin", ["OE", "DISABLE"])
+def test_native_ring_keeps_functional_enable_binding(receiver_ring, monkeypatch, enable_pin):
+    project, native, _, library = receiver_ring
+    master = "neutral__receiver"
+    library["classes"][master] = "PAD INOUT"
+    ports = [{"name": p, "direction": "output", "width": 1, "indexed": False}
+             for p in ("data", "release")]
+    monkeypatch.setattr(chip, "_side_ports", lambda *args: (
+        {"N": ["data", "release"], "E": [], "S": [], "W": []}, None, []))
+    _write(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", json.dumps({
+        "pad_instances": [{"name": "q_pad", "master": master, "terminal": "BOND",
+                           "output_enable_sense": "enable-high",
+                           "connections": {"BOND": "data", "DRIVER": "data",
+                                           enable_pin: "release"}}]}))
+    if enable_pin != "OE":
+        with pytest.raises(ValueError, match="compatible Liberty enable"):
+            chip._ring(project, native, ports, library)
+        return
+    chosen, ordered, supplies, *_ = chip._ring(project, native, ports, library)
+    data = next(p for p in chosen.values() if p["port"] == "data")
+    assert data["enable_connections"] == {"OE": ("release", True)}
+    assert "OE" not in data["ties"]
+    assert data["core_pin"] == "DRIVER"
+    native.update(SYNTH_TIEHI_CELL="HIGH/Y", SYNTH_TIELO_CELL="LOW/Y")
+    library["pg_pins"] = {}
+    wrapper = chip._wrapper("core", "top", ports, chosen, ordered, supplies, native, library)
+    assert ".OE(~_core_port_1)" in wrapper
