@@ -241,3 +241,52 @@ def test_explicit_force_regen_override_is_reported(tmp_path, route, origin):
         assert row["status"] == "PASS", row
         assert any(item.get("force_rtl_regen_overridden") is True for item in row["native_steps"]), row
     assert (rtl.read_bytes(), rtl.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize(("route", "readable"), [
+    pytest.param("direct", False, id="mode-000-direct"),
+    pytest.param("ip", False, id="mode-000-ip"),
+    pytest.param("ic", False, id="mode-000-ic"),
+    pytest.param("direct", True, id="readable-direct"),
+])
+def test_io_unreadable_retained_tree(tmp_path, route, readable):
+    if not readable and os.geteuid() == 0:
+        pytest.skip("mode 000 is not a read barrier for root")
+    project = tmp_path / "project"
+    source = project / "input/phase1_prompt.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("Module name: cedar_vote\n" + BODY)
+    rtl = pl.rtl_dir(project)
+    archived = rtl / "archived"
+    archived.mkdir(parents=True)
+    authored = archived / "author.sv"
+    authored.write_text(HEADER + " assign f=(x3&x2)|(x3&x1)|(x2&x1); endmodule\n")
+    original = authored.stat()
+    original_bytes = authored.read_bytes()
+    try:
+        if not readable:
+            archived.chmod(0)
+            with pytest.raises(PermissionError):
+                list(archived.iterdir())
+        if route == "direct":
+            with pl.rtl_input_view(project, "original"):
+                row = runner.step_rtl_gen(project, "unknown")
+            if readable:
+                assert row.status == "PASS" and row.output_files == [str(authored)], row
+            else:
+                assert row.status == "NOT_MEASURED" and not row.output_files, row
+                assert row.extras["output_refusal"]["reason"] == "PROJECT_SNAPSHOT_OPEN_REFUSED"
+        else:
+            proc = _public_step1(project, route, timeout=15)
+            assert proc.returncode == 2, proc.stdout + proc.stderr
+            report = json.loads((project / "reports/flow_engine.json").read_text())
+            row = next(step for step in report["steps"] if step["name"] == "rtl_authoring")
+            assert row["status"] == "NOT_MEASURED", row
+            assert any(step.get("refusal") == "PROJECT_SNAPSHOT_OPEN_REFUSED" and not step["output_files"]
+                       for step in row["native_steps"]), row
+    finally:
+        archived.chmod(0o755)
+        assert sorted(rtl.rglob("*")) == [archived, authored]
+        now = authored.stat()
+        assert (now.st_ino, now.st_mode, now.st_mtime_ns) == (original.st_ino, original.st_mode, original.st_mtime_ns)
+        assert authored.read_bytes() == original_bytes

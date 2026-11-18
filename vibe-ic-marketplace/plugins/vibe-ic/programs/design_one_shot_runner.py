@@ -1389,21 +1389,40 @@ class _Phase1PlainSpecGather:
 def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
     """Read design input prose and preserve the original input boundary."""
     project = Path(project)
-    if _pl.rtl_input(project) == "original":
-        paths = _pl.original_input_sources(project)
-    else:
-        paths = [path for directory in (project / "input/docs", _pl.input_prompt_dir(project), _pl.input_doc_dir(project))
-                 for path in sorted(directory.rglob("*"))
-                 if path.is_file() and path.suffix.lower() in {".md", ".txt"}]
-        prompt = project / "input/phase1_prompt.md"
-        if prompt.is_file():
-            paths.insert(0, prompt)
-    chunks, sources = [], []
-    for path in paths:
-        text = path.read_text(encoding="utf-8")
-        if text not in chunks:
-            chunks.append(text)
-            sources.append(str(path.relative_to(project)))
+    path = project
+    try:
+        if _pl.rtl_input(project) == "original":
+            paths = _pl.original_input_sources(project)
+        else:
+            def unreadable(exc: OSError) -> None:
+                raise exc
+
+            paths = []
+            for path in (project / "input/docs", _pl.input_prompt_dir(project), _pl.input_doc_dir(project)):
+                if path.is_dir():
+                    # rglob can silently omit an unreadable subtree. Keep its
+                    # ordering and link traversal policy, but surface walk errors.
+                    paths.extend(sorted(
+                        source for directory, _, names in os.walk(path, onerror=unreadable)
+                        for name in names if (source := Path(directory) / name).suffix.lower() in {".md", ".txt"}
+                        and source.is_file()))
+            prompt = project / "input/phase1_prompt.md"
+            if prompt.is_file():
+                paths.insert(0, prompt)
+        chunks, sources = [], []
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            if text not in chunks:
+                chunks.append(text)
+                sources.append(str(path.relative_to(project)))
+    except (OSError, UnicodeError) as exc:
+        parse_error = isinstance(exc, UnicodeError)
+        return _Phase1PlainSpecGather("", (), {
+            "finding": ("PHASE1_OPERATOR_PROSE_PARSE_REFUSED" if parse_error
+                        else "PHASE1_OPERATOR_PROSE_READ_REFUSED"),
+            "reason": "SOURCE_TEXT_PARSE_FAILED" if parse_error else "SOURCE_READ_FAILED",
+            "path": str(getattr(exc, "filename", None) or path), "error": str(exc),
+        })
     return _Phase1PlainSpecGather("\n\n".join(chunks), tuple(sources))
 
 
@@ -2479,15 +2498,43 @@ def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
 
 
 RETAINED_RTL_NOT_REGULAR = "RETAINED_RTL_NOT_REGULAR"
+PROJECT_SNAPSHOT_OPEN_REFUSED = "PROJECT_SNAPSHOT_OPEN_REFUSED"
 
 
-def retained_rtl_candidates(project: Path) -> List[Path]:
+def retained_rtl_candidates(project: Path) -> List[Path] | OSError:
+    import stat
+
     rtl_dir = _pl.rtl_dir(project)
-    return sorted([*rtl_dir.rglob("*.v"), *rtl_dir.rglob("*.sv")])
+    try:
+        mode = rtl_dir.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        return exc
+    if not stat.S_ISDIR(mode):
+        return []
+    pending = [rtl_dir]
+    candidates = []
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    if entry.name.endswith((".v", ".sv")):
+                        candidates.append(path)
+                    # As with rglob, do not recurse through descendant links.
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(path)
+    except OSError as exc:
+        # Never present a partial inventory as a usable or empty tree.
+        return exc
+    return sorted(candidates)
 
 
-def retained_rtl_refusal(project: Path, candidates: List[Path]) -> str:
-    """Check the entire retained population before any consumer opens it."""
+def retained_rtl_refusal(project: Path, candidates: List[Path] | OSError) -> tuple[str, str] | None:
+    """Return the typed refusal code and detail before any consumer opens RTL."""
+    if isinstance(candidates, OSError):
+        return PROJECT_SNAPSHOT_OPEN_REFUSED, f"{PROJECT_SNAPSHOT_OPEN_REFUSED}: {candidates}"
     import stat
     root = project.resolve()
     for path in candidates:
@@ -2500,8 +2547,9 @@ def retained_rtl_refusal(project: Path, candidates: List[Path]) -> str:
                     continue
         except (OSError, RuntimeError):
             pass
-        return f"{RETAINED_RTL_NOT_REGULAR}: {path.relative_to(project)} is not a nonempty regular file inside the project."
-    return ""
+        return (RETAINED_RTL_NOT_REGULAR,
+                f"{RETAINED_RTL_NOT_REGULAR}: {path.relative_to(project)} is not a nonempty regular file inside the project.")
+    return None
 
 
 def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = None) -> StepResult:
@@ -2511,12 +2559,20 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     started = time.monotonic()
     project = Path(project)
     rtl_dir = _pl.rtl_dir(project)
-    retained = retained_rtl_candidates(project)
+    try:
+        retained = retained_rtl_candidates(project)
+    except OSError as exc:
+        retained = exc
     refusal = retained_rtl_refusal(project, retained)
     if refusal:
-        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, refusal,
+        reason, detail = refusal
+        if reason == PROJECT_SNAPSHOT_OPEN_REFUSED:
+            return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, detail,
+                              reason_class=_V.ReasonClass.INCONCLUSIVE,
+                              extras={"output_refusal": {"reason": reason}, "write_performed": False})
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, detail,
                           reason_class=_V.ReasonClass.INPUT_ABSENT,
-                          extras={"refusal": RETAINED_RTL_NOT_REGULAR})
+                          extras={"refusal": reason})
     if retained:
         detail, extras = "Using the existing RTL.", {"program_first": True}
         if force_regen is True:
@@ -2549,6 +2605,13 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
         if deferred is not None:
             return deferred
     gathered = _gather_phase1_plain_spec_text(project)
+    if gathered.refusal:
+        finding = gathered.refusal["finding"]
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                          f"{finding}: {gathered.refusal['error']}",
+                          reason_class=_V.ReasonClass.INCONCLUSIVE,
+                          extras={"finding": finding, "source_refusal": gathered.refusal,
+                                  "write_performed": False})
     declaration = None
     report = project.resolve() / "reports" / "spec_clarification_review.json"
     if not supplied and (report.exists() or report.is_symlink()):
@@ -2614,7 +2677,15 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                               (result.stdout + result.stderr)[-2000:])
     text = gathered.text
     interface = _pl.generated_docs_dir(project) / "L9_INTEGRATION_SPEC.json"
-    interface_text = interface.read_text() if interface.is_file() and _pl.rtl_input(project) == "structured" else ""
+    try:
+        interface_text = (interface.read_text(encoding="utf-8")
+                          if _pl.rtl_input(project) == "structured" and interface.is_file() else "")
+    except (OSError, UnicodeError) as exc:
+        reason = "L9_INTERFACE_PARSE_REFUSED" if isinstance(exc, UnicodeError) else "L9_INTERFACE_READ_REFUSED"
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                          f"{reason}: {interface}: {exc}",
+                          reason_class=_V.ReasonClass.INCONCLUSIVE,
+                          extras={"refusal": reason, "write_performed": False})
     top = _phase1_declared_module_name(text)
     if top is None and interface_text:
         top = json.loads(interface_text).get("top_module")

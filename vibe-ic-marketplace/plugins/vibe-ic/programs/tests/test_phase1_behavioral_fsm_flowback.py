@@ -7,6 +7,7 @@ incomplete spec, ambiguous top, non-behavioral registry result, or authored RTL
 still DEFERs without touching the project.
 """
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -372,3 +373,97 @@ def test_operator_prose_read_failure_is_named_and_retained(
     assert result.extras["source_refusal"]["reason"] == "SOURCE_READ_FAILED"
     assert result.extras["write_performed"] is False
     assert not (project / "phase2" / "stage1" / "rtl").exists()
+
+
+def test_io_unreadable_source_subtree(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("mode 000 is not a read barrier for root")
+    project = _project(tmp_path, _ACCOUNTED_OPERATOR_SPEC)
+    nested = project / "phase1/input_doc/nested"
+    nested.mkdir()
+    (nested / "requirements.md").write_text("All design requirements must be read.\n")
+    nested.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            # Verify that the test process really cannot read this directory.
+            list(nested.iterdir())
+        result = runner.step_rtl_gen(project, "__neutral_logic__")
+        assert result.status == "NOT_MEASURED", result.detail
+        assert result.extras["source_refusal"]["reason"] == "SOURCE_READ_FAILED"
+        assert result.extras["source_refusal"]["path"] == str(nested)
+        assert not result.output_files
+        assert not (project / "phase2").exists()
+    finally:
+        nested.chmod(0o755)
+
+
+def test_io_retained_probe_exception(tmp_path, monkeypatch):
+    project = _project(tmp_path, _ACCOUNTED_OPERATOR_SPEC)
+
+    def unreadable(path):
+        raise PermissionError("retained RTL inventory cannot be read")
+
+    # The exact r1 head used an inline probe.
+    if hasattr(runner, "retained_rtl_candidates"):
+        monkeypatch.setattr(runner, "retained_rtl_candidates", unreadable)
+    else:
+        original = Path.rglob
+
+        def rglob(path, pattern):
+            if path == runner._pl.rtl_dir(project):
+                unreadable(path)
+            return original(path, pattern)
+
+        monkeypatch.setattr(Path, "rglob", rglob)
+    result = runner.step_rtl_gen(project, "__neutral_logic__")
+    assert result.status == "NOT_MEASURED", result.detail
+    assert result.extras["output_refusal"]["reason"] == "PROJECT_SNAPSHOT_OPEN_REFUSED"
+    assert not result.output_files
+    assert not (project / "phase2").exists()
+
+
+@pytest.mark.parametrize("malformed", [False, True], ids=["readable", "invalid-utf8"])
+def test_io_l9_interface_text(tmp_path, malformed):
+    project = _project(tmp_path, _ACCOUNTED_OPERATOR_SPEC)
+    l9 = runner._pl.generated_docs_dir(project) / "L9_INTEGRATION_SPEC.json"
+    l9.parent.mkdir()
+    data = b'{"top_module": "TopModule"}'
+    l9.write_bytes(data + (b"\xff" if malformed else b""))
+    result = runner.step_rtl_gen(project, "__neutral_logic__")
+    if malformed:
+        assert result.status == "NOT_MEASURED", result.detail
+        assert result.extras["refusal"] == "L9_INTERFACE_PARSE_REFUSED"
+        assert not result.output_files
+        assert not (project / "phase2").exists()
+    else:
+        assert result.status == "PASS", result.detail
+        assert (runner._pl.rtl_dir(project) / "TopModule.sv").is_file()
+
+
+def test_io_regular_retained_rtl_stays_unchanged(tmp_path):
+    project = _project(tmp_path, _ACCOUNTED_OPERATOR_SPEC)
+    candidate = runner._pl.rtl_dir(project) / "retained.sv"
+    candidate.parent.mkdir(parents=True)
+    authored = b"module retained; endmodule\n"
+    candidate.write_bytes(authored)
+    result = runner.step_rtl_gen(project, "__neutral_logic__")
+    assert result.status == "PASS", result.detail
+    assert result.output_files == [str(candidate)]
+    assert list(candidate.parent.iterdir()) == [candidate]
+    assert candidate.read_bytes() == authored
+
+
+@pytest.mark.parametrize("layout", ["linked-docs-root", "unselected-asset"])
+def test_io_readable_sources_keep_pass(tmp_path, layout):
+    project = _project(tmp_path, _ACCOUNTED_OPERATOR_SPEC)
+    docs = project / "phase1/input_doc"
+    if layout == "linked-docs-root":
+        target = docs.rename(project / "operator-docs")
+        docs.symlink_to(target, target_is_directory=True)
+    else:
+        asset = project / "diagram.svg"
+        asset.write_bytes(b"\xff")  # Not a selected .md or .txt source.
+        (docs / "diagram.svg").symlink_to(asset)
+    result = runner.step_rtl_gen(project, "__neutral_logic__")
+    assert result.status == "PASS", result.detail
+    assert (runner._pl.rtl_dir(project) / "TopModule.sv").is_file()
