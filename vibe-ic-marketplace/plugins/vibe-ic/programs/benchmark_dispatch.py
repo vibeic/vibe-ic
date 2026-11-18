@@ -360,10 +360,11 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
     if process.error:
         return {"id": pid, "ok": False, "reason": process.error,
                 "runner_diagnostics": diagnostic}
-    got = bio.collect(fmt, pid, project, **kwargs)
-    invocation = process.invocation or {}
-    if got.get("ok") and ("native_gate_evidence" in invocation
-                          or (project / "reports/flow_engine.json").exists()):
+    invocation = process.invocation
+    # Standalone native child collection does not claim coordinator readiness.
+    # Actual run-owned processes must present the current producer's window.
+    if invocation is not None and ("native_gate_evidence" in invocation
+                                   or (project / "reports/flow_engine.json").exists()):
         try:
             _require_current_native_gate_evidence(project, invocation)
             _complete_native_window_rows(project)
@@ -372,6 +373,7 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
             return {"id": pid, "ok": False, "reason": reason,
                     "runner_diagnostics": {**(diagnostic or {}), "status": "NOT_MEASURED",
                                            "reason": reason, "reason_class": "NOT_MEASURED"}}
+    got = bio.collect(fmt, pid, project, **kwargs)
     if diagnostic:
         got = {**got, "runner_diagnostics": diagnostic}
     return got
@@ -660,6 +662,8 @@ class _RunnerBudget:
                    and Path(argv[1]).name == "vibe_ic_one_shot_runner.py"
                    and not argv[2].startswith("-") else None)
         rc, error, stdout, stderr = None, None, None, None
+        window = project / "reports/flow_engine.json" if project is not None else None
+        prior_window = None
         started_ns = time.time_ns()
         try:
             with self._heavy:
@@ -670,6 +674,11 @@ class _RunnerBudget:
                     current = _sha256_text(_candidate_text(_rtl_files(project)))
                     if current != expected_repaired_output_sha256:
                         raise ValueError("AI-reviewed repair RTL changed before runner launch")
+                if window is not None:
+                    try:
+                        prior_window = window.open("rb")
+                    except FileNotFoundError:
+                        pass
                 proc = subprocess.run(argv, **kwargs)
                 rc = int(proc.returncode)
                 stdout, stderr = getattr(proc, "stdout", None), getattr(proc, "stderr", None)
@@ -694,11 +703,19 @@ class _RunnerBudget:
                 "record_path": str(path),
                 "status": "WORKER_ERROR" if error else "COMPLETED",
             }
-            if (project / "reports/flow_engine.json").exists():
+            if window.exists():
+                invocation["native_gate_evidence"] = None
                 try:
-                    invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
+                    # Router publishes its summary by atomic replacement. A
+                    # touched pre-existing inode was not published by this run.
+                    # Hold the old inode open so it cannot be recycled.
+                    if not error and (prior_window is None or not os.path.samestat(
+                            os.fstat(prior_window.fileno()), window.stat())):
+                        invocation["native_gate_evidence"] = _native_gate_evidence(project, started_ns)
                 except (OSError, ValueError):
-                    invocation["native_gate_evidence"] = None
+                    pass
+            if prior_window is not None:
+                prior_window.close()
             try:
                 for stream, value in (("stdout", stdout), ("stderr", stderr)):
                     if value is not None:
