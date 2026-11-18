@@ -2440,36 +2440,90 @@ def _empty_rtl_output_tree(directory: Path) -> bool:
         return False
 
 
+def _structured_rtl_spec_paths(project: Path):
+    for directory in (project / "input", _pl.phase2_dir(project), _pl.phase2_stage1_dir(project)):
+        for filename in ("rtl_spec.json", "rtl_spec.yaml", "rtl_spec.yml"):
+            yield directory / filename
+
+
+def _structured_rtl_spec_refusal(project: Path, started: float) -> Optional[StepResult]:
+    """Refuse unreadable or malformed structured input without routing it."""
+    import stat
+
+    for path in _structured_rtl_spec_paths(project):
+        rel = path.relative_to(project)
+        try:
+            try:
+                mode = path.lstat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if not stat.S_ISREG(mode):
+                raise OSError("not a regular file")
+            raw = path.read_bytes()
+        except OSError as exc:
+            reason = "STRUCTURED_RTL_SPEC_READ_REFUSED"
+            return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                              f"{reason}: {rel}: {exc}",
+                              reason_class=_V.ReasonClass.INCONCLUSIVE,
+                              extras={"refusal": reason, "write_performed": False})
+        if not raw:
+            continue
+        try:
+            # Use the watchdog inventory's native decoders. A decoded value,
+            # including an empty placeholder, does not change generation routing.
+            if path.suffix == ".json":
+                json.loads(raw)
+            else:
+                import yaml
+                try:
+                    yaml.safe_load(raw)
+                except yaml.YAMLError as exc:
+                    if isinstance(exc, yaml.reader.ReaderError) and exc.encoding != "unicode":
+                        raise UnicodeError(str(exc)) from exc
+                    raise ValueError(str(exc)) from exc
+                except (IndexError, KeyError, AttributeError, TypeError, OverflowError) as exc:
+                    # Explicit YAML tags can reach constructors with an invalid scalar.
+                    raise ValueError(str(exc)) from exc
+        except UnicodeError as exc:
+            reason = "STRUCTURED_RTL_SPEC_PARSE_REFUSED"
+            return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                              f"{reason}: {rel}: {exc}",
+                              reason_class=_V.ReasonClass.INCONCLUSIVE,
+                              extras={"refusal": reason, "write_performed": False})
+        except (ValueError, RecursionError) as exc:
+            return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
+                              f"deterministic_rtl_dispatcher rejected {path.name}: {rel}: {exc}")
+    return None
+
+
 def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
     """Inventory structured obligations the single-module watchdog cannot deliver."""
     from in_order_watchdog_synth import read_interface
     from l6_fsm_scaffold_actionable_check import _find_l6, _state_entries, _declared_transitions
 
     blocks = []
-    for directory in (project / "input", _pl.phase2_dir(project), _pl.phase2_stage1_dir(project)):
-        for filename in ("rtl_spec.json", "rtl_spec.yaml", "rtl_spec.yml"):
-            path = directory / filename
-            if not (path.exists() or path.is_symlink()):
-                continue
-            rel = path.relative_to(project)
-            # An unreadable declaration cannot establish that no block exists.
-            if path.is_symlink() or not path.is_file():
-                blocks.append(f"structured RTL spec {rel}")
-                continue
-            if path.suffix == ".json":
-                data = json.loads(path.read_bytes())
-            else:
-                import yaml
-                try:
-                    data = yaml.safe_load(path.read_bytes())
-                except yaml.YAMLError as exc:
-                    raise ValueError(f"unreadable structured RTL spec {rel}") from exc
-            # Only decoded empty placeholders are absent; malformed rows
-            # such as [{}] still prevent a partial PASS.
-            if data == {} or data == [] or (path.suffix != ".json" and data is None):
-                continue
-            name = data.get("module") if isinstance(data, dict) else None
-            blocks.append(f"structured RTL spec {rel}" + (f" ({name})" if isinstance(name, str) else ""))
+    for path in _structured_rtl_spec_paths(project):
+        if not (path.exists() or path.is_symlink()):
+            continue
+        rel = path.relative_to(project)
+        # An unreadable declaration cannot establish that no block exists.
+        if path.is_symlink() or not path.is_file():
+            blocks.append(f"structured RTL spec {rel}")
+            continue
+        if path.suffix == ".json":
+            data = json.loads(path.read_bytes())
+        else:
+            import yaml
+            try:
+                data = yaml.safe_load(path.read_bytes())
+            except yaml.YAMLError as exc:
+                raise ValueError(f"unreadable structured RTL spec {rel}") from exc
+        # Only decoded empty placeholders are absent; malformed rows
+        # such as [{}] still prevent a partial PASS.
+        if data == {} or data == [] or (path.suffix != ".json" and data is None):
+            continue
+        name = data.get("module") if isinstance(data, dict) else None
+        blocks.append(f"structured RTL spec {rel}" + (f" ({name})" if isinstance(name, str) else ""))
     l6_path = _pl.generated_docs_dir(project) / "L6_CONTROL_LOGIC.json"
     if not (l6_path.exists() or l6_path.is_symlink()):
         l6_path = _find_l6(project)
@@ -2599,6 +2653,10 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                     {"generator": kind, "force_rtl_regen_overridden": True} for kind in kinds])
             return StepResult("rtl_gen", "PASS", time.monotonic() - started,
                               detail, list(map(str, produced)), extras=extras)
+    if not supplied and _pl.rtl_input(project) == "structured":
+        spec_refusal = _structured_rtl_spec_refusal(project, started)
+        if spec_refusal is not None:
+            return spec_refusal
     config = _lookup_class(ic_class) or {}
     if not supplied:
         deferred = _analog_track_deferral(project, config, ic_class, time.time())

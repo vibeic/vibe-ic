@@ -283,9 +283,83 @@ def test_l9_serial_source_precedes_unconsumed_prose(tmp_path, rel):
 def test_malformed_selected_structured_source_keeps_named_fail(tmp_path):
     _write(tmp_path, "input/rtl_spec.json", "{invalid json")
     _write(tmp_path, "phase1/input_doc/design.md", PROSE)
+    before = set(tmp_path.rglob("*"))
     result = runner.step_rtl_gen(tmp_path, "__neutral_logic__")
     assert result.status == "FAIL", result.detail
     assert "deterministic_rtl_dispatcher rejected rtl_spec.json" in result.detail
+    assert not result.output_files
+    assert set(tmp_path.rglob("*")) == before
+    assert (tmp_path / "input/rtl_spec.json").read_text() == "{invalid json"
+    assert (tmp_path / "phase1/input_doc/design.md").read_text() == PROSE
+
+
+@pytest.mark.parametrize("directory", ["input", "phase2", "phase2/stage1"])
+@pytest.mark.parametrize("suffix", ["yaml", "yml"])
+def test_malformed_selected_yaml_refuses_before_author_handoff(tmp_path, directory, suffix):
+    filename = f"rtl_spec.{suffix}"
+    _write(tmp_path, f"{directory}/{filename}", "module: [missing closing bracket")
+    _write(tmp_path, "phase1/input_doc/design.md", PROSE)
+    before = set(tmp_path.rglob("*"))
+    result = runner.step_rtl_gen(tmp_path, "__neutral_logic__")
+    assert result.status == "FAIL", result.detail
+    assert f"deterministic_rtl_dispatcher rejected {filename}: {directory}/{filename}:" in result.detail
+    assert not result.output_files
+    assert set(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param('field: !!int ""\n', id="empty-int"),
+    pytest.param('field: !!float ""\n', id="empty-float"),
+    pytest.param('field: !!bool yesno\n', id="invalid-bool"),
+    pytest.param('field: !!timestamp ""\n', id="empty-timestamp"),
+    pytest.param('field: !!timestamp 2026-21-01\n', id="invalid-date"),
+    pytest.param('module: first\n---\nmodule: second\n', id="multiple-documents"),
+])
+def test_selected_yaml_decoder_failure_is_a_named_fail(tmp_path, text):
+    path = "input/rtl_spec.yaml"
+    _write(tmp_path, path, text)
+    _write(tmp_path, "phase1/input_doc/design.md", PROSE)
+    before = set(tmp_path.rglob("*"))
+    result = runner.step_rtl_gen(tmp_path, "__neutral_logic__")
+    assert result.status == "FAIL", result.detail
+    assert f"deterministic_rtl_dispatcher rejected rtl_spec.yaml: {path}:" in result.detail
+    assert not result.output_files
+    assert set(tmp_path.rglob("*")) == before
+    assert (tmp_path / path).read_text() == text
+    assert (tmp_path / "phase1/input_doc/design.md").read_text() == PROSE
+
+
+def test_selected_yaml_illegal_character_is_a_named_fail(tmp_path):
+    _write(tmp_path, "input/rtl_spec.yaml", "module: bad\x00name")
+    result = runner.step_rtl_gen(tmp_path, "__neutral_logic__")
+    assert result.status == "FAIL", result.detail
+    assert "deterministic_rtl_dispatcher rejected rtl_spec.yaml" in result.detail
+    assert not (tmp_path / "phase2").exists()
+
+
+@pytest.mark.parametrize("case", ["read-error", "invalid-json-encoding", "invalid-yaml-encoding"])
+def test_selected_structured_source_io_refusal_does_not_stage(tmp_path, monkeypatch, case):
+    _write(tmp_path, "phase1/input_doc/design.md", PROSE)
+    path = tmp_path / "input" / ("rtl_spec.yaml" if case == "invalid-yaml-encoding" else "rtl_spec.json")
+    path.parent.mkdir()
+    path.write_bytes(b"{}" if case == "read-error" else b"\x7b\xff\x7d")
+    if case == "read-error":
+        read_bytes = Path.read_bytes
+
+        def read_bytes_with_error(candidate):
+            if candidate == path:
+                raise PermissionError("injected structured input read failure")
+            return read_bytes(candidate)
+
+        monkeypatch.setattr(Path, "read_bytes", read_bytes_with_error)
+    before = set(tmp_path.rglob("*"))
+    result = runner.step_rtl_gen(tmp_path, "__neutral_logic__")
+    reason = "READ" if case == "read-error" else "PARSE"
+    assert result.status == "NOT_MEASURED", result.detail
+    assert result.extras["refusal"] == f"STRUCTURED_RTL_SPEC_{reason}_REFUSED"
+    assert result.extras["write_performed"] is False
+    assert not result.output_files
+    assert set(tmp_path.rglob("*")) == before
 
 
 def test_author_handoff_stages_existing_inputs_and_requires_signature(tmp_path):
