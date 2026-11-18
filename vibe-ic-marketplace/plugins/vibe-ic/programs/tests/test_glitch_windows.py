@@ -229,3 +229,15 @@ def test_linear_waveforms_resample_each_aggressor_response(tmp_path):
     series = waves["h"]["a"]["u_r:A"]
     assert len(series) == int(math.ceil(4 * NS / dt)) + 1
     assert series[10] == pytest.approx(1e9 * 10 * dt, rel=1e-3)
+
+
+def test_stimulus_corners_on_a_femtosecond_grid():
+    # PWM4 nom_ss captured_frame[3]: these two corners 0.05 fs apart stopped ngspice (Gear, Trap, KLU)
+    text = ("VS128 a 0 PWL(0 0.0 6.616e-09 0.0 6.98106625e-09 4.5)\n"
+            "VS133 b 0 PWL(0 0.0 6.9810663e-09 0.0 7.7407188e-09 4.5)\n"
+            "VC c 0 PWL(0 0.0 0.5n 0.0 5.2e-10 4.5)\nVA0 x 0 EXP(0.0 5.0 6.00000000012e-09 1e-11 1 1e-11)")
+    out = glitch.on_stimulus_grid(text)
+    assert "PWL(0 0.0 6.616e-09 0.0 6.981066e-09 4.5)" in out and "PWL(0 0.0 6.981066e-09 0.0 7.740719e-09 4.5)" in out
+    assert "PWL(0 0.0 0.5n 0.0 5.2e-10 4.5)" in out and "EXP(0.0 5.0 6e-09 1e-11 1 1e-11)" in out
+    corners = [float(v) for v in re.findall(r"PWL\(([^)]*)\)", out)[0].split()[0::2]]
+    assert all(abs(c / glitch.STIMULUS_GRID_S - round(c / glitch.STIMULUS_GRID_S)) < 1e-6 for c in corners)

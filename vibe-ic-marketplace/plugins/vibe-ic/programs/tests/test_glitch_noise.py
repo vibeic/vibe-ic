@@ -655,7 +655,7 @@ def test_tier2_deck_aligns_ideal_aggressor_edges_in_one_pass(tmp_path):
     ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
     text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={}, ideal=True)
     tau = case["aggressors"][0]["ramp_s"]
-    assert "Xadrv0" not in text and f"EXP(0.0 5.0 {6e-9 - tau * math.log(2):.9g} {tau:.9g}" in text
+    assert "Xadrv0" not in text and f"EXP(0.0 5.0 {round((6e-9 - tau * math.log(2)) / 1e-15) * 1e-15:.9g} {tau:.9g}" in text
     seen = []
 
     def run(argv, cwd):

@@ -993,6 +993,34 @@ def stimulus_edge_s(libs):
 #: (e.g. w=120u nf=2) falls outside every bin and the deck fails.
 BINNING = ".option wnflag=1"
 
+#: Source corners are written on this time grid (s). Two corners of different sources 0.05 fs
+#: apart (one aggressor's ramp end, another's start, from the alignment arithmetic) stopped
+#: ngspice with "timestep too small" under Gear, Trap and KLU alike; 1 fs apart, or coincident,
+#: the same deck completes (PWM4 nom_ss captured_frame[3], review r2). A corner moves < 0.5 fs.
+STIMULUS_GRID_S = 1e-15
+
+
+def on_stimulus_grid(text):
+    """Every PWL corner time and EXP delay in `text` rounded to STIMULUS_GRID_S (suffixed
+    literals such as 0.5n are already on it)."""
+    def grid(token):
+        if not re.fullmatch(r"[-+]?[\d.]+(?:[eE][-+]?\d+)?", token):
+            return token
+        return f"{round(float(token) / STIMULUS_GRID_S) * STIMULUS_GRID_S:.9g}"
+
+    def pwl(match):
+        values = match[1].split()
+        values[0::2] = [grid(v) for v in values[0::2]]
+        return f"PWL({' '.join(values)})"
+
+    def exp(match):
+        values = match[1].split()
+        for i in (2, 4):  # td1, td2
+            if i < len(values):
+                values[i] = grid(values[i])
+        return f"EXP({' '.join(values)})"
+    return re.sub(r"EXP\(([^)]*)\)", exp, re.sub(r"PWL\(([^)]*)\)", pwl, text))
+
 
 def _node(name):
     return "n_" + re.sub(r"[^A-Za-z0-9_]", "_", name)
@@ -1129,7 +1157,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     watch = sorted({_node(n) for n in [drv["node"], *(s["node"] for s in victim["sinks"]),
                                        *(n for n, _ in victim["caps"])]})
     drivers = [sourced.get(a["net"]) or _node(nets[a["net"]]["driver"]["node"]) for a in case["aggressors"]]
-    return "\n".join(lines), watch, drivers
+    return on_stimulus_grid("\n".join(lines)), watch, drivers
 
 
 def subckt_names(paths):
