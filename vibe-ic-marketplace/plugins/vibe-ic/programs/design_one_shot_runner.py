@@ -1394,9 +1394,18 @@ def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
         if _pl.rtl_input(project) == "original":
             paths = _pl.original_input_sources(project)
         else:
-            paths = [path for directory in (project / "input/docs", _pl.input_prompt_dir(project), _pl.input_doc_dir(project))
-                     for path in sorted(directory.rglob("*"))
-                     if path.is_file() and path.suffix.lower() in {".md", ".txt"}]
+            def unreadable(exc: OSError) -> None:
+                raise exc
+
+            paths = []
+            for path in (project / "input/docs", _pl.input_prompt_dir(project), _pl.input_doc_dir(project)):
+                if path.is_dir():
+                    # rglob can silently omit an unreadable subtree. Keep its
+                    # ordering and link traversal policy, but surface walk errors.
+                    paths.extend(sorted(
+                        source for directory, _, names in os.walk(path, onerror=unreadable)
+                        for name in names if (source := Path(directory) / name).suffix.lower() in {".md", ".txt"}
+                        and source.is_file()))
             prompt = project / "input/phase1_prompt.md"
             if prompt.is_file():
                 paths.insert(0, prompt)
@@ -1412,7 +1421,7 @@ def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
             "finding": ("PHASE1_OPERATOR_PROSE_PARSE_REFUSED" if parse_error
                         else "PHASE1_OPERATOR_PROSE_READ_REFUSED"),
             "reason": "SOURCE_TEXT_PARSE_FAILED" if parse_error else "SOURCE_READ_FAILED",
-            "path": str(path), "error": str(exc),
+            "path": str(getattr(exc, "filename", None) or path), "error": str(exc),
         })
     return _Phase1PlainSpecGather("\n\n".join(chunks), tuple(sources))
 
@@ -2521,7 +2530,14 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
     started = time.monotonic()
     project = Path(project)
     rtl_dir = _pl.rtl_dir(project)
-    retained = retained_rtl_candidates(project)
+    try:
+        retained = retained_rtl_candidates(project)
+    except OSError as exc:
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                          f"PROJECT_SNAPSHOT_OPEN_REFUSED: {exc}",
+                          reason_class=_V.ReasonClass.INCONCLUSIVE,
+                          extras={"output_refusal": {"reason": "PROJECT_SNAPSHOT_OPEN_REFUSED"},
+                                  "write_performed": False})
     refusal = retained_rtl_refusal(project, retained)
     if refusal:
         return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started, refusal,
@@ -2631,7 +2647,15 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                               (result.stdout + result.stderr)[-2000:])
     text = gathered.text
     interface = _pl.generated_docs_dir(project) / "L9_INTEGRATION_SPEC.json"
-    interface_text = interface.read_text() if interface.is_file() and _pl.rtl_input(project) == "structured" else ""
+    try:
+        interface_text = (interface.read_text(encoding="utf-8")
+                          if _pl.rtl_input(project) == "structured" and interface.is_file() else "")
+    except (OSError, UnicodeError) as exc:
+        reason = "L9_INTERFACE_PARSE_REFUSED" if isinstance(exc, UnicodeError) else "L9_INTERFACE_READ_REFUSED"
+        return StepResult("rtl_gen", "NOT_MEASURED", time.monotonic() - started,
+                          f"{reason}: {interface}: {exc}",
+                          reason_class=_V.ReasonClass.INCONCLUSIVE,
+                          extras={"refusal": reason, "write_performed": False})
     top = _phase1_declared_module_name(text)
     if top is None and interface_text:
         top = json.loads(interface_text).get("top_module")
