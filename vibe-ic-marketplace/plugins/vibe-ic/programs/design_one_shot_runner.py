@@ -2418,6 +2418,60 @@ def _empty_rtl_output_tree(directory: Path) -> bool:
         return False
 
 
+def _watchdog_unhandled_blocks(project: Path, module: str) -> List[str]:
+    """Inventory structured obligations the single-module watchdog cannot deliver."""
+    from in_order_watchdog_synth import read_interface
+    from l6_fsm_scaffold_actionable_check import _find_l6, _state_entries, _declared_transitions
+
+    blocks = []
+    for directory in (project / "input", _pl.phase2_dir(project), _pl.phase2_stage1_dir(project)):
+        for filename in ("rtl_spec.json", "rtl_spec.yaml", "rtl_spec.yml"):
+            path = directory / filename
+            if not (path.exists() or path.is_symlink()):
+                continue
+            rel = path.relative_to(project)
+            # Presence alone blocks partial generation. Read only the typed
+            # module field for the diagnostic, never elect a second producer.
+            if path.is_symlink() or not path.is_file():
+                blocks.append(f"structured RTL spec {rel}")
+                continue
+            if path.suffix == ".json":
+                data = json.loads(path.read_bytes())
+            else:
+                import yaml
+                try:
+                    data = yaml.safe_load(path.read_bytes())
+                except yaml.YAMLError as exc:
+                    raise ValueError(f"unreadable structured RTL spec {rel}") from exc
+            name = data.get("module") if isinstance(data, dict) else None
+            blocks.append(f"structured RTL spec {rel}" + (f" ({name})" if isinstance(name, str) else ""))
+    l6_path = _pl.generated_docs_dir(project) / "L6_CONTROL_LOGIC.json"
+    if not (l6_path.exists() or l6_path.is_symlink()):
+        l6_path = _find_l6(project)
+    if l6_path is not None:
+        l6 = json.loads(l6_path.read_bytes())
+        if not isinstance(l6, dict):
+            raise ValueError(f"invalid L6 object: {l6_path.relative_to(project)}")
+        machines = l6.get("fsm_machines", [])
+        if not isinstance(machines, list) or any(not isinstance(m, dict) for m in machines):
+            raise ValueError("invalid L6 fsm_machines")
+        if machines or _state_entries(l6) or _declared_transitions(l6):
+            names = [m["machine_id"] for m in machines if isinstance(m.get("machine_id"), str)]
+            blocks.append(f"L6 FSM {l6_path.relative_to(project)}" + (f" ({', '.join(names)})" if names else ""))
+    l9 = read_interface(project)
+    top = l9.get("top_module")
+    if top and top != module:
+        blocks.append(f"L9 top module {top}")
+    for key in ("submodules", "logic_obligations"):
+        entries = l9.get(key, [])
+        if not isinstance(entries, list):
+            raise ValueError(f"invalid L9 {key}")
+        for index, entry in enumerate(entries):
+            name = (entry.get("module") or entry.get("name") or entry.get("kind")) if isinstance(entry, dict) else entry
+            blocks.append(f"L9 {key}[{index}]" + (f" ({name})" if isinstance(name, str) else ""))
+    return blocks
+
+
 def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = None) -> StepResult:
     """Try the existing deterministic producers before handing off to an author."""
     import canonical_primitive_synth as primitive
@@ -2466,11 +2520,15 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                           extras={"fallback_skill": skill, "program_first": True,
                                   "spec_clarification": declaration, **extras})
     if not supplied and _pl.rtl_input(project) == "structured":
-        # A present watchdog contract owns generation; refusal is not a
-        # fallback to arithmetic, a prose emitter, or an AI author.
+        # A watchdog can own generation only when it covers the whole design.
         try:
             watchdog = primitive.declared_watchdog(project)
             if watchdog is not None:
+                unhandled = _watchdog_unhandled_blocks(project, watchdog["module"])
+                if unhandled:
+                    return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
+                                      "WATCHDOG_ADDITIONAL_OBLIGATIONS: no RTL published; " + "; ".join(unhandled),
+                                      extras={"unhandled_blocks": unhandled})
                 if any(path.is_symlink() for path in (rtl_dir, *rtl_dir.parents)):
                     raise ValueError("linked watchdog RTL destination")
                 rtl, timescale_note, extras = _emit_states_declared_timescale(project, watchdog["rtl"])

@@ -330,6 +330,93 @@ def test_normal_dispatch_elects_valid_watchdog_and_preserves_unrelated_vector(tm
     assert len(list(unrelated.rglob("*.sv"))) == 1
 
 
+@pytest.mark.parametrize("obligations, expected", [
+    (("vector",), ("independent_reverse",)),
+    (("same-vector",), ("neutral_monitor",)),
+    (("fsm",), ("L6 FSM",)),
+    (("arithmetic",), ("arithmetic_unit",)),
+    (("vector", "fsm", "arithmetic"), ("independent_reverse", "L6 FSM", "arithmetic_unit")),
+])
+def test_watchdog_refuses_partial_design(tmp_path, obligations, expected):
+    import design_one_shot_runner as runner
+    from test_fsm_source_consumer_contract import _produce
+    from test_native_arithmetic_owner import design_documents
+
+    _project(tmp_path)
+    if "vector" in obligations or "same-vector" in obligations:
+        _competing_vector(tmp_path, "independent_reverse" if "vector" in obligations else "neutral_monitor")
+    if "arithmetic" in obligations:
+        design_documents(tmp_path)
+    if "fsm" in obligations:
+        l6, report = _produce(tmp_path, "lowercase_controller.md")
+        assert l6["fsm_states"] and report["verdict"] == "PASS", report
+    result = runner.step_rtl_gen(tmp_path, "digital_arithmetic_primitive" if "arithmetic" in obligations else "unknown")
+    assert result.status == "FAIL", result
+    assert "WATCHDOG_ADDITIONAL_OBLIGATIONS" in result.detail
+    for block in expected:
+        assert block in result.detail
+    assert not result.output_files
+    assert not list(tmp_path.rglob("*.v")) and not list(tmp_path.rglob("*.sv"))
+
+
+def _write_watchdog_interface(project, contract, *, output=None, direction=None, width=None):
+    ports = []
+    for role, name in contract["ports"].items():
+        port = {"name": name, "width": contract["counter_bits"] if role == "threshold" else 1,
+                "direction": "output" if role in ("timed_out", "violation") else "input"}
+        if role == "timed_out" and output is not None:
+            port["name"] = output
+        if role == "timed_out" and direction is not None:
+            port["direction"] = direction
+        if role == "threshold" and width is not None:
+            port["width"] = width
+        ports.append(port)
+    docs = project / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
+        "top_module": contract["module"], "top_ports": ports}))
+
+
+@pytest.mark.parametrize("case", ["duplicate-module-key", "duplicate-nested-key",
+                                  "wrong-interface-output", "wrong-direction", "wrong-width"])
+def test_watchdog_refuses_ambiguous_declaration_or_interface(tmp_path, case):
+    import design_one_shot_runner as runner
+
+    contract = _project(tmp_path)
+    path = tmp_path / "input/in_order_watchdog.json"
+    if case == "duplicate-module-key":
+        path.write_text('{"module":"second_monitor",' + path.read_text()[1:])
+    elif case == "duplicate-nested-key":
+        path.write_text(path.read_text().replace('"ports": {', '"ports": {"clock":"second_clock",', 1))
+    else:
+        _write_watchdog_interface(tmp_path, contract, **{
+            "wrong-interface-output": {"output": "timeout_at_top"},
+            "wrong-direction": {"direction": "input"},
+            "wrong-width": {"width": contract["counter_bits"] + 1},
+        }[case])
+    result = runner.step_rtl_gen(tmp_path, "unknown")
+    assert result.status == "FAIL", result
+    assert "WATCHDOG_CONTRACT_REFUSED" in result.detail
+    rc, out = _frontdoor(tmp_path)
+    assert (rc, out["verdict"]) == (2, "REFUSED"), out
+    assert not list(tmp_path.rglob("*.v")) and not list(tmp_path.rglob("*.sv"))
+
+
+@pytest.mark.parametrize("with_l9", [False, True])
+def test_single_watchdog_with_consistent_interface_runs(tmp_path, with_l9):
+    import design_one_shot_runner as runner
+
+    contract = _project(tmp_path)
+    if with_l9:
+        _write_watchdog_interface(tmp_path, contract)
+    result = runner.step_rtl_gen(tmp_path, "unknown")
+    assert (result.status, result.extras.get("shape")) == ("PASS", "in_order_watchdog"), result
+    paths = list(tmp_path.rglob("*.v"))
+    assert [p.name for p in paths] == [contract["module"] + ".v"]
+    trace = _simulate(tmp_path, contract, paths[0], [(1, 1, 0, 1), (0, 0, 0, 1)])
+    assert [row[0] for row in trace] == [0, 1]
+
+
 @pytest.mark.parametrize("keyword", ["event", "endcase", "integer", "int", "unique0", "soft"])
 @pytest.mark.parametrize("role", ["module", *ROLES])
 def test_language_keyword_refuses_both_consumers_before_write(tmp_path, keyword, role):
