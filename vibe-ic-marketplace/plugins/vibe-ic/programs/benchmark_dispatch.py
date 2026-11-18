@@ -279,6 +279,20 @@ def _require_current_native_gate_evidence(project: Path, invocation: dict) -> di
     return expected
 
 
+def _complete_native_window_rows(project: Path) -> list[dict]:
+    """A report written after an early row is not a completed selected window."""
+    window = _strict_json_loads((project / "reports/flow_engine.json").read_bytes())
+    names, rows = window["selected_names"], window["steps"]
+    count, recorded = window["selected"], window["run"]
+    if (type(count) is not int or type(recorded) is not int
+            or not isinstance(names, list) or not isinstance(rows, list)
+            or not count or count != recorded or count != len(names) or count != len(rows)
+            or any(not isinstance(name, str) or not name for name in names)
+            or len(set(names)) != count or [row["name"] for row in rows] != names):
+        raise ValueError("incomplete native Router window")
+    return rows
+
+
 def _current_native_gate_reason(task: dict, result: dict) -> str | None:
     """Match the published ledger to the live window bound by the runner."""
     import flow_phase_attribution as fpa                      # noqa: PLC0415
@@ -300,15 +314,7 @@ def _current_native_gate_reason(task: dict, result: dict) -> str | None:
         expected = _require_current_native_gate_evidence(project, invocation)
         if expected["rtl_sha256"] != task.get("rtl_sha256"):
             raise ValueError("native report or RTL differs from the reviewed invocation")
-        window = _strict_json_loads(path.read_bytes())
-        names, rows = window["selected_names"], window["steps"]
-        count, recorded = window["selected"], window["run"]
-        if (type(count) is not int or type(recorded) is not int
-                or not isinstance(names, list) or not isinstance(rows, list)
-                or not count or count != recorded or count != len(names) or count != len(rows)
-                or any(not isinstance(name, str) or not name for name in names)
-                or len(set(names)) != count or [row["name"] for row in rows] != names):
-            raise ValueError("incomplete native Router window")
+        rows = _complete_native_window_rows(project)
         from flow_engine_evidence import bound_files, rtl_inputs
 
         current_rtl = rtl_inputs(project)
@@ -360,7 +366,8 @@ def _collect_runner_result(process: _ProcessOutcome, argv: list[str],
                           or (project / "reports/flow_engine.json").exists()):
         try:
             _require_current_native_gate_evidence(project, invocation)
-        except (OSError, ValueError) as exc:
+            _complete_native_window_rows(project)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             reason = f"PROGRAM gates NOT_MEASURED: {exc}"
             return {"id": pid, "ok": False, "reason": reason,
                     "runner_diagnostics": {**(diagnostic or {}), "status": "NOT_MEASURED",
