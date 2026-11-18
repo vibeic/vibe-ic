@@ -7187,7 +7187,8 @@ def _retained_program_rtl_reason(project: Path, route_task: dict,
     candidates = retained_rtl_candidates(project)
     refusal = retained_rtl_refusal(project, candidates)
     if refusal:
-        return refusal
+        code, detail = refusal
+        return f"{code}: {detail}"
     if _current_program_produced_rtl(project, invocation):
         return None
     try:
