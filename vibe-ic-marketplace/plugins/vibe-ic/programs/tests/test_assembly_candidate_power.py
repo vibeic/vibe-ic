@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 import flow_engine as engine
@@ -112,10 +113,17 @@ def test_native_power_uses_all_corners_and_original_declared_limit(tmp_path,targ
     native_step=next(s for s in row['native_steps'] if s['name']=='OpenROAD.STAPostPNR')
     assert native_step['exit_code']==(1 if condition=='bad_nl' else 0)
     if condition=='bad_nl':return
-    powers={key.removeprefix('power__total__corner:'):value for key,value in row['native_metrics'].items() if key.startswith('power__total__corner:')}
-    assert set(powers)==set(config['STA_CORNERS'])
-    assert all(value>0 for value in powers.values())
+    # The native step records its resolved config after timeable_config.
+    native_config = json.loads((Path(native_step['reports']) / 'config.json').read_text())
+    timed_corners = set(native_config['STA_CORNERS'])
+    prefix = 'power__total__corner:'
+    powers = {key.removeprefix(prefix): value for key, value in row['native_metrics'].items()
+              if key.startswith(prefix)}
+    assert timed_corners and set(powers) == timed_corners
+    assert all(value > 0 for value in powers.values())
     if limit is not None:
-        checks=[c for c in row['metrics'] if c.get('metric','').startswith('power__total')]
-        assert checks and all(c['status']==('FAIL' if limit==0 else 'PASS') for c in checks)
+        checks = [c for c in row['metrics'] if c.get('metric', '').startswith(prefix)]
+        assert {c['metric'].removeprefix(prefix) for c in checks} == timed_corners
+        assert all(c['limit'] == {'max': limit / 1000} for c in checks)
+        assert all(c['status'] == ('FAIL' if limit == 0 else 'PASS') for c in checks)
     assert not (p/'phase2').exists()
