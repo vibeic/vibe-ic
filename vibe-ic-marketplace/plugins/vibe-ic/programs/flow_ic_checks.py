@@ -427,7 +427,6 @@ class GlitchNoise(Step):
             "glitch__simulated": sum(c["simulated"] for c in corners),
             "glitch__not_measured": sum(c["not_measured"] for c in corners),
             "glitch__io__cases": max(c["observed_by_scope"].get("pad", 0) for c in corners),
-            "glitch__port__cases": max(c["observed_by_scope"].get("port", 0) for c in corners),
             "glitch__unresolved__count": sum(reasons.values()),
             "glitch__wall_seconds": time.monotonic() - started})
         for reason, number in reasons.items():

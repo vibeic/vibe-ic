@@ -411,7 +411,7 @@ def test_scope_is_decided_from_pad_identity_before_judging(tmp_path):
         {"driver": drv and {"cell": drv}, "sinks": [{"cell": c} for c in sinks]}, {"PADIN"})
     assert scope("INV", ["NAND2"]) == "core"
     assert scope("PADIN", ["INV"]) == "pad" and scope("INV", ["PADIN"]) == "pad"
-    assert scope(None, ["INV"]) == "port" and scope("INV", []) == "no_receiver"
+    assert scope(None, ["INV"]) == "core" and scope("INV", []) == "no_receiver"
     # A core victim whose cell has no model is unresolved, not out of scope.
     path = tmp_path / "unknown.spef"
     path.write_text(SPEF.replace("*I *4:A I *D INV", "*I *4:A I *D MYSTERY"))
@@ -601,3 +601,47 @@ def test_linear_rc_bound_tier(tmp_path):
     text, probes, stop = glitch.linear_deck(victim[:1], parsed)
     assert "RHc0a0_ c0a0_n_u_drv_Y 0 100" in text and "Vc0a0_ c0a0_src 0 EXP(0 5" in text
     assert stop > 1e-9 and set(probes[0]) == {"u_drv:Y", "u_rcv:A", "u_ff:CLK"}
+
+
+PORT_SPEF = SPEF.replace("*I *3:Y O *D INV", "*P in_a I").replace("*3:Y", "in_a")
+
+
+def test_input_port_net_without_a_declared_driver_is_unresolved(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    path = tmp_path / "port.spef"
+    path.write_text(PORT_SPEF)
+    _, cases, result = glitch.analyze_corner(path, libs, engine, tmp_path / "p", pdk_holding(100.0),
+                                             {"_unannotated": set(), "_ports": {}})
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert {(c["scope"], c["verdict"], c["reason"]) for c in victim} == {("core", "NOT_MEASURED", "no_declared_port_driver")}
+    assert all("in_a" in c["verdict_basis"] for c in victim)
+    assert glitch.row_verdict([result])[0] is None
+
+
+def test_declared_port_driver_holds_the_victim(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    path = tmp_path / "port.spef"
+    path.write_text(PORT_SPEF)
+    sdc = ("set_driving_cell -lib_cell INV -pin {Y} -input_transition_rise 0 [get_ports {in_a}]\n"
+           "set_drive -rise 2.5 [get_ports {in_b}]\nset_drive -fall 2 [get_ports {in_b}]\n")
+    ports = glitch.resolved_sdc_drivers(sdc)
+    assert ports == {"in_a": {"cell": "INV", "pin": "Y"}, "in_b": {"ohm": {"high": 2.5, "low": 2.0}}}
+    _, cases, result = glitch.analyze_corner(path, libs, engine, tmp_path / "c", pdk_holding(100.0),
+                                             {"_unannotated": set(), "_ports": ports})
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert {(c["driver"], c["declared_driver"], c["holding_basis"]) for c in victim} == {
+        ("INV", "set_driving_cell", glitch.HOLDING_LABEL)}
+    assert {c["reason"] for c in victim} == {"bound"}
+    # A declared resistance: the case is held by it (library resistance unit = time / capacitance).
+    ports = {"in_a": {"ohm": {"low": 2.0, "high": 2.5}}}
+    _, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "r", None,
+                                        {"_unannotated": set(), "_ports": ports})
+    low = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    assert low["holding_basis"] == glitch.DECLARED_LABEL
+    assert low["holding_ohm"] - low["wire_ohm"] == pytest.approx(2000.0)
+    parsed = glitch.read_spef(path)
+    glitch.declare_port_drivers(parsed, libs, ports)
+    ports_map = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    assert glitch.deck_gap(low, parsed, libs, ports_map) is None
+    text, _, _ = glitch.deck(low, parsed, libs, "c", "m", "VDD", "VSS", ports_map, t_switch=6e-9, shifts={})
+    assert "RDECL n_in_a 0 2000" in text and "Xvdrv" not in text

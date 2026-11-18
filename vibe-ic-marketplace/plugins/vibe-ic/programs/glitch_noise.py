@@ -3,9 +3,9 @@
 For every net with coupling capacitance, the net is held quiet at a rail by its driver while
 every coupled net switches in the direction that pushes it off that rail.
 
-Scope first: a net whose driver or receiver is an IO pad cell is observed, a net driven from
-outside the design (a port) is observed, every other net with a receiver is core and must be
-resolved. Per core case, in order:
+Scope first: a net whose driver or receiver is an IO pad cell is observed; every other net
+with a receiver is core and must be resolved. A net driven from an input port is held by the
+driver its constraints declare (set_driving_cell, set_drive); undeclared, it is unresolved. Per core case, in order:
   * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
     input_voltage / output_voltage groups, else the PDK cell's DC transfer curve (convention);
   * tier 1, the RC bound: the victim's extracted resistor network held at the driver node by
@@ -353,22 +353,78 @@ def slew_tau_s(lib, seconds):
     return seconds * slew["derate"] / math.log((1 - slew["lower"]) / (1 - slew["upper"]))
 
 
-SCOPES = ("core", "pad", "port", "no_receiver")
+SCOPES = ("core", "pad", "no_receiver")
 
 
 def net_scope(entry, pads):
     """Decided before any judging, from the cells on the net: `pad` when the driver or a
-    receiver is an IO pad cell (observed; the pad ring is a follow-up), `port` when the net is
-    driven from outside the design (no driving cell in it), `no_receiver` when nothing receives
-    it, else `core` (judged: every core case must be resolved)."""
+    receiver is an IO pad cell (observed; the pad ring is a follow-up), `no_receiver` when
+    nothing receives it, else `core` (judged: every core case must be resolved). A net driven
+    from an input port is core: its driver is what the constraints declare for that port
+    (declare_port_drivers), and without a declaration the case is unresolved."""
     if not entry["sinks"]:
         return "no_receiver"
     driver = entry["driver"] or {}
     if any(cell in pads for cell in [driver.get("cell"), *(s["cell"] for s in entry["sinks"])] if cell):
         return "pad"
-    if not driver.get("cell"):
-        return "port"
     return "core"
+
+
+DECLARED_LABEL = "drive resistance declared by the constraints (set_drive)"
+
+
+def resolved_sdc_drivers(text):
+    """{port: {"cell", "pin"} or {"ohm": {"low", "high"}}} from an SDC OpenSTA wrote back
+    (write_sdc: literal names, no variables): set_driving_cell and set_drive."""
+    out = {}
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        words = line.split()
+        if not words or words[0] not in ("set_driving_cell", "set_drive"):
+            continue
+        ports = [_plain(p.strip("{}")) for group in re.findall(r"\[get_ports\s+(\{[^}]*\}|\S+?)\]", line)
+                 for p in group.strip("{}").split()]
+        if words[0] == "set_driving_cell":
+            cell = re.search(r"-lib_cell\s+\{?([^\s}]+)", line)
+            pin = re.search(r"-pin\s+\{?([^\s}]+)", line)
+            if cell:
+                for port in ports:
+                    out[port] = {"cell": cell[1], "pin": pin[1] if pin else None}
+        else:
+            value = re.search(r"\s(-?[\d.eE+-]+)\s+\[get_ports", line)
+            if value:
+                rise, fall = "-rise" in words, "-fall" in words
+                for port in ports:
+                    entry = out.setdefault(port, {"ohm": {}})
+                    if "ohm" not in entry:
+                        continue
+                    for state, applies in (("high", rise or not fall), ("low", fall or not rise)):
+                        if applies:
+                            entry["ohm"][state] = float(value[1])
+    return out
+
+
+def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12):
+    """Give every port-driven net the driver its constraints declare: a set_driving_cell cell
+    (its pin; the cell's only output when no pin is named) or a set_drive resistance (in the
+    library's resistance unit: time / capacitance). Undeclared ports keep no driver."""
+    for entry in spef["nets"].values():
+        driver = entry["driver"]
+        if not driver or driver.get("cell") or not entry["sinks"]:
+            continue
+        port = _plain(driver["node"])
+        found = (declared or {}).get(port)
+        driver["port"] = port
+        if not found:
+            continue
+        if found.get("cell"):
+            _, cell = _cell(libs, found["cell"])
+            outputs = [p for p, a in (cell or {"pins": {}})["pins"].items() if a["direction"] == "output"]
+            pin = found.get("pin") or (outputs[0] if len(outputs) == 1 else None)
+            if cell is not None and pin in cell["pins"]:
+                driver.update(cell=found["cell"], pin=pin, declared="set_driving_cell")
+        elif len(found.get("ohm", {})) == 2:
+            driver["declared_ohm"] = {k: v * time_s / cap_f for k, v in found["ohm"].items()}
+            driver["declared"] = "set_drive"
 
 
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
@@ -398,7 +454,9 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
         total = entry["ground_f"] + pin_cap + sum(entry["coupling_f"].values())
         for state in held_states(dpin):
             key = (driver.get("cell"), driver.get("pin"), state)
-            if holding and key in holding:
+            if driver.get("declared_ohm"):
+                ohm, basis = driver["declared_ohm"][state], DECLARED_LABEL
+            elif holding and key in holding:
                 ohm, basis = holding[key], HOLDING_LABEL
             else:
                 ohm = holding_ohm(dlib, dpin, state) if dpin else None
@@ -435,7 +493,9 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     + sum(entry["coupling_f"][n] for n in static),
                     "total_f": total, "sinks": sinks, "aggressors": aggressors,
                     "spef_complete": entry["complete"],
-                    "annotated": not (_plain(f"{driver.get('inst')}/{driver.get('pin')}") in unannotated)}
+                    "port": driver.get("port"), "declared_driver": driver.get("declared"),
+                    "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
+                                      in unannotated)}
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
                                         max(l["voltage"] for l in libs))
             out.append(case)
@@ -615,6 +675,12 @@ def judge(cases, libs, margins=None, design=None):
         case["bound_v"] = max(bounds) if bounds else None
         if case["scope"] != "core":
             _set(case, "OBSERVED", case["scope"], f"{case['scope']} victim: observed, outside the judged core scope")
+        elif not (case["driver"] or case.get("declared_driver")):
+            if case.get("port"):
+                _set(case, "NOT_MEASURED", "no_declared_port_driver",
+                     f"no declared driver for input port {case['port']}")
+            else:
+                _set(case, "NOT_MEASURED", "no_driver", "the net has no driver in the SPEF")
         elif not case["spef_complete"]:
             _set(case, "NOT_MEASURED", "spef_incomplete", "the net's SPEF block is truncated (no *END)")
         elif not case.get("annotated", True):
@@ -624,8 +690,8 @@ def judge(cases, libs, margins=None, design=None):
         elif len(known) != len(receivers):
             missing = [f"{r['cell']}/{r['pin']}" for r in receivers if r["margin_v"] is None]
             _set(case, "NOT_MEASURED", "no_margin", "no noise margin at receiver " + ", ".join(sorted(set(missing))))
-        elif (case["rc_bound"].get("error") is None and case["holding_basis"] == HOLDING_LABEL
-              and case["rc_bound"]["driver_v"] <= reach
+        elif (case["rc_bound"].get("error") is None and case["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
+              and (case["holding_basis"] == DECLARED_LABEL or case["rc_bound"]["driver_v"] <= reach)
               and all(r["bound_v"] is not None and r["bound_v"] <= r["margin_v"] for r in receivers)):
             _set(case, "PASS", "bound", "bound below margin")
         else:
@@ -695,7 +761,7 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     run = bounded(run, time.monotonic() + seconds)
-    todo = [c for c in cases if c.get("reason") == "pending" and c["holding_basis"] == HOLDING_LABEL
+    todo = [c for c in cases if c.get("reason") == "pending" and c["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
             and not c["rc_bound"].get("error") and spef["nets"][c["net"]]["driver"]]
     groups = [todo[i:i + chunk] for i in range(0, len(todo), chunk)]
 
@@ -732,7 +798,8 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
                 for r in case["receivers"]:
                     r["bound_v"] = min(x for x in (r["bound_v"], peaks.get(r["node"])) if x is not None)
                 case["bound_v"] = max(r["bound_v"] for r in case["receivers"])
-                if peaks.get(root, math.inf) <= reach and all(r["bound_v"] <= r["margin_v"] for r in case["receivers"]):
+                linear_driver = case["holding_basis"] == DECLARED_LABEL  # a declared resistance is linear
+                if (linear_driver or peaks.get(root, math.inf) <= reach) and all(r["bound_v"] <= r["margin_v"] for r in case["receivers"]):
                     _set(case, "PASS", "linear_bound", "linear RC bound below margin")
                     decided += 1
     return {"pending": len(todo), "decks": len(groups), "passed": decided,
@@ -1000,11 +1067,15 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     # victim driver held at its rail
     victim = nets[case["net"]]
     drv = victim["driver"]
-    lib, cell = _cell(libs, drv["cell"])
-    plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
-    if plan is not None and plan.get("sequential"):
-        plan = {**plan, "before": plan["after"]}
-    instance("vdrv", drv["cell"], {drv["pin"]: _node(drv["node"])}, plan, None)
+    if drv.get("declared_ohm"):  # the constraints' declared drive: a resistance to the held rail
+        lines.append(f"RDECL {_node(drv['node'])} {'0' if target_low else 'vdd'} "
+                     f"{drv['declared_ohm']['low' if target_low else 'high']:.9g}")
+    else:
+        lib, cell = _cell(libs, drv["cell"])
+        plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
+        if plan is not None and plan.get("sequential"):
+            plan = {**plan, "before": plan["after"]}
+        instance("vdrv", drv["cell"], {drv["pin"]: _node(drv["node"])}, plan, None)
     for k, sink in enumerate(victim["sinks"]):
         instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None)
     for k, agg in enumerate(case["aggressors"]):
@@ -1057,7 +1128,8 @@ def deck_gap(case, spef, libs, ports=None):
     node (an unmodelled one switches as an ideal source)."""
     nets = spef["nets"]
     victim = nets[case["net"]]
-    if not _modelled(victim["driver"], libs, ports, 0 if case["state"] == "low" else 1, toggle=False):
+    if not (victim["driver"] or {}).get("declared_ohm") and not _modelled(
+            victim["driver"], libs, ports, 0 if case["state"] == "low" else 1, toggle=False):
         drv = victim["driver"] or {}
         return f"victim driver {drv.get('cell')}/{drv.get('pin')} has no drive plan or PDK subcircuit"
     for sink in victim["sinks"]:
@@ -1590,6 +1662,7 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     lines += [f"read_verilog {{{netlist}}}", f"link_design {top}"]
     if sdc:
         lines.append(f"read_sdc {{{sdc}}}")
+    resolved = directory / "glitch_resolved.sdc"
     lines += [f"read_spef {{{spef_path}}}",
               "foreach pin [get_pins -hierarchical *] {",
               "  if {[catch {get_property $pin slew_min_rise} rise]} {set rise NA}",
@@ -1605,14 +1678,16 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
               "      puts \"DRV [get_full_name $pin] $loads $ref\"",
               "    }",
               "  }",
-              "}", "report_parasitic_annotation -report_unannotated", "exit"]
+              "}", "report_parasitic_annotation -report_unannotated",
+              f"catch {{write_sdc {{{resolved}}}}}", "exit"]
     tcl.write_text("\n".join(lines) + "\n")
     process = run(["sta", "-no_init", "-no_splash", "-exit", tcl], directory)
     if process is None or process.returncode:
         return {}
     slews = {"_unannotated": unannotated_drivers(process.stdout),
              "_drivers": {_plain(pin): (int(loads), cell) for pin, loads, cell
-                          in re.findall(r"^DRV (\S+) (\d+) (\S+)$", process.stdout, re.M)}}
+                          in re.findall(r"^DRV (\S+) (\d+) (\S+)$", process.stdout, re.M)},
+             "_ports": resolved_sdc_drivers(resolved.read_text()) if resolved.is_file() else {}}
     for name, rise, fall in re.findall(r"^SLEW (\S+) (\S+) (\S+)$", process.stdout, re.M):
         try:
             values = (float(rise) * time_s, float(fall) * time_s)
@@ -1632,6 +1707,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     spef = read_spef(spef_path)
+    declare_port_drivers(spef, libs, (slews or {}).get("_ports"), libs[0]["time_s"], libs[0]["cap_f"])
     margins = holding = None
     detail = None
     if characterization is not None:
